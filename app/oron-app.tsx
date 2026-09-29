@@ -419,7 +419,7 @@ function Chat({
           <ShieldCheck size={17} /> Private by design
         </button>
       </header>
-      <div className="conversation" role="log" aria-live="polite" onScroll={e=>{const el=e.currentTarget;followBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<100;}}>
+      <div className="conversation" role="log" aria-label="Conversation" aria-live="polite" tabIndex={0} onScroll={e=>{const el=e.currentTarget;followBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<100;}}>
         {localMessages.length === 0 && (
           <div className="empty-chat">
             <span className="brand-mark">

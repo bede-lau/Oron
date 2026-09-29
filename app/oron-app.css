@@ -1038,6 +1038,7 @@ input, textarea { font-size: 16px; }
 .chat-page { height: 100dvh; min-height: 0; }
 .chat-page > .page-header, .chat-page > .composer { flex-shrink: 0; }
 .chat-page > .conversation { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.conversation:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; border-radius: 4px; }
 @media (max-width: 760px) { .chat-page { height: calc(100dvh - 64px); min-height: 0; } .nav-item { min-height: 48px; } .nav-item span { font-size: 11px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 .wiki-section { margin-top: 48px; padding-top: 28px; border-top: 1px solid var(--line); }
