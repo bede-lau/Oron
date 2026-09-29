@@ -85,7 +85,7 @@ export function GoogleConnection({
         <div>
           <h2 id="google-connection-title" className="text-lg font-semibold">Google</h2>
           <p className="mt-1 text-sm text-slate-600">
-            {settings.googleConnected ? "Google is connected." : "Connect Gmail and Drive with read-only access."}
+            {settings.googleConnected ? "Google access saved. Imports check access when run." : "Connect Gmail and Drive with read-only access."}
           </p>
         </div>
         <button
@@ -155,8 +155,8 @@ export function GoogleSources({
     setBusy(provider);
     setStatus("");
     try {
-      await postJson<{ ok: true }>("/api/sources", { provider });
-      setStatus(provider === "gmail" ? "Inbox import complete." : "Docs import complete.");
+      const result = await postJson<{ documentCount: number; coverage: string }>("/api/sources", { provider });
+      setStatus(`Imported ${result.documentCount} ${provider === "gmail" ? "messages" : "documents"}. ${result.coverage}.`);
       await onRefresh();
     } catch (error) {
       onError(error instanceof Error ? error.message : "Could not import this source.");

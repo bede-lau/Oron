@@ -1,5 +1,7 @@
 # Oron
 
+Private app: https://oron-assistant-260929.bedelau59.chatgpt.site
+
 Private personal assistant hosted on one ChatGPT Site. React 19 / Vinext / TypeScript, D1 state, R2 source captures, OpenAI Responses API. HeroUI 3 and Lucide SVG controls.
 
 ## Features implemented

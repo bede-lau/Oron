@@ -9,3 +9,5 @@
 - Not live-tested: Telegram delivery (BotFather setup blocked by browser policy and token absent), Google OAuth and private Gmail/Drive, Notion and private GitHub credentials, cloud scheduling, production platform header stripping or another-account denial, physical Obsidian folder permission/write flow. These require real credentials, owner action or platform access.
 
 The expiring one-use approval utility is tested but no external form executor uses it yet. The visible form review action records a hash of exact reviewed content and provides a manual handoff. It does not submit a form.
+
+Private publication succeeded on 2026-09-29. The deployed database exposes the expected `keys`, `records` and `telegram_updates` tables. Owner sign-in reached an OpenAI authentication error, then a security-verification page on retry; production signed-in chat remains unverified and requires the owner to finish sign-in.
