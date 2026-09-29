@@ -1,0 +1,1475 @@
+"use client";
+
+import {
+  Archive,
+  ArrowDownToLine,
+  Bell,
+  BookOpen,
+  Bot,
+  Check,
+  ChevronRight,
+  CircleAlert,
+  Clock3,
+  FilePenLine,
+  Globe2,
+  Link2,
+  LoaderCircle,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Send,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import Wiki from "./oron-wiki";
+import { Button } from "@heroui/react";
+import { GoogleConnection, GoogleSources, DraftGenerator } from "./oron-connections";
+
+type Page = "chat" | "brief" | "drafts" | "memory" | "sources" | "settings";
+type Source = {
+  id: string;
+  provider: string;
+  title: string;
+  url?: string;
+  status: string;
+  updatedAt?: string | number;
+};
+type Memory = { id: string; title: string; content: string };
+type DraftField = { label: string; value: string };
+type Draft = {
+  id: string;
+  title: string;
+  url: string;
+  fields: DraftField[];
+  status: string;
+};
+type Message = {
+  id: string;
+  role: string;
+  content: string | Reply;
+  createdAt?: string | number;
+};
+type Reply = {
+  summary: string;
+  sections: { title: string; items: string[] }[];
+  sources: { title: string; url: string }[];
+  followUp: string | null;
+};
+type State = {
+  user: { name: string };
+  messages: Message[];
+  memories: Memory[];
+  sources: Source[];
+  drafts: Draft[];
+  settings: {
+    googleConnected?:boolean;googleConfigured?:boolean;
+    telegramLinked: boolean;
+    telegramUsername?: string;
+    hasTelegramToken: boolean;
+    models: { fast: string; default: string };
+    briefTime: string;
+  };
+  status: { openai: boolean };
+};
+
+const nav: { id: Page; label: string; icon: typeof MessageCircle }[] = [
+  { id: "chat", label: "Chat", icon: MessageCircle },
+  { id: "brief", label: "Morning brief", icon: Sparkles },
+  { id: "drafts", label: "Drafts", icon: FilePenLine },
+  { id: "memory", label: "Memory", icon: BookOpen },
+  { id: "sources", label: "Sources", icon: Archive },
+  { id: "settings", label: "Settings", icon: Settings2 },
+];
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+  });
+  const body = await response.json().catch(() => ({})) as {error?: string;message?:string};
+  if (!response.ok)
+    throw new Error(
+      body?.error || body?.message || "That request could not be completed.",
+    );
+  return body as T;
+}
+
+function readReply(content: unknown): Reply | null {
+  if (
+    content &&
+    typeof content === "object" &&
+    "summary" in content &&
+    typeof content.summary === "string"
+  )
+    return content as Reply;
+  if (typeof content !== "string") return null;
+  try {
+    const parsed = JSON.parse(content);
+    if (parsed && typeof parsed.summary === "string") return parsed as Reply;
+  } catch {
+    /* Plain user content. */
+  }
+  return null;
+}
+
+function plainText(content: unknown) {
+  return typeof content === "string" ? content : "";
+}
+
+function formatTime(value?: string | number) {
+  if (value === undefined || value === null || value === "") return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleString([], {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+}
+
+function StatusDot({ active, label }: { active: boolean; label: string }) {
+  return (
+    <span className={`status-dot ${active ? "is-active" : ""}`}>
+      <i />
+      {label}
+    </span>
+  );
+}
+
+function ReplyCard({ reply }: { reply: Reply }) {
+  return (
+    <div className="reply-card">
+      <p className="reply-summary">{reply.summary}</p>
+      {reply.sections?.map((section, index) => (
+        <section className="reply-section" key={`${section.title}-${index}`}>
+          <h4>{section.title}</h4>
+          <ul>
+            {section.items.map((item, itemIndex) => (
+              <li key={itemIndex}>{item}</li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      {reply.sources?.length > 0 && (
+        <div className="reply-sources">
+          <span>Sources</span>
+          {reply.sources.map((source, index) => (
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noreferrer"
+              key={`${source.url}-${index}`}
+            >
+              {source.title}
+              <ChevronRight size={14} />
+            </a>
+          ))}
+        </div>
+      )}
+      {reply.followUp && <p className="follow-up">{reply.followUp}</p>}
+    </div>
+  );
+}
+
+export default function OronApp() {
+  const [page, setPage] = useState<Page>("chat");
+  const [state, setState] = useState<State | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const refresh = async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    try {
+      setState(await request<State>("/api/state"));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to load Oron.");
+    } finally {
+      if (!quiet) setLoading(false);
+    }
+  };
+  useEffect(() => {
+    void refresh();
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 3600);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  if (loading && !state)
+    return (
+      <main className="loading-page">
+        <LoaderCircle className="spin" size={22} /> Loading your workspace…
+      </main>
+    );
+  if (!state)
+    return (
+      <main className="loading-page error-page">
+        <CircleAlert size={22} />{" "}
+        <div>
+          <strong>Oron could not load.</strong>
+          <p>{error || "Please try again."}</p>
+          <button onClick={() => void refresh()}>Try again</button>
+        </div>
+      </main>
+    );
+
+  return (
+    <div className="oron-shell"><a className="skip-link" href="#main">Skip to content</a>
+      <aside className="sidebar" aria-label="Oron navigation">
+        <div className="brand">
+          <span className="brand-mark">
+            <Bot size={18} />
+          </span>
+          <span>Oron</span>
+        </div>
+        <nav>
+          {nav.map(({ id, label, icon: Icon }) => (
+            <button
+              className={page === id ? "nav-item selected" : "nav-item"}
+              aria-current={page===id?"page":undefined} onClick={() => setPage(id)}
+              key={id}
+            >
+              <Icon size={18} /> <span>{label}</span>
+              {id === "drafts" &&
+                state.drafts.filter((d) => d.status !== "ready_to_use").length >
+                  0 && (
+                  <b>
+                    {
+                      state.drafts.filter((d) => d.status !== "ready_to_use")
+                        .length
+                    }
+                  </b>
+                )}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <StatusDot
+            active={state.status.openai}
+            label={state.status.openai ? "Oron is ready" : "Model needs setup"}
+          />
+          <div className="account">
+            <span>{state.user.name.slice(0, 1).toUpperCase()}</span>
+            <div>
+              <strong>{state.user.name}</strong>
+              <small>Owner workspace</small>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <main id="main" className="main-panel" tabIndex={-1}>
+        {error && (
+          <div className="banner error-banner" role="alert">
+            <CircleAlert size={17} />
+            {error}
+            <button aria-label="Dismiss error" onClick={() => setError(null)}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div className="banner notice-banner" role="status">
+            <Check size={17} />
+            {notice}
+            <button aria-label="Dismiss notice" onClick={() => setNotice(null)}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
+        {page === "chat" && (
+          <Chat
+            state={state}
+            onState={setState}
+            onError={setError}
+            onNotice={setNotice}
+          />
+        )}
+        {page === "brief" && <Brief state={state} onError={setError} />}
+        {page === "drafts" && (
+          <Drafts
+            state={state}
+            onState={setState}
+            onError={setError}
+            onNotice={setNotice}
+          />
+        )}
+        {page === "memory" && (
+          <Memory
+            state={state}
+            onState={setState}
+            onError={setError}
+            onNotice={setNotice}
+          />
+        )}
+        {page === "sources" && (
+          <Sources
+            state={state}
+            onState={setState}
+            onError={setError}
+            onNotice={setNotice}
+          />
+        )}
+        {page === "settings" && (
+          <Settings
+            state={state}
+            onState={setState}
+            onError={setError}
+            onNotice={setNotice}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+function Chat({
+  state,
+  onState,
+  onError,
+  onNotice,
+}: {
+  state: State;
+  onState: (s: State) => void;
+  onError: (e: string) => void;
+  onNotice: (s: string) => void;
+}) {
+  const [message, setMessage] = useState("");
+  const [web, setWeb] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sourceIds,setSourceIds]=useState<string[]>(state.sources.filter(s=>s.status==="ready").map(s=>s.id));
+  const [localMessages, setLocalMessages] = useState<Message[]>(state.messages);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const followBottom=useRef(true);
+  useEffect(() => setLocalMessages(state.messages), [state.messages]);
+  useEffect(
+    () => { if(followBottom.current) bottomRef.current?.scrollIntoView({ block: "end" }); },
+    [localMessages],
+  );
+
+  const send = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const value = message.trim();
+    if (!value || sending) return;
+    const optimistic: Message = {
+      id: `local-${Date.now()}`,
+      role: "user",
+      content: value,
+      createdAt: new Date().toISOString(),
+    };
+    followBottom.current=true;setMessage("");
+    setSending(true);
+    setLocalMessages((items) => [...items, optimistic]);
+    try {
+      const result = await request<{ reply: Reply; id: string }>("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({
+          message: value,
+          web,
+          sourceIds,
+        }),
+      });
+      const assistant: Message = {
+        id: result.id,
+        role: "assistant",
+        content: JSON.stringify(result.reply),
+        createdAt: new Date().toISOString(),
+      };
+      setLocalMessages((items) => [...items, assistant]);
+      onState({
+        ...state,
+        messages: [...state.messages, optimistic, assistant],
+      });
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Your message was not sent.");
+      setLocalMessages((items) =>
+        items.filter((item) => item.id !== optimistic.id),
+      );
+      setMessage(value);
+    } finally {
+      setSending(false);
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <section className="chat-page page">
+      <header className="page-header">
+        <div>
+          <p className="eyebrow">Your personal workspace</p>
+          <h1>What can I help with?</h1>
+        </div>
+        <button
+          className="quiet-button"
+          onClick={() => onNotice("Saved privately. Relevant context is sent to OpenAI to answer your questions.")}
+        >
+          <ShieldCheck size={17} /> Private by design
+        </button>
+      </header>
+      <div className="conversation" role="log" aria-live="polite" onScroll={e=>{const el=e.currentTarget;followBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<100;}}>
+        {localMessages.length === 0 && (
+          <div className="empty-chat">
+            <span className="brand-mark">
+              <Bot size={20} />
+            </span>
+            <h2>Start with a question or task</h2>
+            <p>
+              Ask Oron to find, compare, organize, draft, or prepare something
+              using the sources you’ve connected.
+            </p>
+            <div className="suggestions">
+              <button
+                onClick={() => setMessage("What needs my attention today?")}
+              >
+                What needs my attention today?
+              </button>
+              <button
+                onClick={() =>
+                  setMessage("Find a few options for a useful purchase")
+                }
+              >
+                Find a few options for a useful purchase
+              </button>
+              <button onClick={() => setMessage("Summarize my recent notes")}>
+                Summarize my recent notes
+              </button>
+            </div>
+          </div>
+        )}
+        {localMessages.map((item) => (
+          <article
+            className={`message ${item.role === "user" ? "from-user" : "from-oron"}`}
+            key={item.id}
+          >
+            <div className="message-avatar">
+              {item.role === "user" ? (
+                state.user.name.slice(0, 1).toUpperCase()
+              ) : (
+                <Bot size={16} />
+              )}
+            </div>
+            <div className="message-content">
+              <div className="message-meta">
+                <strong>
+                  {item.role === "user" ? state.user.name : "Oron"}
+                </strong>
+                <time>{formatTime(item.createdAt)}</time>
+              </div>
+              {readReply(item.content) ? (
+                <ReplyCard reply={readReply(item.content)!} />
+              ) : (
+                <p>{plainText(item.content)}</p>
+              )}
+            </div>
+          </article>
+        ))}
+        {sending && (
+          <article className="message from-oron">
+            <div className="message-avatar">
+              <Bot size={16} />
+            </div>
+            <div className="thinking" role="status" aria-label="Oron is preparing an answer">
+              <i />
+              <i />
+              <i />
+            </div>
+          </article>
+        )}
+        <div ref={bottomRef} />
+      </div>
+      <form className="composer" onSubmit={send}>
+        {!!state.sources.length&&<details className="source-picker"><summary>{sourceIds.length} sources selected</summary><div>{state.sources.map(source=><label key={source.id}><input type="checkbox" checked={sourceIds.includes(source.id)} onChange={e=>setSourceIds(ids=>e.target.checked?[...ids,source.id]:ids.filter(id=>id!==source.id))}/>{source.title}</label>)}</div></details>}
+        <textarea
+          aria-label="Message Oron"
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Ask Oron anything…"
+          rows={1}
+        />
+        <div className="composer-actions">
+          <button
+            type="button"
+            className={web ? "web-toggle on" : "web-toggle"}
+            aria-pressed={web} onClick={() => setWeb((value) => !value)}
+          >
+            <Globe2 size={15} /> Web {web ? "on" : "auto"}
+          </button>
+          <span>Enter to send · Shift Enter for a new line</span>
+          <Button
+            className="send-button"
+            type="submit"
+            isDisabled={!message.trim() || sending}
+            aria-label="Send message"
+          >
+            <Send size={17} />
+          </Button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function Brief({
+  state,
+  onError,
+}: {
+  state: State;
+  onError: (e: string) => void;
+}) {
+  const [brief, setBrief] = useState<Reply | null>(null);
+  const [loading, setLoading] = useState(false);
+  const createBrief = async () => {
+    setLoading(true);
+    try {
+      const data = await request<{ reply: Reply; id: string }>("/api/brief", {
+        method: "POST",
+      });
+      setBrief(data.reply);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Unable to prepare your brief.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <section className="page brief-page">
+      <header className="page-header">
+        <div>
+          <p className="eyebrow">Daily overview</p>
+          <h1>Morning brief</h1>
+          <p>
+            Prepared on demand from sources you choose. Your preferred time is{" "}
+            {state.settings.briefTime || "not set"}; scheduling is not enabled
+            yet.
+          </p>
+        </div>
+        <button
+          className="primary-button"
+          onClick={() => void createBrief()}
+          disabled={loading}
+        >
+          {loading ? (
+            <LoaderCircle className="spin" size={17} />
+          ) : (
+            <Sparkles size={17} />
+          )}{" "}
+          Prepare now
+        </button>
+      </header>
+      {brief ? (
+        <ReplyCard reply={brief} />
+      ) : (
+        <div className="empty-panel">
+          <Clock3 size={22} />
+          <h2>Your next brief is ready when you are</h2>
+          <p>
+            It will call out time-sensitive items and source gaps instead of
+            inventing updates.
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Memory({
+  state,
+  onState,
+  onError,
+  onNotice,
+}: {
+  state: State;
+  onState: (s: State) => void;
+  onError: (e: string) => void;
+  onNotice: (s: string) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [editingId,setEditingId]=useState<string|undefined>();
+  const [title, setTitle] = useState("");
+  const [content, setContent] = useState("");
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!title.trim() || !content.trim()) return;
+    try {
+      const memory = await request<Memory>("/api/memory", {
+        method: "POST",
+        body: JSON.stringify({ id:editingId,title, content }),
+      });
+      onState({ ...state, memories: [memory, ...state.memories.filter(m=>m.id!==memory.id)] });
+      setTitle("");
+      setContent("");
+      setAdding(false);setEditingId(undefined);
+      onNotice("Memory saved.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Memory could not be saved.");
+    }
+  };
+  const remove = async (id: string) => {
+    try {
+      await request(`/api/memory/${id}`, { method: "DELETE" });
+      onState({
+        ...state,
+        memories: state.memories.filter((memory) => memory.id !== id),
+      });
+      onNotice("Memory removed.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Memory could not be removed.");
+    }
+  };
+  return (
+    <section className="page">
+      <header className="page-header">
+        <div>
+          <p className="eyebrow">Reviewed context</p>
+          <h1>Memory</h1>
+          <p>
+            Keep durable preferences and context here. You can edit or remove
+            them anytime.
+          </p>
+        </div>
+        <button className="primary-button" onClick={() => {setEditingId(undefined);setTitle("");setContent("");setAdding(true);}}>
+          <Plus size={17} /> Add memory
+        </button>
+      </header>
+      {adding && (
+        <form className="inset-form" onSubmit={save}>
+          <div className="form-head">
+            <h2>{editingId?"Edit memory":"New memory"}</h2>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setAdding(false)}
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <label>
+            Title
+            <input
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="For example, travel preferences"
+              autoFocus
+            />
+          </label>
+          <label>
+            Details
+            <textarea
+              value={content}
+              onChange={(event) => setContent(event.target.value)}
+              placeholder="What should Oron remember?"
+              rows={4}
+            />
+          </label>
+          <button className="primary-button" type="submit">
+            Save memory
+          </button>
+        </form>
+      )}
+      <div className="memory-list">
+        {state.memories.length === 0 ? (
+          <Empty
+            icon={BookOpen}
+            title="No saved memory yet"
+            text="Add preferences or context that should be available in future chats."
+          />
+        ) : (
+          state.memories.map((memory) => (
+            <article className="memory-card" key={memory.id}>
+              <div>
+                <h2>{memory.title}</h2>
+                <p>{memory.content}</p>
+              </div>
+              <button className="icon-button" aria-label={`Edit ${memory.title}`} onClick={()=>{setEditingId(memory.id);setTitle(memory.title);setContent(memory.content);setAdding(true);}}><FilePenLine size={17}/></button>
+              <button
+                className="icon-button destructive"
+                onClick={() => void remove(memory.id)}
+                aria-label={`Remove ${memory.title}`}
+              >
+                <Trash2 size={17} />
+              </button>
+            </article>
+          ))
+        )}
+      </div>
+      <Wiki/>
+    </section>
+  );
+}
+
+function Sources({
+  state,
+  onState,
+  onError,
+  onNotice,
+}: {
+  state: State;
+  onState: (s: State) => void;
+  onError: (e: string) => void;
+  onNotice: (s: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [provider, setProvider] = useState<"github" | "notion" | "note">(
+    "note",
+  );
+  const [title, setTitle] = useState("");
+  const [content, setContent] = useState("");
+  const [repo, setRepo] = useState("");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      const source = await request<Source>("/api/sources", {
+        method: "POST",
+        body: JSON.stringify({ provider, title, content, repo, token }),
+      });
+      onState({ ...state, sources: [source, ...state.sources] });
+      setOpen(false);
+      setTitle("");
+      setContent("");
+      setRepo("");
+      setToken("");
+      onNotice("Source added.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Source could not be added.");
+    }
+  };
+  const sync = async (id: string) => {
+    setBusy(id);
+    try {
+      const result = await request<Source>(`/api/sources/${id}/sync`, {
+        method: "POST",
+      });
+      onState({
+        ...state,
+        sources: state.sources.map((source) =>
+          source.id === id ? result : source,
+        ),
+      });
+      onNotice("Source synced.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Source could not sync.");
+    } finally {
+      setBusy(null);
+    }
+  };
+  const remove = async (id: string) => {
+    if (!window.confirm("Remove this source and its saved captures from Oron? Connector credentials remain in Settings.")) return;
+    try {
+      await request(`/api/sources/${id}`, { method: "DELETE" });
+      onState({
+        ...state,
+        sources: state.sources.filter((source) => source.id !== id),
+      });
+      onNotice("Source removed.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Source could not be removed.");
+    }
+  };
+  return (
+    <section className="page">
+      <header className="page-header">
+        <div>
+          <p className="eyebrow">Grounding and context</p>
+          <h1>Sources</h1>
+          <p>
+            Only connected sources are used when you ask Oron to draw on your
+            history.
+          </p>
+        </div>
+        <button className="primary-button" onClick={() => setOpen(true)}>
+          <Plus size={17} /> Add source
+        </button>
+      </header>
+      {open && (
+        <form className="inset-form source-form" onSubmit={add}>
+          <div className="form-head">
+            <h2>Add a source</h2>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setOpen(false)}
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div className="provider-pills">
+            {(["note", "github", "notion"] as const).map((choice) => (
+              <button
+                type="button"
+                key={choice}
+                className={provider === choice ? "selected" : ""}
+                onClick={() => setProvider(choice)}
+              >
+                {choice === "note"
+                  ? "Notebook"
+                  : choice === "github"
+                    ? "GitHub"
+                    : "Notion"}
+              </button>
+            ))}
+          </div>
+          {provider === "note" ? (
+            <>
+              <label>
+                Title
+                <input
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  placeholder="Notebook title"
+                  autoFocus
+                />
+              </label>
+              <label>
+                Notes
+                <textarea
+                  value={content}
+                  onChange={(event) => setContent(event.target.value)}
+                  rows={5}
+                  placeholder="Paste notes, links, or context…"
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <label>
+                {provider === "github" ? "Repository" : "Page link"}
+                <input
+                  value={repo}
+                  onChange={(event) => setRepo(event.target.value)}
+                  placeholder={
+                    provider === "github"
+                      ? "owner/repository"
+                      : "Notion page URL or page ID"
+                  }
+                  autoFocus
+                />
+              </label>
+              <label>
+                Access token <span className="optional">optional</span>
+                <input
+                  type="password"
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                  placeholder="Only used to connect this source"
+                  autoComplete="off"
+                />
+              </label>
+            </>
+          )}
+          <button className="primary-button" type="submit">
+            Add source
+          </button>
+        </form>
+      )}
+      <GoogleSources onRefresh={async()=>onState(await request<State>("/api/state"))} onError={onError}/>
+      <div className="source-list">
+        {state.sources.length === 0 ? (
+          <Empty
+            icon={Archive}
+            title="No sources connected"
+            text="Add a notebook, repository, or Notion source when you want Oron to use it."
+          />
+        ) : (
+          state.sources.map((source) => (
+            <article className="source-row" key={source.id}>
+              <div className="source-icon">
+                {source.provider === "github" ? (
+                  <Bot size={18} />
+                ) : source.provider === "notion" ? (
+                  <BookOpen size={18} />
+                ) : (
+                  <FilePenLine size={18} />
+                )}
+              </div>
+              <div className="source-detail">
+                <div>
+                  <h2>{source.title}</h2>
+                  <span className={`source-status ${source.status}`}>
+                    {source.status.replaceAll("_", " ")}
+                  </span>
+                </div>
+                {source.url && (
+                  <a href={source.url} target="_blank" rel="noreferrer">
+                    <Link2 size={14} /> {source.url}
+                  </a>
+                )}
+                <small>
+                  {source.updatedAt
+                    ? `Updated ${formatTime(source.updatedAt)}`
+                    : "Not synced yet"}
+                </small>
+              </div>
+              <div className="row-actions">
+                <button
+                  className="secondary-button"
+                  onClick={() => void sync(source.id)}
+                  disabled={busy === source.id}
+                >
+                  {busy === source.id ? (
+                    <LoaderCircle className="spin" size={15} />
+                  ) : (
+                    <RefreshCw size={15} />
+                  )}{" "}
+                  Sync
+                </button>
+                <button
+                  className="icon-button destructive"
+                  onClick={() => void remove(source.id)}
+                  aria-label={`Remove ${source.title}`}
+                >
+                  <Trash2 size={17} />
+                </button>
+              </div>
+            </article>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Drafts({
+  state,
+  onState,
+  onError,
+  onNotice,
+}: {
+  state: State;
+  onState: (s: State) => void;
+  onError: (e: string) => void;
+  onNotice: (s: string) => void;
+}) {
+  const [creating, setCreating] = useState(false);
+  const [selected, setSelected] = useState<Draft | null>(null);
+  const [title, setTitle] = useState("");
+  const [url, setUrl] = useState("");
+  const [fieldsText, setFieldsText] = useState("Full name:\nEmail:");
+  const [saving, setSaving] = useState(false);
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    const fields = fieldsText
+      .split("\n")
+      .map((line) => {
+        const [label, ...value] = line.split(":");
+        return { label: label.trim(), value: value.join(":").trim() };
+      })
+      .filter((field) => field.label);
+    if (!title.trim() || !url.trim()) return;
+    setSaving(true);
+    try {
+      const draft = await request<Draft>("/api/drafts", {
+        method: "POST",
+        body: JSON.stringify({ title, url, fields }),
+      });
+      onState({ ...state, drafts: [draft, ...state.drafts] });
+      setCreating(false);
+      setTitle("");
+      setUrl("");
+      setFieldsText("Full name:\nEmail:");
+      setSelected(draft);
+      onNotice("Draft saved for review.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Draft could not be saved.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const approve = async () => {
+    if (!selected) return;
+    setSaving(true);
+    try {
+      const draft = await request<Draft>(`/api/drafts/${selected.id}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ fields: selected.fields }),
+      });
+      onState({
+        ...state,
+        drafts: state.drafts.map((item) =>
+          item.id === draft.id ? draft : item,
+        ),
+      });
+      setSelected(draft);
+      onNotice(
+        "Draft marked ready to use. Complete the form yourself when ready.",
+      );
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Draft could not be approved.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const remove = async (id: string) => {
+    try {
+      await request(`/api/drafts/${id}`, { method: "DELETE" });
+      onState({
+        ...state,
+        drafts: state.drafts.filter((draft) => draft.id !== id),
+      });
+      setSelected(null);
+      onNotice("Draft removed.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Draft could not be removed.");
+    }
+  };
+  return (
+    <section className="page">
+      <header className="page-header">
+        <div>
+          <p className="eyebrow">Review before you act</p>
+          <h1>Drafts</h1>
+          <p>
+            Prepare form fields here. Oron never submits or purchases on your
+            behalf.
+          </p>
+        </div>
+        <button className="primary-button" onClick={() => setCreating(true)}>
+          <Plus size={17} /> New draft
+        </button>
+      </header>
+      {creating && (
+        <form className="inset-form" onSubmit={create}>
+          <div className="form-head">
+            <h2>New form draft</h2>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setCreating(false)}
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <label>
+            Draft name
+            <input
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="Luma event RSVP"
+              autoFocus
+            />
+          </label>
+          <label>
+            Form URL
+            <input
+              type="url"
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+              placeholder="https://…"
+            />
+          </label>
+          <label>
+            Fields <span className="optional">one per line: Label: value</span>
+            <textarea
+              rows={5}
+              value={fieldsText}
+              onChange={(event) => setFieldsText(event.target.value)}
+            />
+          </label>
+          <button className="primary-button" disabled={saving}>
+            {saving && <LoaderCircle className="spin" size={16} />} Save for
+            review
+          </button>
+        </form>
+      )}
+      <DraftGenerator onCreated={async()=>{onState(await request<State>("/api/state"));onNotice("Draft prepared. Review every answer.");}} onError={onError}/>
+      <div className="draft-layout">
+        <div className="draft-list">
+          {state.drafts.length === 0 ? (
+            <Empty
+              icon={FilePenLine}
+              title="No drafts waiting"
+              text="Create a form draft to review its destination and fields before you use it."
+            />
+          ) : (
+            state.drafts.map((draft) => (
+              <button
+                className={
+                  selected?.id === draft.id ? "draft-row selected" : "draft-row"
+                }
+                key={draft.id}
+                onClick={() =>
+                  setSelected({ ...draft, fields: [...draft.fields] })
+                }
+              >
+                <div>
+                  <span className={`draft-status ${draft.status}`}>
+                    {draft.status.replaceAll("_", " ")}
+                  </span>
+                  <h2>{draft.title}</h2>
+                  <p>{draft.fields.length} fields</p>
+                </div>
+                <ChevronRight size={18} />
+              </button>
+            ))
+          )}
+        </div>
+        {selected && (
+          <article className="draft-editor">
+            <div className="draft-editor-head">
+              <div>
+                <span className={`draft-status ${selected.status}`}>
+                  {selected.status.replaceAll("_", " ")}
+                </span>
+                <h2>{selected.title}</h2>
+                <a href={selected.url} target="_blank" rel="noreferrer">
+                  <Globe2 size={15} /> Open form
+                </a>
+              </div>
+              <button
+                className="icon-button destructive"
+                onClick={() => void remove(selected.id)}
+                aria-label="Remove draft"
+              >
+                <Trash2 size={17} />
+              </button>
+            </div>
+            <p className="review-note">
+              <ShieldCheck size={16} /> Review every field. Approval only makes
+              this a handoff; it does not submit the form.
+            </p>
+            <div className="field-editor">
+              {selected.fields.map((field, index) => (
+                <label key={`${field.label}-${index}`}>
+                  {field.label}
+                  <input
+                    value={field.value}
+                    onChange={(event) => {
+                      const next = {
+                        ...selected,
+                        status: "draft",
+                        fields: selected.fields.map((item, i) =>
+                          i === index
+                            ? { ...item, value: event.target.value }
+                            : item,
+                        ),
+                      };
+                      setSelected(next);
+                      onState({
+                        ...state,
+                        drafts: state.drafts.map((item) =>
+                          item.id === next.id ? next : item,
+                        ),
+                      });
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+            <button
+              className="primary-button"
+              onClick={() => void approve()}
+              disabled={selected.status === "ready_to_use" || saving}
+            >
+              {saving && <LoaderCircle className="spin" size={16} />}
+              {selected.status === "ready_to_use"
+                ? "Ready to use"
+                : "Approve handoff"}
+            </button>
+          </article>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Settings({
+  state,
+  onState,
+  onError,
+  onNotice,
+}: {
+  state: State;
+  onState: (s: State) => void;
+  onError: (e: string) => void;
+  onNotice: (s: string) => void;
+}) {
+  const [briefTime, setBriefTime] = useState(
+    state.settings.briefTime || "08:00",
+  );
+  const [telegramToken, setTelegramToken] = useState("");
+  const [githubToken, setGithubToken] = useState("");
+  const [notionToken, setNotionToken] = useState("");
+  const [link, setLink] = useState<{
+    code: string;
+    username?: string;
+    expiresAt: string;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await request<{ ok: true }>("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          telegramToken: telegramToken || undefined,
+          githubToken: githubToken || undefined,
+          notionToken: notionToken || undefined,
+          briefTime,
+        }),
+      });
+      const refreshed = await request<State>("/api/state");
+      onState(refreshed);
+      setBriefTime(refreshed.settings.briefTime || "08:00");
+      setTelegramToken("");
+      setGithubToken("");
+      setNotionToken("");
+      onNotice("Settings updated.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Settings could not be saved.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const linkTelegram = async () => {
+    try {
+      setLink(await request("/api/telegram/link", { method: "POST" }));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Telegram could not be linked.");
+    }
+  };
+  const poll = async () => {
+    try {
+      const result = await request<{ processed: number }>(
+        "/api/telegram/poll",
+        { method: "POST" },
+      );
+      const refreshed = await request<State>("/api/state");
+      onState(refreshed);
+      if (refreshed.settings.telegramLinked) setLink(null);
+      onNotice(
+        refreshed.settings.telegramLinked
+          ? "Telegram is linked."
+          : result.processed
+            ? "Telegram updated, but the link is still waiting."
+            : "No new Telegram link found yet.",
+      );
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Unable to check Telegram.");
+    }
+  };
+  const download = async () => {
+    try {
+      const response = await fetch("/api/export");
+      if (!response.ok) throw new Error("Export could not be created.");
+      const blob = await response.blob();
+      const href = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = "oron-export.md";
+      anchor.click();
+      URL.revokeObjectURL(href);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Export could not be created.");
+    }
+  };
+  return (
+    <section className="page settings-page">
+      <header className="page-header">
+        <div>
+          <p className="eyebrow">Control and connections</p>
+          <h1>Settings</h1>
+          <p>
+            Connections and tokens stay server-side and can be changed here.
+          </p>
+        </div>
+        <button className="secondary-button" onClick={() => void download()}>
+          <ArrowDownToLine size={16} /> Export data
+        </button>
+      </header>
+      <GoogleConnection settings={state.settings} onRefresh={async()=>onState(await request<State>("/api/state"))} onError={onError}/>
+      <form onSubmit={save} className="settings-form">
+        <section className="settings-card">
+          <div className="settings-title">
+            <Bell size={19} />
+            <div>
+              <h2>Morning brief</h2>
+              <p>
+                Set your preferred brief time. Automatic delivery is not enabled
+                yet.
+              </p>
+            </div>
+          </div>
+          <label>
+            Time
+            <input
+              type="time"
+              value={briefTime}
+              onChange={(event) => setBriefTime(event.target.value)}
+            />
+          </label>
+        </section>
+        <section className="settings-card">
+          <div className="settings-title">
+            <MessageCircle size={19} />
+            <div>
+              <h2>Telegram</h2>
+              <p>
+                {state.settings.telegramLinked
+                  ? `Linked${state.settings.telegramUsername ? ` as ${state.settings.telegramUsername}` : ""}`
+                  : "Not linked"}
+              </p>
+            </div>
+            <StatusDot
+              active={state.settings.telegramLinked}
+              label={state.settings.telegramLinked ? "Linked" : "Not linked"}
+            />
+          </div>
+          {!state.settings.telegramLinked && (
+            <div className="telegram-link">
+              {link ? (
+                <>
+                  <p>
+                    Open Telegram before the link expires{" "}
+                    {formatTime(link.expiresAt)}. If the link does not open,
+                    send <strong>/start {link.code}</strong> to{" "}
+                    {link.username
+                      ? `@${link.username.replace(/^@/, "")}`
+                      : "your Oron bot"}
+                    .
+                  </p>
+                  {link.username ? (
+                    <a
+                      className="secondary-button"
+                      href={`https://t.me/${encodeURIComponent(link.username.replace(/^@/, ""))}?start=${encodeURIComponent(link.code)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <Link2 size={15} /> Open Telegram
+                    </a>
+                  ) : (
+                    <code>/start {link.code}</code>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => void poll()}
+                  >
+                    <RefreshCw size={15} /> Check link
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => void linkTelegram()}
+                >
+                  <Link2 size={15} /> Get link code
+                </button>
+              )}
+            </div>
+          )}
+          <label>
+            Bot token{" "}
+            <span className="optional">
+              {state.settings.hasTelegramToken
+                ? "configured — leave blank to keep"
+                : "required to enable"}
+            </span>
+            <input
+              type="password"
+              value={telegramToken}
+              onChange={(event) => setTelegramToken(event.target.value)}
+              placeholder="Telegram bot token"
+              autoComplete="new-password"
+            />
+          </label>
+        </section>
+        <section className="settings-card">
+          <div className="settings-title">
+            <KeyIcon />
+            <div>
+              <h2>Source access</h2>
+              <p>Optional direct connections for GitHub and Notion.</p>
+            </div>
+          </div>
+          <label>
+            GitHub token{" "}
+            <input
+              type="password"
+              value={githubToken}
+              onChange={(event) => setGithubToken(event.target.value)}
+              placeholder="Leave blank to keep current access"
+              autoComplete="new-password"
+            />
+          </label>
+          <label>
+            Notion token{" "}
+            <input
+              type="password"
+              value={notionToken}
+              onChange={(event) => setNotionToken(event.target.value)}
+              placeholder="Leave blank to keep current access"
+              autoComplete="new-password"
+            />
+          </label>
+        </section>
+        <section className="settings-card model-card">
+          <div className="settings-title">
+            <Sparkles size={19} />
+            <div>
+              <h2>Models</h2>
+              <p>Routing is set by your workspace policy.</p>
+            </div>
+          </div>
+          <dl>
+            <div>
+              <dt>Fast tasks</dt>
+              <dd>{state.settings.models.fast}</dd>
+            </div>
+            <div>
+              <dt>Default</dt>
+              <dd>{state.settings.models.default}</dd>
+            </div>
+          </dl>
+        </section>
+        <button
+          className="primary-button save-settings"
+          type="submit"
+          disabled={saving}
+        >
+          {saving && <LoaderCircle className="spin" size={16} />} Save settings
+        </button>
+      </form>
+    </section>
+  );
+}
+
+function KeyIcon() {
+  return <ShieldCheck size={19} />;
+}
+function Empty({
+  icon: Icon,
+  title,
+  text,
+}: {
+  icon: typeof Archive;
+  title: string;
+  text: string;
+}) {
+  return (
+    <div className="empty-panel">
+      <Icon size={23} />
+      <h2>{title}</h2>
+      <p>{text}</p>
+    </div>
+  );
+}

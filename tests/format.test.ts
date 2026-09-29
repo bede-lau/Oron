@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizeAssistantReply,
+  plainTextFallback,
+  renderAssistantReply,
+  splitTelegram,
+  type RenderedReply
+} from '../lib/oron/format.ts';
+
+const valid = {
+  summary: 'The answer is ready.',
+  sections: [{ title: 'Next steps', items: ['Review it', 'Send it'] }],
+  sources: [{ title: 'Official guidance', url: 'https://example.com/guide?a=1&b=2' }],
+  followUp: null
+};
+
+test('normalizes valid object and valid JSON input', () => {
+  assert.deepEqual(normalizeAssistantReply(valid), valid);
+  assert.deepEqual(normalizeAssistantReply(JSON.stringify(valid)), valid);
+});
+
+test('rejects empty, malformed JSON, and invalid schema', () => {
+  for (const value of ['', '{', null, {}, { ...valid, followUp: 1 }, { ...valid, extra: true }]) {
+    assert.throws(() => normalizeAssistantReply(value));
+  }
+});
+
+test('keeps markup-looking text literal and renders source as link entity', () => {
+  const input = { ...valid, summary: '<b>Literal</b> & **text**', sources: [{ title: 'Read <this>', url: 'https://example.com/' }] };
+  const rendered = renderAssistantReply(input);
+  assert.match(rendered.text, /<b>Literal<\/b> & \*\*text\*\*/);
+  assert.equal(plainTextFallback(rendered), rendered.text);
+  assert.deepEqual(rendered.entities.filter(e => e.type === 'text_link'), [
+    { type: 'text_link', offset: rendered.text.indexOf('Read <this>'), length: 'Read <this>'.length, url: 'https://example.com/' }
+  ]);
+});
+
+test('rejects hostile or malformed URLs', () => {
+  for (const url of ['javascript:alert(1)', 'data:text/html,x', '//example.com', 'https://user:pass@example.com', 'http://']) {
+    assert.throws(() => normalizeAssistantReply({ ...valid, sources: [{ title: 'x', url }] }));
+  }
+});
+
+test('bounds oversized content and collection sizes naturally', () => {
+  const normalized = normalizeAssistantReply({
+    summary: 'a'.repeat(5000),
+    sections: Array.from({ length: 10 }, (_, i) => ({ title: `Section ${i}`, items: Array(10).fill('b'.repeat(1000)) })),
+    sources: Array.from({ length: 10 }, (_, i) => ({ title: `S${i}`, url: 'https://example.com/' })),
+    followUp: 'c'.repeat(1000)
+  });
+  assert.ok(normalized.summary.length <= 420);
+  assert.equal(normalized.sections.length, 4);
+  assert.equal(normalized.sections[0].items.length, 5);
+  assert.equal(normalized.sources.length, 5);
+  const rendered = renderAssistantReply(normalized);
+  assert.ok(rendered.text.length <= 1000);
+  assert.ok(rendered.text.endsWith('…'));
+  assertEntitiesValid(rendered);
+});
+
+test('splits long text on safe boundaries and rebases entity offsets', () => {
+  const text = `${'a'.repeat(20)}\n\n${'👩🏽‍💻'.repeat(15)}\n\n${'z'.repeat(20)}`;
+  const linkStart = text.indexOf('👩');
+  const message: RenderedReply = {
+    text,
+    entities: [{ type: 'text_link', offset: linkStart, length: '👩🏽‍💻'.repeat(15).length, url: 'https://example.com' }]
+  };
+  const chunks = splitTelegram(message, 35);
+  assert.ok(chunks.length > 1);
+  assert.equal(chunks.map(chunk => chunk.text).join(''), text);
+  for (const chunk of chunks) {
+    assert.ok(chunk.text.length <= 35);
+    assertEntitiesValid(chunk);
+    for (const g of Array.from(chunk.text)) assert.ok(g.length === 1 || g.length === 2);
+  }
+  const allLinkedUnits = chunks.reduce((n, c) => n + c.entities.reduce((m, e) => m + e.length, 0), 0);
+  assert.equal(allLinkedUnits, message.entities[0].length);
+  assert.throws(() => splitTelegram({ text: 'short', entities: [{ type: 'bold', offset: 4, length: 2 }] }));
+});
+
+test('preserves UTF-16 entity ranges around non-BMP emoji', () => {
+  const rendered = renderAssistantReply({ ...valid, summary: 'Hi 👋🏽', sections: [{ title: 'Ready', items: [] }] });
+  const heading = rendered.entities.find(e => e.type === 'bold');
+  assert.ok(heading);
+  assert.equal(rendered.text.slice(heading.offset, heading.offset + heading.length), 'Ready');
+  assertEntitiesValid(rendered);
+});
+
+function assertEntitiesValid(message: RenderedReply): void {
+  for (const entity of message.entities) {
+    assert.ok(entity.offset >= 0);
+    assert.ok(entity.length > 0);
+    assert.ok(entity.offset + entity.length <= message.text.length);
+    if (entity.type === 'text_link') assert.ok(entity.url?.startsWith('https://') || entity.url?.startsWith('http://'));
+  }
+}

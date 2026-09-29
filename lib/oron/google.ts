@@ -1,0 +1,29 @@
+import {settings,saveSettings,seal,unseal,keySet,keyGet,db,runtime} from './store';
+import {HttpError} from './auth';
+const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
+async function client(owner:string){const s=await settings(owner);return {id:runtime().GOOGLE_CLIENT_ID||s.googleClientId,secret:runtime().GOOGLE_CLIENT_SECRET||await unseal(s.googleClientSecret,owner)};}
+export async function googleStart(owner:string,origin:string){
+ const c=await client(owner);if(!c.id||!c.secret)throw new HttpError(409,'Add your Google OAuth client ID and secret in Settings first.');
+ const state=random();const verifier=random()+random();const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));const challenge=btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+ const canonical=runtime().SITE_ORIGIN;if(!canonical||new URL(canonical).protocol!=='https:')throw new HttpError(503,'The Google callback needs the published Site address.');const redirect=new URL('/api/google/callback',canonical).href;
+ await keySet('google-oauth:'+owner,JSON.stringify({state,verifier,redirect,expiresAt:Date.now()+10*60*1000}));
+ const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');url.search=new URLSearchParams({client_id:c.id,redirect_uri:redirect,response_type:'code',scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly',access_type:'offline',prompt:'consent',state,code_challenge:challenge,code_challenge_method:'S256'}).toString();return {url:url.href};
+}
+export async function googleCallback(owner:string,url:URL){
+ const raw=await keyGet('google-oauth:'+owner);const data=raw?JSON.parse(raw):null;
+ if(!data||data.expiresAt<Date.now()||data.state!==url.searchParams.get('state'))throw new HttpError(400,'The Google connection expired. Please connect again.');
+ const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind('google-oauth:'+owner,raw).run();if(!consumed.meta.changes)throw new HttpError(400,'That connection link has already been used.');
+ if(url.searchParams.has('error'))throw new HttpError(400,'Google access was not granted.');
+ const code=url.searchParams.get('code');if(!code)throw new HttpError(400,'Google did not return an authorization code.');
+ const c=await client(owner);const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:c.id,client_secret:c.secret,code,code_verifier:data.verifier,redirect_uri:data.redirect,grant_type:'authorization_code'}),redirect:'error',signal:AbortSignal.timeout(15000)});
+ const tokens=await r.json() as Record<string,any>;if(!r.ok||!tokens.access_token)throw new HttpError(502,'Google could not complete the connection. Please try again.');
+ const s=await settings(owner);await saveSettings(owner,{...s,googleAccessToken:await seal(tokens.access_token,owner),googleRefreshToken:tokens.refresh_token?await seal(tokens.refresh_token,owner):s.googleRefreshToken,googleExpires:Date.now()+(tokens.expires_in||3600)*1000});
+}
+export async function googleToken(owner:string){
+ const s=await settings(owner);if(!s.googleAccessToken)throw new HttpError(409,'Connect Google in Settings first.');
+ if(s.googleExpires>Date.now()+60000)return unseal(s.googleAccessToken,owner);
+ if(!s.googleRefreshToken)throw new HttpError(401,'Reconnect Google to refresh access.');
+ const c=await client(owner);const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:c.id,client_secret:c.secret,refresh_token:await unseal(s.googleRefreshToken,owner),grant_type:'refresh_token'}),redirect:'error',signal:AbortSignal.timeout(15000)});
+ const tokens=await r.json() as Record<string,any>;if(!r.ok||!tokens.access_token)throw new HttpError(401,'Google access expired. Reconnect in Settings.');
+ await saveSettings(owner,{...s,googleAccessToken:await seal(tokens.access_token,owner),googleExpires:Date.now()+(tokens.expires_in||3600)*1000});return tokens.access_token as string;
+}
