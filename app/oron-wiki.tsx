@@ -252,11 +252,12 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
   const unreviewed = pages.filter((p) => !p.reviewed).length;
 
   return (
-    <section className="wiki-section">
+    <section className="wiki-section editorial-wiki" aria-labelledby="wiki-title">
       <div className="section-head">
         <div>
+          <p className="section-kicker">Reference desk</p>
           <h2>
-            <BookOpen size={18} aria-hidden="true" /> Knowledge wiki
+            <BookOpen size={18} aria-hidden="true" /> <span id="wiki-title">Knowledge wiki</span>
           </h2>
           <p>
             Compile your sources into linked notes. New notes stay unused until
@@ -329,7 +330,7 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
         </div>
       ) : (
         <>
-          <div className="wiki-list">
+          <div className="wiki-list" aria-label="Compiled notes">
             {pages.map((p) => (
               <button
                 className="wiki-row"
@@ -381,7 +382,7 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
       )}
 
       {selected && (
-        <div className="inset-form" role="region" aria-labelledby="wiki-review-title">
+        <div className="inset-form wiki-review-card" role="region" aria-labelledby="wiki-review-title">
           <div className="form-head">
             <h2 id="wiki-review-title">Review note</h2>
             <button

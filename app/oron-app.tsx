@@ -4,9 +4,9 @@ import {
   Archive,
   ArrowDown,
   ArrowDownToLine,
+  ArrowUp,
   Bell,
   BookOpen,
-  Bot,
   Check,
   ChevronRight,
   CircleAlert,
@@ -25,11 +25,9 @@ import {
   Palette,
   Plus,
   RefreshCw,
-  Send,
   Settings2,
   ShieldCheck,
   ShoppingBag,
-  Sparkles,
   Sun,
   Trash2,
   X,
@@ -99,7 +97,7 @@ type State = {
 
 const nav: { id: Page; label: string; short: string; icon: typeof MessageCircle }[] = [
   { id: "chat", label: "Chat", short: "Chat", icon: MessageCircle },
-  { id: "brief", label: "Morning brief", short: "Brief", icon: Sparkles },
+  { id: "brief", label: "Morning brief", short: "Brief", icon: Sun },
   { id: "drafts", label: "Drafts", short: "Drafts", icon: FilePenLine },
   { id: "memory", label: "Memory", short: "Memory", icon: BookOpen },
   { id: "sources", label: "Sources", short: "Sources", icon: Archive },
@@ -429,7 +427,7 @@ export default function OronApp() {
       <aside className="sidebar" aria-label="Oron navigation">
         <div className="brand">
           <span className="brand-mark">
-            <Bot size={18} aria-hidden="true" />
+            <span aria-hidden="true">O</span>
           </span>
           <div><span>Oron</span><small>Personal workspace</small></div>
         </div>
@@ -585,12 +583,19 @@ function Chat({
     if (followBottom.current) bottomRef.current?.scrollIntoView({ block: "end" });
   }, [localMessages]);
 
-  /* Grows the field with its content instead of scrolling inside one row. */
+  /* One row at rest; the field grows only when typed content wraps. */
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
+    const fit = () => {
+      el.style.height = "0px";
+      const height = Math.max(42, Math.min(el.scrollHeight, 168));
+      el.style.height = `${height}px`;
+      el.style.overflowY = el.scrollHeight > 168 ? "auto" : "hidden";
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
   }, [message]);
 
   const jumpToBottom = () => {
@@ -681,7 +686,6 @@ function Chat({
     <section className="chat-page">
       <header className="chat-head">
         <h1>
-          <MessageCircle size={17} aria-hidden="true" />
           Chat
           {!empty && (
             <span className="chat-head-meta">
@@ -733,16 +737,15 @@ function Chat({
           <div className={`conversation-inner ${empty ? "is-empty" : ""}`}>
             {empty && (
               <div className="empty-chat">
-                <div className="welcome-label"><span className="brand-mark"><Bot size={24} aria-hidden="true" /></span><span>Your personal assistant</span></div>
                 <h2>What’s on your mind{state.user.name ? `, ${state.user.name.split(" ")[0]}` : ""}?</h2>
-                <p>A question, a plan, a little less on your plate.<br />Start here. We’ll work through it together.</p>
+                <p>Find clarity, make a plan, or bring a few ideas together.</p>
                 <div className="suggestions">
                   <button
                     onClick={() =>
                       applySuggestion("What needs my attention today?")
                     }
                   >
-                    <Sparkles size={20} aria-hidden="true" /><strong>Find my focus</strong><span>What needs my attention today?</span>
+                    <Clock3 size={20} aria-hidden="true" /><strong>Find my focus</strong><span>What needs my attention today?</span>
                   </button>
                   <button
                     onClick={() =>
@@ -786,7 +789,7 @@ function Chat({
                     {item.role === "user" ? (
                       state.user.name.slice(0, 1).toUpperCase()
                     ) : (
-                      <Bot size={15} />
+                      <span>O</span>
                     )}
                   </div>
                   <div className="message-content">
@@ -813,7 +816,7 @@ function Chat({
             {sending && (
               <article className="message from-oron">
                 <div className="message-avatar" aria-hidden="true">
-                  <Bot size={15} />
+                  <span>O</span>
                 </div>
                 <div
                   className="thinking"
@@ -842,12 +845,12 @@ function Chat({
 
       <div className="composer-wrap">
         <form className="composer" onSubmit={send} aria-busy={sending}>
-          {!!state.sources.length && (
+          {state.sources.length ? (
             <details className="source-picker">
-              <summary>
+              <summary aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}>
                 <ChevronRight size={13} aria-hidden="true" />
-                {sourceIds.length} of {state.sources.length} source
-                {state.sources.length === 1 ? "" : "s"} in use
+                <span>Sources</span>
+                <strong>{sourceIds.length}/{state.sources.length}</strong>
               </summary>
               <div>
                 {state.sources.map((source) => (
@@ -869,6 +872,10 @@ function Chat({
                 ))}
               </div>
             </details>
+          ) : (
+            <button type="button" className="composer-source-link" onClick={() => onNavigate("sources")} aria-label="Add a source">
+              <Plus size={17} aria-hidden="true" /><span>Source</span>
+            </button>
           )}
           <textarea
             ref={textareaRef}
@@ -876,34 +883,32 @@ function Chat({
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Ask Oron anything…"
+            placeholder="Ask Oron…"
             rows={1}
             readOnly={sending}
             aria-describedby="composer-help"
           />
+          <span className="visually-hidden" id="composer-help">Enter to send. Shift Enter for a new line.</span>
           <div className="composer-actions">
             <button
               type="button"
               className={web ? "web-toggle on" : "web-toggle"}
+              aria-label="Web search"
               aria-pressed={web}
               onClick={() => setWeb((value) => !value)}
             >
-              <Globe2 size={14} aria-hidden="true" /> Web {web ? "on" : "auto"}
+              <Globe2 size={16} aria-hidden="true" /><span>Web</span>
             </button>
-            <span className="composer-hint" id="composer-help">
-              Enter to send · Shift Enter for a new line
-            </span>
             <button
               className="send-button"
               type="submit"
               disabled={!message.trim() || sending}
               aria-label={sending ? "Sending message" : "Send message"}
             >
-              {sending ? <Spinner /> : <Send size={16} aria-hidden="true" />}
+              {sending ? <Spinner /> : <ArrowUp size={18} aria-hidden="true" />}
             </button>
           </div>
         </form>
-        <p className="composer-caption">{sending ? "Oron is preparing your answer…" : "Oron can make mistakes. Review important details."}</p>
       </div>
     </section>
   );
@@ -942,7 +947,7 @@ function Brief({
       onClick={() => void createBrief()}
       disabled={loading}
     >
-      {loading ? <Spinner /> : <Sparkles size={16} aria-hidden="true" />}
+      {loading ? <Spinner /> : <Sun size={16} aria-hidden="true" />}
       {loading ? "Preparing…" : label}
     </button>
   );

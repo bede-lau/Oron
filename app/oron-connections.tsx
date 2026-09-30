@@ -4,10 +4,10 @@ import { useState, type FormEvent } from "react";
 import {
   ChevronRight,
   FileText,
+  FilePenLine,
   Link2,
   LoaderCircle,
   Mail,
-  Sparkles,
 } from "lucide-react";
 
 type GoogleSettings = {
@@ -112,7 +112,7 @@ export function GoogleConnection({
       : `${window.location.origin}/api/google/callback`;
 
   return (
-    <section className="settings-card" aria-labelledby="google-connection-title" onKeyDown={(event) => {
+    <section className="settings-card connection-card" aria-labelledby="google-connection-title" onKeyDown={(event) => {
       // Credentials have their own save action inside the larger settings form.
       if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
         event.preventDefault();
@@ -305,10 +305,15 @@ export function GoogleSources({
   }
 
   return (
-    <section className="settings-card" aria-labelledby="google-sources-title">
+    <section
+      className="settings-card source-import-card"
+      aria-labelledby="google-sources-title"
+      aria-busy={busy !== null}
+    >
       <div className="settings-title">
         <Mail size={19} aria-hidden="true" />
         <div>
+          <p className="section-kicker">Source desk</p>
           <h2 id="google-sources-title">Import from Google</h2>
           <p>
             {connected === false
@@ -359,7 +364,7 @@ export function GoogleSources({
         </div>
       )}
       {status && (
-        <p className="inline-alert is-notice" role="status">
+        <p className="inline-alert is-notice" role="status" aria-live="polite">
           {status}
         </p>
       )}
@@ -408,13 +413,19 @@ export function DraftGenerator({
   }
 
   return (
-    <form className="settings-card" onSubmit={suggestDraft}>
+    <form
+      className="settings-card draft-generator"
+      onSubmit={suggestDraft}
+      aria-labelledby="draft-generator-title"
+      aria-busy={busy}
+    >
       <div className="settings-title">
-        <Sparkles size={19} aria-hidden="true" />
+        <FilePenLine size={19} aria-hidden="true" />
         <div>
-          <h2>Draft from a form link</h2>
+          <p className="section-kicker">Draft desk</p>
+          <h2 id="draft-generator-title">Prepare a form draft</h2>
           <p>
-            Paste the form and Oron prepares answers from your memory and
+            Paste a form link and Oron prepares answers from your memory and
             sources. Nothing is submitted.
           </p>
         </div>
@@ -454,7 +465,7 @@ export function DraftGenerator({
           className={`primary-button${busy ? " is-busy" : ""}`}
           disabled={busy || !url.trim()}
         >
-          {busy ? <Spinner /> : <Sparkles size={15} aria-hidden="true" />}
+          {busy ? <Spinner /> : <FilePenLine size={15} aria-hidden="true" />}
           {busy ? "Preparing review draft…" : "Prepare review draft"}
         </button>
       </div>
