@@ -26,18 +26,22 @@ The neutral canvas and theme-aware navigation rail hold the UI together. Aurora,
 
 ## Pages
 
-- **Chat** is a fixed-height conversation surface with an independently scrolling transcript and pinned composer. The empty state offers eight compact starters and searchable prompt discovery. Selecting a starter inserts text into the composer and focuses it; it does not send automatically. [oron-app.tsx](app/oron-app.tsx:140) [oron-app.tsx](app/oron-app.tsx:781)
+- **Chat** is a fixed-height conversation surface with an independently scrolling transcript and pinned composer. History reopens saved conversations, New chat creates an independent thread, and deletion removes only the selected chat after confirmation. The empty state offers eight compact starters and searchable prompt discovery. Selecting a starter inserts text into the composer and focuses it; it does not send automatically. [oron-app.tsx](app/oron-app.tsx:140) [oron-app.tsx](app/oron-app.tsx:736)
 - **Morning brief** uses a dated, on-demand overview with source/memory context and a generated reading state. It does not claim automated delivery. [oron-app.tsx](app/oron-app.tsx:952)
 - **Drafts** is a creation and review desk: a queue selects a field editor, and approval remains an explicit manual-handoff state. [oron-app.tsx](app/oron-app.tsx:1480)
 - **Memory** separates editable profile memory from compiled knowledge wiki through the RubberSegment switch. [oron-app.tsx](app/oron-app.tsx:1026) [oron-wiki.tsx](app/oron-wiki.tsx:1)
 - **Sources** provides source creation, connection/import controls, a provider-grouped REUI browser, and operational source rows. [oron-app.tsx](app/oron-app.tsx:1198) [oron-app.tsx](app/oron-app.tsx:1385)
-- **Settings** is a compact workbench with Appearance, Delivery, Connections, and Models groups; the save state remains visible at the end of the form. [oron-app.tsx](app/oron-app.tsx:1818)
+- **Settings** is a compact workbench with Appearance, Delivery, Connections, and Models groups. An ordinary footer shows the save action only while settings have unsaved changes. [oron-app.tsx](app/oron-app.tsx:2200)
 
 ## Composer behavior
 
-At rest, the composer uses a visible animated prompt hint instead of a static placeholder. It cycles through concrete starting prompts by typing and deleting characters; it pauses while the composer is focused, when the page is inactive, during send, in a hidden tab, and whenever reduced motion is requested. The actual textarea remains empty and is labelled `Message Oron`; the visible caption explains that a user can choose a starter or type their own question, plus Enter and Shift+Enter behavior. [oron-app.tsx](app/oron-app.tsx:902) [oron-app.tsx](app/oron-app.tsx:923) [oron-motion.tsx](app/oron-motion.tsx:52)
+The typing/deleting prompt hint runs only in a conversation with no messages. Populated chats show the static hint “Ask Oron anything…”. Animation pauses while the composer is focused, when the page is inactive, during loading or send, in a hidden tab, and whenever reduced motion is requested. The actual textarea remains empty and is labelled `Message Oron`; the visible caption explains Enter and Shift+Enter behavior. [oron-app.tsx](app/oron-app.tsx:990) [oron-motion.tsx](app/oron-motion.tsx:52)
 
 The field expands from 38px to 168px only as typed content wraps. Enter sends, Shift+Enter adds a line, and the send action is unavailable for blank content or while sending. [oron-app.tsx](app/oron-app.tsx:693) [oron-app.tsx](app/oron-app.tsx:774) [oron-app.tsx](app/oron-app.tsx:939)
+
+## Conversation storage
+
+Each conversation and its messages are owner-scoped records. Existing messages migrate atomically into “Earlier conversation” without truncation. Cursor pagination keeps older chats and messages accessible; the model reads only the current thread's latest messages. Telegram and brief requests retain a separate stable default stream. Deleting a conversation removes its messages while preserving sources and memory, and an answer that finishes after deletion cannot recreate it. [conversations.ts](lib/oron/conversations.ts:1)
 
 ## Motion and accessibility
 

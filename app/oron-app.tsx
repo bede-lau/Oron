@@ -21,7 +21,7 @@ import {
   CircleAlert,
   Clock3,
   Cpu,
-  Eraser,
+  History,
   FilePenLine,
   GitBranch,
   Globe2,
@@ -50,6 +50,7 @@ import {
   KeyboardEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -75,6 +76,8 @@ import StatusMark from "@/components/react-bits/StatusMark";
 const RubberSegment = lazy(() => import("@/components/react-bits/RubberSegment"));
 const SourceBrowser = lazy(() => import("./oron-source-browser"));
 import { IconStack } from "@/components/reui/icon-stack";
+
+import type { Conversation } from "@/lib/oron/conversations";
 
 type Page = "chat" | "brief" | "drafts" | "memory" | "sources" | "settings";
 type Theme = "system" | "light" | "dark";
@@ -103,6 +106,7 @@ type Message = {
   role: string;
   content: string | Reply;
   createdAt?: string | number;
+  conversationId?: string;
 };
 type Reply = {
   summary: string;
@@ -113,6 +117,10 @@ type Reply = {
 type State = {
   user: { name: string };
   messages: Message[];
+  conversations: Conversation[];
+  activeConversationId: string | null;
+  conversationCursor: string | null;
+  olderCursor: string | null;
   memories: Memory[];
   sources: Source[];
   drafts: Draft[];
@@ -663,7 +671,13 @@ function Chat({
   const [message, setMessage] = useState("");
   const [web, setWeb] = useState(false);
   const [sending, setSending] = useState(false);
-  const [clearing, setClearing] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [conversationBusy, setConversationBusy] = useState(false);
+  const [olderBusy, setOlderBusy] = useState(false);
+  const drafts = useRef(new Map<string, string>());
+  const scrollBefore = useRef<{ height: number; top: number } | null>(null);
+  const currentConversation = state.conversations.find(chat => chat.id === state.activeConversationId);
   const [composerFocused, setComposerFocused] = useState(false);
   const [promptSearchOpen, setPromptSearchOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
@@ -684,9 +698,17 @@ function Chat({
     setSourceIds((ids) => [...new Set([...ids.filter((id) => ready.includes(id)), ...added])]);
     previousReadySources.current = ready;
   }, [state.sources]);
-  useEffect(() => {
-    if (followBottom.current) bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [localMessages]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !active) return;
+    if (localMessages.length === 0) {
+      el.scrollTop = 0;
+      scrollBefore.current = null;
+    } else if (scrollBefore.current) {
+      el.scrollTop = scrollBefore.current.top + el.scrollHeight - scrollBefore.current.height;
+      scrollBefore.current = null;
+    } else if (followBottom.current) el.scrollTop = el.scrollHeight;
+  }, [localMessages, active]);
 
   /* One row at rest; the field grows only when typed content wraps. */
   useEffect(() => {
@@ -706,69 +728,123 @@ function Chat({
   const jumpToBottom = () => {
     followBottom.current = true;
     setAtBottom(true);
-    bottomRef.current?.scrollIntoView({ block: "end", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   };
 
+  const rememberDraft = () => drafts.current.set(state.activeConversationId || "landing", message);
+  const selectConversation = async (id: string) => {
+    if (sending || conversationBusy || olderBusy) return;
+    rememberDraft();
+    setConversationBusy(true);
+    try {
+      const thread = await request<{ conversation: Conversation; messages: Message[]; olderCursor: string | null }>(`/api/conversations/${encodeURIComponent(id)}`);
+      followBottom.current = true;
+      setAtBottom(true);
+      setLocalMessages(thread.messages);
+      setMessage(drafts.current.get(id) || "");
+      onState(current => ({ ...current, activeConversationId: id, messages: thread.messages, olderCursor: thread.olderCursor }));
+      setHistoryOpen(false);
+    } catch (e) { onError(e instanceof Error ? e.message : "This chat could not be opened."); }
+    finally { setConversationBusy(false); }
+  };
+  const newConversation = async () => {
+    if (sending || conversationBusy || olderBusy) return;
+    rememberDraft();
+    setConversationBusy(true);
+    try {
+      const chat = await request<Conversation>("/api/conversations", { method: "POST", body: "{}" });
+      followBottom.current = true;
+      setAtBottom(true);
+      setLocalMessages([]);
+      setMessage("");
+      setHistoryOpen(false);
+      onState(current => ({ ...current, conversations: [chat, ...current.conversations], activeConversationId: chat.id, messages: [], olderCursor: null }));
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    } catch (e) { onError(e instanceof Error ? e.message : "A new chat could not be created."); }
+    finally { setConversationBusy(false); }
+  };
+  const deleteConversation = async (chat: Conversation) => {
+    if (sending || conversationBusy || olderBusy || !(await confirm(`Delete “${chat.title}” and its messages? Saved memory and sources are kept.`))) return;
+    setConversationBusy(true);
+    try {
+      await request(`/api/conversations/${encodeURIComponent(chat.id)}`, { method: "DELETE" });
+      drafts.current.delete(chat.id);
+      const remaining = state.conversations.filter(item => item.id !== chat.id);
+      if (state.activeConversationId === chat.id) {
+        const next = remaining[0];
+        followBottom.current = true;
+        setAtBottom(true);
+        setLocalMessages([]);
+        setMessage("");
+        onState(current => ({ ...current, conversations: current.conversations.filter(item => item.id !== chat.id), activeConversationId: null, messages: [], olderCursor: null }));
+        onNotice("Chat deleted.");
+        if (next) {
+          try {
+            const thread = await request<{ messages: Message[]; olderCursor: string | null }>(`/api/conversations/${encodeURIComponent(next.id)}`);
+            setLocalMessages(thread.messages);
+            setMessage(drafts.current.get(next.id) || "");
+            onState(current => ({ ...current, activeConversationId: next.id, messages: thread.messages, olderCursor: thread.olderCursor }));
+          } catch { onError("Chat deleted. The next chat could not be opened; choose a chat from History."); }
+        }
+      } else onState(current => ({ ...current, conversations: current.conversations.filter(item => item.id !== chat.id) }));
+      if (state.activeConversationId !== chat.id) onNotice("Chat deleted.");
+    } catch (e) { onError(e instanceof Error ? e.message : "This chat could not be deleted."); }
+    finally { setConversationBusy(false); }
+  };
+  const loadChats = async () => {
+    if (!state.conversationCursor || conversationBusy) return;
+    setConversationBusy(true);
+    try {
+      const page = await request<{ conversations: Conversation[]; nextCursor: string | null }>(`/api/conversations?cursor=${encodeURIComponent(state.conversationCursor)}`);
+      onState(current => ({ ...current, conversations: [...current.conversations, ...page.conversations.filter(chat => !current.conversations.some(item => item.id === chat.id))], conversationCursor: page.nextCursor }));
+    } catch (e) { onError(e instanceof Error ? e.message : "Older chats could not be loaded."); }
+    finally { setConversationBusy(false); }
+  };
+  const loadMessages = async () => {
+    if (!state.activeConversationId || !state.olderCursor || olderBusy || sending || conversationBusy) return;
+    setOlderBusy(true);
+    try {
+      const thread = await request<{ messages: Message[]; olderCursor: string | null }>(`/api/conversations/${encodeURIComponent(state.activeConversationId)}?before=${encodeURIComponent(state.olderCursor)}`);
+      const el = scrollRef.current;
+      if (el) scrollBefore.current = { height: el.scrollHeight, top: el.scrollTop };
+      followBottom.current = false;
+      const merged = [...thread.messages, ...localMessages];
+      setLocalMessages(merged);
+      onState(current => ({ ...current, messages: merged, olderCursor: thread.olderCursor }));
+    } catch (e) { onError(e instanceof Error ? e.message : "Earlier messages could not be loaded."); }
+    finally { setOlderBusy(false); }
+  };
   const send = async (event?: FormEvent) => {
     event?.preventDefault();
     const value = message.trim();
-    if (!value || sending) return;
-    const optimistic: Message = {
-      id: `local-${Date.now()}`,
-      role: "user",
-      content: value,
-      createdAt: new Date().toISOString(),
-    };
+    if (!value || sending || conversationBusy || olderBusy) return;
     followBottom.current = true;
     setAtBottom(true);
     setMessage("");
     setSending(true);
-    setLocalMessages((items) => [...items, optimistic]);
+    let optimistic: Message | null = null;
+    let conversationId = state.activeConversationId;
     try {
-      const result = await request<{ reply: Reply; id: string }>("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({ message: value, web, sourceIds }),
+      if (!conversationId) {
+        const chat = await request<Conversation>("/api/conversations", { method: "POST", body: "{}" });
+        conversationId = chat.id;
+        onState(current => ({ ...current, conversations: [chat, ...current.conversations], activeConversationId: chat.id }));
+      }
+      drafts.current.delete(conversationId);
+      optimistic = { id: `local-${Date.now()}`, role: "user", content: value, conversationId, createdAt: Date.now() };
+      setLocalMessages(items => [...items, optimistic!]);
+      const result = await request<{ reply: Reply; id: string; userId: string; conversation: Conversation; createdAt: number }>("/api/chat", {
+        method: "POST", body: JSON.stringify({ message: value, web, sourceIds, conversationId }),
       });
-      const assistant: Message = {
-        id: result.id,
-        role: "assistant",
-        content: JSON.stringify(result.reply),
-        createdAt: new Date().toISOString(),
-      };
-      setLocalMessages((items) => [...items, assistant]);
-      onState((current) => ({
-        ...current,
-        messages: [...current.messages, optimistic, assistant],
-      }));
+      const user = { ...optimistic, id: result.userId, createdAt: result.createdAt - 1 };
+      const assistant: Message = { id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
+      setLocalMessages(items => [...items.filter(item => item.id !== optimistic!.id), user, assistant]);
+      onState(current => ({ ...current, messages: [...current.messages, user, assistant], conversations: [result.conversation, ...current.conversations.filter(chat => chat.id !== result.conversation.id)] }));
     } catch (e) {
       onError(e instanceof Error ? e.message : "Your message was not sent.");
-      setLocalMessages((items) =>
-        items.filter((item) => item.id !== optimistic.id),
-      );
-      setMessage((draft) => draft || value);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const clearHistory = async () => {
-    if (
-      !(await confirm("Clear this conversation? Saved memory and sources are not affected."))
-    )
-      return;
-    setClearing(true);
-    try {
-      await request("/api/history", { method: "DELETE" });
-      setLocalMessages([]);
-      onState((current) => ({ ...current, messages: [] }));
-      onNotice("Conversation cleared.");
-    } catch (e) {
-      onError(
-        e instanceof Error ? e.message : "The conversation could not be cleared.",
-      );
-    } finally {
-      setClearing(false);
-    }
+      if (optimistic) setLocalMessages(items => items.filter(item => item.id !== optimistic!.id));
+      setMessage(draft => draft || value);
+    } finally { setSending(false); }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -784,41 +860,30 @@ function Chat({
   };
 
   const empty = localMessages.length === 0;
+  const messageCount = Math.max(currentConversation?.messageCount || 0, localMessages.length);
 
   return (
     <section className="chat-page">
       <header className="chat-head">
-        <h1>
-          Chat
-          {!empty && (
-            <span className="chat-head-meta">
-              · {localMessages.length} message
-              {localMessages.length === 1 ? "" : "s"}
-            </span>
-          )}
-        </h1>
+        <div className="chat-heading"><h1>{currentConversation?.messageCount ? currentConversation.title : "Chat"}</h1><span>{empty ? "Your workspace" : `${messageCount} message${messageCount === 1 ? "" : "s"}`}</span></div>
         <div className="chat-head-actions">
-          <Button variant="ghost" size="default"
-            className="quiet-button"
-            onClick={() =>
-              onNotice(
-                "Saved privately. Relevant context is sent to OpenAI to answer your questions.",
-              )
-            }
-          >
-            <ShieldCheck size={16} aria-hidden="true" />
-            <span className="btn-label">Private by design</span>
-          </Button>
-          {!empty && (
-            <Button variant="ghost" size="default"
-              className="quiet-button"
-              onClick={() => void clearHistory()}
-              disabled={clearing || sending}
-            >
-              {clearing ? <Spinner /> : <Eraser size={16} aria-hidden="true" />}
-              <span className="btn-label">Clear</span>
-            </Button>
-          )}
+          <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
+            <PopoverTrigger render={<Button variant="outline" size="sm" disabled={sending || conversationBusy || olderBusy} />}><History aria-hidden="true" /><span>History</span></PopoverTrigger>
+            <PopoverPopup align="end" className="chat-history-popup">
+              <div className="chat-history-head"><h2>Chats</h2><span>{state.conversations.length} saved</span></div>
+              <Input value={historyQuery} onChange={event => setHistoryQuery(event.target.value)} aria-label="Search chats" placeholder="Search chats…" />
+              <ul className="chat-history-list" aria-label="Saved chats">
+                {state.conversations.filter(chat => chat.title.toLowerCase().includes(historyQuery.toLowerCase())).map(chat => <li key={chat.id}>
+                  <Button variant="ghost" className="chat-history-select" aria-pressed={chat.id === state.activeConversationId} disabled={conversationBusy || sending || olderBusy} onClick={() => void selectConversation(chat.id)}><span><strong>{chat.title}</strong><small>{chat.messageCount ? `${chat.messageCount} messages` : "No messages yet"} · {formatStamp(chat.updatedAt).short}</small></span></Button>
+                  <Button variant="ghost" size="icon-sm" aria-label={`Delete chat ${chat.title}`} disabled={conversationBusy || sending || olderBusy} onClick={() => void deleteConversation(chat)}><Trash2 aria-hidden="true" /></Button>
+                </li>)}
+              </ul>
+              {!state.conversations.some(chat => chat.title.toLowerCase().includes(historyQuery.toLowerCase())) && <p className="chat-history-empty">{state.conversations.length ? "No matching chats." : "Your conversations will appear here."}</p>}
+              {state.conversationCursor && <Button variant="ghost" size="sm" disabled={conversationBusy} onClick={() => void loadChats()}>Load older chats</Button>}
+            </PopoverPopup>
+          </Popover>
+          <Button variant="outline" size="sm" onClick={() => void newConversation()} disabled={sending || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
+          {currentConversation && <Button variant="ghost" size="icon-sm" aria-label="Delete current chat" onClick={() => void deleteConversation(currentConversation)} disabled={sending || conversationBusy || olderBusy}><Trash2 aria-hidden="true" /></Button>}
         </div>
       </header>
 
@@ -838,7 +903,9 @@ function Chat({
           }}
         >
           <div className={`conversation-inner chat-thread ${empty ? "is-empty" : ""}`}>
-            {empty && (
+            {conversationBusy && <div className="chat-load-status" role="status"><Spinner /> Loading chats…</div>}
+            {state.olderCursor && <Button variant="outline" size="sm" className="chat-load-earlier" onClick={() => void loadMessages()} disabled={olderBusy || sending}>{olderBusy ? "Loading…" : "Load earlier messages"}</Button>}
+            {empty && !conversationBusy && (
               <div className="empty-chat">
                 <div className="empty-chat-heading"><div><h2>What’s on your mind{state.user.name ? `, ${state.user.name.split(" ")[0]}` : ""}?</h2>
                 <p>Find clarity, make a plan, or bring a few ideas together.</p></div><PageIllustration page="chat" /></div>
@@ -917,10 +984,10 @@ function Chat({
             onFocus={() => setComposerFocused(true)}
             onBlur={() => setComposerFocused(false)}
             rows={1}
-            readOnly={sending}
+            readOnly={sending || conversationBusy}
             aria-describedby="composer-help"
           />
-          {!message && <PromptHint active={active && !composerFocused && !sending} />}
+          {!message && <PromptHint active={active && empty && !composerFocused && !sending && !conversationBusy} />}
           </div>
           <span className="visually-hidden" id="composer-help">Enter to send. Shift Enter for a new line.</span>
           <div className="composer-actions">
@@ -936,7 +1003,7 @@ function Chat({
             <Button variant="default" size="icon"
               className="send-button"
               type="submit"
-              disabled={!message.trim() || sending}
+              disabled={!message.trim() || sending || conversationBusy || olderBusy}
               aria-label={sending ? "Sending message" : "Send message"}
             >
               {sending ? <Spinner /> : <ArrowUp size={18} aria-hidden="true" />}
@@ -2141,8 +2208,8 @@ function Settings({
           </Card>
         </div>
 
-        <div className="settings-actions">
-          <small>{dirty ? "You have unsaved changes." : "Settings are up to date. Appearance saves instantly."}</small>
+        {dirty && <div className="settings-actions">
+          <small>You have unsaved changes.</small>
           <Button variant="default" size="default"
             className={`primary-button save-settings${saving ? " is-busy" : ""}`}
             type="submit"
@@ -2150,7 +2217,7 @@ function Settings({
           >
             {saving && <Spinner />} Save settings
           </Button>
-        </div>
+        </div>}
       </Form>
       </div>
     </section>

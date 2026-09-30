@@ -6,7 +6,7 @@ Private personal assistant hosted on one ChatGPT Site. React 19 / Vinext / TypeS
 
 ## Features implemented
 
-- Persistent concise chat, inexpensive deterministic model routing, selected-source retrieval, separately isolated live web research and cited answers.
+- Persistent conversations with searchable history, new-chat and selected-chat deletion controls, inexpensive deterministic model routing, selected-source retrieval, separately isolated live web research and cited answers.
 - GitHub public/private read connector; Notion page reads; Google read-only OAuth with Gmail and Google Docs imports. Connection/setup states are truthful; imported sources refresh manually.
 - Editable profile memory. Compile sources into reviewable wiki notes with provenance and links; only reviewed notes are included in future answers.
 - Shopping research without purchase tools. Form-answer suggestions from pasted labels or public search, editable review and manual handoff. No arbitrary form submission adapter is installed.

@@ -1,3 +1,4 @@
+import {conversationStore} from '@/lib/oron/conversations';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
 import {ownerUser,HttpError,jsonBody,constantTimeEqual} from '@/lib/oron/auth';
@@ -28,8 +29,12 @@ async function handle(request:Request){
    if(path[1]==='callback'&&method==='GET'){await googleCallback(owner,new URL(request.url));return Response.redirect(new URL('/?connected=google',request.url));}
   }
   if(path[0]==='state'&&method==='GET'){
-   const [messages,memories,sources,drafts,s]=await Promise.all([list(owner,'message',100),list(owner,'memory'),list(owner,'source'),list(owner,'draft'),settings(owner)]);
-   return json({user:{name:user.fullName||user.email.split('@')[0]},messages:messages.reverse(),memories,sources:sources.map(({content,captureKey,...rest})=>rest),drafts,settings:{telegramLinked:!!s.telegramChatId,telegramUsername:s.telegramUsername,hasTelegramToken:!!s.telegramToken,hasGithubToken:!!s.githubToken,hasNotionToken:!!s.notionToken,googleConnected:!!s.googleAccessToken,googleConfigured:!!(runtime().GOOGLE_CLIENT_ID||s.googleClientId)&&!!(runtime().GOOGLE_CLIENT_SECRET||s.googleClientSecret),models:{fast:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',default:runtime().OPENAI_MODEL_DEFAULT||'gpt-6-sol'},briefTime:s.briefTime||'08:00',telegramMode:runtime().SITE_OWNER_PRIVATE==='true'?'private-polling':'webhook'},status:{openai:!!runtime().OPENAI_API_KEY}});
+   const chats=conversationStore(db());
+   const history=await chats.list(owner);
+   const active=history.conversations[0];
+   const thread=active?await chats.messages(owner,active.id):null;
+   const [memories,sources,drafts,s]=await Promise.all([list(owner,'memory'),list(owner,'source'),list(owner,'draft'),settings(owner)]);
+   return json({user:{name:user.fullName||user.email.split('@')[0]},conversations:history.conversations,conversationCursor:history.nextCursor,activeConversationId:active?.id||null,messages:thread?.messages||[],olderCursor:thread?.olderCursor||null,memories,sources:sources.map(({content,captureKey,...rest})=>rest),drafts,settings:{telegramLinked:!!s.telegramChatId,telegramUsername:s.telegramUsername,hasTelegramToken:!!s.telegramToken,hasGithubToken:!!s.githubToken,hasNotionToken:!!s.notionToken,googleConnected:!!s.googleAccessToken,googleConfigured:!!(runtime().GOOGLE_CLIENT_ID||s.googleClientId)&&!!(runtime().GOOGLE_CLIENT_SECRET||s.googleClientSecret),models:{fast:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',default:runtime().OPENAI_MODEL_DEFAULT||'gpt-6-sol'},briefTime:s.briefTime||'08:00',telegramMode:runtime().SITE_OWNER_PRIVATE==='true'?'private-polling':'webhook'},status:{openai:!!runtime().OPENAI_API_KEY}});
   }
   if(path[0]==='wiki'){
    if(path[1]==='export'&&method==='GET'){const [memories,sources,pages]=await Promise.all([list(owner,'memory'),list(owner,'source'),list(owner,'wiki-page')]);return json({files:exportObsidian({memories:memories.map(m=>({id:m.id,title:m.title,content:m.content})),sources:sources.map(s=>({id:s.id,title:s.title,url:s.url||'',content:s.content||'',updatedAt:new Date(s.updatedAt).toISOString()})),pages:pages.map(p=>({id:p.id,title:p.title,content:p.content,sourceIds:p.sourceIds||[],links:p.links||[],reviewed:p.reviewed===true}))})});}
@@ -38,7 +43,14 @@ async function handle(request:Request){
    if(path[1]&&method==='POST'){const old=await get(owner,'wiki-page',path[1]);if(!old)throw new HttpError(404,'Note not found.');const b=await jsonBody(request);if(typeof b.title!=='string'||typeof b.content!=='string'||!b.title.trim()||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');await put(owner,'wiki-page',{...old,title:b.title.slice(0,160),content:b.content,reviewed:true,version:(old.version||1)+1},old.id);}
    return json({pages:await list(owner,'wiki-page')});
   }
-  if(path[0]==='chat'&&method==='POST'){const body=await jsonBody(request);return json(await ask(owner,body.message,body.web===true,Array.isArray(body.sourceIds)?body.sourceIds:undefined));}
+  if(path[0]==='conversations'){
+   const chats=conversationStore(db());
+   if(method==='GET'&&!path[1])return json(await chats.list(owner,new URL(request.url).searchParams.get('cursor')));
+   if(method==='POST'&&!path[1])return json(await chats.create(owner),201);
+   if(method==='GET'&&path[1]){const thread=await chats.messages(owner,decodeURIComponent(path[1]),new URL(request.url).searchParams.get('before'));if(!thread)throw new HttpError(404,'Conversation not found.');return json(thread);}
+   if(method==='DELETE'&&path[1]){if(!await chats.remove(owner,decodeURIComponent(path[1])))throw new HttpError(404,'Conversation not found.');return json({ok:true});}
+  }
+  if(path[0]==='chat'&&method==='POST'){const body=await jsonBody(request);if(typeof body.conversationId!=='string'||!body.conversationId||body.conversationId.length>200)throw new HttpError(400,'Choose a conversation before sending.');return json(await ask(owner,body.message,body.web===true,Array.isArray(body.sourceIds)?body.sourceIds:undefined,body.conversationId));}
   if(path[0]==='brief'&&method==='POST')return json(await ask(owner,'Give me my morning brief from saved sources. Prioritize time-sensitive items, useful updates and decisions. Tell me which sources are missing or stale.'));
   if(path[0]==='memory'){
    if(method==='POST'){
@@ -96,7 +108,7 @@ async function handle(request:Request){
     const draft=normalizeDraft({title:b.title,url:url.href,fields:b.fields});return json(await put(owner,'draft',{...draft,status:'draft'}));
    }
   }
-  if(path[0]==='history'&&method==='DELETE'){await db().prepare('DELETE FROM records WHERE owner=? AND kind=?').bind(owner,'message').run();return json({ok:true});}
+  if(path[0]==='history'&&method==='DELETE'){throw new HttpError(400,'Choose a conversation from History to delete it.');}
   throw new HttpError(404,'That page was not found.');
  }catch(error){
   if(error instanceof HttpError)return json({error:error.message},error.status);
