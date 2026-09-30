@@ -1,4 +1,12 @@
 "use client";
+import { Form } from "@/components/ui/form";
+import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "@/components/ui/collapsible";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Card } from "@/components/ui/card";
 
 import {
   Archive,
@@ -7,6 +15,7 @@ import {
   ArrowUp,
   Bell,
   BookOpen,
+  CalendarDays,
   Check,
   ChevronRight,
   CircleAlert,
@@ -18,6 +27,7 @@ import {
   Globe2,
   KeyRound,
   Link2,
+  Lightbulb,
   LoaderCircle,
   MessageCircle,
   Monitor,
@@ -25,6 +35,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  Search,
   Settings2,
   ShieldCheck,
   ShoppingBag,
@@ -34,6 +45,8 @@ import {
 } from "lucide-react";
 import {
   FormEvent,
+  lazy,
+  Suspense,
   KeyboardEvent,
   useCallback,
   useEffect,
@@ -43,6 +56,25 @@ import {
 } from "react";
 import Wiki from "./oron-wiki";
 import { GoogleConnection, GoogleSources, DraftGenerator } from "./oron-connections";
+import { PromptHint, usePageMotion } from "./oron-motion";
+import { PageIllustration, EmptyState, ConfirmProvider, useConfirm } from "./oron-ui";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Message as ChatMessage, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, AttachmentDescription } from "@/components/ui/attachment";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { RadioGroup, Radio } from "@/components/ui/radio-group";
+import { Popover, PopoverTrigger, PopoverPopup } from "@/components/ui/popover";
+import { Command, CommandInput, CommandList, CommandEmpty, CommandItem } from "@/components/ui/command";
+import { InputGroup } from "@/components/ui/input-group";
+import { SidebarProvider, Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuItem, SidebarMenuButton } from "@/components/ui/sidebar";
+import { Alert, AlertDescription, AlertAction } from "@/components/ui/alert";
+import { Spinner as CossSpinner } from "@/components/ui/spinner";
+import StatusMark from "@/components/react-bits/StatusMark";
+const RubberSegment = lazy(() => import("@/components/react-bits/RubberSegment"));
+const SourceBrowser = lazy(() => import("./oron-source-browser"));
+import { IconStack } from "@/components/reui/icon-stack";
 
 type Page = "chat" | "brief" | "drafts" | "memory" | "sources" | "settings";
 type Theme = "system" | "light" | "dark";
@@ -103,6 +135,17 @@ const nav: { id: Page; label: string; short: string; icon: typeof MessageCircle 
   { id: "memory", label: "Memory", short: "Memory", icon: BookOpen },
   { id: "sources", label: "Sources", short: "Sources", icon: Archive },
   { id: "settings", label: "Settings", short: "Settings", icon: Settings2 },
+];
+
+const starterPrompts = [
+  { label: "Find my focus", preview: "What needs my attention today?", prompt: "What needs my attention today?", icon: Clock3 },
+  { label: "Plan the week", preview: "Turn priorities into a practical plan.", prompt: "Help me turn my priorities into a practical plan for the week.", icon: CalendarDays },
+  { label: "Compare options", preview: "Find the right fit for a purchase.", prompt: "Help me compare options for a purchase. Ask what matters to me first.", icon: ShoppingBag },
+  { label: "Draft a reply", preview: "Find the words I’m looking for.", prompt: "Help me write a thoughtful reply. Ask me who it is for and what I want to say.", icon: FilePenLine },
+  { label: "Connect the dots", preview: "Find the thread in my recent notes.", prompt: "Summarize my recent notes and identify the connections between them.", icon: BookOpen },
+  { label: "Explore an idea", preview: "Give a new thought some shape.", prompt: "Help me explore an idea and turn it into a useful next step. Ask me about the idea first.", icon: Lightbulb },
+  { label: "Learn something", preview: "Make a complex topic feel simple.", prompt: "Help me understand a topic with clear examples. Ask me what I want to learn.", icon: Search },
+  { label: "Make a decision", preview: "Work through the tradeoffs.", prompt: "Help me think through a decision. Ask about my options, constraints, and what matters most.", icon: GitBranch },
 ];
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -211,7 +254,7 @@ function StatusDot({ active, label }: { active: boolean; label: string }) {
 }
 
 function Spinner({ size = 16 }: { size?: number }) {
-  return <LoaderCircle className="spin" size={size} aria-hidden="true" />;
+  return <CossSpinner style={{ width: size, height: size }} aria-hidden="true" />;
 }
 
 function OronMark({ className }: { className?: string }) {
@@ -229,7 +272,7 @@ function OronMark({ className }: { className?: string }) {
   );
 }
 
-function ReplyCard({ reply }: { reply: Reply }) {
+function ReplyCard({ reply, showSources = true }: { reply: Reply; showSources?: boolean }) {
   return (
     <div className="reply-card">
       <p className="reply-summary">{reply.summary}</p>
@@ -243,7 +286,7 @@ function ReplyCard({ reply }: { reply: Reply }) {
           </ul>
         </section>
       ))}
-      {reply.sources?.length > 0 && (
+      {showSources && reply.sources?.length > 0 && (
         <div className="reply-sources">
           <span>Sources</span>
           {reply.sources.map((source, index) => (
@@ -277,12 +320,7 @@ function Empty({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="empty-panel">
-      <Icon className="empty-icon" aria-hidden="true" />
-      <h2>{title}</h2>
-      <p>{text}</p>
-      {action}
-    </div>
+    <EmptyState page={Icon === Archive ? "sources" : Icon === BookOpen ? "memory" : "drafts"} title={title} text={text} action={action} />
   );
 }
 
@@ -328,6 +366,7 @@ function useTheme(): [Theme, (next: Theme) => void] {
     root.classList.add("theme-swapping");
     if (next === "system") root.removeAttribute("data-theme");
     else root.setAttribute("data-theme", next);
+    root.classList.toggle("dark", next === "dark" || (next === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches));
     try {
       window.localStorage.setItem(THEME_KEY, next);
     } catch {
@@ -373,6 +412,10 @@ function useAccent(): [AccentSet, (next: AccentSet) => void] {
 }
 
 export default function OronApp() {
+  return <ConfirmProvider><OronWorkspace /></ConfirmProvider>;
+}
+
+function OronWorkspace() {
   const [page, setPage] = useState<Page>("chat");
   const [visited, setVisited] = useState<Page[]>(["chat"]);
   const [state, setState] = useState<State | null>(null);
@@ -382,6 +425,7 @@ export default function OronApp() {
   const [theme, setTheme] = useTheme();
   const [accent, setAccent] = useAccent();
   const mainRef = useRef<HTMLElement>(null);
+  usePageMotion(mainRef, page, Boolean(state));
   const pendingSection = useRef<string | undefined>(undefined);
   const updateState = useCallback<StateUpdater>((update) => {
     setState((current) => current ? (typeof update === "function" ? update(current) : update) : current);
@@ -435,6 +479,12 @@ export default function OronApp() {
     void refresh();
   }, []);
   useEffect(() => {
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => { if (readStoredTheme() === "system") document.documentElement.classList.toggle("dark", preference.matches); };
+    preference.addEventListener("change", sync);
+    return () => preference.removeEventListener("change", sync);
+  }, []);
+  useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(null), 3600);
     return () => window.clearTimeout(timer);
@@ -456,9 +506,9 @@ export default function OronApp() {
             <strong>Oron could not load.</strong>
             <p>{error || "Please try again."}</p>
           </div>
-          <button className="primary-button" onClick={() => void refresh()}>
+          <Button variant="default" size="default" className="primary-button" onClick={() => void refresh()}>
             <RefreshCw size={16} aria-hidden="true" /> Try again
-          </button>
+          </Button>
         </div>
       </main>
     );
@@ -468,25 +518,23 @@ export default function OronApp() {
   ).length;
 
   return (
-    <div className="oron-shell">
+    <SidebarProvider className="oron-shell isolate relative" style={{ "--sidebar-width": "208px" } as React.CSSProperties}>
       <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); mainRef.current?.focus(); }}>
         Skip to content
       </a>
-      <aside className="sidebar" aria-label="Oron navigation">
+      <Sidebar collapsible="none" className="oron-sidebar" aria-label="Oron navigation">
         <div className="brand">
           <span className="brand-mark">
             <OronMark />
           </span>
           <div><span>Oron</span><small>Personal workspace</small></div>
         </div>
-        <p className="nav-section-label">Workspace</p>
-        <nav aria-label="Main navigation">
+        <SidebarContent><SidebarGroup><SidebarGroupLabel>Workspace</SidebarGroupLabel>
+        <nav aria-label="Main navigation"><SidebarMenu>
           {nav.map(({ id, label, short, icon: Icon }) => (
-            <button
-              className={page === id ? "nav-item selected" : "nav-item"}
+            <SidebarMenuItem key={id}><SidebarMenuButton isActive={page === id}
               aria-current={page === id ? "page" : undefined}
               onClick={() => navigate(id)}
-              key={id}
             >
               <Icon size={18} aria-hidden="true" />
               <span className="nav-label-desktop" aria-hidden="true">{label}</span>
@@ -498,9 +546,9 @@ export default function OronApp() {
                   <span className="visually-hidden"> drafts awaiting review</span>
                 </span>
               )}
-            </button>
+            </SidebarMenuButton></SidebarMenuItem>
           ))}
-        </nav>
+        </SidebarMenu></nav></SidebarGroup></SidebarContent>
         <div className="sidebar-bottom">
           <div className="workspace-context">
             <ShieldCheck size={17} aria-hidden="true" />
@@ -511,39 +559,41 @@ export default function OronApp() {
             label={state.status.openai ? "Oron is ready" : "Model needs setup"}
           />
           <div className="account">
-            <span className="avatar" aria-hidden="true">
+            <Avatar aria-hidden="true"><AvatarFallback>
               {state.user.name.slice(0, 1).toUpperCase()}
-            </span>
+            </AvatarFallback></Avatar>
             <div>
               <strong>{state.user.name}</strong>
               <small>Owner workspace</small>
             </div>
           </div>
         </div>
-      </aside>
+      </Sidebar>
       <main id="main" className="main-panel" tabIndex={-1} ref={mainRef}>
         <div className="notification-stack">
         {error && (
-          <div className="banner error-banner" role="alert">
+          <Alert variant="error">
             <CircleAlert size={17} aria-hidden="true" />
-            <span>{error}</span>
-            <button aria-label="Dismiss error" onClick={() => setError(null)}>
+            <AlertDescription>{error}</AlertDescription>
+            <AlertAction>
+            <Button variant="ghost" size="default" aria-label="Dismiss error" onClick={() => setError(null)}>
               <X size={16} aria-hidden="true" />
-            </button>
-          </div>
+            </Button></AlertAction>
+          </Alert>
         )}
         {notice && (
-          <div className="banner notice-banner" role="status">
+          <Alert variant="success" role="status">
             <Check size={17} aria-hidden="true" />
-            <span>{notice}</span>
-            <button aria-label="Dismiss notice" onClick={() => setNotice(null)}>
+            <AlertDescription>{notice}</AlertDescription><AlertAction>
+            <Button variant="ghost" size="default" aria-label="Dismiss notice" onClick={() => setNotice(null)}>
               <X size={16} aria-hidden="true" />
-            </button>
-          </div>
+            </Button></AlertAction>
+          </Alert>
         )}
         </div>
         <div className="workspace-view" hidden={page !== "chat"}>
           <Chat
+            active={page === "chat"}
             state={state}
             onState={updateState}
             onError={setError}
@@ -590,27 +640,32 @@ export default function OronApp() {
           />
         </div>}
       </main>
-    </div>
+    </SidebarProvider>
   );
 }
 
 function Chat({
+  active,
   state,
   onState,
   onError,
   onNotice,
   onNavigate,
 }: {
+  active: boolean;
   state: State;
   onState: StateUpdater;
   onError: (e: string) => void;
   onNotice: (s: string) => void;
   onNavigate: Navigate;
 }) {
+  const confirm = useConfirm();
   const [message, setMessage] = useState("");
   const [web, setWeb] = useState(false);
   const [sending, setSending] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [promptSearchOpen, setPromptSearchOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [sourceIds, setSourceIds] = useState<string[]>(
     state.sources.filter((s) => s.status === "ready").map((s) => s.id),
@@ -639,7 +694,7 @@ function Chat({
     if (!el) return;
     const fit = () => {
       el.style.height = "0px";
-      const height = Math.max(42, Math.min(el.scrollHeight, 168));
+      const height = Math.max(38, Math.min(el.scrollHeight, 168));
       el.style.height = `${height}px`;
       el.style.overflowY = el.scrollHeight > 168 ? "auto" : "hidden";
     };
@@ -698,9 +753,7 @@ function Chat({
 
   const clearHistory = async () => {
     if (
-      !window.confirm(
-        "Clear this conversation? Saved memory and sources are not affected.",
-      )
+      !(await confirm("Clear this conversation? Saved memory and sources are not affected."))
     )
       return;
     setClearing(true);
@@ -745,7 +798,7 @@ function Chat({
           )}
         </h1>
         <div className="chat-head-actions">
-          <button
+          <Button variant="ghost" size="default"
             className="quiet-button"
             onClick={() =>
               onNotice(
@@ -755,16 +808,16 @@ function Chat({
           >
             <ShieldCheck size={16} aria-hidden="true" />
             <span className="btn-label">Private by design</span>
-          </button>
+          </Button>
           {!empty && (
-            <button
+            <Button variant="ghost" size="default"
               className="quiet-button"
               onClick={() => void clearHistory()}
               disabled={clearing || sending}
             >
               {clearing ? <Spinner /> : <Eraser size={16} aria-hidden="true" />}
               <span className="btn-label">Clear</span>
-            </button>
+            </Button>
           )}
         </div>
       </header>
@@ -784,36 +837,25 @@ function Chat({
             setAtBottom(near);
           }}
         >
-          <div className={`conversation-inner ${empty ? "is-empty" : ""}`}>
+          <div className={`conversation-inner chat-thread ${empty ? "is-empty" : ""}`}>
             {empty && (
               <div className="empty-chat">
-                <h2>What’s on your mind{state.user.name ? `, ${state.user.name.split(" ")[0]}` : ""}?</h2>
-                <p>Find clarity, make a plan, or bring a few ideas together.</p>
+                <div className="empty-chat-heading"><div><h2>What’s on your mind{state.user.name ? `, ${state.user.name.split(" ")[0]}` : ""}?</h2>
+                <p>Find clarity, make a plan, or bring a few ideas together.</p></div><PageIllustration page="chat" /></div>
                 <div className="suggestions">
-                  <button
-                    onClick={() =>
-                      applySuggestion("What needs my attention today?")
-                    }
-                  >
-                    <Clock3 size={20} aria-hidden="true" /><strong>Find my focus</strong><span>What needs my attention today?</span>
-                  </button>
-                  <button
-                    onClick={() =>
-                      applySuggestion("Find a few options for a useful purchase")
-                    }
-                  >
-                    <ShoppingBag size={20} aria-hidden="true" /><strong>Compare options</strong><span>Help me research a purchase.</span>
-                  </button>
-                  <button
-                    onClick={() => applySuggestion("Summarize my recent notes")}
-                  >
-                    <BookOpen size={20} aria-hidden="true" /><strong>Connect the dots</strong><span>Summarize my recent notes.</span>
-                  </button>
+                  {starterPrompts.map(({ label, preview, prompt, icon: Icon }) => (
+                    <Button variant="outline" size="default" key={label} type="button" onClick={() => applySuggestion(prompt)} aria-label={`${label}: ${preview}`}>
+                      <Icon size={16} aria-hidden="true" />
+                      <span className="prompt-copy"><strong>{label}</strong><small>{preview}</small></span>
+
+                    </Button>
+                  ))}
                 </div>
                 <div className="chat-context">
+                  <Popover open={promptSearchOpen} onOpenChange={setPromptSearchOpen}><PopoverTrigger render={<Button variant="ghost" size="sm" />}><Search aria-hidden="true" />Find a prompt</PopoverTrigger><PopoverPopup className="w-80 p-0"><Command items={starterPrompts.map(item => item.label)}><CommandInput aria-label="Search starting prompts" placeholder="Find a starting point…" /><CommandEmpty>No matching prompts.</CommandEmpty><CommandList>{(label: string) => <CommandItem key={label} value={label} onClick={() => { const item = starterPrompts.find(item => item.label === label); if (item) applySuggestion(item.prompt); setPromptSearchOpen(false); }}>{label}</CommandItem>}</CommandList></Command></PopoverPopup></Popover>
                   <span>Make it personal</span>
-                  <button onClick={() => onNavigate("sources")}><Archive size={15} aria-hidden="true" />{state.sources.length ? `${state.sources.length} connected sources` : "Add your first source"}</button>
-                  <button onClick={() => onNavigate("memory")}><BookOpen size={15} aria-hidden="true" />{state.memories.length ? `${state.memories.length} saved memories` : "Tell Oron about you"}</button>
+                  <Button variant="ghost" size="default" onClick={() => onNavigate("sources")}><Archive size={15} aria-hidden="true" />{state.sources.length ? `${state.sources.length} connected sources` : "Add your first source"}</Button>
+                  <Button variant="ghost" size="default" onClick={() => onNavigate("memory")}><BookOpen size={15} aria-hidden="true" />{state.memories.length ? `${state.memories.length} saved memories` : "Tell Oron about you"}</Button>
                 </div>
               </div>
             )}
@@ -829,118 +871,60 @@ function Chat({
                 currentAt !== undefined &&
                 currentAt - previousAt < 5 * 60 * 1000;
               return (
-                <article
-                  className={`message ${item.role === "user" ? "from-user" : "from-oron"}${
-                    continuation ? " is-continuation" : ""
-                  }`}
-                  key={item.id}
-                >
-                  <div className="message-avatar" aria-hidden="true">
-                    {item.role === "user" ? (
-                      state.user.name.slice(0, 1).toUpperCase()
-                    ) : (
-                      <OronMark />
-                    )}
-                  </div>
-                  <div className="message-content">
-                    <div className="message-meta">
-                      <strong>
-                        {item.role === "user" ? state.user.name : "Oron"}
-                      </strong>
-                      <time
-                        dateTime={toDate(item.createdAt)?.toISOString()}
-                        title={stamp.full}
-                      >
-                        {stamp.short}
-                      </time>
-                    </div>
-                    {readReply(item.content) ? (
-                      <ReplyCard reply={readReply(item.content)!} />
-                    ) : (
-                      <p>{plainText(item.content)}</p>
-                    )}
-                  </div>
-                </article>
+                <ChatMessage align={item.role === "user" ? "end" : "start"} key={item.id}>
+                  <MessageAvatar><Avatar><AvatarFallback>{item.role === "user" ? state.user.name.slice(0,1).toUpperCase() : "O"}</AvatarFallback></Avatar></MessageAvatar>
+                  <MessageContent>
+                    <MessageHeader><strong>{item.role === "user" ? state.user.name : "Oron"}</strong><time dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></MessageHeader>
+                    <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}><BubbleContent>{readReply(item.content) ? <ReplyCard reply={readReply(item.content)!} showSources={false} /> : <p>{plainText(item.content)}</p>}</BubbleContent></Bubble>
+                    {readReply(item.content)?.sources?.map((source,index) => <Attachment key={source.url + index}><AttachmentMedia><Link2 aria-hidden="true" /></AttachmentMedia><AttachmentContent><AttachmentTitle><a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></AttachmentTitle><AttachmentDescription>{shortUrl(source.url)}</AttachmentDescription></AttachmentContent></Attachment>)}
+                  </MessageContent>
+                </ChatMessage>
               );
             })}
             {sending && (
-              <article className="message from-oron">
-                <div className="message-avatar" aria-hidden="true">
-                  <OronMark />
-                </div>
-                <div
-                  className="thinking"
-                  role="status"
-                  aria-label="Oron is preparing an answer"
-                >
-                  <i />
-                  <i />
-                  <i />
-                </div>
-              </article>
+              <ChatMessage><MessageAvatar><Avatar><AvatarFallback>O</AvatarFallback></Avatar></MessageAvatar><MessageContent><div role="status" aria-live="polite"><StatusMark status="running" label="Oron is preparing an answer" size={18} drawDuration={180} strike={false} color="var(--muted-foreground)" /></div></MessageContent></ChatMessage>
             )}
             <div ref={bottomRef} />
           </div>
         </div>
         {!atBottom && !empty && (
-          <button
+          <Button variant="ghost" size="icon"
             className="scroll-bottom"
             onClick={jumpToBottom}
             aria-label="Jump to the newest message"
           >
             <ArrowDown size={16} aria-hidden="true" />
-          </button>
+          </Button>
         )}
       </div>
 
       <div className="composer-wrap">
-        <form className="composer" onSubmit={send} aria-busy={sending}>
+        <Form onSubmit={send} aria-busy={sending}><InputGroup className="composer">
           {state.sources.length ? (
-            <details className="source-picker">
-              <summary aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}>
-                <ChevronRight size={13} aria-hidden="true" />
-                <span>Sources</span>
-                <strong>{sourceIds.length}/{state.sources.length}</strong>
-              </summary>
-              <div>
-                {state.sources.map((source) => (
-                  <label key={source.id} title={source.title}>
-                    <input
-                      type="checkbox"
-                      checked={sourceIds.includes(source.id)}
-                      disabled={source.status !== "ready"}
-                      onChange={(e) =>
-                        setSourceIds((ids) =>
-                          e.target.checked
-                            ? [...ids, source.id]
-                            : ids.filter((id) => id !== source.id),
-                        )
-                      }
-                    />
-                    <span>{source.title}{source.status !== "ready" ? " · not ready" : ""}</span>
-                  </label>
-                ))}
-              </div>
-            </details>
+            <Popover><PopoverTrigger render={<Button variant="ghost" size="sm" />} aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}><Plus aria-hidden="true" /><span className="composer-source-label">Sources {sourceIds.length}/{state.sources.length}</span></PopoverTrigger><PopoverPopup side="top" align="start" className="source-popover"><div className="px-4 pt-3 text-xs font-medium">Choose context for this conversation</div><div className="source-selection">{state.sources.map((source) => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready"} onCheckedChange={(checked) => setSourceIds((ids) => checked ? [...ids,source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider} · {source.status.replaceAll("_"," ")}</small></span></label>)}</div></PopoverPopup></Popover>
           ) : (
-            <button type="button" className="composer-source-link" onClick={() => onNavigate("sources")} aria-label="Add a source">
+            <Button variant="ghost" size="default" type="button" className="composer-source-link" onClick={() => onNavigate("sources")} aria-label="Add a source">
               <Plus size={17} aria-hidden="true" /><span>Source</span>
-            </button>
+            </Button>
           )}
-          <textarea
+          <div className="composer-field">
+          <Textarea unstyled
             ref={textareaRef}
             aria-label="Message Oron"
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Ask Oron…"
+            onFocus={() => setComposerFocused(true)}
+            onBlur={() => setComposerFocused(false)}
             rows={1}
             readOnly={sending}
             aria-describedby="composer-help"
           />
+          {!message && <PromptHint active={active && !composerFocused && !sending} />}
+          </div>
           <span className="visually-hidden" id="composer-help">Enter to send. Shift Enter for a new line.</span>
           <div className="composer-actions">
-            <button
+            <Button variant="ghost" size="default"
               type="button"
               className={web ? "web-toggle on" : "web-toggle"}
               aria-label="Web search"
@@ -948,17 +932,18 @@ function Chat({
               onClick={() => setWeb((value) => !value)}
             >
               <Globe2 size={16} aria-hidden="true" /><span>Web</span>
-            </button>
-            <button
+            </Button>
+            <Button variant="default" size="icon"
               className="send-button"
               type="submit"
               disabled={!message.trim() || sending}
               aria-label={sending ? "Sending message" : "Send message"}
             >
               {sending ? <Spinner /> : <ArrowUp size={18} aria-hidden="true" />}
-            </button>
+            </Button>
           </div>
-        </form>
+        </InputGroup></Form>
+        <p className="composer-caption"><span>{message ? "Your thought, in your own words." : "Choose a starting point, or ask your own question."}</span><span><kbd>Enter</kbd> send <b>·</b> <kbd>Shift Enter</kbd> new line</span></p>
       </div>
     </section>
   );
@@ -992,14 +977,14 @@ function Brief({
   /* One call to action at a time: while there is nothing to read it belongs
      in the empty state; once a brief exists it moves to the header. */
   const action = (label: string) => (
-    <button
+    <Button variant="default" size="default"
       className={`primary-button${loading ? " is-busy" : ""}`}
       onClick={() => void createBrief()}
       disabled={loading}
     >
       {loading ? <Spinner /> : <Sun size={16} aria-hidden="true" />}
       {loading ? "Preparing…" : label}
-    </button>
+    </Button>
   );
   return (
     <section className="page brief-page">
@@ -1010,28 +995,30 @@ function Brief({
           <p>A focused overview of what matters, whenever you need it.</p>
         </div>
         {brief && action("Prepare again")}
-      </header>
-      {brief ? (
-        <ReplyCard reply={brief} />
-      ) : (
-        <div className="brief-overview">
-          <div className="brief-intro">
-            <span className="brief-sun"><Sun size={30} aria-hidden="true" /></span>
-            <span className="badge">On demand</span>
-            <h2>A clearer view of your day.</h2>
-            <p>Bring your connected sources into one concise brief, with priorities, useful context, and links to read more.</p>
-            {action("Prepare my brief")}
-            <small>Oron flags missing context instead of inventing updates.</small>
+      <PageIllustration page="brief" /></header>
+      <div className="brief-dateline"><span>{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/London" })}</span><Badge variant="outline">On demand</Badge></div>
+      <div className="brief-overview">
+          <div className={brief ? "brief-reading" : "brief-intro"}>
+            {brief ? <ReplyCard reply={brief} /> : <>
+              <h2>Your day, in perspective.</h2>
+              <p>One concise brief from the context you’ve connected.</p>
+              <ul className="brief-agenda">
+                <li><span>Priorities</span><small>What deserves your attention</small></li>
+                <li><span>Context</span><small>The notes and details behind it</small></li>
+                <li><span>Next steps</span><small>A useful place to begin</small></li>
+              </ul>
+              {action("Prepare my brief")}
+              <small>Missing context is flagged in your brief.</small>
+            </>}
           </div>
           <aside className="brief-context" aria-label="Brief context">
             <h3>Built from your context</h3>
             <div><Archive size={18} aria-hidden="true" /><span><strong>{readyCount} ready source{readyCount === 1 ? "" : "s"}</strong><small>Notes and connected accounts</small></span></div>
             <div><BookOpen size={18} aria-hidden="true" /><span><strong>{state.memories.length} saved memor{state.memories.length === 1 ? "y" : "ies"}</strong><small>Your preferences and priorities</small></span></div>
-            <button className="secondary-button" onClick={() => onNavigate("sources")}>{state.sources.length ? "Manage sources" : "Add a source"}</button>
+            <Button variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("sources")}>{state.sources.length ? "Manage sources" : "Add a source"}</Button>
             <p><Clock3 size={15} aria-hidden="true" />Automatic delivery is off. Your preferred time is {state.settings.briefTime || "not set"}.</p>
           </aside>
         </div>
-      )}
     </section>
   );
 }
@@ -1047,6 +1034,7 @@ function Memory({
   onError: (e: string) => void;
   onNotice: (s: string) => void;
 }) {
+  const confirm = useConfirm();
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>();
   const [title, setTitle] = useState("");
@@ -1086,7 +1074,7 @@ function Memory({
     }
   };
   const remove = async (id: string, label: string) => {
-    if (!window.confirm(`Remove “${label}” from Oron's memory?`)) return;
+    if (!(await confirm(`Remove “${label}” from Oron's memory?`))) return;
     try {
       await request(`/api/memory/${id}`, { method: "DELETE" });
       onState((current) => ({
@@ -1099,64 +1087,62 @@ function Memory({
     }
   };
   return (
-    <section className="page">
+    <section className="page memory-page">
       <header className="page-header">
         <div>
           <p className="eyebrow">Reviewed context</p>
           <h1>Memory</h1>
           <p>Your preferences and knowledge, ready for the next conversation.</p>
         </div>
-        {view === "profile" && state.memories.length > 0 && !adding && <button className="primary-button" onClick={openNew}>
+        {view === "profile" && state.memories.length > 0 && !adding && <Button variant="default" size="default" className="primary-button" onClick={openNew}>
           <Plus size={16} aria-hidden="true" /> Add memory
-        </button>}
-      </header>
-      <div className="view-switcher" role="group" aria-label="Memory view">
-        <button aria-pressed={view === "profile"} onClick={() => setView("profile")}><BookOpen size={16} aria-hidden="true" />Profile memory <span>{state.memories.length}</span></button>
-        <button aria-pressed={view === "wiki"} onClick={() => setView("wiki")}><Archive size={16} aria-hidden="true" />Knowledge wiki</button>
-      </div>
+        </Button>}
+      <PageIllustration page="memory" /></header>
+      <Suspense fallback={<div className="h-9" aria-hidden="true" />}><RubberSegment aria-label="Memory view" className="memory-rubber" items={[{value:"profile",label:"Profile memory",icon:<BookOpen size={15} aria-hidden="true" />},{value:"wiki",label:"Knowledge wiki",icon:<Archive size={15} aria-hidden="true" />}]} value={view} onChange={value => setView(value as "profile" | "wiki")} trackColor="var(--muted)" thumbColor="var(--card)" textColor="var(--muted-foreground)" activeTextColor="var(--foreground)" size="md" radius={10} inset={3} equalSlots stretch={35} squash={2} speed={2} glide={25} draggable /></Suspense>
       <div className="memory-profile" hidden={view !== "profile"}>
-      <p className="section-description">The details you want Oron to remember. You can edit or remove them anytime.</p>
+      <aside className="memory-guide"><BookOpen size={21} aria-hidden="true" /><h2>Keep the useful details.</h2><p>Preferences, priorities, and the things you’d like Oron to remember.</p><span>{state.memories.length} saved memor{state.memories.length === 1 ? "y" : "ies"}</span></aside>
+      <div className="memory-notes">
       {adding && (
-        <form className="inset-form" onSubmit={save}>
+        <Card className="p-5 gap-4"><Form className=" flex flex-col gap-4" onSubmit={save}>
           <div className="form-head">
             <h2>{editingId ? "Edit memory" : "New memory"}</h2>
-            <button
+            <Button variant="ghost" size="icon"
               type="button"
               className="icon-button"
               onClick={() => setAdding(false)}
               aria-label="Close"
             >
               <X size={17} aria-hidden="true" />
-            </button>
+            </Button>
           </div>
-          <label>
-            Title
-            <input
+          <Field>
+<FieldLabel>Title</FieldLabel>
+<Input
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               placeholder="For example, travel preferences"
               required
               autoFocus
             />
-          </label>
-          <label>
-            Details
-            <textarea
+          </Field>
+          <Field>
+<FieldLabel>Details</FieldLabel>
+<Textarea
               value={content}
               onChange={(event) => setContent(event.target.value)}
               placeholder="What should Oron remember?"
               rows={4}
               required
             />
-          </label>
-          <button
+          </Field>
+          <Button variant="default" size="default"
             className={`primary-button${saving ? " is-busy" : ""}`}
             type="submit"
             disabled={saving || !title.trim() || !content.trim()}
           >
             {saving && <Spinner />} Save memory
-          </button>
-        </form>
+          </Button>
+        </Form></Card>
       )}
       <div className="memory-list">
         {state.memories.length === 0 && !adding ? (
@@ -1165,20 +1151,20 @@ function Memory({
             title="A little context goes a long way"
             text="Your preferred writing style, travel preferences, or what you’re working on. Save it once and Oron can use it in future chats."
             action={
-              <button className="primary-button" onClick={openNew}>
+              <Button variant="default" size="default" className="primary-button" onClick={openNew}>
                 <Plus size={16} aria-hidden="true" /> Add memory
-              </button>
+              </Button>
             }
           />
         ) : (
           state.memories.map((memory) => (
-            <article className="memory-card" key={memory.id}>
+            <Card render={<article />} className="memory-card" key={memory.id}>
               <div>
                 <h2>{memory.title}</h2>
                 <p>{memory.content}</p>
               </div>
               <div className="row-actions">
-                <button
+                <Button variant="ghost" size="icon"
                   className="icon-button"
                   aria-label={`Edit ${memory.title}`}
                   onClick={() => {
@@ -1189,18 +1175,19 @@ function Memory({
                   }}
                 >
                   <FilePenLine size={16} aria-hidden="true" />
-                </button>
-                <button
+                </Button>
+                <Button variant="destructive-outline" size="icon"
                   className="icon-button destructive"
                   onClick={() => void remove(memory.id, memory.title)}
                   aria-label={`Remove ${memory.title}`}
                 >
                   <Trash2 size={16} aria-hidden="true" />
-                </button>
+                </Button>
               </div>
-            </article>
+            </Card>
           ))
         )}
+      </div>
       </div>
       </div>
       <div hidden={view !== "wiki"}><Wiki sourceCount={state.sources.filter((source) => source.status === "ready").length} /></div>
@@ -1221,6 +1208,7 @@ function Sources({
   onNotice: (s: string) => void;
   onNavigate: Navigate;
 }) {
+  const confirm = useConfirm();
   const [open, setOpen] = useState(false);
   const [provider, setProvider] = useState<"github" | "notion" | "note">("note");
   const [title, setTitle] = useState("");
@@ -1272,9 +1260,7 @@ function Sources({
   };
   const remove = async (id: string) => {
     if (
-      !window.confirm(
-        "Remove this source and its saved captures from Oron? Connector credentials remain in Settings.",
-      )
+      !(await confirm("Remove this source and its saved captures from Oron? Connector credentials remain in Settings."))
     )
       return;
     try {
@@ -1289,7 +1275,7 @@ function Sources({
     }
   };
   return (
-    <section className="page">
+    <section className="page sources-page">
       <header className="page-header">
         <div>
           <p className="eyebrow">Grounding and context</p>
@@ -1299,26 +1285,27 @@ function Sources({
             history.
           </p>
         </div>
-        {state.sources.length > 0 && !open && <button className="primary-button" onClick={() => setOpen(true)}>
+        {state.sources.length > 0 && !open && <Button variant="default" size="default" className="primary-button" onClick={() => setOpen(true)}>
           <Plus size={16} aria-hidden="true" /> Add source
-        </button>}
-      </header>
+        </Button>}
+      <PageIllustration page="sources" /></header>
+      <div className="source-status-strip"><span><strong>{state.sources.length}</strong> connected</span><span><strong>{state.sources.filter((source) => source.status === "ready").length}</strong> ready to use</span><span>Context for chat and briefs</span></div>
       {open && (
-        <form className="inset-form source-form" onSubmit={add}>
+        <Card className="p-5 gap-4"><Form className="source-form flex flex-col gap-4" onSubmit={add}>
           <div className="form-head">
             <h2>Add a source</h2>
-            <button
+            <Button variant="ghost" size="icon"
               type="button"
               className="icon-button"
               onClick={() => setOpen(false)}
               aria-label="Close"
             >
               <X size={17} aria-hidden="true" />
-            </button>
+            </Button>
           </div>
           <div className="provider-pills" role="group" aria-label="Source type">
             {(["note", "github", "notion"] as const).map((choice) => (
-              <button
+              <Button variant="ghost" size="default"
                 type="button"
                 key={choice}
                 aria-pressed={provider === choice}
@@ -1330,37 +1317,37 @@ function Sources({
                   : choice === "github"
                     ? "GitHub"
                     : "Notion"}
-              </button>
+              </Button>
             ))}
           </div>
           {provider === "note" ? (
             <>
-              <label>
-                Title
-                <input
+              <Field>
+<FieldLabel>Title</FieldLabel>
+<Input
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
                   placeholder="Notebook title"
                   required
                   autoFocus
                 />
-              </label>
-              <label>
-                Notes
-                <textarea
+              </Field>
+              <Field>
+<FieldLabel>Notes</FieldLabel>
+<Textarea
                   value={content}
                   onChange={(event) => setContent(event.target.value)}
                   rows={5}
                   placeholder="Paste notes, links, or context…"
                   required
                 />
-              </label>
+              </Field>
             </>
           ) : (
             <>
-              <label>
-                {provider === "github" ? "Repository" : "Page link"}
-                <input
+              <Field>
+<FieldLabel>{provider === "github" ? "Repository" : "Page link"}</FieldLabel>
+<Input
                   value={repo}
                   required
                   onChange={(event) => setRepo(event.target.value)}
@@ -1371,28 +1358,31 @@ function Sources({
                   }
                   autoFocus
                 />
-              </label>
-              <label>
-                Access token <span className="optional">optional</span>
-                <input
+              </Field>
+              <Field>
+<FieldLabel>Access token <span className="optional">optional</span></FieldLabel>
+<Input
                   type="password"
                   value={token}
                   onChange={(event) => setToken(event.target.value)}
                   placeholder="Only used to connect this source"
                   autoComplete="off"
                 />
-              </label>
+              </Field>
             </>
           )}
-          <button
+          <Button variant="default" size="default"
             className={`primary-button${saving ? " is-busy" : ""}`}
             type="submit"
             disabled={saving || (provider === "note" ? !title.trim() || !content.trim() : !repo.trim())}
           >
             {saving && <Spinner />} Add source
-          </button>
-        </form>
+          </Button>
+        </Form></Card>
       )}
+      <div className="sources-workbench">
+      <aside className="sources-connect">
+{state.sources.length > 0 && <div className="source-browser"><h2>Browse your library</h2><Suspense fallback={<p className="text-xs text-muted-foreground" role="status">Loading source browser…</p>}><SourceBrowser sources={state.sources} /></Suspense></div>}
       <GoogleSources
         connected={!!state.settings.googleConnected}
         onConnect={() => onNavigate("settings", "settings-connections")}
@@ -1402,6 +1392,8 @@ function Sources({
         }}
         onError={onError}
       />
+      </aside>
+      <div className="sources-registry">
       <div className="section-head">
         <div>
           <h2>Connected sources</h2>
@@ -1418,19 +1410,17 @@ function Sources({
             title="Give your conversations more context"
             text="Start with a note, a GitHub repository, or a Notion page. You choose which sources Oron uses in each chat."
             action={
-              <button className="primary-button" onClick={() => setOpen(true)}>
+              <Button variant="default" size="default" className="primary-button" onClick={() => setOpen(true)}>
                 <Plus size={16} aria-hidden="true" /> Add source
-              </button>
+              </Button>
             }
           />
         ) : (
           state.sources.map((source) => {
             const Icon = sourceIcon(source.provider);
             return (
-              <article className="source-row" key={source.id}>
-                <div className="source-icon" aria-hidden="true">
-                  <Icon size={17} />
-                </div>
+              <article className="source-row" key={source.id} id={`source-${source.id}`} tabIndex={-1}>
+                <IconStack className="h-12 w-11 shrink-0" aria-hidden="true"><Icon className="size-3" /></IconStack>
                 <div className="source-detail">
                   <div>
                     <h2>{source.title}</h2>
@@ -1456,7 +1446,7 @@ function Sources({
                   </small>
                 </div>
                 <div className="row-actions">
-                  <button
+                  <Button variant="outline" size="default"
                     className={`secondary-button${busy === source.id ? " is-busy" : ""}`}
                     onClick={() => void sync(source.id)}
                     disabled={busy === source.id}
@@ -1467,19 +1457,21 @@ function Sources({
                       <RefreshCw size={15} aria-hidden="true" />
                     )}{" "}
                     Sync
-                  </button>
-                  <button
+                  </Button>
+                  <Button variant="destructive-outline" size="icon"
                     className="icon-button destructive"
                     onClick={() => void remove(source.id)}
                     aria-label={`Remove ${source.title}`}
                   >
                     <Trash2 size={16} aria-hidden="true" />
-                  </button>
+                  </Button>
                 </div>
               </article>
             );
           })
         )}
+      </div>
+      </div>
       </div>
     </section>
   );
@@ -1496,6 +1488,7 @@ function Drafts({
   onError: (e: string) => void;
   onNotice: (s: string) => void;
 }) {
+  const confirm = useConfirm();
   const [creating, setCreating] = useState(false);
   const [selected, setSelected] = useState<Draft | null>(null);
   const [title, setTitle] = useState("");
@@ -1557,7 +1550,7 @@ function Drafts({
     }
   };
   const remove = async (id: string) => {
-    if (!window.confirm("Remove this draft?")) return;
+    if (!(await confirm("Remove this draft?"))) return;
     try {
       await request(`/api/drafts/${id}`, { method: "DELETE" });
       onState((current) => ({
@@ -1571,7 +1564,7 @@ function Drafts({
     }
   };
   return (
-    <section className="page">
+    <section className="page drafts-page">
       <header className="page-header">
         <div>
           <p className="eyebrow">Review before you act</p>
@@ -1581,63 +1574,65 @@ function Drafts({
             behalf.
           </p>
         </div>
-        <button
+        <Button variant="outline" size="default"
           className="secondary-button"
           onClick={() => setCreating((value) => !value)}
           aria-expanded={creating}
         >
           <Plus size={16} aria-hidden="true" /> Enter fields manually
-        </button>
-      </header>
+        </Button>
+      <PageIllustration page="drafts" /></header>
       {creating && (
-        <form className="inset-form" onSubmit={create}>
+        <Card className="p-5 gap-4"><Form className=" flex flex-col gap-4" onSubmit={create}>
           <div className="form-head">
             <h2>New form draft</h2>
-            <button
+            <Button variant="ghost" size="icon"
               type="button"
               className="icon-button"
               onClick={() => setCreating(false)}
               aria-label="Close"
             >
               <X size={17} aria-hidden="true" />
-            </button>
+            </Button>
           </div>
-          <label>
-            Draft name
-            <input
+          <Field>
+<FieldLabel>Draft name</FieldLabel>
+<Input
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               placeholder="Luma event RSVP"
               required
               autoFocus
             />
-          </label>
-          <label>
-            Form URL
-            <input
+          </Field>
+          <Field>
+<FieldLabel>Form URL</FieldLabel>
+<Input
               type="url"
               required
               value={url}
               onChange={(event) => setUrl(event.target.value)}
               placeholder="https://…"
             />
-          </label>
-          <label>
-            Fields <span className="optional">one per line: Label: value</span>
-            <textarea
+          </Field>
+          <Field>
+<FieldLabel>Fields <span className="optional">one per line: Label: value</span></FieldLabel>
+<Textarea
               rows={5}
               value={fieldsText}
               onChange={(event) => setFieldsText(event.target.value)}
             />
-          </label>
-          <button
+          </Field>
+          <Button variant="default" size="default"
             className={`primary-button${saving ? " is-busy" : ""}`}
             disabled={saving || !title.trim() || !url.trim() || !fieldsText.trim()}
           >
             {saving && <Spinner />} Save for review
-          </button>
-        </form>
+          </Button>
+        </Form></Card>
       )}
+      <div className="draft-workbench">
+      <aside className="draft-intake">
       <DraftGenerator
         onCreated={async () => {
           const refreshed = await request<State>("/api/state");
@@ -1646,18 +1641,20 @@ function Drafts({
         }}
         onError={onError}
       />
-      <div className={`draft-layout${selected ? "" : " is-single"}`}>
+      </aside>
+      <div className={`draft-layout${state.drafts.length ? "" : " is-single"}`}>
         <div className="draft-list">
+          <div className="draft-queue-head"><h2>Review queue</h2><span>{state.drafts.length}</span></div>
           {state.drafts.length === 0 ? (
             <Empty
               icon={FilePenLine}
               title="No drafts waiting"
               text="Create a form draft to review its destination and fields before you use it."
-              action={!creating ? <button className="secondary-button" onClick={() => setCreating(true)}><Plus size={16} aria-hidden="true" />Enter fields manually</button> : undefined}
+              action={!creating ? <Button variant="outline" size="default" className="secondary-button" onClick={() => setCreating(true)}><Plus size={16} aria-hidden="true" />Enter fields manually</Button> : undefined}
             />
           ) : (
             state.drafts.map((draft) => (
-              <button
+              <Button variant="ghost" size="default"
                 className={
                   selected?.id === draft.id ? "draft-row selected" : "draft-row"
                 }
@@ -1674,16 +1671,17 @@ function Drafts({
                   <h2>{draft.title}</h2>
                   <p>
                     {draft.fields.length} field
-                    {draft.fields.length === 1 ? "" : "s"}
+                    {draft.fields.length === 1 ? "" : "s"} · {shortUrl(draft.url)}
                   </p>
                 </div>
                 <ChevronRight size={17} aria-hidden="true" />
-              </button>
+              </Button>
             ))
           )}
         </div>
+        {!selected && state.drafts.length > 0 && <Card render={<div />} className="draft-preview-empty"><FilePenLine size={24} aria-hidden="true" /><h2>Choose a draft to review.</h2><p>Check its destination and refine every answer before you approve the handoff.</p></Card>}
         {selected && (
-          <article className="draft-editor">
+          <Card render={<article />} className="draft-editor">
             <div className="draft-editor-head">
               <div>
                 <span className={`draft-status ${selected.status}`}>
@@ -1700,20 +1698,20 @@ function Drafts({
                 </a>
               </div>
               <div className="row-actions">
-                <button
+                <Button variant="ghost" size="icon"
                   className="icon-button"
                   onClick={() => setSelected(null)}
                   aria-label="Close draft"
                 >
                   <X size={17} aria-hidden="true" />
-                </button>
-                <button
+                </Button>
+                <Button variant="destructive-outline" size="icon"
                   className="icon-button destructive"
                   onClick={() => void remove(selected.id)}
                   aria-label="Remove draft"
                 >
                   <Trash2 size={16} aria-hidden="true" />
-                </button>
+                </Button>
               </div>
             </div>
             <p className="review-note">
@@ -1722,9 +1720,9 @@ function Drafts({
             </p>
             <div className="field-editor">
               {selected.fields.map((field, index) => (
-                <label key={`${field.label}-${index}`}>
-                  {field.label}
-                  <input
+                <Field key={`${field.label}-${index}`}>
+<FieldLabel>{field.label}</FieldLabel>
+<Input
                     value={field.value}
                     onChange={(event) => {
                       const next = {
@@ -1745,10 +1743,10 @@ function Drafts({
                       }));
                     }}
                   />
-                </label>
+                </Field>
               ))}
             </div>
-            <button
+            <Button variant="default" size="default"
               className={`primary-button${saving ? " is-busy" : ""}`}
               onClick={() => void approve()}
               disabled={selected.status === "ready_to_use" || saving}
@@ -1761,9 +1759,10 @@ function Drafts({
               {selected.status === "ready_to_use"
                 ? "Ready to use"
                 : "Approve handoff"}
-            </button>
-          </article>
+            </Button>
+          </Card>
         )}
+      </div>
       </div>
     </section>
   );
@@ -1782,17 +1781,17 @@ function ThemeChoice({
     { id: "dark", label: "Dark", icon: Moon },
   ];
   return (
-    <div className="provider-pills" role="group" aria-label="Colour theme">
+    <div className="theme-choice" role="group" aria-label="Colour theme">
       {options.map(({ id, label, icon: Icon }) => (
-        <button
+        <Button variant="outline" size="default"
           type="button"
           key={id}
           aria-pressed={theme === id}
-          className={theme === id ? "selected" : ""}
+          className={theme === id ? "bg-accent" : ""}
           onClick={() => onTheme(id)}
         >
           <Icon size={14} aria-hidden="true" /> {label}
-        </button>
+        </Button>
       ))}
     </div>
   );
@@ -1812,26 +1811,7 @@ function AccentChoice({
     { id: "slate", label: "Slate", detail: "Mist · ink" },
   ];
   return (
-    <div className="accent-choices" role="group" aria-label="Gradient colour set">
-      {options.map(({ id, label, detail }) => (
-        <button
-          type="button"
-          key={id}
-          data-palette={id}
-          aria-label={`${label} gradient colour set`}
-          aria-pressed={accent === id}
-          className={accent === id ? "selected" : ""}
-          onClick={() => onAccent(id)}
-        >
-          <span className="accent-swatch" aria-hidden="true" />
-          <span className="accent-choice-copy">
-            <strong>{label}</strong>
-            <small>{detail}</small>
-          </span>
-          {accent === id && <Check className="accent-choice-check" size={15} aria-hidden="true" />}
-        </button>
-      ))}
-    </div>
+    <RadioGroup className="palette-options" aria-label="Gradient colour set" value={accent} onValueChange={value => onAccent(value as AccentSet)}>{options.map(({id,label,detail}) => <label key={id} className="palette-option" data-palette={id}><Radio value={id} aria-label={label + " gradient colour set"} /><span className="accent-swatch" aria-hidden="true" /><strong>{label}</strong><small>{detail}</small></label>)}</RadioGroup>
   );
 }
 
@@ -1954,21 +1934,22 @@ function Settings({
           <h1>Settings</h1>
           <p>Connections and tokens stay server-side and can be changed here.</p>
         </div>
-        <button className="secondary-button" onClick={() => void download()} disabled={exporting}>
+        <Button variant="outline" size="default" className="secondary-button" onClick={() => void download()} disabled={exporting}>
           {exporting ? <Spinner /> : <ArrowDownToLine size={16} aria-hidden="true" />} {exporting ? "Exporting…" : "Export data"}
-        </button>
-      </header>
+        </Button>
+      <PageIllustration page="settings" /></header>
+      <div className="settings-workbench">
       <div className="settings-jump" role="group" aria-label="Settings sections">
-        {["Appearance", "Delivery", "Connections", "Models"].map((label) => <button key={label} type="button" onClick={() => {
+        {["Appearance", "Delivery", "Connections", "Models"].map((label) => <Button variant="ghost" size="default" key={label} type="button" onClick={() => {
           const heading = document.getElementById(`settings-${label.toLowerCase()}`);
           heading?.scrollIntoView({ block: "start", behavior: "instant" });
           heading?.focus({ preventScroll: true });
-        }}>{label}</button>)}
+        }}>{label}</Button>)}
       </div>
-      <form onSubmit={save} className="settings-form">
-        <div className="settings-group">
+      <Form onSubmit={save} className="settings-form">
+        <div className="settings-group settings-appearance-group">
           <h2 id="settings-appearance" tabIndex={-1}>Appearance</h2>
-          <section className="settings-card">
+          <Card render={<section />} className="settings-card">
             <div className="settings-title">
               <Palette size={19} aria-hidden="true" />
               <div>
@@ -1980,8 +1961,8 @@ function Settings({
               </div>
             </div>
             <ThemeChoice theme={theme} onTheme={onTheme} />
-          </section>
-          <section className="settings-card accent-card">
+          </Card>
+          <Card render={<section />} className="settings-card accent-card">
             <div className="settings-title">
               <Palette size={19} aria-hidden="true" />
               <div>
@@ -1990,12 +1971,12 @@ function Settings({
               </div>
             </div>
             <AccentChoice accent={accent} onAccent={onAccent} />
-          </section>
+          </Card>
         </div>
 
-        <div className="settings-group">
+        <div className="settings-group settings-delivery-group">
           <h2 id="settings-delivery" tabIndex={-1}>Delivery</h2>
-          <section className="settings-card">
+          <Card render={<section />} className="settings-card">
             <div className="settings-title">
               <Bell size={19} aria-hidden="true" />
               <div>
@@ -2006,16 +1987,16 @@ function Settings({
                 </p>
               </div>
             </div>
-            <label>
-              Time
-              <input
+            <Field>
+<FieldLabel>Time</FieldLabel>
+<Input
                 type="time"
                 value={briefTime}
                 onChange={(event) => setBriefTime(event.target.value)}
               />
-            </label>
-          </section>
-          <section className="settings-card">
+            </Field>
+          </Card>
+          <Card render={<section />} className="settings-card">
             <div className="settings-title">
               <MessageCircle size={19} aria-hidden="true" />
               <div>
@@ -2056,47 +2037,47 @@ function Settings({
                     ) : (
                       <code>/start {link.code}</code>
                     )}
-                    <button
+                    <Button variant="outline" size="default"
                       type="button"
                       className="secondary-button"
                       onClick={() => void poll()}
                       disabled={telegramBusy}
                     >
                       {telegramBusy ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Check link
-                    </button>
+                    </Button>
                   </>
                 ) : (
-                  <button
+                  <Button variant="outline" size="default"
                     type="button"
                     className="secondary-button"
                     onClick={() => void linkTelegram()}
                     disabled={telegramBusy || !state.settings.hasTelegramToken}
                   >
                     <Link2 size={15} aria-hidden="true" /> Get link code
-                  </button>
+                  </Button>
               )}
               {!state.settings.hasTelegramToken && <p>Save your bot token below to create a link code.</p>}
               </div>
             )}
-            <label>
-              Bot token{" "}
+            <Field>
+<FieldLabel>Bot token{" "}
               <span className="optional">
                 {state.settings.hasTelegramToken
                   ? "configured — leave blank to keep"
                   : "required to enable"}
-              </span>
-              <input
+              </span></FieldLabel>
+<Input
                 type="password"
                 value={telegramToken}
                 onChange={(event) => setTelegramToken(event.target.value)}
                 placeholder="Telegram bot token"
                 autoComplete="new-password"
               />
-            </label>
-          </section>
+            </Field>
+          </Card>
         </div>
 
-        <div className="settings-group">
+        <div className="settings-group settings-connections-group">
           <h2 id="settings-connections" tabIndex={-1}>Connections</h2>
           <GoogleConnection
             settings={state.settings}
@@ -2106,7 +2087,7 @@ function Settings({
         }}
             onError={onError}
           />
-          <section className="settings-card">
+          <Card render={<section />} className="settings-card">
             <div className="settings-title">
               <KeyRound size={19} aria-hidden="true" />
               <div>
@@ -2114,32 +2095,32 @@ function Settings({
                 <p>Optional direct connections for GitHub and Notion.</p>
               </div>
             </div>
-            <label>
-              GitHub token
-              <input
+            <Field>
+<FieldLabel>GitHub token</FieldLabel>
+<Input
                 type="password"
                 value={githubToken}
                 onChange={(event) => setGithubToken(event.target.value)}
                 placeholder="Leave blank to keep current access"
                 autoComplete="new-password"
               />
-            </label>
-            <label>
-              Notion token
-              <input
+            </Field>
+            <Field>
+<FieldLabel>Notion token</FieldLabel>
+<Input
                 type="password"
                 value={notionToken}
                 onChange={(event) => setNotionToken(event.target.value)}
                 placeholder="Leave blank to keep current access"
                 autoComplete="new-password"
               />
-            </label>
-          </section>
+            </Field>
+          </Card>
         </div>
 
-        <div className="settings-group">
+        <div className="settings-group settings-models-group">
           <h2 id="settings-models" tabIndex={-1}>Models</h2>
-          <section className="settings-card model-card">
+          <Card render={<section />} className="settings-card model-card">
             <div className="settings-title">
               <Cpu size={19} aria-hidden="true" />
               <div>
@@ -2157,20 +2138,21 @@ function Settings({
                 <dd>{state.settings.models.default}</dd>
               </div>
             </dl>
-          </section>
+          </Card>
         </div>
 
         <div className="settings-actions">
-          <small>{dirty ? "You have unsaved changes." : "Settings are up to date. Theme saves instantly."}</small>
-          <button
+          <small>{dirty ? "You have unsaved changes." : "Settings are up to date. Appearance saves instantly."}</small>
+          <Button variant="default" size="default"
             className={`primary-button save-settings${saving ? " is-busy" : ""}`}
             type="submit"
             disabled={saving || !dirty}
           >
             {saving && <Spinner />} Save settings
-          </button>
+          </Button>
         </div>
-      </form>
+      </Form>
+      </div>
     </section>
   );
 }

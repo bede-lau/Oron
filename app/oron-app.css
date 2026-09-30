@@ -913,7 +913,8 @@ nav {
   transform: translateY(-50%) scaleY(0);
   opacity: 0;
   transition:
-    opacity var(--d-hover) ease;
+    opacity var(--d-hover) var(--ease-out),
+    transform var(--d-hover) var(--ease-out);
 }
 .nav-item.selected::before {
   transform: translateY(-50%) scaleY(1);
@@ -1522,16 +1523,6 @@ nav {
     background-color var(--d-hover) ease,
     color var(--d-hover) ease,
     transform var(--d-press) var(--ease-out);
-}
-/* 40ms per chip: enough to read as a sequence, short enough not to delay use. */
-.suggestions button:nth-child(1) {
-  animation-delay: 60ms;
-}
-.suggestions button:nth-child(2) {
-  animation-delay: 100ms;
-}
-.suggestions button:nth-child(3) {
-  animation-delay: 140ms;
 }
 .suggestions button:active {
   transform: scale(0.96);
@@ -2436,7 +2427,7 @@ nav {
 @keyframes pop-in {
   from {
     opacity: 0;
-    transform: translateX(-50%) scale(0.92);
+    transform: translateX(-50%) scale(0.98);
   }
   to {
     opacity: 1;

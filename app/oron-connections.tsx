@@ -1,4 +1,15 @@
 "use client";
+import { Form } from "@/components/ui/form";
+import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "@/components/ui/collapsible";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Spinner as CossSpinner } from "@/components/ui/spinner";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 
 import { useState, type FormEvent } from "react";
 import {
@@ -24,7 +35,7 @@ type Draft = {
 };
 
 function Spinner({ size = 16 }: { size?: number }) {
-  return <LoaderCircle className="spin" size={size} aria-hidden="true" />;
+  return <CossSpinner style={{width: size, height: size}} aria-hidden="true" />;
 }
 
 async function postJson<T>(
@@ -112,7 +123,7 @@ export function GoogleConnection({
       : `${window.location.origin}/api/google/callback`;
 
   return (
-    <section className="settings-card connection-card" aria-labelledby="google-connection-title" onKeyDown={(event) => {
+    <Card render={<section />} className="settings-card connection-card" aria-labelledby="google-connection-title" onKeyDown={(event) => {
       // Credentials have their own save action inside the larger settings form.
       if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
         event.preventDefault();
@@ -130,11 +141,9 @@ export function GoogleConnection({
               : "Connect Gmail and Drive with read-only access."}
           </p>
         </div>
-        <span
-          className={`badge ${settings.googleConnected ? "is-positive" : ""}`}
-        >
+        <Badge variant={settings.googleConnected ? "success" : "outline"}>
           {settings.googleConnected ? "Connected" : "Not connected"}
-        </span>
+        </Badge>
       </div>
 
       {/* Credentials come first: the connect button cannot work without them,
@@ -142,7 +151,7 @@ export function GoogleConnection({
       {settings.googleConfigured ? (
         <>
           <div className="button-row">
-            <button
+            <Button variant="default" size="default"
               type="button"
               className={`primary-button${connecting ? " is-busy" : ""}`}
               onClick={connect}
@@ -154,19 +163,19 @@ export function GoogleConnection({
                 : settings.googleConnected
                   ? "Reconnect Google"
                   : "Connect Google"}
-            </button>
+            </Button>
           </div>
-          <details className="disclosure google-credential-disclosure">
-            <summary>
+          <Collapsible className="disclosure google-credential-disclosure">
+            <CollapsibleTrigger render={<Button variant="ghost" />}>
               <ChevronRight size={14} aria-hidden="true" />
               Change credentials
-            </summary>
+            </CollapsibleTrigger><CollapsiblePanel className="flex flex-col gap-4 pt-3">
             <p className="field-hint" id="google-credential-help">
               Leave either field blank to keep its current value.
             </p>
-            <label htmlFor="google-client-id">
-              OAuth client ID
-              <input
+            <Field>
+<FieldLabel htmlFor="google-client-id">OAuth client ID</FieldLabel>
+<Input
                 id="google-client-id"
                 type="text"
                 autoComplete="off"
@@ -175,10 +184,10 @@ export function GoogleConnection({
                 placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com"
                 aria-describedby="google-credential-help"
               />
-            </label>
-            <label htmlFor="google-client-secret">
-              OAuth client secret
-              <input
+            </Field>
+            <Field>
+<FieldLabel htmlFor="google-client-secret">OAuth client secret</FieldLabel>
+<Input
                 id="google-client-secret"
                 type="password"
                 autoComplete="new-password"
@@ -186,9 +195,9 @@ export function GoogleConnection({
                 onChange={(event) => setClientSecret(event.target.value)}
                 aria-describedby="google-credential-help"
               />
-            </label>
+            </Field>
             <div className="button-row">
-              <button
+              <Button variant="outline" size="default"
                 type="button"
                 className={`secondary-button${saving ? " is-busy" : ""}`}
                 onClick={() => void saveCredentials()}
@@ -196,15 +205,15 @@ export function GoogleConnection({
               >
                 {saving && <Spinner />}
                 {saving ? "Saving credentials…" : "Save credential changes"}
-              </button>
+              </Button>
             </div>
-          </details>
+          </CollapsiblePanel></Collapsible>
         </>
       ) : (
         <>
-          <label htmlFor="google-client-id">
-            OAuth client ID
-            <input
+          <Field>
+<FieldLabel htmlFor="google-client-id">OAuth client ID</FieldLabel>
+<Input
               id="google-client-id"
               type="text"
               autoComplete="off"
@@ -212,19 +221,19 @@ export function GoogleConnection({
               onChange={(event) => setClientId(event.target.value)}
               placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com"
             />
-          </label>
-          <label htmlFor="google-client-secret">
-            OAuth client secret
-            <input
+          </Field>
+          <Field>
+<FieldLabel htmlFor="google-client-secret">OAuth client secret</FieldLabel>
+<Input
               id="google-client-secret"
               type="password"
               autoComplete="new-password"
               value={clientSecret}
               onChange={(event) => setClientSecret(event.target.value)}
             />
-          </label>
+          </Field>
           <div className="button-row">
-            <button
+            <Button variant="outline" size="default"
               type="button"
               className={`secondary-button${saving ? " is-busy" : ""}`}
               onClick={() => void saveCredentials()}
@@ -232,22 +241,22 @@ export function GoogleConnection({
             >
               {saving && <Spinner />}
               {saving ? "Saving credentials…" : "Save Google credentials"}
-            </button>
+            </Button>
           </div>
         </>
       )}
 
       {savedMessage && (
-        <p className="inline-alert is-notice" role="status">
+        <Alert variant="info" role="status"><AlertDescription>
           {savedMessage}
-        </p>
+        </AlertDescription></Alert>
       )}
 
-      <details className="disclosure">
-        <summary>
+      <Collapsible className="disclosure">
+        <CollapsibleTrigger render={<Button variant="ghost" />}>
           <ChevronRight size={14} aria-hidden="true" />
           Google setup instructions
-        </summary>
+        </CollapsibleTrigger><CollapsiblePanel className="flex flex-col gap-4 pt-3">
         <ol className="setup-steps">
           <li>
             Create a personal OAuth web client in Google Cloud and enable the
@@ -262,8 +271,8 @@ export function GoogleConnection({
             Gmail and Drive access.
           </li>
         </ol>
-      </details>
-    </section>
+      </CollapsiblePanel></Collapsible>
+    </Card>
   );
 }
 
@@ -305,7 +314,7 @@ export function GoogleSources({
   }
 
   return (
-    <section
+    <Card render={<section />}
       className="settings-card source-import-card"
       aria-labelledby="google-sources-title"
       aria-busy={busy !== null}
@@ -324,18 +333,18 @@ export function GoogleSources({
       </div>
       {connected === false ? (
         <div className="button-row">
-          <button
+          <Button variant="default" size="default"
             type="button"
             className="primary-button"
             onClick={onConnect}
             disabled={!onConnect}
           >
             <Link2 size={15} aria-hidden="true" /> Connect Google in Settings
-          </button>
+          </Button>
         </div>
       ) : (
         <div className="button-row">
-          <button
+          <Button variant="outline" size="default"
             type="button"
             className={`secondary-button${busy === "gmail" ? " is-busy" : ""}`}
             disabled={busy !== null}
@@ -347,8 +356,8 @@ export function GoogleSources({
               <Mail size={15} aria-hidden="true" />
             )}
             {busy === "gmail" ? "Importing inbox…" : "Import recent inbox"}
-          </button>
-          <button
+          </Button>
+          <Button variant="outline" size="default"
             type="button"
             className={`secondary-button${busy === "drive" ? " is-busy" : ""}`}
             disabled={busy !== null}
@@ -360,15 +369,15 @@ export function GoogleSources({
               <FileText size={15} aria-hidden="true" />
             )}
             {busy === "drive" ? "Importing Docs…" : "Import recent Docs"}
-          </button>
+          </Button>
         </div>
       )}
       {status && (
-        <p className="inline-alert is-notice" role="status" aria-live="polite">
+        <Alert variant="info" role="status"><AlertDescription>
           {status}
-        </p>
+        </AlertDescription></Alert>
       )}
-    </section>
+    </Card>
   );
 }
 
@@ -413,8 +422,8 @@ export function DraftGenerator({
   }
 
   return (
-    <form
-      className="settings-card draft-generator"
+    <Card className="p-5 gap-4"><Form
+      className="draft-generator flex flex-col gap-4"
       onSubmit={suggestDraft}
       aria-labelledby="draft-generator-title"
       aria-busy={busy}
@@ -430,9 +439,9 @@ export function DraftGenerator({
           </p>
         </div>
       </div>
-      <label htmlFor="draft-source-url">
-        Form URL <span className="required-field">required</span>
-        <input
+      <Field>
+<FieldLabel htmlFor="draft-source-url">Form URL <span className="required-field">required</span></FieldLabel>
+<Input
           id="draft-source-url"
           type="url"
           required
@@ -441,14 +450,14 @@ export function DraftGenerator({
           placeholder="https://luma.com/your-event"
           aria-describedby="draft-url-hint"
         />
-      </label>
+      </Field>
       <p className="field-hint" id="draft-url-hint">
         Use the full link to the form you want to prepare for.
       </p>
       <div className="draft-field-group">
-        <label htmlFor="draft-labels">
-          Field names <span className="optional">optional</span>
-          <textarea
+        <Field>
+<FieldLabel htmlFor="draft-labels">Field names <span className="optional">optional</span></FieldLabel>
+<Textarea
             id="draft-labels"
             rows={3}
             value={labelsText}
@@ -456,24 +465,24 @@ export function DraftGenerator({
             placeholder={"Full name\nEmail\nWhat are you building?"}
             aria-describedby="draft-fields-title"
           />
-        </label>
+        </Field>
         <p className="field-hint" id="draft-fields-title">Add one field name per line to guide the draft.</p>
       </div>
       <div className="button-row">
-        <button
+        <Button variant="default" size="default"
           type="submit"
           className={`primary-button${busy ? " is-busy" : ""}`}
           disabled={busy || !url.trim()}
         >
           {busy ? <Spinner /> : <FilePenLine size={15} aria-hidden="true" />}
           {busy ? "Preparing review draft…" : "Prepare review draft"}
-        </button>
+        </Button>
       </div>
       {status && (
-        <p className="inline-alert is-notice" role="status" aria-live="polite">
+        <Alert variant="info" role="status"><AlertDescription>
           {status}
-        </p>
+        </AlertDescription></Alert>
       )}
-    </form>
+    </Form></Card>
   );
 }

@@ -1,4 +1,16 @@
 "use client";
+import { useConfirm, EmptyState } from "./oron-ui";
+import { Badge } from "@/components/ui/badge";
+import { Spinner } from "@/components/ui/spinner";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Form } from "@/components/ui/form";
+import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "@/components/ui/collapsible";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Card } from "@/components/ui/card";
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -52,6 +64,7 @@ type BusyAction =
   | null;
 
 export default function Wiki({ sourceCount }: { sourceCount?: number }) {
+  const confirm = useConfirm();
   const [pages, setPages] = useState<Page[]>([]);
   const [busyAction, setBusyAction] = useState<BusyAction>("load");
   const [initialLoading, setInitialLoading] = useState(true);
@@ -145,7 +158,7 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
 
   async function remove(id: string) {
     if (busyAction) return;
-    if (!window.confirm("Delete this compiled note?")) return;
+    if (!(await confirm("Delete this compiled note?"))) return;
     setBusyAction("delete");
     setError("");
     setProgress("Deleting note…");
@@ -233,19 +246,19 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
     }
   }
 
-  function selectPage(page: Page) {
+  async function selectPage(page: Page) {
     if (busyAction || selected?.id === page.id) return;
     if (
       editorDirty &&
-      !window.confirm("Discard your unsaved changes and open another note?")
+      !(await confirm("Discard your unsaved changes and open another note?"))
     )
       return;
     setSelected(page);
   }
 
-  function closeEditor() {
+  async function closeEditor() {
     if (busyAction) return;
-    if (editorDirty && !window.confirm("Discard your unsaved changes?")) return;
+    if (editorDirty && !(await confirm("Discard your unsaved changes?"))) return;
     setSelected(null);
   }
 
@@ -264,19 +277,19 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
             you review them.
           </p>
         </div>
-        <button
+        <Button variant="outline" size="default"
           className={`secondary-button${busyAction === "compile" ? " is-busy" : ""}`}
           onClick={compile}
           disabled={busyAction !== null || sourceCount === 0}
           aria-describedby={sourceCount === 0 ? "wiki-compile-help" : undefined}
         >
           {busyAction === "compile" ? (
-            <LoaderCircle className="spin" size={15} aria-hidden="true" />
+            <Spinner className="spin" size={15} aria-hidden="true" />
           ) : (
             <RefreshCw size={15} aria-hidden="true" />
           )}
           {busyAction === "compile" ? "Compiling…" : "Compile sources"}
-        </button>
+        </Button>
       </div>
 
       {sourceCount === 0 && (
@@ -286,53 +299,46 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
       )}
 
       {(loadError || error) && (
-        <p className="inline-alert is-error" role="alert">
+        <Alert variant="error" role="alert"><AlertDescription>
           {loadError || error}
           {loadError && (
-            <button
+            <Button variant="ghost" size="default"
               className="quiet-button"
               type="button"
               onClick={() => void loadPages()}
               disabled={busyAction !== null}
             >
               {busyAction === "load" ? "Retrying…" : "Retry"}
-            </button>
+            </Button>
           )}
-        </p>
+        </AlertDescription></Alert>
       )}
       {progress && (
-        <p className="inline-alert is-notice" role="status" aria-live="polite">
-          <LoaderCircle className="spin" size={15} aria-hidden="true" />
+        <Alert variant="info" role="status"><AlertDescription>
+          <Spinner className="spin" size={15} aria-hidden="true" />
           {progress}
-        </p>
+        </AlertDescription></Alert>
       )}
       {notice && (
-        <p className="inline-alert is-notice" role="status">
+        <Alert variant="info" role="status"><AlertDescription>
           <Check size={15} aria-hidden="true" />
           {notice}
-        </p>
+        </AlertDescription></Alert>
       )}
 
       {initialLoading ? (
         <div className="empty-panel" role="status" aria-live="polite">
-          <LoaderCircle className="empty-icon spin" aria-hidden="true" />
+          <Spinner className="empty-icon spin" aria-hidden="true" />
           <h2>Loading compiled notes</h2>
           <p>Your wiki is being checked.</p>
         </div>
       ) : !loadError && pages.length === 0 ? (
-        <div className="empty-panel">
-          <BookOpen className="empty-icon" aria-hidden="true" />
-          <h2>No compiled notes yet</h2>
-          <p>
-            Compiling reads your connected sources and writes linked notes you
-            can review, edit and export.
-          </p>
-        </div>
+        <EmptyState page="memory" title="No compiled notes yet" text="Compiling reads your connected sources and writes linked notes you can review, edit and export." />
       ) : (
         <>
           <div className="wiki-list" aria-label="Compiled notes">
             {pages.map((p) => (
-              <button
+              <Button variant="ghost" size="default"
                 className="wiki-row"
                 key={p.id}
                 aria-pressed={selected?.id === p.id}
@@ -354,38 +360,38 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
                   </span>
                   <ChevronRight size={17} aria-hidden="true" />
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
           <div className="button-row">
-            <button
+            <Button variant="outline" size="default"
               className={`secondary-button${busyAction === "export-folder" ? " is-busy" : ""}`}
               onClick={exportFolder}
               disabled={busyAction !== null}
             >
-              {busyAction === "export-folder" ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />} Save to Obsidian folder
-            </button>
-            <button
+              {busyAction === "export-folder" ? <Spinner className="spin" size={15} aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />} Save to Obsidian folder
+            </Button>
+            <Button variant="outline" size="default"
               className={`secondary-button${busyAction === "download" ? " is-busy" : ""}`}
               onClick={download}
               disabled={busyAction !== null}
             >
-              {busyAction === "download" ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <Download size={15} aria-hidden="true" />} Download Markdown
-            </button>
+              {busyAction === "download" ? <Spinner className="spin" size={15} aria-hidden="true" /> : <Download size={15} aria-hidden="true" />} Download Markdown
+            </Button>
             {unreviewed > 0 && (
-              <span className="badge is-pending">
+              <Badge variant="warning">
                 {unreviewed} awaiting review
-              </span>
+              </Badge>
             )}
           </div>
         </>
       )}
 
       {selected && (
-        <div className="inset-form wiki-review-card" role="region" aria-labelledby="wiki-review-title">
+        <Card render={<div />} className="inset-form wiki-review-card" role="region" aria-labelledby="wiki-review-title">
           <div className="form-head">
             <h2 id="wiki-review-title">Review note</h2>
-            <button
+            <Button variant="ghost" size="icon"
               type="button"
               className="icon-button"
               onClick={closeEditor}
@@ -393,14 +399,14 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
               disabled={busyAction !== null}
             >
               <X size={17} aria-hidden="true" />
-            </button>
+            </Button>
           </div>
           <p className="field-hint" id="wiki-review-context">
             Review and edit this note before Oron uses it. It draws on {selected.sourceIds.length} source{selected.sourceIds.length === 1 ? "" : "s"}.
           </p>
-          <label htmlFor="wiki-note-title">
-            Title
-            <input
+          <Field>
+<FieldLabel htmlFor="wiki-note-title">Title</FieldLabel>
+<Input
               id="wiki-note-title"
               ref={titleInputRef}
               value={selected.title}
@@ -412,10 +418,10 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
                 })
               }
             />
-          </label>
-          <label htmlFor="wiki-note-content">
-            Note
-            <textarea
+          </Field>
+          <Field>
+<FieldLabel htmlFor="wiki-note-content">Note</FieldLabel>
+<Textarea
               id="wiki-note-content"
               rows={10}
               aria-describedby="wiki-review-context"
@@ -428,30 +434,30 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
                 })
               }
             />
-          </label>
+          </Field>
           <div className="button-row">
-            <button
+            <Button variant="default" size="default"
               className={`primary-button${busyAction === "review" ? " is-busy" : ""}`}
               onClick={review}
               disabled={busyAction !== null || !selected.title.trim() || !selected.content.trim()}
             >
               {busyAction === "review" ? (
-                <LoaderCircle className="spin" size={15} aria-hidden="true" />
+                <Spinner className="spin" size={15} aria-hidden="true" />
               ) : (
                 <Check size={15} aria-hidden="true" />
               )}
               Accept note
-            </button>
-            <button
+            </Button>
+            <Button variant="ghost" size="default"
               className="danger-button"
               aria-label="Delete wiki note"
               onClick={() => remove(selected.id)}
               disabled={busyAction !== null}
             >
-              {busyAction === "delete" ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <Trash2 size={15} aria-hidden="true" />} {busyAction === "delete" ? "Deleting…" : "Delete"}
-            </button>
+              {busyAction === "delete" ? <Spinner className="spin" size={15} aria-hidden="true" /> : <Trash2 size={15} aria-hidden="true" />} {busyAction === "delete" ? "Deleting…" : "Delete"}
+            </Button>
           </div>
-        </div>
+        </Card>
       )}
     </section>
   );

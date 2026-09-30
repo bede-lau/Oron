@@ -21,14 +21,12 @@ export function ConnectorError({
       <p className="break-words">{recovery.message}</p>
       {recovery.action && (
         <Button
-          asChild
+          render={<a href={recovery.action.href} target="_top" />}
           variant="outline"
           className="h-auto min-h-9 max-w-full whitespace-normal text-left"
         >
-          <a href={recovery.action.href} target="_top">
             <LinkIcon aria-hidden="true" />
             <span className="min-w-0 break-words">{recovery.action.label}</span>
-          </a>
         </Button>
       )}
     </div>
