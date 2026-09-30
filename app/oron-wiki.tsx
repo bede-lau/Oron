@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Check,
@@ -42,17 +42,57 @@ async function api(path: string, method = "GET", body?: unknown) {
   return data;
 }
 
-export default function Wiki() {
+type BusyAction =
+  | "compile"
+  | "review"
+  | "delete"
+  | "export-folder"
+  | "download"
+  | "load"
+  | null;
+
+export default function Wiki({ sourceCount }: { sourceCount?: number }) {
   const [pages, setPages] = useState<Page[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<BusyAction>("load");
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [progress, setProgress] = useState("");
   const [selected, setSelected] = useState<Page | null>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+
+  const selectedPage = selected
+    ? pages.find((page) => page.id === selected.id)
+    : null;
+  const editorDirty = Boolean(
+    selected &&
+      selectedPage &&
+      (selected.title !== selectedPage.title ||
+        selected.content !== selectedPage.content),
+  );
+
+  async function loadPages() {
+    setBusyAction("load");
+    setInitialLoading(true);
+    setLoadError("");
+    try {
+      const data = await api("");
+      setPages(data.pages || []);
+    } catch (loadFailure) {
+      setLoadError(
+        loadFailure instanceof Error
+          ? loadFailure.message
+          : "The wiki could not be loaded.",
+      );
+    } finally {
+      setInitialLoading(false);
+      setBusyAction(null);
+    }
+  }
 
   useEffect(() => {
-    void api("")
-      .then((d) => setPages(d.pages || []))
-      .catch((e) => setError((e as Error).message));
+    void loadPages();
   }, []);
 
   useEffect(() => {
@@ -61,9 +101,15 @@ export default function Wiki() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  useEffect(() => {
+    if (selected) titleInputRef.current?.focus();
+  }, [selected?.id]);
+
   async function compile() {
-    setBusy(true);
+    if (busyAction || sourceCount === 0) return;
+    setBusyAction("compile");
     setError("");
+    setProgress("Compiling connected sources into reviewable notes…");
     try {
       const d = await api("/compile", "POST", {});
       setPages(d.pages || []);
@@ -71,13 +117,16 @@ export default function Wiki() {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      setProgress("");
+      setBusyAction(null);
     }
   }
 
   async function review() {
-    if (!selected) return;
-    setBusy(true);
+    if (!selected || busyAction) return;
+    setBusyAction("review");
+    setError("");
+    setProgress("Saving your reviewed note…");
     try {
       const d = await api("/" + selected.id, "POST", {
         ...selected,
@@ -89,23 +138,35 @@ export default function Wiki() {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      setProgress("");
+      setBusyAction(null);
     }
   }
 
   async function remove(id: string) {
+    if (busyAction) return;
     if (!window.confirm("Delete this compiled note?")) return;
+    setBusyAction("delete");
+    setError("");
+    setProgress("Deleting note…");
     try {
       const d = await api("/" + id, "DELETE");
       setPages(d.pages || []);
       setSelected(null);
+      setNotice("Compiled note deleted.");
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setProgress("");
+      setBusyAction(null);
     }
   }
 
   async function exportFolder() {
+    if (busyAction) return;
+    setBusyAction("export-folder");
     setError("");
+    setProgress("Choose a folder to save your linked Markdown notes…");
     try {
       const picker = (window as unknown as { showDirectoryPicker?: DirectoryPicker })
         .showDirectoryPicker;
@@ -116,6 +177,7 @@ export default function Wiki() {
         return;
       }
       const handle = await picker({ mode: "readwrite" });
+      setProgress("Saving linked Markdown notes to your folder…");
       const d = await api("/export");
       const folder = await handle.getDirectoryHandle(
         "Oron-" + new Date().toISOString().replace(/[:.]/g, "-"),
@@ -138,10 +200,17 @@ export default function Wiki() {
       );
     } catch (e) {
       if ((e as Error).name !== "AbortError") setError((e as Error).message);
+    } finally {
+      setProgress("");
+      setBusyAction(null);
     }
   }
 
   async function download() {
+    if (busyAction) return;
+    setBusyAction("download");
+    setError("");
+    setProgress("Preparing your Markdown download…");
     try {
       const d = await api("/export");
       const md = (d.files || [])
@@ -155,9 +224,29 @@ export default function Wiki() {
       a.download = "Oron-wiki.md";
       a.click();
       URL.revokeObjectURL(href);
+      setNotice("Markdown download started.");
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setProgress("");
+      setBusyAction(null);
     }
+  }
+
+  function selectPage(page: Page) {
+    if (busyAction || selected?.id === page.id) return;
+    if (
+      editorDirty &&
+      !window.confirm("Discard your unsaved changes and open another note?")
+    )
+      return;
+    setSelected(page);
+  }
+
+  function closeEditor() {
+    if (busyAction) return;
+    if (editorDirty && !window.confirm("Discard your unsaved changes?")) return;
+    setSelected(null);
   }
 
   const unreviewed = pages.filter((p) => !p.reviewed).length;
@@ -175,22 +264,45 @@ export default function Wiki() {
           </p>
         </div>
         <button
-          className={`secondary-button${busy ? " is-busy" : ""}`}
+          className={`secondary-button${busyAction === "compile" ? " is-busy" : ""}`}
           onClick={compile}
-          disabled={busy}
+          disabled={busyAction !== null || sourceCount === 0}
+          aria-describedby={sourceCount === 0 ? "wiki-compile-help" : undefined}
         >
-          {busy ? (
+          {busyAction === "compile" ? (
             <LoaderCircle className="spin" size={15} aria-hidden="true" />
           ) : (
             <RefreshCw size={15} aria-hidden="true" />
           )}
-          {busy ? "Working…" : "Compile sources"}
+          {busyAction === "compile" ? "Compiling…" : "Compile sources"}
         </button>
       </div>
 
-      {error && (
+      {sourceCount === 0 && (
+        <p className="field-hint" id="wiki-compile-help">
+          Add a source before compiling the wiki.
+        </p>
+      )}
+
+      {(loadError || error) && (
         <p className="inline-alert is-error" role="alert">
-          {error}
+          {loadError || error}
+          {loadError && (
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => void loadPages()}
+              disabled={busyAction !== null}
+            >
+              {busyAction === "load" ? "Retrying…" : "Retry"}
+            </button>
+          )}
+        </p>
+      )}
+      {progress && (
+        <p className="inline-alert is-notice" role="status" aria-live="polite">
+          <LoaderCircle className="spin" size={15} aria-hidden="true" />
+          {progress}
         </p>
       )}
       {notice && (
@@ -200,7 +312,13 @@ export default function Wiki() {
         </p>
       )}
 
-      {pages.length === 0 ? (
+      {initialLoading ? (
+        <div className="empty-panel" role="status" aria-live="polite">
+          <LoaderCircle className="empty-icon spin" aria-hidden="true" />
+          <h2>Loading compiled notes</h2>
+          <p>Your wiki is being checked.</p>
+        </div>
+      ) : !loadError && pages.length === 0 ? (
         <div className="empty-panel">
           <BookOpen className="empty-icon" aria-hidden="true" />
           <h2>No compiled notes yet</h2>
@@ -217,7 +335,8 @@ export default function Wiki() {
                 className="wiki-row"
                 key={p.id}
                 aria-pressed={selected?.id === p.id}
-                onClick={() => setSelected(p)}
+                onClick={() => selectPage(p)}
+                disabled={busyAction !== null}
               >
                 <span>
                   <strong>{p.title}</strong>
@@ -238,12 +357,19 @@ export default function Wiki() {
             ))}
           </div>
           <div className="button-row">
-            <button className="secondary-button" onClick={exportFolder}>
-              <FolderOpen size={15} aria-hidden="true" /> Save to Obsidian
-              folder
+            <button
+              className={`secondary-button${busyAction === "export-folder" ? " is-busy" : ""}`}
+              onClick={exportFolder}
+              disabled={busyAction !== null}
+            >
+              {busyAction === "export-folder" ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />} Save to Obsidian folder
             </button>
-            <button className="secondary-button" onClick={download}>
-              <Download size={15} aria-hidden="true" /> Download Markdown
+            <button
+              className={`secondary-button${busyAction === "download" ? " is-busy" : ""}`}
+              onClick={download}
+              disabled={busyAction !== null}
+            >
+              {busyAction === "download" ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <Download size={15} aria-hidden="true" />} Download Markdown
             </button>
             {unreviewed > 0 && (
               <span className="badge is-pending">
@@ -255,21 +381,27 @@ export default function Wiki() {
       )}
 
       {selected && (
-        <div className="inset-form">
+        <div className="inset-form" role="region" aria-labelledby="wiki-review-title">
           <div className="form-head">
-            <h2>Review note</h2>
+            <h2 id="wiki-review-title">Review note</h2>
             <button
               type="button"
               className="icon-button"
-              onClick={() => setSelected(null)}
+              onClick={closeEditor}
               aria-label="Close note"
+              disabled={busyAction !== null}
             >
               <X size={17} aria-hidden="true" />
             </button>
           </div>
-          <label>
+          <p className="field-hint" id="wiki-review-context">
+            Review and edit this note before Oron uses it. It draws on {selected.sourceIds.length} source{selected.sourceIds.length === 1 ? "" : "s"}.
+          </p>
+          <label htmlFor="wiki-note-title">
             Title
             <input
+              id="wiki-note-title"
+              ref={titleInputRef}
               value={selected.title}
               onChange={(e) =>
                 setSelected({
@@ -280,10 +412,12 @@ export default function Wiki() {
               }
             />
           </label>
-          <label>
+          <label htmlFor="wiki-note-content">
             Note
             <textarea
+              id="wiki-note-content"
               rows={10}
+              aria-describedby="wiki-review-context"
               value={selected.content}
               onChange={(e) =>
                 setSelected({
@@ -296,11 +430,11 @@ export default function Wiki() {
           </label>
           <div className="button-row">
             <button
-              className={`primary-button${busy ? " is-busy" : ""}`}
+              className={`primary-button${busyAction === "review" ? " is-busy" : ""}`}
               onClick={review}
-              disabled={busy}
+              disabled={busyAction !== null || !selected.title.trim() || !selected.content.trim()}
             >
-              {busy ? (
+              {busyAction === "review" ? (
                 <LoaderCircle className="spin" size={15} aria-hidden="true" />
               ) : (
                 <Check size={15} aria-hidden="true" />
@@ -311,8 +445,9 @@ export default function Wiki() {
               className="danger-button"
               aria-label="Delete wiki note"
               onClick={() => remove(selected.id)}
+              disabled={busyAction !== null}
             >
-              <Trash2 size={15} aria-hidden="true" /> Delete
+              {busyAction === "delete" ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <Trash2 size={15} aria-hidden="true" />} {busyAction === "delete" ? "Deleting…" : "Delete"}
             </button>
           </div>
         </div>
