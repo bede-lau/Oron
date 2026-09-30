@@ -1,0 +1,263 @@
+export type AssistantReply = {
+  summary: string;
+  sections: Array<{ title: string; items: string[] }>;
+  sources: Array<{ title: string; url: string }>;
+  followUp: string | null;
+};
+
+export type TelegramEntity = {
+  type: 'bold' | 'text_link';
+  offset: number;
+  length: number;
+  url?: string;
+};
+
+export type RenderedReply = {
+  text: string;
+  entities: TelegramEntity[];
+};
+
+const MAX_REPLY_UNITS = 1000;
+const MAX_SUMMARY = 420;
+const MAX_SECTIONS = 4;
+const MAX_SECTION_TITLE = 64;
+const MAX_ITEMS_PER_SECTION = 5;
+const MAX_ITEM = 180;
+const MAX_SOURCES = 5;
+const MAX_SOURCE_TITLE = 100;
+const MAX_FOLLOW_UP = 240;
+const MAX_URL = 2048;
+
+function graphemes(value: string): string[] {
+  const SegmenterCtor = (Intl as unknown as {
+    Segmenter?: new (locale?: string, options?: { granularity: 'grapheme' }) => {
+      segment(input: string): Iterable<{ segment: string }>;
+    };
+  }).Segmenter;
+  if (SegmenterCtor) {
+    return Array.from(new SegmenterCtor(undefined, { granularity: 'grapheme' }).segment(value), x => x.segment);
+  }
+  // Code point fallback preserves surrogate pairs, though not joined emoji sequences.
+  return Array.from(value);
+}
+
+function cleanText(value: string, maxUnits: number): string {
+  const normalized = value
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  let out = '';
+  const truncated = normalized.length > maxUnits;
+  for (const g of graphemes(normalized)) {
+    if (out.length + g.length > maxUnits - (truncated ? 1 : 0)) break;
+    out += g;
+  }
+  if (truncated) {
+    const trimmed = out.trimEnd();
+    out = trimmed ? `${trimmed.replace(/[.,;:!?\s]+$/u, '')}…` : '…';
+  }
+  return out;
+}
+
+function parseInput(input: unknown): unknown {
+  if (typeof input !== 'string') return input;
+  try {
+    return JSON.parse(input) as unknown;
+  } catch {
+    throw new TypeError('Assistant reply must be valid JSON or an object');
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function assertKeys(value: Record<string, unknown>, keys: string[], label: string): void {
+  for (const key of Object.keys(value)) {
+    if (!keys.includes(key)) throw new TypeError(`Unexpected ${label} field: ${key}`);
+  }
+}
+
+function requireString(value: unknown, label: string): string {
+  if (typeof value !== 'string') throw new TypeError(`${label} must be a string`);
+  return value;
+}
+
+function safeHttpUrl(input: string): string {
+  if (input.length > MAX_URL) throw new TypeError('Source URL is too long');
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new TypeError('Source URL must be an absolute HTTP(S) URL');
+  }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.hostname || url.username || url.password) {
+    throw new TypeError('Source URL must be a safe HTTP(S) URL');
+  }
+  return url.toString();
+}
+
+/** Strictly validate and bound the assistant's structured reply. Markup remains literal text. */
+export function normalizeAssistantReply(input: unknown): AssistantReply {
+  const value = parseInput(input);
+  if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
+  assertKeys(value, ['summary', 'sections', 'sources', 'followUp'], 'reply');
+  const summary = cleanText(requireString(value.summary, 'summary'), MAX_SUMMARY);
+  if (!summary) throw new TypeError('summary must not be empty');
+  if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
+  if (!Array.isArray(value.sources)) throw new TypeError('sources must be an array');
+  if (value.followUp !== null && typeof value.followUp !== 'string') {
+    throw new TypeError('followUp must be a string or null');
+  }
+
+  const sections = value.sections.slice(0, MAX_SECTIONS).map((section, index) => {
+    if (!isRecord(section)) throw new TypeError(`sections[${index}] must be an object`);
+    assertKeys(section, ['title', 'items'], `sections[${index}]`);
+    const title = cleanText(requireString(section.title, `sections[${index}].title`), MAX_SECTION_TITLE);
+    if (!title) throw new TypeError(`sections[${index}].title must not be empty`);
+    if (!Array.isArray(section.items)) throw new TypeError(`sections[${index}].items must be an array`);
+    const items = section.items.slice(0, MAX_ITEMS_PER_SECTION).map((item, itemIndex) => {
+      const text = cleanText(requireString(item, `sections[${index}].items[${itemIndex}]`), MAX_ITEM);
+      if (!text) throw new TypeError(`sections[${index}].items[${itemIndex}] must not be empty`);
+      return text;
+    });
+    return { title, items };
+  });
+
+  const sources = value.sources.slice(0, MAX_SOURCES).map((source, index) => {
+    if (!isRecord(source)) throw new TypeError(`sources[${index}] must be an object`);
+    assertKeys(source, ['title', 'url'], `sources[${index}]`);
+    const title = cleanText(requireString(source.title, `sources[${index}].title`), MAX_SOURCE_TITLE);
+    if (!title) throw new TypeError(`sources[${index}].title must not be empty`);
+    return { title, url: safeHttpUrl(requireString(source.url, `sources[${index}].url`)) };
+  });
+
+  const followUp = value.followUp === null
+    ? null
+    : cleanText(value.followUp as string, MAX_FOLLOW_UP) || null;
+  return { summary, sections, sources, followUp };
+}
+
+type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }> };
+
+/** Render normalized data to plain text plus Telegram entities (UTF-16 offsets). */
+export function renderAssistantReply(input: unknown): RenderedReply {
+  const reply = normalizeAssistantReply(input);
+  const lines: Line[] = [{ text: reply.summary, marks: [] }];
+  for (const section of reply.sections) {
+    lines.push({ text: section.title, marks: [{ type: 'bold' }] });
+    for (const item of section.items) lines.push({ text: `• ${item}`, marks: [] });
+  }
+  if (reply.sources.length) {
+    lines.push({ text: 'Sources', marks: [{ type: 'bold' }] });
+    for (const source of reply.sources) {
+      lines.push({ text: source.title, marks: [{ type: 'text_link', url: source.url }] });
+    }
+  }
+  if (reply.followUp) lines.push({ text: reply.followUp, marks: [] });
+
+  let text = '';
+  const entities: TelegramEntity[] = [];
+  let endedEarly = false;
+  for (const line of lines) {
+    const separator = text ? '\n\n' : '';
+    const room = MAX_REPLY_UNITS - text.length - separator.length;
+    if (room <= 0) { endedEarly = true; break; }
+    const clipped = truncate(line.text, room);
+    if (!clipped) { endedEarly = true; break; }
+    const start = text.length + separator.length;
+    text += separator + clipped;
+    const entityLength = clipped.length;
+    for (const mark of line.marks) {
+      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start, length: entityLength });
+      else if (mark.url) entities.push({ type: 'text_link', offset: start, length: entityLength, url: mark.url });
+    }
+    if (clipped.length < line.text.length) { endedEarly = true; break; }
+  }
+  if (endedEarly && text.length < MAX_REPLY_UNITS && !text.endsWith('…')) {
+    text = `${text.trimEnd()}…`;
+    for (let i = entities.length - 1; i >= 0; i--) {
+      if (entities[i].offset + entities[i].length > text.length - 1) entities.splice(i, 1);
+    }
+  }
+  return { text, entities: entities.filter(e => e.length > 0) };
+}
+
+/** Drop formatting metadata after a Telegram parse/entity rejection. */
+export function plainTextFallback(message: RenderedReply): string {
+  return message.text;
+}
+
+function truncate(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let result = '';
+  for (const g of graphemes(value)) {
+    if (result.length + g.length > maxUnits - 1) break;
+    result += g;
+  }
+  if (!result) return '';
+  result = result.trimEnd();
+  return `${result.replace(/[.,;:!?\s]+$/u, '')}…`;
+}
+
+/** Split text at paragraph/newline or grapheme boundaries and rebase entity ranges. */
+export function splitTelegram(message: RenderedReply, maxUnits = 3900): RenderedReply[] {
+  if (!Number.isInteger(maxUnits) || maxUnits < 2 || maxUnits > 4096) {
+    throw new RangeError('maxUnits must be an integer from 2 through 4096');
+  }
+  for (const entity of message.entities) {
+    if (!Number.isInteger(entity.offset) || !Number.isInteger(entity.length) || entity.offset < 0 || entity.length <= 0 || entity.offset + entity.length > message.text.length) {
+      throw new RangeError('Telegram entity is outside the message text');
+    }
+    if (entity.type === 'text_link' && !entity.url) throw new TypeError('text_link entities require a URL');
+  }
+  if (message.text.length <= maxUnits) return [message];
+  const units = graphemes(message.text);
+  const chunks: RenderedReply[] = [];
+  let unitStart = 0;
+  let absoluteOffset = 0;
+  while (unitStart < units.length) {
+    let end = unitStart;
+    let count = 0;
+    let lastParagraph = -1;
+    let lastNewline = -1;
+    while (end < units.length && count + units[end].length <= maxUnits) {
+      count += units[end].length;
+      end += 1;
+      if (units[end - 1] === '\n') {
+        lastNewline = end;
+        if (end >= 2 && units[end - 2] === '\n') lastParagraph = end;
+      }
+    }
+    if (end === units.length) {
+      // Keep the remaining original content intact.
+    } else if (lastParagraph > unitStart) {
+      end = lastParagraph;
+    } else if (lastNewline > unitStart) {
+      end = lastNewline;
+    }
+    if (end === unitStart) throw new RangeError('Unable to split message at a grapheme boundary');
+
+    const chunkText = units.slice(unitStart, end).join('');
+    const chunkStartOffset = absoluteOffset;
+    const chunkEndOffset = chunkStartOffset + chunkText.length;
+    const chunkEntities: TelegramEntity[] = [];
+    for (const entity of message.entities) {
+      const entityStart = entity.offset;
+      const entityEnd = entity.offset + entity.length;
+      const overlapStart = Math.max(entityStart, chunkStartOffset);
+      const overlapEnd = Math.min(entityEnd, chunkEndOffset);
+      if (overlapStart < overlapEnd) {
+        chunkEntities.push({
+          ...entity,
+          offset: overlapStart - chunkStartOffset,
+          length: overlapEnd - overlapStart
+        });
+      }
+    }
+    chunks.push({ text: chunkText, entities: chunkEntities });
+    absoluteOffset = chunkEndOffset;
+    unitStart = end;
+  }
+  return chunks;
+}

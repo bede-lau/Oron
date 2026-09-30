@@ -1,0 +1,23 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+**/.dev.vars*
+**/*.pem
+**/*.key
+
+# Dependencies and generated output
+**/node_modules/
+**/.next/
+**/dist/
+**/.wrangler/
+**/coverage/
+**/*.tsbuildinfo
+
+# Local app and operating-system state
+**/.DS_Store
+**/.sites-runtime/
+**/.agents/
+**/.codex/
+**/outputs/
+**/work/

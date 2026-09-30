@@ -1,0 +1,44 @@
+import { env } from 'cloudflare:workers';
+export type OronEnv = Cloudflare.Env & {
+  OPENAI_API_KEY?:string;TOKEN_ENCRYPTION_KEY?:string;AUTOMATION_SECRET?:string;
+  TELEGRAM_WEBHOOK_SECRET?:string;SITE_ORIGIN?:string;OPENAI_MODEL_FAST?:string;
+  OPENAI_MODEL_DEFAULT?:string;SITE_OWNER_PRIVATE?:string;
+  GOOGLE_CLIENT_ID?:string;GOOGLE_CLIENT_SECRET?:string;
+};
+export const runtime=()=>env as OronEnv;
+export function db(){if(!env.DB)throw new Error('Storage is not ready.');return env.DB;}
+export type Data=Record<string,any>;
+export type RecordItem=Data & {id:string;createdAt:number;updatedAt:number};
+export async function list(owner:string,kind:string,limit=100):Promise<RecordItem[]>{
+ const r=await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?').bind(owner,kind,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
+ return (r.results||[]).map(x=>({...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}));
+}
+export async function get(owner:string,kind:string,id:string):Promise<RecordItem|null>{
+ const x=await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<{id:string;data:string;created_at:number;updated_at:number}>();
+ return x?{...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}:null;
+}
+export async function put(owner:string,kind:string,data:Data,id=crypto.randomUUID()):Promise<RecordItem>{
+ const now=Date.now();const clean={...data};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
+ await db().prepare('INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind').bind(id,owner,kind,JSON.stringify(clean),now,now).run();
+ return {...clean,id,createdAt:now,updatedAt:now};
+}
+export async function remove(owner:string,kind:string,id:string){await db().prepare('DELETE FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).run();}
+export async function keyGet(key:string){return (await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{value:string}>())?.value??null;}
+export async function keySet(key:string,value:string){await db().prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(key,value,Date.now()).run();}
+export async function settings(owner:string){const v=await keyGet('settings:'+owner);return v?JSON.parse(v) as Data:{};}
+export async function saveSettings(owner:string,data:Data){await keySet('settings:'+owner,JSON.stringify(data));}
+function bytes(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
+function base64(b:Uint8Array){let out='';for(const x of b)out+=String.fromCharCode(x);return btoa(out);}
+async function aesKey(){const k=runtime().TOKEN_ENCRYPTION_KEY;if(!k)throw new Error('Private storage is not configured.');return crypto.subtle.importKey('raw',bytes(k),{name:'AES-GCM'},false,['encrypt','decrypt']);}
+export async function seal(value:string,owner:string){const iv=crypto.getRandomValues(new Uint8Array(12));const encoded=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(owner)},await aesKey(),new TextEncoder().encode(value));return base64(iv)+'.'+base64(new Uint8Array(encoded));}
+export async function unseal(value:string|undefined,owner:string){if(!value)return '';const [a,b]=value.split('.');return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(a),additionalData:new TextEncoder().encode(owner)},await aesKey(),bytes(b)));}
+export async function capture(owner:string,sourceId:string,content:string){
+ const bucket=runtime().BUCKET;if(!bucket)return null;
+ const key=`captures/${owner}/${sourceId}/${Date.now()}.txt`;await bucket.put(key,content,{httpMetadata:{contentType:'text/plain'}});return key;
+}
+
+export async function deleteCaptures(owner:string,sourceId:string){
+ const bucket=runtime().BUCKET;if(!bucket)return;
+ let cursor:string|undefined;
+ do{const page=await bucket.list({prefix:`captures/${owner}/${sourceId}/`,cursor,limit:1000});if(page.objects.length)await bucket.delete(page.objects.map(x=>x.key));cursor=page.truncated?page.cursor:undefined;}while(cursor);
+}
