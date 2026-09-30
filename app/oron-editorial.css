@@ -409,21 +409,25 @@ h1, h2, h3, h4 { letter-spacing: -.035em; }
 :root[data-accent="aurora"], :root:not([data-accent]) {
   --brand-start: #5d59e8;
   --brand-end: #b23882;
+  --brand-on-dark: #b9b5ff;
   --brand-gradient: linear-gradient(128deg, var(--brand-start), var(--brand-end));
 }
 :root[data-accent="tide"] {
   --brand-start: #137b83;
   --brand-end: #355ab8;
+  --brand-on-dark: #88dfe0;
   --brand-gradient: linear-gradient(128deg, var(--brand-start), var(--brand-end));
 }
 :root[data-accent="citrus"] {
   --brand-start: #a95316;
   --brand-end: #a43b52;
+  --brand-on-dark: #ffbf91;
   --brand-gradient: linear-gradient(128deg, var(--brand-start), var(--brand-end));
 }
 :root[data-accent="slate"] {
   --brand-start: #596679;
   --brand-end: #303a4c;
+  --brand-on-dark: #c4d0e2;
   --brand-gradient: linear-gradient(128deg, var(--brand-start), var(--brand-end));
 }
 :root[data-accent] {
@@ -435,6 +439,17 @@ h1, h2, h3, h4 { letter-spacing: -.035em; }
   --accent-soft: color-mix(in srgb, var(--brand-start) 11%, var(--surface));
   --accent-soft-hover: color-mix(in srgb, var(--brand-start) 17%, var(--surface));
   --accent-ring: color-mix(in srgb, var(--brand-start) 34%, transparent);
+  --brand-focus: var(--brand-start);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-accent] {
+    --accent-text: var(--brand-on-dark);
+    --brand-focus: var(--brand-on-dark);
+  }
+}
+:root[data-theme="dark"][data-accent] {
+  --accent-text: var(--brand-on-dark);
+  --brand-focus: var(--brand-on-dark);
 }
 
 :root[data-accent] .primary-button {
@@ -518,7 +533,7 @@ h1, h2, h3, h4 { letter-spacing: -.035em; }
   transition: border-color 140ms ease, background-color 140ms ease, transform 160ms var(--ease-out);
 }
 .accent-choices button:active { transform: scale(.98); }
-.accent-choices button:focus-visible { outline: 2px solid var(--brand-start); outline-offset: 3px; }
+.accent-choices button:focus-visible { outline: 2px solid var(--brand-focus, var(--brand-start)); outline-offset: 3px; }
 .accent-choices button.selected { border-color: var(--brand-start); background: var(--surface); }
 .accent-swatch { display: block; width: 100%; height: 27px; border-radius: 7px; }
 .accent-choices button[data-palette="aurora"] .accent-swatch { background: linear-gradient(110deg, #5d59e8, #b23882); }
