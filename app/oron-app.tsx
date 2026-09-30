@@ -46,6 +46,7 @@ import { GoogleConnection, GoogleSources, DraftGenerator } from "./oron-connecti
 
 type Page = "chat" | "brief" | "drafts" | "memory" | "sources" | "settings";
 type Theme = "system" | "light" | "dark";
+type AccentSet = "aurora" | "tide" | "citrus" | "slate";
 type StateUpdater = (update: State | ((current: State) => State)) => void;
 type Navigate = (page: Page, section?: string) => void;
 type Source = {
@@ -213,6 +214,21 @@ function Spinner({ size = 16 }: { size?: number }) {
   return <LoaderCircle className="spin" size={size} aria-hidden="true" />;
 }
 
+function OronMark({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 40 40"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle cx="20" cy="20" r="13.25" stroke="currentColor" strokeWidth="2.2" />
+      <path d="M12.4 21.3h15.2" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function ReplyCard({ reply }: { reply: Reply }) {
   return (
     <div className="reply-card">
@@ -274,7 +290,9 @@ function Empty({
    through useSyncExternalStore rather than synced into state from an effect.
    The server snapshot is "system", matching what layout.tsx renders. */
 const THEME_KEY = "oron-theme";
-const themeListeners = new Set<() => void>();
+const ACCENT_KEY = "oron-accent";
+const accentSets: AccentSet[] = ["aurora", "tide", "citrus", "slate"];
+const appearanceListeners = new Set<() => void>();
 
 function readStoredTheme(): Theme {
   try {
@@ -288,10 +306,10 @@ function readStoredTheme(): Theme {
 }
 
 function subscribeTheme(onChange: () => void) {
-  themeListeners.add(onChange);
+  appearanceListeners.add(onChange);
   window.addEventListener("storage", onChange);
   return () => {
-    themeListeners.delete(onChange);
+    appearanceListeners.delete(onChange);
     window.removeEventListener("storage", onChange);
   };
 }
@@ -315,7 +333,7 @@ function useTheme(): [Theme, (next: Theme) => void] {
     } catch {
       /* Private browsing; the choice simply will not persist. */
     }
-    themeListeners.forEach((listener) => listener());
+    appearanceListeners.forEach((listener) => listener());
     void root.offsetHeight;
     window.requestAnimationFrame(() =>
       root.classList.remove("theme-swapping"),
@@ -323,6 +341,35 @@ function useTheme(): [Theme, (next: Theme) => void] {
   }, []);
 
   return [theme, apply];
+}
+
+function readStoredAccent(): AccentSet {
+  try {
+    const value = window.localStorage.getItem(ACCENT_KEY);
+    return accentSets.includes(value as AccentSet) ? (value as AccentSet) : "aurora";
+  } catch {
+    return "aurora";
+  }
+}
+
+function useAccent(): [AccentSet, (next: AccentSet) => void] {
+  const accent = useSyncExternalStore(
+    subscribeTheme,
+    readStoredAccent,
+    () => "aurora" as AccentSet,
+  );
+
+  const apply = useCallback((next: AccentSet) => {
+    document.documentElement.setAttribute("data-accent", next);
+    try {
+      window.localStorage.setItem(ACCENT_KEY, next);
+    } catch {
+      /* Private browsing; the choice simply will not persist. */
+    }
+    appearanceListeners.forEach((listener) => listener());
+  }, []);
+
+  return [accent, apply];
 }
 
 export default function OronApp() {
@@ -333,6 +380,7 @@ export default function OronApp() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [theme, setTheme] = useTheme();
+  const [accent, setAccent] = useAccent();
   const mainRef = useRef<HTMLElement>(null);
   const pendingSection = useRef<string | undefined>(undefined);
   const updateState = useCallback<StateUpdater>((update) => {
@@ -427,7 +475,7 @@ export default function OronApp() {
       <aside className="sidebar" aria-label="Oron navigation">
         <div className="brand">
           <span className="brand-mark">
-            <span aria-hidden="true">O</span>
+            <OronMark />
           </span>
           <div><span>Oron</span><small>Personal workspace</small></div>
         </div>
@@ -537,6 +585,8 @@ export default function OronApp() {
             onNotice={setNotice}
             theme={theme}
             onTheme={setTheme}
+            accent={accent}
+            onAccent={setAccent}
           />
         </div>}
       </main>
@@ -789,7 +839,7 @@ function Chat({
                     {item.role === "user" ? (
                       state.user.name.slice(0, 1).toUpperCase()
                     ) : (
-                      <span>O</span>
+                      <OronMark />
                     )}
                   </div>
                   <div className="message-content">
@@ -816,7 +866,7 @@ function Chat({
             {sending && (
               <article className="message from-oron">
                 <div className="message-avatar" aria-hidden="true">
-                  <span>O</span>
+                  <OronMark />
                 </div>
                 <div
                   className="thinking"
@@ -1748,6 +1798,43 @@ function ThemeChoice({
   );
 }
 
+function AccentChoice({
+  accent,
+  onAccent,
+}: {
+  accent: AccentSet;
+  onAccent: (next: AccentSet) => void;
+}) {
+  const options: { id: AccentSet; label: string; detail: string }[] = [
+    { id: "aurora", label: "Aurora", detail: "Violet · rose" },
+    { id: "tide", label: "Tide", detail: "Teal · blue" },
+    { id: "citrus", label: "Citrus", detail: "Amber · coral" },
+    { id: "slate", label: "Slate", detail: "Mist · ink" },
+  ];
+  return (
+    <div className="accent-choices" role="group" aria-label="Gradient colour set">
+      {options.map(({ id, label, detail }) => (
+        <button
+          type="button"
+          key={id}
+          data-palette={id}
+          aria-label={`${label} gradient colour set`}
+          aria-pressed={accent === id}
+          className={accent === id ? "selected" : ""}
+          onClick={() => onAccent(id)}
+        >
+          <span className="accent-swatch" aria-hidden="true" />
+          <span className="accent-choice-copy">
+            <strong>{label}</strong>
+            <small>{detail}</small>
+          </span>
+          {accent === id && <Check className="accent-choice-check" size={15} aria-hidden="true" />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Settings({
   state,
   onState,
@@ -1755,6 +1842,8 @@ function Settings({
   onNotice,
   theme,
   onTheme,
+  accent,
+  onAccent,
 }: {
   state: State;
   onState: StateUpdater;
@@ -1762,6 +1851,8 @@ function Settings({
   onNotice: (s: string) => void;
   theme: Theme;
   onTheme: (next: Theme) => void;
+  accent: AccentSet;
+  onAccent: (next: AccentSet) => void;
 }) {
   const [briefTime, setBriefTime] = useState(
     state.settings.briefTime || "08:00",
@@ -1889,6 +1980,16 @@ function Settings({
               </div>
             </div>
             <ThemeChoice theme={theme} onTheme={onTheme} />
+          </section>
+          <section className="settings-card accent-card">
+            <div className="settings-title">
+              <Palette size={19} aria-hidden="true" />
+              <div>
+                <h2>Gradient colour set</h2>
+                <p>Choose a quiet gradient for the Oron mark and interface accents.</p>
+              </div>
+            </div>
+            <AccentChoice accent={accent} onAccent={onAccent} />
           </section>
         </div>
 

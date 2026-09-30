@@ -18,9 +18,8 @@ export const viewport: Viewport = {
   ],
 };
 
-/* Applies the stored theme before first paint, so a reader who chose dark
-   never sees a light flash on load. */
-const themeScript = `(function(){try{var t=localStorage.getItem("oron-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();`;
+/* Apply saved appearance before first paint to avoid a flash on load. */
+const themeScript = `(function(){var r=document.documentElement;try{var t=localStorage.getItem("oron-theme");if(t==="light"||t==="dark")r.setAttribute("data-theme",t);var a=localStorage.getItem("oron-accent");r.setAttribute("data-accent",a==="aurora"||a==="tide"||a==="citrus"||a==="slate"?a:"aurora");}catch(e){r.setAttribute("data-accent","aurora");}})();`;
 
 export default function RootLayout({
   children,

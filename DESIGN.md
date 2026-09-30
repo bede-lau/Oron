@@ -4,7 +4,7 @@ Oron is a private, single-owner working space. The interface gives grounded answ
 
 ## Visual direction
 
-The Apple slide reference supplies black-and-white contrast, confident system-sans typography, generous margins, and a strict reading grid. The glass dashboard reference supplies rounded component geometry and a restrained blue/lilac/peach tint. Color and blur are limited to task starters, the composer, the brief context panel, and the mobile dock. Transcript text and working lists remain solid and readable. The brand is a typographic O, with no robot or sparkle artwork.
+The Apple slide reference supplies black-and-white contrast, confident system-sans typography, generous margins, and a strict reading grid. The glass dashboard reference supplies rounded component geometry and a restrained blue/lilac/peach tint. Color and blur are limited to task starters, the composer, the brief context panel, and the mobile dock. Transcript text and working lists remain solid and readable. The Oron mark is a simple horizon crossing an open O, with no robot or sparkle artwork. Appearance settings offer Aurora, Tide, Citrus, and Slate gradients; each is remembered in this browser and colors the mark and a few key actions while leaving reading surfaces neutral.
 
 Beautiful UI's Chat, Prompt Bar, and Sidebar Nav patterns are adapted into local React and CSS. There is no component package dependency. Source selection, web mode, textarea, and send button sit in one composer row. The empty field occupies one line; typed wrapping grows it up to 168px before it scrolls. Enter sends and Shift Enter inserts a line break. Source choices open in a popover above the composer.
 
@@ -12,7 +12,7 @@ Beautiful UI's Chat, Prompt Bar, and Sidebar Nav patterns are adapted into local
 
 `app/oron-app.css` contains structural layout, component states, and the original semantic token definitions. `app/oron-editorial.css`, imported afterward by `app/globals.css`, owns the current palette and visual treatment. Future visual changes belong in the editorial layer; functional layout changes belong next to the component in the structural file, then the visual override should be checked for conflicts.
 
-Light canvas is `#f6f6f4`, primary ink `#111113`, and the desktop rail `#0c0c0e`. Dark mode uses `#101011` and `#f5f5f4`. Semantic tokens supply control and text colors. The color wash appears only in the empty chat and selected glass components. Text remains high contrast on every surface. Focus uses a visible 2px outline, or an equally visible composer border and 3px ring. Borders define controls and separators; offset, diffuse shadows carry depth.
+Light canvas is `#f6f6f4`, primary ink `#111113`, and the desktop rail `#0c0c0e`. Dark mode uses `#101011` and `#f5f5f4`. Semantic tokens supply control and text colors. The color wash appears only in the empty chat and selected glass components. Accent gradients use deep enough tones for white button text; reading surfaces remain neutral and high contrast. Focus uses a visible 2px outline, or an equally visible composer border and 3px ring. Borders define controls and separators; offset, diffuse shadows carry depth.
 
 System sans is the display and reading face, using SF Pro where available. Page titles are 34–48px, the chat welcome 40–60px, section titles about 20px, body 15–16px, and metadata 12–13px. Display tracking is tight; reading prose is capped by the existing 68ch measure. Times, counts, and model labels use tabular numerals.
 

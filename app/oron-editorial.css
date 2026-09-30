@@ -403,3 +403,138 @@ h1, h2, h3, h4 { letter-spacing: -.035em; }
 @media (prefers-reduced-motion: reduce) {
   .suggestions button { transition-property: background-color, color, box-shadow; }
 }
+
+/* Selectable accent families keep the canvas neutral while giving the brand
+   and primary actions a little color. */
+:root[data-accent="aurora"], :root:not([data-accent]) {
+  --brand-start: #5d59e8;
+  --brand-end: #b23882;
+  --brand-gradient: linear-gradient(128deg, var(--brand-start), var(--brand-end));
+}
+:root[data-accent="tide"] {
+  --brand-start: #137b83;
+  --brand-end: #355ab8;
+  --brand-gradient: linear-gradient(128deg, var(--brand-start), var(--brand-end));
+}
+:root[data-accent="citrus"] {
+  --brand-start: #a95316;
+  --brand-end: #a43b52;
+  --brand-gradient: linear-gradient(128deg, var(--brand-start), var(--brand-end));
+}
+:root[data-accent="slate"] {
+  --brand-start: #596679;
+  --brand-end: #303a4c;
+  --brand-gradient: linear-gradient(128deg, var(--brand-start), var(--brand-end));
+}
+:root[data-accent] {
+  --accent: var(--brand-start);
+  --accent-hover: var(--brand-end);
+  --accent-active: var(--brand-end);
+  --accent-fg: #fff;
+  --accent-text: var(--brand-start);
+  --accent-soft: color-mix(in srgb, var(--brand-start) 11%, var(--surface));
+  --accent-soft-hover: color-mix(in srgb, var(--brand-start) 17%, var(--surface));
+  --accent-ring: color-mix(in srgb, var(--brand-start) 34%, transparent);
+}
+
+:root[data-accent] .primary-button {
+  color: #fff;
+  background: var(--brand-gradient);
+  border-color: transparent;
+  box-shadow: 0 5px 14px color-mix(in srgb, var(--brand-start) 22%, transparent);
+}
+:root[data-accent] .primary-button:hover:not(:disabled) {
+  color: #fff;
+  background: var(--brand-gradient);
+  border-color: transparent;
+  filter: brightness(.96);
+}
+:root[data-accent] .sidebar .brand-mark,
+:root[data-accent] .brand-mark {
+  color: #fff;
+  background: var(--brand-gradient);
+  box-shadow: 0 5px 16px color-mix(in srgb, var(--brand-start) 25%, transparent);
+}
+.brand-mark svg { width: 23px; height: 23px; }
+:root[data-accent] .sidebar .nav-item.selected {
+  color: #fff;
+  background: var(--brand-gradient);
+}
+:root[data-accent] .sidebar .nav-item.selected > svg { color: #fff; }
+:root[data-accent] .message.from-oron .message-avatar {
+  color: #fff;
+  background: var(--brand-gradient);
+}
+.message-avatar svg { width: 17px; height: 17px; }
+:root[data-accent] .brief-sun {
+  color: #fff;
+  background: var(--brand-gradient);
+}
+:root[data-accent] .brief-intro .primary-button {
+  color: #fff;
+  background: var(--brand-gradient);
+}
+:root[data-accent] .provider-pills button.selected {
+  color: var(--accent-text);
+  border-color: var(--brand-start);
+  background: var(--accent-soft);
+}
+:root[data-accent] .chat-context button { color: var(--accent-text); }
+:root[data-accent] .empty-chat::before {
+  background:
+    radial-gradient(ellipse at 34% 46%, color-mix(in srgb, var(--brand-start) 17%, transparent), transparent 58%),
+    radial-gradient(ellipse at 68% 56%, color-mix(in srgb, var(--brand-end) 15%, transparent), transparent 54%);
+}
+:root[data-accent] .suggestions button:first-child {
+  background: linear-gradient(118deg,
+    color-mix(in srgb, var(--brand-start) 8%, var(--surface)),
+    var(--surface) 60%,
+    color-mix(in srgb, var(--brand-end) 8%, var(--surface)));
+}
+:root[data-accent] ::selection {
+  background: color-mix(in srgb, var(--brand-start) 24%, var(--surface));
+  color: var(--text);
+}
+
+.accent-choices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 20px;
+}
+.accent-choices button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 82px;
+  gap: 9px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 160ms var(--ease-out);
+}
+.accent-choices button:active { transform: scale(.98); }
+.accent-choices button:focus-visible { outline: 2px solid var(--brand-start); outline-offset: 3px; }
+.accent-choices button.selected { border-color: var(--brand-start); background: var(--surface); }
+.accent-swatch { display: block; width: 100%; height: 27px; border-radius: 7px; }
+.accent-choices button[data-palette="aurora"] .accent-swatch { background: linear-gradient(110deg, #5d59e8, #b23882); }
+.accent-choices button[data-palette="tide"] .accent-swatch { background: linear-gradient(110deg, #137b83, #355ab8); }
+.accent-choices button[data-palette="citrus"] .accent-swatch { background: linear-gradient(110deg, #a95316, #a43b52); }
+.accent-choices button[data-palette="slate"] .accent-swatch { background: linear-gradient(110deg, #596679, #303a4c); }
+.accent-choice-copy { display: grid; gap: 2px; min-width: 0; }
+.accent-choice-copy strong { font-size: 12px; font-weight: 600; line-height: 1.2; }
+.accent-choice-copy small { overflow: hidden; color: var(--text-3); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.accent-choice-check { position: absolute; top: 14px; right: 14px; color: #fff; filter: drop-shadow(0 1px 3px rgb(0 0 0 / .35)); }
+@media (hover: hover) and (pointer: fine) {
+  .accent-choices button:hover { border-color: var(--brand-start); }
+}
+@media (max-width: 640px) {
+  .accent-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .accent-choices button { transition: none; }
+}
