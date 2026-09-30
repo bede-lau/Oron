@@ -1,4 +1,14 @@
+"use client";
+
 import { useState, type FormEvent } from "react";
+import {
+  ChevronRight,
+  FileText,
+  Link2,
+  LoaderCircle,
+  Mail,
+  Sparkles,
+} from "lucide-react";
 
 type GoogleSettings = {
   googleConnected?: boolean;
@@ -13,7 +23,14 @@ type Draft = {
   status: string;
 };
 
-async function postJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
+function Spinner({ size = 16 }: { size?: number }) {
+  return <LoaderCircle className="spin" size={size} aria-hidden="true" />;
+}
+
+async function postJson<T>(
+  path: string,
+  body: Record<string, unknown>,
+): Promise<T> {
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -22,7 +39,10 @@ async function postJson<T>(path: string, body: Record<string, unknown>): Promise
   const data: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const message =
-      data && typeof data === "object" && "error" in data && typeof data.error === "string"
+      data &&
+      typeof data === "object" &&
+      "error" in data &&
+      typeof data.error === "string"
         ? data.error
         : `Request failed (${response.status}).`;
     throw new Error(message);
@@ -59,7 +79,11 @@ export function GoogleConnection({
       setSaved(true);
       await onRefresh();
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Could not save Google settings.");
+      onError(
+        error instanceof Error
+          ? error.message
+          : "Could not save Google settings.",
+      );
     } finally {
       setSaving(false);
     }
@@ -72,69 +96,118 @@ export function GoogleConnection({
       window.location.assign(url);
     } catch (error) {
       setConnecting(false);
-      onError(error instanceof Error ? error.message : "Could not start Google connection.");
+      onError(
+        error instanceof Error
+          ? error.message
+          : "Could not start Google connection.",
+      );
     }
   }
 
   const callbackUrl =
-    typeof window === "undefined" ? "/api/google/callback" : `${window.location.origin}/api/google/callback`;
+    typeof window === "undefined"
+      ? "/api/google/callback"
+      : `${window.location.origin}/api/google/callback`;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5" aria-labelledby="google-connection-title">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <section className="settings-card" aria-labelledby="google-connection-title">
+      <div className="settings-title">
+        <Mail size={19} aria-hidden="true" />
         <div>
-          <h2 id="google-connection-title" className="text-lg font-semibold">Google</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            {settings.googleConnected ? "Google access saved. Imports check access when run." : "Connect Gmail and Drive with read-only access."}
+          <h2 id="google-connection-title">Google</h2>
+          <p>
+            {settings.googleConnected
+              ? "Google access saved. Imports check access when they run."
+              : "Connect Gmail and Drive with read-only access."}
           </p>
         </div>
-        <button
-          type="button"
-          className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-medium text-white disabled:cursor-wait disabled:opacity-60"
-          onClick={connect}
-          disabled={connecting || !settings.googleConfigured}
+        <span
+          className={`badge ${settings.googleConnected ? "is-positive" : ""}`}
         >
-          {connecting ? "Connecting…" : "Connect Google"}
-        </button>
+          {settings.googleConnected ? "Connected" : "Not connected"}
+        </span>
       </div>
 
-      {!settings.googleConfigured && (
-        <form className="mt-5 space-y-3" onSubmit={saveCredentials}>
-          <label className="block text-sm font-medium" htmlFor="google-client-id">OAuth client ID</label>
-          <input
-            id="google-client-id"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-            type="text"
-            autoComplete="off"
-            value={clientId}
-            onChange={(event) => setClientId(event.target.value)}
-          />
-          <label className="block text-sm font-medium" htmlFor="google-client-secret">OAuth client secret</label>
-          <input
-            id="google-client-secret"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-            type="password"
-            autoComplete="new-password"
-            value={clientSecret}
-            onChange={(event) => setClientSecret(event.target.value)}
-          />
+      {/* Credentials come first: the connect button cannot work without them,
+          so it only becomes the primary action once they exist. */}
+      {settings.googleConfigured ? (
+        <div className="button-row">
           <button
-            type="submit"
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-60"
-            disabled={saving || (!clientId.trim() && !clientSecret)}
+            type="button"
+            className={`primary-button${connecting ? " is-busy" : ""}`}
+            onClick={connect}
+            disabled={connecting}
           >
-            {saving ? "Saving…" : "Save Google credentials"}
+            {connecting ? <Spinner /> : <Link2 size={15} aria-hidden="true" />}
+            {connecting ? "Connecting…" : "Connect Google"}
           </button>
-          {saved && <p className="text-sm text-teal-800" role="status">Google credentials saved.</p>}
-        </form>
+        </div>
+      ) : (
+        <>
+          <label>
+            OAuth client ID
+            <input
+              id="google-client-id"
+              type="text"
+              autoComplete="off"
+              value={clientId}
+              onChange={(event) => setClientId(event.target.value)}
+              placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com"
+            />
+          </label>
+          <label>
+            OAuth client secret
+            <input
+              id="google-client-secret"
+              type="password"
+              autoComplete="new-password"
+              value={clientSecret}
+              onChange={(event) => setClientSecret(event.target.value)}
+            />
+          </label>
+          <div className="button-row">
+            {/* Nested in the settings form, so this posts through its own
+                handler rather than a nested <form>, which HTML forbids. */}
+            <button
+              type="button"
+              className={`secondary-button${saving ? " is-busy" : ""}`}
+              onClick={() =>
+                void saveCredentials({
+                  preventDefault() {},
+                } as FormEvent<HTMLFormElement>)
+              }
+              disabled={saving || (!clientId.trim() && !clientSecret)}
+            >
+              {saving && <Spinner />}
+              {saving ? "Saving…" : "Save Google credentials"}
+            </button>
+            {saved && (
+              <span className="badge is-positive" role="status">
+                Credentials saved
+              </span>
+            )}
+          </div>
+        </>
       )}
 
-      <details className="mt-4 text-sm text-slate-700">
-        <summary className="cursor-pointer font-medium">Google setup instructions</summary>
-        <ol className="mt-3 list-decimal space-y-2 pl-5">
-          <li>Create a personal OAuth web client in Google Cloud and enable the Gmail API and Google Drive API.</li>
-          <li>Add this authorized redirect URI to the OAuth client: <code className="break-all rounded bg-slate-100 px-1">{callbackUrl}</code></li>
-          <li>Save the OAuth client ID and secret above. Oron requests read-only Gmail and Drive access.</li>
+      <details className="disclosure">
+        <summary>
+          <ChevronRight size={14} aria-hidden="true" />
+          Google setup instructions
+        </summary>
+        <ol className="setup-steps">
+          <li>
+            Create a personal OAuth web client in Google Cloud and enable the
+            Gmail API and Google Drive API.
+          </li>
+          <li>
+            Add this authorized redirect URI to the OAuth client:{" "}
+            <code>{callbackUrl}</code>
+          </li>
+          <li>
+            Save the OAuth client ID and secret above. Oron requests read-only
+            Gmail and Drive access.
+          </li>
         </ol>
       </details>
     </section>
@@ -155,38 +228,70 @@ export function GoogleSources({
     setBusy(provider);
     setStatus("");
     try {
-      const result = await postJson<{ documentCount: number; coverage: string }>("/api/sources", { provider });
-      setStatus(`Imported ${result.documentCount} ${provider === "gmail" ? "messages" : "documents"}. ${result.coverage}.`);
+      const result = await postJson<{
+        documentCount: number;
+        coverage: string;
+      }>("/api/sources", { provider });
+      setStatus(
+        `Imported ${result.documentCount} ${provider === "gmail" ? "messages" : "documents"}. ${result.coverage}.`,
+      );
       await onRefresh();
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Could not import this source.");
+      onError(
+        error instanceof Error
+          ? error.message
+          : "Could not import this source.",
+      );
     } finally {
       setBusy(null);
     }
   }
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5" aria-labelledby="google-sources-title">
-      <h2 id="google-sources-title" className="text-lg font-semibold">Google sources</h2>
-      <div className="mt-4 flex flex-wrap gap-3">
+    <section className="settings-card" aria-labelledby="google-sources-title">
+      <div className="settings-title">
+        <Mail size={19} aria-hidden="true" />
+        <div>
+          <h2 id="google-sources-title">Import from Google</h2>
+          <p>
+            Pull a recent snapshot of your inbox or Docs in as a source. Connect
+            Google in Settings first.
+          </p>
+        </div>
+      </div>
+      <div className="button-row">
         <button
           type="button"
-          className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-60"
+          className={`secondary-button${busy === "gmail" ? " is-busy" : ""}`}
           disabled={busy !== null}
           onClick={() => importSource("gmail")}
         >
+          {busy === "gmail" ? (
+            <Spinner size={15} />
+          ) : (
+            <Mail size={15} aria-hidden="true" />
+          )}
           {busy === "gmail" ? "Importing inbox…" : "Import recent inbox"}
         </button>
         <button
           type="button"
-          className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-60"
+          className={`secondary-button${busy === "drive" ? " is-busy" : ""}`}
           disabled={busy !== null}
           onClick={() => importSource("drive")}
         >
+          {busy === "drive" ? (
+            <Spinner size={15} />
+          ) : (
+            <FileText size={15} aria-hidden="true" />
+          )}
           {busy === "drive" ? "Importing Docs…" : "Import recent Docs"}
         </button>
       </div>
-      {status && <p className="mt-3 text-sm text-teal-800" role="status">{status}</p>}
+      {status && (
+        <p className="inline-alert is-notice" role="status">
+          {status}
+        </p>
+      )}
     </section>
   );
 }
@@ -206,46 +311,69 @@ export function DraftGenerator({
     event.preventDefault();
     setBusy(true);
     try {
-      const labels = labelsText.split(/\r?\n/).map((label) => label.trim()).filter(Boolean);
-      const draft = await postJson<Draft>("/api/drafts/suggest", { url: url.trim(), labels });
+      const labels = labelsText
+        .split(/\r?\n/)
+        .map((label) => label.trim())
+        .filter(Boolean);
+      const draft = await postJson<Draft>("/api/drafts/suggest", {
+        url: url.trim(),
+        labels,
+      });
       onCreated(draft);
       setUrl("");
       setLabelsText("");
     } catch (error) {
-      onError(error instanceof Error ? error.message : "Could not create a draft.");
+      onError(
+        error instanceof Error ? error.message : "Could not create a draft.",
+      );
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form className="rounded-xl border border-slate-200 bg-white p-5" onSubmit={suggestDraft}>
-      <h2 className="text-lg font-semibold">Create a draft</h2>
-      <label className="mt-4 block text-sm font-medium" htmlFor="draft-source-url">Form URL</label>
-      <input
-        id="draft-source-url"
-        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-        type="url"
-        required
-        value={url}
-        onChange={(event) => setUrl(event.target.value)}
-        placeholder="https://luma.com/your-event"
-      />
-      <label className="mt-4 block text-sm font-medium" htmlFor="draft-labels">Field names (optional, one per line)</label>
-      <textarea
-        id="draft-labels"
-        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-        rows={3}
-        value={labelsText}
-        onChange={(event) => setLabelsText(event.target.value)}
-      />
-      <button
-        type="submit"
-        className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-medium text-white disabled:cursor-wait disabled:opacity-60"
-        disabled={busy || !url.trim()}
-      >
-        {busy ? "Creating draft…" : "Draft answers"}
-      </button>
+    <form className="settings-card" onSubmit={suggestDraft}>
+      <div className="settings-title">
+        <Sparkles size={19} aria-hidden="true" />
+        <div>
+          <h2>Draft from a form link</h2>
+          <p>
+            Paste the form and Oron prepares answers from your memory and
+            sources. Nothing is submitted.
+          </p>
+        </div>
+      </div>
+      <label htmlFor="draft-source-url">
+        Form URL
+        <input
+          id="draft-source-url"
+          type="url"
+          required
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder="https://luma.com/your-event"
+        />
+      </label>
+      <label htmlFor="draft-labels">
+        Field names <span className="optional">optional, one per line</span>
+        <textarea
+          id="draft-labels"
+          rows={3}
+          value={labelsText}
+          onChange={(event) => setLabelsText(event.target.value)}
+          placeholder={"Full name\nEmail\nWhat are you building?"}
+        />
+      </label>
+      <div className="button-row">
+        <button
+          type="submit"
+          className={`primary-button${busy ? " is-busy" : ""}`}
+          disabled={busy || !url.trim()}
+        >
+          {busy ? <Spinner /> : <Sparkles size={15} aria-hidden="true" />}
+          {busy ? "Creating draft…" : "Draft answers"}
+        </button>
+      </div>
     </form>
   );
 }
