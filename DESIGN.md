@@ -20,7 +20,7 @@ The neutral canvas and theme-aware navigation rail hold the UI together. Aurora,
 | Prompt discovery | Coss Popover plus Command, CommandInput, CommandList, Empty, and items | [oron-app.tsx](app/oron-app.tsx:855) |
 | Forms and cards | Coss Field, Input, Textarea, Form, Card, Select/Radio primitives, and Button | [oron-app.tsx](app/oron-app.tsx:1) |
 | Confirmation | A Coss AlertDialog-backed promise provider replaces browser confirmation dialogs | [oron-ui.tsx](app/oron-ui.tsx:26) |
-| Empty states | Coss Empty plus the local page illustration assets | [oron-ui.tsx](app/oron-ui.tsx:10) |
+| Empty states | Coss Empty plus shaded, animated Lucide SVG icons | [oron-ui.tsx](app/oron-ui.tsx:10) |
 | Source browser | REUI Cascader grouped by provider; selection scrolls to and focuses the corresponding source row | [oron-source-browser.tsx](app/oron-source-browser.tsx:9) |
 | Memory view switch | Lazy-loaded React Bits RubberSegment, controlled by the Memory page | [oron-app.tsx](app/oron-app.tsx:1101) |
 
@@ -53,7 +53,7 @@ The shell retains a skip link, navigation announces the active route with `aria-
 
 ## Responsive rules
 
-Desktop uses a 208px fixed rail. At 900px the rail becomes a floating bottom dock, the main panel releases its left margin, source selection stacks into one column, and composer text moves to 16px. The dock preserves the safe area, and content reserves enough bottom space to clear it. [oron-coss.css](app/oron-coss.css:97)
+Desktop uses a 192px fixed rail. At 900px the rail becomes a floating bottom dock, the main panel releases its left margin, source selection stacks into one column, and composer text moves to 16px. The dock preserves the safe area, and content reserves enough bottom space to clear it. [oron-coss.css](app/oron-coss.css:97)
 
 ## Data visualisation
 
@@ -66,3 +66,5 @@ Desktop uses a 208px fixed rail. At 900px the rail becomes a floating bottom doc
 - [REUI Cascader](https://reui.io/docs/components/radix/cascader) — grouped, keyboard-navigable source browsing.
 - [GSAP React](https://github.com/greensock/react) — scoped page and hint animation lifecycle.
 - [Motion for React](https://motion.dev/docs/react) — RubberSegment and StatusMark motion values with reduced-motion support.
+
+Panel-width alignment, source-status badges, Google branding, and shared Oron avatars: [UI polish review](docs/UI-POLISH-2026-10-01.md).

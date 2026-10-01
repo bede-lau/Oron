@@ -1,4 +1,6 @@
 "use client";
+import { SourceStatus } from "@/components/oron/source-status";
+import { GoogleMark } from "@/components/oron/marks";
 import { Form } from "@/components/ui/form";
 import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "@/components/ui/collapsible";
 
@@ -132,7 +134,7 @@ export function GoogleConnection({
       }
     }}>
       <div className="settings-title">
-        <Mail size={19} aria-hidden="true" />
+        <GoogleMark />
         <div>
           <h2 id="google-connection-title">Google</h2>
           <p>
@@ -141,9 +143,7 @@ export function GoogleConnection({
               : "Connect Gmail and Drive with read-only access."}
           </p>
         </div>
-        <Badge variant={settings.googleConnected ? "success" : "outline"}>
-          {settings.googleConnected ? "Connected" : "Not connected"}
-        </Badge>
+        <SourceStatus status={settings.googleConnected ? "connected" : "idle"} />
       </div>
 
       {/* Credentials come first: the connect button cannot work without them,
@@ -153,11 +153,11 @@ export function GoogleConnection({
           <div className="button-row">
             <Button variant="default" size="default"
               type="button"
-              className={`primary-button${connecting ? " is-busy" : ""}`}
+              className={`google-connect-button${connecting ? " is-busy" : ""}`}
               onClick={connect}
               disabled={connecting}
             >
-              {connecting ? <Spinner /> : <Link2 size={15} aria-hidden="true" />}
+              {connecting ? <Spinner /> : <GoogleMark />}
               {connecting
                 ? "Opening Google…"
                 : settings.googleConnected
@@ -320,7 +320,7 @@ export function GoogleSources({
       aria-busy={busy !== null}
     >
       <div className="settings-title">
-        <Mail size={19} aria-hidden="true" />
+        <GoogleMark />
         <div>
           <p className="section-kicker">Source desk</p>
           <h2 id="google-sources-title">Import from Google</h2>
@@ -333,13 +333,13 @@ export function GoogleSources({
       </div>
       {connected === false ? (
         <div className="button-row">
-          <Button variant="default" size="default"
+          <Button variant="outline" size="default"
             type="button"
-            className="primary-button"
+            className="google-connect-button"
             onClick={onConnect}
             disabled={!onConnect}
           >
-            <Link2 size={15} aria-hidden="true" /> Connect Google in Settings
+            <GoogleMark /> Connect Google in Settings
           </Button>
         </div>
       ) : (

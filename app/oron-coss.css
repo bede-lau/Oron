@@ -7,7 +7,7 @@
 .dark { --sidebar: #1b1b1d; --sidebar-foreground: #a3a3a3; --sidebar-accent: rgb(255 255 255 / 5%); --sidebar-accent-foreground: #f5f5f5; --sidebar-ring: #737373; --sidebar-border: rgb(255 255 255 / 6%); }
 body { background: var(--background); }
 .oron-shell { isolation: isolate; position: relative; }
-.main-panel { margin-left: 208px; flex: 1; width: calc(100% - 208px); }
+.main-panel { margin-left: var(--sidebar-width); flex: 1; width: calc(100% - var(--sidebar-width)); }
 .oron-sidebar { position: fixed; inset: 0 auto 0 0; z-index: 40; height: 100svh; border-right: 1px solid var(--sidebar-border); }
 .oron-sidebar .brand { color: var(--foreground); padding: 20px 20px 26px; }
 .oron-sidebar .brand small { color: var(--muted-foreground); }
@@ -186,3 +186,64 @@ body { background: var(--background); }
  .chat-context [data-slot="button"] { font-size: 12px; min-height: 34px; }
  .settings-actions { position: static; bottom: auto; flex-wrap: wrap; }
 }
+
+/* Panel-width refinement: shared rail, first-line composer, and quiet page icons. */
+.oron-sidebar { width: var(--sidebar-width); height: 100dvh; }
+.oron-sidebar .brand { padding: 16px 16px 22px; }
+.oron-sidebar .sidebar-bottom { padding: 16px; }
+.oron-sidebar [data-slot="sidebar-menu-button"] { min-height: 36px; font-size: 14px; }
+.composer[data-slot="input-group"] { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: start; min-height: 50px; }
+.composer-field { width: 100%; align-self: start; }
+.composer[data-slot="input-group"] textarea { min-height: 38px; padding: 9px 10px; }
+.composer-field .prompt-hint { inset: 0 10px auto; height: 38px; padding: 0; line-height: 20px; }
+.composer .composer-actions { align-items: center; height: 38px; margin: 0; }
+.composer[data-slot="input-group"] [data-slot="button"] { align-self: start; height: 38px; min-height: 38px; padding-inline: 10px; }
+.composer[data-slot="input-group"] .send-button { width: 38px; padding: 0; }
+.page-illustration { --page-icon-light: #fff; --page-icon-shade: #e8e8eb; --page-icon-highlight: #fff; color: var(--muted-foreground); clip-path: none; }
+.dark .page-illustration { --page-icon-light: #303033; --page-icon-shade: #19191b; --page-icon-highlight: #45454a; }
+.page-header .page-illustration { width: 54px; height: 54px; }
+.empty-chat-heading .page-illustration { width: 56px; height: 56px; }
+.page-icon-glyph { transition: transform 160ms var(--ease-out); }
+.page-icon-glyph :is(path,line,polyline,circle,rect) { stroke-dasharray: 160; animation: page-icon-draw 240ms var(--ease-out) both; }
+.page-header:hover .page-icon-glyph,.empty-chat-heading:hover .page-icon-glyph { transform: translateY(-1px); }
+@keyframes page-icon-draw { from { stroke-dashoffset: 160; } to { stroke-dashoffset: 0; } }
+.oron-avatar [data-slot="avatar-fallback"] { background: var(--brand-gradient); color: white; }
+.oron-avatar svg { width: 24px; height: 24px; }
+.google-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 2px; border-radius: 5px; background: white; }
+.google-mark img { display: block; width: 20px; height: 20px; }
+.google-connect-button[data-slot="button"] { background: var(--background); color: var(--foreground); border: 1px solid var(--border); box-shadow: 0 1px 2px rgb(0 0 0 / 4%); }
+.google-connect-button[data-slot="button"]:hover { background: var(--muted); }
+.source-state[data-slot="badge"],.source-stat[data-slot="badge"] { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; min-height: 24px; border-radius: 6px; background: var(--muted); font-size: 12px; line-height: 16px; font-weight: 450; white-space: nowrap; text-transform: none; }
+.source-state-icon { width: 14px; height: 14px; stroke-width: 1.5; }
+.source-state[data-status="ready"] .source-state-icon,.source-state[data-status="connected"] .source-state-icon { color: var(--success, #398354); }
+.source-state[data-status="error"] .source-state-icon,.source-state[data-status="needs_auth"] .source-state-icon,.source-state[data-status="stale"] .source-state-icon { color: #a97927; }
+.source-state[data-status="syncing"] .source-state-icon { animation: source-sync 760ms linear infinite; }
+@keyframes source-sync { to { transform: rotate(360deg); } }
+.reply-source-status h4 { display: flex; align-items: center; gap: 7px; font-size: 12px; text-transform: none; letter-spacing: 0; }
+.reply-source-status ul { display: grid; gap: 10px; padding: 0; list-style: none; }
+.reply-source-status li { display: grid; grid-template-columns: 14px minmax(0,1fr); gap: 8px; margin: 0; padding: 0; font-size: 14px; line-height: 1.6; }
+.reply-source-status li > svg { margin-top: 4px; color: var(--muted-foreground); }
+.source-status-strip { flex-wrap: wrap; }
+.source-selection-copy .source-state { justify-self: start; }
+@media(max-width:900px) {
+ .main-panel { margin-left: 0; width: 100%; padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+ .chat,.chat-page { height: calc(100dvh - 84px - env(safe-area-inset-bottom)); }
+ .oron-sidebar { width: calc(100% - 24px); height: 64px; }
+ .oron-sidebar [data-slot="sidebar-group"] { padding: 6px; }
+ .oron-sidebar nav { height: 100%; }
+ .oron-sidebar [data-slot="sidebar-menu-button"] { min-height: 44px; font-size: 11px; }
+ .page-header { grid-template-columns: minmax(0,1fr) 44px; }
+ .page-header .page-illustration,.empty-chat-heading .page-illustration { width: 44px; height: 44px; }
+}
+@media(max-width:540px) {
+ .composer[data-slot="input-group"] .composer-source-control,.composer[data-slot="input-group"] .web-toggle { width: 38px; padding: 0; }
+ .composer-source-control .composer-source-label,.composer .web-toggle > span { display: none; }
+}
+@media(max-width:360px) {
+ .oron-sidebar [data-slot="sidebar-menu-button"] { font-size: 10.5px; }
+}
+@media(prefers-reduced-motion:reduce) {
+ .page-icon-glyph { transition: none; transform: none !important; }
+}
+.composer .composer-source-control { height: 38px; min-height: 38px; align-self: start; padding-inline: 10px; }
+@media(max-width:540px) { .composer .composer-source-control { width: 38px; padding: 0; } }

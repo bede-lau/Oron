@@ -59,6 +59,8 @@ import Wiki from "./oron-wiki";
 import { GoogleConnection, GoogleSources, DraftGenerator } from "./oron-connections";
 import { PromptHint, usePageMotion } from "./oron-motion";
 import { PageIllustration, EmptyState, ConfirmProvider, useConfirm } from "./oron-ui";
+import { OronMark, OronAvatar } from "@/components/oron/marks";
+import { SourceStatus } from "@/components/oron/source-status";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Message as ChatMessage, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -253,31 +255,11 @@ function sourceIcon(provider: string) {
 }
 
 function StatusDot({ active, label }: { active: boolean; label: string }) {
-  return (
-    <span className={`status-dot ${active ? "is-active" : ""}`}>
-      <i />
-      {label}
-    </span>
-  );
+  return <SourceStatus status={active ? "ready" : "idle"} label={label} />;
 }
 
 function Spinner({ size = 16 }: { size?: number }) {
   return <CossSpinner style={{ width: size, height: size }} aria-hidden="true" />;
-}
-
-function OronMark({ className }: { className?: string }) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 40 40"
-      fill="none"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <circle cx="20" cy="20" r="13.25" stroke="currentColor" strokeWidth="2.2" />
-      <path d="M12.4 21.3h15.2" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-    </svg>
-  );
 }
 
 function ReplyCard({ reply, showSources = true }: { reply: Reply; showSources?: boolean }) {
@@ -285,11 +267,11 @@ function ReplyCard({ reply, showSources = true }: { reply: Reply; showSources?: 
     <div className="reply-card">
       <p className="reply-summary">{reply.summary}</p>
       {reply.sections?.map((section, index) => (
-        <section className="reply-section" key={`${section.title}-${index}`}>
-          <h4>{section.title}</h4>
+        <section className={`reply-section${/source status|missing sources/i.test(section.title) ? " reply-source-status" : ""}`} key={`${section.title}-${index}`}>
+          <h4>{/source status|missing sources/i.test(section.title) && <Archive size={14} aria-hidden="true" />}{section.title}</h4>
           <ul>
             {section.items.map((item, itemIndex) => (
-              <li key={itemIndex}>{item}</li>
+              <li key={itemIndex}>{/source status|missing sources/i.test(section.title) && <CircleAlert size={14} aria-hidden="true" />}<span>{item}</span></li>
             ))}
           </ul>
         </section>
@@ -526,7 +508,7 @@ function OronWorkspace() {
   ).length;
 
   return (
-    <SidebarProvider className="oron-shell isolate relative" style={{ "--sidebar-width": "208px" } as React.CSSProperties}>
+    <SidebarProvider className="oron-shell isolate relative" style={{ "--sidebar-width": "192px" } as React.CSSProperties}>
       <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); mainRef.current?.focus(); }}>
         Skip to content
       </a>
@@ -939,7 +921,7 @@ function Chat({
                 currentAt - previousAt < 5 * 60 * 1000;
               return (
                 <ChatMessage align={item.role === "user" ? "end" : "start"} key={item.id}>
-                  <MessageAvatar><Avatar><AvatarFallback>{item.role === "user" ? state.user.name.slice(0,1).toUpperCase() : "O"}</AvatarFallback></Avatar></MessageAvatar>
+                  <MessageAvatar>{item.role === "user" ? <Avatar><AvatarFallback>{state.user.name.slice(0,1).toUpperCase()}</AvatarFallback></Avatar> : <OronAvatar />}</MessageAvatar>
                   <MessageContent>
                     <MessageHeader><strong>{item.role === "user" ? state.user.name : "Oron"}</strong><time dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></MessageHeader>
                     <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}><BubbleContent>{readReply(item.content) ? <ReplyCard reply={readReply(item.content)!} showSources={false} /> : <p>{plainText(item.content)}</p>}</BubbleContent></Bubble>
@@ -949,7 +931,7 @@ function Chat({
               );
             })}
             {sending && (
-              <ChatMessage><MessageAvatar><Avatar><AvatarFallback>O</AvatarFallback></Avatar></MessageAvatar><MessageContent><div role="status" aria-live="polite"><StatusMark status="running" label="Oron is preparing an answer" size={18} drawDuration={180} strike={false} color="var(--muted-foreground)" /></div></MessageContent></ChatMessage>
+              <ChatMessage><MessageAvatar><OronAvatar /></MessageAvatar><MessageContent><div role="status" aria-live="polite"><StatusMark status="running" label="Oron is preparing an answer" size={18} drawDuration={180} strike={false} color="var(--muted-foreground)" /></div></MessageContent></ChatMessage>
             )}
             <div ref={bottomRef} />
           </div>
@@ -968,10 +950,10 @@ function Chat({
       <div className="composer-wrap">
         <Form onSubmit={send} aria-busy={sending}><InputGroup className="composer">
           {state.sources.length ? (
-            <Popover><PopoverTrigger render={<Button variant="ghost" size="sm" />} aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}><Plus aria-hidden="true" /><span className="composer-source-label">Sources {sourceIds.length}/{state.sources.length}</span></PopoverTrigger><PopoverPopup side="top" align="start" className="source-popover"><div className="px-4 pt-3 text-xs font-medium">Choose context for this conversation</div><div className="source-selection">{state.sources.map((source) => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready"} onCheckedChange={(checked) => setSourceIds((ids) => checked ? [...ids,source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider} · {source.status.replaceAll("_"," ")}</small></span></label>)}</div></PopoverPopup></Popover>
+            <Popover><PopoverTrigger render={<Button variant="ghost" size="sm" />} className="composer-source-control" title="Choose sources" aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}><Plus aria-hidden="true" /><span className="composer-source-label">Sources {sourceIds.length}/{state.sources.length}</span></PopoverTrigger><PopoverPopup side="top" align="start" className="source-popover"><div className="px-4 pt-3 text-xs font-medium">Choose context for this conversation</div><div className="source-selection">{state.sources.map((source) => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready"} onCheckedChange={(checked) => setSourceIds((ids) => checked ? [...ids,source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.status} /></span></label>)}</div></PopoverPopup></Popover>
           ) : (
-            <Button variant="ghost" size="default" type="button" className="composer-source-link" onClick={() => onNavigate("sources")} aria-label="Add a source">
-              <Plus size={17} aria-hidden="true" /><span>Source</span>
+            <Button variant="ghost" size="default" type="button" className="composer-source-control composer-source-link" title="Add a source" onClick={() => onNavigate("sources")} aria-label="Add a source">
+              <Plus size={17} aria-hidden="true" /><span className="composer-source-label">Source</span>
             </Button>
           )}
           <div className="composer-field">
@@ -989,7 +971,6 @@ function Chat({
           />
           {!message && <PromptHint active={active && empty && !composerFocused && !sending && !conversationBusy} />}
           </div>
-          <span className="visually-hidden" id="composer-help">Enter to send. Shift Enter for a new line.</span>
           <div className="composer-actions">
             <Button variant="ghost" size="default"
               type="button"
@@ -1010,6 +991,7 @@ function Chat({
             </Button>
           </div>
         </InputGroup></Form>
+        <span className="visually-hidden" id="composer-help">Enter to send. Shift Enter for a new line.</span>
         <p className="composer-caption"><span>{message ? "Your thought, in your own words." : "Choose a starting point, or ask your own question."}</span><span><kbd>Enter</kbd> send <b>·</b> <kbd>Shift Enter</kbd> new line</span></p>
       </div>
     </section>
@@ -1356,7 +1338,7 @@ function Sources({
           <Plus size={16} aria-hidden="true" /> Add source
         </Button>}
       <PageIllustration page="sources" /></header>
-      <div className="source-status-strip"><span><strong>{state.sources.length}</strong> connected</span><span><strong>{state.sources.filter((source) => source.status === "ready").length}</strong> ready to use</span><span>Context for chat and briefs</span></div>
+      <div className="source-status-strip"><Badge variant="outline" className="source-stat"><Archive size={13} aria-hidden="true" />{state.sources.length} connected</Badge><Badge variant="outline" className="source-stat"><Check size={13} aria-hidden="true" />{state.sources.filter((source) => source.status === "ready").length} ready to use</Badge><span>Context for chat and briefs</span></div>
       {open && (
         <Card className="p-5 gap-4"><Form className="source-form flex flex-col gap-4" onSubmit={add}>
           <div className="form-head">
@@ -1491,9 +1473,7 @@ function Sources({
                 <div className="source-detail">
                   <div>
                     <h2>{source.title}</h2>
-                    <span className={`source-status ${source.status}`}>
-                      {source.status.replaceAll("_", " ")}
-                    </span>
+                    <SourceStatus status={busy === source.id ? "syncing" : source.status} />
                   </div>
                   {source.url && (
                     <a
