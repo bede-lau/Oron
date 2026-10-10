@@ -1,111 +1,70 @@
 # Oron interface
 
-Chat-first workspace, no marketing surface. Desktop sidebar, mobile bottom tab
-bar. Lucide outline icons, native controls, native scrolling. The transcript
-follows new messages only while the reader is already at the bottom.
+Oron is a private, single-owner workspace for grounded chat, personal sources, reviewed drafts, a morning brief, and maintained memory. It is an operating interface: compact, calm, readable, and task-led. It is not a marketing surface.
 
-## Tokens
+## Design system
 
-Everything is a custom property in `app/oron-app.css`. No component hard-codes a
-colour, size or duration.
+The app uses vendored Coss/Base UI primitives with an Oron token layer. The active registry configuration is in [components.json](components.json:20); app-specific geometry is in [oron-coss.css](app/oron-coss.css:1), with the editorial palette and layout in [oron-editorial.css](app/oron-editorial.css:1). `globals.css` loads those layers after Tailwind and maps Coss semantic tokens and font variables. [globals.css](app/globals.css:1)
 
-- **Space** `--s-1`…`--s-11` on a 4px base (2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64).
-  Nothing outside this ramp is used.
-- **Type** `--fs-11`…`--fs-30`; weights 400/500/600/700; four line heights.
-  Prose is capped at `--measure` (68ch) or `--measure-narrow` (52ch).
-- **Radius** 4/6/8/12/16/full. Nested surfaces follow outer = inner + padding.
-- **Elevation** `--sh-1`…`--sh-4`. Shadows carry depth; borders carry structure
-  and state, never depth.
-- **Colour** semantic only: `--bg`, `--surface`, `--surface-2/3`, `--border`,
-  `--border-strong`, `--border-control`, `--text`…`--text-4`, `--accent` +
-  `--accent-fg` / `--accent-text` / `--accent-soft`, and `--success` /
-  `--danger` / `--warn` with matching `-soft` fills.
+Geist is locally served, preloaded before paint, and assigned to `--font-sans` and `--font-heading`. Body text is 14px by default; chat bubbles, controls, and prompt starters remain compact while mobile form controls move to 16px to prevent iOS zoom. [layout.tsx](app/layout.tsx:30) [globals.css](app/globals.css:9) [oron-coss.css](app/oron-coss.css:60)
 
-### Contrast rules the tokens encode
+The non-chat pages use a neutral canvas and theme-aware navigation rail. Chat is a focused exception: it uses a photo backdrop, a centered frosted-glass window, and a persistent conversation list. Aurora, Tide, Citrus, and Slate remain persisted browser preferences for the other workspace surfaces. [oron-coss.css](app/oron-coss.css:250)
 
-- `--text-2`, `--text-3` and `--text-4` all clear **4.5:1** on every surface
-  they are used on, down to the smallest hint text. `--text-4` is the floor,
-  not a "decorative" grey.
-- `--border-control` is a separate token from `--border` because a field or a
-  secondary button is identified *by its boundary*, so that boundary clears
-  **3:1**. Card outlines and dividers keep the soft `--border`: those
-  components are identified by fill, shadow and content instead.
-- Accent fills are chosen so `--accent-fg` (white) clears 4.5:1 on them. The
-  dark ramp therefore *deepens* — a brighter teal would look right and fail.
-- Selected states carry a solid `--accent-text` edge, so selection never rests
-  on a tinted fill alone.
-- Disabled controls drop their fill rather than dimming, and keep `--text-3`
-  so the label stays readable.
+## Component map
 
-## Theme
+| Area | Current component composition | Source |
+| --- | --- | --- |
+| Shell and navigation | Coss `SidebarProvider`, `Sidebar`, menu primitives, Avatar, Alert, and Button; chat moves workspace navigation into its More menu | [oron-app.tsx](app/oron-app.tsx:521) |
+| Chat transcript | The supplied Message/Bubble/Attachment pattern, Coss Avatar, and a React Bits status mark | [oron-app.tsx](app/oron-app.tsx:874) |
+| Composer | Coss Form, InputGroup, Textarea, Popover, Checkbox, and Button | [oron-app.tsx](app/oron-app.tsx:902) |
+| Prompt discovery | Coss Popover plus Command, CommandInput, CommandList, Empty, and items | [oron-app.tsx](app/oron-app.tsx:855) |
+| Forms and cards | Coss Field, Input, Textarea, Form, Card, Select/Radio primitives, and Button | [oron-app.tsx](app/oron-app.tsx:1) |
+| Confirmation | A Coss AlertDialog-backed promise provider replaces browser confirmation dialogs | [oron-ui.tsx](app/oron-ui.tsx:26) |
+| Empty states | Coss Empty plus shaded, animated Lucide SVG icons | [oron-ui.tsx](app/oron-ui.tsx:10) |
+| Source browser | REUI Cascader grouped by provider; selection scrolls to and focuses the corresponding source row | [oron-source-browser.tsx](app/oron-source-browser.tsx:9) |
+| Memory view switch | Lazy-loaded React Bits RubberSegment, controlled by the Memory page | [oron-app.tsx](app/oron-app.tsx:1101) |
 
-Light is the default. Dark is a token flip only — no component knows which
-theme is active. `prefers-color-scheme` drives it; the Appearance setting can
-pin System, Light or Dark, stored per browser in `localStorage` under
-`oron-theme`. An inline script in `app/layout.tsx` applies the stored choice
-before first paint so a dark reader never sees a light flash. Swapping adds
-`.theme-swapping` for one frame to suppress transitions, so the page changes
-instantly instead of crossfading every element at once.
+## Pages
 
-## Motion
+- **Chat** is a centered, photo-backed glass window with a persistent saved-conversation list, an independently scrolling transcript, and a pinned composer. Selecting a row reopens that thread; New chat creates an independent thread; deletion removes only the selected chat after confirmation. The workspace menu preserves access to the other pages. On narrow screens, the conversation list opens as a drawer. The empty state offers eight compact starters; selecting one inserts text into the composer and focuses it without sending. [oron-app.tsx](app/oron-app.tsx:637) [oron-coss.css](app/oron-coss.css:250)
+- **Morning brief** uses a dated, on-demand overview with source/memory context and a generated reading state. It does not claim automated delivery. [oron-app.tsx](app/oron-app.tsx:952)
+- **Drafts** is a creation and review desk: a queue selects a field editor, and approval remains an explicit manual-handoff state. [oron-app.tsx](app/oron-app.tsx:1480)
+- **Memory** separates editable profile memory from compiled knowledge wiki through the RubberSegment switch. [oron-app.tsx](app/oron-app.tsx:1026) [oron-wiki.tsx](app/oron-wiki.tsx:1)
+- **Sources** provides source creation, connection/import controls, a provider-grouped REUI browser, and operational source rows. [oron-app.tsx](app/oron-app.tsx:1198) [oron-app.tsx](app/oron-app.tsx:1385)
+- **Settings** is a compact workbench with Appearance, Delivery, Connections, and Models groups. An ordinary footer shows the save action only while settings have unsaved changes. [oron-app.tsx](app/oron-app.tsx:2200)
 
-User-initiated motion finishes inside 300ms. Only `transform`, `opacity` and
-`filter` animate; no rule uses `transition: all`.
+## Composer behavior
 
-| Token | Value | Used for |
-|---|---|---|
-| `--d-press` | 140ms | button and icon press |
-| `--d-hover` | 130ms | colour, background, border state |
-| `--d-pop` | 180ms | chips, disclosures, small popovers |
-| `--d-enter` | 240ms | messages, cards, panels |
-| `--d-panel` | 300ms | overlays |
+The typing/deleting prompt hint runs only in a conversation with no messages. Populated chats show the static hint “Ask Oron anything…”. Animation pauses while the composer is focused, when the page is inactive, during loading or send, in a hidden tab, and whenever reduced motion is requested. The actual textarea remains empty and is labelled `Message Oron`; visually hidden help explains Enter and Shift+Enter behavior. [oron-app.tsx](app/oron-app.tsx:990) [oron-motion.tsx](app/oron-motion.tsx:52)
 
-Entrances use `--ease-out`, exits `--ease-in`, morphs `--ease-inout`, hover
-plain `ease`. `--ease-spring` has a light overshoot and is reserved for the nav
-rail. Press feedback is `scale(0.96–0.97)`. Nothing starts at `scale(0)`. The
-suggestion chips stagger 40ms; nothing else staggers. `linear` appears only on
-the loading spinner, which is constant motion. Hover animation is scoped to
-`@media (hover: hover) and (pointer: fine)`.
+The field rests at 24px on desktop and 38px on mobile, then expands to 168px only as typed content wraps. Enter sends, Shift+Enter adds a line, and the send action is unavailable for blank content or while sending. [oron-app.tsx](app/oron-app.tsx:693) [oron-app.tsx](app/oron-app.tsx:774) [oron-app.tsx](app/oron-app.tsx:939)
 
-Every animated state change also has a static cue — colour, icon or label — so
-motion is never the only signal. Under `prefers-reduced-motion: reduce` all
-animation is removed and transitions are narrowed to colour and opacity, which
-is how state is communicated; scrolling becomes instant.
+## Conversation storage
 
-## Accessibility
+Each conversation and its messages are owner-scoped records. Existing messages migrate atomically into “Earlier conversation” without truncation. Cursor pagination keeps older chats and messages accessible; the model reads only the current thread's latest messages. Telegram and brief requests retain a separate stable default stream. Deleting a conversation removes its messages while preserving sources and memory, and an answer that finishes after deletion cannot recreate it. [conversations.ts](lib/oron/conversations.ts:1)
 
-One `h1` per page. Visible labels, `aria-pressed` on toggles, `aria-current` on
-the active nav item, named icon buttons, textual statuses beside every colour.
-Focus is a 2px `--border-focus` outline at 2px offset; the composer suppresses
-its own outline because the whole composer is the focus indicator, via
-`:focus-within` (accent border plus a 3px ring). An automated audit that only
-inspects the `textarea` will report this as a missing indicator — it is on the
-wrapper by design.
+## Motion and accessibility
 
-Activation targets are at least 24×24. Where the native control is smaller (the
-source checkbox is 16px) the wrapping `<label>` carries the target. Inputs are 16px on phones so iOS does not zoom. The tab bar
-grows with `env(safe-area-inset-bottom)`. Below 420px the tab labels are
-visually hidden but remain in the accessible name.
+Interaction timing is tokenized at 100ms press, 140ms hover, 160ms pop, and 220ms page entry. The sole page transition is a 4px/opacity GSAP settle using the entry token. Overlays use 200ms enter and 160ms exit timing. The mobile conversation drawer follows the same overlay timing, and reduced motion removes its transition. [oron-editorial.css](app/oron-editorial.css:15) [oron-motion.tsx](app/oron-motion.tsx:25) [oron-coss.css](app/oron-coss.css:445)
 
-## Layout notes
+Reduced motion is respected in every new motion path: page transition and prompt typing do not run, Coss slot transitions are removed, RubberSegment jumps directly to its target, and StatusMark uses a static/reduced representation. [oron-motion.tsx](app/oron-motion.tsx:30) [oron-coss.css](app/oron-coss.css:124) [RubberSegment.tsx](components/react-bits/RubberSegment.tsx:114) [StatusMark.tsx](components/react-bits/StatusMark.tsx:66)
 
-- Chat is a fixed-height column: sticky header, scrolling transcript, pinned
-  composer. The transcript and the composer share `--chat-max` so their edges
-  line up.
-- Consecutive turns from one speaker drop the repeated name row and tuck
-  closer, so a thread reads as a conversation.
-- Grid list items carry `min-width: 0`; without it a single long URL widens the
-  row past its track and pushes the page into horizontal scroll.
-- Row actions live in a `.row-actions` wrapper. Destructive controls are
-  separated by a gap and a hairline so they are never a mis-click from a safe
-  one.
+The shell retains a skip link, navigation announces the active route with `aria-current`, page changes move programmatic focus to the active heading, errors use a semantic Alert, and the loading answer has a polite status label. [oron-app.tsx](app/oron-app.tsx:522) [oron-app.tsx](app/oron-app.tsx:454) [oron-app.tsx](app/oron-app.tsx:575) [oron-app.tsx](app/oron-app.tsx:885)
 
-## Dependencies
+## Responsive rules
 
-Tailwind supplies preflight only; all component styling is hand-written CSS in
-`oron-app.css`. HeroUI was removed — it was imported as a whole stylesheet for
-a single send button. `components/ui/**` (shadcn) is present but unused by the
-app; it is what keeps the built CSS at ~23KB gzipped rather than smaller.
+Other workspace pages use a 192px fixed rail on desktop and a floating bottom dock below 900px. Chat hides that rail and opens the workspace menu from its header; at 640px and below, the glass window fills the available screen and its conversation list becomes a slide-in drawer. Mobile controls preserve touch-sized hit areas and the safe area. [oron-coss.css](app/oron-coss.css:97) [oron-coss.css](app/oron-coss.css:430)
 
-Research references: ui-skills.com (improve-animations, better-ui, 12
-principles of animation), Design System Checklist foundations.
+## Data visualisation
+
+`ChartBar` is available as a reusable Coss Card/Recharts composition, but is not mounted in a page. It accepts caller-provided `data`, `seriesLabel`, and optional `change`; it must only be introduced when a page has real, intelligible time-series or categorical data. Do not use it as decorative dashboard fill. [chart-bar.tsx](components/oron/chart-bar.tsx:10)
+
+## References
+
+- [Coss UI documentation](https://coss.com/ui/docs) — registry primitives and Base UI composition.
+- [Coss styling guide](https://coss.com/ui/docs/styling) — semantic tokens, font variables, and portal isolation.
+- [REUI Cascader](https://reui.io/docs/components/radix/cascader) — grouped, keyboard-navigable source browsing.
+- [GSAP React](https://github.com/greensock/react) — scoped page and hint animation lifecycle.
+- [Motion for React](https://motion.dev/docs/react) — RubberSegment and StatusMark motion values with reduced-motion support.
+
+Panel-width alignment, source-status badges, Google branding, and shared Oron avatars: [UI polish review](docs/UI-POLISH-2026-10-01.md).

@@ -174,6 +174,12 @@ export class GitHubClient {
     }
   }
 
+  /** Confirms the saved token without reading repository content. */
+  async checkConnection(): Promise<void> {
+    const user = asObject(await this.getJson(new URL("https://api.github.com/user")));
+    if (typeof user.login !== "string") throw new GitHubApiError("GitHub did not confirm the configured account.", 502);
+  }
+
   async readRepository(input: string | RepositoryRef): Promise<GitHubDocument> {
     const repo = validateRepo(input);
     const details = asObject(await this.getJson(this.repoUrl(repo)));

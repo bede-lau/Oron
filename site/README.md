@@ -2,12 +2,12 @@
 
 Private app: https://oron-assistant-260929.bedelau59.chatgpt.site
 
-Private personal assistant hosted on one ChatGPT Site. React 19 / Vinext / TypeScript, D1 state, R2 source captures, OpenAI Responses API. HeroUI 3 and Lucide SVG controls.
+Private personal assistant hosted on one ChatGPT Site. React 19 / Vinext / TypeScript, D1 state, R2 source captures, OpenAI Responses API. Coss UI / Base UI controls, Geist typography, REUI source browsing, React Bits micro-interactions and Lucide icons. See DESIGN.md and UI-REFINEMENT-AUDIT.md for the interface implementation and validation record.
 
 ## Features implemented
 
-- Persistent concise chat, inexpensive deterministic model routing, selected-source retrieval, separately isolated live web research and cited answers.
-- GitHub public/private read connector; Notion page reads; Google read-only OAuth with Gmail and Google Docs imports. Connection/setup states are truthful; imported sources refresh manually.
+- Persistent conversations with searchable history, new-chat and selected-chat deletion controls, inexpensive deterministic model routing, selected-source retrieval, separately isolated live web research and cited answers.
+- GitHub public/private read connector; Notion page reads; Google read-only OAuth with Gmail and Google Docs imports. Settings can verify connector credentials and read scopes; the Sources page refreshes the shared library in one action.
 - Editable profile memory. Compile sources into reviewable wiki notes with provenance and links; only reviewed notes are included in future answers.
 - Shopping research without purchase tools. Form-answer suggestions from pasted labels or public search, editable review and manual handoff. No arbitrary form submission adapter is installed.
 - On-demand morning brief. Preferred delivery time is saved; no cloud schedule has been enabled.
@@ -38,10 +38,10 @@ Google: create a Google OAuth web client, enable Gmail and Drive APIs, add the o
 
 Create a bot with verified @BotFather. Save the token, generate a link code, open the bot through its expiring link, then Check link. In owner-private mode a platform sign-in gate prevents Telegram from reaching the webhook. Manual polling is available while configuration is completed. Always-on operation needs either a public webhook with every data route owner-protected, or a trusted external poller with Sites service authorization. Neither is silently enabled.
 
-`POST /api/automation/poll` and `/api/automation/drain` require `Authorization: Bearer AUTOMATION_SECRET`; a private Site additionally requires platform service authorization. `POST /api/automation/brief` requires a unique `Idempotency-Key` per scheduled run. Its delivery is at-most-once: an ambiguous send is not blindly retried. Telegram queue recovery also needs the drain endpoint called after interrupted jobs. These are endpoints, not an active scheduler.
+`POST /api/automation/poll`, `/api/automation/drain`, and `/api/automation/sync` require `Authorization: Bearer AUTOMATION_SECRET`; a private Site additionally requires platform service authorization. `/api/automation/sync` refreshes up to ten external sources per call and resumes its per-owner cursor on later calls. The Sources page automatically continues batches until the whole library has been attempted. Partial failures keep prior captures usable. `POST /api/automation/brief` requires a unique `Idempotency-Key` per scheduled run. Its delivery is at-most-once: an ambiguous send is not blindly retried. Telegram queue recovery also needs the drain endpoint called after interrupted jobs. These are endpoints, not an active scheduler.
 
 ## Extension boundaries
 
 `lib/oron/providers.ts` and `github.ts`: read-only source adapters. `agent.ts`: model calls and private synthesis. `format.ts`: validated response format and Telegram entities. `policy.ts`: routing and approval utilities. `wiki.ts`: pure export. `telegram.ts`: transport and durable update state. `store.ts`: persistence/encryption. API routes enforce owner access.
 
-D1 contains searchable canonical text as well as operational records; R2 contains immutable source revisions. Removing a source deletes its complete capture prefix. Reviewed wiki pages derived from it remain until the owner removes them. This first version uses bounded lexical retrieval, not an embedding/vector graph database. Gemini Notebook, background two-way Obsidian sync, more form adapters, scheduled skill evaluation and fuller semantic retrieval are extension work.
+D1 contains searchable canonical text as well as operational records; R2 contains immutable source revisions. Removing a source deletes its complete capture prefix. Reviewed wiki pages derived from it remain until the owner removes them. One retrieval pass ranks selected and saved GitHub, Notion, Gmail, Drive, and notebook sources together; stale captures remain usable and are marked out of date if a refresh fails. Retrieval is bounded lexical relevance ranking, not an embedding/vector graph database. Gemini Notebook, background two-way Obsidian sync, more form adapters, automatic scheduler provisioning and fuller semantic retrieval are extension work.

@@ -4,6 +4,7 @@ Oron is a personal assistant for research, knowledge, and reviewed tasks. The co
 
 - [Run and configure Oron](site/README.md)
 - [Build plan and current status](AGENT_BUILD_PLAN.md)
+- [PRD compliance audit](PRD_AUDIT.md)
 - [QA notes](site/docs/QA.md)
 - [UI implementation and references](site/docs/UI_RESEARCH.md)
 

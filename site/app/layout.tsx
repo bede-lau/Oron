@@ -13,14 +13,13 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f5f8f7" },
-    { media: "(prefers-color-scheme: dark)", color: "#0c1413" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f6f4" },
+    { media: "(prefers-color-scheme: dark)", color: "#101011" },
   ],
 };
 
-/* Applies the stored theme before first paint, so a reader who chose dark
-   never sees a light flash on load. */
-const themeScript = `(function(){try{var t=localStorage.getItem("oron-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();`;
+/* Apply saved appearance before first paint to avoid a flash on load. */
+const themeScript = `(function(){var r=document.documentElement;try{var t=localStorage.getItem("oron-theme");if(t==="light"||t==="dark")r.setAttribute("data-theme",t);r.classList.toggle("dark",t==="dark"||((!t||t==="system")&&matchMedia("(prefers-color-scheme: dark)").matches));var a=localStorage.getItem("oron-accent");r.setAttribute("data-accent",a==="aurora"||a==="tide"||a==="citrus"||a==="slate"?a:"aurora");}catch(e){r.setAttribute("data-accent","aurora");}})();`;
 
 export default function RootLayout({
   children,
@@ -30,9 +29,10 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <link rel="preload" href="/fonts/Geist.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body>{children}</body>
+      <body className="relative">{children}</body>
     </html>
   );
 }

@@ -86,6 +86,36 @@ async function testNotionRejectsInvalidPageIdBeforeNetwork(): Promise<void> {
   assert.equal(calls, 0);
 }
 
+async function testConnectionChecksUseMetadataEndpointsOnly(): Promise<void> {
+  const notion = new NotionClient("notion-secret", {
+    fetcher: (async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      assert.equal(url.pathname, "/v1/users/me");
+      assert.equal(init?.method ?? "GET", "GET");
+      return json({ object: "user", type: "bot" });
+    }) as typeof fetch,
+  });
+  await notion.checkConnection();
+
+  const { fetcher, calls } = mockFetcher((url) => {
+    if (url.pathname === "/gmail/v1/users/me/profile") return json({ emailAddress: "private@example.com", messagesTotal: 22 });
+    if (url.pathname === "/drive/v3/about") return json({ kind: "drive#about", user: { emailAddress: "private@example.com" } });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const access = await new GoogleClient("google-secret", { fetcher }).checkConnection();
+  assert.deepEqual(access, { gmail: true, drive: true });
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((call) => call.init.method === undefined || call.init.method === "GET"));
+
+  const partial = await new GoogleClient("google-secret", {
+    fetcher: (async (input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      return url.hostname === "gmail.googleapis.com" ? json({}) : json({ error: "missing scope" }, 403);
+    }) as typeof fetch,
+  }).checkConnection();
+  assert.deepEqual(partial, { gmail: true, drive: false });
+}
+
 async function testGmailInboxMetadataAndBase64UrlBody(): Promise<void> {
   const encoded = btoa("hello inbox").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
   const { fetcher, calls } = mockFetcher((url, init) => {
@@ -202,6 +232,7 @@ async function testFriendlyTokenErrorRedirectAndByteLimit(): Promise<void> {
 
 await testNotionSearchAndBoundedBlockRead();
 await testNotionRejectsInvalidPageIdBeforeNetwork();
+await testConnectionChecksUseMetadataEndpointsOnly();
 await testGmailInboxMetadataAndBase64UrlBody();
 await testDriveListAndPlaintextExport();
 await testGoogleDocsOnlyAndFixedDriveLink();

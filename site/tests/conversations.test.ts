@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { conversationStore, conversationTitle } from '../lib/oron/conversations.ts';
+
+/** Exercise the actual owner/pagination SQL against SQLite, without model calls. */
+function fixture(t: { after: (callback: () => void) => void }) {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  sqlite.exec('CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)');
+  function prepare(sql: string, values: (string | number | null)[] = []) {
+    return {
+      bind: (...bound: (string | number | null)[]) => prepare(sql, bound),
+      first: async () => sqlite.prepare(sql).get(...values) || null,
+      all: async () => ({ results: sqlite.prepare(sql).all(...values) }),
+      run: async () => ({ success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
+    };
+  }
+  const database = {
+    prepare,
+    batch: async (statements: ReturnType<typeof prepare>[]) => {
+      sqlite.exec('BEGIN');
+      try { const results = []; for (const statement of statements) results.push(await statement.run()); sqlite.exec('COMMIT'); return results; }
+      catch (error) { sqlite.exec('ROLLBACK'); throw error; }
+    },
+  } as unknown as D1Database;
+  return { sqlite, chats: conversationStore(database) };
+}
+
+test('legacy migration retains every old message, timestamp and owner and is idempotent', async t => {
+  const { sqlite, chats } = fixture(t);
+  const insert = sqlite.prepare("INSERT INTO records VALUES (?,?,'message',?,?,?)");
+  for (let i = 0; i < 105; i++) insert.run(`old-${i}`, 'owner', JSON.stringify({ role: i % 2 ? 'assistant' : 'user', content: `Old ${i}` }), i + 1, i + 1);
+  insert.run('other', 'other-owner', JSON.stringify({ role: 'user', content: 'Private' }), 1000, 1000);
+  const first = await chats.list('owner');
+  const second = await chats.list('owner');
+  assert.equal(first.conversations.length, 1);
+  assert.deepEqual(second, first);
+  assert.equal(first.conversations[0].title, 'Earlier conversation');
+  assert.equal(first.conversations[0].messageCount, 105);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='message'").get()?.count, 105);
+  assert.equal(JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='other'").get()?.data)).conversationId, undefined);
+  const thread = await chats.messages('owner', first.conversations[0].id);
+  assert.equal(thread?.messages[0].createdAt, 66);
+  assert.equal(thread?.messages.at(-1)?.createdAt, 105);
+});
+
+test('conversation history and reply context never include another chat or owner', async t => {
+  const { chats } = fixture(t);
+  const a = await chats.create('owner'); const b = await chats.create('owner');
+  await chats.append('owner', a.id, 'First chat secret', { summary: 'A' });
+  await chats.append('owner', b.id, 'Second chat secret', { summary: 'B' });
+  const context = await chats.messages('owner', a.id, null, 16);
+  assert.deepEqual(context?.messages.map(m => m.content), ['First chat secret', { summary: 'A' }]);
+  assert.equal(await chats.get('other-owner', a.id), null);
+  assert.equal(await chats.messages('other-owner', a.id), null);
+  assert.equal(await chats.append('other-owner', a.id, 'intrusion', {}), null);
+  assert.equal(await chats.remove('other-owner', a.id), false);
+  assert.equal((await chats.messages('owner', a.id))?.messages.length, 2);
+});
+
+test('first prompt names the chat once and appends keep stable chronological order', async t => {
+  const { chats } = fixture(t);
+  const chat = await chats.create('owner');
+  await chats.append('owner', chat.id, '  Plan\n my week  ', { summary: 'First answer' });
+  const last = await chats.append('owner', chat.id, 'Different prompt', { summary: 'Second answer' });
+  assert.equal(last?.conversation.title, 'Plan my week');
+  assert.equal(last?.conversation.preview, 'Second answer');
+  assert.equal(last?.conversation.messageCount, 4);
+  const thread = (await chats.messages('owner', chat.id))!;
+  assert.deepEqual(thread.messages.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
+  assert.ok(thread.messages.every((m, i) => i === 0 || m.createdAt > thread.messages[i - 1].createdAt));
+  assert.equal(conversationTitle('a'.repeat(100)).length, 80);
+});
+
+test('all older messages remain accessible across cursor pages without duplication', async t => {
+  const { chats } = fixture(t);
+  const chat = await chats.create('owner');
+  for (let i = 0; i < 51; i++) await chats.append('owner', chat.id, `Prompt ${i}`, { summary: `Answer ${i}` });
+  let page = (await chats.messages('owner', chat.id))!;
+  const ids = page.messages.map(m => m.id);
+  assert.equal(ids.length, 40);
+  while (page.olderCursor) { page = (await chats.messages('owner', chat.id, page.olderCursor))!; ids.push(...page.messages.map(m => m.id)); }
+  assert.equal(ids.length, 102);
+  assert.equal(new Set(ids).size, 102);
+});
+
+test('all chats remain accessible beyond the first history page', async t => {
+  const { chats } = fixture(t);
+  for (let i = 0; i < 57; i++) await chats.create('owner');
+  const page = await chats.list('owner');
+  assert.equal(page.conversations.length, 50);
+  assert.ok(page.nextCursor);
+  const next = await chats.list('owner', page.nextCursor);
+  assert.equal(next.conversations.length, 7);
+  assert.equal(next.nextCursor, null);
+  assert.equal(new Set([...page.conversations, ...next.conversations].map(c => c.id)).size, 57);
+  await assert.rejects(chats.list('owner', 'malformed'), /cursor is invalid/);
+});
+
+test('delete removes only the selected chat and prevents a late answer resurrecting it', async t => {
+  const { chats, sqlite } = fixture(t);
+  const a = await chats.create('owner'); const b = await chats.create('owner');
+  await chats.append('owner', a.id, 'A', {}); await chats.append('owner', b.id, 'B', {});
+  sqlite.prepare("INSERT INTO records VALUES ('memory','owner','memory','{}',1,1)").run();
+  assert.equal(await chats.remove('owner', a.id), true);
+  assert.equal(await chats.append('owner', a.id, 'Late answer', {}), null);
+  assert.equal(await chats.messages('owner', a.id), null);
+  assert.equal((await chats.messages('owner', b.id))?.messages.length, 2);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory'").get()?.count, 1);
+});
+
+test('Telegram and brief callers retain a stable default stream separate from new web chats', async t => {
+  const { chats } = fixture(t);
+  const web = await chats.create('owner');
+  const activity = await chats.defaultConversation('owner');
+  await chats.append('owner', activity.id, 'Telegram question', { summary: 'Answer' });
+  assert.equal((await chats.defaultConversation('owner')).id, activity.id);
+  assert.notEqual(activity.id, web.id);
+  assert.equal((await chats.messages('owner', web.id))?.messages.length, 0);
+});
