@@ -10,7 +10,6 @@ import { Card } from "@/components/ui/card";
 
 import {
   Archive,
-  ArrowLeft,
   ArrowDown,
   ArrowDownToLine,
   Bell,
@@ -33,6 +32,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  PanelLeft,
   Plus,
   RefreshCw,
   Search,
@@ -518,7 +518,7 @@ function OronWorkspace() {
   ).length;
 
   return (
-    <SidebarProvider className={`oron-shell isolate relative${page === "chat" ? " chat-active" : ""}`} style={{ "--sidebar-width": "192px" } as React.CSSProperties}>
+    <SidebarProvider className={`oron-shell isolate relative${page === "chat" ? " chat-active" : ""}`} style={{ "--sidebar-width": "220px" } as React.CSSProperties}>
       <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); mainRef.current?.focus(); }}>
         Skip to content
       </a>
@@ -666,6 +666,7 @@ function Chat({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
   const [historySearchOpen, setHistorySearchOpen] = useState(false);
+  const [compactChat, setCompactChat] = useState(false);
   const [conversationBusy, setConversationBusy] = useState(false);
   const [olderBusy, setOlderBusy] = useState(false);
   const drafts = useRef(new Map<string, string>());
@@ -683,16 +684,58 @@ function Chat({
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const historySearchRef = useRef<HTMLInputElement>(null);
+  const historyInboxRef = useRef<HTMLElement>(null);
+  const historyToggleRef = useRef<HTMLButtonElement>(null);
+  const historyCloseRef = useRef<HTMLButtonElement>(null);
   const followBottom = useRef(true);
 
+  const dismissHistory = useCallback(() => {
+    setHistoryOpen(false);
+    setHistorySearchOpen(false);
+    setHistoryQuery("");
+    requestAnimationFrame(() => historyToggleRef.current?.focus());
+  }, []);
+
   useEffect(() => {
-    if (!historyOpen) return;
-    const closeOnEscape = (event: Event) => {
-      if (event instanceof window.KeyboardEvent && event.key === "Escape") setHistoryOpen(false);
+    const query = window.matchMedia("(max-width: 760px)");
+    const sync = () => {
+      setCompactChat(query.matches);
+      if (!query.matches) setHistoryOpen(false);
     };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [historyOpen]);
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!historyOpen || !compactChat || !active) return;
+    historyCloseRef.current?.focus();
+    const handleDrawerKey = (event: Event) => {
+      if (!(event instanceof window.KeyboardEvent)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismissHistory();
+      } else if (event.key === "Tab") {
+        const inbox = historyInboxRef.current;
+        const controls = Array.from(inbox?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), [tabindex='0']") || []).filter(control => control.getBoundingClientRect().height > 0);
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (!first || !last) return;
+        if (!inbox?.contains(document.activeElement)) {
+          event.preventDefault();
+          first.focus();
+        } else if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleDrawerKey);
+    return () => window.removeEventListener("keydown", handleDrawerKey);
+  }, [historyOpen, compactChat, active, dismissHistory]);
 
   useEffect(() => {
     if (historySearchOpen) historySearchRef.current?.focus();
@@ -717,21 +760,30 @@ function Chat({
     } else if (followBottom.current) el.scrollTop = el.scrollHeight;
   }, [localMessages, active]);
 
-  /* One row at rest; the field grows only when typed content wraps. */
+  /* Match the responsive resting size, then grow with the message. */
   useEffect(() => {
     const el = textareaRef.current;
-    if (!el) return;
+    if (!el || !active) return;
     const fit = () => {
       el.style.height = "0px";
-      const restingHeight = window.matchMedia("(max-width: 640px)").matches ? 38 : 24;
-      const height = Math.max(restingHeight, Math.min(el.scrollHeight, 168));
+      const restingHeight = parseFloat(getComputedStyle(el).minHeight) || 72;
+      const maximumHeight = Math.max(restingHeight, Math.min(240, window.innerHeight * .3));
+      const height = Math.max(restingHeight, Math.min(el.scrollHeight, maximumHeight));
       el.style.height = `${height}px`;
-      el.style.overflowY = el.scrollHeight > 168 ? "auto" : "hidden";
+      el.style.overflowY = el.scrollHeight > maximumHeight ? "auto" : "hidden";
     };
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  }, [message]);
+  }, [message, active]);
+
+  useEffect(() => {
+    if (!active) {
+      setHistoryOpen(false);
+      setHistorySearchOpen(false);
+      setHistoryQuery("");
+    }
+  }, [active]);
 
   const jumpToBottom = () => {
     followBottom.current = true;
@@ -752,6 +804,9 @@ function Chat({
       setMessage(drafts.current.get(id) || "");
       onState(current => ({ ...current, activeConversationId: id, messages: thread.messages, olderCursor: thread.olderCursor }));
       setHistoryOpen(false);
+      setHistorySearchOpen(false);
+      setHistoryQuery("");
+      requestAnimationFrame(() => textareaRef.current?.focus());
     } catch (e) { onError(e instanceof Error ? e.message : "This chat could not be opened."); }
     finally { setConversationBusy(false); }
   };
@@ -873,12 +928,13 @@ function Chat({
   const visibleConversations = state.conversations.filter(chat => `${chat.title} ${chat.preview}`.toLowerCase().includes(historyQuery.trim().toLowerCase()));
   return (
     <div className={`chat-window${historyOpen ? " is-history-open" : ""}`}>
-      <aside className="chat-inbox" aria-label="Messages">
+      <aside className="chat-inbox" id="chat-inbox" ref={historyInboxRef} role={compactChat && historyOpen ? "dialog" : undefined} aria-modal={compactChat && historyOpen ? true : undefined} aria-label="Messages">
         <div className="chat-inbox-header">
           {historySearchOpen ? (
-            <Input ref={historySearchRef} value={historyQuery} onChange={event => setHistoryQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { setHistorySearchOpen(false); setHistoryQuery(""); } }} aria-label="Search conversations" placeholder="Search messages…" />
+            <Input ref={historySearchRef} value={historyQuery} onChange={event => setHistoryQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setHistorySearchOpen(false); setHistoryQuery(""); historyCloseRef.current?.focus(); } }} aria-label="Search conversations" placeholder="Search messages…" />
           ) : <h2>Messages</h2>}
           <Button variant="ghost" size="icon-sm" className="chat-inbox-search" aria-label={historySearchOpen ? "Close conversation search" : "Search conversations"} aria-expanded={historySearchOpen} onClick={() => { setHistorySearchOpen(value => !value); setHistoryQuery(""); }}>{historySearchOpen ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}</Button>
+          <Button variant="ghost" size="icon-sm" ref={historyCloseRef} className="chat-inbox-close" aria-label="Close conversation list" onClick={dismissHistory}><X aria-hidden="true" /></Button>
         </div>
         <div className="chat-inbox-list" aria-label="Your conversations">
           {visibleConversations.map((chat, index) => (
@@ -916,22 +972,22 @@ function Chat({
           <span className="chat-inbox-presence"><i aria-hidden="true" /> Oron is ready</span>
         </div>
       </aside>
-      {historyOpen && <button className="chat-history-scrim" aria-label="Close conversation list" onClick={() => setHistoryOpen(false)} />}
-      <section className="chat-page">
+      {historyOpen && <button className="chat-history-scrim" aria-label="Close conversation list" tabIndex={-1} onClick={dismissHistory} />}
+      <section className="chat-page" inert={compactChat && historyOpen ? true : undefined}>
       <header className="chat-head">
         <div className="chat-heading">
-          <Button variant="ghost" size="icon-sm" className="chat-history-toggle" aria-label={historyOpen ? "Close conversation list" : "Show conversation list"} aria-expanded={historyOpen} onClick={() => setHistoryOpen(value => !value)}><ArrowLeft aria-hidden="true" /></Button>
+          <Button variant="ghost" size="icon-sm" ref={historyToggleRef} className="chat-history-toggle" aria-label={historyOpen ? "Close conversation list" : "Show conversation list"} aria-expanded={historyOpen} aria-controls="chat-inbox" onClick={() => setHistoryOpen(true)}><PanelLeft aria-hidden="true" /></Button>
           <span className="chat-head-avatar"><OronAvatar /></span>
-          <span className="chat-heading-copy"><h1>{currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron"}</h1><span><i aria-hidden="true" /> Oron · ready</span></span>
+          <span className="chat-heading-copy"><h1>{currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron"}</h1><span data-ready={state.status.openai}><i aria-hidden="true" />{state.status.openai ? "Oron is ready" : "Model needs setup"}</span></span>
         </div>
         <div className="chat-head-actions">
-          <Button variant="ghost" size="icon-sm" className={web ? "chat-icon-button is-selected" : "chat-icon-button"} title="Toggle web search" aria-label="Web search" aria-pressed={web} onClick={() => setWeb(value => !value)}><Globe2 aria-hidden="true" /></Button>
-          <Button variant="ghost" size="icon-sm" className="chat-icon-button" title="Browse sources" aria-label="Browse sources" onClick={() => onNavigate("sources")}><Archive aria-hidden="true" /></Button>
+          <Button variant="ghost" size="icon-sm" className={web ? "chat-icon-button chat-web-button is-selected" : "chat-icon-button chat-web-button"} title="Toggle web search" aria-label="Web search" aria-pressed={web} onClick={() => setWeb(value => !value)}><Globe2 aria-hidden="true" /><span>Web</span></Button>
+          <Button variant="ghost" size="icon-sm" className="chat-icon-button chat-source-button" title="Browse sources" aria-label="Browse sources" onClick={() => onNavigate("sources")}><Archive aria-hidden="true" /></Button>
           <Popover>
-            <PopoverTrigger render={<Button variant="ghost" size="icon-sm" className="chat-icon-button" aria-label="Open workspace menu" title="Workspace menu" />}><MoreHorizontal aria-hidden="true" /></PopoverTrigger>
+            <PopoverTrigger render={<Button variant="ghost" size="icon-sm" className="chat-icon-button" aria-label="Chat actions" title="Chat actions" />}><MoreHorizontal aria-hidden="true" /></PopoverTrigger>
             <PopoverPopup align="end" className="chat-workspace-menu">
-              <span className="chat-menu-label">Workspace</span>
-              {nav.map(({ id, label, icon: Icon }) => <Button variant="ghost" key={id} onClick={() => onNavigate(id)}><Icon aria-hidden="true" /><span>{label}</span></Button>)}
+              <span className="chat-menu-label">Conversation</span>
+              <Button variant="ghost" disabled={sending || conversationBusy || olderBusy} onClick={() => void newConversation()}><Plus aria-hidden="true" /><span>New chat</span></Button>
               {currentConversation && <Button variant="ghost" className="chat-menu-delete" disabled={sending || conversationBusy || olderBusy} onClick={() => void deleteConversation(currentConversation)}><Trash2 aria-hidden="true" /><span>Delete chat</span></Button>}
             </PopoverPopup>
           </Popover>
@@ -1034,7 +1090,7 @@ function Chat({
             onKeyDown={onKeyDown}
             onFocus={() => setComposerFocused(true)}
             onBlur={() => setComposerFocused(false)}
-            rows={1}
+            rows={3}
             readOnly={sending || conversationBusy}
             aria-describedby="composer-help"
           />

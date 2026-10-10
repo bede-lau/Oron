@@ -3,6 +3,7 @@
 @import "./oron-app.css" layer(oron);
 @import "./oron-editorial.css" layer(oron);
 @import "./oron-coss.css";
+@import "./oron-workspace.css";
 
 @custom-variant dark (&:is(.dark *));
 
