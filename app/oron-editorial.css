@@ -229,6 +229,15 @@ h1,h2,h3,h4 { letter-spacing: -.028em; font-weight: 550; }
 .source-row .secondary-button { min-height: 32px; font-size: 11px; padding-inline: 9px; }
 .source-row .row-actions { gap: 4px; }
 .source-form { max-width: 100%; }
+.source-warning { color: var(--danger); line-height: 1.45; }
+.integration-health-card .settings-title { align-items: center; }
+.integration-health-card .settings-title > div { flex: 1; min-width: 0; }
+.integration-health-list { display: grid; margin-top: 14px; border-top: 1px solid var(--border); }
+.integration-health-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--border); }
+.integration-health-row > div { display: grid; gap: 3px; min-width: 0; }
+.integration-health-row strong { font-size: 12px; font-weight: 500; }
+.integration-health-row small,.integration-health-time { font-size: 10px; line-height: 1.5; color: var(--text-3); }
+.integration-health-time { display: block; margin-top: 9px; }
 
 /* Drafts: intake, queue, then a focused review pane. */
 .draft-workbench { display: grid; grid-template-columns: 248px minmax(0,1fr); gap: 24px; align-items: start; }
@@ -310,6 +319,9 @@ h1,h2,h3,h4 { letter-spacing: -.028em; font-weight: 550; }
   .sources-workbench { grid-template-columns: 210px minmax(0,1fr); gap: 22px; }
   .settings-workbench { grid-template-columns: 100px minmax(0,1fr); gap: 20px; }
   .settings-group { grid-template-columns: 1fr; }
+  .integration-health-card .settings-title { flex-wrap: wrap; }
+  .integration-health-card .settings-title > div { flex-basis: calc(100% - 36px); }
+  .integration-health-row { align-items: flex-start; }
   .brief-agenda li { flex-direction: column; gap: 4px; }
 }
 @media (max-width: 760px) {

@@ -2,11 +2,12 @@ import {conversationStore} from '@/lib/oron/conversations';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
 import {ownerUser,HttpError,jsonBody,constantTimeEqual} from '@/lib/oron/auth';
-import {list,get,put,remove,settings,saveSettings,seal,keyGet,runtime,db,deleteCaptures} from '@/lib/oron/store';
+import {list,get,put,remove,settings,saveSettings,seal,keyGet,keySet,runtime,db,deleteCaptures} from '@/lib/oron/store';
 import {ask,draftForm,compileWiki} from '@/lib/oron/agent';
 import {normalizeDraft,hashDraft} from '@/lib/oron/policy';
-import {createSource,syncSource} from '@/lib/oron/sources';
-import {saveBot,linkBot,pollBot,handleUpdate,registerWebhook,sendReply,drainTelegram} from '@/lib/oron/telegram';
+import {createSource,syncSource,syncAllSources} from '@/lib/oron/sources';
+import {checkIntegrations} from '@/lib/oron/integrations';
+import {saveBot,linkBot,pollBot,registerWebhook,sendReply,drainTelegram} from '@/lib/oron/telegram';
 function json(data:unknown,status=200){return Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
 async function handle(request:Request){
  try{
@@ -17,6 +18,12 @@ async function handle(request:Request){
    const owner=await keyGet('owner');if(!owner)throw new HttpError(409,'Open the web app once to link the owner.');
    if(path[1]==='drain')return json(await drainTelegram());
    if(path[1]==='poll')return json(await pollBot(owner));
+   if(path[1]==='sync'){
+    const cursor=await keyGet('automation-sync-cursor:'+owner);
+    const result=await syncAllSources(owner,cursor||undefined);
+    await keySet('automation-sync-cursor:'+owner,result.hasMore?result.nextCursor||'':'');
+    return json(result);
+   }
    if(path[1]==='brief'){
     const runId=request.headers.get('Idempotency-Key');if(!runId||!/^[A-Za-z0-9_-]{8,100}$/.test(runId))throw new HttpError(400,'Include a unique Idempotency-Key for the scheduled brief.');
     const claim=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('brief-run:'+runId,'started',Date.now()).run();if(!claim.meta.changes)return json({ok:true,duplicate:true});
@@ -64,11 +71,16 @@ async function handle(request:Request){
   }
   if(path[0]==='sources'){
    if(method==='POST'&&!path[1])return json(await createSource(owner,await jsonBody(request)));
+   if(method==='POST'&&path[1]==='sync-all'){
+    const body=await jsonBody(request);if(!body||typeof body!=='object'||Array.isArray(body))throw new HttpError(400,'Invalid source sync request.');if(body.cursor!==undefined&&(typeof body.cursor!=='string'||body.cursor.length>200))throw new HttpError(400,'Invalid source sync cursor.');
+    return json(await syncAllSources(owner,body.cursor));
+   }
    if(method==='POST'&&path[2]==='sync')return json(await syncSource(owner,path[1]));
    if(method==='DELETE'&&path[1]){await deleteCaptures(owner,path[1]);await remove(owner,'source',path[1]);return json({ok:true});}
   }
+  if(path[0]==='integrations'&&path[1]==='check'&&method==='POST')return json(await checkIntegrations(owner));
   if(path[0]==='settings'&&method==='POST'){
-   const b=await jsonBody(request);let s=await settings(owner);
+   const b=await jsonBody(request);const s=await settings(owner);
    for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');s[k]=await seal(b[k],owner);}
    if(typeof b.googleClientId==='string'&&b.googleClientId)s.googleClientId=b.googleClientId.slice(0,300);
    if(b.briefTime!==undefined){if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(b.briefTime))throw new HttpError(400,'Choose a valid time.');s.briefTime=b.briefTime;}

@@ -97,6 +97,20 @@ async function testRepoValidationAndFixedHost(): Promise<void> {
   assert.equal(calls, 0);
 }
 
+async function testConnectionCheckDoesNotReadUserProfile(): Promise<void> {
+  let calls = 0;
+  const client = new GitHubClient({ token: "token-for-tests-only", fetcher: (async (input, init) => {
+    calls++;
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    assert.equal(url.origin, "https://api.github.com");
+    assert.equal(url.pathname, "/user");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer token-for-tests-only");
+    return json({ login: "example" });
+  }) as typeof fetch });
+  await client.checkConnection();
+  assert.equal(calls, 1);
+}
+
 async function testIssuesExcludePullRequestsAndBoundPageSize(): Promise<void> {
   const { fetcher, calls } = mockFetcher((url) => {
     assert.equal(url.origin, "https://api.github.com");
@@ -191,6 +205,7 @@ async function testResponseAndFileContentBounds(): Promise<void> {
 await testPublicRepositoryUsesPinnedReadAndNoCredential();
 await testFileCitationPinsCommitAndValidatesPath();
 await testRepoValidationAndFixedHost();
+await testConnectionCheckDoesNotReadUserProfile();
 await testIssuesExcludePullRequestsAndBoundPageSize();
 await testPrivateAccessBearerAndCodeSearchAuthGate();
 await testETagConditionalCacheAnd304();

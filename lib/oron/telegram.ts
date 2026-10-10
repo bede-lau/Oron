@@ -12,6 +12,12 @@ export async function saveBot(owner:string,token:string){
  const bot=await call(token,'getMe');const s=await settings(owner);
  await saveSettings(owner,{...s,telegramToken:await seal(token,owner),telegramUsername:bot.username,telegramChatId:null});return {username:bot.username};
 }
+/** Checks the saved bot token without reading or processing pending updates. */
+export async function checkBotConnection(owner:string){
+ const s=await settings(owner);if(!s.telegramToken)throw new HttpError(409,'Add a Telegram bot token first.');
+ await call(await unseal(s.telegramToken,owner),'getMe');
+ return {linked:!!s.telegramChatId,username:s.telegramUsername||null};
+}
 export async function linkBot(owner:string){
  const s=await settings(owner);if(!s.telegramToken)throw new HttpError(400,'Add the BotFather token in Settings first.');
  const code=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');

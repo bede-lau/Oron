@@ -256,6 +256,11 @@ export class NotionClient extends ReadOnlyProvider {
     this.token = token;
   }
 
+  /** Confirms the integration token without reading any page content. */
+  async checkConnection(): Promise<void> {
+    await this.requestJson(new URL("https://api.notion.com/v1/users/me"), this.token);
+  }
+
   async search(query: string, limit = MAX_ITEMS): Promise<SourceDocument[]> {
     if (typeof query !== "string" || query.length > 200 || /[\r\n\0]/.test(query)) {
       throw new TypeError("Notion search query must be at most 200 characters.");
@@ -331,6 +336,15 @@ export class GoogleClient extends ReadOnlyProvider {
     super("Google", options);
     if (typeof accessToken !== "string" || !accessToken.trim()) throw new TypeError("A Google access token is required.");
     this.accessToken = accessToken;
+  }
+
+  /** Checks Gmail and Drive scopes using metadata-only profile endpoints. */
+  async checkConnection(): Promise<{ gmail: boolean; drive: boolean }> {
+    const [gmail, drive] = await Promise.allSettled([
+      this.requestJson(new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"), this.accessToken),
+      this.requestJson(new URL("https://www.googleapis.com/drive/v3/about?fields=kind"), this.accessToken),
+    ]);
+    return { gmail: gmail.status === "fulfilled", drive: drive.status === "fulfilled" };
   }
 
   async listGmail(query = "in:inbox newer_than:30d", limit = MAX_ITEMS): Promise<SourceDocument[]> {

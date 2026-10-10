@@ -10,9 +10,9 @@ import { Card } from "@/components/ui/card";
 
 import {
   Archive,
+  ArrowLeft,
   ArrowDown,
   ArrowDownToLine,
-  ArrowUp,
   Bell,
   BookOpen,
   CalendarDays,
@@ -21,7 +21,6 @@ import {
   CircleAlert,
   Clock3,
   Cpu,
-  History,
   FilePenLine,
   GitBranch,
   Globe2,
@@ -30,6 +29,7 @@ import {
   Lightbulb,
   LoaderCircle,
   MessageCircle,
+  MoreHorizontal,
   Monitor,
   Moon,
   Palette,
@@ -93,7 +93,10 @@ type Source = {
   url?: string;
   status: string;
   updatedAt?: string | number;
+  syncedAt?: string | number;
+  syncError?: string;
 };
+type IntegrationCheck = { provider: string; status: "connected" | "not_connected" | "needs_attention"; detail: string };
 type Memory = { id: string; title: string; content: string };
 type DraftField = { label: string; value: string };
 type Draft = {
@@ -129,6 +132,8 @@ type State = {
   settings: {
     googleConnected?: boolean;
     googleConfigured?: boolean;
+    hasGithubToken?: boolean;
+    hasNotionToken?: boolean;
     telegramLinked: boolean;
     telegramUsername?: string;
     hasTelegramToken: boolean;
@@ -232,6 +237,11 @@ function formatStamp(value?: string | number) {
         }),
     full: date.toLocaleString(),
   };
+}
+
+function formatClock(value?: string | number) {
+  const date = toDate(value);
+  return date ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
 }
 
 /* Raw capture URLs are long and hash-suffixed; show the part a reader can
@@ -508,7 +518,7 @@ function OronWorkspace() {
   ).length;
 
   return (
-    <SidebarProvider className="oron-shell isolate relative" style={{ "--sidebar-width": "192px" } as React.CSSProperties}>
+    <SidebarProvider className={`oron-shell isolate relative${page === "chat" ? " chat-active" : ""}`} style={{ "--sidebar-width": "192px" } as React.CSSProperties}>
       <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); mainRef.current?.focus(); }}>
         Skip to content
       </a>
@@ -559,7 +569,7 @@ function OronWorkspace() {
           </div>
         </div>
       </Sidebar>
-      <main id="main" className="main-panel" tabIndex={-1} ref={mainRef}>
+      <main id="main" className={`main-panel${page === "chat" ? " chat-main-panel" : ""}`} tabIndex={-1} ref={mainRef}>
         <div className="notification-stack">
         {error && (
           <Alert variant="error">
@@ -581,7 +591,7 @@ function OronWorkspace() {
           </Alert>
         )}
         </div>
-        <div className="workspace-view" hidden={page !== "chat"}>
+        <div className={`workspace-view${page === "chat" ? " chat-workspace" : ""}`} hidden={page !== "chat"}>
           <Chat
             active={page === "chat"}
             state={state}
@@ -655,6 +665,7 @@ function Chat({
   const [sending, setSending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
+  const [historySearchOpen, setHistorySearchOpen] = useState(false);
   const [conversationBusy, setConversationBusy] = useState(false);
   const [olderBusy, setOlderBusy] = useState(false);
   const drafts = useRef(new Map<string, string>());
@@ -664,21 +675,35 @@ function Chat({
   const [promptSearchOpen, setPromptSearchOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [sourceIds, setSourceIds] = useState<string[]>(
-    state.sources.filter((s) => s.status === "ready").map((s) => s.id),
+    state.sources.filter((s) => s.status === "ready" || s.status === "stale").map((s) => s.id),
   );
   const previousReadySources = useRef(sourceIds);
   const [localMessages, setLocalMessages] = useState<Message[]>(state.messages);
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const historySearchRef = useRef<HTMLInputElement>(null);
   const followBottom = useRef(true);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const closeOnEscape = (event: Event) => {
+      if (event instanceof window.KeyboardEvent && event.key === "Escape") setHistoryOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [historyOpen]);
+
+  useEffect(() => {
+    if (historySearchOpen) historySearchRef.current?.focus();
+  }, [historySearchOpen]);
 
   useEffect(() => setLocalMessages(state.messages), [state.messages]);
   useEffect(() => {
-    const ready = state.sources.filter((source) => source.status === "ready").map((source) => source.id);
-    const added = ready.filter((id) => !previousReadySources.current.includes(id));
-    setSourceIds((ids) => [...new Set([...ids.filter((id) => ready.includes(id)), ...added])]);
-    previousReadySources.current = ready;
+    const available = state.sources.filter((source) => source.status === "ready" || source.status === "stale").map((source) => source.id);
+    const added = available.filter((id) => !previousReadySources.current.includes(id));
+    setSourceIds((ids) => [...new Set([...ids.filter((id) => available.includes(id)), ...added])]);
+    previousReadySources.current = available;
   }, [state.sources]);
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -698,7 +723,8 @@ function Chat({
     if (!el) return;
     const fit = () => {
       el.style.height = "0px";
-      const height = Math.max(38, Math.min(el.scrollHeight, 168));
+      const restingHeight = window.matchMedia("(max-width: 640px)").matches ? 38 : 24;
+      const height = Math.max(restingHeight, Math.min(el.scrollHeight, 168));
       el.style.height = `${height}px`;
       el.style.overflowY = el.scrollHeight > 168 ? "auto" : "hidden";
     };
@@ -740,6 +766,8 @@ function Chat({
       setLocalMessages([]);
       setMessage("");
       setHistoryOpen(false);
+      setHistorySearchOpen(false);
+      setHistoryQuery("");
       onState(current => ({ ...current, conversations: [chat, ...current.conversations], activeConversationId: chat.id, messages: [], olderCursor: null }));
       requestAnimationFrame(() => textareaRef.current?.focus());
     } catch (e) { onError(e instanceof Error ? e.message : "A new chat could not be created."); }
@@ -766,7 +794,7 @@ function Chat({
             setLocalMessages(thread.messages);
             setMessage(drafts.current.get(next.id) || "");
             onState(current => ({ ...current, activeConversationId: next.id, messages: thread.messages, olderCursor: thread.olderCursor }));
-          } catch { onError("Chat deleted. The next chat could not be opened; choose a chat from History."); }
+          } catch { onError("Chat deleted. The next chat could not be opened; choose a conversation from Messages."); }
         }
       } else onState(current => ({ ...current, conversations: current.conversations.filter(item => item.id !== chat.id) }));
       if (state.activeConversationId !== chat.id) onNotice("Chat deleted.");
@@ -842,30 +870,71 @@ function Chat({
   };
 
   const empty = localMessages.length === 0;
-  const messageCount = Math.max(currentConversation?.messageCount || 0, localMessages.length);
-
+  const visibleConversations = state.conversations.filter(chat => `${chat.title} ${chat.preview}`.toLowerCase().includes(historyQuery.trim().toLowerCase()));
   return (
-    <section className="chat-page">
+    <div className={`chat-window${historyOpen ? " is-history-open" : ""}`}>
+      <aside className="chat-inbox" aria-label="Messages">
+        <div className="chat-inbox-header">
+          {historySearchOpen ? (
+            <Input ref={historySearchRef} value={historyQuery} onChange={event => setHistoryQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { setHistorySearchOpen(false); setHistoryQuery(""); } }} aria-label="Search conversations" placeholder="Search messages…" />
+          ) : <h2>Messages</h2>}
+          <Button variant="ghost" size="icon-sm" className="chat-inbox-search" aria-label={historySearchOpen ? "Close conversation search" : "Search conversations"} aria-expanded={historySearchOpen} onClick={() => { setHistorySearchOpen(value => !value); setHistoryQuery(""); }}>{historySearchOpen ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}</Button>
+        </div>
+        <div className="chat-inbox-list" aria-label="Your conversations">
+          {visibleConversations.map((chat, index) => (
+            <div className="chat-inbox-row" key={chat.id}>
+              <Button
+                variant="ghost"
+                className="chat-conversation-select"
+                aria-current={chat.id === state.activeConversationId ? "page" : undefined}
+                title={chat.title}
+                disabled={conversationBusy || sending || olderBusy}
+                onClick={() => void selectConversation(chat.id)}
+              >
+                <span className="chat-list-avatar" data-tone={index % 6} aria-hidden="true">{chat.title.trim().slice(0, 1).toUpperCase() || "O"}</span>
+                <span className="chat-row-copy">
+                  <span className="chat-row-title"><strong>{chat.title}</strong><time title={formatStamp(chat.updatedAt).full}>{formatClock(chat.updatedAt)}</time></span>
+                  <small>{chat.preview || (chat.messageCount ? `${chat.messageCount} messages` : "No messages yet")}</small>
+                </span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="chat-row-delete"
+                aria-label={`Delete chat ${chat.title}`}
+                title={`Delete ${chat.title}`}
+                disabled={conversationBusy || sending || olderBusy}
+                onClick={() => void deleteConversation(chat)}
+              ><Trash2 aria-hidden="true" /></Button>
+            </div>
+          ))}
+          {!visibleConversations.length && <div className="chat-inbox-empty"><MessageCircle aria-hidden="true" /><span>{historyQuery ? "No matching conversations." : "Your conversations will appear here."}</span></div>}
+          {state.conversationCursor && <Button variant="ghost" size="sm" className="chat-load-older" disabled={conversationBusy} onClick={() => void loadChats()}>{conversationBusy ? "Loading…" : "Load older messages"}</Button>}
+        </div>
+        <div className="chat-inbox-footer">
+          <Button variant="ghost" className="chat-new-button" onClick={() => void newConversation()} disabled={sending || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
+          <span className="chat-inbox-presence"><i aria-hidden="true" /> Oron is ready</span>
+        </div>
+      </aside>
+      {historyOpen && <button className="chat-history-scrim" aria-label="Close conversation list" onClick={() => setHistoryOpen(false)} />}
+      <section className="chat-page">
       <header className="chat-head">
-        <div className="chat-heading"><h1>{currentConversation?.messageCount ? currentConversation.title : "Chat"}</h1><span>{empty ? "Your workspace" : `${messageCount} message${messageCount === 1 ? "" : "s"}`}</span></div>
+        <div className="chat-heading">
+          <Button variant="ghost" size="icon-sm" className="chat-history-toggle" aria-label={historyOpen ? "Close conversation list" : "Show conversation list"} aria-expanded={historyOpen} onClick={() => setHistoryOpen(value => !value)}><ArrowLeft aria-hidden="true" /></Button>
+          <span className="chat-head-avatar"><OronAvatar /></span>
+          <span className="chat-heading-copy"><h1>{currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron"}</h1><span><i aria-hidden="true" /> Oron · ready</span></span>
+        </div>
         <div className="chat-head-actions">
-          <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
-            <PopoverTrigger render={<Button variant="outline" size="sm" disabled={sending || conversationBusy || olderBusy} />}><History aria-hidden="true" /><span>History</span></PopoverTrigger>
-            <PopoverPopup align="end" className="chat-history-popup">
-              <div className="chat-history-head"><h2>Chats</h2><span>{state.conversations.length} saved</span></div>
-              <Input value={historyQuery} onChange={event => setHistoryQuery(event.target.value)} aria-label="Search chats" placeholder="Search chats…" />
-              <ul className="chat-history-list" aria-label="Saved chats">
-                {state.conversations.filter(chat => chat.title.toLowerCase().includes(historyQuery.toLowerCase())).map(chat => <li key={chat.id}>
-                  <Button variant="ghost" className="chat-history-select" aria-pressed={chat.id === state.activeConversationId} disabled={conversationBusy || sending || olderBusy} onClick={() => void selectConversation(chat.id)}><span><strong>{chat.title}</strong><small>{chat.messageCount ? `${chat.messageCount} messages` : "No messages yet"} · {formatStamp(chat.updatedAt).short}</small></span></Button>
-                  <Button variant="ghost" size="icon-sm" aria-label={`Delete chat ${chat.title}`} disabled={conversationBusy || sending || olderBusy} onClick={() => void deleteConversation(chat)}><Trash2 aria-hidden="true" /></Button>
-                </li>)}
-              </ul>
-              {!state.conversations.some(chat => chat.title.toLowerCase().includes(historyQuery.toLowerCase())) && <p className="chat-history-empty">{state.conversations.length ? "No matching chats." : "Your conversations will appear here."}</p>}
-              {state.conversationCursor && <Button variant="ghost" size="sm" disabled={conversationBusy} onClick={() => void loadChats()}>Load older chats</Button>}
+          <Button variant="ghost" size="icon-sm" className={web ? "chat-icon-button is-selected" : "chat-icon-button"} title="Toggle web search" aria-label="Web search" aria-pressed={web} onClick={() => setWeb(value => !value)}><Globe2 aria-hidden="true" /></Button>
+          <Button variant="ghost" size="icon-sm" className="chat-icon-button" title="Browse sources" aria-label="Browse sources" onClick={() => onNavigate("sources")}><Archive aria-hidden="true" /></Button>
+          <Popover>
+            <PopoverTrigger render={<Button variant="ghost" size="icon-sm" className="chat-icon-button" aria-label="Open workspace menu" title="Workspace menu" />}><MoreHorizontal aria-hidden="true" /></PopoverTrigger>
+            <PopoverPopup align="end" className="chat-workspace-menu">
+              <span className="chat-menu-label">Workspace</span>
+              {nav.map(({ id, label, icon: Icon }) => <Button variant="ghost" key={id} onClick={() => onNavigate(id)}><Icon aria-hidden="true" /><span>{label}</span></Button>)}
+              {currentConversation && <Button variant="ghost" className="chat-menu-delete" disabled={sending || conversationBusy || olderBusy} onClick={() => void deleteConversation(currentConversation)}><Trash2 aria-hidden="true" /><span>Delete chat</span></Button>}
             </PopoverPopup>
           </Popover>
-          <Button variant="outline" size="sm" onClick={() => void newConversation()} disabled={sending || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
-          {currentConversation && <Button variant="ghost" size="icon-sm" aria-label="Delete current chat" onClick={() => void deleteConversation(currentConversation)} disabled={sending || conversationBusy || olderBusy}><Trash2 aria-hidden="true" /></Button>}
         </div>
       </header>
 
@@ -923,8 +992,8 @@ function Chat({
                 <ChatMessage align={item.role === "user" ? "end" : "start"} key={item.id}>
                   <MessageAvatar>{item.role === "user" ? <Avatar><AvatarFallback>{state.user.name.slice(0,1).toUpperCase()}</AvatarFallback></Avatar> : <OronAvatar />}</MessageAvatar>
                   <MessageContent>
-                    <MessageHeader><strong>{item.role === "user" ? state.user.name : "Oron"}</strong><time dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></MessageHeader>
-                    <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}><BubbleContent>{readReply(item.content) ? <ReplyCard reply={readReply(item.content)!} showSources={false} /> : <p>{plainText(item.content)}</p>}</BubbleContent></Bubble>
+                    <MessageHeader className="visually-hidden"><strong>{item.role === "user" ? state.user.name : "Oron"}</strong><time dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></MessageHeader>
+                    <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}><BubbleContent>{readReply(item.content) ? <ReplyCard reply={readReply(item.content)!} showSources={false} /> : <p>{plainText(item.content)}</p>}<time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></BubbleContent></Bubble>
                     {readReply(item.content)?.sources?.map((source,index) => <Attachment key={source.url + index}><AttachmentMedia><Link2 aria-hidden="true" /></AttachmentMedia><AttachmentContent><AttachmentTitle><a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></AttachmentTitle><AttachmentDescription>{shortUrl(source.url)}</AttachmentDescription></AttachmentContent></Attachment>)}
                   </MessageContent>
                 </ChatMessage>
@@ -950,7 +1019,7 @@ function Chat({
       <div className="composer-wrap">
         <Form onSubmit={send} aria-busy={sending}><InputGroup className="composer">
           {state.sources.length ? (
-            <Popover><PopoverTrigger render={<Button variant="ghost" size="sm" />} className="composer-source-control" title="Choose sources" aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}><Plus aria-hidden="true" /><span className="composer-source-label">Sources {sourceIds.length}/{state.sources.length}</span></PopoverTrigger><PopoverPopup side="top" align="start" className="source-popover"><div className="px-4 pt-3 text-xs font-medium">Choose context for this conversation</div><div className="source-selection">{state.sources.map((source) => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready"} onCheckedChange={(checked) => setSourceIds((ids) => checked ? [...ids,source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.status} /></span></label>)}</div></PopoverPopup></Popover>
+            <Popover><PopoverTrigger render={<Button variant="ghost" size="sm" />} className="composer-source-control" title="Choose sources" aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}><Plus aria-hidden="true" /><span className="composer-source-label">Sources {sourceIds.length}/{state.sources.length}</span></PopoverTrigger><PopoverPopup side="top" align="start" className="source-popover"><div className="px-4 pt-3 text-xs font-medium">Choose context for this conversation</div><div className="source-selection">{state.sources.map((source) => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready" && source.status !== "stale"} onCheckedChange={(checked) => setSourceIds((ids) => checked ? [...ids,source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.status} /></span></label>)}</div></PopoverPopup></Popover>
           ) : (
             <Button variant="ghost" size="default" type="button" className="composer-source-control composer-source-link" title="Add a source" onClick={() => onNavigate("sources")} aria-label="Add a source">
               <Plus size={17} aria-hidden="true" /><span className="composer-source-label">Source</span>
@@ -972,29 +1041,21 @@ function Chat({
           {!message && <PromptHint active={active && empty && !composerFocused && !sending && !conversationBusy} />}
           </div>
           <div className="composer-actions">
-            <Button variant="ghost" size="default"
-              type="button"
-              className={web ? "web-toggle on" : "web-toggle"}
-              aria-label="Web search"
-              aria-pressed={web}
-              onClick={() => setWeb((value) => !value)}
-            >
-              <Globe2 size={16} aria-hidden="true" /><span>Web</span>
-            </Button>
-            <Button variant="default" size="icon"
+            <Button variant="default" size="default"
               className="send-button"
               type="submit"
               disabled={!message.trim() || sending || conversationBusy || olderBusy}
               aria-label={sending ? "Sending message" : "Send message"}
             >
-              {sending ? <Spinner /> : <ArrowUp size={18} aria-hidden="true" />}
+              {sending ? <Spinner /> : "Send"}
             </Button>
           </div>
         </InputGroup></Form>
         <span className="visually-hidden" id="composer-help">Enter to send. Shift Enter for a new line.</span>
         <p className="composer-caption"><span>{message ? "Your thought, in your own words." : "Choose a starting point, or ask your own question."}</span><span><kbd>Enter</kbd> send <b>·</b> <kbd>Shift Enter</kbd> new line</span></p>
       </div>
-    </section>
+      </section>
+    </div>
   );
 }
 
@@ -1009,7 +1070,7 @@ function Brief({
 }) {
   const [brief, setBrief] = useState<Reply | null>(null);
   const [loading, setLoading] = useState(false);
-  const readyCount = state.sources.filter((source) => source.status === "ready").length;
+  const readyCount = state.sources.filter((source) => source.status === "ready" || source.status === "stale").length;
   const createBrief = async () => {
     setLoading(true);
     try {
@@ -1239,7 +1300,7 @@ function Memory({
       </div>
       </div>
       </div>
-      <div hidden={view !== "wiki"}><Wiki sourceCount={state.sources.filter((source) => source.status === "ready").length} /></div>
+      <div hidden={view !== "wiki"}><Wiki sourceCount={state.sources.filter((source) => source.status === "ready" || source.status === "stale").length} /></div>
     </section>
   );
 }
@@ -1266,6 +1327,8 @@ function Sources({
   const [token, setToken] = useState("");
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncProgress, setSyncProgress] = useState("");
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
@@ -1303,8 +1366,40 @@ function Sources({
       onNotice("Source synced.");
     } catch (e) {
       onError(e instanceof Error ? e.message : "Source could not sync.");
+      const refreshed = await request<State>("/api/state").catch(() => null);
+      if (refreshed) onState((current) => ({ ...current, sources: refreshed.sources }));
     } finally {
       setBusy(null);
+    }
+  };
+  const syncAll = async () => {
+    if (syncingAll) return;
+    setSyncingAll(true);
+    try {
+      let cursor: string | undefined;
+      let total = 0;
+      let attempted = 0;
+      let synced = 0;
+      let failed = 0;
+      do {
+        const result = await request<{ total: number; attempted: number; synced: number; failed: number; hasMore: boolean; nextCursor: string | null }>("/api/sources/sync-all", { method: "POST", body: JSON.stringify(cursor ? { cursor } : {}) });
+        total = result.total;
+        attempted += result.attempted;
+        synced += result.synced;
+        failed += result.failed;
+        setSyncProgress(`${attempted} of ${total}`);
+        cursor = result.hasMore ? result.nextCursor || undefined : undefined;
+      } while (cursor);
+      const refreshed = await request<State>("/api/state");
+      onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
+      const parts = [`Updated ${synced} of ${total} sources`];
+      if (failed) parts.push(`${failed} need attention`);
+      onNotice(parts.join(" · "));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Sources could not be refreshed.");
+    } finally {
+      setSyncingAll(false);
+      setSyncProgress("");
     }
   };
   const remove = async (id: string) => {
@@ -1338,7 +1433,7 @@ function Sources({
           <Plus size={16} aria-hidden="true" /> Add source
         </Button>}
       <PageIllustration page="sources" /></header>
-      <div className="source-status-strip"><Badge variant="outline" className="source-stat"><Archive size={13} aria-hidden="true" />{state.sources.length} connected</Badge><Badge variant="outline" className="source-stat"><Check size={13} aria-hidden="true" />{state.sources.filter((source) => source.status === "ready").length} ready to use</Badge><span>Context for chat and briefs</span></div>
+      <div className="source-status-strip"><Badge variant="outline" className="source-stat"><Archive size={13} aria-hidden="true" />{state.sources.length} connected</Badge><Badge variant="outline" className="source-stat"><Check size={13} aria-hidden="true" />{state.sources.filter((source) => source.status === "ready" || source.status === "stale").length} available to use</Badge>{state.sources.some((source) => source.status === "stale") && <Badge variant="outline" className="source-stat">{state.sources.filter((source) => source.status === "stale").length} saved copies need refresh</Badge>}<span>One shared knowledge library for chat and briefs</span></div>
       {open && (
         <Card className="p-5 gap-4"><Form className="source-form flex flex-col gap-4" onSubmit={add}>
           <div className="form-head">
@@ -1451,6 +1546,9 @@ function Sources({
             available to chat and briefs.
           </p>
         </div>
+        {state.sources.some((source) => source.provider !== "note") && <Button variant="outline" size="default" className={`secondary-button${syncingAll ? " is-busy" : ""}`} onClick={() => void syncAll()} disabled={syncingAll || busy !== null}>
+          {syncingAll ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} {syncingAll ? `Syncing ${syncProgress || "library"}…` : "Sync all"}
+        </Button>}
       </div>
       <div className="source-list">
         {state.sources.length === 0 && !open ? (
@@ -1487,16 +1585,17 @@ function Sources({
                     </a>
                   )}
                   <small>
-                    {source.updatedAt
-                      ? `Updated ${formatTime(source.updatedAt)}`
+                    {source.syncedAt || source.updatedAt
+                      ? `Synced ${formatTime(source.syncedAt || source.updatedAt!)}`
                       : "Not synced yet"}
                   </small>
+                  {source.syncError && <small className="source-warning">Saved copy kept. Latest refresh failed: {source.syncError}</small>}
                 </div>
                 <div className="row-actions">
                   <Button variant="outline" size="default"
                     className={`secondary-button${busy === source.id ? " is-busy" : ""}`}
                     onClick={() => void sync(source.id)}
-                    disabled={busy === source.id}
+                    disabled={busy === source.id || syncingAll}
                   >
                     {busy === source.id ? (
                       <Spinner size={15} />
@@ -1895,6 +1994,8 @@ function Settings({
   const [saving, setSaving] = useState(false);
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [checkingIntegrations, setCheckingIntegrations] = useState(false);
+  const [integrationHealth, setIntegrationHealth] = useState<{ checkedAt: string; integrations: IntegrationCheck[] } | null>(null);
   const dirty = briefTime !== (state.settings.briefTime || "08:00") || !!telegramToken || !!githubToken || !!notionToken;
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -1953,6 +2054,17 @@ function Settings({
       onError(e instanceof Error ? e.message : "Unable to check Telegram.");
     } finally {
       setTelegramBusy(false);
+    }
+  };
+  const checkConnections = async () => {
+    if (checkingIntegrations) return;
+    setCheckingIntegrations(true);
+    try {
+      setIntegrationHealth(await request("/api/integrations/check", { method: "POST", body: "{}" }));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Connections could not be checked.");
+    } finally {
+      setCheckingIntegrations(false);
     }
   };
   const download = async () => {
@@ -2126,6 +2238,26 @@ function Settings({
 
         <div className="settings-group settings-connections-group">
           <h2 id="settings-connections" tabIndex={-1}>Connections</h2>
+          <Card className="settings-card integration-health-card">
+            <div className="settings-title">
+              <ShieldCheck size={19} aria-hidden="true" />
+              <div>
+                <h2>Integration health</h2>
+                <p>Check credentials and read access across Oron’s connected services.</p>
+              </div>
+              <Button variant="outline" size="default" className="secondary-button" type="button" onClick={() => void checkConnections()} disabled={checkingIntegrations}>
+                {checkingIntegrations ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />}
+                {checkingIntegrations ? "Checking…" : "Check all"}
+              </Button>
+            </div>
+            {integrationHealth && <div className="integration-health-list" aria-live="polite">
+              {integrationHealth.integrations.map((integration) => <div className="integration-health-row" key={integration.provider}>
+                <div><strong>{integration.provider === "github" ? "GitHub" : integration.provider === "notion" ? "Notion" : integration.provider === "google" ? "Google" : "Telegram"}</strong><small>{integration.detail}</small></div>
+                <SourceStatus status={integration.status === "needs_attention" ? "error" : integration.status === "not_connected" ? "idle" : "connected"} />
+              </div>)}
+              <small className="integration-health-time">Checked {formatTime(integrationHealth.checkedAt)}</small>
+            </div>}
+          </Card>
           <GoogleConnection
             settings={state.settings}
             onRefresh={async () => {
