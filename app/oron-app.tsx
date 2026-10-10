@@ -36,6 +36,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Send,
   Settings2,
   ShieldCheck,
   ShoppingBag,
@@ -682,7 +683,7 @@ function Chat({
   const [localMessages, setLocalMessages] = useState<Message[]>(state.messages);
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<HTMLInputElement>(null);
   const historySearchRef = useRef<HTMLInputElement>(null);
   const historyInboxRef = useRef<HTMLElement>(null);
   const historyToggleRef = useRef<HTMLButtonElement>(null);
@@ -760,23 +761,6 @@ function Chat({
     } else if (followBottom.current) el.scrollTop = el.scrollHeight;
   }, [localMessages, active]);
 
-  /* Match the responsive resting size, then grow with the message. */
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el || !active) return;
-    const fit = () => {
-      el.style.height = "0px";
-      const restingHeight = parseFloat(getComputedStyle(el).minHeight) || 72;
-      const maximumHeight = Math.max(restingHeight, Math.min(240, window.innerHeight * .3));
-      const height = Math.max(restingHeight, Math.min(el.scrollHeight, maximumHeight));
-      el.style.height = `${height}px`;
-      el.style.overflowY = el.scrollHeight > maximumHeight ? "auto" : "hidden";
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [message, active]);
-
   useEffect(() => {
     if (!active) {
       setHistoryOpen(false);
@@ -806,7 +790,7 @@ function Chat({
       setHistoryOpen(false);
       setHistorySearchOpen(false);
       setHistoryQuery("");
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => composerRef.current?.focus());
     } catch (e) { onError(e instanceof Error ? e.message : "This chat could not be opened."); }
     finally { setConversationBusy(false); }
   };
@@ -824,7 +808,7 @@ function Chat({
       setHistorySearchOpen(false);
       setHistoryQuery("");
       onState(current => ({ ...current, conversations: [chat, ...current.conversations], activeConversationId: chat.id, messages: [], olderCursor: null }));
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => composerRef.current?.focus());
     } catch (e) { onError(e instanceof Error ? e.message : "A new chat could not be created."); }
     finally { setConversationBusy(false); }
   };
@@ -912,8 +896,8 @@ function Chat({
     } finally { setSending(false); }
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
     }
@@ -921,7 +905,7 @@ function Chat({
 
   const applySuggestion = (text: string) => {
     setMessage(text);
-    textareaRef.current?.focus();
+    composerRef.current?.focus();
   };
 
   const empty = localMessages.length === 0;
@@ -1075,22 +1059,21 @@ function Chat({
       <div className="composer-wrap">
         <Form onSubmit={send} aria-busy={sending}><InputGroup className="composer">
           {state.sources.length ? (
-            <Popover><PopoverTrigger render={<Button variant="ghost" size="sm" />} className="composer-source-control" title="Choose sources" aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}><Plus aria-hidden="true" /><span className="composer-source-label">Sources {sourceIds.length}/{state.sources.length}</span></PopoverTrigger><PopoverPopup side="top" align="start" className="source-popover"><div className="px-4 pt-3 text-xs font-medium">Choose context for this conversation</div><div className="source-selection">{state.sources.map((source) => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready" && source.status !== "stale"} onCheckedChange={(checked) => setSourceIds((ids) => checked ? [...ids,source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.status} /></span></label>)}</div></PopoverPopup></Popover>
+            <Popover><PopoverTrigger render={<Button variant="ghost" size="sm" />} className="composer-source-control" title="Choose sources" aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}><Archive size={20} aria-hidden="true" /></PopoverTrigger><PopoverPopup side="top" align="start" className="source-popover"><div className="px-4 pt-3 text-xs font-medium">Choose context for this conversation</div><div className="source-selection">{state.sources.map((source) => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready" && source.status !== "stale"} onCheckedChange={(checked) => setSourceIds((ids) => checked ? [...ids,source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.status} /></span></label>)}</div></PopoverPopup></Popover>
           ) : (
             <Button variant="ghost" size="default" type="button" className="composer-source-control composer-source-link" title="Add a source" onClick={() => onNavigate("sources")} aria-label="Add a source">
-              <Plus size={17} aria-hidden="true" /><span className="composer-source-label">Source</span>
+              <Archive size={20} aria-hidden="true" />
             </Button>
           )}
           <div className="composer-field">
-          <Textarea unstyled
-            ref={textareaRef}
+          <Input unstyled
+            ref={composerRef}
             aria-label="Message Oron"
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={onKeyDown}
             onFocus={() => setComposerFocused(true)}
             onBlur={() => setComposerFocused(false)}
-            rows={3}
             readOnly={sending || conversationBusy}
             aria-describedby="composer-help"
           />
@@ -1102,13 +1085,14 @@ function Chat({
               type="submit"
               disabled={!message.trim() || sending || conversationBusy || olderBusy}
               aria-label={sending ? "Sending message" : "Send message"}
+              title={sending ? "Sending message" : "Send message"}
             >
-              {sending ? <Spinner /> : "Send"}
+              {sending ? <Spinner /> : <Send size={20} aria-hidden="true" />}
             </Button>
           </div>
         </InputGroup></Form>
-        <span className="visually-hidden" id="composer-help">Enter to send. Shift Enter for a new line.</span>
-        <p className="composer-caption"><span>{message ? "Your thought, in your own words." : "Choose a starting point, or ask your own question."}</span><span><kbd>Enter</kbd> send <b>·</b> <kbd>Shift Enter</kbd> new line</span></p>
+        <span className="visually-hidden" id="composer-help">Enter to send.</span>
+        <p className="composer-caption"><span>{message ? "Your thought, in your own words." : "Choose a starting point, or ask your own question."}</span><span><kbd>Enter</kbd> send</span></p>
       </div>
       </section>
     </div>

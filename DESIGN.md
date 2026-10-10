@@ -26,18 +26,18 @@ All six sections share the same room-backed workspace frame, navigation, typogra
 
 ## Pages
 
-- **Chat** shares the workspace frame with the other sections, with a saved-conversation inbox, independently scrolling transcript, and pinned multirow composer. Selecting a row reopens that thread; New chat creates an independent thread; deletion removes only the selected chat after confirmation. At narrow widths, the inbox is a modal drawer: focus moves to its close control and stays inside while open. Escape or the scrim dismisses it and restores the inbox trigger; selecting a chat moves focus to the composer. Closing or selecting a chat clears its search. The empty state offers eight starters; selecting one inserts text into the composer and focuses it without sending. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
+- **Chat** shares the workspace frame with the other sections, with a saved-conversation inbox, independently scrolling transcript, and pinned single-line composer. Selecting a row reopens that thread; New chat creates an independent thread; deletion removes only the selected chat after confirmation. At narrow widths, the inbox is a modal drawer: focus moves to its close control and stays inside while open. Escape or the scrim dismisses it and restores the inbox trigger; selecting a chat moves focus to the composer. Closing or selecting a chat clears its search. The empty state offers eight starters; selecting one inserts text into the composer and focuses it without sending. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 - **Morning brief** uses a dated, on-demand overview with source/memory context and a generated reading state. It does not claim automated delivery. [oron-app.tsx](app/oron-app.tsx)
 - **Drafts** is a creation and review desk: a queue selects a field editor, and approval remains an explicit manual-handoff state. [oron-app.tsx](app/oron-app.tsx)
 - **Memory** separates editable profile memory from compiled knowledge wiki through the RubberSegment switch. [oron-app.tsx](app/oron-app.tsx) [oron-wiki.tsx](app/oron-wiki.tsx:1)
-- **Sources** provides source creation, connection/import controls, a provider-grouped REUI browser, and operational source rows. [oron-app.tsx](app/oron-app.tsx)
+- **Sources** provides source creation, connection/import controls, a provider-grouped REUI browser, and operational source rows. A bounded import column and wrapping status text keep the library heading and empty state clear at every width. [oron-app.tsx](app/oron-app.tsx)
 - **Settings** is a compact workbench with Appearance, Delivery, Connections, and Models groups. Its sticky save action appears only while settings have unsaved changes and clears the bottom dock on smaller screens. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
 ## Composer behavior
 
-The typing/deleting prompt hint runs only in a conversation with no messages. Populated chats show the static hint “Ask Oron anything…”. Animation pauses while the composer is focused, when the page is inactive, during loading or send, in a hidden tab, and whenever reduced motion is requested. The actual textarea remains empty and is labelled `Message Oron`; visually hidden help explains Enter and Shift+Enter behavior. [oron-app.tsx](app/oron-app.tsx) [oron-motion.tsx](app/oron-motion.tsx)
+The typing/deleting prompt hint runs only in a conversation with no messages. Populated chats show the static hint “Ask Oron anything…”. Animation pauses while the composer is focused, when the page is inactive, during loading or send, in a hidden tab, and whenever reduced motion is requested. The actual input remains empty and is labelled `Message Oron`; visually hidden help explains Enter to send. [oron-app.tsx](app/oron-app.tsx) [oron-motion.tsx](app/oron-motion.tsx)
 
-The composer begins as a visibly larger multirow field, with a CSS responsive minimum of 64–96px. On viewports no taller than 600px, its resting minimum reduces to 48px. Its height grows as content wraps; JavaScript caps growth at the smaller of 240px or 30% of the viewport, then enables internal scrolling. Enter sends, Shift+Enter adds a line, and the send action is unavailable for blank content or while sending. Source selection uses the same readable popover surface as the workspace menu. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
+The composer is a single-line input between two 44px SVG icon controls: Sources and Send. Long messages scroll within the input without changing the composer height. Enter sends, and the send action is unavailable for blank content or while sending. Both icon controls retain accessible names and hover titles; source selection uses the same readable popover surface as the workspace menu. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
 ## Conversation storage
 
@@ -53,7 +53,7 @@ The shell retains a skip link, navigation announces the active route with `aria-
 
 ## Responsive rules
 
-The six-section workspace has a permanent 220px rail above 1100px and a floating bottom dock at or below 1100px. Each view fills the available frame dynamically, preserving the safe area and touch-sized controls. At 760px and below, Chat changes only its inbox into a slide-in drawer while navigation remains in the dock. Page workbenches collapse to one column at 800px, outer gutters reduce again at 480px, and short viewports at or below 600px reduce the composer resting height. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
+The six-section workspace has a permanent 220px rail above 1100px and a floating bottom dock at or below 1100px. Each view fills the available frame dynamically, preserving the safe area and touch-sized controls. At 760px and below, Chat changes only its inbox into a slide-in drawer while navigation remains in the dock. Sources collapses to one column at 980px; the other page workbenches collapse at 800px. Outer gutters reduce again at 480px, and short viewports at or below 600px reduce composer padding. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
 ## Data visualisation
 
