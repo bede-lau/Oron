@@ -382,7 +382,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
       <main id="main" className={`main-panel${page === "chat" ? " chat-main-panel" : ""}`} tabIndex={-1} ref={mainRef}>
         <div className="notification-stack">
         {error && (
-          <Alert variant="error">
+          <Alert className="notification-toast notification-toast-error" variant="error">
             <CircleAlert size={17} aria-hidden="true" />
             <AlertDescription>{error}</AlertDescription>
             <AlertAction>
@@ -392,7 +392,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
           </Alert>
         )}
         {notice && (
-          <Alert variant="success" role="status">
+          <Alert className="notification-toast notification-toast-success" variant="success" role="status">
             <Check size={17} aria-hidden="true" />
             <AlertDescription>{notice}</AlertDescription><AlertAction>
             <Button variant="ghost" size="default" aria-label="Dismiss notice" onClick={() => setNotice(null)}>
