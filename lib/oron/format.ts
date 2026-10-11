@@ -41,11 +41,16 @@ function graphemes(value: string): string[] {
   return Array.from(value);
 }
 
-function cleanText(value: string, maxUnits: number): string {
-  const normalized = normalizeInlineMarkdown(value)
+/** Normalize inline Markdown and whitespace without truncating searchable content. */
+export function normalizePlainText(value: string): string {
+  return normalizeInlineMarkdown(value)
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
     .replace(/\s+/gu, ' ')
     .trim();
+}
+
+function cleanText(value: string, maxUnits: number): string {
+  const normalized = normalizePlainText(value);
   let out = '';
   const truncated = normalized.length > maxUnits;
   for (const g of graphemes(normalized)) {

@@ -649,7 +649,7 @@ function OronWorkspace() {
     );
 
   const pendingDrafts = state.drafts.filter(
-    (d) => d.status !== "ready_to_use",
+    (d) => d.status === "draft",
   ).length;
 
   return (
@@ -2312,7 +2312,7 @@ function Drafts({
     setSaving(true);
     try {
       const result = await request<{ status: string; receipt?: Draft["receipt"] }>(`/api/drafts/${encodeURIComponent(selected.id)}/execute`, { method: "POST", body: "{}" });
-      const updated = { ...selected, status: result.status, receipt: result.receipt, receiptId: result.receipt?.id };
+      const updated = { ...selected, status: result.status, receipt: result.receipt, receiptId: result.receipt?.id, approval: selected.approval ? { ...selected.approval, state: "consumed" as const } : selected.approval };
       setSelected(updated);
       onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
       onNotice(result.status === "received" ? "The internal test form returned a receipt." : "Submission outcome needs reconciliation before any retry.");
@@ -2327,7 +2327,7 @@ function Drafts({
     setSaving(true);
     try {
       const result = await request<{ status: string; receipt?: Draft["receipt"] | null }>(`/api/drafts/${encodeURIComponent(selected.id)}/reconcile`, { method: "POST", body: "{}" });
-      const updated = { ...selected, status: result.status, receipt: result.receipt || undefined, receiptId: result.receipt?.id };
+      const updated = { ...selected, status: result.status, receipt: result.receipt || undefined, receiptId: result.receipt?.id, approval: selected.approval && (result.status === "received" || result.status === "unknown") ? { ...selected.approval, state: "consumed" as const } : selected.approval };
       setSelected(updated);
       onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
       onNotice(result.status === "received" ? "A verified receipt was found." : "No verified receipt was found. Do not submit again.");
@@ -2516,6 +2516,9 @@ function Drafts({
                       const next = {
                         ...selected,
                         status: "draft",
+                        approval: null,
+                        receipt: undefined,
+                        receiptId: undefined,
                         fields: selected.fields.map((item, i) =>
                           i === index
                             ? { ...item, value: event.target.value }
@@ -2543,7 +2546,7 @@ function Drafts({
               {selected.status === "ready_to_use" || selected.status === "approved" ? "Approved" : "Approve reviewed answers"}
             </Button>}
             {selected.status === "approved" && selected.capability === "internal-receipt-pilot" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void executePilot()} disabled={saving}>{saving ? <Spinner /> : <Check size={15} aria-hidden="true" />} Submit approved test</Button>}
-            {(selected.status === "unknown" || selected.status === "approved") && selected.capability === "internal-receipt-pilot" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void reconcilePilot()} disabled={saving}>{saving ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Check receipt</Button>}
+            {(selected.status === "unknown" || selected.status === "approved" || selected.status === "received") && selected.capability === "internal-receipt-pilot" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void reconcilePilot()} disabled={saving}>{saving ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Check receipt</Button>}
             {selected.receipt && <div className="form-receipt" role="status"><Check size={16} aria-hidden="true" /><div><strong>Test receipt verified</strong><small>Received {selected.receipt.receivedAt ? formatStamp(selected.receipt.receivedAt).full : ""} · {selected.receipt.scope || "internal test"}</small></div></div>}
             {selected.status === "unknown" && <p className="draft-expiry-note">No confirmed result yet. Check the receipt before taking any further action.</p>}
           </Card>

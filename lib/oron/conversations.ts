@@ -1,5 +1,6 @@
 /** Owner-scoped conversation storage. Existing single-stream messages are retained. */
 import type { ChatAttachment } from "./attachment-types";
+import { normalizePlainText } from "./format.ts";
 export type Conversation = { id: string; title: string; preview: string; messageCount: number; createdAt: number; updatedAt: number };
 export type Message = { attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[]; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
 type Row = { id: string; data: string; created_at: number; updated_at: number };
@@ -15,6 +16,45 @@ function cursor(value?: string | null): Cursor | null {
   } catch { throw new TypeError("The history cursor is invalid."); }
 }
 export const conversationTitle = (message: string) => message.replace(/\s+/g, " ").trim().slice(0, 80) || "New chat";
+
+function flattenAssistantReply(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const reply = value as Record<string, unknown>;
+  if (typeof reply.summary !== "string") return null;
+
+  const parts: string[] = [reply.summary];
+  if (Array.isArray(reply.sections)) {
+    for (const section of reply.sections) {
+      if (!section || typeof section !== "object" || Array.isArray(section)) continue;
+      const record = section as Record<string, unknown>;
+      if (typeof record.title === "string") parts.push(record.title);
+      if (Array.isArray(record.items)) parts.push(...record.items.filter((item): item is string => typeof item === "string"));
+    }
+  }
+  if (Array.isArray(reply.sources)) {
+    for (const source of reply.sources) {
+      if (!source || typeof source !== "object" || Array.isArray(source)) continue;
+      const record = source as Record<string, unknown>;
+      if (typeof record.title === "string") parts.push(record.title);
+      if (typeof record.url === "string") parts.push(record.url);
+    }
+  }
+  if (typeof reply.followUp === "string") parts.push(reply.followUp);
+  return parts.map(normalizePlainText).filter(Boolean).join("\n");
+}
+
+function searchContent(message: Message): string {
+  if (message.role === "assistant") {
+    let content = message.content;
+    if (typeof content === "string") {
+      const encoded = content;
+      try { content = JSON.parse(encoded) as unknown; } catch { return encoded; }
+    }
+    const flattened = flattenAssistantReply(content);
+    if (flattened !== null) return flattened;
+  }
+  return typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+}
 
 export function conversationStore(database: D1Database) {
   async function get(owner: string, id: string) {
@@ -143,10 +183,10 @@ export function conversationStore(database: D1Database) {
       .all<Row>()).results || [];
     const ranked = rows.map(row => {
       const message = decode<Message>(row);
-      const content = typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+      const content = searchContent(message);
       const normalized = content.toLowerCase();
       return { message, content, score: terms.reduce((score, term) => score + (normalized.includes(term) ? 1 : 0), 0) + (normalized.includes(query.toLowerCase()) ? 3 : 0) };
-    }).sort((a, b) => b.score - a.score || b.message.createdAt - a.message.createdAt).slice(0, Math.max(1, Math.min(options.limit || 12, 50)));
+    }).filter(item => item.score > 0).sort((a, b) => b.score - a.score || b.message.createdAt - a.message.createdAt).slice(0, Math.max(1, Math.min(options.limit || 12, 50)));
     const matches = [];
     for (const item of ranked) {
       const conversation = await get(owner, item.message.conversationId);
