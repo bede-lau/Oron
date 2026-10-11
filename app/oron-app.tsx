@@ -663,7 +663,7 @@ function OronWorkspace() {
           <span className="brand-mark">
             <OronMark />
           </span>
-          <div><span>Oron</span><small>Personal workspace</small></div>
+          <div><span>Oron</span></div>
         </div>
         <SidebarContent><SidebarGroup><SidebarGroupLabel>Workspace</SidebarGroupLabel>
         <nav aria-label="Main navigation"><SidebarMenu>
