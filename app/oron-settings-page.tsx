@@ -6,7 +6,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
 import { ArrowDownToLine, Bell, Cpu, KeyRound, Link2, MessageCircle, Monitor, Moon, Palette, RefreshCw, ShieldCheck, Sun } from "lucide-react";
-import { FormEvent, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { GoogleConnection } from "./oron-connections";
 import { PageIllustration } from "./oron-ui";
 import { SourceStatus } from "@/components/oron/source-status";
@@ -88,8 +88,11 @@ export default function Settings({
   const [link, setLink] = useState<{
     code: string;
     username?: string;
-    expiresAt: string;
+    expiresAt: number;
   } | null>(null);
+  const [linkExpired, setLinkExpired] = useState(false);
+  const telegramInFlight = useRef(false);
+  const mounted = useRef(true);
   const [saving, setSaving] = useState(false);
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -97,6 +100,10 @@ export default function Settings({
   const [integrationHealth, setIntegrationHealth] = useState<{ checkedAt: string; integrations: IntegrationCheck[] } | null>(null);
   const briefConfigured = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
   const dirty = !!telegramToken || !!githubToken || !!notionToken;
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
@@ -122,38 +129,95 @@ export default function Settings({
     }
   };
   const linkTelegram = async () => {
+    if (telegramInFlight.current) return;
+    telegramInFlight.current = true;
     setTelegramBusy(true);
     try {
-      setLink(await request("/api/telegram/link", { method: "POST" }));
+      const nextLink = await request<NonNullable<typeof link>>("/api/telegram/link", { method: "POST" });
+      if (!mounted.current) return;
+      setLinkExpired(false);
+      setLink(nextLink);
     } catch (e) {
-      onError(e instanceof Error ? e.message : "Telegram could not be linked.");
+      if (mounted.current) onError(e instanceof Error ? e.message : "Telegram could not be linked.");
     } finally {
-      setTelegramBusy(false);
+      telegramInFlight.current = false;
+      if (mounted.current) setTelegramBusy(false);
     }
   };
-  const poll = async () => {
+  const poll = useCallback(async (automatic = false, signal?: AbortSignal) => {
+    if (telegramInFlight.current || signal?.aborted || !mounted.current) return false;
+    telegramInFlight.current = true;
     setTelegramBusy(true);
     try {
       const result = await request<{ processed: number }>(
         "/api/telegram/poll",
-        { method: "POST" },
+        { method: "POST", signal },
       );
-      const refreshed = await request<State>("/api/state");
+      const refreshed = await request<State>("/api/state", { signal });
+      if (!mounted.current || signal?.aborted) return false;
       onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
       if (refreshed.settings.telegramLinked) setLink(null);
-      onNotice(
+      if (!automatic || refreshed.settings.telegramLinked) onNotice(
         refreshed.settings.telegramLinked
           ? "Telegram is linked."
           : result.processed
             ? "Telegram updated, but the link is still waiting."
             : "No new Telegram link found yet.",
       );
+      return true;
     } catch (e) {
-      onError(e instanceof Error ? e.message : "Unable to check Telegram.");
+      if (!automatic && mounted.current && !signal?.aborted) onError(e instanceof Error ? e.message : "Unable to check Telegram.");
+      return false;
     } finally {
-      setTelegramBusy(false);
+      telegramInFlight.current = false;
+      if (mounted.current) setTelegramBusy(false);
     }
-  };
+  }, [onState, onNotice, onError]);
+  useEffect(() => {
+    if (!link || state.settings.telegramLinked) return;
+    let disposed = false;
+    let checking = false;
+    let timer: number | undefined;
+    const controller = new AbortController();
+    const clearCheck = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+    };
+    const expiryTimer = window.setTimeout(() => {
+      clearCheck();
+      controller.abort();
+      setLinkExpired(true);
+    }, Math.max(0, link.expiresAt - Date.now()));
+    const canCheck = () => !disposed && Date.now() < link.expiresAt &&
+      document.visibilityState === "visible" && state.settings.hasTelegramToken &&
+      state.settings.telegramMode === "private-polling";
+    const checkLink = async () => {
+      timer = undefined;
+      if (!canCheck() || checking) return;
+      checking = true;
+      const ok = await poll(true, controller.signal);
+      checking = false;
+      if (canCheck()) timer = window.setTimeout(() => void checkLink(), Math.min(ok ? 5_000 : 30_000, link.expiresAt - Date.now()));
+    };
+    const onVisibilityChange = () => {
+      clearCheck();
+      if (Date.now() >= link.expiresAt) {
+        controller.abort();
+        setLinkExpired(true);
+        return;
+      }
+      if (canCheck()) void checkLink();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    if (canCheck()) void checkLink();
+    return () => {
+      disposed = true;
+      clearCheck();
+      window.clearTimeout(expiryTimer);
+      controller.abort();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [link, state.settings.telegramLinked, state.settings.hasTelegramToken, state.settings.telegramMode, poll]);
   const checkConnections = async () => {
     if (checkingIntegrations) return;
     setCheckingIntegrations(true);
@@ -264,7 +328,7 @@ export default function Settings({
             {state.settings.telegramLinked && state.settings.hasTelegramToken && state.settings.telegramMode === "private-polling" && <p className="field-hint">Checks messages while this app is open. Closed-app replies depend on hourly updates or a companion service.</p>}
             {!state.settings.telegramLinked && (
               <div className="telegram-link">
-                {link ? (
+                {link && !linkExpired ? (
                   <>
                     <p>
                       Open Telegram before the link expires{" "}
@@ -295,16 +359,20 @@ export default function Settings({
                     >
                       {telegramBusy ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Check link
                     </Button>
+                    {state.settings.hasTelegramToken && state.settings.telegramMode === "private-polling" && <p className="field-hint" role="status">Waiting for Telegram. Oron checks automatically while this app is visible.</p>}
                   </>
                 ) : (
+                  <>
+                  {linkExpired && <p role="status">This link expired. Get a new link, then press Start in Telegram.</p>}
                   <Button variant="outline" size="default"
                     type="button"
                     className="secondary-button"
                     onClick={() => void linkTelegram()}
                     disabled={telegramBusy || !state.settings.hasTelegramToken}
                   >
-                    <Link2 size={15} aria-hidden="true" /> Get link code
+                    <Link2 size={15} aria-hidden="true" /> {linkExpired ? "Get new link" : "Get link code"}
                   </Button>
+                  </>
               )}
               {!state.settings.hasTelegramToken && <p>Save your bot token below to create a link code.</p>}
               </div>
