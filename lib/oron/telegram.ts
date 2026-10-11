@@ -3,9 +3,39 @@ import {ask} from './agent';
 import {renderAssistantReply,splitTelegram} from './format';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;constructor(uncertain:boolean){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;}}
+type NetworkErrorDetails={name?:unknown;code?:unknown;message?:unknown;cause?:unknown};
+/** Only fixed categories and explicitly allowed metadata may cross the private transport boundary. */
+function safeNetworkFailure(error:unknown){
+ const value=error&&typeof error==='object'?error as NetworkErrorDetails:{};
+ const cause=value.cause&&typeof value.cause==='object'?value.cause as NetworkErrorDetails:{};
+ const names=new Set(['AbortError','TimeoutError','TypeError','SecurityError','Error']);
+ const name=[value.name,cause.name].find((item):item is string=>typeof item==='string'&&names.has(item));
+ const groups={
+  dns:['ENOTFOUND','EAI_AGAIN','EAI_FAIL','EAI_NONAME'],
+  tls:['CERT_HAS_EXPIRED','CERT_NOT_YET_VALID','DEPTH_ZERO_SELF_SIGNED_CERT','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_VERIFY_LEAF_SIGNATURE','ERR_TLS_CERT_ALTNAME_INVALID','ERR_SSL_PROTOCOL_ERROR','ERR_SSL_WRONG_VERSION_NUMBER','ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION','ERR_SSL_CERTIFICATE_VERIFY_FAILED'],
+  timeout:['ETIMEDOUT','ESOCKETTIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'],
+  connection:['ECONNREFUSED','ECONNRESET','ECONNABORTED','EHOSTUNREACH','ENETUNREACH','EPIPE','UND_ERR_SOCKET'],
+  security:['ERR_ACCESS_DENIED','ERR_NETWORK_ACCESS_DENIED'],
+  redirect:['ERR_TOO_MANY_REDIRECTS'],
+ };
+ const code=[value.code,cause.code].find((item):item is string=>typeof item==='string'&&Object.values(groups).some(group=>group.includes(item)));
+ // Exception text can contain the full credential-bearing URL. Inspect a bounded prefix, never return it.
+ const hints=[value.message,cause.message].filter((item):item is string=>typeof item==='string').map(item=>item.slice(0,1024)).join(' ');
+ let detail='';
+ if(code&&groups.dns.includes(code)||/\b(dns|name resolution|host not found|name or service not known)\b/i.test(hints))detail='DNS resolution failed. Retry later or check the hosting network.';
+ else if(code&&groups.tls.includes(code)||/\b(tls|ssl|certificate|handshake)\b/i.test(hints))detail='The secure connection failed. Check the hosting network TLS connection.';
+ else if(/AbortSignal\.timeout.*(?:not a function|unsupported)/i.test(hints))detail='The hosting runtime does not support the request timeout API.';
+ else if(name==='TimeoutError'||code&&groups.timeout.includes(code)||/\b(timed out|timeout)\b/i.test(hints))detail='The network request timed out. Retry later.';
+ else if(name==='AbortError')detail='The network request was aborted. Retry later.';
+ else if(code&&groups.redirect.includes(code)||/\bredirect\b/i.test(hints))detail='The network returned a blocked redirect. Check the hosting network.';
+ else if(name==='SecurityError'||code&&groups.security.includes(code)||/\b(disallowed|forbidden|blocked|not permitted)\b/i.test(hints))detail='The hosting network denied this request. Check outbound access.';
+ else if(code&&groups.connection.includes(code)||/\b(network connection lost|connection reset|connection refused|socket closed|network unreachable)\b/i.test(hints))detail='The network connection failed. Retry later or check hosting outbound access.';
+ const metadata=[name,code].filter(Boolean).join(' / ');
+ return 'Telegram could not be reached.'+(detail?' '+detail:'')+(metadata?' ['+metadata+']':'');
+}
 async function call(token:string,method:string,payload:Data={}){
  let response:Response;
- try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(15000)});}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram could not be reached.');}
+ try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(15000)});}catch(error){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,safeNetworkFailure(error));}
  let data:Data;try{data=await response.json() as Data;}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
  if(!response.ok||!data.ok){if(method==='sendMessage')throw new TelegramDeliveryError(false);throw new HttpError(502,'Telegram could not complete that request. Check the bot token and connection.');}return data.result;
 }

@@ -69,12 +69,14 @@ class D1Fixture {
 
 const telegramCalls: { method: string; payload: Record<string, unknown> }[] = [];
 let telegramMode: 'success' | 'reject' | 'network' | 'unauthorized' = 'success';
+let telegramFailure:unknown=null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   const method = url.pathname.split('/').at(-1) || '';
   const payload = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
   if (url.hostname === 'api.telegram.org') {
     telegramCalls.push({ method, payload });
+    if (telegramFailure) throw telegramFailure;
     if (telegramMode === 'unauthorized' && method !== 'sendMessage') return Response.json({ ok: false, description: 'PRIVATE_TELEGRAM_DESCRIPTION' }, {status:401});
     if (method === 'getUpdates') return Response.json({ ok: true, result: [] });
     if (method === 'sendMessage' && telegramMode === 'network') throw new Error('connection reset after request');
@@ -89,6 +91,7 @@ const { getBriefStatus, setBriefPreferences, tickScheduled } = await import('../
 const { createFollowup, listFollowups, snoozeFollowup, dismissFollowup, stopFollowup, checkDueWatches, deliverDueFollowups } = await import('../lib/oron/followups.ts');
 const { serviceAccessEnabled } = await import('../lib/oron/service-capability.ts');
 const { serviceTick } = await import('../lib/oron/service.ts');
+const {checkBotConnection,sendPlainText,TelegramDeliveryError}=await import('../lib/oron/telegram.ts');
 const { checkIntegrations } = await import('../lib/oron/integrations.ts');
 const now = Date.parse('2026-10-11T12:00:00.000Z');
 const owner = 'test-owner';
@@ -101,6 +104,7 @@ async function fixture() {
   runtimeEnv.SERVICE_TICKS_ENABLED = 'true';
   runtimeEnv.SITE_OWNER_PRIVATE = 'true';
   telegramMode = 'success';
+  telegramFailure = null;
   telegramCalls.length = 0;
   (globalThis as Record<string, unknown>).__oronTestAsk = async () => ({ reply });
   await keySet('owner', owner);
@@ -285,4 +289,33 @@ test('service Telegram diagnostics expose authored errors and keep unknown failu
     const success = await serviceTick(owner);
     assert.deepEqual(success.telegram, {processed:0,received:0,accepted:0});
   } finally { fake.close(); }
+});
+
+
+test('Telegram transport errors use bounded safe categories without exposing exception text or credentials',async()=>{
+ const fake=await fixture();
+ const privateText='PRIVATE_EXCEPTION https://api.telegram.org/botPRIVATE_TOKEN/getMe PRIVATE_OWNER';
+ try{
+  const cases:[unknown,RegExp][]=[
+   [Object.assign(new TypeError(privateText),{cause:{code:'ENOTFOUND',message:privateText}}),/DNS resolution failed.*TypeError \/ ENOTFOUND/],
+   [Object.assign(new Error(privateText),{cause:{code:'ERR_TLS_CERT_ALTNAME_INVALID'}}),/secure connection failed.*ERR_TLS_CERT_ALTNAME_INVALID/],
+   [new DOMException(privateText,'TimeoutError'),/network request timed out.*TimeoutError/],
+   [new DOMException(privateText,'AbortError'),/network request was aborted.*AbortError/],
+   [new DOMException(privateText,'SecurityError'),/hosting network denied.*SecurityError/],
+   [new Error('Network connection lost '+privateText),/network connection failed/],
+   [new TypeError('redirect rejected '+privateText),/blocked redirect/],
+   [new TypeError('AbortSignal.timeout is not a function '+privateText),/runtime does not support/],
+   [{name:'PRIVATE_ERROR_NAME',code:'PRIVATE_ERROR_CODE',message:privateText},/^Telegram could not be reached\.$/],
+  ];
+  for(const [failure,expected] of cases){
+   telegramFailure=failure;
+   await assert.rejects(checkBotConnection(owner),(error:unknown)=>{
+    assert.ok(error instanceof Error);assert.match(error.message,expected);
+    for(const secret of ['PRIVATE_EXCEPTION','PRIVATE_TOKEN','PRIVATE_OWNER','PRIVATE_ERROR_NAME','PRIVATE_ERROR_CODE','https://','api.telegram.org'])assert.ok(!error.message.includes(secret));
+    assert.ok(error.message.length<250);return true;
+   });
+  }
+  telegramFailure=Object.assign(new Error(privateText),{cause:{code:'ECONNRESET'}});
+  await assert.rejects(sendPlainText(owner,'Fixture notification'),(error:unknown)=>{assert.ok(error instanceof TelegramDeliveryError);assert.equal(error.uncertain,true);assert.equal(error.message,'Telegram could not complete delivery.');return true;});
+ }finally{telegramFailure=null;fake.close();}
 });

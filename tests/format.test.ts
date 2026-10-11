@@ -26,10 +26,15 @@ test('rejects empty, malformed JSON, and invalid schema', () => {
   }
 });
 
-test('keeps markup-looking text literal and renders source as link entity', () => {
-  const input = { ...valid, summary: '<b>Literal</b> & **text**', sources: [{ title: 'Read <this>', url: 'https://example.com/' }] };
+test('normalizes inline Markdown to safe plain prose and links only structured sources', () => {
+  const input = {
+    ...valid,
+    summary: '<b>Literal</b> & **bold**; [Formatting options](https://example.com/format) and `node --check`; _italic_, snake_case, x_i, and 2 * 3.',
+    sources: [{ title: 'Read <this>', url: 'https://example.com/' }]
+  };
   const rendered = renderAssistantReply(input);
-  assert.match(rendered.text, /<b>Literal<\/b> & \*\*text\*\*/);
+  assert.match(rendered.text, /<b>Literal<\/b> & bold; Formatting options and node --check; italic, snake_case, x_i, and 2 \* 3\./);
+  assert.doesNotMatch(rendered.text, /\[Formatting options\]|\*\*|`/);
   assert.equal(plainTextFallback(rendered), rendered.text);
   assert.deepEqual(rendered.entities.filter(e => e.type === 'text_link'), [
     { type: 'text_link', offset: rendered.text.indexOf('Read <this>'), length: 'Read <this>'.length, url: 'https://example.com/' }
@@ -55,7 +60,38 @@ test('bounds oversized content and collection sizes naturally', () => {
   assert.equal(normalized.sources.length, 5);
   const rendered = renderAssistantReply(normalized);
   assert.ok(rendered.text.length <= 1000);
-  assert.ok(rendered.text.endsWith('…'));
+  assert.ok(rendered.text.includes('…'));
+  assert.equal(rendered.entities.filter(entity => entity.type === 'text_link').length, 5);
+  assertEntitiesValid(rendered);
+});
+
+test('reserves room for every verbose citation and preserves UTF-16 link offsets', () => {
+  const titles = [
+    'First source: verified guidance',
+    'Second source: supporting evidence',
+    'Third source: current policy',
+    'Fourth source: details and scope',
+    '👩🏽‍💻 Fifth source: final reference'
+  ];
+  const rendered = renderAssistantReply({
+    summary: 'A useful summary. '.repeat(24),
+    sections: Array.from({ length: 4 }, (_, index) => ({
+      title: `Detailed section ${index + 1}`,
+      items: Array.from({ length: 5 }, () => 'Long body text that should be shortened before any of the source citations are dropped. '.repeat(2))
+    })),
+    sources: titles.map((title, index) => ({ title, url: `https://example.com/source/${index}` })),
+    followUp: 'Optional follow-up that should never displace source links. '.repeat(8)
+  });
+
+  assert.ok(rendered.text.length <= 1000);
+  assert.ok(rendered.text.includes('…'));
+  assert.ok(rendered.text.includes('Sources'));
+  const links = rendered.entities.filter(entity => entity.type === 'text_link');
+  assert.equal(links.length, titles.length);
+  for (const [index, entity] of links.entries()) {
+    assert.equal(rendered.text.slice(entity.offset, entity.offset + entity.length), titles[index]);
+    assert.equal(entity.url, `https://example.com/source/${index}`);
+  }
   assertEntitiesValid(rendered);
 });
 

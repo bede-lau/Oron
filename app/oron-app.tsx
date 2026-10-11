@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
+import OronModelMetrics from "./oron-model-metrics";
 
 import {
   Archive,
@@ -2943,6 +2944,7 @@ function Settings({
               </div>
             </dl>
           </Card>
+          <OronModelMetrics />
         </div>
 
         {dirty && <div className="settings-actions">

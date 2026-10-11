@@ -16,6 +16,7 @@ Oron's canonical working copy is `~/Desktop/Oron/site`. Its Sites source checkou
 - Two-way app-note import/export with revision conflicts, preserved local backups and reviewed conflict resolution; an explicit GitHub SHA bridge. `scripts/vault-sync.mjs` imports selected Desktop/2nd Brain Markdown and writes app-owned exports only under its Oron subfolder, rejecting symlinks. It does not make the cloud Worker able to read a local disk without a local bridge run.
 - Outcome records, replay evaluation, owner-promoted deterministic reply-template skills, privilege checks and rollback. This is a template-based learning foundation, not autonomous procedural learning or model training.
 - Modular providers, retrieval, transport, scheduling, vault, forms and learning modules. Routing uses bounded deterministic rules, optional explicitly enabled reasoning escalation, usage/latency records and optional configured output-cost ceilings. There are no calibrated quality/cost thresholds yet.
+- Settings shows model request counts, failures, token usage and latency from the latest 100 recorded outcomes, with sample coverage. Missing cost data is shown as unavailable; API credits are not inferred from token usage.
 
 ## Local development and verification
 
