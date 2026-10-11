@@ -8,6 +8,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
 import { normalizeAssistantReply } from "@/lib/oron/format";
+import { isSourceEligible } from "@/lib/oron/knowledge";
 
 import {
   Archive,
@@ -97,13 +98,14 @@ type Source = {
   title: string;
   url?: string;
   status: string;
+  expiresAt?: number | string | null;
   updatedAt?: string | number;
   syncedAt?: string | number;
   syncError?: string;
   coverage?: string;
   documentCount?: number;
   partial?: boolean;
-  accessStatus?: "available" | "revoked";
+  accessStatus?: string;
 };
 type FollowUp = {
   id: string;
@@ -840,7 +842,7 @@ function Chat({
   const [promptSearchOpen, setPromptSearchOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [sourceIds, setSourceIds] = useState<string[]>(
-    state.sources.filter((s) => s.status === "ready" || s.status === "stale").map((s) => s.id),
+    state.sources.filter((source) => isSourceEligible(source)).map((s) => s.id),
   );
   const previousReadySources = useRef(sourceIds);
   const [localMessages, setLocalMessages] = useState<Message[]>(state.messages);
@@ -981,7 +983,7 @@ function Chat({
     return () => { requestCurrent = false; window.clearTimeout(timer); };
   }, [active, historyQuery, historySearchOpen]);
   useEffect(() => {
-    const available = state.sources.filter((source) => source.status === "ready" || source.status === "stale").map((source) => source.id);
+    const available = state.sources.filter((source) => isSourceEligible(source)).map((source) => source.id);
     const added = available.filter((id) => !previousReadySources.current.includes(id));
     setSourceIds((ids) => [...new Set([...ids.filter((id) => available.includes(id)), ...added])]);
     previousReadySources.current = available;
@@ -1349,12 +1351,12 @@ function Chat({
               <p className="composer-file-help">Up to {MAX_CHAT_ATTACHMENTS} files · {MAX_CHAT_ATTACHMENT_BYTES / (1024 * 1024)} MB each · {MAX_CHAT_ATTACHMENT_TOTAL_BYTES / (1024 * 1024)} MB total</p>
               <label className="strict-source-toggle"><Checkbox checked={strictSources} onCheckedChange={(checked) => { const enabled = checked === true; setStrictSources(enabled); if (enabled) setWeb(false); }} /><span><strong>Use only selected sources</strong><small>Selected sources and files attached now are the only private context. Earlier uploads and other saved context are excluded, as is web search.</small></span></label>
               {state.sources.length > 0 ? <>
-                <div className="composer-context-heading">Connected sources <span>{sourceIds.length}/{state.sources.length} selected</span></div>
+                <div className="composer-context-heading">Connected sources <span>{sourceIds.length} selected · {state.sources.filter((source) => isSourceEligible(source)).length} available</span></div>
                 <div className="composer-context-actions">
-                  <Button variant="ghost" size="sm" type="button" onClick={() => setSourceIds(state.sources.filter(source => ["ready", "stale"].includes(source.status) && source.accessStatus !== "revoked").map(source => source.id))}>Select available</Button>
+                  <Button variant="ghost" size="sm" type="button" onClick={() => setSourceIds(state.sources.filter((source) => isSourceEligible(source)).map(source => source.id))}>Select available</Button>
                   <Button variant="ghost" size="sm" type="button" onClick={() => setSourceIds([])} disabled={!sourceIds.length}>Clear selection</Button>
                 </div>
-                <div className="source-selection">{state.sources.map(source => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={(source.status !== "ready" && source.status !== "stale") || source.accessStatus === "revoked"} onCheckedChange={checked => setSourceIds(ids => checked ? [...ids, source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.accessStatus === "revoked" ? "needs_auth" : source.status} label={source.accessStatus === "revoked" ? "Access revoked" : undefined} /></span></label>)}</div>
+                <div className="source-selection">{state.sources.map(source => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={!isSourceEligible(source)} onCheckedChange={checked => setSourceIds(ids => checked ? [...new Set([...ids, source.id])] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.accessStatus === "revoked" ? "needs_auth" : source.status} label={source.accessStatus === "revoked" ? "Access revoked" : undefined} /></span></label>)}</div>
               </> : <div className="source-selection-empty"><p>No saved sources are connected. Files attached now remain available as task input.</p></div>}
               <Button variant="ghost" type="button" className="composer-manage-sources" onClick={() => { setAttachmentMenuOpen(false); onNavigate("sources"); }}><Archive aria-hidden="true" />{state.sources.length ? "Manage sources" : "Connect a source"}</Button>
             </PopoverPopup>
@@ -2410,6 +2412,7 @@ function Drafts({
           </Field>
           <Button variant="default" size="default"
             className={`primary-button${saving ? " is-busy" : ""}`}
+            type="submit"
             disabled={saving || !title.trim() || !url.trim() || !fieldsText.trim()}
           >
             {saving && <Spinner />} Save for review
