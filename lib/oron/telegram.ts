@@ -27,7 +27,7 @@ function safeNetworkFailure(error:unknown){
  else if(/AbortSignal\.timeout.*(?:not a function|unsupported)/i.test(hints))detail='The hosting runtime does not support the request timeout API.';
  else if(name==='TimeoutError'||code&&groups.timeout.includes(code)||/\b(timed out|timeout)\b/i.test(hints))detail='The network request timed out. Retry later.';
  else if(name==='AbortError')detail='The network request was aborted. Retry later.';
- else if(code&&groups.redirect.includes(code)||/\bredirect\b/i.test(hints))detail='The network returned a blocked redirect. Check the hosting network.';
+ else if(code&&groups.redirect.includes(code)||/\bredirect\b/i.test(hints))detail='The request redirect handling failed. Check hosting support.';
  else if(name==='SecurityError'||code&&groups.security.includes(code)||/\b(disallowed|forbidden|blocked|not permitted)\b/i.test(hints))detail='The hosting network denied this request. Check outbound access.';
  else if(code&&groups.connection.includes(code)||/\b(network connection lost|connection reset|connection refused|socket closed|network unreachable)\b/i.test(hints))detail='The network connection failed. Retry later or check hosting outbound access.';
  const metadata=[name,code].filter(Boolean).join(' / ');
@@ -35,7 +35,9 @@ function safeNetworkFailure(error:unknown){
 }
 async function call(token:string,method:string,payload:Data={}){
  let response:Response;
- try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(15000)});}catch(error){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,safeNetworkFailure(error));}
+ try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'manual',signal:AbortSignal.timeout(15000)});}catch(error){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,safeNetworkFailure(error));}
+ // Never follow a credential-bearing URL. A redirect cannot confirm whether a send completed.
+ if(response.status>=300&&response.status<400){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unexpected redirect. No redirected request was sent.');}
  let data:Data;try{data=await response.json() as Data;}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
  if(!response.ok||!data.ok){if(method==='sendMessage')throw new TelegramDeliveryError(false);throw new HttpError(502,'Telegram could not complete that request. Check the bot token and connection.');}return data.result;
 }

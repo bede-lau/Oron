@@ -68,14 +68,16 @@ class D1Fixture {
 }
 
 const telegramCalls: { method: string; payload: Record<string, unknown> }[] = [];
-let telegramMode: 'success' | 'reject' | 'network' | 'unauthorized' = 'success';
+let telegramMode: 'success' | 'reject' | 'network' | 'unauthorized' | 'redirect' = 'success';
 let telegramFailure:unknown=null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   const method = url.pathname.split('/').at(-1) || '';
   const payload = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
   if (url.hostname === 'api.telegram.org') {
+    assert.equal(init?.redirect,'manual');
     telegramCalls.push({ method, payload });
+    if(telegramMode==='redirect')return new Response('PRIVATE_REDIRECT_BODY',{status:307,headers:{Location:'https://private-redirect.invalid/PRIVATE_TOKEN'}});
     if (telegramFailure) throw telegramFailure;
     if (telegramMode === 'unauthorized' && method !== 'sendMessage') return Response.json({ ok: false, description: 'PRIVATE_TELEGRAM_DESCRIPTION' }, {status:401});
     if (method === 'getUpdates') return Response.json({ ok: true, result: [] });
@@ -86,12 +88,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   throw new Error(`Unexpected fetch to ${url.origin}`);
 }) as typeof fetch;
 
-const { keyGet, keySet, put, get, saveSettings } = await import('../lib/oron/store.ts');
+const { keyGet, keySet, put, get, saveSettings, seal, unseal } = await import('../lib/oron/store.ts');
 const { getBriefStatus, setBriefPreferences, tickScheduled } = await import('../lib/oron/scheduling.ts');
 const { createFollowup, listFollowups, snoozeFollowup, dismissFollowup, stopFollowup, checkDueWatches, deliverDueFollowups } = await import('../lib/oron/followups.ts');
 const { serviceAccessEnabled } = await import('../lib/oron/service-capability.ts');
 const { serviceTick } = await import('../lib/oron/service.ts');
 const {checkBotConnection,sendPlainText,TelegramDeliveryError}=await import('../lib/oron/telegram.ts');
+const {googleStart,googleCallback,googleToken}=await import('../lib/oron/google.ts');
 const { checkIntegrations } = await import('../lib/oron/integrations.ts');
 const now = Date.parse('2026-10-11T12:00:00.000Z');
 const owner = 'test-owner';
@@ -303,7 +306,7 @@ test('Telegram transport errors use bounded safe categories without exposing exc
    [new DOMException(privateText,'AbortError'),/network request was aborted.*AbortError/],
    [new DOMException(privateText,'SecurityError'),/hosting network denied.*SecurityError/],
    [new Error('Network connection lost '+privateText),/network connection failed/],
-   [new TypeError('redirect rejected '+privateText),/blocked redirect/],
+   [new TypeError('redirect rejected '+privateText),/redirect handling failed/],
    [new TypeError('AbortSignal.timeout is not a function '+privateText),/runtime does not support/],
    [{name:'PRIVATE_ERROR_NAME',code:'PRIVATE_ERROR_CODE',message:privateText},/^Telegram could not be reached\.$/],
   ];
@@ -318,4 +321,42 @@ test('Telegram transport errors use bounded safe categories without exposing exc
   telegramFailure=Object.assign(new Error(privateText),{cause:{code:'ECONNRESET'}});
   await assert.rejects(sendPlainText(owner,'Fixture notification'),(error:unknown)=>{assert.ok(error instanceof TelegramDeliveryError);assert.equal(error.uncertain,true);assert.equal(error.message,'Telegram could not complete delivery.');return true;});
  }finally{telegramFailure=null;fake.close();}
+});
+
+
+test('manual Telegram redirects are rejected and sends retain uncertain delivery without following Location',async()=>{
+ const fake=await fixture();
+ try{
+  telegramMode='redirect';
+  await assert.rejects(checkBotConnection(owner),/Telegram returned an unexpected redirect\. No redirected request was sent\./);
+  assert.deepEqual(telegramCalls.map(call=>call.method),['getMe']);
+  await assert.rejects(sendPlainText(owner,'Fixture notification'),(error:unknown)=>{assert.ok(error instanceof TelegramDeliveryError);assert.equal(error.uncertain,true);return true;});
+  assert.deepEqual(telegramCalls.map(call=>call.method),['getMe','sendMessage']);
+  telegramMode='success';const result=await checkBotConnection(owner);assert.equal(result.username,'oron_test_bot');
+ }finally{fake.close();}
+});
+
+test('Google code and refresh exchanges use manual redirects, reject them safely, and accept fixed-endpoint token responses',async()=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('a'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='PRIVATE_CLIENT_SECRET';runtimeEnv.SITE_ORIGIN='https://oron.example';
+ let responseMode:'redirect'|'unreadable'|'network'|'revoked'|'success'='redirect';const grants:string[]=[];
+ globalThis.fetch=(async(input,init)=>{
+  assert.equal(String(input),'https://oauth2.googleapis.com/token');assert.equal(init?.redirect,'manual');assert.equal(init?.method,'POST');const body=new URLSearchParams(String(init?.body));grants.push(body.get('grant_type')||'');assert.equal(body.get('client_secret'),'PRIVATE_CLIENT_SECRET');
+  if(responseMode==='redirect')return new Response('PRIVATE_REDIRECT_BODY',{status:302,headers:{Location:'https://private-redirect.invalid/PRIVATE_CLIENT_SECRET'}});
+  if(responseMode==='unreadable')return new Response('PRIVATE_INVALID_JSON',{status:502});
+  if(responseMode==='network')throw new Error('PRIVATE_NETWORK_DETAILS');
+  if(responseMode==='revoked')return Response.json({error:'invalid_grant',error_description:'PRIVATE_GOOGLE_DESCRIPTION'},{status:400});
+  return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:3600});
+ }) as typeof fetch;
+ const connect=async()=>{const start=await googleStart(owner,'https://untrusted-request.example');const state=new URL(start.url).searchParams.get('state')!;return googleCallback(owner,new URL('https://oron.example/api/google/callback?state='+state+'&code=fixture-code'));};
+ try{
+  await assert.rejects(connect(),/Google token endpoint returned an unexpected redirect\. No redirected request was sent\./);assert.deepEqual(grants,['authorization_code']);assert.equal(await keyGet('google-oauth:'+owner),null);
+  for(const mode of ['unreadable','network'] as const){responseMode=mode;await assert.rejects(connect(),/^Error: Google could not complete the connection\. Please try again\.$/);}
+  responseMode='success';await connect();const prefs=JSON.parse((await keyGet('settings:'+owner))!);assert.equal(await unseal(prefs.googleAccessToken,owner),'fixture-access');assert.equal(await unseal(prefs.googleRefreshToken,owner),'fixture-refresh');
+  await saveSettings(owner,{...prefs,googleAccessToken:await seal('fixture-expired',owner),googleExpires:1});
+  responseMode='redirect';await assert.rejects(googleToken(owner),/unexpected redirect/);assert.equal(grants.at(-1),'refresh_token');
+  for(const mode of ['unreadable','network'] as const){responseMode=mode;await assert.rejects(googleToken(owner),/^Error: Google token refresh is temporarily unavailable\. Try again shortly\.$/);}
+  responseMode='revoked';await assert.rejects(googleToken(owner),/Google access expired or was revoked/);
+  responseMode='success';assert.equal(await googleToken(owner),'fixture-access');
+ }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();}
 });

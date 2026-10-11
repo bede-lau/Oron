@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
+import { normalizeAssistantReply } from "@/lib/oron/format";
 
 import {
   Archive,
@@ -234,21 +235,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 function readReply(content: unknown): Reply | null {
-  if (
-    content &&
-    typeof content === "object" &&
-    "summary" in content &&
-    typeof content.summary === "string"
-  )
-    return content as Reply;
-  if (typeof content !== "string") return null;
-  try {
-    const parsed = JSON.parse(content);
-    if (parsed && typeof parsed.summary === "string") return parsed as Reply;
-  } catch {
-    /* Plain user content. */
+  let parsed = content;
+  if (typeof content === "string") {
+    try { parsed = JSON.parse(content); } catch { return null; }
   }
-  return null;
+  if (!parsed || typeof parsed !== "object" || !("summary" in parsed) || typeof parsed.summary !== "string") return null;
+  const legacy = parsed as Partial<Reply> & { summary: string };
+  try {
+    return normalizeAssistantReply({ summary: legacy.summary, sections: legacy.sections ?? [], sources: legacy.sources ?? [], followUp: legacy.followUp ?? null });
+  } catch {
+    // Retain readable legacy text while excluding malformed sections or unsafe links.
+    try { return normalizeAssistantReply({ summary: legacy.summary, sections: [], sources: [], followUp: null }); } catch { return null; }
+  }
 }
 
 function plainText(content: unknown) {
