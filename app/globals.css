@@ -6,6 +6,7 @@
 @import "./oron-workspace.css";
 @import "./oron-delivery.css";
 @import "./oron-vault.css";
+@import "./oron-chat.css";
 
 @custom-variant dark (&:is(.dark *));
 
