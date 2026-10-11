@@ -2,16 +2,55 @@ import {conversationStore} from '@/lib/oron/conversations';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
 import {ownerUser,HttpError,jsonBody,constantTimeEqual} from '@/lib/oron/auth';
-import {list,get,put,remove,settings,saveSettings,seal,keyGet,keySet,runtime,db,deleteCaptures} from '@/lib/oron/store';
+import {list,get,put,remove,settings,saveSettings,seal,unseal,keyGet,keySet,runtime,db} from '@/lib/oron/store';
 import {ask,draftForm,compileWiki} from '@/lib/oron/agent';
-import {normalizeDraft,hashDraft} from '@/lib/oron/policy';
-import {createSource,syncSource,syncAllSources} from '@/lib/oron/sources';
+import {normalizeDraft} from '@/lib/oron/policy';
+import {createSource,syncSource,syncAllSources,forgetSource,invalidateProviderSources} from '@/lib/oron/sources';
 import {checkIntegrations} from '@/lib/oron/integrations';
-import {saveBot,linkBot,pollBot,registerWebhook,sendReply,drainTelegram} from '@/lib/oron/telegram';
+import {deleteChatAttachments,drainChatAttachmentCleanups,fetchChatAttachment,queueChatAttachmentCleanup,saveChatAttachments} from '@/lib/oron/attachments';
+import {MAX_CHAT_ATTACHMENT_TOTAL_BYTES} from '@/lib/oron/attachment-types';
+import {saveBot,linkBot,pollBot,registerWebhook,drainTelegram} from '@/lib/oron/telegram';
+import {getBriefStatus,setBriefPreferences,tickScheduled} from '@/lib/oron/scheduling';
+import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions} from '@/lib/oron/followups';
+import {formsStore,FormError} from '@/lib/oron/forms';
+import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
+import {learningStore} from '@/lib/oron/learning';
+import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
+import {forgetPrivateRecord} from '@/lib/oron/forget';
+import {aggregateMetrics} from '@/lib/oron/metrics';
+function sourceMetadata(source:Record<string,unknown>){const metadata={...source};delete metadata.content;delete metadata.captureKey;return metadata;}
 function json(data:unknown,status=200){return Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
+const MAX_CHAT_MULTIPART_BYTES=MAX_CHAT_ATTACHMENT_TOTAL_BYTES+256*1024;
+async function multipartBody(request:Request){
+ const maxMegabytes=MAX_CHAT_ATTACHMENT_TOTAL_BYTES/1024/1024;
+ const declared=Number(request.headers.get('content-length'));if(Number.isFinite(declared)&&declared>MAX_CHAT_MULTIPART_BYTES)throw new HttpError(413,`Attachments together must be ${maxMegabytes} MB or smaller.`);
+ if(!request.body)throw new HttpError(400,'The attachment upload could not be read.');
+ const reader=request.body.getReader();let size=0;
+ const limited=new ReadableStream<Uint8Array>({
+  async pull(controller){const next=await reader.read();if(next.done){controller.close();return;}size+=next.value.byteLength;if(size>MAX_CHAT_MULTIPART_BYTES){await reader.cancel();controller.error(new Error('Attachment payload too large.'));return;}controller.enqueue(next.value);},
+  cancel(reason){return reader.cancel(reason);},
+ });
+ try{return await new Request(request.url,{method:'POST',headers:request.headers,body:limited}).formData();}catch(error){if(size>MAX_CHAT_MULTIPART_BYTES)throw new HttpError(413,`Attachments together must be ${maxMegabytes} MB or smaller.`);throw error;}
+}
 async function handle(request:Request){
  try{
   const path=new URL(request.url).pathname.replace(/^\/api\//,'').split('/');const method=request.method;
+  if(path[0]==='service'&&method==='POST'){
+   const owner=await serviceOwner();
+   if(path[1]==='tick')return json(await serviceTick(owner));
+   if(path[1]==='scheduler'){const b=await jsonBody(request);if(typeof b.automationId!=='string'||!b.automationId||b.automationId.length>200)throw new HttpError(400,'Choose the verified schedule.');await markSchedulerConnected(owner,b.automationId);return json({ok:true});}
+   if(path[1]==='state')return json({brief:await getBriefStatus(owner),vault:await vaultStore(db()).export(owner),sources:(await list(owner,'source',200)).map(sourceMetadata)});
+   if(path[1]==='vault'){
+    const body=await jsonBody(request);
+    if(body.files!==undefined&&!Array.isArray(body.files))throw new HttpError(400,'Choose an array of vault edits.');
+    if(!Array.isArray(body.sources)||body.sources.length>20)throw new HttpError(400,'Sync at most 20 local notes per batch.');
+    const imported=[];
+    for(const source of body.sources){if(typeof source.reference!=='string'||!source.reference.startsWith('vault:Desktop/2nd Brain/')||source.reference.includes('..'))throw new HttpError(400,'Use the configured 2nd Brain vault.');imported.push(await createSource(owner,{provider:'manual',title:source.title,content:source.content,reference:source.reference}));}
+    const edits=body.files?.length?await vaultStore(db()).import(owner,body.files):{imported:[],conflicts:[]};
+    return json({sourceIds:imported.filter(s=>!s.ignored).map(s=>s.id),skipped:imported.filter(s=>s.ignored).length,edits});
+   }
+   throw new HttpError(404,'Not found.');
+  }
   if(path.join('/')==='telegram/webhook')return json({error:'Webhook handler not available.'},503);
   if(path[0]==='automation'&&method==='POST'){
    if(!constantTimeEqual(request.headers.get('Authorization')||'',`Bearer ${runtime().AUTOMATION_SECRET||'unset'}`)||!runtime().AUTOMATION_SECRET)throw new HttpError(401,'Unauthorized');
@@ -24,50 +63,112 @@ async function handle(request:Request){
     await keySet('automation-sync-cursor:'+owner,result.hasMore?result.nextCursor||'':'');
     return json(result);
    }
-   if(path[1]==='brief'){
-    const runId=request.headers.get('Idempotency-Key');if(!runId||!/^[A-Za-z0-9_-]{8,100}$/.test(runId))throw new HttpError(400,'Include a unique Idempotency-Key for the scheduled brief.');
-    const claim=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('brief-run:'+runId,'started',Date.now()).run();if(!claim.meta.changes)return json({ok:true,duplicate:true});
-    const result=await ask(owner,'Give me my morning brief from saved sources: priorities, upcoming items and outstanding decisions.');await sendReply(owner,result.reply);return json({ok:true});}
+   if(path[1]==='brief')return json(await tickScheduled(owner));
+   if(path[1]==='tick')return json(await serviceTick(owner));
    throw new HttpError(404,'Not found.');
   }
-  const user=await ownerUser(request);const owner=user.userId;
+  const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
+  if(path[0]==='metrics'&&method==='GET')return json(aggregateMetrics(await list(owner,'task-outcome',100)));
   if(path[0]==='google'){
    if(path[1]==='start'&&method==='POST')return json(await googleStart(owner,new URL(request.url).origin));
    if(path[1]==='callback'&&method==='GET'){await googleCallback(owner,new URL(request.url));return Response.redirect(new URL('/?connected=google',request.url));}
   }
   if(path[0]==='state'&&method==='GET'){
+   try{await drainChatAttachmentCleanups(owner);}catch{console.error('Attachment cleanup retry failed');}
    const chats=conversationStore(db());
    const history=await chats.list(owner);
    const active=history.conversations[0];
    const thread=active?await chats.messages(owner,active.id):null;
-   const [memories,sources,drafts,s]=await Promise.all([list(owner,'memory'),list(owner,'source'),list(owner,'draft'),settings(owner)]);
-   return json({user:{name:user.fullName||user.email.split('@')[0]},conversations:history.conversations,conversationCursor:history.nextCursor,activeConversationId:active?.id||null,messages:thread?.messages||[],olderCursor:thread?.olderCursor||null,memories,sources:sources.map(({content,captureKey,...rest})=>rest),drafts,settings:{telegramLinked:!!s.telegramChatId,telegramUsername:s.telegramUsername,hasTelegramToken:!!s.telegramToken,hasGithubToken:!!s.githubToken,hasNotionToken:!!s.notionToken,googleConnected:!!s.googleAccessToken,googleConfigured:!!(runtime().GOOGLE_CLIENT_ID||s.googleClientId)&&!!(runtime().GOOGLE_CLIENT_SECRET||s.googleClientSecret),models:{fast:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',default:runtime().OPENAI_MODEL_DEFAULT||'gpt-6-sol'},briefTime:s.briefTime||'08:00',telegramMode:runtime().SITE_OWNER_PRIVATE==='true'?'private-polling':'webhook'},status:{openai:!!runtime().OPENAI_API_KEY}});
+   const [memories,sources,drafts,s,brief,followups,learning]=await Promise.all([list(owner,'memory'),list(owner,'source'),list(owner,'draft'),settings(owner),getBriefStatus(owner),listFollowups(owner),learningStore(db()).state(owner)]);
+   return json({user:{name:user.fullName||user.email.split('@')[0]},conversations:history.conversations,conversationCursor:history.nextCursor,activeConversationId:active?.id||null,messages:thread?.messages||[],olderCursor:thread?.olderCursor||null,memories,sources:sources.map(sourceMetadata),drafts,brief,followups,learning,settings:{telegramLinked:!!s.telegramChatId,telegramUsername:s.telegramUsername||'Oron_bot',hasTelegramToken:!!s.telegramToken||!!runtime().TELEGRAM_BOT_TOKEN,hasGithubToken:!!s.githubToken,hasNotionToken:!!s.notionToken,googleConnected:!!s.googleAccessToken,googleClientId:runtime().GOOGLE_CLIENT_ID||s.googleClientId||'',googleRedirectUri:runtime().SITE_ORIGIN?new URL('/api/google/callback',runtime().SITE_ORIGIN).href:null,googleConfigured:!!(runtime().GOOGLE_CLIENT_ID||s.googleClientId)&&!!(runtime().GOOGLE_CLIENT_SECRET||s.googleClientSecret),models:{fast:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',default:runtime().OPENAI_MODEL_DEFAULT||'gpt-6-sol'},briefTime:s.briefTime||'08:00',timeZone:s.timeZone||'Europe/London',quietHours:s.quietHours||{start:'22:00',end:'07:00'},telegramMode:runtime().SITE_OWNER_PRIVATE==='true'?'private-polling':'webhook'},status:{openai:!!runtime().OPENAI_API_KEY}});
   }
   if(path[0]==='wiki'){
+   const vault=vaultStore(db());
+   if(path[1]==='vault'&&method==='GET')return json(await vault.export(owner));
+   if(path[1]==='import'&&method==='POST')return json(await vault.import(owner,(await jsonBody(request)).files));
+   if(path[1]==='conflicts'&&method==='GET')return json({conflicts:await vault.conflicts(owner)});
+   if(path[1]==='conflicts'&&path[3]==='resolve'&&method==='POST')return json(await vault.resolve(owner,path[2],(await jsonBody(request)).decision));
+   if(path[1]==='github'&&method==='POST'){
+    const b=await jsonBody(request),s=await settings(owner);if(!s.githubToken)throw new HttpError(409,'Add a GitHub token in Settings first.');
+    const bridge=new GithubVaultBridge(await unseal(s.githubToken,owner),b.repository,b.branch,b.prefix||'Oron');
+    if(b.action==='read')return json(await bridge.read(b.paths));
+    if(b.action==='write')return json(await bridge.write(b.files));
+    throw new HttpError(400,'Choose read or reviewed write.');
+   }
    if(path[1]==='export'&&method==='GET'){const [memories,sources,pages]=await Promise.all([list(owner,'memory'),list(owner,'source'),list(owner,'wiki-page')]);return json({files:exportObsidian({memories:memories.map(m=>({id:m.id,title:m.title,content:m.content})),sources:sources.map(s=>({id:s.id,title:s.title,url:s.url||'',content:s.content||'',updatedAt:new Date(s.updatedAt).toISOString()})),pages:pages.map(p=>({id:p.id,title:p.title,content:p.content,sourceIds:p.sourceIds||[],links:p.links||[],reviewed:p.reviewed===true}))})});}
    if(path[1]==='compile'&&method==='POST')return json(await compileWiki(owner));
-   if(path[1]&&method==='DELETE')await remove(owner,'wiki-page',path[1]);
+   if(path[1]&&method==='DELETE')await forgetPrivateRecord(owner,'wiki-page',path[1]);
    if(path[1]&&method==='POST'){const old=await get(owner,'wiki-page',path[1]);if(!old)throw new HttpError(404,'Note not found.');const b=await jsonBody(request);if(typeof b.title!=='string'||typeof b.content!=='string'||!b.title.trim()||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');await put(owner,'wiki-page',{...old,title:b.title.slice(0,160),content:b.content,reviewed:true,version:(old.version||1)+1},old.id);}
    return json({pages:await list(owner,'wiki-page')});
   }
   if(path[0]==='conversations'){
    const chats=conversationStore(db());
+   if(method==='GET'&&path[1]==='search')return json(await chats.search(owner,new URL(request.url).searchParams.get('q')||''));
    if(method==='GET'&&!path[1])return json(await chats.list(owner,new URL(request.url).searchParams.get('cursor')));
    if(method==='POST'&&!path[1])return json(await chats.create(owner),201);
    if(method==='GET'&&path[1]){const thread=await chats.messages(owner,decodeURIComponent(path[1]),new URL(request.url).searchParams.get('before'));if(!thread)throw new HttpError(404,'Conversation not found.');return json(thread);}
    if(method==='DELETE'&&path[1]){if(!await chats.remove(owner,decodeURIComponent(path[1])))throw new HttpError(404,'Conversation not found.');return json({ok:true});}
   }
-  if(path[0]==='chat'&&method==='POST'){const body=await jsonBody(request);if(typeof body.conversationId!=='string'||!body.conversationId||body.conversationId.length>200)throw new HttpError(400,'Choose a conversation before sending.');return json(await ask(owner,body.message,body.web===true,Array.isArray(body.sourceIds)?body.sourceIds:undefined,body.conversationId));}
-  if(path[0]==='brief'&&method==='POST')return json(await ask(owner,'Give me my morning brief from saved sources. Prioritize time-sensitive items, useful updates and decisions. Tell me which sources are missing or stale.'));
+  if(path[0]==='attachments'&&method==='GET'&&path[1]){
+   const found=await conversationStore(db()).attachment(owner,decodeURIComponent(path[1]));
+   if(!found)throw new HttpError(404,'Attachment not found.');
+   return fetchChatAttachment(owner,found.conversationId,found.attachment);
+  }
+  if(path[0]==='chat'&&method==='POST'){
+   const multipart=request.headers.get('content-type')?.includes('multipart/form-data');
+   const body:Record<string,unknown>={};let files:File[]=[];
+   if(multipart){
+    const form=await multipartBody(request);body.message=form.get('message');body.conversationId=form.get('conversationId');body.web=form.get('web')==='true';
+    const rawSourceIds=form.get('sourceIds');if(typeof rawSourceIds==='string')try{body.sourceIds=JSON.parse(rawSourceIds);}catch{throw new HttpError(400,'Choose valid sources.');}
+    files=form.getAll('files').filter((item):item is File=>item instanceof File);
+   }else Object.assign(body,await jsonBody(request));
+   const conversationId=body.conversationId;
+   if(typeof conversationId!=='string'||!conversationId||conversationId.length>200)throw new HttpError(400,'Choose a conversation before sending.');
+   if(body.sourceIds!==undefined&&(!Array.isArray(body.sourceIds)||body.sourceIds.some((id:unknown)=>typeof id!=='string')||body.sourceIds.length>200))throw new HttpError(400,'Choose valid source IDs.');
+   const message=typeof body.message==='string'?body.message:'';
+   let attachments:Awaited<ReturnType<typeof saveChatAttachments>>=[];
+   try{
+    attachments=await saveChatAttachments(owner,conversationId,files);
+    const result=await ask(owner,message,body.web===true,body.sourceIds as string[]|undefined,conversationId,{},attachments);
+    return json({...result,attachments:attachments.map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}))});
+   }catch(error){
+    try{await deleteChatAttachments(owner,attachments,conversationId);}catch{try{await queueChatAttachmentCleanup(owner,conversationId,attachments.map(attachment=>attachment.id));}catch{console.error('Chat attachment cleanup failed');}}
+    throw error;
+   }
+  }
+  if(path[0]==='brief'&&path[1]==='settings'&&method==='POST')return json(await setBriefPreferences(owner,await jsonBody(request)));
+  if(path[0]==='brief'&&method==='POST'){const pending=await getPendingDecisions(owner);return json(await ask(owner,'Give me my morning brief from saved sources. Prioritize time-sensitive items, useful updates and decisions. Tell me which sources are missing or stale. Pending decisions: '+JSON.stringify(pending),false,undefined,undefined,{allowAutoWeb:false}));}
+  if(path[0]==='followups'){
+   if(method==='GET')return json({followups:await listFollowups(owner)});
+   if(method==='POST'&&!path[1])return json(await createFollowup(owner,await jsonBody(request)),201);
+   if(method==='DELETE'&&path[1]){if(!await deleteFollowup(owner,path[1]))throw new HttpError(404,'Follow-up not found.');return json({ok:true});}
+   if(method==='POST'&&path[1]&&!path[2]){const result=await updateFollowup(owner,path[1],await jsonBody(request));if(!result)throw new HttpError(404,'Follow-up not found.');return json(result);}
+   if(method==='POST'&&path[2]==='snooze')return json(await snoozeFollowup(owner,path[1],(await jsonBody(request)).until));
+   if(method==='POST'&&path[2]==='dismiss')return json(await dismissFollowup(owner,path[1]));
+   if(method==='POST'&&path[2]==='stop')return json(await stopFollowup(owner,path[1]));
+  }
+  if(path[0]==='learning'){
+   const learning=learningStore(db());
+   if(method==='GET')return json(await learning.state(owner));
+   if(method==='POST'){
+    const b=await jsonBody(request);
+    if(path[1]==='outcomes')return json(await learning.recordOutcome(owner,b),201);
+    if(path[1]==='proposals'&&!path[2])return json(await learning.propose(owner,b),201);
+    if(path[1]==='proposals'&&path[3]==='evaluate')return json(await learning.evaluate(owner,path[2]));
+    if(path[1]==='proposals'&&['review','promote'].includes(path[3]))return json(await learning.promote(owner,path[2]));
+    if(path[1]==='skills'&&path[3]==='rollback')return json(await learning.rollback(owner,path[2],b.version));
+    if(path[1]==='skills'&&path[3]==='execute')return json(await learning.execute(owner,path[2],b.input));
+   }
+  }
   if(path[0]==='memory'){
    if(method==='POST'){
     const b=await jsonBody(request);if(typeof b.title!=='string'||!b.title.trim()||typeof b.content!=='string'||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');
     if(b.id&&!await get(owner,'memory',b.id))throw new HttpError(404,'Memory not found.');
     const previous=b.id?await get(owner,'memory',b.id):null;
-    if(previous)await put(owner,'memory-version',{memoryId:b.id,title:previous.title,content:previous.content});
-    return json(await put(owner,'memory',{title:b.title.slice(0,160),content:b.content,origin:'user',reviewed:true},b.id));
+    if(previous)await put(owner,'memory-version',{memoryId:b.id,title:previous.title,content:previous.content,sourceIds:previous.sourceIds||[],sourceRevisions:previous.sourceRevisions||[],contextSourceIds:previous.contextSourceIds||[]});
+    return json(await put(owner,'memory',{...(previous||{}),title:b.title.slice(0,160),content:b.content,origin:previous?.origin||'user',reviewed:true},b.id));
    }
-   if(method==='DELETE'&&path[1]){await remove(owner,'memory',path[1]);const versions=await list(owner,'memory-version');for(const v of versions.filter(x=>x.memoryId===path[1]))await remove(owner,'memory-version',v.id);return json({ok:true});}
+   if(method==='DELETE'&&path[1])return json(await forgetPrivateRecord(owner,'memory',path[1]));
   }
   if(path[0]==='sources'){
    if(method==='POST'&&!path[1])return json(await createSource(owner,await jsonBody(request)));
@@ -76,9 +177,17 @@ async function handle(request:Request){
     return json(await syncAllSources(owner,body.cursor));
    }
    if(method==='POST'&&path[2]==='sync')return json(await syncSource(owner,path[1]));
-   if(method==='DELETE'&&path[1]){await deleteCaptures(owner,path[1]);await remove(owner,'source',path[1]);return json({ok:true});}
+   if(method==='DELETE'&&path[1])return json(await forgetSource(owner,path[1]));
   }
   if(path[0]==='integrations'&&path[1]==='check'&&method==='POST')return json(await checkIntegrations(owner));
+  if(path[0]==='integrations'&&path[1]==='disconnect'&&method==='POST'){
+   const b=await jsonBody(request),s=await settings(owner);
+   const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires'],github:['githubToken'],notion:['notionToken'],telegram:['telegramToken','telegramChatId','telegramUserId']};
+   if(!keys[b.provider])throw new HttpError(400,'Choose a connection.');
+   for(const k of keys[b.provider])delete s[k];await saveSettings(owner,s);
+   if(b.provider!=='telegram')await invalidateProviderSources(owner,b.provider==='google'?['gmail','drive','calendar']:[b.provider],'Connection removed by owner.');
+   return json({ok:true});
+  }
   if(path[0]==='settings'&&method==='POST'){
    const b=await jsonBody(request);const s=await settings(owner);
    for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');s[k]=await seal(b[k],owner);}
@@ -105,26 +214,32 @@ async function handle(request:Request){
     const result=await draftForm(owner,url.href,labels);
     if(!result.fields?.length)throw new HttpError(422,'The form fields are not visible. Paste the field labels to prepare your answers.');
     const draft=normalizeDraft({title:result.title,url:url.href,fields:result.fields});
-    return json(await put(owner,'draft',{...draft,status:'draft',notes:result.notes,origin:'assistant'}));
+    return json(await formsStore(db()).saveDraft(owner,{...draft,notes:result.notes,origin:'assistant',...result.contextProvenance}));
    }
    if(method==='DELETE'&&path[1]){await remove(owner,'draft',path[1]);return json({ok:true});}
    if(method==='POST'){
     const b=await jsonBody(request);
     if(path[2]==='approve'){
-     const d=await get(owner,'draft',path[1]);if(!d)throw new HttpError(404,'Draft not found.');
-     const validated=normalizeDraft({title:d.title,url:d.url,fields:b.fields});const contentHash=await hashDraft(validated);return json(await put(owner,'draft',{...d,...validated,status:'ready_to_use',contentHash,reviewedAt:Date.now()},d.id));
+     return json(await formsStore(db()).approve(owner,path[1],b.fields,new URL(request.url).origin));
     }
+    if(path[2]==='execute')return json(await formsStore(db()).execute(owner,path[1],new URL(request.url).origin));
+    if(path[2]==='reconcile')return json(await formsStore(db()).reconcile(owner,path[1]));
     let url:URL;try{url=new URL(b.url);}catch{throw new HttpError(400,'Enter the form’s full URL.');}
     if(url.protocol!=='https:'||url.username||url.password)throw new HttpError(400,'Use an HTTPS form link.');
     if(typeof b.title!=='string'||!b.title.trim())throw new HttpError(400,'Give the draft a title.');
     const draft=normalizeDraft({title:b.title,url:url.href,fields:b.fields});return json(await put(owner,'draft',{...draft,status:'draft'}));
    }
   }
+  if(path[0]==='forms'&&method==='GET'){
+   const url=path[1]==='pilot'?new URL('/api/forms/pilot',request.url).href:new URL(request.url).searchParams.get('url');
+   if(!url)throw new HttpError(400,'Choose a form URL.');
+   return json(await formsStore(db()).inspect(owner,url,new URL(request.url).origin));
+  }
   if(path[0]==='history'&&method==='DELETE'){throw new HttpError(400,'Choose a conversation from History to delete it.');}
   throw new HttpError(404,'That page was not found.');
  }catch(error){
-  if(error instanceof HttpError)return json({error:error.message},error.status);
-  if(error instanceof TypeError)return json({error:error.message},400);
+  if(error instanceof HttpError||error instanceof FormError)return json({error:error.message},error.status);
+  if(error instanceof TypeError||error instanceof RangeError)return json({error:error.message},400);
   console.error('Oron request failed',error instanceof Error?error.name:'unknown');return json({error:'Something went wrong. Please try again.'},500);
  }
 }

@@ -9,23 +9,21 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Spinner as CossSpinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
-import { useState, type FormEvent } from "react";
+import { useState, useSyncExternalStore, type FormEvent } from "react";
 import {
   ChevronRight,
   FileText,
   FilePenLine,
-  Link2,
-  LoaderCircle,
-  Mail,
 } from "lucide-react";
 
 type GoogleSettings = {
   googleConnected?: boolean;
   googleConfigured?: boolean;
+  googleClientId?: string;
+  googleRedirectUri?: string;
 };
 
 type Draft = {
@@ -34,7 +32,13 @@ type Draft = {
   url: string;
   fields: unknown;
   status: string;
+  capability?: string;
+  manualFallback?: string | null;
 };
+
+const subscribeToProtocol = () => () => {};
+const isSecurePage = () => window.location.protocol === "https:";
+const isSecurePageDuringSsr = () => false;
 
 function Spinner({ size = 16 }: { size?: number }) {
   return <CossSpinner style={{width: size, height: size}} aria-hidden="true" />;
@@ -72,7 +76,7 @@ export function GoogleConnection({
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
 }) {
-  const [clientId, setClientId] = useState("");
+  const [clientId, setClientId] = useState(settings.googleClientId || "");
   const [clientSecret, setClientSecret] = useState("");
   const [saving, setSaving] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -87,7 +91,6 @@ export function GoogleConnection({
         ...(clientId.trim() ? { googleClientId: clientId.trim() } : {}),
         ...(clientSecret ? { googleClientSecret: clientSecret } : {}),
       });
-      setClientId("");
       setClientSecret("");
       setSavedMessage(
         "Google credentials saved. Reconnect Google to use the updated settings.",
@@ -119,11 +122,6 @@ export function GoogleConnection({
     }
   }
 
-  const callbackUrl =
-    typeof window === "undefined"
-      ? "/api/google/callback"
-      : `${window.location.origin}/api/google/callback`;
-
   return (
     <Card render={<section />} className="settings-card connection-card" aria-labelledby="google-connection-title" onKeyDown={(event) => {
       // Credentials have their own save action inside the larger settings form.
@@ -139,12 +137,14 @@ export function GoogleConnection({
           <h2 id="google-connection-title">Google</h2>
           <p>
             {settings.googleConnected
-              ? "Google access saved. Imports check access when they run."
-              : "Connect Gmail and Drive with read-only access."}
+              ? "Google access saved. Existing connections must reconnect before Oron can read Calendar."
+              : "Connect Gmail, Drive and Calendar with read-only access."}
           </p>
         </div>
         <SourceStatus status={settings.googleConnected ? "connected" : "idle"} />
       </div>
+
+      {settings.googleClientId && <p className="field-hint google-client-id-status">Configured OAuth client ID: <code>{settings.googleClientId}</code></p>}
 
       {/* Credentials come first: the connect button cannot work without them,
           so it only becomes the primary action once they exist. */}
@@ -260,15 +260,15 @@ export function GoogleConnection({
         <ol className="setup-steps">
           <li>
             Create a personal OAuth web client in Google Cloud and enable the
-            Gmail API and Google Drive API.
+            Gmail API, Google Drive API, and Google Calendar API.
           </li>
           <li>
-            Add this authorized redirect URI to the OAuth client:{" "}
-            <code>{callbackUrl}</code>
+            Add this exact authorized redirect URI to the OAuth client:{" "}
+            {settings.googleRedirectUri ? <code>{settings.googleRedirectUri}</code> : <span>The deployment callback URI will appear here when configured.</span>}
           </li>
           <li>
             Save the OAuth client ID and secret above. Oron requests read-only
-            Gmail and Drive access.
+            Gmail, Drive, and Calendar access. Reconnect existing accounts to grant Calendar access.
           </li>
         </ol>
       </CollapsiblePanel></Collapsible>
@@ -277,47 +277,18 @@ export function GoogleConnection({
 }
 
 export function GoogleSources({
-  onRefresh,
-  onError,
   connected,
   onConnect,
+  onAddSource,
 }: {
-  onRefresh: () => Promise<void>;
-  onError: (message: string) => void;
   connected?: boolean;
   onConnect?: () => void;
+  onAddSource?: (provider: "gmail" | "drive" | "calendar") => void;
 }) {
-  const [busy, setBusy] = useState<"gmail" | "drive" | null>(null);
-  const [status, setStatus] = useState("");
-
-  async function importSource(provider: "gmail" | "drive") {
-    setBusy(provider);
-    setStatus("");
-    try {
-      const result = await postJson<{
-        documentCount: number;
-        coverage: string;
-      }>("/api/sources", { provider });
-      setStatus(
-        `Imported ${result.documentCount} ${provider === "gmail" ? "messages" : "documents"}. ${result.coverage}.`,
-      );
-      await onRefresh();
-    } catch (error) {
-      onError(
-        error instanceof Error
-          ? error.message
-          : "Could not import this source.",
-      );
-    } finally {
-      setBusy(null);
-    }
-  }
-
   return (
     <Card render={<section />}
       className="settings-card source-import-card"
       aria-labelledby="google-sources-title"
-      aria-busy={busy !== null}
     >
       <div className="settings-title">
         <GoogleMark />
@@ -327,7 +298,7 @@ export function GoogleSources({
           <p>
             {connected === false
               ? "Connect Google in Settings before importing inbox or Docs."
-              : "Pull a recent snapshot of your inbox or Docs in as a source."}
+              : "Choose the Gmail search, Drive folder or Calendar range you want Oron to read."}
           </p>
         </div>
       </div>
@@ -344,38 +315,14 @@ export function GoogleSources({
         </div>
       ) : (
         <div className="button-row">
-          <Button variant="outline" size="default"
+          {(["gmail", "drive", "calendar"] as const).map((provider) => <Button key={provider} variant="outline" size="default"
             type="button"
-            className={`secondary-button${busy === "gmail" ? " is-busy" : ""}`}
-            disabled={busy !== null}
-            onClick={() => importSource("gmail")}
+            className="secondary-button"
+            onClick={() => onAddSource?.(provider)}
           >
-            {busy === "gmail" ? (
-              <Spinner size={15} />
-            ) : (
-              <Mail size={15} aria-hidden="true" />
-            )}
-            {busy === "gmail" ? "Importing inbox…" : "Import recent inbox"}
-          </Button>
-          <Button variant="outline" size="default"
-            type="button"
-            className={`secondary-button${busy === "drive" ? " is-busy" : ""}`}
-            disabled={busy !== null}
-            onClick={() => importSource("drive")}
-          >
-            {busy === "drive" ? (
-              <Spinner size={15} />
-            ) : (
-              <FileText size={15} aria-hidden="true" />
-            )}
-            {busy === "drive" ? "Importing Docs…" : "Import recent Docs"}
-          </Button>
+            <FileText size={15} aria-hidden="true" /> Add {provider === "gmail" ? "Gmail" : provider === "drive" ? "Drive" : "Calendar"} source
+          </Button>)}
         </div>
-      )}
-      {status && (
-        <Alert variant="info" role="status"><AlertDescription>
-          {status}
-        </AlertDescription></Alert>
       )}
     </Card>
   );
@@ -388,10 +335,31 @@ export function DraftGenerator({
   onCreated: (draft: Draft) => void;
   onError: (message: string) => void;
 }) {
+  const securePage = useSyncExternalStore(subscribeToProtocol, isSecurePage, isSecurePageDuringSsr);
   const [url, setUrl] = useState("");
   const [labelsText, setLabelsText] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [inspection, setInspection] = useState<{ supported: boolean; capability: string; manualFallback: string | null; fields: string[] } | null>(null);
+
+  async function inspectForm() {
+    if (!url.trim() || busy) return;
+    setBusy(true);
+    setStatus("Checking what Oron can safely do with this form…");
+    try {
+      const response = await fetch(`/api/forms/inspect?url=${encodeURIComponent(url.trim())}`);
+      const result = await response.json() as { error?: string; supported: boolean; capability: string; manualFallback: string | null; fields: string[] };
+      if (!response.ok) throw new Error(result.error || "Form capability could not be checked.");
+      setInspection(result);
+      setStatus(result.supported ? "Supported internal receipt test. Review fields and approve before the one-use test." : result.manualFallback || "Manual handoff only. Oron will not submit this form.");
+    } catch (error) {
+      setInspection(null);
+      setStatus("");
+      onError(error instanceof Error ? error.message : "Form capability could not be checked.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function suggestDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -451,6 +419,20 @@ export function DraftGenerator({
           aria-describedby="draft-url-hint"
         />
       </Field>
+      <div className="draft-generator-actions">
+        {securePage ? <Button variant="outline" size="default" type="button" className="secondary-button" onClick={() => {
+          setUrl(`${window.location.origin}/api/forms/pilot`);
+          setLabelsText("Name\nEmail\nMessage");
+          setInspection(null);
+          setStatus("Oron’s internal test form uses Name, Email and Message and returns a receipt after approved submission.");
+        }}>
+          Try form pilot
+        </Button> : <p className="field-hint form-pilot-deployment-hint" role="status">The internal test pilot is available on the deployed HTTPS site.</p>}
+        <Button variant="outline" size="default" type="button" className="secondary-button" onClick={() => void inspectForm()} disabled={busy || !url.trim()}>
+          {busy ? <Spinner /> : <FileText size={15} aria-hidden="true" />} Check capability
+        </Button>
+      </div>
+      {inspection && <p className={`form-capability-note${inspection.supported ? " is-supported" : " is-manual"}`} role="status">{inspection.supported ? "Internal receipt pilot available after review and approval." : inspection.manualFallback || "Manual handoff only."}</p>}
       <p className="field-hint" id="draft-url-hint">
         Use the full link to the form you want to prepare for.
       </p>

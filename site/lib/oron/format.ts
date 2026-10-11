@@ -41,11 +41,16 @@ function graphemes(value: string): string[] {
   return Array.from(value);
 }
 
-function cleanText(value: string, maxUnits: number): string {
-  const normalized = value
+/** Normalize inline Markdown and whitespace without truncating searchable content. */
+export function normalizePlainText(value: string): string {
+  return normalizeInlineMarkdown(value)
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
     .replace(/\s+/gu, ' ')
     .trim();
+}
+
+function cleanText(value: string, maxUnits: number): string {
+  const normalized = normalizePlainText(value);
   let out = '';
   const truncated = normalized.length > maxUnits;
   for (const g of graphemes(normalized)) {
@@ -57,6 +62,17 @@ function cleanText(value: string, maxUnits: number): string {
     out = trimmed ? `${trimmed.replace(/[.,;:!?\s]+$/u, '')}…` : '…';
   }
   return out;
+}
+
+/** Remove common inline Markdown markers while keeping all content as plain text. */
+function normalizeInlineMarkdown(value: string): string {
+  return value
+    .replace(/(?<!!)\[((?:\\.|[^\]\\\n])+)\]\((https?:\/\/[^\s)]+)(?:\s+["'][^"'\n]*["'])?\)/giu, '$1')
+    .replace(/(`{1,3})([^`\n]+)\1/gu, '$2')
+    .replace(/\*\*(\S(?:[^\n]*?\S)?)\*\*/gu, '$1')
+    .replace(/(?<![\p{L}\p{N}_])__((?:\S|\S[^\n]*?\S)?)__(?![\p{L}\p{N}_])/gu, '$1')
+    .replace(/(?<![\p{L}\p{N}_])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![\p{L}\p{N}_])/gu, '$1')
+    .replace(/(?<![\p{L}\p{N}_])_([^\s_](?:[^_\n]*?[^\s_])?)_(?![\p{L}\p{N}_])/gu, '$1');
 }
 
 function parseInput(input: unknown): unknown {
@@ -143,44 +159,81 @@ type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: s
 /** Render normalized data to plain text plus Telegram entities (UTF-16 offsets). */
 export function renderAssistantReply(input: unknown): RenderedReply {
   const reply = normalizeAssistantReply(input);
-  const lines: Line[] = [{ text: reply.summary, marks: [] }];
+  const bodyLines: Line[] = [{ text: reply.summary, marks: [] }];
   for (const section of reply.sections) {
-    lines.push({ text: section.title, marks: [{ type: 'bold' }] });
-    for (const item of section.items) lines.push({ text: `• ${item}`, marks: [] });
+    bodyLines.push({ text: section.title, marks: [{ type: 'bold' }] });
+    for (const item of section.items) bodyLines.push({ text: `• ${item}`, marks: [] });
   }
-  if (reply.sources.length) {
-    lines.push({ text: 'Sources', marks: [{ type: 'bold' }] });
-    for (const source of reply.sources) {
-      lines.push({ text: source.title, marks: [{ type: 'text_link', url: source.url }] });
+  const sourceLines: Line[] = reply.sources.length
+    ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...reply.sources.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }] }))]
+    : [];
+  const sourceUnits = measureLines(sourceLines);
+  const bodyBudget = Math.max(0, MAX_REPLY_UNITS - sourceUnits - (sourceLines.length ? 2 : 0));
+  const body = renderLines(bodyLines, bodyBudget);
+  let text = body.text;
+  const entities = body.entities;
+
+  if (sourceLines.length) {
+    const start = text.length + (text ? 2 : 0);
+    text += `${text ? '\n\n' : ''}${sourceLines.map(line => line.text).join('\n\n')}`;
+    let offset = start;
+    for (let index = 0; index < sourceLines.length; index++) {
+      const line = sourceLines[index];
+      for (const mark of line.marks) {
+        if (mark.type === 'bold') entities.push({ type: 'bold', offset, length: line.text.length });
+        else if (mark.url) entities.push({ type: 'text_link', offset, length: line.text.length, url: mark.url });
+      }
+      offset += line.text.length + (index < sourceLines.length - 1 ? 2 : 0);
     }
   }
-  if (reply.followUp) lines.push({ text: reply.followUp, marks: [] });
 
-  let text = '';
-  const entities: TelegramEntity[] = [];
-  let endedEarly = false;
-  for (const line of lines) {
+  if (reply.followUp) {
     const separator = text ? '\n\n' : '';
     const room = MAX_REPLY_UNITS - text.length - separator.length;
-    if (room <= 0) { endedEarly = true; break; }
-    const clipped = truncate(line.text, room);
-    if (!clipped) { endedEarly = true; break; }
-    const start = text.length + separator.length;
-    text += separator + clipped;
-    const entityLength = clipped.length;
-    for (const mark of line.marks) {
-      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start, length: entityLength });
-      else if (mark.url) entities.push({ type: 'text_link', offset: start, length: entityLength, url: mark.url });
-    }
-    if (clipped.length < line.text.length) { endedEarly = true; break; }
-  }
-  if (endedEarly && text.length < MAX_REPLY_UNITS && !text.endsWith('…')) {
-    text = `${text.trimEnd()}…`;
-    for (let i = entities.length - 1; i >= 0; i--) {
-      if (entities[i].offset + entities[i].length > text.length - 1) entities.splice(i, 1);
+    if (room > 0) {
+      const followUp = truncate(reply.followUp, room);
+      if (followUp) text += separator + followUp;
     }
   }
   return { text, entities: entities.filter(e => e.length > 0) };
+}
+
+function measureLines(lines: Line[]): number {
+  return lines.reduce((total, line, index) => total + line.text.length + (index ? 2 : 0), 0);
+}
+
+function renderLines(lines: Line[], budget: number): { text: string; entities: TelegramEntity[] } {
+  let text = '';
+  const entities: TelegramEntity[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const separator = text ? '\n\n' : '';
+    const room = budget - text.length - separator.length;
+    if (room <= 0) break;
+    const clipped = truncate(line.text, room);
+    if (!clipped) break;
+    const start = text.length + separator.length;
+    text += separator + clipped;
+    for (const mark of line.marks) {
+      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start, length: clipped.length });
+      else if (mark.url) entities.push({ type: 'text_link', offset: start, length: clipped.length, url: mark.url });
+    }
+    if (clipped.length < line.text.length) break;
+    if (index < lines.length - 1 && text.length + 2 >= budget) {
+      // Keep a visible truncation cue if following body lines have no room.
+      if (text.length < budget) text += '…';
+      else {
+        const previous = graphemes(text);
+        previous.pop();
+        text = `${previous.join('')}…`;
+        for (let i = entities.length - 1; i >= 0; i--) {
+          if (entities[i].offset + entities[i].length > text.length - 1) entities.splice(i, 1);
+        }
+      }
+      break;
+    }
+  }
+  return { text, entities };
 }
 
 /** Drop formatting metadata after a Telegram parse/entity rejection. */
@@ -197,6 +250,8 @@ function truncate(value: string, maxUnits: number): string {
   }
   if (!result) return '';
   result = result.trimEnd();
+  const lastSpace = result.lastIndexOf(' ');
+  if (lastSpace >= Math.floor(result.length * 0.72)) result = result.slice(0, lastSpace).trimEnd();
   return `${result.replace(/[.,;:!?\s]+$/u, '')}…`;
 }
 

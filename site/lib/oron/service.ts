@@ -1,0 +1,28 @@
+import {HttpError} from './auth';
+import {runtime,keyGet,keySet,settings,saveSettings} from './store';
+import {syncAllSources} from './sources';
+import {pollBot} from './telegram';
+import {tickScheduled,getBriefStatus} from './scheduling';
+import {serviceAccessEnabled} from './service-capability';
+
+// Dispatch validates Site service access before this private Worker receives a request.
+// This endpoint never supplies connected-app consent or exposes provider credentials.
+export async function serviceOwner(){
+ if(!serviceAccessEnabled({siteOwnerPrivate:runtime().SITE_OWNER_PRIVATE,serviceTicksEnabled:runtime().SERVICE_TICKS_ENABLED}))throw new HttpError(403,'Private Site service access is not enabled.');
+ const owner=await keyGet('owner');if(!owner)throw new HttpError(409,'Open Oron once to link its owner.');
+ return owner;
+}
+export async function serviceTick(owner:string){
+ const result:Record<string,unknown>={};
+ const prefs=await settings(owner);
+ if(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN){try{result.telegram=await pollBot(owner);}catch(error){result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}}
+ const cursor=await keyGet('automation-sync-cursor:'+owner);
+ try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch{result.sources={error:'Source refresh needs attention in Sources.'};}
+ result.delivery=await tickScheduled(owner);
+ await keySet('last-service-tick:'+owner,new Date().toISOString());
+ result.brief=await getBriefStatus(owner);
+ return result;
+}
+export async function markSchedulerConnected(owner:string,automationId:string){
+ const prefs=await settings(owner);await saveSettings(owner,{...prefs,schedulerConnected:true,schedulerAutomationId:automationId});
+}

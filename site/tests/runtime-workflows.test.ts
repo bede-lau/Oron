@@ -1,0 +1,362 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { registerHooks } from 'node:module';
+
+const runtimeEnv: Record<string, unknown> = {};
+(globalThis as Record<string, unknown>).__oronTestEnv = runtimeEnv;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'cloudflare:workers') {
+      return { url: 'data:text/javascript,export const env=globalThis.__oronTestEnv', shortCircuit: true };
+    }
+    if (specifier === './agent' && context.parentURL?.endsWith('/lib/oron/scheduling.ts')) {
+      return { url: 'data:text/javascript,export const ask=(...args)=>globalThis.__oronTestAsk(...args)', shortCircuit: true };
+    }
+    if (specifier === '@/app/chatgpt-auth') {
+      return { url: 'data:text/javascript,export const getChatGPTUser=async()=>null', shortCircuit: true };
+    }
+    if (specifier.startsWith('@/')) {
+      const path = `../${specifier.slice(2)}${specifier.endsWith('.ts') ? '' : '.ts'}`;
+      return { url: new URL(path, import.meta.url).href, shortCircuit: true };
+    }
+    if (specifier.startsWith('.') && !/\.[A-Za-z0-9]+$/.test(specifier)) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+type SqlValue = string | number | null | Uint8Array;
+class D1Statement {
+  database: DatabaseSync;
+  sql: string;
+  values: SqlValue[];
+  constructor(database: DatabaseSync, sql: string, values: SqlValue[] = []) { this.database = database; this.sql = sql; this.values = values; }
+  bind(...values: SqlValue[]) { return new D1Statement(this.database, this.sql, values); }
+  async first<T>() { return (this.database.prepare(this.sql).get(...this.values) as T | undefined) || null; }
+  async all<T>() { return { results: this.database.prepare(this.sql).all(...this.values) as T[] }; }
+  async run() {
+    const result = this.database.prepare(this.sql).run(...this.values);
+    return { success: true, meta: { changes: Number(result.changes) } };
+  }
+}
+class D1Fixture {
+  sqlite = new DatabaseSync(':memory:');
+  constructor() {
+    this.sqlite.exec(`
+      CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE telegram_updates (id INTEGER PRIMARY KEY, status TEXT NOT NULL, payload TEXT, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+      CREATE INDEX records_owner_kind ON records(owner,kind,updated_at);
+    `);
+  }
+  prepare(sql: string) { return new D1Statement(this.sqlite, sql); }
+  async batch(statements: D1Statement[]) {
+    this.sqlite.exec('BEGIN');
+    try {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      this.sqlite.exec('COMMIT');
+      return results;
+    } catch (error) {
+      this.sqlite.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  close() { this.sqlite.close(); }
+}
+
+const telegramCalls: { method: string; payload: Record<string, unknown> }[] = [];
+let telegramMode: 'success' | 'reject' | 'network' | 'unauthorized' | 'redirect' = 'success';
+let telegramFailure:unknown=null;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const method = url.pathname.split('/').at(-1) || '';
+  const payload = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+  if (url.hostname === 'api.telegram.org') {
+    assert.equal(init?.redirect,'manual');
+    telegramCalls.push({ method, payload });
+    if(telegramMode==='redirect')return new Response('PRIVATE_REDIRECT_BODY',{status:307,headers:{Location:'https://private-redirect.invalid/PRIVATE_TOKEN'}});
+    if (telegramFailure) throw telegramFailure;
+    if (telegramMode === 'unauthorized' && method !== 'sendMessage') return Response.json({ ok: false, description: 'PRIVATE_TELEGRAM_DESCRIPTION' }, {status:401});
+    if (method === 'getUpdates') return Response.json({ ok: true, result: [] });
+    if (method === 'sendMessage' && telegramMode === 'network') throw new Error('connection reset after request');
+    if (method === 'sendMessage' && telegramMode === 'reject') return Response.json({ ok: false, description: 'temporary rejection' });
+    return Response.json({ ok: true, result: method === 'getMe' ? { username: 'oron_test_bot' } : { message_id: telegramCalls.length } });
+  }
+  throw new Error(`Unexpected fetch to ${url.origin}`);
+}) as typeof fetch;
+
+const { keyGet, keySet, put, get, saveSettings, seal, unseal } = await import('../lib/oron/store.ts');
+const { getBriefStatus, setBriefPreferences, tickScheduled } = await import('../lib/oron/scheduling.ts');
+const { createFollowup, listFollowups, snoozeFollowup, dismissFollowup, stopFollowup, checkDueWatches, deliverDueFollowups } = await import('../lib/oron/followups.ts');
+const { serviceAccessEnabled } = await import('../lib/oron/service-capability.ts');
+const { serviceTick } = await import('../lib/oron/service.ts');
+const {checkBotConnection,sendPlainText,TelegramDeliveryError}=await import('../lib/oron/telegram.ts');
+const {googleStart,googleCallback,googleToken}=await import('../lib/oron/google.ts');
+const { checkIntegrations } = await import('../lib/oron/integrations.ts');
+const now = Date.parse('2026-10-11T12:00:00.000Z');
+const owner = 'test-owner';
+const reply = { summary: 'Today is ready.', sections: [], sources: [], followUp: null };
+
+async function fixture() {
+  const fake = new D1Fixture();
+  runtimeEnv.DB = fake as unknown as D1Database;
+  runtimeEnv.TELEGRAM_BOT_TOKEN = '12345:abcdefghijklmnopqrstuvwxyz';
+  runtimeEnv.SERVICE_TICKS_ENABLED = 'true';
+  runtimeEnv.SITE_OWNER_PRIVATE = 'true';
+  telegramMode = 'success';
+  telegramFailure = null;
+  telegramCalls.length = 0;
+  (globalThis as Record<string, unknown>).__oronTestAsk = async () => ({ reply });
+  await keySet('owner', owner);
+  await saveSettings(owner, { telegramChatId: 'private-chat', telegramUserId: 'private-user', briefEnabled: false, briefTime: '08:00', timeZone: 'UTC', quietHours: { start: '22:00', end: '06:00' }, schedulerConnected: true });
+  return fake;
+}
+
+test('service capability requires both a private Site and the explicit service switch', () => {
+  assert.equal(serviceAccessEnabled({ siteOwnerPrivate: 'true', serviceTicksEnabled: 'true' }), true);
+  assert.equal(serviceAccessEnabled({ siteOwnerPrivate: 'false', serviceTicksEnabled: 'true' }), false);
+  assert.equal(serviceAccessEnabled({ siteOwnerPrivate: 'true', serviceTicksEnabled: 'false' }), false);
+  assert.equal(serviceAccessEnabled({}), false);
+});
+
+test('brief preferences validate real time zones and report a future local due time', async () => {
+  const fake = await fixture();
+  try {
+    const status = await setBriefPreferences(owner, { briefEnabled: true, briefTime: '08:00', timeZone: 'Europe/London', quietHours: { start: '22:00', end: '07:00' } });
+    assert.equal(status.enabled, true);
+    assert.equal(status.timeZone, 'Europe/London');
+    assert.equal(status.deliveryReady, true);
+    assert.equal(status.triggerReady, true);
+    await assert.rejects(() => setBriefPreferences(owner, { timeZone: 'Mars/Olympus' }), /valid time zone/i);
+    const early = await getBriefStatus(owner, Date.parse('2026-10-25T06:59:00Z'));
+    assert.equal(early.nextDue, Date.parse('2026-10-25T08:00:00Z'));
+    const quiet = await setBriefPreferences(owner, { briefTime: '02:00' });
+    assert.equal(quiet.quietHours.start, '22:00');
+    const atNight = await getBriefStatus(owner, Date.parse('2026-10-25T02:00:00Z'));
+    assert.equal(atNight.nextDue, Date.parse('2026-10-25T07:00:00Z'), 'quiet hours defer the brief to the configured local end time');
+  } finally { fake.close(); }
+});
+
+test('brief tick stays idle when Telegram is unlinked or no token is available', async () => {
+  const fake = await fixture();
+  try {
+    runtimeEnv.TELEGRAM_BOT_TOKEN = undefined;
+    await saveSettings(owner, { briefEnabled: true, briefTime: '00:00', timeZone: 'UTC', telegramChatId: null });
+    let generations = 0;
+    (globalThis as Record<string, unknown>).__oronTestAsk = async () => { generations++; return { reply }; };
+    const status = await getBriefStatus(owner, now);
+    assert.equal(status.deliveryReady, false);
+    assert.equal((await tickScheduled(owner, now)).brief, 'delivery_not_ready');
+    assert.equal(generations, 0);
+    assert.equal(telegramCalls.some((call) => call.method === 'sendMessage'), false);
+  } finally { fake.close(); }
+});
+
+test('brief retries a definite pre-delivery failure, then remains idempotent after success', async () => {
+  const fake = await fixture();
+  try {
+    await setBriefPreferences(owner, { briefEnabled: true, briefTime: '00:00', timeZone: 'UTC' });
+    let generations = 0;
+    (globalThis as Record<string, unknown>).__oronTestAsk = async () => { generations++; return { reply }; };
+    telegramMode = 'reject';
+    const failed = await tickScheduled(owner, now);
+    assert.equal(failed.brief, 'failed');
+    assert.equal(JSON.parse((await keyGet(`brief-run:${owner}:2026-10-11`))!).status, 'failed');
+    telegramMode = 'success';
+    const sent = await tickScheduled(owner, now);
+    assert.equal(sent.brief, 'sent');
+    const sentAgain = await tickScheduled(owner, now);
+    assert.equal(sentAgain.brief, 'sent');
+    assert.equal(generations, 2);
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 2);
+  } finally { fake.close(); }
+});
+
+test('concurrent brief ticks share one generation and one Telegram delivery', async () => {
+  const fake = await fixture();
+  try {
+    await setBriefPreferences(owner, { briefEnabled: true, briefTime: '00:00', timeZone: 'UTC' });
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const gated = new Promise<void>((resolve) => { release = resolve; });
+    let generations = 0;
+    (globalThis as Record<string, unknown>).__oronTestAsk = async () => { generations++; start(); await gated; return { reply }; };
+    const first = tickScheduled(owner, now);
+    await started;
+    const overlapping = await tickScheduled(owner, now);
+    assert.equal(overlapping.brief, 'running');
+    release();
+    assert.equal((await first).brief, 'sent');
+    assert.equal(generations, 1);
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 1);
+  } finally { fake.close(); }
+});
+
+test('uncertain brief delivery is recorded and never retried automatically', async () => {
+  const fake = await fixture();
+  try {
+    await setBriefPreferences(owner, { briefEnabled: true, briefTime: '00:00', timeZone: 'UTC' });
+    let generations = 0;
+    (globalThis as Record<string, unknown>).__oronTestAsk = async () => { generations++; return { reply }; };
+    telegramMode = 'network';
+    const first = await tickScheduled(owner, now);
+    assert.equal(first.brief, 'uncertain');
+    telegramMode = 'success';
+    const retry = await tickScheduled(owner, now);
+    assert.equal(retry.brief, 'uncertain');
+    assert.equal(generations, 1);
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 1);
+  } finally { fake.close(); }
+});
+
+test('follow-up delivery retries explicit Telegram rejection but never retries an uncertain send', async () => {
+  const fake = await fixture();
+  try {
+    const rejected = await createFollowup(owner, { title: 'Retry after rejection', dueAt: now - 1000 });
+    telegramMode = 'reject';
+    assert.equal(await deliverDueFollowups(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    assert.equal((await get(owner, 'followup', rejected.id))?.status, 'active');
+    telegramMode = 'success';
+    assert.equal(await deliverDueFollowups(owner, now + 1, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal((await get(owner, 'followup', rejected.id))?.status, 'completed');
+
+    const uncertain = await createFollowup(owner, { title: 'Do not duplicate', dueAt: now - 1000 });
+    telegramMode = 'network';
+    assert.equal(await deliverDueFollowups(owner, now + 2, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    telegramMode = 'success';
+    assert.equal(await deliverDueFollowups(owner, now + 3, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    assert.equal((await get(owner, 'followup', uncertain.id))?.deliveryState, 'uncertain');
+  } finally { fake.close(); }
+});
+
+test('follow-up controls persist, and source watches notify only on content changes', async () => {
+  const fake = await fixture();
+  try {
+    const followup = await createFollowup(owner, { title: 'Review the proposal', dueAt: now - 1000 });
+    const snoozed = await snoozeFollowup(owner, followup.id, now + 60_000);
+    assert.equal(snoozed?.status, 'snoozed');
+    assert.equal((await dismissFollowup(owner, followup.id))?.status, 'dismissed');
+    const watchSource = await put(owner, 'source', { title: 'Release notes', content: 'Version one', status: 'ready', accessStatus: 'available', url: 'https://example.com/releases' });
+    const watch = await createFollowup(owner, { title: 'Release notes changed', kind: 'watch', sourceId: watchSource.id, dueAt: now - 1000, intervalMinutes: 60 });
+    await put(owner, 'source', { ...watchSource, content: 'Version two' }, watchSource.id);
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal((await get(owner, 'watch', watch.id))?.status, 'active', 'a watch remains active after detecting a change');
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 1);
+    assert.equal(await checkDueWatches(owner, now + 1, 'UTC', { start: '00:00', end: '00:00' }), 0, 'an unchanged source is not announced again');
+    await put(owner, 'source', { ...watchSource, content: 'Version three' }, watchSource.id);
+    await put(owner, 'watch', { ...(await get(owner, 'watch', watch.id)), dueAt: now - 1000 }, watch.id);
+    assert.equal(await checkDueWatches(owner, now + 2, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 2);
+    assert.equal((await stopFollowup(owner, watch.id))?.status, 'stopped');
+    assert.ok((await listFollowups(owner)).some((item) => item.id === followup.id));
+  } finally { fake.close(); }
+});
+
+
+test('runtime Telegram tokens are verified and valid tokens awaiting pairing report the link step', async () => {
+  const fake = await fixture();
+  try {
+    await saveSettings(owner, {});
+    const unlinked = (await checkIntegrations(owner)).integrations.find(result => result.provider === 'telegram');
+    assert.equal(unlinked?.status, 'connected');
+    assert.match(unlinked?.detail || '', /Bot token works.*link your Telegram account/);
+    assert.deepEqual(telegramCalls.map(call => call.method), ['getMe']);
+    await saveSettings(owner, {telegramChatId:'private-chat',telegramUserId:'private-user'});
+    const linked = (await checkIntegrations(owner)).integrations.find(result => result.provider === 'telegram');
+    assert.match(linked?.detail || '', /your Telegram account is linked/);
+    telegramMode = 'unauthorized';
+    const rejected = (await checkIntegrations(owner)).integrations.find(result => result.provider === 'telegram');
+    assert.equal(rejected?.status, 'needs_attention');
+    assert.equal(rejected?.detail, 'Could not verify the Telegram bot token.');
+    assert.ok(!JSON.stringify(rejected).includes('PRIVATE_TELEGRAM_DESCRIPTION'));
+  } finally { fake.close(); }
+});
+
+test('service Telegram diagnostics expose authored errors and keep unknown failures private', async () => {
+  const fake = await fixture();
+  try {
+    telegramMode = 'unauthorized';
+    const rejected = await serviceTick(owner);
+    assert.deepEqual(rejected.telegram, {status:502,error:'Telegram could not complete that request. Check the bot token and connection.'});
+    assert.ok(!JSON.stringify(rejected).includes('PRIVATE_TELEGRAM_DESCRIPTION'));
+    telegramMode = 'success';
+    runtimeEnv.DB = {prepare(sql:string){if(sql.startsWith('UPDATE telegram_updates'))throw new Error('PRIVATE_INTERNAL_ERROR');return fake.prepare(sql);},batch:(statements:D1Statement[])=>fake.batch(statements)} as unknown as D1Database;
+    const unknown = await serviceTick(owner);
+    assert.deepEqual(unknown.telegram, {error:'Telegram needs attention in Settings.'});
+    assert.ok(!JSON.stringify(unknown).includes('PRIVATE_INTERNAL_ERROR'));
+    runtimeEnv.DB = fake as unknown as D1Database;
+    const success = await serviceTick(owner);
+    assert.deepEqual(success.telegram, {processed:0,received:0,accepted:0});
+  } finally { fake.close(); }
+});
+
+
+test('Telegram transport errors use bounded safe categories without exposing exception text or credentials',async()=>{
+ const fake=await fixture();
+ const privateText='PRIVATE_EXCEPTION https://api.telegram.org/botPRIVATE_TOKEN/getMe PRIVATE_OWNER';
+ try{
+  const cases:[unknown,RegExp][]=[
+   [Object.assign(new TypeError(privateText),{cause:{code:'ENOTFOUND',message:privateText}}),/DNS resolution failed.*TypeError \/ ENOTFOUND/],
+   [Object.assign(new Error(privateText),{cause:{code:'ERR_TLS_CERT_ALTNAME_INVALID'}}),/secure connection failed.*ERR_TLS_CERT_ALTNAME_INVALID/],
+   [new DOMException(privateText,'TimeoutError'),/network request timed out.*TimeoutError/],
+   [new DOMException(privateText,'AbortError'),/network request was aborted.*AbortError/],
+   [new DOMException(privateText,'SecurityError'),/hosting network denied.*SecurityError/],
+   [new Error('Network connection lost '+privateText),/network connection failed/],
+   [new TypeError('redirect rejected '+privateText),/redirect handling failed/],
+   [new TypeError('AbortSignal.timeout is not a function '+privateText),/runtime does not support/],
+   [{name:'PRIVATE_ERROR_NAME',code:'PRIVATE_ERROR_CODE',message:privateText},/^Telegram could not be reached\.$/],
+  ];
+  for(const [failure,expected] of cases){
+   telegramFailure=failure;
+   await assert.rejects(checkBotConnection(owner),(error:unknown)=>{
+    assert.ok(error instanceof Error);assert.match(error.message,expected);
+    for(const secret of ['PRIVATE_EXCEPTION','PRIVATE_TOKEN','PRIVATE_OWNER','PRIVATE_ERROR_NAME','PRIVATE_ERROR_CODE','https://','api.telegram.org'])assert.ok(!error.message.includes(secret));
+    assert.ok(error.message.length<250);return true;
+   });
+  }
+  telegramFailure=Object.assign(new Error(privateText),{cause:{code:'ECONNRESET'}});
+  await assert.rejects(sendPlainText(owner,'Fixture notification'),(error:unknown)=>{assert.ok(error instanceof TelegramDeliveryError);assert.equal(error.uncertain,true);assert.equal(error.message,'Telegram could not complete delivery.');return true;});
+ }finally{telegramFailure=null;fake.close();}
+});
+
+
+test('manual Telegram redirects are rejected and sends retain uncertain delivery without following Location',async()=>{
+ const fake=await fixture();
+ try{
+  telegramMode='redirect';
+  await assert.rejects(checkBotConnection(owner),/Telegram returned an unexpected redirect\. No redirected request was sent\./);
+  assert.deepEqual(telegramCalls.map(call=>call.method),['getMe']);
+  await assert.rejects(sendPlainText(owner,'Fixture notification'),(error:unknown)=>{assert.ok(error instanceof TelegramDeliveryError);assert.equal(error.uncertain,true);return true;});
+  assert.deepEqual(telegramCalls.map(call=>call.method),['getMe','sendMessage']);
+  telegramMode='success';const result=await checkBotConnection(owner);assert.equal(result.username,'oron_test_bot');
+ }finally{fake.close();}
+});
+
+test('Google code and refresh exchanges use manual redirects, reject them safely, and accept fixed-endpoint token responses',async()=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('a'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='PRIVATE_CLIENT_SECRET';runtimeEnv.SITE_ORIGIN='https://oron.example';
+ let responseMode:'redirect'|'unreadable'|'network'|'revoked'|'success'='redirect';const grants:string[]=[];
+ globalThis.fetch=(async(input,init)=>{
+  assert.equal(String(input),'https://oauth2.googleapis.com/token');assert.equal(init?.redirect,'manual');assert.equal(init?.method,'POST');const body=new URLSearchParams(String(init?.body));grants.push(body.get('grant_type')||'');assert.equal(body.get('client_secret'),'PRIVATE_CLIENT_SECRET');
+  if(responseMode==='redirect')return new Response('PRIVATE_REDIRECT_BODY',{status:302,headers:{Location:'https://private-redirect.invalid/PRIVATE_CLIENT_SECRET'}});
+  if(responseMode==='unreadable')return new Response('PRIVATE_INVALID_JSON',{status:502});
+  if(responseMode==='network')throw new Error('PRIVATE_NETWORK_DETAILS');
+  if(responseMode==='revoked')return Response.json({error:'invalid_grant',error_description:'PRIVATE_GOOGLE_DESCRIPTION'},{status:400});
+  return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:3600});
+ }) as typeof fetch;
+ const connect=async()=>{const start=await googleStart(owner,'https://untrusted-request.example');const state=new URL(start.url).searchParams.get('state')!;return googleCallback(owner,new URL('https://oron.example/api/google/callback?state='+state+'&code=fixture-code'));};
+ try{
+  await assert.rejects(connect(),/Google token endpoint returned an unexpected redirect\. No redirected request was sent\./);assert.deepEqual(grants,['authorization_code']);assert.equal(await keyGet('google-oauth:'+owner),null);
+  for(const mode of ['unreadable','network'] as const){responseMode=mode;await assert.rejects(connect(),/^Error: Google could not complete the connection\. Please try again\.$/);}
+  responseMode='success';await connect();const prefs=JSON.parse((await keyGet('settings:'+owner))!);assert.equal(await unseal(prefs.googleAccessToken,owner),'fixture-access');assert.equal(await unseal(prefs.googleRefreshToken,owner),'fixture-refresh');
+  await saveSettings(owner,{...prefs,googleAccessToken:await seal('fixture-expired',owner),googleExpires:1});
+  responseMode='redirect';await assert.rejects(googleToken(owner),/unexpected redirect/);assert.equal(grants.at(-1),'refresh_token');
+  for(const mode of ['unreadable','network'] as const){responseMode=mode;await assert.rejects(googleToken(owner),/^Error: Google token refresh is temporarily unavailable\. Try again shortly\.$/);}
+  responseMode='revoked';await assert.rejects(googleToken(owner),/Google access expired or was revoked/);
+  responseMode='success';assert.equal(await googleToken(owner),'fixture-access');
+ }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();}
+});

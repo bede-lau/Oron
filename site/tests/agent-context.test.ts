@@ -1,0 +1,77 @@
+import type {Data} from '../lib/oron/store';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
+import {registerHooks} from 'node:module';
+const environment:Data={OPENAI_API_KEY:'fixture-key'};(globalThis as unknown as Data).__oronAgentTestEnv=environment;
+registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-agent-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-agent-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-agent-test:env')return {format:'module',source:'export const env=globalThis.__oronAgentTestEnv;',shortCircuit:true};if(url==='oron-agent-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
+const {ask,compileWiki,draftForm}=await import('../lib/oron/agent.ts');
+const {conversationStore}=await import('../lib/oron/conversations.ts');
+const {saveChatAttachments,drainChatAttachmentCleanups}=await import('../lib/oron/attachments.ts');
+const {formsStore}=await import('../lib/oron/forms.ts');
+type TestStatement={bind:(...values:SQLInputValue[])=>TestStatement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+function fixture(t:{after:(fn:()=>void)=>void}){
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
+ const prepare=(sql:string,values:SQLInputValue[]=[]):TestStatement=>({bind:(...bound:SQLInputValue[])=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)||null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ environment.DB={prepare,batch:async(statements:TestStatement[])=>{sqlite.exec('BEGIN');try{const results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
+ const insert=(id:string,kind:string,data:unknown)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run(id,'owner',kind,JSON.stringify(data));
+ const objects=new Map<string,Uint8Array>();environment.BUCKET={put:async(key:string,bytes:Uint8Array)=>{objects.set(key,Uint8Array.from(bytes));},get:async(key:string)=>{const bytes=objects.get(key);return bytes?{arrayBuffer:async()=>Uint8Array.from(bytes).buffer}:null;},delete:async(keys:string|string[])=>{for(const key of Array.isArray(keys)?keys:[keys])objects.delete(key);},list:async({prefix}:{prefix:string})=>({objects:[...objects.keys()].filter(key=>key.startsWith(prefix)).map(key=>({key})),truncated:false})};
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ return {sqlite,insert,objects};
+}
+const reply={summary:'Fixture answer',sections:[],sources:[],followUp:null};
+const modelResponse=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:200,output_tokens:40}});
+test('actual ask payload enforces selected scope across sources, profile, wiki and full prior sessions',async t=>{
+ const {insert,sqlite}=fixture(t);insert('source','source',{title:'Budget',content:'Allowed budget GBP 2400',status:'ready',revision:1});insert('private','source',{title:'Secret',content:'FOREIGN_SOURCE_SECRET',status:'ready',revision:1});insert('profile','memory',{title:'Name',content:'UNSCOPED_PROFILE_SECRET'});insert('wiki','wiki-page',{title:'Wiki',content:'UNSCOPED_WIKI_SECRET',reviewed:true});insert('selected-wiki','wiki-page',{title:'Budget note',content:'Allowed derived budget',reviewed:true,sourceIds:['source']});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});insert('old','conversation',{title:'UNSCOPED_THREAD_TITLE',preview:'',messageCount:2});insert('old-user','message',{conversationId:'old',role:'user',content:'budget UNSCOPED_HISTORY_SECRET',sourceIds:[]});insert('old-answer','message',{conversationId:'old',role:'assistant',content:{summary:'budget allowed earlier evidence'},sourceIds:['source'],sourceRevisions:[{id:'source',revision:1}]});
+ let calls=0;globalThis.fetch=(async(url,init)=>{calls++;assert.equal(String(url),'https://api.openai.com/v1/responses');const body=JSON.parse(String(init?.body));assert.equal(body.tools,undefined);const payload=JSON.stringify(body.input);for(const secret of ['FOREIGN_SOURCE_SECRET','UNSCOPED_PROFILE_SECRET','UNSCOPED_WIKI_SECRET','UNSCOPED_HISTORY_SECRET','UNSCOPED_THREAD_TITLE'])assert.ok(!payload.includes(secret),secret);assert.match(payload,/Allowed budget/);assert.match(payload,/allowed earlier evidence/);return modelResponse(reply);}) as typeof fetch;
+ const result=await ask('owner','What budget did we discuss?',true,['source'],'current');assert.equal(calls,1);assert.equal(result.route.web,false);
+ const saved=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.conversationId')='current' AND json_extract(data,'$.role')='assistant'").get()?.data));assert.deepEqual(saved.sourceIds,['source']);assert.equal(saved.unscopedContext,false);assert.deepEqual(saved.wikiIds,['selected-wiki']);
+ const outcome=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome'").get()?.data));assert.equal(outcome.observableResult.messageId,result.id);assert.deepEqual(outcome.usage,{input_tokens:200,output_tokens:40});
+});
+test('actual answer and wiki completion refuse sources forgotten while the model is pending',async t=>{
+ const {insert,sqlite}=fixture(t);insert('source','source',{title:'Budget',content:'Private budget',status:'ready',revision:1});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});globalThis.fetch=(async()=>{sqlite.prepare("DELETE FROM records WHERE id='source'").run();return modelResponse(reply);}) as typeof fetch;await assert.rejects(ask('owner','Budget?',false,['source'],'current'),/revoked/);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,0);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,0);
+ insert('source','source',{title:'Budget',content:'Private budget',status:'ready',revision:1});globalThis.fetch=(async()=>{sqlite.prepare("DELETE FROM records WHERE id='source'").run();return modelResponse({pages:[{title:'Late copied claim',content:'Private budget',sourceIds:['source'],relatedTitles:[]}]});}) as typeof fetch;await assert.rejects(compileWiki('owner'),/revoked/);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='wiki-page'").get()?.count,0);
+});
+test('actual form drafting blanks invented identity and its guarded save rejects forgotten profile facts',async t=>{
+ const {insert,sqlite}=fixture(t);insert('name','memory',{title:'Name',content:'My confirmed name is Alex.'});globalThis.fetch=(async()=>modelResponse({title:'Event',fields:[{label:'Name',value:'Invented Person'},{label:'Email',value:'invented@example.test'}],notes:[]})) as typeof fetch;
+ const result=await draftForm('owner','https://lu.ma/example',['Name','Email']);assert.deepEqual(result.fields.map((f:{value:string})=>f.value),['','']);assert.deepEqual(result.contextProvenance.memoryIds,['name']);sqlite.prepare("DELETE FROM records WHERE id='name'").run();await assert.rejects(formsStore(environment.DB).saveDraft('owner',{title:result.title,url:'https://lu.ma/example',fields:result.fields,...result.contextProvenance}),/forgotten/);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='draft'").get()?.count,0);
+});
+
+test('strict tasks exclude historical uploads and their legacy derived replies, while explicit uploads remain usable and unscoped',async t=>{
+ const {insert,sqlite}=fixture(t);insert('source','source',{title:'Budget',content:'Allowed source',status:'ready',revision:1});insert('current','conversation',{title:'New chat',preview:'',messageCount:2});
+ const uploaded=await saveChatAttachments('owner','current',[new File(['HISTORICAL_ATTACHMENT_SECRET'],'old.txt',{type:'text/plain'})]);const descriptor={id:uploaded[0].id,name:uploaded[0].name,mimeType:uploaded[0].mimeType,size:uploaded[0].size,url:uploaded[0].url};
+ insert('old-upload','message',{conversationId:'current',role:'user',content:'budget historical file',sourceIds:['source'],attachments:[descriptor]});insert('old-upload-answer','message',{conversationId:'current',role:'assistant',content:{summary:'LEGACY_ATTACHMENT_DERIVED_SECRET'},sourceIds:['source']});
+ globalThis.fetch=(async(_url,init)=>{const payload=JSON.stringify(JSON.parse(String(init?.body)).input);assert.ok(!payload.includes('LEGACY_ATTACHMENT_DERIVED_SECRET'));assert.ok(!payload.includes('HISTORICAL_ATTACHMENT_SECRET'));assert.ok(!payload.includes('input_file'));return modelResponse(reply);}) as typeof fetch;
+ await ask('owner','What budget?',false,['source'],'current');assert.equal((await conversationStore(environment.DB).search('owner','budget',{selectedSourceIds:['source']})).matches.some(m=>m.message.id==='old-upload'),false);
+ const current=await saveChatAttachments('owner','current',[new File(['CURRENT_EXPLICIT_ATTACHMENT'],'new.txt',{type:'text/plain'})]);globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.ok(body.input.at(-1).content.some((part:Data)=>part.type==='input_file'&&part.file_data.endsWith(btoa('CURRENT_EXPLICIT_ATTACHMENT'))));return modelResponse(reply);}) as typeof fetch;
+ const result=await ask('owner','',false,['source'],'current',{},current);const row=sqlite.prepare('SELECT data FROM records WHERE id=?').get(result.id);const saved=JSON.parse(String(row?.data));assert.equal(saved.unscopedContext,true);assert.deepEqual(saved.attachmentIds,[current[0].id]);assert.equal((await conversationStore(environment.DB).search('owner','Fixture answer',{selectedSourceIds:['source']})).matches.some(m=>m.message.id===result.id),false);
+});
+test('attachment history uses owner-scoped R2 objects and current binary limits do not consume the text context budget',async t=>{
+ const {insert}=fixture(t);insert('current','conversation',{title:'New chat',preview:'',messageCount:0});const uploads=await saveChatAttachments('owner','current',[new File(['ALLOWED_HISTORICAL_ATTACHMENT'],'one.txt',{type:'text/plain'})]);await conversationStore(environment.DB).append('owner','current','Read file',reply,{},uploads.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})));
+ globalThis.fetch=(async(_url,init)=>{assert.match(JSON.stringify(JSON.parse(String(init?.body)).input),new RegExp(btoa('ALLOWED_HISTORICAL_ATTACHMENT')));return modelResponse(reply);}) as typeof fetch;await ask('owner','Explain the file',false,undefined,'current');
+ const bytes=new Uint8Array(4*1024*1024+1);await assert.rejects(ask('owner','Oversized',false,undefined,'current',{},[{id:crypto.randomUUID(),name:'large.txt',mimeType:'text/plain',size:bytes.length,url:'/api/attachments/large',bytes}]),/4 MB/);
+});
+test('forgetting profile-derived messages cleans only their upload objects and retries failed R2 cleanup',async t=>{
+ const {insert,objects,sqlite}=fixture(t);insert('memory','memory',{title:'Profile',content:'Private'});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});const chats=conversationStore(environment.DB);
+ const selected=await saveChatAttachments('owner','current',[new File(['PROFILE_DERIVED_UPLOAD'],'derived.txt',{type:'text/plain'})]),unrelated=await saveChatAttachments('owner','current',[new File(['INDEPENDENT_UPLOAD'],'independent.txt',{type:'text/plain'})]);const descriptors=(items:typeof selected)=>items.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url}));await chats.append('owner','current','Profile question',reply,{memoryIds:['memory']},descriptors(selected));await chats.append('owner','current','Independent question',reply,{},descriptors(unrelated));
+ const originalDelete=environment.BUCKET.delete;environment.BUCKET.delete=async()=>{throw new Error('R2 temporarily unavailable');};await chats.forgetMemories('owner',['memory']);assert.equal(objects.size,2);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='attachment-cleanup'").get()?.count,1);assert.equal(await chats.attachment('owner',selected[0].id),null);assert.ok(await chats.attachment('owner',unrelated[0].id));
+ environment.BUCKET.delete=originalDelete;await drainChatAttachmentCleanups('owner');assert.equal(objects.size,1);assert.ok([...objects.keys()][0].endsWith(unrelated[0].id));assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='attachment-cleanup'").get()?.count,0);
+ await chats.remove('owner','current');assert.equal(objects.size,0);
+});
+
+
+test('late failure logging does not recreate forgotten task context or replace the request error',async t=>{
+ const {insert,sqlite}=fixture(t);insert('source','source',{title:'Private budget',content:'Sensitive fact',status:'ready',revision:1});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ globalThis.fetch=(async()=>{sqlite.prepare("DELETE FROM records WHERE kind IN ('source','task-capture','task-outcome')").run();throw new Error('Fixture transport interrupted');}) as typeof fetch;
+ await assert.rejects(ask('owner','Private objective',false,['source'],'current'),/Oron took too long/);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,0);
+});
+
+test('briefing prompts disable automatic public research while explicit owner web research remains available',async t=>{
+ const {insert}=fixture(t);insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ const calls:Data[]=[];globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));calls.push(body);return modelResponse(reply);}) as typeof fetch;
+ const privatePrompt='Today: summarize pending decisions '+JSON.stringify([{title:'Latest PRIVATE_PENDING_DECISION',notes:'Confidential saved item'}]);
+ const brief=await ask('owner',privatePrompt,false,undefined,'current',{allowAutoWeb:false});assert.equal(brief.route.web,false);assert.equal(calls.length,1);assert.equal(calls.at(0)?.tools,undefined);
+ calls.length=0;const research=await ask('owner','Find the latest public weather report',true,undefined,'current');assert.equal(research.route.web,true);assert.equal(calls.length,2);assert.equal(calls[0]!.tools[0].type,'web_search');assert.ok(!JSON.stringify(calls[0]).includes('PRIVATE_PENDING_DECISION'));
+});

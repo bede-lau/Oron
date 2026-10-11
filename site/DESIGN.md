@@ -4,56 +4,56 @@ Oron is a private, single-owner workspace for grounded chat, personal sources, r
 
 ## Design system
 
-The app uses vendored Coss/Base UI primitives with an Oron token layer. The active registry configuration is in [components.json](components.json:20); app-specific geometry is in [oron-coss.css](app/oron-coss.css:1), with the editorial palette and layout in [oron-editorial.css](app/oron-editorial.css:1). `globals.css` loads those layers after Tailwind and maps Coss semantic tokens and font variables. [globals.css](app/globals.css:1)
+The app uses vendored Coss/Base UI primitives with an Oron token layer. The active registry configuration is in [components.json](components.json:20); the workspace's surface, layout, and responsive rules live in [oron-workspace.css](app/oron-workspace.css:1), while [oron-coss.css](app/oron-coss.css:1) and [oron-editorial.css](app/oron-editorial.css:1) provide shared primitives and motion tokens. `globals.css` loads these layers after Tailwind. [globals.css](app/globals.css:1)
 
-Geist is locally served, preloaded before paint, and assigned to `--font-sans` and `--font-heading`. Body text is 14px by default; chat bubbles, controls, and prompt starters remain compact while mobile form controls move to 16px to prevent iOS zoom. [layout.tsx](app/layout.tsx:30) [globals.css](app/globals.css:9) [oron-coss.css](app/oron-coss.css:60)
+Geist is locally served, preloaded before paint, and assigned to `--font-sans` and `--font-heading`. The workspace sets 15px body text and 16px inputs and chat reading text for legibility. A room photograph remains behind the interface, but the shell is the only frosted layer: panels, cards, fields, chat bubbles, and the inbox use nearly opaque theme-aware surfaces. [layout.tsx](app/layout.tsx:30) [oron-workspace.css](app/oron-workspace.css:1)
 
-The non-chat pages use a neutral canvas and theme-aware navigation rail. Chat is a focused exception: it uses a photo backdrop, a centered frosted-glass window, and a persistent conversation list. Aurora, Tide, Citrus, and Slate remain persisted browser preferences for the other workspace surfaces. [oron-coss.css](app/oron-coss.css:250)
+All six sections share the same room-backed workspace frame, navigation, typography, spacing, and light/dark surfaces. Aurora, Tide, Citrus, and Slate remain persisted appearance preferences; they affect marks and focus accents, while animation timing remains tokenized separately. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
 ## Component map
 
 | Area | Current component composition | Source |
 | --- | --- | --- |
-| Shell and navigation | Coss `SidebarProvider`, `Sidebar`, menu primitives, Avatar, Alert, and Button; chat moves workspace navigation into its More menu | [oron-app.tsx](app/oron-app.tsx:521) |
-| Chat transcript | The supplied Message/Bubble/Attachment pattern, Coss Avatar, and a React Bits status mark | [oron-app.tsx](app/oron-app.tsx:874) |
-| Composer | Coss Form, InputGroup, Textarea, Popover, Checkbox, and Button | [oron-app.tsx](app/oron-app.tsx:902) |
-| Prompt discovery | Coss Popover plus Command, CommandInput, CommandList, Empty, and items | [oron-app.tsx](app/oron-app.tsx:855) |
+| Shell and navigation | Coss `SidebarProvider`, permanent `Sidebar`, menu primitives, Avatar, Alert, and Button; all six sections remain directly available | [oron-app.tsx](app/oron-app.tsx) |
+| Chat transcript | The supplied Message/Bubble/Attachment pattern, Coss Avatar, and a React Bits status mark | [oron-app.tsx](app/oron-app.tsx) |
+| Composer | Coss Form, InputGroup, Textarea, Popover, Checkbox, and Button | [oron-app.tsx](app/oron-app.tsx) |
+| Prompt discovery | Coss Popover plus Command, CommandInput, CommandList, Empty, and items | [oron-app.tsx](app/oron-app.tsx) |
 | Forms and cards | Coss Field, Input, Textarea, Form, Card, Select/Radio primitives, and Button | [oron-app.tsx](app/oron-app.tsx:1) |
 | Confirmation | A Coss AlertDialog-backed promise provider replaces browser confirmation dialogs | [oron-ui.tsx](app/oron-ui.tsx:26) |
 | Empty states | Coss Empty plus shaded, animated Lucide SVG icons | [oron-ui.tsx](app/oron-ui.tsx:10) |
 | Source browser | REUI Cascader grouped by provider; selection scrolls to and focuses the corresponding source row | [oron-source-browser.tsx](app/oron-source-browser.tsx:9) |
-| Memory view switch | Lazy-loaded React Bits RubberSegment, controlled by the Memory page | [oron-app.tsx](app/oron-app.tsx:1101) |
+| Memory view switch | Lazy-loaded React Bits RubberSegment, controlled by the Memory page | [oron-app.tsx](app/oron-app.tsx) |
 
 ## Pages
 
-- **Chat** is a centered, photo-backed glass window with a persistent saved-conversation list, an independently scrolling transcript, and a pinned composer. Selecting a row reopens that thread; New chat creates an independent thread; deletion removes only the selected chat after confirmation. The workspace menu preserves access to the other pages. On narrow screens, the conversation list opens as a drawer. The empty state offers eight compact starters; selecting one inserts text into the composer and focuses it without sending. [oron-app.tsx](app/oron-app.tsx:637) [oron-coss.css](app/oron-coss.css:250)
-- **Morning brief** uses a dated, on-demand overview with source/memory context and a generated reading state. It does not claim automated delivery. [oron-app.tsx](app/oron-app.tsx:952)
-- **Drafts** is a creation and review desk: a queue selects a field editor, and approval remains an explicit manual-handoff state. [oron-app.tsx](app/oron-app.tsx:1480)
-- **Memory** separates editable profile memory from compiled knowledge wiki through the RubberSegment switch. [oron-app.tsx](app/oron-app.tsx:1026) [oron-wiki.tsx](app/oron-wiki.tsx:1)
-- **Sources** provides source creation, connection/import controls, a provider-grouped REUI browser, and operational source rows. [oron-app.tsx](app/oron-app.tsx:1198) [oron-app.tsx](app/oron-app.tsx:1385)
-- **Settings** is a compact workbench with Appearance, Delivery, Connections, and Models groups. An ordinary footer shows the save action only while settings have unsaved changes. [oron-app.tsx](app/oron-app.tsx:2200)
+- **Chat** shares the workspace frame with the other sections, with a saved-conversation inbox, independently scrolling transcript, and pinned single-line composer. Selecting a row reopens that thread; New chat creates an independent thread; deletion removes only the selected chat after confirmation. At narrow widths, the inbox is a modal drawer: focus moves to its close control and stays inside while open. Escape or the scrim dismisses it and restores the inbox trigger; selecting a chat moves focus to the composer. Closing or selecting a chat clears its search. The empty state offers eight starters; selecting one inserts text into the composer and focuses it without sending. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
+- **Morning brief** uses a dated, on-demand overview with source/memory context and a generated reading state. It does not claim automated delivery. [oron-app.tsx](app/oron-app.tsx)
+- **Drafts** is a creation and review desk: a queue selects a field editor, and approval remains an explicit manual-handoff state. [oron-app.tsx](app/oron-app.tsx)
+- **Memory** separates editable profile memory from compiled knowledge wiki through the RubberSegment switch. [oron-app.tsx](app/oron-app.tsx) [oron-wiki.tsx](app/oron-wiki.tsx:1)
+- **Sources** provides source creation, connection/import controls, a provider-grouped REUI browser, and operational source rows. A bounded import column and wrapping status text keep the library heading and empty state clear at every width. [oron-app.tsx](app/oron-app.tsx)
+- **Settings** is a compact workbench with Appearance, Delivery, Connections, and Models groups. Its sticky save action appears only while settings have unsaved changes and clears the bottom dock on smaller screens. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
 ## Composer behavior
 
-The typing/deleting prompt hint runs only in a conversation with no messages. Populated chats show the static hint “Ask Oron anything…”. Animation pauses while the composer is focused, when the page is inactive, during loading or send, in a hidden tab, and whenever reduced motion is requested. The actual textarea remains empty and is labelled `Message Oron`; visually hidden help explains Enter and Shift+Enter behavior. [oron-app.tsx](app/oron-app.tsx:990) [oron-motion.tsx](app/oron-motion.tsx:52)
+The typing/deleting prompt hint runs only in a conversation with no messages. Populated chats show the static hint “Ask Oron anything…”. Animation pauses while the composer is focused, when the page is inactive, during loading or send, in a hidden tab, and whenever reduced motion is requested. The actual input remains empty and is labelled `Message Oron`; visually hidden help explains Enter to send. [oron-app.tsx](app/oron-app.tsx) [oron-motion.tsx](app/oron-motion.tsx)
 
-The field rests at 24px on desktop and 38px on mobile, then expands to 168px only as typed content wraps. Enter sends, Shift+Enter adds a line, and the send action is unavailable for blank content or while sending. [oron-app.tsx](app/oron-app.tsx:693) [oron-app.tsx](app/oron-app.tsx:774) [oron-app.tsx](app/oron-app.tsx:939)
+The composer is a single-line input between two 44px SVG icon controls: Add (+) and Send. Long messages scroll within the input without changing the composer height. The Add menu offers image and file pickers and connected-source selection. Pasting browser-provided image/file clipboard items attaches them; ordinary text paste stays unchanged. Pending previews appear in a horizontally scrolling strip above the input, with a remove action on each. Enter sends text and/or attachments; blank sends are unavailable. Both icon controls retain accessible names and hover titles. Pending files stay local until Send, survive thread changes, and are restored after a send failure. Local preview URLs are released when files are removed, sent, or the component unmounts. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
 ## Conversation storage
 
-Each conversation and its messages are owner-scoped records. Existing messages migrate atomically into “Earlier conversation” without truncation. Cursor pagination keeps older chats and messages accessible; the model reads only the current thread's latest messages. Telegram and brief requests retain a separate stable default stream. Deleting a conversation removes its messages while preserving sources and memory, and an answer that finishes after deletion cannot recreate it. [conversations.ts](lib/oron/conversations.ts:1)
+Each conversation and its messages are owner-scoped records. Existing messages migrate atomically into “Earlier conversation” without truncation. Cursor pagination keeps older chats and messages accessible; the model reads only the current thread's latest messages. Telegram and brief requests retain a separate stable default stream. Sent attachment metadata belongs to the user message, while bytes are stored in owner/conversation-scoped R2 objects and served through authenticated preview/download routes. Uploads support common image, PDF, text and Office formats, with limits of five files, 4 MB each, and 6 MB combined. Oron receives file/image contents for the current send and bounded recent attachments for follow-up context; uploaded content is untrusted evidence. Deleting a conversation removes its messages and attachment objects while preserving sources and memory, and an answer that finishes after deletion cannot recreate it. [conversations.ts](lib/oron/conversations.ts:1)
 
 ## Motion and accessibility
 
-Interaction timing is tokenized at 100ms press, 140ms hover, 160ms pop, and 220ms page entry. The sole page transition is a 4px/opacity GSAP settle using the entry token. Overlays use 200ms enter and 160ms exit timing. The mobile conversation drawer follows the same overlay timing, and reduced motion removes its transition. [oron-editorial.css](app/oron-editorial.css:15) [oron-motion.tsx](app/oron-motion.tsx:25) [oron-coss.css](app/oron-coss.css:445)
+Interaction timing is tokenized at 100ms press, 140ms hover, 160ms pop, and 220ms page entry. The sole page transition is a 4px/opacity GSAP settle using the entry token. Overlays use 200ms enter and 160ms exit timing. The small-screen chat inbox is exposed as a modal dialog, makes the transcript inert while open, traps keyboard focus, and restores it to the inbox trigger on dismissal; reduced motion removes its transition. [oron-editorial.css](app/oron-editorial.css) [oron-motion.tsx](app/oron-motion.tsx) [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
-Reduced motion is respected in every new motion path: page transition and prompt typing do not run, Coss slot transitions are removed, RubberSegment jumps directly to its target, and StatusMark uses a static/reduced representation. [oron-motion.tsx](app/oron-motion.tsx:30) [oron-coss.css](app/oron-coss.css:124) [RubberSegment.tsx](components/react-bits/RubberSegment.tsx:114) [StatusMark.tsx](components/react-bits/StatusMark.tsx:66)
+Reduced motion is respected in every new motion path: page transition and prompt typing do not run, Coss slot transitions are removed, RubberSegment jumps directly to its target, and StatusMark uses a static/reduced representation. [oron-motion.tsx](app/oron-motion.tsx) [oron-coss.css](app/oron-coss.css) [RubberSegment.tsx](components/react-bits/RubberSegment.tsx:114) [StatusMark.tsx](components/react-bits/StatusMark.tsx:66)
 
-The shell retains a skip link, navigation announces the active route with `aria-current`, page changes move programmatic focus to the active heading, errors use a semantic Alert, and the loading answer has a polite status label. [oron-app.tsx](app/oron-app.tsx:522) [oron-app.tsx](app/oron-app.tsx:454) [oron-app.tsx](app/oron-app.tsx:575) [oron-app.tsx](app/oron-app.tsx:885)
+The shell retains a skip link, navigation announces the active route with `aria-current`, page changes move programmatic focus to the active heading, errors use a semantic Alert, and the loading answer has a polite status label. [oron-app.tsx](app/oron-app.tsx)
 
 ## Responsive rules
 
-Other workspace pages use a 192px fixed rail on desktop and a floating bottom dock below 900px. Chat hides that rail and opens the workspace menu from its header; at 640px and below, the glass window fills the available screen and its conversation list becomes a slide-in drawer. Mobile controls preserve touch-sized hit areas and the safe area. [oron-coss.css](app/oron-coss.css:97) [oron-coss.css](app/oron-coss.css:430)
+The six-section workspace has a permanent 220px rail above 1100px and a floating bottom dock at or below 1100px. Each view fills the available frame dynamically, preserving the safe area and touch-sized controls. At 760px and below, Chat changes only its inbox into a slide-in drawer while navigation remains in the dock. Sources collapses to one column at 980px; the other page workbenches collapse at 800px. Outer gutters reduce again at 480px, and short viewports at or below 600px reduce composer padding. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
 ## Data visualisation
 

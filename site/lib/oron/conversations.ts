@@ -1,6 +1,8 @@
 /** Owner-scoped conversation storage. Existing single-stream messages are retained. */
+import type { ChatAttachment } from "./attachment-types";
+import { normalizePlainText } from "./format.ts";
 export type Conversation = { id: string; title: string; preview: string; messageCount: number; createdAt: number; updatedAt: number };
-type Message = { id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
+export type Message = { attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[]; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 type Cursor = { time: number; id: string };
 const decode = <T>(row: Row): T => ({ ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at });
@@ -14,6 +16,45 @@ function cursor(value?: string | null): Cursor | null {
   } catch { throw new TypeError("The history cursor is invalid."); }
 }
 export const conversationTitle = (message: string) => message.replace(/\s+/g, " ").trim().slice(0, 80) || "New chat";
+
+function flattenAssistantReply(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const reply = value as Record<string, unknown>;
+  if (typeof reply.summary !== "string") return null;
+
+  const parts: string[] = [reply.summary];
+  if (Array.isArray(reply.sections)) {
+    for (const section of reply.sections) {
+      if (!section || typeof section !== "object" || Array.isArray(section)) continue;
+      const record = section as Record<string, unknown>;
+      if (typeof record.title === "string") parts.push(record.title);
+      if (Array.isArray(record.items)) parts.push(...record.items.filter((item): item is string => typeof item === "string"));
+    }
+  }
+  if (Array.isArray(reply.sources)) {
+    for (const source of reply.sources) {
+      if (!source || typeof source !== "object" || Array.isArray(source)) continue;
+      const record = source as Record<string, unknown>;
+      if (typeof record.title === "string") parts.push(record.title);
+      if (typeof record.url === "string") parts.push(record.url);
+    }
+  }
+  if (typeof reply.followUp === "string") parts.push(reply.followUp);
+  return parts.map(normalizePlainText).filter(Boolean).join("\n");
+}
+
+function searchContent(message: Message): string {
+  if (message.role === "assistant") {
+    let content = message.content;
+    if (typeof content === "string") {
+      const encoded = content;
+      try { content = JSON.parse(encoded) as unknown; } catch { return encoded; }
+    }
+    const flattened = flattenAssistantReply(content);
+    if (flattened !== null) return flattened;
+  }
+  return typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+}
 
 export function conversationStore(database: D1Database) {
   async function get(owner: string, id: string) {
@@ -59,27 +100,39 @@ export function conversationStore(database: D1Database) {
     if (!conversation) return null;
     const boundary = cursor(before);
     const count = Math.max(1, Math.min(limit, 100));
-    const statement = database.prepare(`SELECT * FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=?
+    const statement = database.prepare(`SELECT m.id,m.created_at,m.updated_at,CASE WHEN json_type(m.data,'$.unscopedContext') IS NULL AND EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND json_extract(earlier.data,'$.conversationId')=json_extract(m.data,'$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0) THEN json_set(m.data,'$.unscopedContext',json('true')) ELSE m.data END AS data FROM records m WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=?
       ${boundary ? "AND (created_at<? OR (created_at=? AND id<?))" : ""} ORDER BY created_at DESC,id DESC LIMIT ?`);
     const rows = (await (boundary ? statement.bind(owner, id, boundary.time, boundary.time, boundary.id, count + 1) : statement.bind(owner, id, count + 1)).all<Row>()).results || [];
     const visible = rows.slice(0, count);
     const oldest = visible.at(-1);
     return { conversation, messages: visible.reverse().map(row => decode<Message>(row)), olderCursor: rows.length > count && oldest ? encodeCursor(oldest.created_at, oldest.id) : null };
   }
-  async function append(owner: string, id: string, prompt: string, reply: unknown, details: Record<string, unknown> = {}) {
+  async function append(owner: string, id: string, prompt: string, reply: unknown, details: Record<string, unknown> = {}, attachments: ChatAttachment[] = []) {
     const now = Date.now();
     const userId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
     const preview = typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
+    const sourceRevisions = JSON.stringify(details.sourceRevisions || []);
+    const memoryIds = JSON.stringify(details.memoryIds || []), wikiIds = JSON.stringify(details.wikiIds || []);
+    // The same transaction that appends checks source existence, access, revision and expiry.
+    const provenanceGuard = `AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
+      ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
+      WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
+      OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
+      OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
+      OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))`;
+    const provenanceBindings=[sourceRevisions,owner,Date.now(),memoryIds,owner,wikiIds,owner];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
-      SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=?`)
-      .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id);
+      SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}`)
+      .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings);
     const results = await database.batch([
       database.prepare(`UPDATE records SET data=json_set(data,'$.title',CASE WHEN json_extract(data,'$.title')='New chat' THEN ? ELSE json_extract(data,'$.title') END,
-        '$.preview',?,'$.messageCount',COALESCE(json_extract(data,'$.messageCount'),0)+2),updated_at=MAX(updated_at+2,?) WHERE owner=? AND kind='conversation' AND id=?`)
-        .bind(conversationTitle(prompt), preview, now + 1, owner, id),
-      insert(userId, { role: "user", content: prompt, conversationId: id }, 1),
-      insert(assistantId, { ...details, role: "assistant", content: reply, conversationId: id }, 0),
+        '$.preview',?,'$.messageCount',COALESCE(json_extract(data,'$.messageCount'),0)+2),updated_at=MAX(updated_at+2,?) WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}`)
+        .bind(conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings),
+      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id }, 1),
+      insert(assistantId, { ...details, sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0, role: "assistant", content: reply, conversationId: id }, 0),
     ]);
     if (!results[0].meta.changes) return null; // Deletion during a model call cannot recreate a chat.
     const [conversation, saved] = await Promise.all([
@@ -90,11 +143,96 @@ export function conversationStore(database: D1Database) {
   }
   async function remove(owner: string, id: string) {
     if (!await get(owner, id)) return false;
-    await database.batch([
+    const cleanupId = crypto.randomUUID();
+    const now = Date.now();
+    const statements = [
       database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id),
-    ]);
+    ];
+    statements.unshift(database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(cleanupId, owner, "attachment-cleanup", JSON.stringify({ conversationId: id }), now, now));
+    await database.batch(statements);
+    try {
+      const {deleteConversationAttachments}=await import("./attachments");
+      await deleteConversationAttachments(owner, id);
+      await database.prepare("DELETE FROM records WHERE owner=? AND kind='attachment-cleanup' AND id=?").bind(owner, cleanupId).run();
+    } catch { /* The queued tombstone retries on a future authenticated state read. */ }
     return true;
   }
-  return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove };
+  async function attachment(owner:string,attachmentId:string){
+    const row=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='message' AND EXISTS (SELECT 1 FROM json_each(records.data,'$.attachments') WHERE json_extract(json_each.value,'$.id')=?) LIMIT 1").bind(owner,attachmentId).first<Row>();
+    if(!row)return null;const message=decode<Message>(row);const found=message.attachments?.find(item=>item.id===attachmentId);
+    return found?{conversationId:message.conversationId,attachment:found}:null;
+  }
+  /** Searches the full persisted message bodies, including old cursor pages. */
+  async function search(owner: string, query: string, options: { selectedSourceIds?: string[]; excludeConversationId?: string; limit?: number } = {}) {
+    if (typeof query !== "string" || !query.trim() || query.length > 500) throw new TypeError("Search must contain 1 to 500 characters.");
+    await ensureLegacy(owner);
+    const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0, 12);
+    if (!terms.length) return { matches: [] };
+    const escape = (term: string) => term.replace(/[\\%_]/g, ch => "\\" + ch);
+    const strict = options.selectedSourceIds !== undefined;
+    const rows = (await database.prepare(`SELECT m.* FROM records m
+      WHERE m.owner=? AND m.kind='message'
+      AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=json_extract(m.data,'$.conversationId'))
+      AND (${terms.map(() => "lower(json_extract(m.data,'$.content')) LIKE ? ESCAPE '\\'").join(" OR ")})
+      ${options.excludeConversationId ? "AND json_extract(m.data,'$.conversationId')<>?" : ""}
+      ${strict ? `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND json_extract(earlier.data,'$.conversationId')=json_extract(m.data,'$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0)) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(json_array_length(json_extract(m.data,'$.attachments')),0)=0 AND COALESCE(json_array_length(json_extract(m.data,'$.attachmentIds')),0)=0 AND json_array_length(json_extract(m.data,'$.sourceIds'))>0 AND NOT EXISTS
+        (SELECT 1 FROM json_each(m.data,'$.sourceIds') ref WHERE ref.value NOT IN (SELECT value FROM json_each(?)))` : ""}
+      ORDER BY created_at DESC,id DESC LIMIT 200`)
+      .bind(owner, ...terms.map(term => "%" + escape(term) + "%"), ...(options.excludeConversationId ? [options.excludeConversationId] : []), ...(strict ? [JSON.stringify(options.selectedSourceIds)] : []))
+      .all<Row>()).results || [];
+    const ranked = rows.map(row => {
+      const message = decode<Message>(row);
+      const content = searchContent(message);
+      const normalized = content.toLowerCase();
+      return { message, content, score: terms.reduce((score, term) => score + (normalized.includes(term) ? 1 : 0), 0) + (normalized.includes(query.toLowerCase()) ? 3 : 0) };
+    }).filter(item => item.score > 0).sort((a, b) => b.score - a.score || b.message.createdAt - a.message.createdAt).slice(0, Math.max(1, Math.min(options.limit || 12, 50)));
+    const matches = [];
+    for (const item of ranked) {
+      const conversation = await get(owner, item.message.conversationId);
+      if (conversation) {const lower=item.content.toLowerCase();const phrase=lower.indexOf(query.toLowerCase());const hit=phrase>=0?phrase:Math.min(...terms.map(term=>lower.indexOf(term)).filter(index=>index>=0));const start=Math.max(0,Number.isFinite(hit)?hit-120:0);matches.push({ message: item.message, conversation, snippet: (start?'…':'')+item.content.slice(start,start+1200) });}
+    }
+    return { matches };
+  }
+  function attachmentCleanupJobs(rows:Row[]){
+    return rows.flatMap(row=>{const message=decode<Message>(row);if(!message.attachments?.length)return [];return [{id:crypto.randomUUID(),conversationId:message.conversationId,attachments:message.attachments}];});
+  }
+  function cleanupStatements(owner:string,jobs:ReturnType<typeof attachmentCleanupJobs>){return jobs.map(job=>database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'attachment-cleanup',?,?,?)").bind(job.id,owner,JSON.stringify({conversationId:job.conversationId,ids:job.attachments.map(a=>a.id)}),Date.now(),Date.now()));}
+  async function flushAttachmentJobs(owner:string,jobs:ReturnType<typeof attachmentCleanupJobs>){
+    if(!jobs.length)return;
+    try{const {deleteChatAttachments}=await import('./attachments');for(const job of jobs){try{await deleteChatAttachments(owner,job.attachments,job.conversationId);await database.prepare("DELETE FROM records WHERE owner=? AND kind='attachment-cleanup' AND id=?").bind(owner,job.id).run();}catch{/* Persisted tombstone is retried on authenticated state reads. */}}}catch{/* Storage runtime unavailable: keep cleanup tombstones. */}
+  }
+  async function forgetSources(owner: string, sourceIds: string[]) {
+    if (!sourceIds.length) return { deletedMessages: 0 };
+    const dependent = `owner=? AND kind='message' AND (
+      json_type(data,'$.sourceIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceIds') ref WHERE ref.value IN (SELECT value FROM json_each(?)))
+      OR EXISTS (SELECT 1 FROM json_each(data,'$.contextSourceIds') ref WHERE ref.value IN (SELECT value FROM json_each(?)))
+      OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceRevisions') ref WHERE json_extract(ref.value,'$.id') IN (SELECT value FROM json_each(?))))`;
+    const ids = JSON.stringify(sourceIds);
+    const erasedRows=(await database.prepare(`SELECT * FROM records WHERE ${dependent}`).bind(owner,ids,ids,ids).all<Row>()).results||[];
+    const cleanupJobs=attachmentCleanupJobs(erasedRows);
+    const results = await database.batch([
+      database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=?
+        WHERE owner=? AND kind='conversation' AND id IN (SELECT json_extract(data,'$.conversationId') FROM records WHERE ${dependent})`).bind(Date.now(),owner,owner,ids,ids,ids),
+      database.prepare(`DELETE FROM records WHERE ${dependent}`).bind(owner,ids,ids,ids),
+      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND json_extract(m.data,'$.conversationId')=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs)
+    ]);
+    await flushAttachmentJobs(owner,cleanupJobs);
+    return {deletedMessages:results[1].meta.changes};
+  }
+  async function forgetDerived(owner:string,ids:string[],field:'memoryIds'|'wikiIds') {
+    if(!ids.length)return {deletedMessages:0};
+    const refs=JSON.stringify(ids);
+    const dependency=`owner=? AND kind='message' AND (json_type(data,'$.${field}') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.${field}') ref WHERE ref.value IN (SELECT value FROM json_each(?))))`;
+    const erasedRows=(await database.prepare(`SELECT * FROM records WHERE ${dependency}`).bind(owner,refs).all<Row>()).results||[];
+    const cleanupJobs=attachmentCleanupJobs(erasedRows);
+    const result=await database.batch([
+      database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT json_extract(data,'$.conversationId') FROM records WHERE ${dependency})`).bind(Date.now(),owner,owner,refs),
+      database.prepare(`DELETE FROM records WHERE ${dependency}`).bind(owner,refs),
+      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND json_extract(m.data,'$.conversationId')=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs)
+    ]);await flushAttachmentJobs(owner,cleanupJobs);return {deletedMessages:result[1].meta.changes};
+  }
+  const forgetMemories=(owner:string,ids:string[])=>forgetDerived(owner,ids,'memoryIds');
+  const forgetWiki=(owner:string,ids:string[])=>forgetDerived(owner,ids,'wikiIds');
+  return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove, search, forgetSources, forgetMemories, forgetWiki, attachment };
 }

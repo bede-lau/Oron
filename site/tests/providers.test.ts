@@ -20,7 +20,7 @@ function json(value: unknown, status = 200, headers: HeadersInit = {}): Response
   });
 }
 
-async function expectReject<T extends Error>(fn: () => Promise<unknown>, errorType: new (...args: any[]) => T): Promise<T> {
+async function expectReject<T extends Error>(fn: () => Promise<unknown>, errorType: new (...args: never[]) => T): Promise<T> {
   try {
     await fn();
   } catch (error) {
@@ -65,7 +65,7 @@ async function testNotionSearchAndBoundedBlockRead(): Promise<void> {
     throw new Error(`Unexpected request ${url}`);
   });
 
-  const notion = new NotionClient("notion-secret", { fetcher });
+  const notion = new NotionClient("notion-secret", { fetcher, maxPages: 2 });
   const results = await notion.search("Project Notes");
   assert.equal(results[0].title, "Project Notes");
   assert.equal(results[0].url, "https://www.notion.so/12345678123456781234567812345678");
@@ -180,7 +180,7 @@ async function testDriveListAndPlaintextExport(): Promise<void> {
     }
     throw new Error(`Unexpected request ${url}`);
   });
-  const google = new GoogleClient("drive-token", { fetcher });
+  const google = new GoogleClient("drive-token", { fetcher, maxPages: 1 });
   const list = await google.listDrive();
   assert.equal(list.length, 1);
   assert.equal(list[0].metadata.partial, true);

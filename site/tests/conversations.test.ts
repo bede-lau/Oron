@@ -73,6 +73,65 @@ test('first prompt names the chat once and appends keep stable chronological ord
   assert.equal(conversationTitle('a'.repeat(100)).length, 80);
 });
 
+test('history search shows readable structured assistant replies and preserves user JSON text', async t => {
+  const { chats } = fixture(t);
+  const chat = await chats.create('owner');
+  const reply = {
+    summary: 'Use **the north entrance**.',
+    sections: [{ title: 'Before you go', items: ['Check the _perimeter seal_.'] }],
+    sources: [{ title: 'Building access guide', url: 'https://example.com/access' }],
+    followUp: 'Ask facilities about the spare key.',
+  };
+  await chats.append('owner', chat.id, 'How do I enter?', reply);
+
+  const sectionMatch = await chats.search('owner', 'perimeter seal');
+  assert.equal(sectionMatch.matches.length, 1);
+  assert.match(sectionMatch.matches[0].snippet, /Use the north entrance\./);
+  assert.match(sectionMatch.matches[0].snippet, /Before you go/);
+  assert.match(sectionMatch.matches[0].snippet, /Check the perimeter seal\./);
+  assert.match(sectionMatch.matches[0].snippet, /Ask facilities about the spare key\./);
+  assert.match(sectionMatch.matches[0].snippet, /Building access guide/);
+  assert.doesNotMatch(sectionMatch.matches[0].snippet, /"(?:summary|sections|sources|followUp)"/);
+  assert.doesNotMatch(sectionMatch.matches[0].snippet, /\*\*/);
+
+  const userJson = '{"summary":"keep these literal keys"}';
+  await chats.append('owner', chat.id, userJson, { summary: 'Acknowledged.' });
+  const userMatch = await chats.search('owner', 'literal keys');
+  assert.equal(userMatch.matches.length, 1);
+  assert.equal(userMatch.matches[0].snippet, userJson);
+});
+
+test('history search keeps long and serialized assistant reply text without wrapper-only matches', async t => {
+  const { chats } = fixture(t);
+  const chat = await chats.create('owner');
+  await chats.append('owner', chat.id, 'Find the old procedure.', {
+    summary: `${'Previously documented guidance. '.repeat(18)}Needle beyond the old display limit.`,
+    sections: [{ title: 'Old process', items: ['Check the archive ledger.'] }],
+    sources: [{ title: 'Archive handbook', url: 'https://example.com/archive' }],
+    followUp: null,
+  });
+  const longMatch = await chats.search('owner', 'needle');
+  assert.equal(longMatch.matches.length, 1);
+  assert.match(longMatch.matches[0].snippet, /Needle beyond the old display limit/);
+  assert.doesNotMatch(longMatch.matches[0].snippet, /"summary"/);
+
+  const serializedReply = JSON.stringify({
+    summary: 'Use the serialized landmark.',
+    sections: [{ title: 'Finding it', items: ['Turn beside the stone arch.'] }],
+    sources: [{ title: 'Route notes', url: 'https://example.com/route' }],
+    followUp: 'Confirm the gate is open.',
+  });
+  await chats.append('owner', chat.id, 'Find the alternate procedure.', serializedReply);
+  const serializedMatch = await chats.search('owner', 'serialized landmark');
+  assert.equal(serializedMatch.matches.length, 1);
+  assert.match(serializedMatch.matches[0].snippet, /Use the serialized landmark\./);
+  assert.match(serializedMatch.matches[0].snippet, /Turn beside the stone arch\./);
+  assert.doesNotMatch(serializedMatch.matches[0].snippet, /"(?:summary|sections|sources|followUp)"/);
+
+  const wrapperOnly = await chats.search('owner', 'sections');
+  assert.equal(wrapperOnly.matches.length, 0);
+});
+
 test('all older messages remain accessible across cursor pages without duplication', async t => {
   const { chats } = fixture(t);
   const chat = await chats.create('owner');
