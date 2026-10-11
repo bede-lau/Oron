@@ -254,7 +254,7 @@ body { background: var(--background); }
 .notification-stack {
   position: fixed;
   z-index: 80;
-  top: max(84px, calc(env(safe-area-inset-top, 0px) + 84px));
+  top: max(96px, calc(env(safe-area-inset-top, 0px) + 96px));
   right: max(12px, env(safe-area-inset-right, 0px));
   left: auto;
   width: min(360px, calc(100vw - 24px));
