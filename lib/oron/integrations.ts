@@ -1,7 +1,7 @@
 import { GitHubApiError, GitHubClient } from "./github";
 import { googleToken } from "./google";
 import { ProviderApiError, GoogleClient, NotionClient } from "./providers";
-import { settings, list, unseal } from "./store";
+import { settings, list, unseal, runtime } from "./store";
 import { HttpError } from "./auth";
 import { checkBotConnection } from "./telegram";
 import { invalidateProviderSources } from "./sources";
@@ -85,7 +85,7 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
     jobs.push(Promise.resolve({ provider: "google", status: "not_connected", detail: sources.some((source) => source.provider === "gmail" || source.provider === "drive") ? "Reconnect Google to verify Gmail, Drive and Calendar access." : "Connect Google to use Gmail and Drive." }));
   }
 
-  if (config.telegramToken) {
+  if (config.telegramToken || runtime().TELEGRAM_BOT_TOKEN) {
     jobs.push(check("telegram", async () => {
       const result = await checkBotConnection(owner);
       return result.linked ? `Bot token works${result.username ? ` (@${result.username})` : ""}; your Telegram account is linked.` : `Bot token works${result.username ? ` (@${result.username})` : ""}; link your Telegram account to use it.`;

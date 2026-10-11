@@ -68,13 +68,15 @@ class D1Fixture {
 }
 
 const telegramCalls: { method: string; payload: Record<string, unknown> }[] = [];
-let telegramMode: 'success' | 'reject' | 'network' = 'success';
+let telegramMode: 'success' | 'reject' | 'network' | 'unauthorized' = 'success';
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   const method = url.pathname.split('/').at(-1) || '';
   const payload = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
   if (url.hostname === 'api.telegram.org') {
     telegramCalls.push({ method, payload });
+    if (telegramMode === 'unauthorized' && method !== 'sendMessage') return Response.json({ ok: false, description: 'PRIVATE_TELEGRAM_DESCRIPTION' }, {status:401});
+    if (method === 'getUpdates') return Response.json({ ok: true, result: [] });
     if (method === 'sendMessage' && telegramMode === 'network') throw new Error('connection reset after request');
     if (method === 'sendMessage' && telegramMode === 'reject') return Response.json({ ok: false, description: 'temporary rejection' });
     return Response.json({ ok: true, result: method === 'getMe' ? { username: 'oron_test_bot' } : { message_id: telegramCalls.length } });
@@ -86,6 +88,8 @@ const { keyGet, keySet, put, get, saveSettings } = await import('../lib/oron/sto
 const { getBriefStatus, setBriefPreferences, tickScheduled } = await import('../lib/oron/scheduling.ts');
 const { createFollowup, listFollowups, snoozeFollowup, dismissFollowup, stopFollowup, checkDueWatches, deliverDueFollowups } = await import('../lib/oron/followups.ts');
 const { serviceAccessEnabled } = await import('../lib/oron/service-capability.ts');
+const { serviceTick } = await import('../lib/oron/service.ts');
+const { checkIntegrations } = await import('../lib/oron/integrations.ts');
 const now = Date.parse('2026-10-11T12:00:00.000Z');
 const owner = 'test-owner';
 const reply = { summary: 'Today is ready.', sections: [], sources: [], followUp: null };
@@ -242,5 +246,43 @@ test('follow-up controls persist, and source watches notify only on content chan
     assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 2);
     assert.equal((await stopFollowup(owner, watch.id))?.status, 'stopped');
     assert.ok((await listFollowups(owner)).some((item) => item.id === followup.id));
+  } finally { fake.close(); }
+});
+
+
+test('runtime Telegram tokens are verified and valid tokens awaiting pairing report the link step', async () => {
+  const fake = await fixture();
+  try {
+    await saveSettings(owner, {});
+    const unlinked = (await checkIntegrations(owner)).integrations.find(result => result.provider === 'telegram');
+    assert.equal(unlinked?.status, 'connected');
+    assert.match(unlinked?.detail || '', /Bot token works.*link your Telegram account/);
+    assert.deepEqual(telegramCalls.map(call => call.method), ['getMe']);
+    await saveSettings(owner, {telegramChatId:'private-chat',telegramUserId:'private-user'});
+    const linked = (await checkIntegrations(owner)).integrations.find(result => result.provider === 'telegram');
+    assert.match(linked?.detail || '', /your Telegram account is linked/);
+    telegramMode = 'unauthorized';
+    const rejected = (await checkIntegrations(owner)).integrations.find(result => result.provider === 'telegram');
+    assert.equal(rejected?.status, 'needs_attention');
+    assert.equal(rejected?.detail, 'Could not verify the Telegram bot token.');
+    assert.ok(!JSON.stringify(rejected).includes('PRIVATE_TELEGRAM_DESCRIPTION'));
+  } finally { fake.close(); }
+});
+
+test('service Telegram diagnostics expose authored errors and keep unknown failures private', async () => {
+  const fake = await fixture();
+  try {
+    telegramMode = 'unauthorized';
+    const rejected = await serviceTick(owner);
+    assert.deepEqual(rejected.telegram, {status:502,error:'Telegram could not complete that request. Check the bot token and connection.'});
+    assert.ok(!JSON.stringify(rejected).includes('PRIVATE_TELEGRAM_DESCRIPTION'));
+    telegramMode = 'success';
+    runtimeEnv.DB = {prepare(sql:string){if(sql.startsWith('UPDATE telegram_updates'))throw new Error('PRIVATE_INTERNAL_ERROR');return fake.prepare(sql);},batch:(statements:D1Statement[])=>fake.batch(statements)} as unknown as D1Database;
+    const unknown = await serviceTick(owner);
+    assert.deepEqual(unknown.telegram, {error:'Telegram needs attention in Settings.'});
+    assert.ok(!JSON.stringify(unknown).includes('PRIVATE_INTERNAL_ERROR'));
+    runtimeEnv.DB = fake as unknown as D1Database;
+    const success = await serviceTick(owner);
+    assert.deepEqual(success.telegram, {processed:0,received:0,accepted:0});
   } finally { fake.close(); }
 });
