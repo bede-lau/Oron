@@ -13,3 +13,9 @@
 - The outer repository's `origin` is GitHub (`bede-lau/Oron`). Push the outer repository there.
 - The nested `site/` checkout's `origin` is the ChatGPT Sites source repository. Push app-source commits from inside `site/`; never push the outer repository to that remote.
 - Keep `.env*`, `.dev.vars*`, API keys, Telegram bot tokens, and other credentials out of Git. Use private local environment files or private Site environment settings.
+
+## Verify connections before reporting completion
+
+- Follow `CONNECTION_SETUP.md`. A Google client ID, Notion token identity or Telegram bot-token check alone does not prove usable account access.
+- Verify Google service reads, a deliberately shared Notion page import, and Telegram account pairing plus a functional smoke test. Report pending authorization or credential steps explicitly.
+- Local preview and the published Site use separate databases. Matching source code does not automatically share connection settings; use the canonical live Site for production setup.
