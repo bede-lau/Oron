@@ -1,0 +1,294 @@
+/* Obsidian import and revision-conflict controls inside the knowledge wiki. */
+.editorial-wiki .vault-import-card {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  align-items: start;
+  gap: 24px;
+  padding: 24px;
+}
+
+.vault-import-intro {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.vault-import-intro > div,
+.vault-import-controls,
+.vault-import-card .field,
+.vault-conflict-summary,
+.vault-conflict-summary > div {
+  min-width: 0;
+}
+
+.vault-import-icon {
+  display: grid;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--foreground);
+}
+
+.vault-import-card h3,
+.vault-conflicts h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 550;
+}
+
+.vault-import-card p,
+.vault-conflicts-heading p {
+  margin: 6px 0 0;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.vault-import-controls {
+  display: grid;
+  gap: 12px;
+}
+
+.vault-import-card .field {
+  display: grid;
+  gap: 7px;
+}
+
+.vault-import-card .field-hint {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.vault-import-card [data-slot="input-control"] {
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.vault-import-card input[type="file"] {
+  min-height: 42px;
+  padding: 4px;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow: hidden;
+}
+
+.vault-import-card input[type="file"]::file-selector-button {
+  min-height: 40px;
+  margin-inline-end: 10px;
+  padding: 0 10px;
+  border: 1px solid var(--border-control);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.vault-import-card input[type="file"]:focus-visible::file-selector-button {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.vault-import-actions {
+  display: grid;
+  gap: 4px;
+}
+
+.vault-import-actions .button-row {
+  align-items: center;
+  margin-top: 0;
+}
+
+.vault-import-actions .button-row > button,
+.vault-conflict-actions > button {
+  min-height: 44px;
+}
+
+.vault-selection-status {
+  min-height: 20px;
+  overflow-wrap: anywhere;
+  font-size: 12px !important;
+}
+
+.vault-import-actions .vault-clear-button {
+  min-width: 44px;
+  color: var(--text-3);
+}
+
+.vault-conflicts {
+  display: grid;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.vault-conflicts-heading {
+  margin-bottom: 2px;
+}
+
+.vault-conflicts h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vault-conflicts h3 span {
+  display: inline-grid;
+  min-width: 24px;
+  height: 24px;
+  place-items: center;
+  padding-inline: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.vault-conflict-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 18px;
+}
+
+.vault-conflict-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 0.8fr);
+  align-items: start;
+  gap: 14px;
+}
+
+.vault-conflict-summary h4,
+.vault-conflict-summary p {
+  margin: 0;
+}
+
+.vault-conflict-summary h4 {
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.45;
+  font-weight: 550;
+}
+
+.vault-conflict-summary .vault-conflict-path {
+  margin-top: 3px;
+  color: var(--text-4);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.vault-conflict-summary > p {
+  padding: 9px 11px;
+  border-inline-start: 3px solid var(--border-strong);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.vault-conflict-card details {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.vault-conflict-card summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  list-style: none;
+}
+
+.vault-conflict-card summary::-webkit-details-marker {
+  display: none;
+}
+
+.vault-conflict-card summary:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.vault-conflict-card summary svg {
+  flex: 0 0 auto;
+  transition: transform 150ms ease;
+}
+
+.vault-conflict-card details[open] summary svg {
+  transform: rotate(90deg);
+}
+
+.vault-conflict-card pre {
+  max-height: 220px;
+  margin: 0 0 12px;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.vault-conflict-actions {
+  margin-top: 0;
+}
+
+@media (max-width: 720px) {
+  .editorial-wiki .vault-import-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  .vault-conflict-summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+}
+
+@media (max-width: 480px) {
+  .editorial-wiki .vault-import-card,
+  .vault-conflict-card {
+    padding: 16px;
+  }
+
+  .vault-import-actions .button-row,
+  .vault-conflict-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .vault-import-actions .button-row > button,
+  .vault-conflict-actions > button {
+    width: 100%;
+    white-space: normal;
+  }
+
+  .vault-import-card input[type="file"] {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vault-conflict-card summary svg {
+    transition: none;
+  }
+}

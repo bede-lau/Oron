@@ -18,6 +18,7 @@ import {
   BookOpen,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   Clock3,
@@ -1416,11 +1417,74 @@ function Brief({
   const [quietStart, setQuietStart] = useState(state.brief?.quietHours?.start || state.settings.quietHours?.start || "22:00");
   const [quietEnd, setQuietEnd] = useState(state.brief?.quietHours?.end || state.settings.quietHours?.end || "07:00");
   const [savingSchedule, setSavingSchedule] = useState(false);
-  const [followups, setFollowups] = useState<FollowUp[]>(state.followups || []);
-  const [busyFollowUp, setBusyFollowUp] = useState<string | null>(null);
-  const [followUpNotice, setFollowUpNotice] = useState("");
+  const [scheduleNotice, setScheduleNotice] = useState("");
+  const [scheduleErrors, setScheduleErrors] = useState<{ timeZone?: string; briefTime?: string; quietStart?: string; quietEnd?: string }>({});
+  const [quietHoursOpen, setQuietHoursOpen] = useState(false);
+  const briefTimeInputRef = useRef<HTMLInputElement>(null);
+  const timeZoneInputRef = useRef<HTMLInputElement>(null);
+  const quietStartInputRef = useRef<HTMLInputElement>(null);
+  const quietEndInputRef = useRef<HTMLInputElement>(null);
+  const quietFieldToFocusRef = useRef<"start" | "end" | null>(null);
+  const saveScheduleButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreSaveScheduleFocusRef = useRef(false);
+  useEffect(() => {
+    if (quietHoursOpen && quietFieldToFocusRef.current) {
+      (quietFieldToFocusRef.current === "start" ? quietStartInputRef : quietEndInputRef).current?.focus();
+      quietFieldToFocusRef.current = null;
+    }
+  }, [quietHoursOpen]);
+  useEffect(() => {
+    if (!savingSchedule && restoreSaveScheduleFocusRef.current) {
+      restoreSaveScheduleFocusRef.current = false;
+      if (document.activeElement === document.body) saveScheduleButtonRef.current?.focus();
+    }
+  }, [savingSchedule]);
+  const savedTimeZone = state.brief?.timeZone || state.settings.timeZone || "Europe/London";
+  const safeSavedTimeZone = (() => {
+    try {
+      new Intl.DateTimeFormat("en-GB", { timeZone: savedTimeZone }).format();
+      return savedTimeZone;
+    } catch {
+      return "Europe/London";
+    }
+  })();
   const saveSchedule = async (event: FormEvent) => {
     event.preventDefault();
+    if (savingSchedule) return;
+    restoreSaveScheduleFocusRef.current = document.activeElement === saveScheduleButtonRef.current;
+    const errors: typeof scheduleErrors = {};
+    try {
+      new Intl.DateTimeFormat("en-GB", { timeZone: timeZone.trim() }).format();
+    } catch {
+      errors.timeZone = "Enter a valid time zone, such as Europe/London.";
+    }
+    const validTime = (value: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+    if (!validTime(briefTime)) errors.briefTime = "Enter a valid time in 24-hour format.";
+    if (!validTime(quietStart)) errors.quietStart = "Enter a valid time in 24-hour format.";
+    if (!validTime(quietEnd)) errors.quietEnd = "Enter a valid time in 24-hour format.";
+    setScheduleErrors(errors);
+    if (Object.keys(errors).length) {
+      if (errors.briefTime) briefTimeInputRef.current?.focus();
+      else if (errors.timeZone) timeZoneInputRef.current?.focus();
+      else if (errors.quietStart) {
+        quietFieldToFocusRef.current = "start";
+        setQuietHoursOpen(true);
+        if (quietHoursOpen) requestAnimationFrame(() => {
+          quietStartInputRef.current?.focus();
+          quietFieldToFocusRef.current = null;
+        });
+      } else if (errors.quietEnd) {
+        quietFieldToFocusRef.current = "end";
+        setQuietHoursOpen(true);
+        if (quietHoursOpen) requestAnimationFrame(() => {
+          quietEndInputRef.current?.focus();
+          quietFieldToFocusRef.current = null;
+        });
+      }
+      restoreSaveScheduleFocusRef.current = false;
+      return;
+    }
+    setScheduleNotice("");
     setSavingSchedule(true);
     try {
       await request("/api/brief/settings", {
@@ -1433,31 +1497,22 @@ function Brief({
         }),
       });
       const refreshed = await request<State>("/api/state");
-      onState((current) => ({ ...current, settings: refreshed.settings, brief: refreshed.brief, followups: refreshed.followups }));
-      setFollowUpNotice(scheduleEnabled ? "Morning brief schedule saved." : "Morning brief schedule turned off.");
+      onState((current) => ({ ...current, settings: refreshed.settings, brief: refreshed.brief }));
+      setScheduleNotice(scheduleEnabled ? "Morning brief schedule saved." : "Morning brief schedule turned off.");
     } catch (e) {
       onError(e instanceof Error ? e.message : "Brief schedule could not be saved.");
     } finally {
       setSavingSchedule(false);
     }
   };
-  const changeFollowUp = async (item: FollowUp, action: "snooze" | "dismiss" | "stop") => {
-    if (busyFollowUp) return;
-    setBusyFollowUp(item.id);
-    try {
-      await request(`/api/followups/${encodeURIComponent(item.id)}/${action}`, { method: "POST", body: "{}" });
-      const refreshed = await request<{ followups: FollowUp[] }>("/api/followups");
-      setFollowups(refreshed.followups || []);
-      onState((current) => ({ ...current, followups: refreshed.followups || [] }));
-      setFollowUpNotice(action === "snooze" ? "Follow-up snoozed until tomorrow." : action === "stop" ? "Watch stopped." : "Follow-up dismissed.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Follow-up could not be updated.");
-    } finally {
-      setBusyFollowUp(null);
-    }
-  };
   const readyCount = state.sources.filter((source) => source.status === "ready" || source.status === "stale").length;
-  const deliveryReady = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
+  const deliveryConfigured = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
+  const formatScheduleStamp = (value?: string | number) => {
+    const date = toDate(value);
+    return date ? new Intl.DateTimeFormat("en-GB", {
+      day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: safeSavedTimeZone, timeZoneName: "short",
+    }).format(date) : "";
+  };
   const createBrief = async () => {
     setLoading(true);
     try {
@@ -1493,24 +1548,29 @@ function Brief({
         </div>
         {brief && action("Prepare again")}
       <PageIllustration page="brief" /></header>
-      <div className="brief-dateline"><span>{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone })}</span><Badge variant="outline">{deliveryReady ? "Scheduled delivery ready" : state.brief?.enabled ? "Schedule saved · setup needed" : "On demand · schedule off"}</Badge></div>
+      <div className="brief-dateline"><span>{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: safeSavedTimeZone })}</span><Badge variant="outline">{deliveryConfigured ? "Delivery configured" : state.brief?.enabled ? "Schedule saved · setup needed" : "On demand · schedule off"}</Badge></div>
       <Card render={<section />} className="brief-schedule-card" aria-labelledby="brief-schedule-title">
-        <div className="section-head"><div><h2 id="brief-schedule-title">Delivery schedule</h2><p>Set when Oron prepares your morning brief. Schedule and delivery readiness are checked separately.</p></div><SourceStatus status={deliveryReady ? "connected" : state.brief?.enabled ? "error" : "idle"} label={deliveryReady ? "Ready" : state.brief?.enabled ? "Setup needed" : "Off"} /></div>
-        <Form className="brief-schedule-form" onSubmit={saveSchedule}>
-          <label className="brief-enabled-control"><Checkbox checked={scheduleEnabled} onCheckedChange={(checked) => setScheduleEnabled(checked === true)} /><span><strong>Enable scheduled brief</strong><small>{deliveryReady ? "Scheduler and delivery are ready." : state.brief?.enabled ? `Schedule saved. ${state.brief.triggerReady ? "Connect Telegram delivery." : "Connect the scheduled trigger."}` : "The brief runs only when you prepare it manually until enabled."}</small></span></label>
+        <div className="brief-schedule-head"><div><h2 id="brief-schedule-title">Delivery schedule</h2><p>Choose a target time for Telegram delivery.</p></div><SourceStatus status={deliveryConfigured ? "connected" : state.brief?.enabled ? "error" : "idle"} label={deliveryConfigured ? "Configured" : state.brief?.enabled ? "Setup needed" : "Off"} /></div>
+        <Form className="brief-schedule-form" onSubmit={saveSchedule} noValidate>
+          <label className="brief-enabled-control"><Checkbox checked={scheduleEnabled} disabled={savingSchedule} onCheckedChange={(checked) => setScheduleEnabled(checked === true)} /><span><strong>Enable scheduled brief</strong><small>{deliveryConfigured ? "Schedule, trigger and delivery are configured." : state.brief?.enabled ? `Schedule is saved. ${state.brief.triggerReady ? "Telegram delivery needs setup." : "The scheduled trigger needs setup."}` : "Off · prepare briefs whenever you choose."}</small></span></label>
           <div className="brief-schedule-fields">
-            <Field><FieldLabel htmlFor="brief-time">Preferred time</FieldLabel><Input id="brief-time" type="time" value={briefTime} onChange={(event) => setBriefTime(event.target.value)} /></Field>
-            <Field><FieldLabel htmlFor="brief-time-zone">Time zone</FieldLabel><Input id="brief-time-zone" value={timeZone} onChange={(event) => setTimeZone(event.target.value)} placeholder="Europe/London" autoComplete="off" /></Field>
-            <Field><FieldLabel htmlFor="brief-quiet-start">Quiet hours start</FieldLabel><Input id="brief-quiet-start" type="time" value={quietStart} onChange={(event) => setQuietStart(event.target.value)} /></Field>
-            <Field><FieldLabel htmlFor="brief-quiet-end">Quiet hours end</FieldLabel><Input id="brief-quiet-end" type="time" value={quietEnd} onChange={(event) => setQuietEnd(event.target.value)} /></Field>
+            <div className="brief-time-group"><p className="brief-control-label">Delivery time</p><div className="brief-primary-fields">
+              <Field><FieldLabel htmlFor="brief-time">Preferred time</FieldLabel><Input ref={briefTimeInputRef} id="brief-time" name="briefTime" type="time" value={briefTime} onChange={(event) => setBriefTime(event.target.value)} disabled={savingSchedule} aria-invalid={!!scheduleErrors.briefTime} aria-describedby={scheduleErrors.briefTime ? "brief-time-error" : undefined} />{scheduleErrors.briefTime && <small className="brief-field-error" id="brief-time-error">{scheduleErrors.briefTime}</small>}</Field>
+              <Field><FieldLabel htmlFor="brief-time-zone">Time zone</FieldLabel><Input ref={timeZoneInputRef} id="brief-time-zone" name="timeZone" value={timeZone} onChange={(event) => setTimeZone(event.target.value)} disabled={savingSchedule} placeholder="Europe/London" autoComplete="off" aria-invalid={!!scheduleErrors.timeZone} aria-describedby={scheduleErrors.timeZone ? "brief-time-zone-error" : undefined} />{scheduleErrors.timeZone && <small className="brief-field-error" id="brief-time-zone-error">{scheduleErrors.timeZone}</small>}</Field>
+            </div></div>
+            <details className="brief-advanced" open={quietHoursOpen} onToggle={(event) => setQuietHoursOpen(event.currentTarget.open)}><summary><span className="brief-advanced-label">Quiet hours</span><span>Optional · {quietStart}–{quietEnd}</span><ChevronDown className="brief-advanced-chevron" size={16} aria-hidden="true" /></summary><div className="brief-quiet-fields">
+              <Field><FieldLabel htmlFor="brief-quiet-start">Start</FieldLabel><Input ref={quietStartInputRef} id="brief-quiet-start" name="quietStart" type="time" value={quietStart} onChange={(event) => setQuietStart(event.target.value)} disabled={savingSchedule} aria-invalid={!!scheduleErrors.quietStart} aria-describedby={scheduleErrors.quietStart ? "brief-quiet-start-error" : undefined} />{scheduleErrors.quietStart && <small className="brief-field-error" id="brief-quiet-start-error">{scheduleErrors.quietStart}</small>}</Field>
+              <Field><FieldLabel htmlFor="brief-quiet-end">End</FieldLabel><Input ref={quietEndInputRef} id="brief-quiet-end" name="quietEnd" type="time" value={quietEnd} onChange={(event) => setQuietEnd(event.target.value)} disabled={savingSchedule} aria-invalid={!!scheduleErrors.quietEnd} aria-describedby={scheduleErrors.quietEnd ? "brief-quiet-end-error" : undefined} />{scheduleErrors.quietEnd && <small className="brief-field-error" id="brief-quiet-end-error">{scheduleErrors.quietEnd}</small>}</Field>
+            </div></details>
           </div>
-          <Button variant="outline" size="default" type="submit" className="secondary-button" disabled={savingSchedule}>{savingSchedule ? <Spinner /> : <Check size={15} aria-hidden="true" />}{savingSchedule ? "Saving schedule…" : "Save delivery settings"}</Button>
+          <div className="brief-schedule-actions"><Button ref={saveScheduleButtonRef} variant="outline" size="default" type="submit" className="secondary-button" disabled={savingSchedule}>{savingSchedule ? <Spinner /> : <Check size={15} aria-hidden="true" />}{savingSchedule ? "Saving schedule…" : "Save settings"}</Button><span className="brief-saved-state">Saved: {state.brief?.enabled ? "scheduled" : "on demand"}</span></div>
         </Form>
-        <div className="brief-delivery-facts" aria-live="polite">
-          {state.brief?.enabled && state.brief.nextDue && <p><Clock3 size={14} aria-hidden="true" /> Next scheduled run: {formatStamp(state.brief.nextDue).full}</p>}
-          {state.brief?.lastRun && <p><Check size={14} aria-hidden="true" /> Last run: {state.brief.lastRun.status.replaceAll("_", " ")} · {state.brief.lastRun.localDate}{state.brief.lastRun.sentAt ? ` · sent ${formatStamp(state.brief.lastRun.sentAt).full}` : ""}</p>}
+        <p className="brief-schedule-status" role="status" aria-live="polite">{scheduleNotice}</p>
+        {((state.brief?.enabled && state.brief.nextDue) || state.brief?.lastRun) && <div className="brief-delivery-facts" aria-live="polite">
+          {state.brief?.enabled && state.brief.nextDue && <p><Clock3 size={14} aria-hidden="true" /> Next target time: {formatScheduleStamp(state.brief.nextDue)}</p>}
+          {state.brief?.lastRun && <p><Check size={14} aria-hidden="true" /> Last run: {state.brief.lastRun.status.replaceAll("_", " ")} · updated {formatScheduleStamp(state.brief.lastRun.updatedAt)}{state.brief.lastRun.sentAt ? ` · sent ${formatScheduleStamp(state.brief.lastRun.sentAt)}` : ""}</p>}
           {state.brief?.lastRun?.error && <p className="brief-delivery-error"><CircleAlert size={14} aria-hidden="true" /> {state.brief.lastRun.error}</p>}
-        </div>
+        </div>}
       </Card>
       <div className="brief-overview">
           <div className={brief ? "brief-reading" : "brief-intro"}>
@@ -1531,24 +1591,9 @@ function Brief({
             <div><Archive size={18} aria-hidden="true" /><span><strong>{readyCount} ready source{readyCount === 1 ? "" : "s"}</strong><small>Notes and connected accounts</small></span></div>
             <div><BookOpen size={18} aria-hidden="true" /><span><strong>{state.memories.length} saved memor{state.memories.length === 1 ? "y" : "ies"}</strong><small>Your preferences and priorities</small></span></div>
             <Button variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("sources")}>{state.sources.length ? "Manage sources" : "Add a source"}</Button>
-            <p><Clock3 size={15} aria-hidden="true" />{deliveryReady ? `Scheduled for ${state.brief?.briefTime || state.settings.briefTime || "your preferred time"} (${state.brief?.timeZone || timeZone}).` : state.brief?.enabled ? "Schedule is saved, but delivery setup is incomplete." : `Automatic delivery is off. Preferred time: ${state.brief?.briefTime || state.settings.briefTime || "not set"} (${timeZone}).`}</p>
+            <p><Clock3 size={15} aria-hidden="true" />{deliveryConfigured ? `Scheduled for ${state.brief?.briefTime || state.settings.briefTime || "your preferred time"} (${state.brief?.timeZone || safeSavedTimeZone}).` : state.brief?.enabled ? "Schedule is saved, but delivery setup is incomplete." : `Automatic delivery is off. Preferred time: ${state.brief?.briefTime || state.settings.briefTime || "not set"} (${safeSavedTimeZone}).`}</p>
           </aside>
         </div>
-      <section className="brief-followups" aria-labelledby="followups-title">
-        <div className="section-head"><div><p className="eyebrow">Reminders and watches</p><h2 id="followups-title">Follow-ups</h2><p>Snooze a reminder for one day, dismiss it, or stop an active watch.</p></div><Badge variant="outline">{followups.filter((item) => item.status === "active" || item.status === "snoozed").length} active</Badge></div>
-        {followUpNotice && <p className="brief-followup-status" role="status">{followUpNotice}</p>}
-        <div className="brief-followup-list">
-          {followups.filter((item) => item.status === "active" || item.status === "snoozed").map((item) => <Card render={<article />} className="brief-followup-item" key={item.id}>
-            <div><p className="eyebrow">{item.kind === "watch" ? "Watch" : "Follow-up"} · {item.status}</p><h3>{item.title}</h3>{item.detail && <p>{item.detail}</p>}{item.dueAt && <small>Due {formatStamp(item.dueAt).full}</small>}{item.sourceUrl && <a href={item.sourceUrl} target="_blank" rel="noreferrer">Open source</a>}</div>
-            <div className="row-actions">
-              {item.status === "active" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void changeFollowUp(item, "snooze")} disabled={busyFollowUp === item.id}>{busyFollowUp === item.id ? <Spinner /> : <Clock3 size={15} aria-hidden="true" />} Snooze 1 day</Button>}
-              {item.kind === "watch" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void changeFollowUp(item, "stop")} disabled={busyFollowUp === item.id}>Stop watch</Button>}
-              <Button variant="ghost" size="default" onClick={() => void changeFollowUp(item, "dismiss")} disabled={busyFollowUp === item.id}>Dismiss</Button>
-            </div>
-          </Card>)}
-          {!followups.some((item) => item.status === "active" || item.status === "snoozed") && <p className="brief-followups-empty">No active follow-ups.</p>}
-        </div>
-      </section>
     </section>
   );
 }
@@ -1721,104 +1766,6 @@ function Memory({
       </div>
       </div>
       <div hidden={view !== "wiki"}><Wiki sourceCount={state.sources.filter((source) => source.status === "ready" || source.status === "stale").length} /></div>
-      <LearningPanel initial={state.learning} />
-    </section>
-  );
-}
-
-function LearningPanel({ initial }: { initial?: LearningSnapshot }) {
-  const [snapshot, setSnapshot] = useState<LearningSnapshot | null>(initial || null);
-  const [loading, setLoading] = useState(!initial);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [rollbackChoice, setRollbackChoice] = useState<Record<string, string>>({});
-
-  async function refresh() {
-    setLoading(true);
-    setError("");
-    try {
-      setSnapshot(await request<LearningSnapshot>("/api/learning"));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Learning proposals could not be loaded.");
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => {
-    let cancelled = false;
-    void request<LearningSnapshot>("/api/learning").then((data) => {
-      if (!cancelled) setSnapshot(data);
-    }).catch((e: unknown) => {
-      if (!cancelled) setError(e instanceof Error ? e.message : "Learning proposals could not be loaded.");
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
-    return () => { cancelled = true; };
-  }, []);
-
-  async function proposalAction(id: string, action: "evaluate" | "review") {
-    setBusy(id);
-    setError("");
-    try {
-      await request(`/api/learning/proposals/${encodeURIComponent(id)}/${action}`, { method: "POST", body: "{}" });
-      await refresh();
-      setNotice(action === "evaluate" ? "Replay evaluation completed." : "Proposal reviewed and promoted.");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "The learning proposal could not be updated.");
-    } finally {
-      setBusy(null);
-    }
-  }
-  async function rollback(skillId: string, version: number) {
-    if (!Number.isInteger(version) || version < 1 || busy) return;
-    setBusy(skillId);
-    setError("");
-    try {
-      await request(`/api/learning/skills/${encodeURIComponent(skillId)}/rollback`, { method: "POST", body: JSON.stringify({ version }) });
-      await refresh();
-      setNotice(`Skill restored to version ${version}.`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Skill could not be rolled back.");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  const proposals = snapshot?.proposals || [];
-  const skills = snapshot?.skills || [];
-  return (
-    <section className="learning-panel" aria-labelledby="learning-title">
-      <div className="section-head"><div><p className="eyebrow">Reviewed improvement</p><h2 id="learning-title">Learning proposals</h2><p>Reply templates are tested against saved examples and stay inactive until you approve them.</p></div><Badge variant="outline">{snapshot?.engine ? "Template-based service" : "Checking service"}</Badge></div>
-      <p className="learning-safety-note"><ShieldCheck size={15} aria-hidden="true" /> This service promotes reviewed reply templates; it does not train or change the underlying model. Promoted templates can only draft replies and have no connector, source, spending or submission access.</p>
-      {error && <Alert variant="error" role="alert"><AlertDescription>{error}<Button variant="ghost" size="default" onClick={() => void refresh()}>Retry</Button></AlertDescription></Alert>}
-      {notice && <p className="learning-status" role="status">{notice}</p>}
-      {loading && <p role="status">Loading learning proposals…</p>}
-      {!loading && !error && <>
-        <div className="learning-proposal-list">
-          {proposals.map((proposal) => <Card render={<article />} className="learning-proposal" key={proposal.id}>
-            <div><p className="eyebrow">{proposal.status.replaceAll("_", " ")}</p><h3>{proposal.definition.title}</h3><p>{proposal.outcomeIds.length} linked outcome{proposal.outcomeIds.length === 1 ? "" : "s"} · {proposal.sourceIds.length} source reference{proposal.sourceIds.length === 1 ? "" : "s"}</p></div>
-            {proposal.evaluation && <p className={`learning-evaluation${proposal.evaluation.passed ? " is-passed" : " is-failed"}`}><strong>{proposal.evaluation.passed ? "Replay passed" : "Replay failed"}</strong><span>{Math.round(proposal.evaluation.pass5 * 100)}% of fixtures passed all five runs · {proposal.evaluation.runs.filter((run) => !run.passed).length} failing runs</span></p>}
-            <div className="row-actions">
-              {proposal.status !== "promoted" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void proposalAction(proposal.id, "evaluate")} disabled={busy === proposal.id}>{busy === proposal.id ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Run replay</Button>}
-              {proposal.status === "evaluated" && proposal.evaluation?.passed && <Button variant="default" size="default" className="primary-button" onClick={() => void proposalAction(proposal.id, "review")} disabled={busy === proposal.id}>{busy === proposal.id ? <Spinner /> : <Check size={15} aria-hidden="true" />} Approve skill</Button>}
-            </div>
-          </Card>)}
-          {!proposals.length && <p className="learning-empty">No learning proposals are waiting for review.</p>}
-        </div>
-        <div className="learning-skills">
-          <h3>Active skills</h3>
-          {skills.map((skill) => {
-            const versions = skill.versions || snapshot?.versions?.filter((version) => version.skillId === skill.id) || [];
-            const choices = versions.filter((version) => version.version < skill.version);
-            return <Card render={<article />} className="learning-skill" key={skill.id}>
-              <div><h4>{skill.definition.title}</h4><p>Version {skill.version} · {skill.status} · {skill.privileges?.join(", ") || skill.definition.capabilities?.join(", ") || "draft_reply"}</p></div>
-              {choices.length > 0 ? <div className="learning-rollback-control"><label htmlFor={`rollback-version-${skill.id}`}>Restore version</label><select id={`rollback-version-${skill.id}`} value={rollbackChoice[skill.id] || String(choices[0].version)} onChange={(event) => setRollbackChoice((current) => ({ ...current, [skill.id]: event.target.value }))}><option value="" disabled>Choose version</option>{choices.map((version) => <option key={version.version} value={version.version}>v{version.version}{version.definition.title ? ` · ${version.definition.title}` : ""}</option>)}</select><Button variant="outline" size="default" className="secondary-button" onClick={() => void rollback(skill.id, Number(rollbackChoice[skill.id] || choices[0].version))} disabled={busy === skill.id}>{busy === skill.id ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Roll back</Button></div> : <small className="learning-no-rollback">No earlier reviewed version is available.</small>}
-            </Card>;
-          })}
-          {!skills.length && <p className="learning-empty">No skills have been approved.</p>}
-        </div>
-      </>}
     </section>
   );
 }
@@ -2357,9 +2304,6 @@ function Drafts({
         <div>
           <p className="eyebrow">Review before you act</p>
           <h1>Drafts</h1>
-          <p>
-            External forms, including Luma, stay a manual handoff. The internal test form can return a one-use receipt after review and approval.
-          </p>
         </div>
         <Button variant="outline" size="default"
           className="secondary-button"
@@ -2638,7 +2582,7 @@ function Settings({
   const [exporting, setExporting] = useState(false);
   const [checkingIntegrations, setCheckingIntegrations] = useState(false);
   const [integrationHealth, setIntegrationHealth] = useState<{ checkedAt: string; integrations: IntegrationCheck[] } | null>(null);
-  const briefReady = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
+  const briefConfigured = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
   const dirty = !!telegramToken || !!githubToken || !!notionToken;
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -2782,7 +2726,7 @@ function Settings({
               <div>
                 <h2>Morning brief</h2>
                 <p>
-                  {briefReady ? `Delivery is ready for ${state.brief?.briefTime || state.settings.briefTime} (${state.brief?.timeZone || state.settings.timeZone || "Europe/London"}).` : state.brief?.enabled ? "Schedule is saved, but scheduler or Telegram delivery setup is incomplete." : "The brief is currently on demand. Configure its time, time zone and delivery state."}
+                  {briefConfigured ? `Delivery is configured for ${state.brief?.briefTime || state.settings.briefTime} (${state.brief?.timeZone || state.settings.timeZone || "Europe/London"}).` : state.brief?.enabled ? "Schedule is saved, but scheduler or Telegram delivery setup is incomplete." : "The brief is currently on demand. Configure its time, time zone and delivery state."}
                 </p>
               </div>
             </div>
