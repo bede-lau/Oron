@@ -1,0 +1,1 @@
+CREATE INDEX `records_owner_message_conversation_created` ON `records` (`owner`,`kind`,"data" ->> '$.conversationId',`created_at`,`id`) WHERE "records"."kind" = 'message';

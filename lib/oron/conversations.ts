@@ -63,12 +63,17 @@ export function conversationStore(database: D1Database) {
   }
   async function ensureLegacy(owner: string) {
     const id = `legacy:${owner}`;
-    // Batch is atomic: concurrent state reads converge on one preserved transcript.
+    const marker = `legacy-conversations:${owner}`;
+    // Legacy messages can only predate conversation records. The marker avoids a
+    // JSON scan on every state read; the batch keeps a concurrent first read from
+    // observing a completed marker without the corresponding migration.
+    if (await database.prepare("SELECT 1 FROM keys WHERE key=?").bind(marker).first()) return id;
     await database.batch([
       database.prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at)
         SELECT ?,?,'conversation',json_object('title','Earlier conversation','preview','','messageCount',COUNT(*)),MIN(created_at),MAX(updated_at)
-        FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId') IS NULL HAVING COUNT(*)>0`).bind(id, owner, owner),
-      database.prepare("UPDATE records SET data=json_set(data,'$.conversationId',?) WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId') IS NULL").bind(id, owner),
+        FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId' IS NULL HAVING COUNT(*)>0`).bind(id, owner, owner),
+      database.prepare("UPDATE records SET data=json_set(data,'$.conversationId',?) WHERE owner=? AND kind='message' AND data ->> '$.conversationId' IS NULL").bind(id, owner),
+      database.prepare("INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)").bind(marker, "complete", Date.now()),
     ]);
     return id;
   }
@@ -100,7 +105,7 @@ export function conversationStore(database: D1Database) {
     if (!conversation) return null;
     const boundary = cursor(before);
     const count = Math.max(1, Math.min(limit, 100));
-    const statement = database.prepare(`SELECT m.id,m.created_at,m.updated_at,CASE WHEN json_type(m.data,'$.unscopedContext') IS NULL AND EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND json_extract(earlier.data,'$.conversationId')=json_extract(m.data,'$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0) THEN json_set(m.data,'$.unscopedContext',json('true')) ELSE m.data END AS data FROM records m WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=?
+    const statement = database.prepare(`SELECT m.id,m.created_at,m.updated_at,CASE WHEN json_type(m.data,'$.unscopedContext') IS NULL AND EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND (earlier.data ->> '$.conversationId')=(m.data ->> '$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0) THEN json_set(m.data,'$.unscopedContext',json('true')) ELSE m.data END AS data FROM records m WHERE owner=? AND kind='message' AND m.data ->> '$.conversationId'=?
       ${boundary ? "AND (created_at<? OR (created_at=? AND id<?))" : ""} ORDER BY created_at DESC,id DESC LIMIT ?`);
     const rows = (await (boundary ? statement.bind(owner, id, boundary.time, boundary.time, boundary.id, count + 1) : statement.bind(owner, id, count + 1)).all<Row>()).results || [];
     const visible = rows.slice(0, count);
@@ -146,7 +151,7 @@ export function conversationStore(database: D1Database) {
     const cleanupId = crypto.randomUUID();
     const now = Date.now();
     const statements = [
-      database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=?").bind(owner, id),
+      database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id),
     ];
     statements.unshift(database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(cleanupId, owner, "attachment-cleanup", JSON.stringify({ conversationId: id }), now, now));
@@ -173,10 +178,10 @@ export function conversationStore(database: D1Database) {
     const strict = options.selectedSourceIds !== undefined;
     const rows = (await database.prepare(`SELECT m.* FROM records m
       WHERE m.owner=? AND m.kind='message'
-      AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=json_extract(m.data,'$.conversationId'))
+      AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=m.data ->> '$.conversationId')
       AND (${terms.map(() => "lower(json_extract(m.data,'$.content')) LIKE ? ESCAPE '\\'").join(" OR ")})
-      ${options.excludeConversationId ? "AND json_extract(m.data,'$.conversationId')<>?" : ""}
-      ${strict ? `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND json_extract(earlier.data,'$.conversationId')=json_extract(m.data,'$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0)) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(json_array_length(json_extract(m.data,'$.attachments')),0)=0 AND COALESCE(json_array_length(json_extract(m.data,'$.attachmentIds')),0)=0 AND json_array_length(json_extract(m.data,'$.sourceIds'))>0 AND NOT EXISTS
+      ${options.excludeConversationId ? "AND m.data ->> '$.conversationId'<>?" : ""}
+      ${strict ? `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND (earlier.data ->> '$.conversationId')=(m.data ->> '$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0)) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(json_array_length(json_extract(m.data,'$.attachments')),0)=0 AND COALESCE(json_array_length(json_extract(m.data,'$.attachmentIds')),0)=0 AND json_array_length(json_extract(m.data,'$.sourceIds'))>0 AND NOT EXISTS
         (SELECT 1 FROM json_each(m.data,'$.sourceIds') ref WHERE ref.value NOT IN (SELECT value FROM json_each(?)))` : ""}
       ORDER BY created_at DESC,id DESC LIMIT 200`)
       .bind(owner, ...terms.map(term => "%" + escape(term) + "%"), ...(options.excludeConversationId ? [options.excludeConversationId] : []), ...(strict ? [JSON.stringify(options.selectedSourceIds)] : []))
@@ -213,9 +218,9 @@ export function conversationStore(database: D1Database) {
     const cleanupJobs=attachmentCleanupJobs(erasedRows);
     const results = await database.batch([
       database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=?
-        WHERE owner=? AND kind='conversation' AND id IN (SELECT json_extract(data,'$.conversationId') FROM records WHERE ${dependent})`).bind(Date.now(),owner,owner,ids,ids,ids),
+        WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependent})`).bind(Date.now(),owner,owner,ids,ids,ids),
       database.prepare(`DELETE FROM records WHERE ${dependent}`).bind(owner,ids,ids,ids),
-      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND json_extract(m.data,'$.conversationId')=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs)
+      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs)
     ]);
     await flushAttachmentJobs(owner,cleanupJobs);
     return {deletedMessages:results[1].meta.changes};
@@ -227,9 +232,9 @@ export function conversationStore(database: D1Database) {
     const erasedRows=(await database.prepare(`SELECT * FROM records WHERE ${dependency}`).bind(owner,refs).all<Row>()).results||[];
     const cleanupJobs=attachmentCleanupJobs(erasedRows);
     const result=await database.batch([
-      database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT json_extract(data,'$.conversationId') FROM records WHERE ${dependency})`).bind(Date.now(),owner,owner,refs),
+      database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependency})`).bind(Date.now(),owner,owner,refs),
       database.prepare(`DELETE FROM records WHERE ${dependency}`).bind(owner,refs),
-      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND json_extract(m.data,'$.conversationId')=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs)
+      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs)
     ]);await flushAttachmentJobs(owner,cleanupJobs);return {deletedMessages:result[1].meta.changes};
   }
   const forgetMemories=(owner:string,ids:string[])=>forgetDerived(owner,ids,'memoryIds');
