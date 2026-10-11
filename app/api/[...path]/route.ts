@@ -1,4 +1,5 @@
 import {conversationStore} from '@/lib/oron/conversations';
+import {loadWorkspaceState} from '@/lib/oron/workspace';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
 import {ownerUser,HttpError,jsonBody,constantTimeEqual} from '@/lib/oron/auth';
@@ -7,7 +8,7 @@ import {ask,draftForm,compileWiki} from '@/lib/oron/agent';
 import {normalizeDraft} from '@/lib/oron/policy';
 import {createSource,syncSource,syncAllSources,forgetSource,invalidateProviderSources} from '@/lib/oron/sources';
 import {checkIntegrations} from '@/lib/oron/integrations';
-import {deleteChatAttachments,drainChatAttachmentCleanups,fetchChatAttachment,queueChatAttachmentCleanup,saveChatAttachments} from '@/lib/oron/attachments';
+import {deleteChatAttachments,fetchChatAttachment,queueChatAttachmentCleanup,saveChatAttachments} from '@/lib/oron/attachments';
 import {MAX_CHAT_ATTACHMENT_TOTAL_BYTES} from '@/lib/oron/attachment-types';
 import {saveBot,linkBot,pollBot,registerWebhook,drainTelegram} from '@/lib/oron/telegram';
 import {getBriefStatus,setBriefPreferences,tickScheduled} from '@/lib/oron/scheduling';
@@ -19,7 +20,7 @@ import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/servic
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {aggregateMetrics} from '@/lib/oron/metrics';
 function sourceMetadata(source:Record<string,unknown>){const metadata={...source};delete metadata.content;delete metadata.captureKey;return metadata;}
-function json(data:unknown,status=200){return Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
+function json(data:unknown,status=200,serverTiming?:number){const headers=new Headers({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});if(serverTiming!==undefined)headers.set('Server-Timing',`state;dur=${serverTiming.toFixed(1)}`);return Response.json(data,{status,headers});}
 const MAX_CHAT_MULTIPART_BYTES=MAX_CHAT_ATTACHMENT_TOTAL_BYTES+256*1024;
 async function multipartBody(request:Request){
  const maxMegabytes=MAX_CHAT_ATTACHMENT_TOTAL_BYTES/1024/1024;
@@ -74,13 +75,8 @@ async function handle(request:Request){
    if(path[1]==='callback'&&method==='GET'){await googleCallback(owner,new URL(request.url));return Response.redirect(new URL('/?connected=google',request.url));}
   }
   if(path[0]==='state'&&method==='GET'){
-   try{await drainChatAttachmentCleanups(owner);}catch{console.error('Attachment cleanup retry failed');}
-   const chats=conversationStore(db());
-   const history=await chats.list(owner);
-   const active=history.conversations[0];
-   const thread=active?await chats.messages(owner,active.id):null;
-   const [memories,sources,drafts,s,brief,followups,learning]=await Promise.all([list(owner,'memory'),list(owner,'source'),list(owner,'draft'),settings(owner),getBriefStatus(owner),listFollowups(owner),learningStore(db()).state(owner)]);
-   return json({user:{name:user.fullName||user.email.split('@')[0]},conversations:history.conversations,conversationCursor:history.nextCursor,activeConversationId:active?.id||null,messages:thread?.messages||[],olderCursor:thread?.olderCursor||null,memories,sources:sources.map(sourceMetadata),drafts,brief,followups,learning,settings:{telegramLinked:!!s.telegramChatId,telegramUsername:s.telegramUsername||'Oron_bot',hasTelegramToken:!!s.telegramToken||!!runtime().TELEGRAM_BOT_TOKEN,hasGithubToken:!!s.githubToken,hasNotionToken:!!s.notionToken,googleConnected:!!s.googleAccessToken,googleClientId:runtime().GOOGLE_CLIENT_ID||s.googleClientId||'',googleRedirectUri:runtime().SITE_ORIGIN?new URL('/api/google/callback',runtime().SITE_ORIGIN).href:null,googleConfigured:!!(runtime().GOOGLE_CLIENT_ID||s.googleClientId)&&!!(runtime().GOOGLE_CLIENT_SECRET||s.googleClientSecret),models:{fast:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',default:runtime().OPENAI_MODEL_DEFAULT||'gpt-6-sol'},briefTime:s.briefTime||'08:00',timeZone:s.timeZone||'Europe/London',quietHours:s.quietHours||{start:'22:00',end:'07:00'},telegramMode:runtime().SITE_OWNER_PRIVATE==='true'?'private-polling':'webhook'},status:{openai:!!runtime().OPENAI_API_KEY}});
+   const workspace=await loadWorkspaceState(user,owner);
+   return json(workspace.state,200,workspace.durationMs);
   }
   if(path[0]==='wiki'){
    const vault=vaultStore(db());

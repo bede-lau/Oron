@@ -4,7 +4,7 @@ Oron is a private, single-owner workspace for grounded chat, personal sources, r
 
 ## Design system
 
-The app uses vendored Coss/Base UI primitives with an Oron token layer. The active registry configuration is in [components.json](components.json:20); the workspace's surface, layout, and responsive rules live in [oron-workspace.css](app/oron-workspace.css:1), while [oron-coss.css](app/oron-coss.css:1) and [oron-editorial.css](app/oron-editorial.css:1) provide shared primitives and motion tokens. `globals.css` loads these layers after Tailwind. [globals.css](app/globals.css:1)
+The app uses vendored Coss/Base UI primitives with an Oron token layer. The Chat shell lives in `oron-app.tsx`; secondary pages load as separate modules and share typed utilities through `oron-shared.tsx`. The active registry configuration is in [components.json](components.json:20); the workspace's surface, layout, and responsive rules live in [oron-workspace.css](app/oron-workspace.css:1), while [oron-coss.css](app/oron-coss.css:1) and [oron-editorial.css](app/oron-editorial.css:1) provide shared primitives and motion tokens. `globals.css` loads these layers after Tailwind. [globals.css](app/globals.css:1)
 
 Geist is locally served, preloaded before paint, and assigned to `--font-sans` and `--font-heading`. The workspace sets 15px body text and 16px inputs and chat reading text for legibility. A room photograph remains behind the interface, but the shell is the only frosted layer: panels, cards, fields, chat bubbles, and the inbox use nearly opaque theme-aware surfaces. [layout.tsx](app/layout.tsx:30) [oron-workspace.css](app/oron-workspace.css:1)
 
@@ -27,11 +27,11 @@ All six sections share the same room-backed workspace frame, navigation, typogra
 ## Pages
 
 - **Chat** shares the workspace frame with the other sections, with a saved-conversation inbox, independently scrolling transcript, and pinned multiline composer. Selecting a row reopens that thread; New chat creates an independent thread; deletion removes only the selected chat after confirmation. At narrow widths, the inbox is a modal drawer: focus moves to its close control and stays inside while open. Escape or the scrim dismisses it and restores the inbox trigger; selecting a chat moves focus to the composer. Closing or selecting a chat clears its search. The empty state offers four useful starters; selecting one inserts text into the composer and focuses it without sending. Assistant citations render as compact source cards; Refine and Shorten seed a follow-up in the composer, using selected answer text when present, and Copy reports its result. The pending state is a factual loading indicator only. [oron-app.tsx](app/oron-app.tsx) [oron-chat.css](app/oron-chat.css)
-- **Morning brief** uses a dated, on-demand overview with source/memory context and a generated reading state. It does not claim automated delivery. [oron-app.tsx](app/oron-app.tsx)
-- **Drafts** is a creation and review desk: a queue selects a field editor, and approval remains an explicit manual-handoff state. [oron-app.tsx](app/oron-app.tsx)
-- **Memory** separates editable profile memory from compiled knowledge wiki through the RubberSegment switch. [oron-app.tsx](app/oron-app.tsx) [oron-wiki.tsx](app/oron-wiki.tsx:1)
-- **Sources** provides source creation, connection/import controls, a provider-grouped REUI browser, and operational source rows. A bounded import column and wrapping status text keep the library heading and empty state clear at every width. [oron-app.tsx](app/oron-app.tsx)
-- **Settings** is a compact workbench with Appearance, Delivery, Connections, and Models groups. Its sticky save action appears only while settings have unsaved changes and clears the bottom dock on smaller screens. [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
+- **Morning brief** uses a dated, on-demand overview with source/memory context and a generated reading state. It does not claim automated delivery. [oron-brief-page.tsx](app/oron-brief-page.tsx)
+- **Drafts** is a creation and review desk: a queue selects a field editor, and approval remains an explicit manual-handoff state. [oron-drafts-page.tsx](app/oron-drafts-page.tsx)
+- **Memory** separates editable profile memory from compiled knowledge wiki through the RubberSegment switch. [oron-memory-page.tsx](app/oron-memory-page.tsx) [oron-wiki.tsx](app/oron-wiki.tsx:1)
+- **Sources** provides source creation, connection/import controls, a provider-grouped REUI browser, and operational source rows. A bounded import column and wrapping status text keep the library heading and empty state clear at every width. [oron-sources-page.tsx](app/oron-sources-page.tsx)
+- **Settings** is a compact workbench with Appearance, Delivery, Connections, and Models groups. Its sticky save action appears only while settings have unsaved changes and clears the bottom dock on smaller screens. [oron-settings-page.tsx](app/oron-settings-page.tsx) [oron-workspace.css](app/oron-workspace.css)
 
 ## Composer behavior
 

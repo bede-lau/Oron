@@ -16,6 +16,15 @@ export async function list(owner:string,kind:string,limit=100):Promise<RecordIte
  const r=await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?').bind(owner,kind,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
  return (r.results||[]).map(x=>({...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}));
 }
+/**
+ * State hydration needs source status and provenance, never the captured body.
+ * Remove the large fields in D1 so they are not transferred to or parsed by the
+ * Worker merely to be discarded at the API boundary.
+ */
+export async function listSourceMetadata(owner:string,limit=100):Promise<RecordItem[]>{
+ const r=await db().prepare("SELECT id,json_remove(data,'$.content','$.captureKey') AS data,created_at,updated_at FROM records WHERE owner=? AND kind='source' ORDER BY updated_at DESC LIMIT ?").bind(owner,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
+ return (r.results||[]).map(x=>({...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}));
+}
 export async function get(owner:string,kind:string,id:string):Promise<RecordItem|null>{
  const x=await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<{id:string;data:string;created_at:number;updated_at:number}>();
  return x?{...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}:null;
