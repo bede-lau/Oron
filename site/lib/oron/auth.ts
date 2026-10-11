@@ -1,8 +1,8 @@
-import { getChatGPTUser } from '@/app/chatgpt-auth';
+import { getChatGPTUser, type ChatGPTUser } from '@/app/chatgpt-auth';
 import {db,keyGet,runtime} from './store';
 export class HttpError extends Error {status:number;constructor(status:number,message:string){super(message);this.status=status;}}
-export async function ownerUser(request:Request, allowMultipart=false){
- const user=await getChatGPTUser();if(!user)throw new HttpError(401,'Sign in to Oron to continue.');
+/** Enforces the single pinned owner for both API handlers and server rendering. */
+export async function ownerForUser(user: ChatGPTUser){
  let owner=await keyGet('owner');
  if(!owner){
   if(runtime().SITE_OWNER_PRIVATE!=='true')throw new HttpError(503,'The owner account needs to be linked.');
@@ -10,6 +10,11 @@ export async function ownerUser(request:Request, allowMultipart=false){
   await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('owner',user.userId,Date.now()).run();owner=await keyGet('owner');
  }
  if(owner!==user.userId)throw new HttpError(403,'This assistant belongs to another account.');
+ return owner;
+}
+export async function ownerUser(request:Request, allowMultipart=false){
+ const user=await getChatGPTUser();if(!user)throw new HttpError(401,'Sign in to Oron to continue.');
+ await ownerForUser(user);
  if(!['GET','HEAD','OPTIONS'].includes(request.method)){
   const origin=request.headers.get('origin');const expected=new URL(request.url).origin;
   if(origin&&origin!==expected&&origin!==runtime().SITE_ORIGIN)throw new HttpError(403,'Open Oron and try again.');

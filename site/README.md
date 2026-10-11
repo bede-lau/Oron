@@ -22,7 +22,7 @@ Oron's canonical working copy is `~/Desktop/Oron/site`. Its Sites source checkou
 
 Node 22.13+; run `npm run install:ci`, then `npm run dev`. Local authentication uses the Sites development mock only. Production visitor identity and service access are enforced by Sites dispatch and owner checks. Preserve owner-private access and `SITE_OWNER_PRIVATE=true`.
 
-Run `npx tsc --noEmit`, `npm run lint`, and `node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs`. Publish through the native Sites source/build/package workflow. Tests include actual orchestration with fake model transport, SQLite race checks and a frozen 100-case repeated synthetic contract corpus. They do not establish real-world merchant, OAuth, Luma or autonomous-learning performance.
+Run `npx tsc --noEmit`, `npm run lint`, and `npm run test:backend`. Publish through the native Sites source/build/package workflow. Tests include actual orchestration with fake model transport, SQLite race checks and a frozen 100-case repeated synthetic contract corpus. They do not establish real-world merchant, OAuth, Luma or autonomous-learning performance.
 
 ## Connections and secrets
 

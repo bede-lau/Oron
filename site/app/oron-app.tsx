@@ -1,203 +1,41 @@
 "use client";
 import { Form } from "@/components/ui/form";
-
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { Card } from "@/components/ui/card";
-import OronModelMetrics from "./oron-model-metrics";
-import { normalizeAssistantReply } from "@/lib/oron/format";
 import { isSourceEligible } from "@/lib/oron/knowledge";
-
-import {
-  Archive,
-  ArrowDown,
-  ArrowDownToLine,
-  Bell,
-  BookOpen,
-  CalendarDays,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  Clock3,
-  Cpu,
-  FilePenLine,
-  FileText,
-  GitBranch,
-  Globe2,
-  KeyRound,
-  Link2,
-  Lightbulb,
-  ImagePlus,
-  MessageCircle,
-  MoreHorizontal,
-  Monitor,
-  Moon,
-  Palette,
-  PanelLeft,
-  Plus,
-  RefreshCw,
-  Search,
-  Send,
-  Settings2,
-  ShieldCheck,
-  ShoppingBag,
-  Sun,
-  Trash2,
-  X,
-} from "lucide-react";
-import {
-  FormEvent,
-  ClipboardEvent,
-  lazy,
-  Suspense,
-  KeyboardEvent,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import Wiki from "./oron-wiki";
-import { GoogleConnection, GoogleSources, DraftGenerator } from "./oron-connections";
-import { PromptHint, usePageMotion } from "./oron-motion";
-import { PageIllustration, EmptyState, ConfirmProvider, useConfirm } from "./oron-ui";
+import { Archive, ArrowDown, BookOpen, CalendarDays, Check, CircleAlert, Clock3, FilePenLine, FileText, GitBranch, Globe2, Lightbulb, ImagePlus, MessageCircle, MoreHorizontal, PanelLeft, Plus, RefreshCw, Search, Send, Settings2, ShieldCheck, ShoppingBag, Sun, Trash2, X } from "lucide-react";
+import { FormEvent, ClipboardEvent, lazy, Suspense, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { usePageMotion } from "./oron-motion";
+import { PageIllustration, ConfirmProvider, useConfirm } from "./oron-ui";
 import { OronMark, OronAvatar } from "@/components/oron/marks";
-import { SourceStatus } from "@/components/oron/source-status";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Message as ChatMessage, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, AttachmentDescription } from "@/components/ui/attachment";
-import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { RadioGroup, Radio } from "@/components/ui/radio-group";
 import { Popover, PopoverTrigger, PopoverPopup } from "@/components/ui/popover";
 import { Command, CommandInput, CommandList, CommandEmpty, CommandItem } from "@/components/ui/command";
 import { InputGroup } from "@/components/ui/input-group";
 import { SidebarProvider, Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuItem, SidebarMenuButton } from "@/components/ui/sidebar";
 import { Alert, AlertDescription, AlertAction } from "@/components/ui/alert";
-import { Spinner as CossSpinner } from "@/components/ui/spinner";
-import StatusMark from "@/components/react-bits/StatusMark";
-const RubberSegment = lazy(() => import("@/components/react-bits/RubberSegment"));
-const SourceBrowser = lazy(() => import("./oron-source-browser"));
-import { IconStack } from "@/components/reui/icon-stack";
-
+import {
+  AgentAnswerActions,
+  AgentComposerFrame,
+  AgentContextCards,
+  AgentPromptCards,
+  AgentSourceCards,
+  AgentThinking,
+} from "@/components/oron/beautiful-chat";
 import type { Conversation } from "@/lib/oron/conversations";
 import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, chatAttachmentMimeType, isChatImage, validateChatAttachments, type ChatAttachment } from "@/lib/oron/attachment-types";
+import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, createOptimisticMessage, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
 
-type Page = "chat" | "brief" | "drafts" | "memory" | "sources" | "settings";
-type Theme = "system" | "light" | "dark";
-type AccentSet = "aurora" | "tide" | "citrus" | "slate";
-type StateUpdater = (update: State | ((current: State) => State)) => void;
-type Navigate = (page: Page, section?: string) => void;
-type Source = {
-  id: string;
-  provider: string;
-  title: string;
-  url?: string;
-  status: string;
-  expiresAt?: number | string | null;
-  updatedAt?: string | number;
-  syncedAt?: string | number;
-  syncError?: string;
-  coverage?: string;
-  documentCount?: number;
-  partial?: boolean;
-  accessStatus?: string;
-};
-type FollowUp = {
-  id: string;
-  title: string;
-  detail?: string;
-  dueAt?: string | number;
-  kind: "followup" | "watch";
-  status: "active" | "snoozed" | "dismissed" | "stopped" | "completed";
-  snoozedUntil?: string | number;
-  sourceUrl?: string;
-};
-type LearningVersion = { version: number; definition: { title?: string } };
-type LearningSnapshot = {
-  outcomes: { id: string; objective: string; result: string; observableResult: string }[];
-  proposals: { id: string; definition: { title: string; template: string }; outcomeIds: string[]; sourceIds: string[]; status: string; evaluation?: { passed: boolean; pass5: number; runs: { fixtureId: string; run: number; passed: boolean }[] } | null }[];
-  skills: { id: string; version: number; status: string; definition: { title: string; capabilities?: string[] }; privileges?: string[]; versions?: LearningVersion[] }[];
-  versions?: { skillId: string; version: number; definition: { title?: string } }[];
-  engine?: string;
-};
-type ConversationSearchMatch = {
-  message: Message;
-  conversation: Conversation;
-  snippet: string;
-};
-type IntegrationCheck = { provider: string; status: "connected" | "not_connected" | "needs_attention"; detail: string };
-type Memory = { id: string; title: string; content: string };
-type DraftField = { label: string; value: string };
-type Draft = {
-  id: string;
-  title: string;
-  url: string;
-  fields: DraftField[];
-  status: string;
-  capability?: string;
-  manualFallback?: string | null;
-  approval?: { id: string; expiresAt: number; state: "pending" | "consumed" | "expired" } | null;
-  receiptId?: string;
-  receipt?: { id?: string; receivedAt?: number; status?: string; scope?: string };
-};
-type Message = {
-  id: string;
-  role: string;
-  content: string | Reply;
-  createdAt?: string | number;
-  conversationId?: string;
-  attachments?: ChatAttachment[];
-};
-type PendingAttachment = ChatAttachment & { file: File };
-type ComposerDraft = { message: string; attachments: PendingAttachment[] };
-const fileSize = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-function createOptimisticMessage(content: string, conversationId: string): Message {
-  const createdAt = Date.now();
-  return { id: `local-${createdAt}`, role: "user", content, conversationId, createdAt };
-}
-type Reply = {
-  summary: string;
-  sections: { title: string; items: string[] }[];
-  sources: { title: string; url: string }[];
-  followUp: string | null;
-};
-type State = {
-  user: { name: string };
-  messages: Message[];
-  conversations: Conversation[];
-  activeConversationId: string | null;
-  conversationCursor: string | null;
-  olderCursor: string | null;
-  memories: Memory[];
-  sources: Source[];
-  drafts: Draft[];
-  settings: {
-    googleConnected?: boolean;
-    googleConfigured?: boolean;
-    googleClientId?: string;
-    googleRedirectUri?: string;
-    hasGithubToken?: boolean;
-    hasNotionToken?: boolean;
-    telegramLinked: boolean;
-    telegramUsername?: string;
-    hasTelegramToken: boolean;
-    telegramMode?: "private-polling" | "webhook";
-    models: { fast: string; default: string };
-    briefTime: string;
-    timeZone?: string;
-    quietHours?: { start: string; end: string };
-  };
-  brief?: { enabled?: boolean; briefTime?: string; timeZone?: string; quietHours?: { start: string; end: string }; delivery?: string; triggerReady?: boolean; deliveryReady?: boolean; nextDue?: number; lastRun?: { status: string; localDate: string; startedAt: number; updatedAt: number; sentAt?: number; error?: string } | null };
-  followups?: FollowUp[];
-  learning?: LearningSnapshot;
-  status: { openai: boolean };
-};
+const Brief = lazy(() => import("./oron-brief-page"));
+const Memory = lazy(() => import("./oron-memory-page"));
+const Sources = lazy(() => import("./oron-sources-page"));
+const Drafts = lazy(() => import("./oron-drafts-page"));
+const Settings = lazy(() => import("./oron-settings-page"));
 
 const nav: { id: Page; label: string; short: string; icon: typeof MessageCircle }[] = [
   { id: "chat", label: "Chat", short: "Chat", icon: MessageCircle },
@@ -219,166 +57,15 @@ const starterPrompts = [
   { label: "Make a decision", preview: "Work through the tradeoffs.", prompt: "Help me think through a decision. Ask about my options, constraints, and what matters most.", icon: GitBranch },
 ];
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers);
-  if (!(init?.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const response = await fetch(path, {
-    ...init,
-    headers,
-  });
-  const body = (await response.json().catch(() => ({}))) as {
-    error?: string;
-    message?: string;
-  };
-  if (!response.ok)
-    throw new Error(
-      body?.error || body?.message || "That request could not be completed.",
-    );
-  return body as T;
+function replyText(reply: Reply, includeSourceUrls = false) {
+  const content = [reply.summary, ...reply.sections.flatMap((section) => [section.title, ...section.items]), reply.followUp || ""];
+  if (includeSourceUrls && reply.sources.length) content.push("Sources", ...reply.sources.map((source) => `${source.title}: ${source.url}`));
+  return content.filter(Boolean).join("\n\n");
 }
 
-function readReply(content: unknown): Reply | null {
-  let parsed = content;
-  if (typeof content === "string") {
-    try { parsed = JSON.parse(content); } catch { return null; }
-  }
-  if (!parsed || typeof parsed !== "object" || !("summary" in parsed) || typeof parsed.summary !== "string") return null;
-  const legacy = parsed as Partial<Reply> & { summary: string };
-  try {
-    return normalizeAssistantReply({ summary: legacy.summary, sections: legacy.sections ?? [], sources: legacy.sources ?? [], followUp: legacy.followUp ?? null });
-  } catch {
-    // Retain readable legacy text while excluding malformed sections or unsafe links.
-    try { return normalizeAssistantReply({ summary: legacy.summary, sections: [], sources: [], followUp: null }); } catch { return null; }
-  }
+function normalizeSelectionText(value: string) {
+  return value.replace(/\s+/gu, " ").trim();
 }
-
-function plainText(content: unknown) {
-  return typeof content === "string" ? content : "";
-}
-
-function toDate(value?: string | number) {
-  if (value === undefined || value === null || value === "") return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function formatTime(value?: string | number) {
-  const date = toDate(value);
-  return date
-    ? date.toLocaleString([], {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : "";
-}
-
-/* Today's messages show a clock only; older ones add the date. The full
-   stamp stays available as a title so nothing is lost. */
-function formatStamp(value?: string | number) {
-  const date = toDate(value);
-  if (!date) return { short: "", full: "" };
-  const now = new Date();
-  const sameDay = date.toDateString() === now.toDateString();
-  return {
-    short: sameDay
-      ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-      : date.toLocaleString([], {
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        }),
-    full: date.toLocaleString(),
-  };
-}
-
-function formatClock(value?: string | number) {
-  const date = toDate(value);
-  return date ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
-}
-
-/* Raw capture URLs are long and hash-suffixed; show the part a reader can
-   actually recognise and keep the full address in the title. */
-function shortUrl(raw: string) {
-  try {
-    const url = new URL(raw);
-    const path = url.pathname.replace(/\/$/, "");
-    const label = `${url.host}${path}`;
-    return label.length > 58 ? `${label.slice(0, 57)}…` : label;
-  } catch {
-    return raw;
-  }
-}
-
-function sourceIcon(provider: string) {
-  if (provider === "github") return GitBranch;
-  if (provider === "notion") return BookOpen;
-  if (provider === "gmail" || provider === "drive") return Archive;
-  return FilePenLine;
-}
-
-function StatusDot({ active, label }: { active: boolean; label: string }) {
-  return <SourceStatus status={active ? "ready" : "idle"} label={label} />;
-}
-
-function Spinner({ size = 16 }: { size?: number }) {
-  return <CossSpinner style={{ width: size, height: size }} aria-hidden="true" />;
-}
-
-function ReplyCard({ reply, showSources = true }: { reply: Reply; showSources?: boolean }) {
-  return (
-    <div className="reply-card">
-      <p className="reply-summary">{reply.summary}</p>
-      {reply.sections?.map((section, index) => (
-        <section className={`reply-section${/source status|missing sources/i.test(section.title) ? " reply-source-status" : ""}`} key={`${section.title}-${index}`}>
-          <h4>{/source status|missing sources/i.test(section.title) && <Archive size={14} aria-hidden="true" />}{section.title}</h4>
-          <ul>
-            {section.items.map((item, itemIndex) => (
-              <li key={itemIndex}>{/source status|missing sources/i.test(section.title) && <CircleAlert size={14} aria-hidden="true" />}<span>{item}</span></li>
-            ))}
-          </ul>
-        </section>
-      ))}
-      {showSources && reply.sources?.length > 0 && (
-        <div className="reply-sources">
-          <span>Sources</span>
-          {reply.sources.map((source, index) => (
-            <a
-              href={source.url}
-              target="_blank"
-              rel="noreferrer"
-              title={source.url}
-              key={`${source.url}-${index}`}
-            >
-              <span>{source.title}</span>
-              <ChevronRight size={14} aria-hidden="true" />
-            </a>
-          ))}
-        </div>
-      )}
-      {reply.followUp && <p className="follow-up">{reply.followUp}</p>}
-    </div>
-  );
-}
-
-function Empty({
-  icon: Icon,
-  title,
-  text,
-  action,
-}: {
-  icon: typeof Archive;
-  title: string;
-  text: string;
-  action?: React.ReactNode;
-}) {
-  return (
-    <EmptyState page={Icon === Archive ? "sources" : Icon === BookOpen ? "memory" : "drafts"} title={title} text={text} action={action} />
-  );
-}
-
 /* The theme lives in localStorage, which is external to React, so it is read
    through useSyncExternalStore rather than synced into state from an effect.
    The server snapshot is "system", matching what layout.tsx renders. */
@@ -466,16 +153,18 @@ function useAccent(): [AccentSet, (next: AccentSet) => void] {
   return [accent, apply];
 }
 
-export default function OronApp() {
-  return <ConfirmProvider><OronWorkspace /></ConfirmProvider>;
+type InitialWorkspace = { initialState?: State; initialError?: string };
+
+export default function OronApp(props: InitialWorkspace) {
+  return <ConfirmProvider><OronWorkspace {...props} /></ConfirmProvider>;
 }
 
-function OronWorkspace() {
+function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
   const [page, setPage] = useState<Page>("chat");
   const [visited, setVisited] = useState<Page[]>(["chat"]);
-  const [state, setState] = useState<State | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<State | null>(initialState || null);
+  const [loading, setLoading] = useState(!initialState && !initialError);
+  const [error, setError] = useState<string | null>(initialError || null);
   const [notice, setNotice] = useState<string | null>(null);
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
@@ -547,6 +236,7 @@ function OronWorkspace() {
     }
   };
   useEffect(() => {
+    if (initialState || initialError) return;
     let current = true;
     request<State>("/api/state")
       .then((nextState) => {
@@ -561,7 +251,7 @@ function OronWorkspace() {
         if (current) setLoading(false);
       });
     return () => { current = false; };
-  }, []);
+  }, [initialState, initialError]);
   const telegramLinked = state?.settings.telegramLinked;
   const hasTelegramToken = state?.settings.hasTelegramToken;
   const telegramMode = state?.settings.telegramMode;
@@ -663,7 +353,7 @@ function OronWorkspace() {
           <span className="brand-mark">
             <OronMark />
           </span>
-          <div><span>Oron</span><small>Personal workspace</small></div>
+          <div><span>Oron</span></div>
         </div>
         <SidebarContent><SidebarGroup><SidebarGroupLabel>Workspace</SidebarGroupLabel>
         <nav aria-label="Main navigation"><SidebarMenu>
@@ -708,7 +398,7 @@ function OronWorkspace() {
       <main id="main" className={`main-panel${page === "chat" ? " chat-main-panel" : ""}`} tabIndex={-1} ref={mainRef}>
         <div className="notification-stack">
         {error && (
-          <Alert variant="error">
+          <Alert className="notification-toast notification-toast-error" variant="error">
             <CircleAlert size={17} aria-hidden="true" />
             <AlertDescription>{error}</AlertDescription>
             <AlertAction>
@@ -718,7 +408,7 @@ function OronWorkspace() {
           </Alert>
         )}
         {notice && (
-          <Alert variant="success" role="status">
+          <Alert className="notification-toast notification-toast-success" variant="success" role="status">
             <Check size={17} aria-hidden="true" />
             <AlertDescription>{notice}</AlertDescription><AlertAction>
             <Button variant="ghost" size="default" aria-label="Dismiss notice" onClick={() => setNotice(null)}>
@@ -745,6 +435,7 @@ function OronWorkspace() {
             onNavigate={navigate}
           />
         </div>
+        <Suspense fallback={<div className="chat-load-status" role="status"><Spinner /> Loading page…</div>}>
         {visited.includes("brief") && <div className="workspace-view" hidden={page !== "brief"}><Brief state={state} onState={updateState} onError={setError} onNavigate={navigate} /></div>}
         {visited.includes("drafts") && <div className="workspace-view" hidden={page !== "drafts"}>
           <Drafts
@@ -784,6 +475,7 @@ function OronWorkspace() {
             onNavigate={navigate}
           />
         </div>}
+        </Suspense>
       </main>
     </SidebarProvider>
   );
@@ -839,9 +531,9 @@ function Chat({
   const filePickerRef = useRef<HTMLInputElement>(null);
   const scrollBefore = useRef<{ height: number; top: number } | null>(null);
   const currentConversation = state.conversations.find(chat => chat.id === state.activeConversationId);
-  const [composerFocused, setComposerFocused] = useState(false);
   const [promptSearchOpen, setPromptSearchOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
+  const [selectedAnswer, setSelectedAnswer] = useState<{ messageId: string; text: string } | null>(null);
   const [sourceIds, setSourceIds] = useState<string[]>(
     state.sources.filter((source) => isSourceEligible(source)).map((s) => s.id),
   );
@@ -849,7 +541,7 @@ function Chat({
   const [localMessages, setLocalMessages] = useState<Message[]>(state.messages);
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const historySearchRef = useRef<HTMLInputElement>(null);
   const historyInboxRef = useRef<HTMLElement>(null);
   const historyToggleRef = useRef<HTMLButtonElement>(null);
@@ -896,7 +588,7 @@ function Chat({
     updateAttachments(current.filter(item => item.id !== id));
     requestAnimationFrame(() => composerRef.current?.focus());
   };
-  const pasteAttachments = (event: ClipboardEvent<HTMLInputElement>) => {
+  const pasteAttachments = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.clipboardData.files);
     if (!files.length) for (const item of Array.from(event.clipboardData.items)) {
       if (item.kind === "file") { const file = item.getAsFile(); if (file) files.push(file); }
@@ -905,7 +597,7 @@ function Chat({
     event.preventDefault();
     if (sending || conversationBusy || olderBusy) return;
     addAttachments(files);
-    const pastedText = event.clipboardData.getData("text/plain").replace(/[\r\n]+/g, " ");
+    const pastedText = event.clipboardData.getData("text/plain");
     if (pastedText && !/^file:\/\//i.test(pastedText)) {
       const start = event.currentTarget.selectionStart ?? message.length;
       const end = event.currentTarget.selectionEnd ?? start;
@@ -1148,15 +840,18 @@ function Chat({
       drafts.current.delete(conversationId);
       releaseAttachments(files);
     } catch (e) {
-      onError(e instanceof Error ? e.message : "Your message was not sent.");
+      const reason = e instanceof Error ? e.message : "Your message was not sent.";
+      onError(`${reason} Your draft${files.length ? " and files are" : " is"} restored. Press Send to try again.`);
       if (optimistic) setLocalMessages(items => items.filter(item => item.id !== optimistic!.id));
+      const restoredAttachments = files.length ? files : drafts.current.get(draftKey)?.attachments || [];
       setMessage(draft => draft || value);
-      updateAttachments(files);
+      updateAttachments(restoredAttachments);
+      if (!optimistic) setTimeout(() => composerRef.current?.focus(), 0);
     } finally { setSending(false); }
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
     }
@@ -1167,7 +862,86 @@ function Chat({
     composerRef.current?.focus();
   };
 
+  const captureAnswerSelection = useCallback(() => {
+    const selection = window.getSelection();
+    const text = selection?.toString().trim() || "";
+    const answerRoot = (node: Node | null) => {
+      const element = node instanceof Element ? node : node?.parentElement || null;
+      return element?.closest<HTMLElement>("[data-answer-message-id]") || null;
+    };
+    const anchor = answerRoot(selection?.anchorNode || null);
+    const focus = answerRoot(selection?.focusNode || null);
+    const messageId = anchor?.dataset.answerMessageId;
+    if (!text || !messageId || anchor !== focus) {
+      setSelectedAnswer(null);
+      return;
+    }
+    const item = localMessages.find((message) => message.id === messageId);
+    const reply = item && readReply(item.content);
+    if (!reply || !normalizeSelectionText(replyText(reply)).includes(normalizeSelectionText(text))) {
+      setSelectedAnswer(null);
+      return;
+    }
+    setSelectedAnswer((current) => current?.messageId === messageId && current.text === text ? current : { messageId, text });
+  }, [localMessages]);
+
+  useEffect(() => {
+    document.addEventListener("selectionchange", captureAnswerSelection);
+    return () => document.removeEventListener("selectionchange", captureAnswerSelection);
+  }, [captureAnswerSelection]);
+
+  const answerTarget = useCallback((messageId: string, reply: Reply) => selectedAnswer?.messageId === messageId ? selectedAnswer.text : replyText(reply), [selectedAnswer]);
+
+  const prepareAnswerFollowUp = useCallback((messageId: string, reply: Reply, intent: "refine" | "shorten") => {
+    setMessage(`${intent === "shorten" ? "Make this more concise" : "Refine this"}:\n\n${answerTarget(messageId, reply)}`);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, [answerTarget]);
+
+  const copyAnswer = useCallback(async (messageId: string, reply: Reply) => {
+    const selected = selectedAnswer?.messageId === messageId;
+    const text = selected ? selectedAnswer.text : replyText(reply, true);
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotice(selected ? "Selected text copied." : "Answer and sources copied.");
+    } catch {
+      onError("Could not copy the answer. Select and copy the text instead.");
+    }
+  }, [onError, onNotice, selectedAnswer]);
+
+  const renderedMessages = useMemo(() => localMessages.map((item) => {
+    const stamp = formatStamp(item.createdAt);
+    const reply = readReply(item.content);
+    return (
+      <ChatMessage align={item.role === "user" ? "end" : "start"} key={item.id}>
+        <MessageAvatar>{item.role === "user" ? <Avatar><AvatarFallback>{state.user.name.slice(0, 1).toUpperCase()}</AvatarFallback></Avatar> : <OronAvatar />}</MessageAvatar>
+        <MessageContent>
+          <MessageHeader className="visually-hidden"><strong>{item.role === "user" ? state.user.name : "Oron"}</strong><time dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></MessageHeader>
+          <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}>
+            <BubbleContent data-answer-message-id={item.role !== "user" && reply ? item.id : undefined}>
+              {!!item.attachments?.length && <div className="chat-upload-list">{item.attachments.map((file) => <Attachment className="chat-upload-card" key={file.id}>
+                <a href={file.url} download={isChatImage(file.mimeType) ? undefined : file.name} target={isChatImage(file.mimeType) ? "_blank" : undefined} rel="noreferrer" aria-label={`${isChatImage(file.mimeType) ? "Open" : "Download"} ${file.name}`}>
+                  <AttachmentMedia variant={isChatImage(file.mimeType) ? "image" : "icon"}>{isChatImage(file.mimeType) ? <img src={file.url} alt="" loading="lazy" /> : <FileText aria-hidden="true" />}</AttachmentMedia>
+                  <AttachmentContent><AttachmentTitle title={file.name}>{file.name}</AttachmentTitle><AttachmentDescription>{fileSize(file.size)}</AttachmentDescription></AttachmentContent>
+                </a>
+              </Attachment>)}</div>}
+              {reply ? <ReplyCard reply={reply} showSources={false} /> : plainText(item.content) ? <p>{plainText(item.content)}</p> : null}
+              <time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time>
+            </BubbleContent>
+          </Bubble>
+          {item.role !== "user" && reply && <>
+            <AgentSourceCards sources={reply.sources || []} />
+            <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
+              <span className="agent-answer-target">{selectedAnswer?.messageId === item.id ? "Selected text" : "This answer"}</span>
+              <AgentAnswerActions onRefine={() => prepareAnswerFollowUp(item.id, reply, "refine")} onShorten={() => prepareAnswerFollowUp(item.id, reply, "shorten")} onCopy={() => void copyAnswer(item.id, reply)} />
+            </div>
+          </>}
+        </MessageContent>
+      </ChatMessage>
+    );
+  }), [copyAnswer, localMessages, prepareAnswerFollowUp, selectedAnswer, state.user.name]);
+
   const empty = localMessages.length === 0;
+  const chatTitle = currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron";
   const visibleConversations = state.conversations.filter(chat => `${chat.title} ${chat.preview}`.toLowerCase().includes(historyQuery.trim().toLowerCase()));
   return (
     <div className={`chat-window${historyOpen ? " is-history-open" : ""}`}>
@@ -1225,7 +999,6 @@ function Chat({
         </div>
         <div className="chat-inbox-footer">
           <Button variant="ghost" className="chat-new-button" onClick={() => void newConversation()} disabled={sending || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
-          <span className="chat-inbox-presence"><i aria-hidden="true" /> Model configured</span>
         </div>
       </aside>
       {historyOpen && <button className="chat-history-scrim" aria-label="Close conversation list" tabIndex={-1} onClick={dismissHistory} />}
@@ -1234,7 +1007,7 @@ function Chat({
         <div className="chat-heading">
           <Button variant="ghost" size="icon-sm" ref={historyToggleRef} className="chat-history-toggle" aria-label={historyOpen ? "Close conversation list" : "Show conversation list"} aria-expanded={historyOpen} aria-controls="chat-inbox" onClick={() => setHistoryOpen(true)}><PanelLeft aria-hidden="true" /></Button>
           <span className="chat-head-avatar"><OronAvatar /></span>
-          <span className="chat-heading-copy"><h1>{currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron"}</h1><span data-ready={state.status.openai}><i aria-hidden="true" />{state.status.openai ? "Model configured" : "Model needs setup"}</span></span>
+          <span className="chat-heading-copy"><Popover><h1><PopoverTrigger render={<button type="button" className="chat-title-button" />} aria-label={`View full chat title: ${chatTitle}`}>{chatTitle}</PopoverTrigger></h1><PopoverPopup className="chat-title-details"><p>{chatTitle}</p></PopoverPopup></Popover></span>
         </div>
         <div className="chat-head-actions">
           <Button variant="ghost" size="icon-sm" className={web && !strictSources ? "chat-icon-button chat-web-button is-selected" : "chat-icon-button chat-web-button"} title="Toggle web search" aria-label="Web search" aria-pressed={web && !strictSources} disabled={strictSources} onClick={() => setWeb(value => !value)}><Globe2 aria-hidden="true" /><span>Web</span></Button>
@@ -1272,15 +1045,12 @@ function Chat({
               <div className="empty-chat">
                 <div className="empty-chat-heading"><div><h2>What’s on your mind{state.user.name ? `, ${state.user.name.split(" ")[0]}` : ""}?</h2>
                 <p>Find clarity, make a plan, or bring a few ideas together.</p></div><PageIllustration page="chat" /></div>
-                <div className="suggestions">
-                  {starterPrompts.map(({ label, preview, prompt, icon: Icon }) => (
-                    <Button variant="outline" size="default" key={label} type="button" onClick={() => applySuggestion(prompt)} aria-label={`${label}: ${preview}`}>
-                      <Icon size={16} aria-hidden="true" />
-                      <span className="prompt-copy"><strong>{label}</strong><small>{preview}</small></span>
-
-                    </Button>
-                  ))}
-                </div>
+                <AgentPromptCards items={starterPrompts.slice(0, 4).map(({ label, preview, prompt, icon: Icon }) => ({
+                  label,
+                  description: preview,
+                  icon: (props) => <Icon size={16} {...props} />,
+                  onSelect: () => applySuggestion(prompt),
+                }))} />
                 <div className="chat-context">
                   <Popover open={promptSearchOpen} onOpenChange={setPromptSearchOpen}><PopoverTrigger render={<Button variant="ghost" size="sm" />}><Search aria-hidden="true" />Find a prompt</PopoverTrigger><PopoverPopup className="w-80 p-0"><Command items={starterPrompts.map(item => item.label)}><CommandInput aria-label="Search starting prompts" placeholder="Find a starting point…" /><CommandEmpty>No matching prompts.</CommandEmpty><CommandList>{(label: string) => <CommandItem key={label} value={label} onClick={() => { const item = starterPrompts.find(item => item.label === label); if (item) applySuggestion(item.prompt); setPromptSearchOpen(false); }}>{label}</CommandItem>}</CommandList></Command></PopoverPopup></Popover>
                   <span>Make it personal</span>
@@ -1289,30 +1059,9 @@ function Chat({
                 </div>
               </div>
             )}
-            {localMessages.map((item) => {
-              const stamp = formatStamp(item.createdAt);
-              return (
-                <ChatMessage align={item.role === "user" ? "end" : "start"} key={item.id}>
-                  <MessageAvatar>{item.role === "user" ? <Avatar><AvatarFallback>{state.user.name.slice(0,1).toUpperCase()}</AvatarFallback></Avatar> : <OronAvatar />}</MessageAvatar>
-                  <MessageContent>
-                    <MessageHeader className="visually-hidden"><strong>{item.role === "user" ? state.user.name : "Oron"}</strong><time dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></MessageHeader>
-                    <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}><BubbleContent>
-                      {!!item.attachments?.length && <div className="chat-upload-list">{item.attachments.map(file => <Attachment className="chat-upload-card" key={file.id}>
-                        <a href={file.url} download={isChatImage(file.mimeType) ? undefined : file.name} target={isChatImage(file.mimeType) ? "_blank" : undefined} rel="noreferrer" aria-label={`${isChatImage(file.mimeType) ? "Open" : "Download"} ${file.name}`}>
-                          <AttachmentMedia variant={isChatImage(file.mimeType) ? "image" : "icon"}>{isChatImage(file.mimeType) ? <img src={file.url} alt="" loading="lazy" /> : <FileText aria-hidden="true" />}</AttachmentMedia>
-                          <AttachmentContent><AttachmentTitle title={file.name}>{file.name}</AttachmentTitle><AttachmentDescription>{fileSize(file.size)}</AttachmentDescription></AttachmentContent>
-                        </a>
-                      </Attachment>)}</div>}
-                      {readReply(item.content) ? <ReplyCard reply={readReply(item.content)!} showSources={false} /> : plainText(item.content) ? <p>{plainText(item.content)}</p> : null}
-                      <time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time>
-                    </BubbleContent></Bubble>
-                    {readReply(item.content)?.sources?.map((source,index) => <Attachment key={source.url + index}><AttachmentMedia><Link2 aria-hidden="true" /></AttachmentMedia><AttachmentContent><AttachmentTitle><a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></AttachmentTitle><AttachmentDescription>{shortUrl(source.url)}</AttachmentDescription></AttachmentContent></Attachment>)}
-                  </MessageContent>
-                </ChatMessage>
-              );
-            })}
+            {renderedMessages}
             {sending && (
-              <ChatMessage><MessageAvatar><OronAvatar /></MessageAvatar><MessageContent><div role="status" aria-live="polite"><StatusMark status="running" label="Oron is preparing an answer" size={18} drawDuration={180} strike={false} color="var(--muted-foreground)" /></div></MessageContent></ChatMessage>
+              <ChatMessage><MessageAvatar><OronAvatar /></MessageAvatar><MessageContent><AgentThinking label="Oron is preparing an answer" /></MessageContent></ChatMessage>
             )}
             <div ref={bottomRef} />
           </div>
@@ -1331,16 +1080,19 @@ function Chat({
       <div className="composer-wrap">
         <input ref={imagePickerRef} type="file" multiple hidden accept={CHAT_ATTACHMENT_MIME_TYPES.filter(isChatImage).join(",")} disabled={sending || conversationBusy} onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; addAttachments(files); }} />
         <input ref={filePickerRef} type="file" multiple hidden accept={CHAT_ATTACHMENT_ACCEPT} disabled={sending || conversationBusy} onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; addAttachments(files); }} />
-        {pendingAttachments.length > 0 && <>
-          <div className="composer-attachment-list" aria-label="Files ready to send">
+        <AgentComposerFrame
+          attachments={pendingAttachments.length > 0 ? <>
+            <div className="composer-attachment-list" aria-label="Files ready to send">
             {pendingAttachments.map(item => <Attachment key={item.id} className="composer-attachment" state="idle">
               <AttachmentMedia variant={isChatImage(item.mimeType) ? "image" : "icon"}>{isChatImage(item.mimeType) ? <img src={item.url} alt="" /> : <FileText aria-hidden="true" />}</AttachmentMedia>
               <AttachmentContent><AttachmentTitle title={item.name}>{item.name}</AttachmentTitle><AttachmentDescription>{fileSize(item.size)}</AttachmentDescription></AttachmentContent>
               <Button variant="ghost" size="icon" type="button" className="composer-remove-attachment" aria-label={`Remove ${item.name}`} disabled={sending} onClick={() => removeAttachment(item.id)}><X aria-hidden="true" /></Button>
             </Attachment>)}
-          </div>
-          <span className="visually-hidden" role="status">{pendingAttachments.length} {pendingAttachments.length === 1 ? "attachment" : "attachments"} ready to send.</span>
-        </>}
+            </div>
+            <span className="visually-hidden" role="status">{pendingAttachments.length} {pendingAttachments.length === 1 ? "attachment" : "attachments"} ready to send.</span>
+          </> : undefined}
+          controls={<p className="composer-caption">{strictSources ? <span className="composer-scope-status">Selected sources only · {sourceIds.length} {sourceIds.length === 1 ? "source" : "sources"}</span> : pendingAttachments.length > 0 ? <span className="composer-scope-status">{pendingAttachments.length} {pendingAttachments.length === 1 ? "attachment" : "attachments"} ready to send</span> : null}<span className="composer-keyboard-help"><kbd>Enter</kbd> send · <kbd>Shift</kbd> + <kbd>Enter</kbd> newline</span></p>}
+        >
         <Form onSubmit={send} aria-busy={sending}><InputGroup className="composer">
           <Popover open={attachmentMenuOpen} onOpenChange={setAttachmentMenuOpen}>
             <PopoverTrigger render={<Button variant="ghost" size="icon" />} className="composer-source-control" title="Add files or choose context" aria-label={`Add files or choose context${strictSources ? "; strict source mode on" : ""}`} disabled={sending || conversationBusy || olderBusy}><Plus size={20} aria-hidden="true" /></PopoverTrigger>
@@ -1352,31 +1104,35 @@ function Chat({
               <p className="composer-file-help">Up to {MAX_CHAT_ATTACHMENTS} files · {MAX_CHAT_ATTACHMENT_BYTES / (1024 * 1024)} MB each · {MAX_CHAT_ATTACHMENT_TOTAL_BYTES / (1024 * 1024)} MB total</p>
               <label className="strict-source-toggle"><Checkbox checked={strictSources} onCheckedChange={(checked) => { const enabled = checked === true; setStrictSources(enabled); if (enabled) setWeb(false); }} /><span><strong>Use only selected sources</strong><small>Selected sources and files attached now are the only private context. Earlier uploads and other saved context are excluded, as is web search.</small></span></label>
               {state.sources.length > 0 ? <>
-                <div className="composer-context-heading">Connected sources <span>{sourceIds.length} selected · {state.sources.filter((source) => isSourceEligible(source)).length} available</span></div>
-                <div className="composer-context-actions">
-                  <Button variant="ghost" size="sm" type="button" onClick={() => setSourceIds(state.sources.filter((source) => isSourceEligible(source)).map(source => source.id))}>Select available</Button>
-                  <Button variant="ghost" size="sm" type="button" onClick={() => setSourceIds([])} disabled={!sourceIds.length}>Clear selection</Button>
-                </div>
-                <div className="source-selection">{state.sources.map(source => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={!isSourceEligible(source)} onCheckedChange={checked => setSourceIds(ids => checked ? [...new Set([...ids, source.id])] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.accessStatus === "revoked" ? "needs_auth" : source.status} label={source.accessStatus === "revoked" ? "Access revoked" : undefined} /></span></label>)}</div>
+                <AgentContextCards
+                  items={state.sources.map((source) => ({
+                    id: source.id,
+                    title: source.title,
+                    meta: source.provider,
+                    status: source.accessStatus === "revoked" ? "Access revoked" : source.status,
+                    selected: sourceIds.includes(source.id),
+                    disabled: !isSourceEligible(source),
+                  }))}
+                  onToggle={(id) => setSourceIds((ids) => ids.includes(id) ? ids.filter((sourceId) => sourceId !== id) : [...new Set([...ids, id])])}
+                  onSelectAvailable={() => setSourceIds(state.sources.filter((source) => isSourceEligible(source)).map((source) => source.id))}
+                  onClear={() => setSourceIds([])}
+                />
               </> : <div className="source-selection-empty"><p>No saved sources are connected. Files attached now remain available as task input.</p></div>}
               <Button variant="ghost" type="button" className="composer-manage-sources" onClick={() => { setAttachmentMenuOpen(false); onNavigate("sources"); }}><Archive aria-hidden="true" />{state.sources.length ? "Manage sources" : "Connect a source"}</Button>
             </PopoverPopup>
           </Popover>
           <div className="composer-field">
-          <Input unstyled
+          <Textarea unstyled
             ref={composerRef}
             aria-label="Message Oron"
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={pasteAttachments}
-            placeholder={pendingAttachments.length ? "Ask about these files…" : undefined}
-            onFocus={() => setComposerFocused(true)}
-            onBlur={() => setComposerFocused(false)}
+            placeholder="Message Oron…"
             readOnly={sending || conversationBusy}
             aria-describedby="composer-help"
           />
-          {!message && !pendingAttachments.length && <PromptHint active={active && empty && !composerFocused && !sending && !conversationBusy} />}
           </div>
           <div className="composer-actions">
             <Button variant="default" size="default"
@@ -1390,1526 +1146,10 @@ function Chat({
             </Button>
           </div>
         </InputGroup></Form>
+        </AgentComposerFrame>
         <span className="visually-hidden" id="composer-help">Enter to send. Paste images or files here, or use the plus button to add them.</span>
-        <p className="composer-caption"><span>{pendingAttachments.length ? `${pendingAttachments.length} ${pendingAttachments.length === 1 ? "attachment" : "attachments"} ready to send` : message ? "Your thought, in your own words." : "Choose a starting point, or ask your own question."}</span><span><kbd>Enter</kbd> send</span></p>
       </div>
       </section>
     </div>
-  );
-}
-
-function Brief({
-  state,
-  onState,
-  onError,
-  onNavigate,
-}: {
-  state: State;
-  onState: StateUpdater;
-  onError: (e: string) => void;
-  onNavigate: Navigate;
-}) {
-  const [brief, setBrief] = useState<Reply | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [scheduleEnabled, setScheduleEnabled] = useState(state.brief?.enabled ?? false);
-  const [briefTime, setBriefTime] = useState(state.brief?.briefTime || state.settings.briefTime || "08:00");
-  const [timeZone, setTimeZone] = useState(state.brief?.timeZone || state.settings.timeZone || "Europe/London");
-  const [quietStart, setQuietStart] = useState(state.brief?.quietHours?.start || state.settings.quietHours?.start || "22:00");
-  const [quietEnd, setQuietEnd] = useState(state.brief?.quietHours?.end || state.settings.quietHours?.end || "07:00");
-  const [savingSchedule, setSavingSchedule] = useState(false);
-  const [scheduleNotice, setScheduleNotice] = useState("");
-  const [scheduleErrors, setScheduleErrors] = useState<{ timeZone?: string; briefTime?: string; quietStart?: string; quietEnd?: string }>({});
-  const [quietHoursOpen, setQuietHoursOpen] = useState(false);
-  const briefTimeInputRef = useRef<HTMLInputElement>(null);
-  const timeZoneInputRef = useRef<HTMLInputElement>(null);
-  const quietStartInputRef = useRef<HTMLInputElement>(null);
-  const quietEndInputRef = useRef<HTMLInputElement>(null);
-  const quietFieldToFocusRef = useRef<"start" | "end" | null>(null);
-  const saveScheduleButtonRef = useRef<HTMLButtonElement>(null);
-  const restoreSaveScheduleFocusRef = useRef(false);
-  useEffect(() => {
-    if (quietHoursOpen && quietFieldToFocusRef.current) {
-      (quietFieldToFocusRef.current === "start" ? quietStartInputRef : quietEndInputRef).current?.focus();
-      quietFieldToFocusRef.current = null;
-    }
-  }, [quietHoursOpen]);
-  useEffect(() => {
-    if (!savingSchedule && restoreSaveScheduleFocusRef.current) {
-      restoreSaveScheduleFocusRef.current = false;
-      if (document.activeElement === document.body) saveScheduleButtonRef.current?.focus();
-    }
-  }, [savingSchedule]);
-  const savedTimeZone = state.brief?.timeZone || state.settings.timeZone || "Europe/London";
-  const safeSavedTimeZone = (() => {
-    try {
-      new Intl.DateTimeFormat("en-GB", { timeZone: savedTimeZone }).format();
-      return savedTimeZone;
-    } catch {
-      return "Europe/London";
-    }
-  })();
-  const saveSchedule = async (event: FormEvent) => {
-    event.preventDefault();
-    if (savingSchedule) return;
-    restoreSaveScheduleFocusRef.current = document.activeElement === saveScheduleButtonRef.current;
-    const errors: typeof scheduleErrors = {};
-    try {
-      new Intl.DateTimeFormat("en-GB", { timeZone: timeZone.trim() }).format();
-    } catch {
-      errors.timeZone = "Enter a valid time zone, such as Europe/London.";
-    }
-    const validTime = (value: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
-    if (!validTime(briefTime)) errors.briefTime = "Enter a valid time in 24-hour format.";
-    if (!validTime(quietStart)) errors.quietStart = "Enter a valid time in 24-hour format.";
-    if (!validTime(quietEnd)) errors.quietEnd = "Enter a valid time in 24-hour format.";
-    setScheduleErrors(errors);
-    if (Object.keys(errors).length) {
-      if (errors.briefTime) briefTimeInputRef.current?.focus();
-      else if (errors.timeZone) timeZoneInputRef.current?.focus();
-      else if (errors.quietStart) {
-        quietFieldToFocusRef.current = "start";
-        setQuietHoursOpen(true);
-        if (quietHoursOpen) requestAnimationFrame(() => {
-          quietStartInputRef.current?.focus();
-          quietFieldToFocusRef.current = null;
-        });
-      } else if (errors.quietEnd) {
-        quietFieldToFocusRef.current = "end";
-        setQuietHoursOpen(true);
-        if (quietHoursOpen) requestAnimationFrame(() => {
-          quietEndInputRef.current?.focus();
-          quietFieldToFocusRef.current = null;
-        });
-      }
-      restoreSaveScheduleFocusRef.current = false;
-      return;
-    }
-    setScheduleNotice("");
-    setSavingSchedule(true);
-    try {
-      await request("/api/brief/settings", {
-        method: "POST",
-        body: JSON.stringify({
-          briefEnabled: scheduleEnabled,
-          briefTime,
-          timeZone: timeZone.trim(),
-          quietHours: { start: quietStart, end: quietEnd },
-        }),
-      });
-      const refreshed = await request<State>("/api/state");
-      onState((current) => ({ ...current, settings: refreshed.settings, brief: refreshed.brief }));
-      setScheduleNotice(scheduleEnabled ? "Morning brief schedule saved." : "Morning brief schedule turned off.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Brief schedule could not be saved.");
-    } finally {
-      setSavingSchedule(false);
-    }
-  };
-  const readyCount = state.sources.filter((source) => source.status === "ready" || source.status === "stale").length;
-  const deliveryConfigured = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
-  const formatScheduleStamp = (value?: string | number) => {
-    const date = toDate(value);
-    return date ? new Intl.DateTimeFormat("en-GB", {
-      day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: safeSavedTimeZone, timeZoneName: "short",
-    }).format(date) : "";
-  };
-  const createBrief = async () => {
-    setLoading(true);
-    try {
-      const data = await request<{ reply: Reply; id: string }>("/api/brief", {
-        method: "POST",
-      });
-      setBrief(data.reply);
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Unable to prepare your brief.");
-    } finally {
-      setLoading(false);
-    }
-  };
-  /* One call to action at a time: while there is nothing to read it belongs
-     in the empty state; once a brief exists it moves to the header. */
-  const action = (label: string) => (
-    <Button variant="default" size="default"
-      className={`primary-button${loading ? " is-busy" : ""}`}
-      onClick={() => void createBrief()}
-      disabled={loading}
-    >
-      {loading ? <Spinner /> : <Sun size={16} aria-hidden="true" />}
-      {loading ? "Preparing…" : label}
-    </Button>
-  );
-  return (
-    <section className="page brief-page">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">Daily overview</p>
-          <h1>Morning brief</h1>
-          <p>A focused overview of what matters, whenever you need it.</p>
-        </div>
-        {brief && action("Prepare again")}
-      <PageIllustration page="brief" /></header>
-      <div className="brief-dateline"><span>{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: safeSavedTimeZone })}</span><Badge variant="outline">{deliveryConfigured ? "Delivery configured" : state.brief?.enabled ? "Schedule saved · setup needed" : "On demand · schedule off"}</Badge></div>
-      <Card render={<section />} className="brief-schedule-card" aria-labelledby="brief-schedule-title">
-        <div className="brief-schedule-head"><div><h2 id="brief-schedule-title">Delivery schedule</h2><p>Choose a target time for Telegram delivery.</p></div><SourceStatus status={deliveryConfigured ? "connected" : state.brief?.enabled ? "error" : "idle"} label={deliveryConfigured ? "Configured" : state.brief?.enabled ? "Setup needed" : "Off"} /></div>
-        <Form className="brief-schedule-form" onSubmit={saveSchedule} noValidate>
-          <label className="brief-enabled-control"><Checkbox checked={scheduleEnabled} disabled={savingSchedule} onCheckedChange={(checked) => setScheduleEnabled(checked === true)} /><span><strong>Enable scheduled brief</strong><small>{deliveryConfigured ? "Schedule, trigger and delivery are configured." : state.brief?.enabled ? `Schedule is saved. ${state.brief.triggerReady ? "Telegram delivery needs setup." : "The scheduled trigger needs setup."}` : "Off · prepare briefs whenever you choose."}</small></span></label>
-          <div className="brief-schedule-fields">
-            <div className="brief-time-group"><p className="brief-control-label">Delivery time</p><div className="brief-primary-fields">
-              <Field><FieldLabel htmlFor="brief-time">Preferred time</FieldLabel><Input ref={briefTimeInputRef} id="brief-time" name="briefTime" type="time" value={briefTime} onChange={(event) => setBriefTime(event.target.value)} disabled={savingSchedule} aria-invalid={!!scheduleErrors.briefTime} aria-describedby={scheduleErrors.briefTime ? "brief-time-error" : undefined} />{scheduleErrors.briefTime && <small className="brief-field-error" id="brief-time-error">{scheduleErrors.briefTime}</small>}</Field>
-              <Field><FieldLabel htmlFor="brief-time-zone">Time zone</FieldLabel><Input ref={timeZoneInputRef} id="brief-time-zone" name="timeZone" value={timeZone} onChange={(event) => setTimeZone(event.target.value)} disabled={savingSchedule} placeholder="Europe/London" autoComplete="off" aria-invalid={!!scheduleErrors.timeZone} aria-describedby={scheduleErrors.timeZone ? "brief-time-zone-error" : undefined} />{scheduleErrors.timeZone && <small className="brief-field-error" id="brief-time-zone-error">{scheduleErrors.timeZone}</small>}</Field>
-            </div></div>
-            <details className="brief-advanced" open={quietHoursOpen} onToggle={(event) => setQuietHoursOpen(event.currentTarget.open)}><summary><span className="brief-advanced-label">Quiet hours</span><span>Optional · {quietStart}–{quietEnd}</span><ChevronDown className="brief-advanced-chevron" size={16} aria-hidden="true" /></summary><div className="brief-quiet-fields">
-              <Field><FieldLabel htmlFor="brief-quiet-start">Start</FieldLabel><Input ref={quietStartInputRef} id="brief-quiet-start" name="quietStart" type="time" value={quietStart} onChange={(event) => setQuietStart(event.target.value)} disabled={savingSchedule} aria-invalid={!!scheduleErrors.quietStart} aria-describedby={scheduleErrors.quietStart ? "brief-quiet-start-error" : undefined} />{scheduleErrors.quietStart && <small className="brief-field-error" id="brief-quiet-start-error">{scheduleErrors.quietStart}</small>}</Field>
-              <Field><FieldLabel htmlFor="brief-quiet-end">End</FieldLabel><Input ref={quietEndInputRef} id="brief-quiet-end" name="quietEnd" type="time" value={quietEnd} onChange={(event) => setQuietEnd(event.target.value)} disabled={savingSchedule} aria-invalid={!!scheduleErrors.quietEnd} aria-describedby={scheduleErrors.quietEnd ? "brief-quiet-end-error" : undefined} />{scheduleErrors.quietEnd && <small className="brief-field-error" id="brief-quiet-end-error">{scheduleErrors.quietEnd}</small>}</Field>
-            </div></details>
-          </div>
-          <div className="brief-schedule-actions"><Button ref={saveScheduleButtonRef} variant="outline" size="default" type="submit" className="secondary-button" disabled={savingSchedule}>{savingSchedule ? <Spinner /> : <Check size={15} aria-hidden="true" />}{savingSchedule ? "Saving schedule…" : "Save settings"}</Button><span className="brief-saved-state">Saved: {state.brief?.enabled ? "scheduled" : "on demand"}</span></div>
-        </Form>
-        <p className="brief-schedule-status" role="status" aria-live="polite">{scheduleNotice}</p>
-        {((state.brief?.enabled && state.brief.nextDue) || state.brief?.lastRun) && <div className="brief-delivery-facts" aria-live="polite">
-          {state.brief?.enabled && state.brief.nextDue && <p><Clock3 size={14} aria-hidden="true" /> Next target time: {formatScheduleStamp(state.brief.nextDue)}</p>}
-          {state.brief?.lastRun && <p><Check size={14} aria-hidden="true" /> Last run: {state.brief.lastRun.status.replaceAll("_", " ")} · updated {formatScheduleStamp(state.brief.lastRun.updatedAt)}{state.brief.lastRun.sentAt ? ` · sent ${formatScheduleStamp(state.brief.lastRun.sentAt)}` : ""}</p>}
-          {state.brief?.lastRun?.error && <p className="brief-delivery-error"><CircleAlert size={14} aria-hidden="true" /> {state.brief.lastRun.error}</p>}
-        </div>}
-      </Card>
-      <div className="brief-overview">
-          <div className={brief ? "brief-reading" : "brief-intro"}>
-            {brief ? <ReplyCard reply={brief} /> : <>
-              <h2>Your day, in perspective.</h2>
-              <p>One concise brief from the context you’ve connected.</p>
-              <ul className="brief-agenda">
-                <li><span>Priorities</span><small>What deserves your attention</small></li>
-                <li><span>Context</span><small>The notes and details behind it</small></li>
-                <li><span>Next steps</span><small>A useful place to begin</small></li>
-              </ul>
-              {action("Prepare my brief")}
-              <small>Missing context is flagged in your brief.</small>
-            </>}
-          </div>
-          <aside className="brief-context" aria-label="Brief context">
-            <h3>Built from your context</h3>
-            <div><Archive size={18} aria-hidden="true" /><span><strong>{readyCount} ready source{readyCount === 1 ? "" : "s"}</strong><small>Notes and connected accounts</small></span></div>
-            <div><BookOpen size={18} aria-hidden="true" /><span><strong>{state.memories.length} saved memor{state.memories.length === 1 ? "y" : "ies"}</strong><small>Your preferences and priorities</small></span></div>
-            <Button variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("sources")}>{state.sources.length ? "Manage sources" : "Add a source"}</Button>
-            <p><Clock3 size={15} aria-hidden="true" />{deliveryConfigured ? `Scheduled for ${state.brief?.briefTime || state.settings.briefTime || "your preferred time"} (${state.brief?.timeZone || safeSavedTimeZone}).` : state.brief?.enabled ? "Schedule is saved, but delivery setup is incomplete." : `Automatic delivery is off. Preferred time: ${state.brief?.briefTime || state.settings.briefTime || "not set"} (${safeSavedTimeZone}).`}</p>
-          </aside>
-        </div>
-    </section>
-  );
-}
-
-function Memory({
-  state,
-  onState,
-  onError,
-  onNotice,
-}: {
-  state: State;
-  onState: StateUpdater;
-  onError: (e: string) => void;
-  onNotice: (s: string) => void;
-}) {
-  const confirm = useConfirm();
-  const [adding, setAdding] = useState(false);
-  const [editingId, setEditingId] = useState<string | undefined>();
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [view, setView] = useState<"profile" | "wiki">("profile");
-
-  const openNew = () => {
-    setEditingId(undefined);
-    setTitle("");
-    setContent("");
-    setAdding(true);
-  };
-
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!title.trim() || !content.trim()) return;
-    setSaving(true);
-    try {
-      const memory = await request<Memory>("/api/memory", {
-        method: "POST",
-        body: JSON.stringify({ id: editingId, title, content }),
-      });
-      onState((current) => ({
-        ...current,
-        memories: [memory, ...current.memories.filter((m) => m.id !== memory.id)],
-      }));
-      setTitle("");
-      setContent("");
-      setAdding(false);
-      setEditingId(undefined);
-      onNotice("Memory saved.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Memory could not be saved.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const remove = async (id: string, label: string) => {
-    if (!(await confirm(`Remove “${label}” from Oron's memory?`))) return;
-    try {
-      await request(`/api/memory/${id}`, { method: "DELETE" });
-      onState((current) => ({
-        ...current,
-        memories: current.memories.filter((memory) => memory.id !== id),
-      }));
-      onNotice("Memory removed.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Memory could not be removed.");
-    }
-  };
-  return (
-    <section className="page memory-page">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">Reviewed context</p>
-          <h1>Memory</h1>
-          <p>Your preferences and knowledge, ready for the next conversation.</p>
-        </div>
-        {view === "profile" && state.memories.length > 0 && !adding && <Button variant="default" size="default" className="primary-button" onClick={openNew}>
-          <Plus size={16} aria-hidden="true" /> Add memory
-        </Button>}
-      <PageIllustration page="memory" /></header>
-      <Suspense fallback={<div className="h-9" aria-hidden="true" />}><RubberSegment aria-label="Memory view" className="memory-rubber" items={[{value:"profile",label:"Profile memory",icon:<BookOpen size={15} aria-hidden="true" />},{value:"wiki",label:"Knowledge wiki",icon:<Archive size={15} aria-hidden="true" />}]} value={view} onChange={value => setView(value as "profile" | "wiki")} trackColor="var(--muted)" thumbColor="var(--card)" textColor="var(--muted-foreground)" activeTextColor="var(--foreground)" size="md" radius={10} inset={3} equalSlots stretch={35} squash={2} speed={2} glide={25} draggable /></Suspense>
-      <div className="memory-profile" hidden={view !== "profile"}>
-      <div className="memory-notes">
-      {adding && (
-        <Card className="p-5 gap-4"><Form className=" flex flex-col gap-4" onSubmit={save}>
-          <div className="form-head">
-            <h2>{editingId ? "Edit memory" : "New memory"}</h2>
-            <Button variant="ghost" size="icon"
-              type="button"
-              className="icon-button"
-              onClick={() => setAdding(false)}
-              aria-label="Close"
-            >
-              <X size={17} aria-hidden="true" />
-            </Button>
-          </div>
-          <Field>
-<FieldLabel>Title</FieldLabel>
-<Input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="For example, travel preferences"
-              required
-              autoFocus
-            />
-          </Field>
-          <Field>
-<FieldLabel>Details</FieldLabel>
-<Textarea
-              value={content}
-              onChange={(event) => setContent(event.target.value)}
-              placeholder="What should Oron remember?"
-              rows={4}
-              required
-            />
-          </Field>
-          <Button variant="default" size="default"
-            className={`primary-button${saving ? " is-busy" : ""}`}
-            type="submit"
-            disabled={saving || !title.trim() || !content.trim()}
-          >
-            {saving && <Spinner />} Save memory
-          </Button>
-        </Form></Card>
-      )}
-      <div className="memory-list">
-        {state.memories.length === 0 && !adding ? (
-          <Empty
-            icon={BookOpen}
-            title="A little context goes a long way"
-            text="Your preferred writing style, travel preferences, or what you’re working on. Save it once and Oron can use it in future chats."
-            action={
-              <Button variant="default" size="default" className="primary-button" onClick={openNew}>
-                <Plus size={16} aria-hidden="true" /> Add memory
-              </Button>
-            }
-          />
-        ) : (
-          state.memories.map((memory) => (
-            <Card render={<article />} className="memory-card" key={memory.id}>
-              <div>
-                <h2>{memory.title}</h2>
-                <p>{memory.content}</p>
-              </div>
-              <div className="row-actions">
-                <Button variant="ghost" size="icon"
-                  className="icon-button"
-                  aria-label={`Edit ${memory.title}`}
-                  onClick={() => {
-                    setEditingId(memory.id);
-                    setTitle(memory.title);
-                    setContent(memory.content);
-                    setAdding(true);
-                  }}
-                >
-                  <FilePenLine size={16} aria-hidden="true" />
-                </Button>
-                <Button variant="destructive-outline" size="icon"
-                  className="icon-button destructive"
-                  onClick={() => void remove(memory.id, memory.title)}
-                  aria-label={`Remove ${memory.title}`}
-                >
-                  <Trash2 size={16} aria-hidden="true" />
-                </Button>
-              </div>
-            </Card>
-          ))
-        )}
-      </div>
-      </div>
-      </div>
-      <div hidden={view !== "wiki"}><Wiki sourceCount={state.sources.filter((source) => source.status === "ready" || source.status === "stale").length} /></div>
-    </section>
-  );
-}
-
-function Sources({
-  state,
-  onState,
-  onError,
-  onNotice,
-  onNavigate,
-}: {
-  state: State;
-  onState: StateUpdater;
-  onError: (e: string) => void;
-  onNotice: (s: string) => void;
-  onNavigate: Navigate;
-}) {
-  const confirm = useConfirm();
-  const [open, setOpen] = useState(false);
-  const [provider, setProvider] = useState<"github" | "notion" | "note" | "gmail" | "drive" | "calendar">("note");
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState("");
-  const [repo, setRepo] = useState("");
-  const [token, setToken] = useState("");
-  const [gmailQuery, setGmailQuery] = useState("in:inbox");
-  const [gmailLabels, setGmailLabels] = useState("");
-  const [gmailDays, setGmailDays] = useState("30");
-  const [driveFolderId, setDriveFolderId] = useState("");
-  const [calendarId, setCalendarId] = useState("primary");
-  const [calendarDays, setCalendarDays] = useState("14");
-  const [githubIssues, setGithubIssues] = useState(true);
-  const [githubPulls, setGithubPulls] = useState(false);
-  const [githubReleases, setGithubReleases] = useState(true);
-  const [githubCodeQuery, setGithubCodeQuery] = useState("");
-  const [githubPaths, setGithubPaths] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [syncingAll, setSyncingAll] = useState(false);
-  const [syncProgress, setSyncProgress] = useState("");
-
-  const add = async (event: FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      const selection = provider === "gmail" ? {
-        query: gmailQuery.trim(),
-        labelIds: gmailLabels.split(",").map((value) => value.trim()).filter(Boolean),
-        lookbackDays: Math.min(3650, Math.max(1, Number(gmailDays) || 30)),
-        limit: 100,
-      } : provider === "drive" ? {
-        folderId: driveFolderId.trim(),
-        mimeTypes: ["application/vnd.google-apps.document", "text/plain", "text/markdown", "text/csv", "application/json"],
-        limit: 100,
-      } : provider === "calendar" ? {
-        calendarId: calendarId.trim() || "primary",
-        upcomingDays: Math.min(365, Math.max(1, Number(calendarDays) || 14)),
-        limit: 100,
-      } : provider === "github" ? {
-        includeIssues: githubIssues,
-        includePulls: githubPulls,
-        includeReleases: githubReleases,
-        codeQuery: githubCodeQuery.trim(),
-        paths: githubPaths.split(",").map((value) => value.trim()).filter(Boolean),
-        limit: 100,
-      } : undefined;
-      const source = await request<Source>("/api/sources", {
-        method: "POST",
-        body: JSON.stringify({ provider, title, content, repo, token, ...(selection ? { selection } : {}) }),
-      });
-      onState((current) => ({ ...current, sources: [source, ...current.sources.filter((item) => item.id !== source.id)] }));
-      setOpen(false);
-      setTitle("");
-      setContent("");
-      setRepo("");
-      setToken("");
-      onNotice("Source added.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Source could not be added.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const sync = async (id: string) => {
-    setBusy(id);
-    try {
-      const result = await request<Source>(`/api/sources/${id}/sync`, {
-        method: "POST",
-      });
-      onState((current) => ({
-        ...current,
-        sources: current.sources.map((source) =>
-          source.id === id ? result : source,
-        ),
-      }));
-      onNotice("Source synced.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Source could not sync.");
-      const refreshed = await request<State>("/api/state").catch(() => null);
-      if (refreshed) onState((current) => ({ ...current, sources: refreshed.sources }));
-    } finally {
-      setBusy(null);
-    }
-  };
-  const syncAll = async () => {
-    if (syncingAll) return;
-    setSyncingAll(true);
-    try {
-      let cursor: string | undefined;
-      let total = 0;
-      let attempted = 0;
-      let synced = 0;
-      let failed = 0;
-      do {
-        const result = await request<{ total: number; attempted: number; synced: number; failed: number; hasMore: boolean; nextCursor: string | null }>("/api/sources/sync-all", { method: "POST", body: JSON.stringify(cursor ? { cursor } : {}) });
-        total = result.total;
-        attempted += result.attempted;
-        synced += result.synced;
-        failed += result.failed;
-        setSyncProgress(`${attempted} of ${total}`);
-        cursor = result.hasMore ? result.nextCursor || undefined : undefined;
-      } while (cursor);
-      const refreshed = await request<State>("/api/state");
-      onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
-      const parts = [`Updated ${synced} of ${total} sources`];
-      if (failed) parts.push(`${failed} need attention`);
-      onNotice(parts.join(" · "));
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Sources could not be refreshed.");
-    } finally {
-      setSyncingAll(false);
-      setSyncProgress("");
-    }
-  };
-  const remove = async (id: string) => {
-    if (
-      !(await confirm("Remove this source and its saved captures from Oron? Connector credentials remain in Settings."))
-    )
-      return;
-    try {
-      await request(`/api/sources/${id}`, { method: "DELETE" });
-      onState((current) => ({
-        ...current,
-        sources: current.sources.filter((source) => source.id !== id),
-      }));
-      onNotice("Source removed.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Source could not be removed.");
-    }
-  };
-  return (
-    <section className="page sources-page">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">Grounding and context</p>
-          <h1>Sources</h1>
-          <p>
-            Only connected sources are used when you ask Oron to draw on your
-            history.
-          </p>
-        </div>
-        {state.sources.length > 0 && !open && <Button variant="default" size="default" className="primary-button" onClick={() => setOpen(true)}>
-          <Plus size={16} aria-hidden="true" /> Add source
-        </Button>}
-      <PageIllustration page="sources" /></header>
-      <div className="source-status-strip"><Badge variant="outline" className="source-stat"><Archive size={13} aria-hidden="true" />{state.sources.length} connected</Badge><Badge variant="outline" className="source-stat"><Check size={13} aria-hidden="true" />{state.sources.filter((source) => source.status === "ready" || source.status === "stale").length} available to use</Badge>{state.sources.some((source) => source.status === "stale") && <Badge variant="outline" className="source-stat">{state.sources.filter((source) => source.status === "stale").length} saved copies need refresh</Badge>}<span>One shared knowledge library for chat and briefs</span></div>
-      {open && (
-        <Card className="p-5 gap-4"><Form className="source-form flex flex-col gap-4" onSubmit={add}>
-          <div className="form-head">
-            <h2>Add a source</h2>
-            <Button variant="ghost" size="icon"
-              type="button"
-              className="icon-button"
-              onClick={() => setOpen(false)}
-              aria-label="Close"
-            >
-              <X size={17} aria-hidden="true" />
-            </Button>
-          </div>
-          <div className="provider-pills" role="group" aria-label="Source type">
-            {(["note", "gmail", "drive", "calendar", "github", "notion"] as const).map((choice) => (
-              <Button variant="ghost" size="default"
-                type="button"
-                key={choice}
-                aria-pressed={provider === choice}
-                className={provider === choice ? "selected" : ""}
-                onClick={() => setProvider(choice)}
-              >
-                {choice === "note"
-                  ? "Notebook"
-                  : choice === "gmail"
-                    ? "Gmail"
-                    : choice === "drive"
-                    ? "Drive"
-                    : choice === "calendar"
-                      ? "Calendar"
-                  : choice === "github"
-                    ? "GitHub"
-                    : "Notion"}
-              </Button>
-            ))}
-          </div>
-          {provider === "note" ? (
-            <>
-              <Field>
-<FieldLabel>Title</FieldLabel>
-<Input
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                  placeholder="Notebook title"
-                  required
-                  autoFocus
-                />
-              </Field>
-              <Field>
-<FieldLabel>Notes</FieldLabel>
-<Textarea
-                  value={content}
-                  onChange={(event) => setContent(event.target.value)}
-                  rows={5}
-                  placeholder="Paste notes, links, or context…"
-                  required
-                />
-              </Field>
-            </>
-          ) : provider === "gmail" ? (
-            <div className="source-selection-fields">
-              <Field>
-                <FieldLabel htmlFor="source-gmail-query">Gmail search</FieldLabel>
-                <Input id="source-gmail-query" value={gmailQuery} onChange={(event) => setGmailQuery(event.target.value)} placeholder="in:inbox" autoFocus />
-                <small className="field-hint">Use Gmail search operators to narrow the messages Oron imports.</small>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="source-gmail-labels">Label IDs <span className="optional">optional, comma-separated</span></FieldLabel>
-                <Input id="source-gmail-labels" value={gmailLabels} onChange={(event) => setGmailLabels(event.target.value)} placeholder="Label_123, Label_456" />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="source-gmail-days">Look back days</FieldLabel>
-                <Input id="source-gmail-days" type="number" inputMode="numeric" min={1} max={3650} value={gmailDays} onChange={(event) => setGmailDays(event.target.value)} />
-              </Field>
-              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Gmail.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
-            </div>
-          ) : provider === "drive" ? (
-            <div className="source-selection-fields">
-              <Field>
-                <FieldLabel htmlFor="source-drive-folder">Drive folder ID <span className="optional">optional, leave blank for recent files</span></FieldLabel>
-                <Input id="source-drive-folder" value={driveFolderId} onChange={(event) => setDriveFolderId(event.target.value)} placeholder="Folder ID from its Drive URL" autoFocus />
-                <small className="field-hint">Google Docs, text, Markdown, CSV and JSON files are included.</small>
-              </Field>
-              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Drive files.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
-            </div>
-          ) : provider === "calendar" ? (
-            <div className="source-selection-fields">
-              <Field>
-                <FieldLabel htmlFor="source-calendar-id">Calendar ID</FieldLabel>
-                <Input id="source-calendar-id" value={calendarId} onChange={(event) => setCalendarId(event.target.value)} placeholder="primary" autoFocus />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="source-calendar-days">Upcoming days</FieldLabel>
-                <Input id="source-calendar-days" type="number" inputMode="numeric" min={1} max={365} value={calendarDays} onChange={(event) => setCalendarDays(event.target.value)} />
-              </Field>
-              <p className="field-hint">Calendar access is read-only. Existing Google connections must reconnect to grant Calendar access.</p>
-              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Calendar events.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
-            </div>
-          ) : (
-            <>
-              <Field>
-<FieldLabel htmlFor="source-repo">{provider === "github" ? "Repository" : "Page link"}</FieldLabel>
-<Input
-                  id="source-repo"
-                  value={repo}
-                  required
-                  onChange={(event) => setRepo(event.target.value)}
-                  placeholder={
-                    provider === "github"
-                      ? "owner/repository"
-                      : "Notion page URL or page ID"
-                  }
-                  autoFocus
-                />
-              </Field>
-              {provider === "github" && <div className="source-selection-fields">
-                <fieldset className="source-option-group">
-                  <legend>Include from this repository</legend>
-                  <label><Checkbox checked={githubIssues} onCheckedChange={(checked) => setGithubIssues(checked === true)} /> Issues</label>
-                  <label><Checkbox checked={githubPulls} onCheckedChange={(checked) => setGithubPulls(checked === true)} /> Pull requests</label>
-                  <label><Checkbox checked={githubReleases} onCheckedChange={(checked) => setGithubReleases(checked === true)} /> Releases</label>
-                </fieldset>
-                <Field>
-                  <FieldLabel htmlFor="source-github-query">Code search <span className="optional">optional</span></FieldLabel>
-                  <Input id="source-github-query" value={githubCodeQuery} onChange={(event) => setGithubCodeQuery(event.target.value)} placeholder="Search terms" />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="source-github-paths">Files to include <span className="optional">optional, comma-separated</span></FieldLabel>
-                  <Input id="source-github-paths" value={githubPaths} onChange={(event) => setGithubPaths(event.target.value)} placeholder="README.md, docs/guide.md" />
-                  <small className="field-hint">Select text files in the repository. Folders and binary files are skipped.</small>
-                </Field>
-              </div>}
-              {provider === "notion" && <p className="field-hint">Oron reads this page and its nested pages where access permits. Share the page with your Notion integration first.</p>}
-              {(provider === "github" || provider === "notion") && <Field>
-<FieldLabel htmlFor="source-token">Access token <span className="optional">optional</span></FieldLabel>
-<Input
-                  id="source-token"
-                  type="password"
-                  value={token}
-                  onChange={(event) => setToken(event.target.value)}
-                  placeholder="Only used to connect this source"
-                  autoComplete="off"
-                />
-              </Field>}
-            </>
-          )}
-          <Button variant="default" size="default"
-            className={`primary-button${saving ? " is-busy" : ""}`}
-            type="submit"
-            disabled={saving || (provider === "note" ? !title.trim() || !content.trim() : provider === "github" || provider === "notion" ? !repo.trim() : provider === "gmail" ? !gmailQuery.trim() || !state.settings.googleConnected : !state.settings.googleConnected)}
-          >
-            {saving && <Spinner />} Add source
-          </Button>
-        </Form></Card>
-      )}
-      <div className="sources-workbench">
-      <aside className="sources-connect">
-{state.sources.length > 0 && <div className="source-browser"><h2>Browse your library</h2><Suspense fallback={<p className="text-xs text-muted-foreground" role="status">Loading source browser…</p>}><SourceBrowser sources={state.sources} /></Suspense></div>}
-      <GoogleSources
-        connected={!!state.settings.googleConnected}
-        onAddSource={(nextProvider) => { setProvider(nextProvider); setOpen(true); }}
-        onConnect={() => onNavigate("settings", "settings-connections")}
-      />
-      </aside>
-      <div className="sources-registry">
-      <div className="section-head">
-        <div>
-          <h2>Connected sources</h2>
-          <p>
-            {state.sources.length} source{state.sources.length === 1 ? "" : "s"}{" "}
-            available to chat and briefs.
-          </p>
-        </div>
-        {state.sources.some((source) => source.provider !== "note") && <Button variant="outline" size="default" className={`secondary-button${syncingAll ? " is-busy" : ""}`} onClick={() => void syncAll()} disabled={syncingAll || busy !== null}>
-          {syncingAll ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} {syncingAll ? `Syncing ${syncProgress || "library"}…` : "Sync all"}
-        </Button>}
-      </div>
-      <div className="source-list">
-        {state.sources.length === 0 && !open ? (
-          <Empty
-            icon={Archive}
-            title="Give your conversations more context"
-            text="Start with a note, a GitHub repository, or a Notion page. You choose which sources Oron uses in each chat."
-            action={
-              <Button variant="default" size="default" className="primary-button" onClick={() => setOpen(true)}>
-                <Plus size={16} aria-hidden="true" /> Add source
-              </Button>
-            }
-          />
-        ) : (
-          state.sources.map((source) => {
-            const Icon = sourceIcon(source.provider);
-            return (
-              <article className="source-row" key={source.id} id={`source-${source.id}`} tabIndex={-1}>
-                <IconStack className="h-12 w-11 shrink-0" aria-hidden="true"><Icon className="size-3" /></IconStack>
-                <div className="source-detail">
-                  <div>
-                    <h2>{source.title}</h2>
-                    <SourceStatus status={busy === source.id ? "syncing" : source.accessStatus === "revoked" ? "needs_auth" : source.status} label={source.accessStatus === "revoked" ? "Access revoked" : undefined} />
-                  </div>
-                  {source.url && (
-                    <a
-                      href={source.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      title={source.url}
-                    >
-                      <Link2 size={13} aria-hidden="true" />
-                      <span>{shortUrl(source.url)}</span>
-                    </a>
-                  )}
-                  <small>
-                    {source.syncedAt || source.updatedAt
-                      ? `Synced ${formatTime(source.syncedAt || source.updatedAt!)}`
-                      : "Not synced yet"}
-                  </small>
-                  {(source.coverage || source.documentCount !== undefined || source.partial) && <small className="source-coverage">{source.documentCount !== undefined ? `${source.documentCount} items${source.coverage ? " · " : ""}` : ""}{source.coverage || ""}{source.partial ? " · Partial coverage" : ""}</small>}
-                  {source.syncError && <small className="source-warning">Saved copy kept. Latest refresh failed: {source.syncError}</small>}
-                </div>
-                <div className="row-actions">
-                  <Button variant="outline" size="default"
-                    className={`secondary-button${busy === source.id ? " is-busy" : ""}`}
-                    onClick={() => void sync(source.id)}
-                    disabled={busy === source.id || syncingAll}
-                  >
-                    {busy === source.id ? (
-                      <Spinner size={15} />
-                    ) : (
-                      <RefreshCw size={15} aria-hidden="true" />
-                    )}{" "}
-                    Sync
-                  </Button>
-                  <Button variant="destructive-outline" size="icon"
-                    className="icon-button destructive"
-                    onClick={() => void remove(source.id)}
-                    aria-label={`Remove ${source.title}`}
-                  >
-                    <Trash2 size={16} aria-hidden="true" />
-                  </Button>
-                </div>
-              </article>
-            );
-          })
-        )}
-      </div>
-      </div>
-      </div>
-    </section>
-  );
-}
-
-function Drafts({
-  state,
-  onState,
-  onError,
-  onNotice,
-}: {
-  state: State;
-  onState: StateUpdater;
-  onError: (e: string) => void;
-  onNotice: (s: string) => void;
-}) {
-  const confirm = useConfirm();
-  const [creating, setCreating] = useState(false);
-  const [selected, setSelected] = useState<Draft | null>(null);
-  const [title, setTitle] = useState("");
-  const [url, setUrl] = useState("");
-  const [fieldsText, setFieldsText] = useState("Full name:\nEmail:");
-  const [saving, setSaving] = useState(false);
-
-  const create = async (event: FormEvent) => {
-    event.preventDefault();
-    const fields = fieldsText
-      .split("\n")
-      .map((line) => {
-        const [label, ...value] = line.split(":");
-        return { label: label.trim(), value: value.join(":").trim() };
-      })
-      .filter((field) => field.label);
-    if (!title.trim() || !url.trim()) return;
-    setSaving(true);
-    try {
-      const draft = await request<Draft>("/api/drafts", {
-        method: "POST",
-        body: JSON.stringify({ title, url, fields }),
-      });
-      onState((current) => ({ ...current, drafts: [draft, ...current.drafts.filter((item) => item.id !== draft.id)] }));
-      setCreating(false);
-      setTitle("");
-      setUrl("");
-      setFieldsText("Full name:\nEmail:");
-      setSelected(draft);
-      onNotice("Draft saved for review.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Draft could not be saved.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const approve = async () => {
-    if (!selected) return;
-    setSaving(true);
-    try {
-      const draft = await request<Draft>(`/api/drafts/${selected.id}/approve`, {
-        method: "POST",
-        body: JSON.stringify({ fields: selected.fields }),
-      });
-      onState((current) => ({
-        ...current,
-        drafts: current.drafts.map((item) =>
-          item.id === draft.id ? draft : item,
-        ),
-      }));
-      setSelected(draft);
-      onNotice(draft.capability === "internal-receipt-pilot"
-        ? "Pilot approved. You can use the one-time test submission now."
-        : "Draft approved for manual handoff. Open the destination and submit it yourself.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Draft could not be approved.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const executePilot = async () => {
-    if (!selected || selected.status !== "approved" || selected.capability !== "internal-receipt-pilot" || saving) return;
-    setSaving(true);
-    try {
-      const result = await request<{ status: string; receipt?: Draft["receipt"] }>(`/api/drafts/${encodeURIComponent(selected.id)}/execute`, { method: "POST", body: "{}" });
-      const updated = { ...selected, status: result.status, receipt: result.receipt, receiptId: result.receipt?.id, approval: selected.approval ? { ...selected.approval, state: "consumed" as const } : selected.approval };
-      setSelected(updated);
-      onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
-      onNotice(result.status === "received" ? "The internal test form returned a receipt." : "Submission outcome needs reconciliation before any retry.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "The approved test could not be submitted.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const reconcilePilot = async () => {
-    if (!selected || saving) return;
-    setSaving(true);
-    try {
-      const result = await request<{ status: string; receipt?: Draft["receipt"] | null }>(`/api/drafts/${encodeURIComponent(selected.id)}/reconcile`, { method: "POST", body: "{}" });
-      const updated = { ...selected, status: result.status, receipt: result.receipt || undefined, receiptId: result.receipt?.id, approval: selected.approval && (result.status === "received" || result.status === "unknown") ? { ...selected.approval, state: "consumed" as const } : selected.approval };
-      setSelected(updated);
-      onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
-      onNotice(result.status === "received" ? "A verified receipt was found." : "No verified receipt was found. Do not submit again.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "The test outcome could not be checked.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const remove = async (id: string) => {
-    if (!(await confirm("Remove this draft?"))) return;
-    try {
-      await request(`/api/drafts/${id}`, { method: "DELETE" });
-      onState((current) => ({
-        ...current,
-        drafts: current.drafts.filter((draft) => draft.id !== id),
-      }));
-      setSelected(null);
-      onNotice("Draft removed.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Draft could not be removed.");
-    }
-  };
-  return (
-    <section className="page drafts-page">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">Review before you act</p>
-          <h1>Drafts</h1>
-        </div>
-        <Button variant="outline" size="default"
-          className="secondary-button"
-          onClick={() => setCreating((value) => !value)}
-          aria-expanded={creating}
-        >
-          <Plus size={16} aria-hidden="true" /> Enter fields manually
-        </Button>
-      <PageIllustration page="drafts" /></header>
-      {creating && (
-        <Card className="p-5 gap-4"><Form className=" flex flex-col gap-4" onSubmit={create}>
-          <div className="form-head">
-            <h2>New form draft</h2>
-            <Button variant="ghost" size="icon"
-              type="button"
-              className="icon-button"
-              onClick={() => setCreating(false)}
-              aria-label="Close"
-            >
-              <X size={17} aria-hidden="true" />
-            </Button>
-          </div>
-          <Field>
-<FieldLabel>Draft name</FieldLabel>
-<Input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="Luma event RSVP"
-              required
-              autoFocus
-            />
-          </Field>
-          <Field>
-<FieldLabel>Form URL</FieldLabel>
-<Input
-              type="url"
-              required
-              value={url}
-              onChange={(event) => setUrl(event.target.value)}
-              placeholder="https://…"
-            />
-          </Field>
-          <Field>
-<FieldLabel>Fields <span className="optional">one per line: Label: value</span></FieldLabel>
-<Textarea
-              rows={5}
-              value={fieldsText}
-              onChange={(event) => setFieldsText(event.target.value)}
-            />
-          </Field>
-          <Button variant="default" size="default"
-            className={`primary-button${saving ? " is-busy" : ""}`}
-            type="submit"
-            disabled={saving || !title.trim() || !url.trim() || !fieldsText.trim()}
-          >
-            {saving && <Spinner />} Save for review
-          </Button>
-        </Form></Card>
-      )}
-      <div className="draft-workbench">
-      <aside className="draft-intake">
-      <DraftGenerator
-        onCreated={async () => {
-          const refreshed = await request<State>("/api/state");
-          onState((current) => ({ ...current, drafts: refreshed.drafts }));
-          onNotice("Draft prepared. Review every answer.");
-        }}
-        onError={onError}
-      />
-      </aside>
-      <div className={`draft-layout${state.drafts.length ? "" : " is-single"}`}>
-        <div className="draft-list">
-          <div className="draft-queue-head"><h2>Review queue</h2><span>{state.drafts.length}</span></div>
-          {state.drafts.length === 0 ? (
-            <Empty
-              icon={FilePenLine}
-              title="No drafts waiting"
-              text="Create a form draft to review its destination and fields before you use it."
-              action={!creating ? <Button variant="outline" size="default" className="secondary-button" onClick={() => setCreating(true)}><Plus size={16} aria-hidden="true" />Enter fields manually</Button> : undefined}
-            />
-          ) : (
-            state.drafts.map((draft) => (
-              <Button variant="ghost" size="default"
-                className={
-                  selected?.id === draft.id ? "draft-row selected" : "draft-row"
-                }
-                key={draft.id}
-                aria-pressed={selected?.id === draft.id}
-                onClick={() =>
-                  setSelected({ ...draft, fields: [...draft.fields] })
-                }
-              >
-                <div>
-                  <span className={`draft-status ${draft.status}`}>
-                    {draft.status.replaceAll("_", " ")}
-                  </span>
-                  <h2>{draft.title}</h2>
-                  <p>
-                    {draft.fields.length} field
-                    {draft.fields.length === 1 ? "" : "s"} · {shortUrl(draft.url)}
-                  </p>
-                </div>
-                <ChevronRight size={17} aria-hidden="true" />
-              </Button>
-            ))
-          )}
-        </div>
-        {!selected && state.drafts.length > 0 && <Card render={<div />} className="draft-preview-empty"><FilePenLine size={24} aria-hidden="true" /><h2>Choose a draft to review.</h2><p>Check its destination and refine every answer before you approve the handoff.</p></Card>}
-        {selected && (
-          <Card render={<article />} className="draft-editor">
-            <div className="draft-editor-head">
-              <div>
-                <span className={`draft-status ${selected.status}`}>
-                  {selected.status.replaceAll("_", " ")}
-                </span>
-                <h2>{selected.title}</h2>
-                <a
-                  href={selected.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={selected.url}
-                >
-                  <Globe2 size={14} aria-hidden="true" /> Open form
-                </a>
-              </div>
-              <div className="row-actions">
-                <Button variant="ghost" size="icon"
-                  className="icon-button"
-                  onClick={() => setSelected(null)}
-                  aria-label="Close draft"
-                >
-                  <X size={17} aria-hidden="true" />
-                </Button>
-                <Button variant="destructive-outline" size="icon"
-                  className="icon-button destructive"
-                  onClick={() => void remove(selected.id)}
-                  aria-label="Remove draft"
-                >
-                  <Trash2 size={16} aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-            <p className="review-note">
-              <ShieldCheck size={15} aria-hidden="true" /> Review every field. {selected.capability === "internal-receipt-pilot" ? "Only the internal test form is supported for a one-use submission." : selected.manualFallback || "This draft is a manual handoff; Oron will not submit it."}
-            </p>
-            {selected.approval?.state === "pending" && <p className="draft-expiry-note">Approval expires {formatStamp(selected.approval.expiresAt).full}. Editing a field requires approval again.</p>}
-            <div className="field-editor">
-              {selected.fields.map((field, index) => (
-                <Field key={`${field.label}-${index}`}>
-<FieldLabel>{field.label}</FieldLabel>
-<Input
-                    value={field.value}
-                    onChange={(event) => {
-                      const next = {
-                        ...selected,
-                        status: "draft",
-                        approval: null,
-                        receipt: undefined,
-                        receiptId: undefined,
-                        fields: selected.fields.map((item, i) =>
-                          i === index
-                            ? { ...item, value: event.target.value }
-                            : item,
-                        ),
-                      };
-                      setSelected(next);
-                      onState((current) => ({
-                        ...current,
-                        drafts: current.drafts.map((item) =>
-                          item.id === next.id ? next : item,
-                        ),
-                      }));
-                    }}
-                  />
-                </Field>
-              ))}
-            </div>
-            {selected.status !== "received" && selected.status !== "unknown" && <Button variant="default" size="default"
-              className={`primary-button${saving ? " is-busy" : ""}`}
-              onClick={() => void approve()}
-              disabled={selected.status === "ready_to_use" || selected.status === "approved" || saving}
-            >
-              {saving ? <Spinner /> : selected.status === "ready_to_use" || selected.status === "approved" ? <Check size={16} aria-hidden="true" /> : null}
-              {selected.status === "ready_to_use" || selected.status === "approved" ? "Approved" : "Approve reviewed answers"}
-            </Button>}
-            {selected.status === "approved" && selected.capability === "internal-receipt-pilot" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void executePilot()} disabled={saving}>{saving ? <Spinner /> : <Check size={15} aria-hidden="true" />} Submit approved test</Button>}
-            {(selected.status === "unknown" || selected.status === "approved" || selected.status === "received") && selected.capability === "internal-receipt-pilot" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void reconcilePilot()} disabled={saving}>{saving ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Check receipt</Button>}
-            {selected.receipt && <div className="form-receipt" role="status"><Check size={16} aria-hidden="true" /><div><strong>Test receipt verified</strong><small>Received {selected.receipt.receivedAt ? formatStamp(selected.receipt.receivedAt).full : ""} · {selected.receipt.scope || "internal test"}</small></div></div>}
-            {selected.status === "unknown" && <p className="draft-expiry-note">No confirmed result yet. Check the receipt before taking any further action.</p>}
-          </Card>
-        )}
-      </div>
-      </div>
-    </section>
-  );
-}
-
-function ThemeChoice({
-  theme,
-  onTheme,
-}: {
-  theme: Theme;
-  onTheme: (next: Theme) => void;
-}) {
-  const options: { id: Theme; label: string; icon: typeof Sun }[] = [
-    { id: "system", label: "System", icon: Monitor },
-    { id: "light", label: "Light", icon: Sun },
-    { id: "dark", label: "Dark", icon: Moon },
-  ];
-  return (
-    <div className="theme-choice" role="group" aria-label="Colour theme">
-      {options.map(({ id, label, icon: Icon }) => (
-        <Button variant="outline" size="default"
-          type="button"
-          key={id}
-          aria-pressed={theme === id}
-          className={theme === id ? "bg-accent" : ""}
-          onClick={() => onTheme(id)}
-        >
-          <Icon size={14} aria-hidden="true" /> {label}
-        </Button>
-      ))}
-    </div>
-  );
-}
-
-function AccentChoice({
-  accent,
-  onAccent,
-}: {
-  accent: AccentSet;
-  onAccent: (next: AccentSet) => void;
-}) {
-  const options: { id: AccentSet; label: string; detail: string }[] = [
-    { id: "aurora", label: "Aurora", detail: "Violet · rose" },
-    { id: "tide", label: "Tide", detail: "Teal · blue" },
-    { id: "citrus", label: "Citrus", detail: "Amber · coral" },
-    { id: "slate", label: "Slate", detail: "Mist · ink" },
-  ];
-  return (
-    <RadioGroup className="palette-options" aria-label="Gradient colour set" value={accent} onValueChange={value => onAccent(value as AccentSet)}>{options.map(({id,label,detail}) => <label key={id} className="palette-option" data-palette={id}><Radio value={id} aria-label={label + " gradient colour set"} /><span className="accent-swatch" aria-hidden="true" /><strong>{label}</strong><small>{detail}</small></label>)}</RadioGroup>
-  );
-}
-
-function Settings({
-  state,
-  onState,
-  onError,
-  onNotice,
-  theme,
-  onTheme,
-  accent,
-  onAccent,
-  onNavigate,
-}: {
-  state: State;
-  onState: StateUpdater;
-  onError: (e: string) => void;
-  onNotice: (s: string) => void;
-  theme: Theme;
-  onTheme: (next: Theme) => void;
-  accent: AccentSet;
-  onAccent: (next: AccentSet) => void;
-  onNavigate: Navigate;
-}) {
-  const [telegramToken, setTelegramToken] = useState("");
-  const [githubToken, setGithubToken] = useState("");
-  const [notionToken, setNotionToken] = useState("");
-  const [link, setLink] = useState<{
-    code: string;
-    username?: string;
-    expiresAt: string;
-  } | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [telegramBusy, setTelegramBusy] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  const [checkingIntegrations, setCheckingIntegrations] = useState(false);
-  const [integrationHealth, setIntegrationHealth] = useState<{ checkedAt: string; integrations: IntegrationCheck[] } | null>(null);
-  const briefConfigured = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
-  const dirty = !!telegramToken || !!githubToken || !!notionToken;
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      await request<{ ok: true }>("/api/settings", {
-        method: "POST",
-        body: JSON.stringify({
-          telegramToken: telegramToken || undefined,
-          githubToken: githubToken || undefined,
-          notionToken: notionToken || undefined,
-        }),
-      });
-      const refreshed = await request<State>("/api/state");
-      onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
-      setTelegramToken("");
-      setGithubToken("");
-      setNotionToken("");
-      onNotice("Settings updated.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Settings could not be saved.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const linkTelegram = async () => {
-    setTelegramBusy(true);
-    try {
-      setLink(await request("/api/telegram/link", { method: "POST" }));
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Telegram could not be linked.");
-    } finally {
-      setTelegramBusy(false);
-    }
-  };
-  const poll = async () => {
-    setTelegramBusy(true);
-    try {
-      const result = await request<{ processed: number }>(
-        "/api/telegram/poll",
-        { method: "POST" },
-      );
-      const refreshed = await request<State>("/api/state");
-      onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
-      if (refreshed.settings.telegramLinked) setLink(null);
-      onNotice(
-        refreshed.settings.telegramLinked
-          ? "Telegram is linked."
-          : result.processed
-            ? "Telegram updated, but the link is still waiting."
-            : "No new Telegram link found yet.",
-      );
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Unable to check Telegram.");
-    } finally {
-      setTelegramBusy(false);
-    }
-  };
-  const checkConnections = async () => {
-    if (checkingIntegrations) return;
-    setCheckingIntegrations(true);
-    try {
-      setIntegrationHealth(await request("/api/integrations/check", { method: "POST", body: "{}" }));
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Connections could not be checked.");
-    } finally {
-      setCheckingIntegrations(false);
-    }
-  };
-  const download = async () => {
-    setExporting(true);
-    try {
-      const response = await fetch("/api/export");
-      if (!response.ok) throw new Error("Export could not be created.");
-      const blob = await response.blob();
-      const href = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = href;
-      anchor.download = "oron-export.md";
-      anchor.click();
-      URL.revokeObjectURL(href);
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Export could not be created.");
-    } finally {
-      setExporting(false);
-    }
-  };
-  return (
-    <section className="page settings-page">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">Control and connections</p>
-          <h1>Settings</h1>
-          <p>Connections and tokens stay server-side and can be changed here.</p>
-        </div>
-        <Button variant="outline" size="default" className="secondary-button" onClick={() => void download()} disabled={exporting}>
-          {exporting ? <Spinner /> : <ArrowDownToLine size={16} aria-hidden="true" />} {exporting ? "Exporting…" : "Export data"}
-        </Button>
-      <PageIllustration page="settings" /></header>
-      <div className="settings-workbench">
-      <div className="settings-jump" role="group" aria-label="Settings sections">
-        {["Appearance", "Delivery", "Connections", "Models"].map((label) => <Button variant="ghost" size="default" key={label} type="button" onClick={() => {
-          const heading = document.getElementById(`settings-${label.toLowerCase()}`);
-          heading?.scrollIntoView({ block: "start", behavior: "instant" });
-          heading?.focus({ preventScroll: true });
-        }}>{label}</Button>)}
-      </div>
-      <Form onSubmit={save} className="settings-form">
-        <div className="settings-group settings-appearance-group">
-          <h2 id="settings-appearance" tabIndex={-1}>Appearance</h2>
-          <Card render={<section />} className="settings-card">
-            <div className="settings-title">
-              <Palette size={19} aria-hidden="true" />
-              <div>
-                <h2>Theme</h2>
-                <p>
-                  System follows your device. Your choice is remembered on this
-                  browser only.
-                </p>
-              </div>
-            </div>
-            <ThemeChoice theme={theme} onTheme={onTheme} />
-          </Card>
-          <Card render={<section />} className="settings-card accent-card">
-            <div className="settings-title">
-              <Palette size={19} aria-hidden="true" />
-              <div>
-                <h2>Gradient colour set</h2>
-                <p>Choose a quiet gradient for the Oron mark and interface accents.</p>
-              </div>
-            </div>
-            <AccentChoice accent={accent} onAccent={onAccent} />
-          </Card>
-        </div>
-
-        <div className="settings-group settings-delivery-group">
-          <h2 id="settings-delivery" tabIndex={-1}>Delivery</h2>
-          <Card render={<section />} className="settings-card">
-            <div className="settings-title">
-              <Bell size={19} aria-hidden="true" />
-              <div>
-                <h2>Morning brief</h2>
-                <p>
-                  {briefConfigured ? `Delivery is configured for ${state.brief?.briefTime || state.settings.briefTime} (${state.brief?.timeZone || state.settings.timeZone || "Europe/London"}).` : state.brief?.enabled ? "Schedule is saved, but scheduler or Telegram delivery setup is incomplete." : "The brief is currently on demand. Configure its time, time zone and delivery state."}
-                </p>
-              </div>
-            </div>
-            <Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("brief")}>Manage brief delivery</Button>
-          </Card>
-          <Card render={<section />} className="settings-card">
-            <div className="settings-title">
-              <MessageCircle size={19} aria-hidden="true" />
-              <div>
-                <h2>Telegram</h2>
-                <p>
-                  {state.settings.telegramLinked
-                    ? `Linked${state.settings.telegramUsername ? ` as ${state.settings.telegramUsername}` : ""}`
-                    : "Reach Oron from your phone by linking a bot."}
-                </p>
-              </div>
-              <StatusDot
-                active={state.settings.telegramLinked}
-                label={state.settings.telegramLinked ? "Linked" : "Not linked"}
-              />
-            </div>
-            {state.settings.telegramLinked && state.settings.hasTelegramToken && state.settings.telegramMode === "private-polling" && <p className="field-hint">Checks messages while this app is open. Closed-app replies depend on hourly updates or a companion service.</p>}
-            {!state.settings.telegramLinked && (
-              <div className="telegram-link">
-                {link ? (
-                  <>
-                    <p>
-                      Open Telegram before the link expires{" "}
-                      {formatTime(link.expiresAt)}. If the link does not open,
-                      send <strong>/start {link.code}</strong> to{" "}
-                      {link.username
-                        ? `@${link.username.replace(/^@/, "")}`
-                        : "your Oron bot"}
-                      .
-                    </p>
-                    {link.username ? (
-                      <a
-                        className="secondary-button"
-                        href={`https://t.me/${encodeURIComponent(link.username.replace(/^@/, ""))}?start=${encodeURIComponent(link.code)}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <Link2 size={15} aria-hidden="true" /> Open Telegram
-                      </a>
-                    ) : (
-                      <code>/start {link.code}</code>
-                    )}
-                    <Button variant="outline" size="default"
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => void poll()}
-                      disabled={telegramBusy}
-                    >
-                      {telegramBusy ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Check link
-                    </Button>
-                  </>
-                ) : (
-                  <Button variant="outline" size="default"
-                    type="button"
-                    className="secondary-button"
-                    onClick={() => void linkTelegram()}
-                    disabled={telegramBusy || !state.settings.hasTelegramToken}
-                  >
-                    <Link2 size={15} aria-hidden="true" /> Get link code
-                  </Button>
-              )}
-              {!state.settings.hasTelegramToken && <p>Save your bot token below to create a link code.</p>}
-              </div>
-            )}
-            <Field>
-<FieldLabel>Bot token{" "}
-              <span className="optional">
-                {state.settings.hasTelegramToken
-                  ? "configured — leave blank to keep"
-                  : "required to enable"}
-              </span></FieldLabel>
-<Input
-                type="password"
-                value={telegramToken}
-                onChange={(event) => setTelegramToken(event.target.value)}
-                placeholder="Telegram bot token"
-                autoComplete="new-password"
-              />
-            </Field>
-          </Card>
-        </div>
-
-        <div className="settings-group settings-connections-group">
-          <h2 id="settings-connections" tabIndex={-1}>Connections</h2>
-          <Card className="settings-card integration-health-card">
-            <div className="settings-title">
-              <ShieldCheck size={19} aria-hidden="true" />
-              <div>
-                <h2>Integration health</h2>
-                <p>Check credentials and read access across Oron’s connected services.</p>
-              </div>
-              <Button variant="outline" size="default" className="secondary-button" type="button" onClick={() => void checkConnections()} disabled={checkingIntegrations}>
-                {checkingIntegrations ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />}
-                {checkingIntegrations ? "Checking…" : "Check all"}
-              </Button>
-            </div>
-            {integrationHealth && <div className="integration-health-list" aria-live="polite">
-              {integrationHealth.integrations.map((integration) => <div className="integration-health-row" key={integration.provider}>
-                <div><strong>{integration.provider === "github" ? "GitHub" : integration.provider === "notion" ? "Notion" : integration.provider === "google" ? "Google" : "Telegram"}</strong><small>{integration.detail}</small></div>
-                <SourceStatus status={integration.status === "needs_attention" ? "error" : integration.status === "not_connected" ? "idle" : "connected"} />
-              </div>)}
-              <small className="integration-health-time">Checked {formatTime(integrationHealth.checkedAt)}</small>
-            </div>}
-          </Card>
-          <GoogleConnection
-            settings={state.settings}
-            onRefresh={async () => {
-          const refreshed = await request<State>("/api/state");
-          onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
-        }}
-            onError={onError}
-          />
-          <Card render={<section />} className="settings-card">
-            <div className="settings-title">
-              <KeyRound size={19} aria-hidden="true" />
-              <div>
-                <h2>Source access</h2>
-                <p>Optional direct connections for GitHub and Notion.</p>
-              </div>
-            </div>
-            <Field>
-<FieldLabel>GitHub token</FieldLabel>
-<Input
-                type="password"
-                value={githubToken}
-                onChange={(event) => setGithubToken(event.target.value)}
-                placeholder="Leave blank to keep current access"
-                autoComplete="new-password"
-              />
-            </Field>
-            <Field>
-<FieldLabel>Notion token</FieldLabel>
-<Input
-                type="password"
-                value={notionToken}
-                onChange={(event) => setNotionToken(event.target.value)}
-                placeholder="Leave blank to keep current access"
-                autoComplete="new-password"
-              />
-            </Field>
-          </Card>
-        </div>
-
-        <div className="settings-group settings-models-group">
-          <h2 id="settings-models" tabIndex={-1}>Models</h2>
-          <Card render={<section />} className="settings-card model-card">
-            <div className="settings-title">
-              <Cpu size={19} aria-hidden="true" />
-              <div>
-                <h2>Routing</h2>
-                <p>Set by your workspace policy and shown here for reference.</p>
-              </div>
-            </div>
-            <dl>
-              <div>
-                <dt>Fast tasks</dt>
-                <dd>{state.settings.models.fast}</dd>
-              </div>
-              <div>
-                <dt>Default</dt>
-                <dd>{state.settings.models.default}</dd>
-              </div>
-            </dl>
-          </Card>
-          <OronModelMetrics />
-        </div>
-
-        {dirty && <div className="settings-actions">
-          <small>You have unsaved changes.</small>
-          <Button variant="default" size="default"
-            className={`primary-button save-settings${saving ? " is-busy" : ""}`}
-            type="submit"
-            disabled={saving || !dirty}
-          >
-            {saving && <Spinner />} Save settings
-          </Button>
-        </div>}
-      </Form>
-      </div>
-    </section>
   );
 }

@@ -1,3 +1,25 @@
 import OronApp from './oron-app';
 import {requireChatGPTUser} from './chatgpt-auth';
-export default async function Page(){await requireChatGPTUser('/');return <OronApp/>;}
+import {HttpError,ownerForUser} from '@/lib/oron/auth';
+import {loadWorkspaceState} from '@/lib/oron/workspace';
+import type {State} from './oron-shared';
+
+// The first HTML response contains private owner data, so it must be dynamic.
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
+export default async function Page(){
+ const user=await requireChatGPTUser('/');
+ let initialState:State|undefined;
+ let initialError:string|undefined;
+ try{
+  const owner=await ownerForUser(user);
+  const {state}=await loadWorkspaceState(user,owner);
+  // Persisted records have the same JSON shape used by GET /api/state.
+  initialState=state as unknown as State;
+ }catch(error){
+  if(!(error instanceof HttpError))console.error('Oron workspace failed',error instanceof Error?error.name:'unknown');
+  initialError=error instanceof HttpError?error.message:'Unable to load Oron. Please try again.';
+ }
+ return <OronApp initialState={initialState} initialError={initialError}/>;
+}

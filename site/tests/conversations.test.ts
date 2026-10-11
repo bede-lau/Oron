@@ -7,7 +7,7 @@ import { conversationStore, conversationTitle } from '../lib/oron/conversations.
 function fixture(t: { after: (callback: () => void) => void }) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  sqlite.exec('CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)');
+  sqlite.exec("CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX records_owner_message_conversation_created ON records (owner,kind,data ->> '$.conversationId',created_at,id) WHERE kind = 'message'");
   function prepare(sql: string, values: (string | number | null)[] = []) {
     return {
       bind: (...bound: (string | number | null)[]) => prepare(sql, bound),
@@ -40,6 +40,7 @@ test('legacy migration retains every old message, timestamp and owner and is ide
   assert.equal(first.conversations[0].messageCount, 105);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='message'").get()?.count, 105);
   assert.equal(JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='other'").get()?.data)).conversationId, undefined);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM keys WHERE key='legacy-conversations:owner'").get()?.count, 1);
   const thread = await chats.messages('owner', first.conversations[0].id);
   assert.equal(thread?.messages[0].createdAt, 66);
   assert.equal(thread?.messages.at(-1)?.createdAt, 105);
@@ -142,6 +143,14 @@ test('all older messages remain accessible across cursor pages without duplicati
   while (page.olderCursor) { page = (await chats.messages('owner', chat.id, page.olderCursor))!; ids.push(...page.messages.map(m => m.id)); }
   assert.equal(ids.length, 102);
   assert.equal(new Set(ids).size, 102);
+});
+
+test('conversation page query uses the owner and conversation index', async t => {
+  const { sqlite, chats } = fixture(t);
+  const chat = await chats.create('owner');
+  await chats.append('owner', chat.id, 'Indexed', { summary: 'Answer' });
+  const plan = sqlite.prepare("EXPLAIN QUERY PLAN SELECT * FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=? ORDER BY created_at DESC,id DESC LIMIT ?").all('owner', chat.id, 41);
+  assert.match(JSON.stringify(plan), /records_owner_message_conversation_created/);
 });
 
 test('all chats remain accessible beyond the first history page', async t => {
