@@ -209,8 +209,8 @@ body { background: var(--background); }
 @keyframes page-icon-draw { from { stroke-dashoffset: 160; } to { stroke-dashoffset: 0; } }
 .oron-avatar [data-slot="avatar-fallback"] { background: var(--brand-gradient); color: white; }
 .oron-avatar svg { width: 24px; height: 24px; }
-.google-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 2px; border-radius: 5px; background: white; }
-.google-mark img { display: block; width: 20px; height: 20px; }
+.google-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; }
+.google-mark svg { display: block; width: 20px; height: 20px; }
 .google-connect-button[data-slot="button"] { background: var(--background); color: var(--foreground); border: 1px solid var(--border); box-shadow: 0 1px 2px rgb(0 0 0 / 4%); }
 .google-connect-button[data-slot="button"]:hover { background: var(--muted); }
 .source-state[data-slot="badge"],.source-stat[data-slot="badge"] { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; min-height: 24px; border-radius: 6px; background: var(--muted); font-size: 12px; line-height: 16px; font-weight: 450; white-space: nowrap; text-transform: none; }
