@@ -21,11 +21,13 @@ import {
   Clock3,
   Cpu,
   FilePenLine,
+  FileText,
   GitBranch,
   Globe2,
   KeyRound,
   Link2,
   Lightbulb,
+  ImagePlus,
   LoaderCircle,
   MessageCircle,
   MoreHorizontal,
@@ -46,6 +48,7 @@ import {
 } from "lucide-react";
 import {
   FormEvent,
+  ClipboardEvent,
   lazy,
   Suspense,
   KeyboardEvent,
@@ -81,6 +84,7 @@ const SourceBrowser = lazy(() => import("./oron-source-browser"));
 import { IconStack } from "@/components/reui/icon-stack";
 
 import type { Conversation } from "@/lib/oron/conversations";
+import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, chatAttachmentMimeType, isChatImage, validateChatAttachments, type ChatAttachment } from "@/lib/oron/attachment-types";
 
 type Page = "chat" | "brief" | "drafts" | "memory" | "sources" | "settings";
 type Theme = "system" | "light" | "dark";
@@ -113,7 +117,11 @@ type Message = {
   content: string | Reply;
   createdAt?: string | number;
   conversationId?: string;
+  attachments?: ChatAttachment[];
 };
+type PendingAttachment = ChatAttachment & { file: File };
+type ComposerDraft = { message: string; attachments: PendingAttachment[] };
+const fileSize = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 type Reply = {
   summary: string;
   sections: { title: string; items: string[] }[];
@@ -165,9 +173,11 @@ const starterPrompts = [
 ];
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!(init?.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const response = await fetch(path, {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    headers,
   });
   const body = (await response.json().catch(() => ({}))) as {
     error?: string;
@@ -670,7 +680,13 @@ function Chat({
   const [compactChat, setCompactChat] = useState(false);
   const [conversationBusy, setConversationBusy] = useState(false);
   const [olderBusy, setOlderBusy] = useState(false);
-  const drafts = useRef(new Map<string, string>());
+  const drafts = useRef(new Map<string, ComposerDraft>());
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const pendingAttachmentsRef = useRef<PendingAttachment[]>([]);
+  const attachmentUrls = useRef(new Set<string>());
+  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
+  const imagePickerRef = useRef<HTMLInputElement>(null);
+  const filePickerRef = useRef<HTMLInputElement>(null);
   const scrollBefore = useRef<{ height: number; top: number } | null>(null);
   const currentConversation = state.conversations.find(chat => chat.id === state.activeConversationId);
   const [composerFocused, setComposerFocused] = useState(false);
@@ -689,6 +705,67 @@ function Chat({
   const historyToggleRef = useRef<HTMLButtonElement>(null);
   const historyCloseRef = useRef<HTMLButtonElement>(null);
   const followBottom = useRef(true);
+
+  const updateAttachments = (items: PendingAttachment[]) => {
+    pendingAttachmentsRef.current = items;
+    setPendingAttachments(items);
+  };
+  const releaseAttachments = (items: PendingAttachment[]) => {
+    for (const item of items) {
+      URL.revokeObjectURL(item.url);
+      attachmentUrls.current.delete(item.url);
+    }
+  };
+  const addAttachments = (files: File[]) => {
+    if (sending || conversationBusy || olderBusy) return;
+    const current = pendingAttachmentsRef.current;
+    const known = new Set(current.map(item => item.file));
+    const added = files.filter(file => {
+      if (known.has(file)) return false;
+      known.add(file);
+      return true;
+    });
+    if (!added.length) return;
+    try {
+      validateChatAttachments([...current.map(item => item.file), ...added]);
+      const next = added.map(file => {
+        const url = URL.createObjectURL(file);
+        attachmentUrls.current.add(url);
+        return { id: crypto.randomUUID(), name: file.name, mimeType: chatAttachmentMimeType(file.name, file.type)!, size: file.size, file, url };
+      });
+      updateAttachments([...current, ...next]);
+      requestAnimationFrame(() => composerRef.current?.focus());
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "These files could not be added.");
+    }
+  };
+  const removeAttachment = (id: string) => {
+    if (sending) return;
+    const current = pendingAttachmentsRef.current;
+    releaseAttachments(current.filter(item => item.id === id));
+    updateAttachments(current.filter(item => item.id !== id));
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+  const pasteAttachments = (event: ClipboardEvent<HTMLInputElement>) => {
+    const files = Array.from(event.clipboardData.files);
+    if (!files.length) for (const item of Array.from(event.clipboardData.items)) {
+      if (item.kind === "file") { const file = item.getAsFile(); if (file) files.push(file); }
+    }
+    if (!files.length) return;
+    event.preventDefault();
+    if (sending || conversationBusy || olderBusy) return;
+    addAttachments(files);
+    const pastedText = event.clipboardData.getData("text/plain").replace(/[\r\n]+/g, " ");
+    if (pastedText && !/^file:\/\//i.test(pastedText)) {
+      const start = event.currentTarget.selectionStart ?? message.length;
+      const end = event.currentTarget.selectionEnd ?? start;
+      setMessage(current => current.slice(0, start) + pastedText + current.slice(end));
+    }
+  };
+  useEffect(() => {
+    const urls = attachmentUrls.current;
+    return () => { for (const url of urls) URL.revokeObjectURL(url); urls.clear(); };
+  }, []);
 
   const dismissHistory = useCallback(() => {
     setHistoryOpen(false);
@@ -766,6 +843,7 @@ function Chat({
       setHistoryOpen(false);
       setHistorySearchOpen(false);
       setHistoryQuery("");
+      setAttachmentMenuOpen(false);
     }
   }, [active]);
 
@@ -775,7 +853,12 @@ function Chat({
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   };
 
-  const rememberDraft = () => drafts.current.set(state.activeConversationId || "landing", message);
+  const rememberDraft = () => drafts.current.set(state.activeConversationId || "landing", { message, attachments: pendingAttachmentsRef.current });
+  const restoreDraft = (id: string) => {
+    const draft = drafts.current.get(id);
+    setMessage(draft?.message || "");
+    updateAttachments(draft?.attachments || []);
+  };
   const selectConversation = async (id: string) => {
     if (sending || conversationBusy || olderBusy) return;
     rememberDraft();
@@ -785,7 +868,7 @@ function Chat({
       followBottom.current = true;
       setAtBottom(true);
       setLocalMessages(thread.messages);
-      setMessage(drafts.current.get(id) || "");
+      restoreDraft(id);
       onState(current => ({ ...current, activeConversationId: id, messages: thread.messages, olderCursor: thread.olderCursor }));
       setHistoryOpen(false);
       setHistorySearchOpen(false);
@@ -804,6 +887,7 @@ function Chat({
       setAtBottom(true);
       setLocalMessages([]);
       setMessage("");
+      updateAttachments([]);
       setHistoryOpen(false);
       setHistorySearchOpen(false);
       setHistoryQuery("");
@@ -817,6 +901,7 @@ function Chat({
     setConversationBusy(true);
     try {
       await request(`/api/conversations/${encodeURIComponent(chat.id)}`, { method: "DELETE" });
+      releaseAttachments(drafts.current.get(chat.id)?.attachments || []);
       drafts.current.delete(chat.id);
       const remaining = state.conversations.filter(item => item.id !== chat.id);
       if (state.activeConversationId === chat.id) {
@@ -825,13 +910,15 @@ function Chat({
         setAtBottom(true);
         setLocalMessages([]);
         setMessage("");
+        releaseAttachments(pendingAttachmentsRef.current);
+        updateAttachments([]);
         onState(current => ({ ...current, conversations: current.conversations.filter(item => item.id !== chat.id), activeConversationId: null, messages: [], olderCursor: null }));
         onNotice("Chat deleted.");
         if (next) {
           try {
             const thread = await request<{ messages: Message[]; olderCursor: string | null }>(`/api/conversations/${encodeURIComponent(next.id)}`);
             setLocalMessages(thread.messages);
-            setMessage(drafts.current.get(next.id) || "");
+            restoreDraft(next.id);
             onState(current => ({ ...current, activeConversationId: next.id, messages: thread.messages, olderCursor: thread.olderCursor }));
           } catch { onError("Chat deleted. The next chat could not be opened; choose a conversation from Messages."); }
         }
@@ -866,10 +953,14 @@ function Chat({
   const send = async (event?: FormEvent) => {
     event?.preventDefault();
     const value = message.trim();
-    if (!value || sending || conversationBusy || olderBusy) return;
+    const files = pendingAttachmentsRef.current;
+    const draftKey = state.activeConversationId || "landing";
+    if ((!value && !files.length) || sending || conversationBusy || olderBusy) return;
     followBottom.current = true;
     setAtBottom(true);
     setMessage("");
+    updateAttachments([]);
+    setAttachmentMenuOpen(false);
     setSending(true);
     let optimistic: Message | null = null;
     let conversationId = state.activeConversationId;
@@ -877,22 +968,35 @@ function Chat({
       if (!conversationId) {
         const chat = await request<Conversation>("/api/conversations", { method: "POST", body: "{}" });
         conversationId = chat.id;
+        drafts.current.delete("landing");
         onState(current => ({ ...current, conversations: [chat, ...current.conversations], activeConversationId: chat.id }));
       }
-      drafts.current.delete(conversationId);
-      optimistic = { id: `local-${Date.now()}`, role: "user", content: value, conversationId, createdAt: Date.now() };
+      optimistic = { id: `local-${Date.now()}`, role: "user", content: value, attachments: files.map(({ file, ...attachment }) => attachment), conversationId, createdAt: Date.now() };
       setLocalMessages(items => [...items, optimistic!]);
-      const result = await request<{ reply: Reply; id: string; userId: string; conversation: Conversation; createdAt: number }>("/api/chat", {
-        method: "POST", body: JSON.stringify({ message: value, web, sourceIds, conversationId }),
+      let body: FormData | string = JSON.stringify({ message: value, web, sourceIds, conversationId });
+      if (files.length) {
+        body = new FormData();
+        body.set("message", value);
+        body.set("conversationId", conversationId);
+        body.set("web", String(web));
+        body.set("sourceIds", JSON.stringify(sourceIds));
+        for (const item of files) body.append("files", item.file, item.name);
+      }
+      const result = await request<{ reply: Reply; id: string; userId: string; conversation: Conversation; createdAt: number; attachments?: ChatAttachment[] }>("/api/chat", {
+        method: "POST", body,
       });
-      const user = { ...optimistic, id: result.userId, createdAt: result.createdAt - 1 };
+      const user = { ...optimistic, attachments: result.attachments || [], id: result.userId, createdAt: result.createdAt - 1 };
       const assistant: Message = { id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
       setLocalMessages(items => [...items.filter(item => item.id !== optimistic!.id), user, assistant]);
       onState(current => ({ ...current, messages: [...current.messages, user, assistant], conversations: [result.conversation, ...current.conversations.filter(chat => chat.id !== result.conversation.id)] }));
+      drafts.current.delete(draftKey);
+      drafts.current.delete(conversationId);
+      releaseAttachments(files);
     } catch (e) {
       onError(e instanceof Error ? e.message : "Your message was not sent.");
       if (optimistic) setLocalMessages(items => items.filter(item => item.id !== optimistic!.id));
       setMessage(draft => draft || value);
+      updateAttachments(files);
     } finally { setSending(false); }
   };
 
@@ -1033,7 +1137,16 @@ function Chat({
                   <MessageAvatar>{item.role === "user" ? <Avatar><AvatarFallback>{state.user.name.slice(0,1).toUpperCase()}</AvatarFallback></Avatar> : <OronAvatar />}</MessageAvatar>
                   <MessageContent>
                     <MessageHeader className="visually-hidden"><strong>{item.role === "user" ? state.user.name : "Oron"}</strong><time dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></MessageHeader>
-                    <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}><BubbleContent>{readReply(item.content) ? <ReplyCard reply={readReply(item.content)!} showSources={false} /> : <p>{plainText(item.content)}</p>}<time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></BubbleContent></Bubble>
+                    <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}><BubbleContent>
+                      {!!item.attachments?.length && <div className="chat-upload-list">{item.attachments.map(file => <Attachment className="chat-upload-card" key={file.id}>
+                        <a href={file.url} download={isChatImage(file.mimeType) ? undefined : file.name} target={isChatImage(file.mimeType) ? "_blank" : undefined} rel="noreferrer" aria-label={`${isChatImage(file.mimeType) ? "Open" : "Download"} ${file.name}`}>
+                          <AttachmentMedia variant={isChatImage(file.mimeType) ? "image" : "icon"}>{isChatImage(file.mimeType) ? <img src={file.url} alt="" loading="lazy" /> : <FileText aria-hidden="true" />}</AttachmentMedia>
+                          <AttachmentContent><AttachmentTitle title={file.name}>{file.name}</AttachmentTitle><AttachmentDescription>{fileSize(file.size)}</AttachmentDescription></AttachmentContent>
+                        </a>
+                      </Attachment>)}</div>}
+                      {readReply(item.content) ? <ReplyCard reply={readReply(item.content)!} showSources={false} /> : plainText(item.content) ? <p>{plainText(item.content)}</p> : null}
+                      <time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time>
+                    </BubbleContent></Bubble>
                     {readReply(item.content)?.sources?.map((source,index) => <Attachment key={source.url + index}><AttachmentMedia><Link2 aria-hidden="true" /></AttachmentMedia><AttachmentContent><AttachmentTitle><a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></AttachmentTitle><AttachmentDescription>{shortUrl(source.url)}</AttachmentDescription></AttachmentContent></Attachment>)}
                   </MessageContent>
                 </ChatMessage>
@@ -1057,14 +1170,34 @@ function Chat({
       </div>
 
       <div className="composer-wrap">
+        <input ref={imagePickerRef} type="file" multiple hidden accept={CHAT_ATTACHMENT_MIME_TYPES.filter(isChatImage).join(",")} disabled={sending || conversationBusy} onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; addAttachments(files); }} />
+        <input ref={filePickerRef} type="file" multiple hidden accept={CHAT_ATTACHMENT_ACCEPT} disabled={sending || conversationBusy} onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; addAttachments(files); }} />
+        {pendingAttachments.length > 0 && <>
+          <div className="composer-attachment-list" aria-label="Files ready to send">
+            {pendingAttachments.map(item => <Attachment key={item.id} className="composer-attachment" state="idle">
+              <AttachmentMedia variant={isChatImage(item.mimeType) ? "image" : "icon"}>{isChatImage(item.mimeType) ? <img src={item.url} alt="" /> : <FileText aria-hidden="true" />}</AttachmentMedia>
+              <AttachmentContent><AttachmentTitle title={item.name}>{item.name}</AttachmentTitle><AttachmentDescription>{fileSize(item.size)}</AttachmentDescription></AttachmentContent>
+              <Button variant="ghost" size="icon" type="button" className="composer-remove-attachment" aria-label={`Remove ${item.name}`} disabled={sending} onClick={() => removeAttachment(item.id)}><X aria-hidden="true" /></Button>
+            </Attachment>)}
+          </div>
+          <span className="visually-hidden" role="status">{pendingAttachments.length} {pendingAttachments.length === 1 ? "attachment" : "attachments"} ready to send.</span>
+        </>}
         <Form onSubmit={send} aria-busy={sending}><InputGroup className="composer">
-          {state.sources.length ? (
-            <Popover><PopoverTrigger render={<Button variant="ghost" size="sm" />} className="composer-source-control" title="Choose sources" aria-label={`${sourceIds.length} of ${state.sources.length} sources in use`}><Archive size={20} aria-hidden="true" /></PopoverTrigger><PopoverPopup side="top" align="start" className="source-popover"><div className="px-4 pt-3 text-xs font-medium">Choose context for this conversation</div><div className="source-selection">{state.sources.map((source) => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready" && source.status !== "stale"} onCheckedChange={(checked) => setSourceIds((ids) => checked ? [...ids,source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.status} /></span></label>)}</div></PopoverPopup></Popover>
-          ) : (
-            <Button variant="ghost" size="default" type="button" className="composer-source-control composer-source-link" title="Add a source" onClick={() => onNavigate("sources")} aria-label="Add a source">
-              <Archive size={20} aria-hidden="true" />
-            </Button>
-          )}
+          <Popover open={attachmentMenuOpen} onOpenChange={setAttachmentMenuOpen}>
+            <PopoverTrigger render={<Button variant="ghost" size="icon" />} className="composer-source-control" title="Add images or files" aria-label="Add images, files, or sources" disabled={sending || conversationBusy || olderBusy}><Plus size={20} aria-hidden="true" /></PopoverTrigger>
+            <PopoverPopup side="top" align="start" className="composer-add-menu source-popover">
+              <div className="composer-add-actions">
+                <Button variant="ghost" type="button" disabled={pendingAttachments.length >= MAX_CHAT_ATTACHMENTS} onClick={() => { setAttachmentMenuOpen(false); imagePickerRef.current?.click(); }}><ImagePlus aria-hidden="true" />Add images</Button>
+                <Button variant="ghost" type="button" disabled={pendingAttachments.length >= MAX_CHAT_ATTACHMENTS} onClick={() => { setAttachmentMenuOpen(false); filePickerRef.current?.click(); }}><FileText aria-hidden="true" />Add files</Button>
+              </div>
+              <p className="composer-file-help">Up to {MAX_CHAT_ATTACHMENTS} files · {MAX_CHAT_ATTACHMENT_BYTES / (1024 * 1024)} MB each · {MAX_CHAT_ATTACHMENT_TOTAL_BYTES / (1024 * 1024)} MB total</p>
+              {state.sources.length > 0 && <>
+                <div className="composer-context-heading">Connected sources <span>{sourceIds.length}/{state.sources.length} selected</span></div>
+                <div className="source-selection">{state.sources.map(source => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready" && source.status !== "stale"} onCheckedChange={checked => setSourceIds(ids => checked ? [...ids, source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.status} /></span></label>)}</div>
+              </>}
+              <Button variant="ghost" type="button" className="composer-manage-sources" onClick={() => { setAttachmentMenuOpen(false); onNavigate("sources"); }}><Archive aria-hidden="true" />{state.sources.length ? "Manage sources" : "Connect a source"}</Button>
+            </PopoverPopup>
+          </Popover>
           <div className="composer-field">
           <Input unstyled
             ref={composerRef}
@@ -1072,18 +1205,20 @@ function Chat({
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={onKeyDown}
+            onPaste={pasteAttachments}
+            placeholder={pendingAttachments.length ? "Ask about these files…" : undefined}
             onFocus={() => setComposerFocused(true)}
             onBlur={() => setComposerFocused(false)}
             readOnly={sending || conversationBusy}
             aria-describedby="composer-help"
           />
-          {!message && <PromptHint active={active && empty && !composerFocused && !sending && !conversationBusy} />}
+          {!message && !pendingAttachments.length && <PromptHint active={active && empty && !composerFocused && !sending && !conversationBusy} />}
           </div>
           <div className="composer-actions">
             <Button variant="default" size="default"
               className="send-button"
               type="submit"
-              disabled={!message.trim() || sending || conversationBusy || olderBusy}
+              disabled={(!message.trim() && !pendingAttachments.length) || sending || conversationBusy || olderBusy}
               aria-label={sending ? "Sending message" : "Send message"}
               title={sending ? "Sending message" : "Send message"}
             >
@@ -1091,8 +1226,8 @@ function Chat({
             </Button>
           </div>
         </InputGroup></Form>
-        <span className="visually-hidden" id="composer-help">Enter to send.</span>
-        <p className="composer-caption"><span>{message ? "Your thought, in your own words." : "Choose a starting point, or ask your own question."}</span><span><kbd>Enter</kbd> send</span></p>
+        <span className="visually-hidden" id="composer-help">Enter to send. Paste images or files here, or use the plus button to add them.</span>
+        <p className="composer-caption"><span>{pendingAttachments.length ? `${pendingAttachments.length} ${pendingAttachments.length === 1 ? "attachment" : "attachments"} ready to send` : message ? "Your thought, in your own words." : "Choose a starting point, or ask your own question."}</span><span><kbd>Enter</kbd> send</span></p>
       </div>
       </section>
     </div>

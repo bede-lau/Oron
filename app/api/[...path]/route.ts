@@ -8,7 +8,21 @@ import {normalizeDraft,hashDraft} from '@/lib/oron/policy';
 import {createSource,syncSource,syncAllSources} from '@/lib/oron/sources';
 import {checkIntegrations} from '@/lib/oron/integrations';
 import {saveBot,linkBot,pollBot,registerWebhook,sendReply,drainTelegram} from '@/lib/oron/telegram';
+import {deleteChatAttachments,drainChatAttachmentCleanups,fetchChatAttachment,queueChatAttachmentCleanup,saveChatAttachments} from '@/lib/oron/attachments';
+import {MAX_CHAT_ATTACHMENT_TOTAL_BYTES} from '@/lib/oron/attachment-types';
 function json(data:unknown,status=200){return Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
+const MAX_CHAT_MULTIPART_BYTES=MAX_CHAT_ATTACHMENT_TOTAL_BYTES+256*1024;
+async function multipartBody(request:Request){
+ const maxMegabytes=MAX_CHAT_ATTACHMENT_TOTAL_BYTES/1024/1024;
+ const declared=Number(request.headers.get('content-length'));if(Number.isFinite(declared)&&declared>MAX_CHAT_MULTIPART_BYTES)throw new HttpError(413,`Attachments together must be ${maxMegabytes} MB or smaller.`);
+ if(!request.body)throw new HttpError(400,'The attachment upload could not be read.');
+ const reader=request.body.getReader();let size=0;
+ const limited=new ReadableStream<Uint8Array>({
+  async pull(controller){const next=await reader.read();if(next.done){controller.close();return;}size+=next.value.byteLength;if(size>MAX_CHAT_MULTIPART_BYTES){await reader.cancel();controller.error(new Error('Attachment payload too large.'));return;}controller.enqueue(next.value);},
+  cancel(reason){return reader.cancel(reason);},
+ });
+ try{return await new Request(request.url,{method:'POST',headers:request.headers,body:limited}).formData();}catch(error){if(size>MAX_CHAT_MULTIPART_BYTES)throw new HttpError(413,`Attachments together must be ${maxMegabytes} MB or smaller.`);throw error;}
+}
 async function handle(request:Request){
  try{
   const path=new URL(request.url).pathname.replace(/^\/api\//,'').split('/');const method=request.method;
@@ -30,12 +44,13 @@ async function handle(request:Request){
     const result=await ask(owner,'Give me my morning brief from saved sources: priorities, upcoming items and outstanding decisions.');await sendReply(owner,result.reply);return json({ok:true});}
    throw new HttpError(404,'Not found.');
   }
-  const user=await ownerUser(request);const owner=user.userId;
+  const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
   if(path[0]==='google'){
    if(path[1]==='start'&&method==='POST')return json(await googleStart(owner,new URL(request.url).origin));
    if(path[1]==='callback'&&method==='GET'){await googleCallback(owner,new URL(request.url));return Response.redirect(new URL('/?connected=google',request.url));}
   }
   if(path[0]==='state'&&method==='GET'){
+   try{await drainChatAttachmentCleanups(owner);}catch{console.error('Attachment cleanup retry failed');}
    const chats=conversationStore(db());
    const history=await chats.list(owner);
    const active=history.conversations[0];
@@ -57,7 +72,32 @@ async function handle(request:Request){
    if(method==='GET'&&path[1]){const thread=await chats.messages(owner,decodeURIComponent(path[1]),new URL(request.url).searchParams.get('before'));if(!thread)throw new HttpError(404,'Conversation not found.');return json(thread);}
    if(method==='DELETE'&&path[1]){if(!await chats.remove(owner,decodeURIComponent(path[1])))throw new HttpError(404,'Conversation not found.');return json({ok:true});}
   }
-  if(path[0]==='chat'&&method==='POST'){const body=await jsonBody(request);if(typeof body.conversationId!=='string'||!body.conversationId||body.conversationId.length>200)throw new HttpError(400,'Choose a conversation before sending.');return json(await ask(owner,body.message,body.web===true,Array.isArray(body.sourceIds)?body.sourceIds:undefined,body.conversationId));}
+  if(path[0]==='attachments'&&method==='GET'&&path[1]){
+   const found=await conversationStore(db()).attachment(owner,decodeURIComponent(path[1]));
+   if(!found)throw new HttpError(404,'Attachment not found.');
+   return fetchChatAttachment(owner,found.conversationId,found.attachment);
+  }
+  if(path[0]==='chat'&&method==='POST'){
+   const multipart=request.headers.get('content-type')?.includes('multipart/form-data');
+   const body:Record<string,unknown>={};let files:File[]=[];
+   if(multipart){
+    const form=await multipartBody(request);body.message=form.get('message');body.conversationId=form.get('conversationId');body.web=form.get('web')==='true';
+    const rawSourceIds=form.get('sourceIds');if(typeof rawSourceIds==='string')try{body.sourceIds=JSON.parse(rawSourceIds);}catch{throw new HttpError(400,'Choose valid sources.');}
+    files=form.getAll('files').filter((item):item is File=>item instanceof File);
+   }else Object.assign(body,await jsonBody(request));
+   const conversationId=body.conversationId;
+   if(typeof conversationId!=='string'||!conversationId||conversationId.length>200)throw new HttpError(400,'Choose a conversation before sending.');
+   const message=typeof body.message==='string'?body.message:'';
+   let attachments:Awaited<ReturnType<typeof saveChatAttachments>>=[];
+   try{
+    attachments=await saveChatAttachments(owner,conversationId,files);
+    const result=await ask(owner,message,body.web===true,Array.isArray(body.sourceIds)?body.sourceIds:undefined,conversationId,attachments);
+    return json({...result,attachments:attachments.map(({bytes,...attachment})=>attachment)});
+   }catch(error){
+    try{await deleteChatAttachments(owner,attachments,conversationId);}catch{try{await queueChatAttachmentCleanup(owner,conversationId,attachments.map(attachment=>attachment.id));}catch{console.error('Chat attachment cleanup failed');}}
+    throw error;
+   }
+  }
   if(path[0]==='brief'&&method==='POST')return json(await ask(owner,'Give me my morning brief from saved sources. Prioritize time-sensitive items, useful updates and decisions. Tell me which sources are missing or stale.'));
   if(path[0]==='memory'){
    if(method==='POST'){

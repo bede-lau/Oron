@@ -1,7 +1,7 @@
 import { getChatGPTUser } from '@/app/chatgpt-auth';
 import {db,keyGet,runtime} from './store';
 export class HttpError extends Error {status:number;constructor(status:number,message:string){super(message);this.status=status;}}
-export async function ownerUser(request:Request){
+export async function ownerUser(request:Request, allowMultipart=false){
  const user=await getChatGPTUser();if(!user)throw new HttpError(401,'Sign in to Oron to continue.');
  let owner=await keyGet('owner');
  if(!owner){
@@ -14,7 +14,8 @@ export async function ownerUser(request:Request){
   const origin=request.headers.get('origin');const expected=new URL(request.url).origin;
   if(origin&&origin!==expected&&origin!==runtime().SITE_ORIGIN)throw new HttpError(403,'Open Oron and try again.');
   if(request.headers.get('sec-fetch-site')==='cross-site')throw new HttpError(403,'Open Oron and try again.');
-  if(!request.headers.get('content-type')?.includes('application/json')&&request.method!=='DELETE')throw new HttpError(415,'Use a JSON request.');
+  const contentType=request.headers.get('content-type')||'';
+  if(!contentType.includes('application/json')&&!(allowMultipart&&contentType.includes('multipart/form-data'))&&request.method!=='DELETE')throw new HttpError(415,'Use a JSON request.');
  }
  return user;
 }
