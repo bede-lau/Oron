@@ -1675,7 +1675,6 @@ function Memory({
       <PageIllustration page="memory" /></header>
       <Suspense fallback={<div className="h-9" aria-hidden="true" />}><RubberSegment aria-label="Memory view" className="memory-rubber" items={[{value:"profile",label:"Profile memory",icon:<BookOpen size={15} aria-hidden="true" />},{value:"wiki",label:"Knowledge wiki",icon:<Archive size={15} aria-hidden="true" />}]} value={view} onChange={value => setView(value as "profile" | "wiki")} trackColor="var(--muted)" thumbColor="var(--card)" textColor="var(--muted-foreground)" activeTextColor="var(--foreground)" size="md" radius={10} inset={3} equalSlots stretch={35} squash={2} speed={2} glide={25} draggable /></Suspense>
       <div className="memory-profile" hidden={view !== "profile"}>
-      <aside className="memory-guide"><BookOpen size={21} aria-hidden="true" /><h2>Keep the useful details.</h2><p>Preferences, priorities, and the things you’d like Oron to remember.</p><span>{state.memories.length} saved memor{state.memories.length === 1 ? "y" : "ies"}</span></aside>
       <div className="memory-notes">
       {adding && (
         <Card className="p-5 gap-4"><Form className=" flex flex-col gap-4" onSubmit={save}>
