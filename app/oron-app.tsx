@@ -692,7 +692,7 @@ function OronWorkspace() {
           </div>
           <StatusDot
             active={state.status.openai}
-            label={state.status.openai ? "Oron is ready" : "Model needs setup"}
+            label={state.status.openai ? "Model configured" : "Model needs setup"}
           />
           <div className="account">
             <Avatar aria-hidden="true"><AvatarFallback>
@@ -1225,7 +1225,7 @@ function Chat({
         </div>
         <div className="chat-inbox-footer">
           <Button variant="ghost" className="chat-new-button" onClick={() => void newConversation()} disabled={sending || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
-          <span className="chat-inbox-presence"><i aria-hidden="true" /> Oron is ready</span>
+          <span className="chat-inbox-presence"><i aria-hidden="true" /> Model configured</span>
         </div>
       </aside>
       {historyOpen && <button className="chat-history-scrim" aria-label="Close conversation list" tabIndex={-1} onClick={dismissHistory} />}
@@ -1234,7 +1234,7 @@ function Chat({
         <div className="chat-heading">
           <Button variant="ghost" size="icon-sm" ref={historyToggleRef} className="chat-history-toggle" aria-label={historyOpen ? "Close conversation list" : "Show conversation list"} aria-expanded={historyOpen} aria-controls="chat-inbox" onClick={() => setHistoryOpen(true)}><PanelLeft aria-hidden="true" /></Button>
           <span className="chat-head-avatar"><OronAvatar /></span>
-          <span className="chat-heading-copy"><h1>{currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron"}</h1><span data-ready={state.status.openai}><i aria-hidden="true" />{state.status.openai ? "Oron is ready" : "Model needs setup"}</span></span>
+          <span className="chat-heading-copy"><h1>{currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron"}</h1><span data-ready={state.status.openai}><i aria-hidden="true" />{state.status.openai ? "Model configured" : "Model needs setup"}</span></span>
         </div>
         <div className="chat-head-actions">
           <Button variant="ghost" size="icon-sm" className={web && !strictSources ? "chat-icon-button chat-web-button is-selected" : "chat-icon-button chat-web-button"} title="Toggle web search" aria-label="Web search" aria-pressed={web && !strictSources} disabled={strictSources} onClick={() => setWeb(value => !value)}><Globe2 aria-hidden="true" /><span>Web</span></Button>
