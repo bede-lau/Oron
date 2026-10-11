@@ -225,6 +225,8 @@ body { background: var(--background); }
 .reply-source-status li > svg { margin-top: 4px; color: var(--muted-foreground); }
 .source-status-strip { flex-wrap: wrap; }
 .source-selection-copy .source-state { justify-self: start; }
+.composer-context-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 8px; }
+.composer-context-actions button { min-height: 44px; }
 @media(max-width:900px) {
  .main-panel { margin-left: 0; width: 100%; padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
  .chat,.chat-page { height: calc(100dvh - 84px - env(safe-area-inset-bottom)); }
