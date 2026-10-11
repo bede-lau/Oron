@@ -1,3 +1,4 @@
+import type {Data} from './store';
 export interface SourceDocument {
   id: string;
   title: string;
@@ -12,6 +13,8 @@ export interface ProviderClientOptions {
   maxResponseBytes?: number;
   maxContentChars?: number;
   timeoutMs?: number;
+  maxPages?: number;
+  maxDepth?: number;
 }
 
 export class ProviderApiError extends Error {
@@ -38,7 +41,7 @@ const DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
 const DEFAULT_MAX_CONTENT_CHARS = 20_000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_ITEMS = 20;
-const MAX_NOTION_BLOCK_PAGES = 2;
+const MAX_NOTION_BLOCK_PAGES = 10;
 const NOTION_ID_RE = /^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DRIVE_ID_RE = /^[A-Za-z0-9_-]{5,200}$/;
 
@@ -50,9 +53,9 @@ function cleanText(value: string, limit: number): string {
   return clean.length > limit ? `${clean.slice(0, limit)}\n…[truncated]` : clean;
 }
 
-function plainObject(value: unknown): Record<string, any> {
+function plainObject(value: unknown): Data {
   return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, any>)
+    ? (value as Data)
     : {};
 }
 
@@ -70,7 +73,7 @@ function notionRichText(value: unknown): string {
     .join("");
 }
 
-function notionTitle(page: Record<string, any>): string {
+function notionTitle(page: Data): string {
   if (typeof page.title === "string") return page.title;
   if (Array.isArray(page.title)) return notionRichText(page.title);
   const properties = plainObject(page.properties);
@@ -84,7 +87,7 @@ function notionTitle(page: Record<string, any>): string {
   return "Untitled Notion page";
 }
 
-function notionBlockText(block: Record<string, any>): string {
+function notionBlockText(block: Data): string {
   const type = typeof block.type === "string" ? block.type : "";
   const data = plainObject(block[type]);
   if (Array.isArray(data.rich_text)) return notionRichText(data.rich_text);
@@ -160,6 +163,8 @@ abstract class ReadOnlyProvider {
   protected readonly maxContentChars: number;
   protected readonly timeoutMs: number;
   protected readonly provider: "Notion" | "Google";
+  protected readonly maxPages: number;
+  protected readonly maxDepth: number;
 
   protected constructor(provider: "Notion" | "Google", options: ProviderClientOptions = {}) {
     this.provider = provider;
@@ -167,6 +172,10 @@ abstract class ReadOnlyProvider {
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     this.maxContentChars = options.maxContentChars ?? DEFAULT_MAX_CONTENT_CHARS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.maxPages = options.maxPages ?? MAX_NOTION_BLOCK_PAGES;
+    this.maxDepth = options.maxDepth ?? 8;
+    if (!Number.isInteger(this.maxPages) || this.maxPages < 1 || this.maxPages > 20) throw new TypeError("maxPages must be between 1 and 20.");
+    if (!Number.isInteger(this.maxDepth) || this.maxDepth < 1 || this.maxDepth > 16) throw new TypeError("maxDepth must be between 1 and 16.");
     if (!Number.isInteger(this.maxResponseBytes) || this.maxResponseBytes < 1024) {
       throw new TypeError("maxResponseBytes must be an integer of at least 1024.");
     }
@@ -237,7 +246,7 @@ abstract class ReadOnlyProvider {
     url: URL,
     token: string,
     options: { method?: "GET" | "POST"; body?: unknown; headers?: HeadersInit } = {},
-  ): Promise<Record<string, any>> {
+  ): Promise<Data> {
     const result = await this.requestText(url, token, options);
     try {
       return plainObject(JSON.parse(result.text));
@@ -275,9 +284,9 @@ export class NotionClient extends ReadOnlyProvider {
     const result = await this.requestJson(new URL("https://api.notion.com/v1/search"), this.token, { method: "POST", body });
     const pages = Array.isArray(result.results) ? result.results : [];
     return pages
-      .filter((page: any) => page?.object === "page" && typeof page?.id === "string")
+      .filter((page: Data) => page?.object === "page" && typeof page?.id === "string")
       .slice(0, pageSize)
-      .map((page: Record<string, any>) => {
+      .map((page: Data) => {
         const title = cleanText(notionTitle(page), 500) || "Untitled Notion page";
         const pageId = normalizeNotionId(page.id);
         return {
@@ -296,35 +305,47 @@ export class NotionClient extends ReadOnlyProvider {
     const page = await this.requestJson(new URL(`https://api.notion.com/v1/pages/${pageId}`), this.token);
     const title = cleanText(notionTitle(page), 500) || "Untitled Notion page";
     const pieces: string[] = [];
-    let startCursor: string | undefined;
-    let hasMore = false;
-    let hasNestedChildren = false;
-    for (let pageIndex = 0; pageIndex < MAX_NOTION_BLOCK_PAGES; pageIndex++) {
-      const url = new URL(`https://api.notion.com/v1/blocks/${pageId}/children`);
-      url.searchParams.set("page_size", "100");
-      if (startCursor) url.searchParams.set("start_cursor", startCursor);
-      const result = await this.requestJson(url, this.token);
-      const blocks = Array.isArray(result.results) ? result.results : [];
-      for (const block of blocks) {
-        if (block?.has_children) hasNestedChildren = true;
-        const text = notionBlockText(plainObject(block));
-        if (text) pieces.push(text);
-        if (pieces.join("\n").length >= this.maxContentChars) break;
-      }
-      hasMore = Boolean(result.has_more);
-      if (!hasMore || pieces.join("\n").length >= this.maxContentChars) break;
-      if (pageIndex + 1 >= MAX_NOTION_BLOCK_PAGES || typeof result.next_cursor !== "string") break;
-      startCursor = result.next_cursor;
-    }
+    let requestCount = 0, blockCount = 0, chars = 0, partial = false;
+    const visited = new Set<string>();
+    const visit = async (id: string, depth: number): Promise<void> => {
+      if (visited.has(id)) return;
+      if (depth > this.maxDepth || requestCount >= this.maxPages || chars >= this.maxContentChars) { partial = true; return; }
+      visited.add(id);
+      let cursor: string | undefined;
+      const cursors = new Set<string>();
+      do {
+        if (requestCount >= this.maxPages || chars >= this.maxContentChars) { partial = true; break; }
+        const url = new URL(`https://api.notion.com/v1/blocks/${normalizeNotionId(id)}/children`);
+        url.searchParams.set("page_size", "100");
+        if (cursor) url.searchParams.set("start_cursor", cursor);
+        requestCount++;
+        const result = await this.requestJson(url, this.token);
+        for (const value of Array.isArray(result.results) ? result.results : []) {
+          if (chars >= this.maxContentChars) { partial = true; break; }
+          const block = plainObject(value); blockCount++;
+          const text = notionBlockText(block);
+          if (text) { pieces.push(text); chars += text.length + 1; }
+          if (block.has_children) {
+            if (typeof block.id === "string" && NOTION_ID_RE.test(block.id)) await visit(block.id, depth + 1);
+            else partial = true;
+          }
+          if (["unsupported", "image", "file", "pdf", "video", "audio", "embed", "bookmark"].includes(block.type)) partial = true;
+        }
+        if (!result.has_more) break;
+        if (typeof result.next_cursor !== "string" || cursors.has(result.next_cursor)) { partial = true; break; }
+        cursor = result.next_cursor; cursors.add(cursor);
+      } while (cursor);
+    };
+    await visit(pageId, 0);
     const content = cleanText(pieces.join("\n"), this.maxContentChars);
-    const partial = hasMore || hasNestedChildren || content.endsWith("…[truncated]");
+    partial ||= content.endsWith("…[truncated]");
     return {
       id: `notion:${pageId}`,
       title,
       url: `https://www.notion.so/${pageId.replace(/-/g, "")}`,
       content,
       updatedAt: typeof page.last_edited_time === "string" ? page.last_edited_time : null,
-      metadata: { pageId, partial, retrievedAt: new Date().toISOString() },
+      metadata: { pageId, partial, blockCount, requestCount, maxDepth: this.maxDepth, retrievedAt: new Date().toISOString() },
     };
   }
 }
@@ -347,17 +368,24 @@ export class GoogleClient extends ReadOnlyProvider {
     return { gmail: gmail.status === "fulfilled", drive: drive.status === "fulfilled" };
   }
 
-  async listGmail(query = "in:inbox newer_than:30d", limit = MAX_ITEMS): Promise<SourceDocument[]> {
+  async verifyAccess(provider: "gmail" | "drive" | "calendar"): Promise<void> {
+    const endpoints = {gmail:"https://gmail.googleapis.com/gmail/v1/users/me/profile",drive:"https://www.googleapis.com/drive/v3/about?fields=kind",calendar:"https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&fields=kind"};
+    await this.requestJson(new URL(endpoints[provider]),this.accessToken);
+  }
+
+  async listGmail(query = "in:inbox newer_than:30d", limit = MAX_ITEMS, selection: GmailSelection = {}): Promise<SourceDocument[]> {
     if (typeof query !== "string" || query.length > 200 || /[\r\n\0]/.test(query)) {
       throw new TypeError("Gmail query must be at most 200 characters.");
     }
     const maxResults = boundedCount(limit);
+    const labelIds = selection.labelIds ?? (query === "in:inbox newer_than:30d" ? ["INBOX"] : []);
+    if (!Array.isArray(labelIds) || labelIds.length > 20 || labelIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id))) throw new TypeError("Invalid Gmail label IDs.");
+    const dateQuery = [selection.after && `after:${validateDate(selection.after)}`, selection.before && `before:${validateDate(selection.before)}`].filter(Boolean).join(" ");
     const listUrl = new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages");
-    listUrl.searchParams.set("q", query.trim() || "newer_than:30d");
-    listUrl.searchParams.set("labelIds", "INBOX");
-    listUrl.searchParams.set("maxResults", String(maxResults));
-    const listing = await this.requestJson(listUrl, this.accessToken);
-    const refs = Array.isArray(listing.messages) ? listing.messages.slice(0, maxResults) : [];
+    if (query.trim() || dateQuery) listUrl.searchParams.set("q", [query.trim(), dateQuery].filter(Boolean).join(" "));
+    for (const label of labelIds) listUrl.searchParams.append("labelIds", label);
+    listUrl.searchParams.set("maxResults", String(Math.min(maxResults, MAX_ITEMS)));
+    const { rows: refs, partial } = await this.listPages(listUrl, "messages", maxResults);
     const documents: SourceDocument[] = [];
     for (const ref of refs) {
       if (typeof ref?.id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(ref.id)) continue;
@@ -366,7 +394,7 @@ export class GoogleClient extends ReadOnlyProvider {
       const message = await this.requestJson(detailUrl, this.accessToken);
       const headers = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
       const header = (name: string): string => {
-        const found = headers.find((item: any) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
+        const found = headers.find((item: Data) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
         return typeof found?.value === "string" ? cleanText(found.value, 500) : "";
       };
       const bodyParts: string[] = [];
@@ -382,7 +410,7 @@ export class GoogleClient extends ReadOnlyProvider {
         content,
         updatedAt: timestampFromMessage(message.internalDate),
         metadata: {
-          messageId,
+          messageId, partial, bodyCoverage: bodyParts.length ? "plaintext" : "snippet_only", truncated: content.endsWith("…[truncated]"),
           threadId: typeof message.threadId === "string" ? message.threadId : null,
           from: header("From"),
           to: header("To"),
@@ -396,18 +424,23 @@ export class GoogleClient extends ReadOnlyProvider {
     return documents;
   }
 
-  async listDrive(limit = MAX_ITEMS): Promise<SourceDocument[]> {
+  async listDrive(limit = MAX_ITEMS, selection: DriveSelection = {}): Promise<SourceDocument[]> {
     const pageSize = boundedCount(limit);
     const url = new URL("https://www.googleapis.com/drive/v3/files");
-    url.searchParams.set("q", "trashed = false");
+    const clauses = ["trashed = false"];
+    if (selection.folderId) { validateDriveId(selection.folderId); clauses.push(`'${selection.folderId}' in parents`); }
+    if (selection.mimeTypes?.length) {
+      if (selection.mimeTypes.some(type => !SUPPORTED_DRIVE_TYPES.includes(type))) throw new TypeError("Unsupported Drive file type.");
+      clauses.push(`(${selection.mimeTypes.map(type => `mimeType = '${type}'`).join(" or ")})`);
+    }
+    url.searchParams.set("q", clauses.join(" and "));
     url.searchParams.set("orderBy", "modifiedTime desc");
-    url.searchParams.set("pageSize", String(pageSize));
+    url.searchParams.set("pageSize", String(Math.min(pageSize, MAX_ITEMS)));
     url.searchParams.set("fields", "nextPageToken,incompleteSearch,files(id,name,mimeType,webViewLink,modifiedTime,description,size)");
-    const result = await this.requestJson(url, this.accessToken);
-    const files = Array.isArray(result.files) ? result.files.slice(0, pageSize) : [];
+    const {rows: files, partial} = await this.listPages(url, "files", pageSize);
     return files
-      .filter((file: any) => typeof file?.id === "string" && DRIVE_ID_RE.test(file.id))
-      .map((file: Record<string, any>) => {
+      .filter((file: Data) => typeof file?.id === "string" && DRIVE_ID_RE.test(file.id))
+      .map((file: Data) => {
         const fileId = file.id as string;
         return {
           id: `drive:${fileId}`,
@@ -420,7 +453,7 @@ export class GoogleClient extends ReadOnlyProvider {
             mimeType: typeof file.mimeType === "string" ? file.mimeType : null,
             description: typeof file.description === "string" ? cleanText(file.description, 1000) : "",
             size: typeof file.size === "string" ? file.size : null,
-            partial: Boolean(result.nextPageToken || result.incompleteSearch),
+            partial,
           },
         };
       });
@@ -432,13 +465,12 @@ export class GoogleClient extends ReadOnlyProvider {
     const metaUrl = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`);
     metaUrl.searchParams.set("fields", "id,name,mimeType,webViewLink,modifiedTime,description,size");
     const file = await this.requestJson(metaUrl, this.accessToken);
-    if (file.mimeType !== "application/vnd.google-apps.document") {
-      throw new ProviderApiError("Google", "Only Google Docs files can be exported as plaintext.", 415);
-    }
-    const exportUrl = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export`);
-    exportUrl.searchParams.set("mimeType", mimeType);
+    if (!SUPPORTED_DRIVE_TYPES.includes(file.mimeType)) throw new ProviderApiError("Google", "This Drive file type cannot be imported as text.", 415);
+    const isDoc = file.mimeType === "application/vnd.google-apps.document";
+    const exportUrl = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${isDoc ? "/export" : ""}`);
+    exportUrl.searchParams.set(isDoc ? "mimeType" : "alt", isDoc ? mimeType : "media");
     const exported = await this.requestText(exportUrl, this.accessToken);
-    if (exported.contentType && !/^text\/plain(?:\s*;|$)/i.test(exported.contentType)) {
+    if (exported.contentType && !/^(text\/|application\/json)/i.test(exported.contentType)) {
       throw new ProviderApiError("Google", "Drive returned a non-plaintext export.", 415);
     }
     const title = cleanText(typeof file.name === "string" ? file.name : "Untitled Google Doc", 500);
@@ -450,18 +482,59 @@ export class GoogleClient extends ReadOnlyProvider {
       updatedAt: typeof file.modifiedTime === "string" ? file.modifiedTime : null,
       metadata: {
         fileId,
-        mimeType: file.mimeType,
+        mimeType: file.mimeType, truncated: exported.text.length > this.maxContentChars,
         description: typeof file.description === "string" ? cleanText(file.description, 1000) : "",
         retrievedAt: new Date().toISOString(),
       },
     };
   }
 
+  private async listPages(url: URL, field: string, limit: number): Promise<{rows: Data[]; partial: boolean}> {
+    const rows: Data[] = []; const seen = new Set<string>(); let partial = false;
+    for (let page = 0; page < this.maxPages; page++) {
+      const result = await this.requestJson(url, this.accessToken);
+      const items = Array.isArray(result[field]) ? result[field] : [];
+      const remaining = limit - rows.length;
+      rows.push(...items.slice(0, remaining));
+      partial ||= Boolean(result.incompleteSearch) || items.length > remaining;
+      const cursor = result.nextPageToken;
+      if (!cursor) break;
+      if (rows.length >= limit || page + 1 === this.maxPages || typeof cursor !== "string" || seen.has(cursor)) { partial = true; break; }
+      seen.add(cursor); url.searchParams.set("pageToken", cursor);
+    }
+    return {rows, partial};
+  }
+
+  async listGmailLabels(): Promise<{id: string; name: string}[]> {
+    const result = await this.requestJson(new URL("https://gmail.googleapis.com/gmail/v1/users/me/labels"), this.accessToken);
+    return (Array.isArray(result.labels) ? result.labels : []).filter((label: Data) => typeof label.id === "string" && typeof label.name === "string").map((label: Data) => ({id:label.id,name:label.name}));
+  }
+
+  async listCalendarEvents(selection: CalendarSelection = {}): Promise<SourceDocument[]> {
+    const calendarId = selection.calendarId ?? "primary";
+    if (typeof calendarId !== "string" || calendarId.length > 200 || /[\r\n\0]/.test(calendarId)) throw new TypeError("Invalid calendar ID.");
+    const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
+    for (const [key, value] of Object.entries({timeMin: selection.timeMin ?? new Date().toISOString(), timeMax: selection.timeMax ?? new Date(Date.now()+7*86400000).toISOString()})) {
+      if (!Number.isFinite(Date.parse(value))) throw new TypeError("Invalid calendar time range."); url.searchParams.set(key, value);
+    }
+    url.searchParams.set("singleEvents", "true"); url.searchParams.set("orderBy", "startTime"); url.searchParams.set("maxResults", "20");
+    const {rows, partial} = await this.listPages(url, "items", boundedCount(selection.limit ?? 50));
+    return rows.filter(event => event.status !== "cancelled").map(event => {
+      const start = event.start?.dateTime ?? event.start?.date ?? ""; const end = event.end?.dateTime ?? event.end?.date ?? "";
+      return {id:`calendar:${calendarId}:${event.id}`,title:cleanText(event.summary ?? "Untitled event",500),url:this.calendarUrl(event.htmlLink),content:cleanText([`Starts: ${start}`,`Ends: ${end}`,event.description ?? "",event.location ?? ""].join("\n"),this.maxContentChars),updatedAt:event.updated ?? null,metadata:{calendarId,eventId:event.id,start,end,allDay:!!event.start?.date,status:event.status,location:event.location ?? null,partial}};
+    });
+  }
+
+  private calendarUrl(candidate: unknown): string {
+    try { const url=new URL(String(candidate)); if(url.protocol==="https:"&&url.hostname==="calendar.google.com"&&!url.username&&!url.password&&!url.port)return url.href; } catch {}
+    return "https://calendar.google.com/";
+  }
+
   private driveUrl(candidate: unknown, fileId: string): string {
     if (typeof candidate === "string") {
       try {
         const url = new URL(candidate);
-        if (url.protocol === "https:" && url.hostname === "drive.google.com") return url.toString();
+        if (url.protocol === "https:" && ["drive.google.com", "docs.google.com"].includes(url.hostname) && !url.port && !url.username && !url.password) return url.toString();
       } catch {
         // Construct a trusted canonical link below.
       }
@@ -472,7 +545,7 @@ export class GoogleClient extends ReadOnlyProvider {
 
 function boundedCount(value: number): number {
   if (!Number.isInteger(value) || value < 1) throw new TypeError("Result limit must be a positive integer.");
-  return Math.min(value, MAX_ITEMS);
+  return Math.min(value, 100);
 }
 
 function normalizeNotionId(input: string): string {
@@ -489,4 +562,13 @@ function timestampFromMessage(value: unknown): string | null {
   if (typeof value !== "string" || !/^\d{1,16}$/.test(value)) return null;
   const date = new Date(Number(value));
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+export const SUPPORTED_DRIVE_TYPES = ["application/vnd.google-apps.document", "text/plain", "text/markdown", "text/csv", "application/json"];
+export type GmailSelection = {labelIds?: string[]; after?: string; before?: string};
+export type DriveSelection = {folderId?: string; mimeTypes?: string[]};
+export type CalendarSelection = {calendarId?: string; timeMin?: string; timeMax?: string; limit?: number};
+function validateDate(value: string): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0,10) !== value) throw new TypeError("Dates must be valid YYYY-MM-DD values.");
+  return value.replace(/-/g,"/");
 }

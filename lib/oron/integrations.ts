@@ -4,6 +4,8 @@ import { ProviderApiError, GoogleClient, NotionClient } from "./providers";
 import { settings, list, unseal } from "./store";
 import { HttpError } from "./auth";
 import { checkBotConnection } from "./telegram";
+import { invalidateProviderSources } from "./sources";
+import { sourceFailureKind } from "./source-selection";
 
 export type IntegrationStatus = "connected" | "not_connected" | "needs_attention";
 export type IntegrationCheck = {
@@ -23,12 +25,14 @@ async function check(
   provider: IntegrationCheck["provider"],
   task: () => Promise<string | void | CheckOutcome>,
   fallback: string,
+  onFailure?: (error: unknown) => Promise<void>,
 ): Promise<IntegrationCheck> {
   try {
     const detail = await task();
     if (detail && typeof detail === "object") return { provider, ...detail };
     return { provider, status: "connected", detail: detail || "Connection verified." };
   } catch (error) {
+    await onFailure?.(error);
     return { provider, status: "needs_attention", detail: safeFailure(error, fallback) };
   }
 }
@@ -42,7 +46,7 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
     jobs.push(check("github", async () => {
       await new GitHubClient({ token: await unseal(config.githubToken, owner) }).checkConnection();
       return "GitHub token works. Repository access is checked when each source syncs.";
-    }, "Could not verify the GitHub token."));
+    }, "Could not verify the GitHub token.", async error => {if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["github"],safeFailure(error,"GitHub access was revoked."));}));
   } else {
     jobs.push(Promise.resolve({
       provider: "github",
@@ -57,21 +61,28 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
     jobs.push(check("notion", async () => {
       await new NotionClient(await unseal(config.notionToken, owner)).checkConnection();
       return "Notion integration token works. Share each page with the integration to read it.";
-    }, "Could not verify the Notion integration."));
+    }, "Could not verify the Notion integration.", async error => {if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["notion"],safeFailure(error,"Notion access was revoked."));}));
   } else {
-    jobs.push(Promise.resolve({ provider: "notion", status: "not_connected", detail: sources.some((source) => source.provider === "notion") ? "Saved page copies remain available. Add a token to refresh Notion pages." : "Add an integration token to connect Notion pages." }));
+    jobs.push(Promise.resolve({ provider: "notion", status: "not_connected", detail: sources.some((source) => source.provider === "notion") ? "Reconnect Notion to verify access before importing page evidence." : "Add an integration token to connect Notion pages." }));
   }
 
   if (config.googleAccessToken) {
     jobs.push(check("google", async () => {
       const accessToken = await googleToken(owner);
-      const access = await new GoogleClient(accessToken).checkConnection();
-      if (access.gmail && access.drive) return "Gmail and Drive read access are working.";
-      if (access.gmail || access.drive) return { status: "needs_attention", detail: `Partial access: ${access.gmail ? "Gmail" : "Drive"} works; reconnect Google to restore ${access.gmail ? "Drive" : "Gmail"}.` };
-      throw new ProviderApiError("Google", "Google could not verify Gmail or Drive access. Reconnect Google and review the read-only permissions.", 403);
-    }, "Could not verify Google access."));
+      const client = new GoogleClient(accessToken);
+      const names = ["gmail", "drive", "calendar"] as const;
+      const outcomes = await Promise.allSettled(names.map(name => client.verifyAccess(name)));
+      const working: string[] = [];
+      for (let index=0; index<outcomes.length; index++) {
+        const outcome = outcomes[index];
+        if (outcome.status === "fulfilled") working.push(names[index]);
+        else if (sourceFailureKind(outcome.reason) === "revoked") await invalidateProviderSources(owner,[names[index]],safeFailure(outcome.reason,"Google access was revoked."));
+      }
+      if (working.length === names.length) return "Gmail, Drive and Calendar read access are working.";
+      return {status:"needs_attention",detail:working.length ? `Partial access: ${working.join(", ")} works. Reconnect Google to restore missing permissions.` : "Google read access could not be verified. Reconnect or try again after a temporary outage."};
+    }, "Could not verify Google access.",async error=>{if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["gmail","drive","calendar"],safeFailure(error,"Google access was revoked."));}));
   } else {
-    jobs.push(Promise.resolve({ provider: "google", status: "not_connected", detail: sources.some((source) => source.provider === "gmail" || source.provider === "drive") ? "Saved Google copies remain available. Reconnect to refresh Gmail and Drive." : "Connect Google to use Gmail and Drive." }));
+    jobs.push(Promise.resolve({ provider: "google", status: "not_connected", detail: sources.some((source) => source.provider === "gmail" || source.provider === "drive") ? "Reconnect Google to verify Gmail, Drive and Calendar access." : "Connect Google to use Gmail and Drive." }));
   }
 
   if (config.telegramToken) {

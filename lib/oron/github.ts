@@ -1,3 +1,4 @@
+import type {Data} from './store';
 export interface RepositoryRef {
   owner: string;
   name: string;
@@ -26,6 +27,7 @@ export interface GitHubClientOptions {
   cache?: ETagCache;
   maxResponseBytes?: number;
   maxFileChars?: number;
+  maxPages?: number;
 }
 
 export class GitHubApiError extends Error {
@@ -149,9 +151,9 @@ function decodeBase64(content: string): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 }
 
-function asObject(value: unknown): Record<string, any> {
+function asObject(value: unknown): Data {
   return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, any>)
+    ? (value as Data)
     : {};
 }
 
@@ -163,6 +165,7 @@ export class GitHubClient {
 
   constructor(options: GitHubClientOptions = {}) {
     this.options = options;
+    if (options.maxPages !== undefined && (!Number.isInteger(options.maxPages) || options.maxPages < 1 || options.maxPages > 10)) throw new TypeError("maxPages must be between 1 and 10.");
     this.fetcher = options.fetcher ?? fetch;
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     this.maxFileChars = options.maxFileChars ?? DEFAULT_MAX_FILE_CHARS;
@@ -186,9 +189,9 @@ export class GitHubClient {
     const branch = typeof details.default_branch === "string" ? details.default_branch : "";
     if (!branch) throw new GitHubApiError("GitHub did not return a default branch.", 502);
     const commit = await this.resolveCommit(repo, branch);
-    let readme = "";
+    let readme = ""; let readmeFound = false;
     try {
-      readme = (await this.readFileAtCommit(repo, "README.md", commit)).content;
+      readme = (await this.readFileAtCommit(repo, "README.md", commit)).content; readmeFound = true;
     } catch (error) {
       if (!(error instanceof GitHubApiError) || error.status !== 404) throw error;
     }
@@ -205,7 +208,7 @@ export class GitHubClient {
         private: Boolean(details.private),
         defaultBranch: branch,
         commit,
-        description,
+        description, readmeFound, readmePath: readmeFound ? "README.md" : null,
         sourceUrl: `https://github.com/${repo.owner}/${repo.name}/tree/${commit}`,
       },
     };
@@ -222,36 +225,33 @@ export class GitHubClient {
     return this.readFileAtCommit(repo, path, commit, filePath);
   }
 
-  async listIssues(input: string | RepositoryRef): Promise<GitHubDocument[]> {
+  async listIssues(input: string | RepositoryRef, limit = MAX_PAGE_ITEMS): Promise<GitHubDocument[]> {
     const repo = validateRepo(input);
     const url = this.repoUrl(repo, "/issues");
     url.searchParams.set("state", "all");
     url.searchParams.set("sort", "updated");
     url.searchParams.set("direction", "desc");
     url.searchParams.set("per_page", String(MAX_PAGE_ITEMS));
-    const rows = await this.getJson(url);
-    if (!Array.isArray(rows)) throw new GitHubApiError("Unexpected GitHub issues response.", 502);
-    return rows.filter((row) => !row?.pull_request).map((row) => this.issueDocument(repo, row));
+    const {rows, partial} = await this.pagedRows(url, limit);
+    return rows.filter((row) => !row?.pull_request).map((row) => ({...this.issueDocument(repo, row),metadata:{...this.issueDocument(repo,row).metadata,partial}}));
   }
 
-  async listPulls(input: string | RepositoryRef): Promise<GitHubDocument[]> {
+  async listPulls(input: string | RepositoryRef, limit = MAX_PAGE_ITEMS): Promise<GitHubDocument[]> {
     const repo = validateRepo(input);
     const url = this.repoUrl(repo, "/pulls");
     url.searchParams.set("state", "all");
     url.searchParams.set("sort", "updated");
     url.searchParams.set("direction", "desc");
     url.searchParams.set("per_page", String(MAX_PAGE_ITEMS));
-    const rows = await this.getJson(url);
-    if (!Array.isArray(rows)) throw new GitHubApiError("Unexpected GitHub pull requests response.", 502);
-    return rows.map((row) => this.issueDocument(repo, row, "pull"));
+    const {rows, partial} = await this.pagedRows(url, limit);
+    return rows.map((row) => ({...this.issueDocument(repo, row, "pull"),metadata:{...this.issueDocument(repo,row,"pull").metadata,partial}}));
   }
 
-  async listReleases(input: string | RepositoryRef): Promise<GitHubDocument[]> {
+  async listReleases(input: string | RepositoryRef, limit = MAX_PAGE_ITEMS): Promise<GitHubDocument[]> {
     const repo = validateRepo(input);
     const url = this.repoUrl(repo, "/releases");
     url.searchParams.set("per_page", String(MAX_PAGE_ITEMS));
-    const rows = await this.getJson(url);
-    if (!Array.isArray(rows)) throw new GitHubApiError("Unexpected GitHub releases response.", 502);
+    const {rows, partial} = await this.pagedRows(url, limit);
     return rows.map((row) => {
       const tag = typeof row?.tag_name === "string" ? row.tag_name : "unknown";
       return {
@@ -260,12 +260,12 @@ export class GitHubClient {
         url: `https://github.com/${repo.owner}/${repo.name}/releases/tag/${encodeURIComponent(tag)}`,
         content: cleanText(typeof row?.body === "string" ? row.body : "", this.maxFileChars),
         updatedAt: typeof row?.published_at === "string" ? row.published_at : null,
-        metadata: { repository: repo.fullName, tag, draft: Boolean(row?.draft), prerelease: Boolean(row?.prerelease) },
+        metadata: { repository: repo.fullName, tag, partial, draft: Boolean(row?.draft), prerelease: Boolean(row?.prerelease) },
       };
     });
   }
 
-  async searchInRepository(input: string | RepositoryRef, query: string): Promise<GitHubDocument[]> {
+  async searchInRepository(input: string | RepositoryRef, query: string, limit = MAX_PAGE_ITEMS): Promise<GitHubDocument[]> {
     if (!this.options.token) throw new GitHubAuthRequiredError("GitHub code search requires a configured token.");
     const repo = validateRepo(input);
     if (
@@ -279,9 +279,8 @@ export class GitHubClient {
     const url = new URL("https://api.github.com/search/code");
     url.searchParams.set("q", `${query.trim()} repo:${repo.fullName}`);
     url.searchParams.set("per_page", String(MAX_PAGE_ITEMS));
-    const result = asObject(await this.getJson(url, "application/vnd.github.text-match+json"));
-    const items = Array.isArray(result.items) ? result.items : [];
-    return items.map((item: any) => {
+    const {rows: items, partial} = await this.pagedRows(url, limit, true);
+    return items.map((item: Data) => {
       const path = typeof item?.path === "string" ? item.path : "";
       const textMatch = Array.isArray(item?.text_matches) ? item.text_matches[0]?.fragment : "";
       const sha = typeof item?.sha === "string" ? item.sha : "";
@@ -292,9 +291,27 @@ export class GitHubClient {
         url: this.safeGitHubHtmlUrl(html, repo) ?? `https://github.com/${repo.owner}/${repo.name}/search?q=${encodeURIComponent(query)}`,
         content: cleanText(typeof textMatch === "string" ? textMatch : "", this.maxFileChars),
         updatedAt: null,
-        metadata: { repository: repo.fullName, path, blobSha: sha, defaultBranchOnly: true },
+        metadata: { repository: repo.fullName, path, blobSha: sha, defaultBranchOnly: true, partial, coverage: "Search fragments from default branch; not full file content" },
       };
     });
+  }
+
+  private async pagedRows(url: URL, limit: number, search = false): Promise<{rows: Data[]; partial: boolean}> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new TypeError("Result limit must be between 1 and 100.");
+    const rows: Data[] = []; let partial = false;
+    const pages = Math.min(10, this.options.maxPages ?? 5);
+    for (let page = 1; page <= pages; page++) {
+      url.searchParams.set("page", String(page));
+      const result = await this.getJson(url, search ? "application/vnd.github.text-match+json" : "application/vnd.github+json");
+      const data = asObject(result); const items = search ? data.items : result;
+      if (!Array.isArray(items)) throw new GitHubApiError("Unexpected GitHub listing response.", 502);
+      const remaining = limit - rows.length; rows.push(...items.slice(0,remaining));
+      partial ||= Boolean(data.incomplete_results) || items.length > remaining;
+      const more = search ? Number(data.total_count ?? 0) > rows.length : items.length === MAX_PAGE_ITEMS;
+      if (!more) break;
+      if (rows.length >= limit || page === pages) { partial = true; break; }
+    }
+    return {rows,partial};
   }
 
   private async resolveCommit(repo: RepositoryRef, ref?: string): Promise<string> {
@@ -368,7 +385,7 @@ export class GitHubClient {
     };
   }
 
-  private issueDocument(repo: RepositoryRef, row: any, kind?: "pull"): GitHubDocument {
+  private issueDocument(repo: RepositoryRef, row: Data, kind?: "pull"): GitHubDocument {
     const number = Number(row?.number);
     const title = typeof row?.title === "string" ? row.title : `${kind === "pull" ? "Pull request" : "Issue"} ${number}`;
     const url = `https://github.com/${repo.owner}/${repo.name}/${kind === "pull" ? "pull" : "issues"}/${number}`;

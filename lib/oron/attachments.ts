@@ -33,7 +33,7 @@ export async function saveChatAttachments(owner: string, conversationId: string,
       stored.push({ id, name, mimeType, size: file.size, url: `/api/attachments/${encodeURIComponent(id)}`, bytes, key });
       await bucket.put(key, bytes, { httpMetadata: { contentType: mimeType, contentDisposition: contentDisposition(name, "attachment") } });
     }
-    return stored.map(({ key, ...attachment }) => attachment);
+    return stored.map(attachment => ({ id:attachment.id,name:attachment.name,mimeType:attachment.mimeType,size:attachment.size,url:attachment.url,bytes:attachment.bytes }));
   } catch (error) {
     try { if (stored.length) await bucket.delete(stored.map(item => item.key)); }
     catch { try { await queueChatAttachmentCleanup(owner, conversationId, stored.map(item => item.id)); } catch { /* Preserve the original upload error. */ } }

@@ -23,6 +23,12 @@ const eslintConfig = defineConfig([
       "react-hooks/set-state-in-effect": "off",
     },
   },
+  {
+    // Preserve the imported REUI Cascader registry code. Application hooks
+    // still use the stricter rules above; this exception is vendor-scoped.
+    files: ["components/reui/cascader/*.tsx"],
+    rules: {"react-hooks/set-state-in-effect": "off", "react-hooks/refs": "off"},
+  },
 ]);
 
 export default eslintConfig;

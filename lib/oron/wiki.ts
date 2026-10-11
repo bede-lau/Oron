@@ -1,3 +1,4 @@
+import type {Data} from './store';
 export type WikiMemory = { id: string; title: string; content: string };
 export type WikiSource = { id: string; title: string; url: string; content: string; updatedAt: string };
 export type WikiPage = { id: string; title: string; content: string; sourceIds: string[]; links: string[]; reviewed: boolean };
@@ -243,4 +244,22 @@ function titleFromContent(content: string): string {
 
 function unique(values: string[]): string[] {
   return [...new Set(values)];
+}
+
+/** Atomic provenance check prevents a late model compilation from resurrecting forgotten evidence. */
+export async function saveWikiProposals(database:D1Database,owner:string,pages:Data[],sourceRevisions:{id:string;revision:string|number}[]){
+ if(!sourceRevisions.length||pages.some(p=>!Array.isArray(p.sourceIds)||!p.sourceIds.length))throw new TypeError('Wiki proposals require bound source evidence.');
+ const now=Date.now(),refs=JSON.stringify(sourceRevisions);
+ const statements=pages.map(page=>{
+  const data={...page};delete data.id;
+  return database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
+    SELECT ?,?,'wiki-page',?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
+      ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
+      WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
+      OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
+      OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
+      OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))`)
+   .bind(page.id,owner,JSON.stringify(data),now,now,refs,owner,now);
+ });
+ const results=await database.batch(statements);return results.every(result=>result.meta.changes===1);
 }

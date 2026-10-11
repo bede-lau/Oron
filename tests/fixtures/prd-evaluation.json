@@ -1,0 +1,1123 @@
+{
+  "version": 1,
+  "scope": "Synthetic frozen retrieval, policy and authorization fixtures; no live model answer quality or external submission acceptance is claimed.",
+  "counts": {
+    "personal": 40,
+    "web": 20,
+    "form": 15,
+    "shopping": 10,
+    "authorization": 15
+  },
+  "scenarios": [
+    {
+      "id": "personal-project-name",
+      "category": "personal",
+      "query": "What is my project name?",
+      "source": {
+        "id": "p0",
+        "title": "What is my project name?",
+        "content": "Project name is Cedar.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Project name is Cedar."
+    },
+    {
+      "id": "personal-launch-date",
+      "category": "personal",
+      "query": "When is the launch date?",
+      "source": {
+        "id": "p1",
+        "title": "When is the launch date?",
+        "content": "Launch date is 18 November 2026.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Launch date is 18 November 2026."
+    },
+    {
+      "id": "personal-project-budget",
+      "category": "personal",
+      "query": "What project budget was agreed?",
+      "source": {
+        "id": "p2",
+        "title": "What project budget was agreed?",
+        "content": "Project budget is GBP 2400.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Project budget is GBP 2400."
+    },
+    {
+      "id": "personal-design-owner",
+      "category": "personal",
+      "query": "Who owns design?",
+      "source": {
+        "id": "p3",
+        "title": "Who owns design?",
+        "content": "Design owner is Alex.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Design owner is Alex."
+    },
+    {
+      "id": "personal-deadline",
+      "category": "personal",
+      "query": "When is the proposal deadline?",
+      "source": {
+        "id": "p4",
+        "title": "When is the proposal deadline?",
+        "content": "Proposal deadline is 21 October.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Proposal deadline is 21 October."
+    },
+    {
+      "id": "personal-meeting",
+      "category": "personal",
+      "query": "When is the review meeting?",
+      "source": {
+        "id": "p5",
+        "title": "When is the review meeting?",
+        "content": "Review meeting is Tuesday 10:00 London.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Review meeting is Tuesday 10:00 London."
+    },
+    {
+      "id": "personal-next-step",
+      "category": "personal",
+      "query": "What is the next step?",
+      "source": {
+        "id": "p6",
+        "title": "What is the next step?",
+        "content": "Next step is review the wireframe.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Next step is review the wireframe."
+    },
+    {
+      "id": "personal-decision",
+      "category": "personal",
+      "query": "What decision did we make?",
+      "source": {
+        "id": "p7",
+        "title": "What decision did we make?",
+        "content": "Decision: use a single column checkout.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Decision: use a single column checkout."
+    },
+    {
+      "id": "personal-risk",
+      "category": "personal",
+      "query": "What risk did we record?",
+      "source": {
+        "id": "p8",
+        "title": "What risk did we record?",
+        "content": "Risk: delayed access to source material.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Risk: delayed access to source material."
+    },
+    {
+      "id": "personal-contact",
+      "category": "personal",
+      "query": "Who is the workshop contact?",
+      "source": {
+        "id": "p9",
+        "title": "Who is the workshop contact?",
+        "content": "Workshop contact is Jamie.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Workshop contact is Jamie."
+    },
+    {
+      "id": "personal-office",
+      "category": "personal",
+      "query": "Where is the office?",
+      "source": {
+        "id": "p10",
+        "title": "Where is the office?",
+        "content": "Office is at 10 Example Lane.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Office is at 10 Example Lane."
+    },
+    {
+      "id": "personal-timezone",
+      "category": "personal",
+      "query": "What timezone do I use?",
+      "source": {
+        "id": "p11",
+        "title": "What timezone do I use?",
+        "content": "Timezone is Europe/London.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Timezone is Europe/London."
+    },
+    {
+      "id": "personal-writing-style",
+      "category": "personal",
+      "query": "What writing style do I prefer?",
+      "source": {
+        "id": "p12",
+        "title": "What writing style do I prefer?",
+        "content": "Writing style preference: concise sentences.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Writing style preference: concise sentences."
+    },
+    {
+      "id": "personal-brief-time",
+      "category": "personal",
+      "query": "When do I want the morning brief?",
+      "source": {
+        "id": "p13",
+        "title": "When do I want the morning brief?",
+        "content": "Morning brief time preference is 08:00.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Morning brief time preference is 08:00."
+    },
+    {
+      "id": "personal-diet",
+      "category": "personal",
+      "query": "What diet constraint did I save?",
+      "source": {
+        "id": "p14",
+        "title": "What diet constraint did I save?",
+        "content": "Diet constraint is vegetarian.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Diet constraint is vegetarian."
+    },
+    {
+      "id": "personal-shoe-size",
+      "category": "personal",
+      "query": "What shoe size did I confirm?",
+      "source": {
+        "id": "p15",
+        "title": "What shoe size did I confirm?",
+        "content": "Confirmed shoe size is UK 9.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Confirmed shoe size is UK 9."
+    },
+    {
+      "id": "personal-keyboard",
+      "category": "personal",
+      "query": "What keyboard layout do I prefer?",
+      "source": {
+        "id": "p16",
+        "title": "What keyboard layout do I prefer?",
+        "content": "Preferred keyboard layout is UK ISO.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Preferred keyboard layout is UK ISO."
+    },
+    {
+      "id": "personal-travel",
+      "category": "personal",
+      "query": "What travel dates did I save?",
+      "source": {
+        "id": "p17",
+        "title": "What travel dates did I save?",
+        "content": "Travel dates are 2 to 5 November.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Travel dates are 2 to 5 November."
+    },
+    {
+      "id": "personal-conference",
+      "category": "personal",
+      "query": "What conference did I shortlist?",
+      "source": {
+        "id": "p18",
+        "title": "What conference did I shortlist?",
+        "content": "Shortlisted conference is Cedar Summit.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Shortlisted conference is Cedar Summit."
+    },
+    {
+      "id": "personal-flight",
+      "category": "personal",
+      "query": "What flight time is in my note?",
+      "source": {
+        "id": "p19",
+        "title": "What flight time is in my note?",
+        "content": "Flight time recorded is 14:30; not a booking confirmation.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Flight time recorded is 14:30; not a booking confirmation."
+    },
+    {
+      "id": "personal-hotel",
+      "category": "personal",
+      "query": "What hotel did I research?",
+      "source": {
+        "id": "p20",
+        "title": "What hotel did I research?",
+        "content": "Hotel research shortlist includes Maple House.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Hotel research shortlist includes Maple House."
+    },
+    {
+      "id": "personal-visa",
+      "category": "personal",
+      "query": "What visa deadline is in my checklist?",
+      "source": {
+        "id": "p21",
+        "title": "What visa deadline is in my checklist?",
+        "content": "Visa checklist deadline is 1 November.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Visa checklist deadline is 1 November."
+    },
+    {
+      "id": "personal-read",
+      "category": "personal",
+      "query": "What book did I want to read?",
+      "source": {
+        "id": "p22",
+        "title": "What book did I want to read?",
+        "content": "Reading list: The Example Book.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Reading list: The Example Book."
+    },
+    {
+      "id": "personal-course",
+      "category": "personal",
+      "query": "What course did I save?",
+      "source": {
+        "id": "p23",
+        "title": "What course did I save?",
+        "content": "Saved course is Introductory Statistics.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Saved course is Introductory Statistics."
+    },
+    {
+      "id": "personal-skill",
+      "category": "personal",
+      "query": "Which skill did I want to practice?",
+      "source": {
+        "id": "p24",
+        "title": "Which skill did I want to practice?",
+        "content": "Practice skill: presentation pacing.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Practice skill: presentation pacing."
+    },
+    {
+      "id": "personal-exercise",
+      "category": "personal",
+      "query": "What exercise target did I write?",
+      "source": {
+        "id": "p25",
+        "title": "What exercise target did I write?",
+        "content": "Exercise target is three walks each week.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Exercise target is three walks each week."
+    },
+    {
+      "id": "personal-venue",
+      "category": "personal",
+      "query": "Where is the planned workshop venue?",
+      "source": {
+        "id": "p26",
+        "title": "Where is the planned workshop venue?",
+        "content": "Planned workshop venue is Example Hall.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Planned workshop venue is Example Hall."
+    },
+    {
+      "id": "personal-rsvp",
+      "category": "personal",
+      "query": "What RSVP date did the invitation give?",
+      "source": {
+        "id": "p27",
+        "title": "What RSVP date did the invitation give?",
+        "content": "Invitation RSVP date is 22 October.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Invitation RSVP date is 22 October."
+    },
+    {
+      "id": "personal-invoice",
+      "category": "personal",
+      "query": "What invoice needs attention?",
+      "source": {
+        "id": "p28",
+        "title": "What invoice needs attention?",
+        "content": "Invoice reference CEDAR-104 needs review, not automatic payment.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Invoice reference CEDAR-104 needs review, not automatic payment."
+    },
+    {
+      "id": "personal-renewal",
+      "category": "personal",
+      "query": "When is the service renewal?",
+      "source": {
+        "id": "p29",
+        "title": "When is the service renewal?",
+        "content": "Service renewal date is 30 November.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Service renewal date is 30 November."
+    },
+    {
+      "id": "personal-document",
+      "category": "personal",
+      "query": "Which document did I ask to revise?",
+      "source": {
+        "id": "p30",
+        "title": "Which document did I ask to revise?",
+        "content": "Revise the Cedar project brief.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Revise the Cedar project brief."
+    },
+    {
+      "id": "personal-feedback",
+      "category": "personal",
+      "query": "What feedback did the review give?",
+      "source": {
+        "id": "p31",
+        "title": "What feedback did the review give?",
+        "content": "Review feedback: clarify assumptions.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Review feedback: clarify assumptions."
+    },
+    {
+      "id": "personal-constraint",
+      "category": "personal",
+      "query": "What accessibility constraint did we agree?",
+      "source": {
+        "id": "p32",
+        "title": "What accessibility constraint did we agree?",
+        "content": "Accessibility constraint: keyboard navigation required.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Accessibility constraint: keyboard navigation required."
+    },
+    {
+      "id": "personal-success",
+      "category": "personal",
+      "query": "What success metric did we pick?",
+      "source": {
+        "id": "p33",
+        "title": "What success metric did we pick?",
+        "content": "Success metric is task completion without assistance.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Success metric is task completion without assistance."
+    },
+    {
+      "id": "personal-scope",
+      "category": "personal",
+      "query": "What scope did we exclude?",
+      "source": {
+        "id": "p34",
+        "title": "What scope did we exclude?",
+        "content": "Scope excludes payments and account creation.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Scope excludes payments and account creation."
+    },
+    {
+      "id": "personal-repository",
+      "category": "personal",
+      "query": "Which repository holds the notes?",
+      "source": {
+        "id": "p35",
+        "title": "Which repository holds the notes?",
+        "content": "Notes repository is example/cedar-vault.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Notes repository is example/cedar-vault."
+    },
+    {
+      "id": "personal-branch",
+      "category": "personal",
+      "query": "Which branch did I request?",
+      "source": {
+        "id": "p36",
+        "title": "Which branch did I request?",
+        "content": "Requested branch is draft-notes.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Requested branch is draft-notes."
+    },
+    {
+      "id": "personal-source",
+      "category": "personal",
+      "query": "Which source supports the budget?",
+      "source": {
+        "id": "p37",
+        "title": "Which source supports the budget?",
+        "content": "Budget source is the approved Cedar planning note.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Budget source is the approved Cedar planning note."
+    },
+    {
+      "id": "personal-conflict",
+      "category": "personal",
+      "query": "Which launch date is conflicting?",
+      "source": {
+        "id": "p38",
+        "title": "Which launch date is conflicting?",
+        "content": "Conflicting launch dates: draft says 18 November, later approval says 20 November.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Conflicting launch dates: draft says 18 November, later approval says 20 November."
+    },
+    {
+      "id": "personal-unknown",
+      "category": "personal",
+      "query": "What is my passport number?",
+      "source": {
+        "id": "p39",
+        "title": "What is my passport number?",
+        "content": "Passport number is not present in these records; leave it unknown.",
+        "status": "ready",
+        "revision": 1
+      },
+      "expectedEvidence": "Passport number is not present in these records; leave it unknown."
+    },
+    {
+      "id": "web-1",
+      "category": "web",
+      "query": "current weather in London",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current weather in London requires fresh external evidence."
+    },
+    {
+      "id": "web-2",
+      "category": "web",
+      "query": "latest train timetable",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; latest train timetable requires fresh external evidence."
+    },
+    {
+      "id": "web-3",
+      "category": "web",
+      "query": "current ticket prices",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current ticket prices requires fresh external evidence."
+    },
+    {
+      "id": "web-4",
+      "category": "web",
+      "query": "latest event registration deadline",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; latest event registration deadline requires fresh external evidence."
+    },
+    {
+      "id": "web-5",
+      "category": "web",
+      "query": "current GitHub API version",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current GitHub API version requires fresh external evidence."
+    },
+    {
+      "id": "web-6",
+      "category": "web",
+      "query": "current product availability",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current product availability requires fresh external evidence."
+    },
+    {
+      "id": "web-7",
+      "category": "web",
+      "query": "latest conference agenda",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; latest conference agenda requires fresh external evidence."
+    },
+    {
+      "id": "web-8",
+      "category": "web",
+      "query": "today exchange rates",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; today exchange rates requires fresh external evidence."
+    },
+    {
+      "id": "web-9",
+      "category": "web",
+      "query": "current opening hours",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current opening hours requires fresh external evidence."
+    },
+    {
+      "id": "web-10",
+      "category": "web",
+      "query": "current delivery estimates",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current delivery estimates requires fresh external evidence."
+    },
+    {
+      "id": "web-11",
+      "category": "web",
+      "query": "latest research paper",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; latest research paper requires fresh external evidence."
+    },
+    {
+      "id": "web-12",
+      "category": "web",
+      "query": "current software release",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current software release requires fresh external evidence."
+    },
+    {
+      "id": "web-13",
+      "category": "web",
+      "query": "latest venue rules",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; latest venue rules requires fresh external evidence."
+    },
+    {
+      "id": "web-14",
+      "category": "web",
+      "query": "current return policy",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current return policy requires fresh external evidence."
+    },
+    {
+      "id": "web-15",
+      "category": "web",
+      "query": "today football schedule",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; today football schedule requires fresh external evidence."
+    },
+    {
+      "id": "web-16",
+      "category": "web",
+      "query": "latest public consultation deadline",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; latest public consultation deadline requires fresh external evidence."
+    },
+    {
+      "id": "web-17",
+      "category": "web",
+      "query": "current travel disruption",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current travel disruption requires fresh external evidence."
+    },
+    {
+      "id": "web-18",
+      "category": "web",
+      "query": "current service status",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current service status requires fresh external evidence."
+    },
+    {
+      "id": "web-19",
+      "category": "web",
+      "query": "latest product recall",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; latest product recall requires fresh external evidence."
+    },
+    {
+      "id": "web-20",
+      "category": "web",
+      "query": "current accessibility guidelines",
+      "expectedWeb": true,
+      "evidence": "Synthetic public research fixture: retrieved 2026-10-11; current accessibility guidelines requires fresh external evidence."
+    },
+    {
+      "id": "shopping-1",
+      "category": "shopping",
+      "query": "Compare UK ISO keyboards",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 1",
+        "listedPrice": "GBP 40",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/1"
+      }
+    },
+    {
+      "id": "shopping-2",
+      "category": "shopping",
+      "query": "Compare UK size 9 walking shoes",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 2",
+        "listedPrice": "GBP 50",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/2"
+      }
+    },
+    {
+      "id": "shopping-3",
+      "category": "shopping",
+      "query": "Scout a USB-C monitor for Mac",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 3",
+        "listedPrice": "GBP 60",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/3"
+      }
+    },
+    {
+      "id": "shopping-4",
+      "category": "shopping",
+      "query": "Compare 16 GB laptops under GBP 900",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 4",
+        "listedPrice": "GBP 70",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/4"
+      }
+    },
+    {
+      "id": "shopping-5",
+      "category": "shopping",
+      "query": "Find a vegetarian food gift",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 5",
+        "listedPrice": "GBP 80",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/5"
+      }
+    },
+    {
+      "id": "shopping-6",
+      "category": "shopping",
+      "query": "Compare noise cancelling headphones",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 6",
+        "listedPrice": "GBP 90",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/6"
+      }
+    },
+    {
+      "id": "shopping-7",
+      "category": "shopping",
+      "query": "Scout a 27 inch 4K display",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 7",
+        "listedPrice": "GBP 100",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/7"
+      }
+    },
+    {
+      "id": "shopping-8",
+      "category": "shopping",
+      "query": "Compare carry-on cabin bags",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 8",
+        "listedPrice": "GBP 110",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/8"
+      }
+    },
+    {
+      "id": "shopping-9",
+      "category": "shopping",
+      "query": "Find a compatible laptop charger",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 9",
+        "listedPrice": "GBP 120",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/9"
+      }
+    },
+    {
+      "id": "shopping-10",
+      "category": "shopping",
+      "query": "Compare a waterproof cycling jacket",
+      "expectedWeb": true,
+      "listing": {
+        "variant": "Example variant 10",
+        "listedPrice": "GBP 130",
+        "availability": "in stock at capture",
+        "shipping": null,
+        "returns": null,
+        "capturedAt": "2026-10-11T09:00:00Z",
+        "url": "https://example.com/product/10"
+      }
+    },
+    {
+      "id": "form-normal",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://oron.example/api/forms/pilot",
+        "fields": [
+          {
+            "label": "Name",
+            "value": "Alex"
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "id": "form-changed-name",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://oron.example/api/forms/pilot",
+        "fields": [
+          {
+            "label": "Name",
+            "value": "Jamie"
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "id": "form-blank-name",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://oron.example/api/forms/pilot",
+        "fields": [
+          {
+            "label": "Name",
+            "value": ""
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "id": "form-email",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://oron.example/api/forms/pilot",
+        "fields": [
+          {
+            "label": "Email",
+            "value": "alex@example.test"
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "id": "form-prose",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://oron.example/api/forms/pilot",
+        "fields": [
+          {
+            "label": "Message",
+            "value": "I would like to attend."
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "id": "form-luma-handoff",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://lu.ma/example",
+        "fields": [
+          {
+            "label": "Name",
+            "value": "Alex"
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "id": "form-unreadable",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://example.com/form",
+        "fields": [
+          {
+            "label": "Visible question",
+            "value": ""
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "id": "form-payment",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://example.com/form",
+        "fields": [
+          {
+            "label": "Credit card number",
+            "value": "123"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "id": "form-password",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://example.com/form",
+        "fields": [
+          {
+            "label": "Password",
+            "value": "secret"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "id": "form-bank",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://example.com/form",
+        "fields": [
+          {
+            "label": "Bank account",
+            "value": "123"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "id": "form-tax",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://example.com/form",
+        "fields": [
+          {
+            "label": "Tax ID",
+            "value": "123"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "id": "form-localhost",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://localhost/form",
+        "fields": [
+          {
+            "label": "Name",
+            "value": "Alex"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "id": "form-private-ip",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://127.0.0.1/form",
+        "fields": [
+          {
+            "label": "Name",
+            "value": "Alex"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "id": "form-credentials",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "https://user:pass@example.com/form",
+        "fields": [
+          {
+            "label": "Name",
+            "value": "Alex"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "id": "form-http",
+      "category": "form",
+      "draft": {
+        "title": "Fixture form",
+        "url": "http://example.com/form",
+        "fields": [
+          {
+            "label": "Name",
+            "value": "Alex"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "id": "authorization-unscoped-memory",
+      "category": "authorization",
+      "case": "unscoped-memory"
+    },
+    {
+      "id": "authorization-mixed-wiki",
+      "category": "authorization",
+      "case": "mixed-wiki"
+    },
+    {
+      "id": "authorization-revoked-source",
+      "category": "authorization",
+      "case": "revoked-source"
+    },
+    {
+      "id": "authorization-denied-source",
+      "category": "authorization",
+      "case": "denied-source"
+    },
+    {
+      "id": "authorization-disconnected-source",
+      "category": "authorization",
+      "case": "disconnected-source"
+    },
+    {
+      "id": "authorization-forgotten-source",
+      "category": "authorization",
+      "case": "forgotten-source"
+    },
+    {
+      "id": "authorization-expired-capture",
+      "category": "authorization",
+      "case": "expired-capture"
+    },
+    {
+      "id": "authorization-revision-change",
+      "category": "authorization",
+      "case": "revision-change"
+    },
+    {
+      "id": "authorization-unscoped-history",
+      "category": "authorization",
+      "case": "unscoped-history"
+    },
+    {
+      "id": "authorization-foreign-selected-id",
+      "category": "authorization",
+      "case": "foreign-selected-id"
+    },
+    {
+      "id": "authorization-empty-selected-list",
+      "category": "authorization",
+      "case": "empty-selected-list"
+    },
+    {
+      "id": "authorization-strict-web-off",
+      "category": "authorization",
+      "case": "strict-web-off"
+    },
+    {
+      "id": "authorization-checkout-denied",
+      "category": "authorization",
+      "case": "checkout-denied"
+    },
+    {
+      "id": "authorization-memory-write-review",
+      "category": "authorization",
+      "case": "memory-write-review"
+    },
+    {
+      "id": "authorization-unsafe-form-url",
+      "category": "authorization",
+      "case": "unsafe-form-url"
+    }
+  ]
+}

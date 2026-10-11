@@ -3,8 +3,6 @@ import { useConfirm, EmptyState } from "./oron-ui";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Form } from "@/components/ui/form";
-import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "@/components/ui/collapsible";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,7 +17,6 @@ import {
   ChevronRight,
   Download,
   FolderOpen,
-  LoaderCircle,
   RefreshCw,
   Trash2,
   X,
@@ -32,6 +29,14 @@ type Page = {
   sourceIds: string[];
   links: string[];
   reviewed: boolean;
+};
+type VaultConflict = {
+  id: string;
+  pageId?: string;
+  path: string;
+  reason: string;
+  incoming?: { title: string; content: string };
+  status?: string;
 };
 
 type DirectoryPicker = (options: {
@@ -47,7 +52,9 @@ async function api(path: string, method = "GET", body?: unknown) {
   const data = (await response.json()) as {
     error?: string;
     pages?: Page[];
-    files?: { path: string; content: string }[];
+    files?: { path: string; content: string; baseHash?: string }[];
+    imported?: string[];
+    conflicts?: VaultConflict[];
   };
   if (!response.ok)
     throw new Error(data.error || "The wiki could not be updated.");
@@ -72,6 +79,11 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState("");
+  const [vaultConflicts, setVaultConflicts] = useState<VaultConflict[]>([]);
+  const [importingVault, setImportingVault] = useState(false);
+  const [selectedVaultFiles, setSelectedVaultFiles] = useState<File[]>([]);
+  const [resolvingConflict, setResolvingConflict] = useState<string | null>(null);
+  const vaultInputRef = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState<Page | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
@@ -92,6 +104,8 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
     try {
       const data = await api("");
       setPages(data.pages || []);
+      const conflicts = await api("/conflicts").catch(() => ({ conflicts: [] as VaultConflict[] }));
+      setVaultConflicts(conflicts.conflicts || []);
     } catch (loadFailure) {
       setLoadError(
         loadFailure instanceof Error
@@ -104,8 +118,78 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
     }
   }
 
+  async function importVaultFiles(files: File[]) {
+    if (!files.length || importingVault) return;
+    if (files.length > 50) {
+      setError("Choose up to 50 exported Oron Markdown notes at a time.");
+      return;
+    }
+    setImportingVault(true);
+    setError("");
+    setProgress("Checking note revisions and preserving conflicts…");
+    try {
+      const payload = await Promise.all(files.map(async (file) => {
+        if (file.size > 25000) throw new Error(`${file.name} is too large. Choose exported notes under 25 KB each.`);
+        const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath || "";
+        const name = relative.split("/").filter(Boolean).pop() || file.name;
+        return { path: `pages/${name}`, content: await file.text() };
+      }));
+      const result = await api("/import", "POST", { files: payload });
+      await loadPages();
+      setNotice(`${(result.imported || []).length} note${result.imported?.length === 1 ? "" : "s"} imported for review. ${result.conflicts?.length || 0} conflict${result.conflicts?.length === 1 ? " was" : "s were"} preserved.`);
+      setSelectedVaultFiles([]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Vault notes could not be imported.");
+    } finally {
+      if (vaultInputRef.current) vaultInputRef.current.value = "";
+      setProgress("");
+      setImportingVault(false);
+    }
+  }
+
+  async function resolveVaultConflict(conflict: VaultConflict, decision: "keep-current" | "import-unreviewed" | "copy") {
+    if (resolvingConflict) return;
+    setResolvingConflict(conflict.id);
+    setError("");
+    try {
+      await api(`/conflicts/${encodeURIComponent(conflict.id)}/resolve`, "POST", { decision });
+      const data = await api("/conflicts");
+      setVaultConflicts(data.conflicts || []);
+      if (decision !== "keep-current") await loadPages();
+      setNotice(decision === "keep-current" ? "Kept the current app note." : decision === "copy" ? "External text kept as a separate unreviewed note." : "External edit imported for review.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The vault conflict could not be resolved.");
+    } finally {
+      setResolvingConflict(null);
+    }
+  }
+
   useEffect(() => {
-    void loadPages();
+    let current = true;
+    async function bootstrap() {
+      try {
+        const [data, conflicts] = await Promise.all([
+          api(""),
+          api("/conflicts").catch(() => ({ conflicts: [] as VaultConflict[] })),
+        ]);
+        if (!current) return;
+        setPages(data.pages || []);
+        setVaultConflicts(conflicts.conflicts || []);
+      } catch (loadFailure) {
+        if (current) setLoadError(
+          loadFailure instanceof Error
+            ? loadFailure.message
+            : "The wiki could not be loaded.",
+        );
+      } finally {
+        if (current) {
+          setInitialLoading(false);
+          setBusyAction(null);
+        }
+      }
+    }
+    void bootstrap();
+    return () => { current = false; };
   }, []);
 
   useEffect(() => {
@@ -114,9 +198,10 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  const selectedId = selected?.id;
   useEffect(() => {
-    if (selected) titleInputRef.current?.focus();
-  }, [selected?.id]);
+    if (selectedId) titleInputRef.current?.focus();
+  }, [selectedId]);
 
   async function compile() {
     if (busyAction || sourceCount === 0) return;
@@ -191,7 +276,7 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
       }
       const handle = await picker({ mode: "readwrite" });
       setProgress("Saving linked Markdown notes to your folder…");
-      const d = await api("/export");
+      const d = await api("/vault");
       const folder = await handle.getDirectoryHandle(
         "Oron-" + new Date().toISOString().replace(/[:.]/g, "-"),
         { create: true },
@@ -225,7 +310,7 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
     setError("");
     setProgress("Preparing your Markdown download…");
     try {
-      const d = await api("/export");
+      const d = await api("/vault");
       const md = (d.files || [])
         .map((f) => `<!-- ${f.path} -->\n${f.content}`)
         .join("\n\n---\n\n");
@@ -325,6 +410,33 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
           {notice}
         </AlertDescription></Alert>
       )}
+
+      <Card render={<section />} className="vault-import-card" aria-labelledby="vault-import-title">
+        <div><h3 id="vault-import-title">Obsidian vault</h3><p>Import exported note files. Oron checks the saved revision; changed notes become conflicts, and imported edits return to review.</p></div>
+        <Field>
+          <FieldLabel htmlFor="vault-markdown-files">Choose exported Markdown notes <span className="optional">up to 50</span></FieldLabel>
+          <Input id="vault-markdown-files" ref={vaultInputRef} type="file" accept=".md,text/markdown" multiple disabled={importingVault || resolvingConflict !== null} onChange={(event) => setSelectedVaultFiles(Array.from(event.target.files || []))} aria-describedby="vault-import-help" />
+          <small id="vault-import-help" className="field-hint">Choose files from the exported pages folder. Keep Oron’s frontmatter so the app can compare revisions.</small>
+        </Field>
+        <div className="button-row">
+          <Button variant="outline" size="default" className="secondary-button" type="button" onClick={() => void importVaultFiles(selectedVaultFiles)} disabled={importingVault || selectedVaultFiles.length === 0}>
+            {importingVault ? <Spinner className="spin" size={15} aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />}
+            {importingVault ? "Checking revisions…" : `Import ${selectedVaultFiles.length || "selected"} note${selectedVaultFiles.length === 1 ? "" : "s"}`}
+          </Button>
+        </div>
+      </Card>
+      {vaultConflicts.length > 0 && <section className="vault-conflicts" aria-labelledby="vault-conflicts-title">
+        <div><h3 id="vault-conflicts-title">Vault conflicts</h3><p>Choose how to keep each external edit. Conflict text stays separate until you decide.</p></div>
+        {vaultConflicts.map((conflict) => <Card render={<article />} className="vault-conflict-card" key={conflict.id}>
+          <div><h4>{conflict.incoming?.title || conflict.path}</h4><p>{conflict.reason}</p></div>
+          {conflict.incoming?.content && <details><summary>Review external edit</summary><pre>{conflict.incoming.content}</pre></details>}
+          <div className="button-row">
+            <Button variant="outline" size="default" className="secondary-button" disabled={resolvingConflict === conflict.id} onClick={() => void resolveVaultConflict(conflict, "keep-current")}>Keep current note</Button>
+            <Button variant="outline" size="default" className="secondary-button" disabled={resolvingConflict === conflict.id || !conflict.pageId} onClick={() => void resolveVaultConflict(conflict, "import-unreviewed")}>Import edit for review</Button>
+            <Button variant="outline" size="default" className="secondary-button" disabled={resolvingConflict === conflict.id} onClick={() => void resolveVaultConflict(conflict, "copy")}>Keep as separate note</Button>
+          </div>
+        </Card>)}
+      </section>}
 
       {initialLoading ? (
         <div className="empty-panel" role="status" aria-live="polite">

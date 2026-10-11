@@ -1,70 +1,140 @@
-import {NotionClient,GoogleClient} from './providers';
+import {NotionClient,GoogleClient,type SourceDocument} from './providers';
 import {googleToken} from './google';
 import {GitHubClient,validateRepo} from './github';
-import {get,list,put,settings,saveSettings,seal,unseal,capture,type Data} from './store';
+import {get,list,put,remove,settings,saveSettings,seal,unseal,capture,deleteCaptures,db,runtime,keyGet,keySet,type Data} from './store';
 import {HttpError} from './auth';
 import {selectSyncBatch} from './sync-queue';
-export async function createSource(owner:string,data:Data){
- if(['github','notion'].includes(data.provider)&&data.token){const cfg=await settings(owner);cfg[data.provider+'Token']=await seal(String(data.token),owner);await saveSettings(owner,cfg);}
- if(data.provider==='notion'){
-  const raw=String(data.repo||'');const id=raw.match(/(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i)?.[0];if(!id)throw new HttpError(400,'Paste a Notion page link or page ID.');
-  const source=await put(owner,'source',{provider:'notion',pageId:id,title:'Notion page',url:'',content:'',status:'syncing'});return syncSource(owner,source.id);
- }
- if(data.provider==='gmail'||data.provider==='drive'){
-  const source=await put(owner,'source',{provider:data.provider,title:data.provider==='gmail'?'Recent Gmail inbox':'Recent Google Docs',url:data.provider==='gmail'?'https://mail.google.com/':'https://drive.google.com/',content:'',status:'syncing'});return syncSource(owner,source.id);
- }
+import {normalizeSourceSelection,normalizeNotionReference,sourceFailureKind,type SourceSelection} from './source-selection';
+import {provenanceIds} from './knowledge';
+import {conversationStore} from './conversations';
+export {normalizeSourceSelection} from './source-selection';
+async function referenceTombstoneKey(owner:string,reference:string){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(reference));return 'forgotten-source-reference:'+owner+':'+Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');}
 
- if(data.provider==='note'){
+export async function createSource(owner:string,data:Data):Promise<Data & {id:string}>{
+ let selection:SourceSelection,pageId:string|undefined,repo:string|undefined;
+ try{selection=normalizeSourceSelection(data.provider,data.selection??{});if(data.provider==='notion')pageId=normalizeNotionReference(data.repo??data.pageId);if(data.provider==='github')repo=validateRepo(String(data.repo||'')).fullName;}catch(error){throw new HttpError(400,error instanceof Error?error.message:'Invalid source selection.');}
+ if(['github','notion'].includes(data.provider)&&data.token){const token=String(data.token).trim();if(token.length>4096||/[\r\n\0]/.test(token))throw new HttpError(400,'Invalid integration token.');const cfg=await settings(owner);cfg[data.provider+'Token']=await seal(token,owner);await saveSettings(owner,cfg);}
+ if(data.provider==='note'||data.provider==='manual'){
   if(typeof data.title!=='string'||!data.title.trim()||typeof data.content!=='string'||!data.content.trim())throw new HttpError(400,'Add a title and some source text.');
   if(data.content.length>60000)throw new HttpError(400,'Use a source under 60,000 characters.');
-  const result=await put(owner,'source',{provider:'note',title:data.title.slice(0,160),content:data.content,status:'ready',url:'',syncMode:'manual',syncedAt:Date.now()});await capture(owner,result.id,data.content);return result;
+  const reference=data.reference===undefined?null:String(data.reference);if(reference&&(reference.length>1024||/[\r\n\0]/.test(reference)))throw new HttpError(400,'Invalid source reference.');
+  const tombstoneKey=reference?await referenceTombstoneKey(owner,reference):'unused-source-reference:'+crypto.randomUUID();
+  const forgotten=reference?await keyGet(tombstoneKey):null;
+  if(forgotten&&data.restore!==true)return {id:forgotten,ignored:true,status:'forgotten'};
+  if(forgotten&&data.restore===true)await db().prepare('DELETE FROM keys WHERE key=?').bind(tombstoneKey).run();
+  const prior=reference?(await db().prepare("SELECT id FROM records WHERE owner=? AND kind='source' AND json_extract(data,'$.reference')=?").bind(owner,reference).first<{id:string}>()):null;
+  const existing=prior?await get(owner,'source',prior.id):null;
+  if(existing?.content===data.content&&existing.title===data.title&&existing.status==='ready')return existing;
+  const syncedAt=Date.now();const id=existing?.id??crypto.randomUUID();const revision=Number(existing?.revision||0)+1;
+  const clean:Data={...existing,provider:'note',origin:data.provider==='manual'?'vault':existing?.origin??'note',reference,title:data.title.slice(0,160),content:data.content,status:'ready',accessStatus:'available',revision,url:'',syncMode:'manual',syncedAt};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
+  const written=await db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'source',?,?,? WHERE NOT EXISTS (SELECT 1 FROM keys WHERE key=?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind AND COALESCE(json_extract(records.data,'$.revision'),0)=? AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(id,owner,JSON.stringify(clean),syncedAt,syncedAt,tombstoneKey,Number(existing?.revision||0),tombstoneKey).run();
+  if(!written.meta.changes){const forgotten=await keyGet(tombstoneKey);if(forgotten)return {id:forgotten,ignored:true,status:'forgotten'};throw new HttpError(409,'Source changed during import. Retry with current permissions.');}
+  const captureKey=await capture(owner,id,data.content);
+  if(captureKey){const saved=await db().prepare("UPDATE records SET data=json_set(data,'$.captureKey',?) WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.status')='ready'").bind(captureKey,owner,id,revision).run();if(!saved.meta.changes)await runtime().BUCKET?.delete(captureKey);}
+  const result=await get(owner,'source',id);if(!result)throw new HttpError(409,'Source was forgotten during import.');return result;
  }
- if(data.provider==='github'){
-  const repo=validateRepo(String(data.repo||''));const s=await put(owner,'source',{provider:'github',repo:repo.fullName,title:repo.fullName,status:'syncing',url:`https://github.com/${repo.fullName}`,content:''});return syncSource(owner,s.id);
+ if(!['github','notion','gmail','drive','calendar'].includes(data.provider))throw new HttpError(400,'Choose a supported source.');
+ const title=data.title?String(data.title).slice(0,160):({github:repo,notion:'Notion page',gmail:'Selected Gmail messages',drive:'Selected Drive files',calendar:'Calendar events'} as Data)[data.provider];
+ const url=({github:`https://github.com/${repo}`,notion:'',gmail:'https://mail.google.com/',drive:'https://drive.google.com/',calendar:'https://calendar.google.com/'} as Data)[data.provider];
+ const source=await put(owner,'source',{provider:data.provider,pageId,repo,selection,title,url,content:'',status:'syncing',revision:0});return syncSource(owner,source.id);
+}
+
+/** Shared token adapter for saved OAuth and visitor-bound Sites connectors. */
+export async function readSelectedSource(provider:string,selection:SourceSelection,token:string,reference?:string):Promise<{documents:SourceDocument[];coverage:string}> {
+ if(provider==='notion'){return {documents:[await new NotionClient(token,{maxContentChars:60000}).readPage(String(reference))],coverage:'Recursive page text; up to 10 child requests and 8 nesting levels. Attachments and embedded media are excluded.'};}
+ if(provider==='gmail')return {documents:await new GoogleClient(token).listGmail(selection.query??'',selection.limit,selection),coverage:`Up to ${selection.limit} matching messages, paginated; plaintext MIME bodies and snippets, no attachments.`};
+ if(provider==='drive'){
+  const client=new GoogleClient(token);const files=await client.listDrive(selection.limit,selection);const documents:SourceDocument[]=[];
+  for(const file of files){const doc=await client.readDrive(String(file.metadata.fileId));doc.metadata.partial=!!file.metadata.partial||!!doc.metadata.truncated;documents.push(doc);}
+  return {documents,coverage:`Up to ${selection.limit} text files in the selected folder (direct children) and types; Google Docs exports and text files. Binary files excluded.`};
  }
- throw new HttpError(400,'Choose a supported source.');
+ if(provider==='calendar')return {documents:await new GoogleClient(token).listCalendarEvents(selection),coverage:`Up to ${selection.limit} events in the selected time range; expanded recurring events, cancelled events excluded.`};
+ if(provider==='github'){
+  const client=new GitHubClient({token});const repo=String(reference);const documents:SourceDocument[]=[await client.readRepository(repo)];
+  if(selection.includeIssues)documents.push(...await client.listIssues(repo,selection.limit));
+  if(selection.includePulls)documents.push(...await client.listPulls(repo,selection.limit));
+  if(selection.includeReleases)documents.push(...await client.listReleases(repo,selection.limit));
+  for(const path of selection.paths??[])documents.push(await client.readFile(repo,path,String(documents[0].metadata.commit)));
+  if(selection.codeQuery)documents.push(...await client.searchInRepository(repo,selection.codeQuery,selection.limit));
+  return {documents,coverage:`Repository description and README.md when present at a pinned commit; selected issues, pull requests, releases and files (up to ${selection.limit} each). Code search returns default-branch fragments; comments, diffs and full repository enumeration excluded.`};
+ }
+ throw new HttpError(400,'Unsupported source provider.');
+}
+
+export async function saveSourceDocuments(owner:string,source:Data,documents:SourceDocument[],coverage:string){
+ const combined=documents.map(d=>`## ${d.title}\n${d.url}\nUpdated: ${d.updatedAt||'unknown'}\n${d.content}`).join('\n\n');
+ const content=combined.slice(0,60000);const partial=combined.length>60000||documents.some(d=>d.metadata.partial||d.metadata.truncated);const syncedAt=Date.now();
+ // A deleted source must not be recreated by a refresh that was already running.
+ const current=await get(owner,'source',source.id);if(!current)throw new HttpError(404,'Source was deleted during refresh.');
+ if(Number(current.revision||0)!==Number(source.revision||0))throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');
+ const captureKey=await capture(owner,source.id,content);const revision=Number(current.revision||0)+1;
+ const updated={...current,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:documents.map(d=>({id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata:d.metadata})),commit:documents[0]?.metadata.commit??null};
+ const clean:Data={...updated};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
+ const saved=await db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?").bind(JSON.stringify(clean),syncedAt,owner,source.id,Number(current.revision||0)).run();
+ if(!saved.meta.changes){if(captureKey)await runtime().BUCKET?.delete(captureKey);throw new HttpError(409,'Source was deleted or access changed during refresh.');}
+ return {...updated,updatedAt:syncedAt};
 }
 export async function syncSource(owner:string,id:string){
- const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');
- if(source.provider==='note')return source;
+ const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');if(source.provider==='note')return source;
+ // Native connector sources must refresh with the current visitor's connector context.
+ if(source.connectionMode==='sites')throw new HttpError(409,'Refresh this source while signed in through its connected app.');
  try{
-  const config=await settings(owner);
-  if(source.provider==='notion'){
-   const token=await unseal(config.notionToken,owner);if(!token)throw new HttpError(409,'Add a Notion integration token and share this page with it.');
-   const doc=await new NotionClient(token).readPage(source.pageId);const captureKey=await capture(owner,id,doc.content);
-   const syncedAt=Date.now();return put(owner,'source',{...source,title:doc.title,url:doc.url,content:doc.content,status:'ready',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,partial:doc.metadata.partial,syncMode:'manual',coverage:'Page blocks; nested or long content may be partial'},id);
+  const config=await settings(owner);const selection=normalizeSourceSelection(source.provider,source.selection??{});
+  const token=['gmail','drive','calendar'].includes(source.provider)?await googleToken(owner):await unseal(config[source.provider+'Token'],owner);
+  if(source.provider==='notion'&&!token)throw new HttpError(401,'Reconnect Notion and share this page with the integration.');
+  const {documents,coverage}=await readSelectedSource(source.provider,selection,token,source.repo||source.pageId);
+  return await saveSourceDocuments(owner,source,documents,coverage);
+ }catch(error){
+  if(error instanceof HttpError&&error.status===409&&/Source (changed|was deleted)/.test(error.message))throw error;
+  const message=error instanceof Error?error.message:'Source sync failed.';const kind=sourceFailureKind(error);
+  const current=await get(owner,'source',id);if(!current)throw new HttpError(404,'Source was deleted during refresh.');
+  if(kind==='revoked'){if(['gmail','drive','calendar'].includes(source.provider)&&(error as {status?:number}).status===401)await invalidateProviderSources(owner,['gmail','drive','calendar'],message);else await invalidateSource(owner,id,message);}
+  else {
+   const attemptAt=Date.now();const tombstoneKey=typeof current.reference==='string'&&current.reference?await referenceTombstoneKey(owner,current.reference):'unused-source-reference:'+owner+':'+id;
+   // A failed older refresh cannot recreate a deleted record or overwrite newer access/revision state.
+   await db().prepare("UPDATE records SET data=json_set(data,'$.status',?,'$.error',?,'$.syncError',?,'$.syncAttemptAt',?),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND COALESCE(json_extract(data,'$.status'),'')!='revoked' AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(kind==='transient'&&current.content?.trim()?'stale':'error',message,message,attemptAt,attemptAt,owner,id,Number(source.revision||0),tombstoneKey).run();
   }
-  if(source.provider==='gmail'||source.provider==='drive'){
-   const client=new GoogleClient(await googleToken(owner));let docs;
-   if(source.provider==='gmail')docs=await client.listGmail('in:inbox newer_than:30d',10);
-   else{const files=await client.listDrive(10);docs=[];for(const file of files.filter(x=>x.metadata.mimeType==='application/vnd.google-apps.document').slice(0,5))docs.push(await client.readDrive(String(file.metadata.fileId)));}
-   const content=docs.map(d=>`## ${d.title}\n${d.url}\nUpdated: ${d.updatedAt||'unknown'}\n${d.content}`).join('\n\n').slice(0,60000);
-   const captureKey=await capture(owner,id,content);
-   const syncedAt=Date.now();return put(owner,'source',{...source,content,status:'ready',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,syncMode:'manual',coverage:source.provider==='gmail'?'Latest 10 inbox messages from 30 days':'Up to 5 Google Docs among 10 recent files',documentCount:docs.length,links:docs.map(d=>({title:d.title,url:d.url}))},id);
-  }
-  if(source.provider==='github'){
-   const client=new GitHubClient({token:await unseal(config.githubToken,owner)});
-   const doc=await client.readRepository(source.repo);
-   const releases=await client.listReleases(source.repo);
-   const content=[doc.content,...releases.slice(0,3).map(r=>`Release: ${r.title}\n${r.url}\n${r.content.slice(0,4000)}`)].join('\n\n');
-   const captureKey=await capture(owner,id,content);
-   const syncedAt=Date.now();return put(owner,'source',{...source,title:doc.title,url:doc.metadata.sourceUrl||doc.url,content,status:'ready',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,commit:doc.metadata.commit,captureKey,syncMode:'manual',coverage:'README and latest three releases'},id);
-  }
-  throw new HttpError(400,'This source needs to be connected first.');
- }catch(e){const message=e instanceof Error?e.message:'Source sync failed.';const hasSnapshot=typeof source.content==='string'&&source.content.trim().length>0;await put(owner,'source',{...source,status:hasSnapshot?'stale':'error',error:message,syncError:message,syncAttemptAt:Date.now()},id);throw new HttpError(502,message);}
+  throw new HttpError(kind==='revoked'?409:502,message);
+ }
 }
 
-const BULK_SYNC_LIMIT=10;
-const BULK_SYNC_CONCURRENCY=3;
-
+/** Invalidate derived evidence first; denied sources become empty, ineligible records. */
+export async function invalidateSource(owner:string,id:string,reason='Source access was revoked.') {
+ const source=await get(owner,'source',id);if(!source)return;
+ const clean:Data={...source,status:'revoked',accessStatus:'revoked',content:'',links:[],documents:[],captureKey:null,revision:Number(source.revision||0)+1,error:reason,syncError:reason,syncAttemptAt:Date.now()};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
+ await db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=?").bind(JSON.stringify(clean),Date.now(),owner,id).run();
+ await purgeSourceDependents(owner,[id]);await deleteCaptures(owner,id);
+}
+export async function forgetSource(owner:string,id:string){
+ const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');
+ if(typeof source.reference==='string'&&source.reference)await keySet(await referenceTombstoneKey(owner,source.reference),source.id);
+ await invalidateSource(owner,id,'Source forgotten.');await remove(owner,'source',id);
+ return {ok:true};
+}
+export async function invalidateProviderSources(owner:string,providers:string[],reason='Connection was removed.'){
+ const rows=(await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind='source'").bind(owner).all<{id:string;data:string}>()).results??[];
+ for(const row of rows)if(providers.includes(JSON.parse(row.data).provider))await invalidateSource(owner,row.id,reason);
+}
+async function purgeSourceDependents(owner:string,ids:string[]){
+ const rows=(await db().prepare("SELECT id,kind,data FROM records WHERE owner=? AND kind NOT IN ('source','message','conversation')").bind(owner).all<{id:string;kind:string;data:string}>()).results??[];
+ const deleted=new Set<string>();let changed=true;
+ while(changed){changed=false;for(const row of rows){
+  if(deleted.has(row.id))continue;const data=JSON.parse(row.data);
+  const refs=[...(Array.isArray(data.memoryIds)?data.memoryIds:[]),...(Array.isArray(data.wikiIds)?data.wikiIds:[]),...(Array.isArray(data.outcomeIds)?data.outcomeIds:[]),data.memoryId,data.pageId,data.proposalId,data.skillId,data.taskCaptureId,data.draftId].filter(Boolean);
+  if(provenanceIds(data).some(id=>ids.includes(id))||refs.some(id=>deleted.has(id))){deleted.add(row.id);changed=true;}
+ }}
+ const dependentWikiIds=rows.filter(row=>row.kind==='wiki-page'&&deleted.has(row.id)).map(row=>row.id);
+ const dependentMemoryIds=rows.filter(row=>row.kind==='memory'&&deleted.has(row.id)).map(row=>row.id);
+ for(const row of rows)if(deleted.has(row.id))await remove(owner,row.kind,row.id);
+ const chats=conversationStore(db());await chats.forgetSources(owner,ids);
+ if(dependentWikiIds.length)await chats.forgetWiki(owner,dependentWikiIds);
+ if(dependentMemoryIds.length)await chats.forgetMemories(owner,dependentMemoryIds);
+}
+const BULK_SYNC_LIMIT=10;const BULK_SYNC_CONCURRENCY=3;
 export async function syncAllSources(owner:string,afterId?:string){
- const all=await list(owner,'source',100);
- const {batch,total,remaining,nextCursor}=selectSyncBatch(all,afterId,BULK_SYNC_LIMIT);
- const results:{id:string;title:string;ok:boolean;error?:string}[]=new Array(batch.length);
- let workerIndex=0;
+ const all=await list(owner,'source',200);const {batch,total,remaining,nextCursor}=selectSyncBatch(all.filter(source=>source.connectionMode!=='sites'),afterId,BULK_SYNC_LIMIT);
+ const results:{id:string;title:string;ok:boolean;error?:string}[]=new Array(batch.length);let workerIndex=0;
  const worker=async()=>{while(true){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id);results[index]={id:source.id,title:source.title,ok:true};}catch(error){results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
- await Promise.all(Array.from({length:Math.min(BULK_SYNC_CONCURRENCY,batch.length)},worker));
- const synced=results.filter(result=>result.ok).length;
- const failed=results.length-synced;
- return {total,attempted:batch.length,synced,failed,remaining,hasMore:remaining>0,nextCursor,notes:all.filter(source=>source.provider==='note').length,results};
+ await Promise.all(Array.from({length:Math.min(BULK_SYNC_CONCURRENCY,batch.length)},worker));const synced=results.filter(result=>result.ok).length;
+ return {total,attempted:batch.length,synced,failed:results.length-synced,remaining,hasMore:remaining>0,nextCursor,notes:all.filter(source=>source.provider==='note').length,results};
 }

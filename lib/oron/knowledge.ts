@@ -5,6 +5,8 @@ type KnowledgeRecord = {
   status?: string;
   updatedAt?: number | string;
   syncedAt?: number | string;
+  accessStatus?: string;
+  expiresAt?: number | string | null;
 };
 
 const STOP_WORDS = new Set([
@@ -34,7 +36,7 @@ export function rankKnowledgeSources<T extends KnowledgeRecord>(
   limit = 8,
 ): T[] {
   const eligible = records.filter((record) =>
-    (record.status === "ready" || record.status === "stale") &&
+    isSourceEligible(record) &&
     (!selectedIds || selectedIds.includes(record.id)),
   );
   const queryTerms = [...new Set(tokens(query).filter((token) => !STOP_WORDS.has(token)))];
@@ -73,4 +75,35 @@ export function rankKnowledgeSources<T extends KnowledgeRecord>(
   }).sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
   const relevant = ranked.filter((item) => item.score > 0.25).slice(0, limit).map((item) => item.record);
   return relevant.length ? relevant : eligible.sort((a, b) => lastSync(b) - lastSync(a)).slice(0, Math.min(limit, 4));
+}
+
+/** A denial or expired task capture can never be used as saved evidence. */
+export function isSourceEligible(record: KnowledgeRecord, now = Date.now()): boolean {
+  return (record.status === "ready" || record.status === "stale") &&
+    !["revoked", "denied", "disconnected", "forgotten"].includes(record.accessStatus ?? "") &&
+    (!record.expiresAt || time(record.expiresAt) > now);
+}
+
+type Provenanced = { unscopedContext?: boolean; id?: string; sourceIds?: string[]; contextSourceIds?: string[]; meta?: { sourceIds?: string[] }; sourceRevisions?: { id: string; revision?: string | number; expiresAt?: number | null }[] };
+export function provenanceIds(record: Provenanced): string[] {
+  return [...new Set([...(record.sourceIds ?? []), ...(record.contextSourceIds ?? []), ...(record.meta?.sourceIds ?? []), ...(record.sourceRevisions ?? []).map(ref => ref.id)])];
+}
+
+/** Strict selection applies to every layer; mixed-origin derived claims are excluded. */
+export function scopeKnowledgeContext<S extends KnowledgeRecord & { revision?: number | string }, M extends Provenanced, W extends Provenanced, H extends Provenanced>(input: {
+  sources: S[]; memories: M[]; wiki: W[]; history: H[]; sourceIds?: string[]; now?: number;
+}): { sources: S[]; memories: M[]; wiki: W[]; history: H[] } {
+  const now = input.now ?? Date.now();
+  const selected = input.sourceIds === undefined ? null : new Set(input.sourceIds);
+  const eligible = new Map(input.sources.filter(source => isSourceEligible(source, now) && (!selected || selected.has(source.id))).map(source => [source.id, source]));
+  const allowed = (record: Provenanced): boolean => {
+    const ids = provenanceIds(record);
+    if (selected && (!ids.length || record.unscopedContext === true)) return false;
+    if (!ids.every(id => eligible.has(id))) return false;
+    return (record.sourceRevisions ?? []).every(ref => {
+      const source = eligible.get(ref.id);
+      return !!source && (!ref.expiresAt || ref.expiresAt > now) && (ref.revision === undefined || ref.revision === (source.revision ?? source.syncedAt ?? source.updatedAt));
+    });
+  };
+  return { sources: [...eligible.values()], memories: input.memories.filter(allowed), wiki: input.wiki.filter(allowed), history: input.history.filter(allowed) };
 }

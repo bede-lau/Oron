@@ -22,7 +22,7 @@ function json(value: unknown, status = 200, headers: HeadersInit = {}): Response
   });
 }
 
-async function expectReject<T extends Error>(fn: () => Promise<unknown>, errorType: new (...args: any[]) => T): Promise<T> {
+async function expectReject<T extends Error>(fn: () => Promise<unknown>, errorType: new (...args: never[]) => T): Promise<T> {
   try {
     await fn();
   } catch (error) {
@@ -92,7 +92,7 @@ async function testRepoValidationAndFixedHost(): Promise<void> {
   let calls = 0;
   const client = new GitHubClient({ fetcher: (async () => { calls++; return json({}); }) as typeof fetch });
   const forged = new URL("https://evil.example/path");
-  const internal = (client as any).getText.bind(client) as (url: URL, accept: string) => Promise<unknown>;
+  const internal = (client as unknown as {getText:(url:URL,accept:string)=>Promise<unknown>}).getText.bind(client) as (url: URL, accept: string) => Promise<unknown>;
   await expectReject(() => internal(forged, "application/json"), TypeError);
   assert.equal(calls, 0);
 }
@@ -165,8 +165,8 @@ async function testETagConditionalCacheAnd304(): Promise<void> {
     return new Response(null, { status: 304 });
   });
   const client = new GitHubClient({ fetcher, cache });
-  assert.deepEqual(await (client as any).getJson(new URL("https://api.github.com/repos/example/project")), { full_name: "example/project" });
-  assert.deepEqual(await (client as any).getJson(new URL("https://api.github.com/repos/example/project")), { full_name: "example/project" });
+  assert.deepEqual(await (client as unknown as {getJson:(url:URL)=>Promise<unknown>}).getJson(new URL("https://api.github.com/repos/example/project")), { full_name: "example/project" });
+  assert.deepEqual(await (client as unknown as {getJson:(url:URL)=>Promise<unknown>}).getJson(new URL("https://api.github.com/repos/example/project")), { full_name: "example/project" });
   assert.equal(calls, 2);
 }
 

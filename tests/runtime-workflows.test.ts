@@ -1,0 +1,246 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { registerHooks } from 'node:module';
+
+const runtimeEnv: Record<string, unknown> = {};
+(globalThis as Record<string, unknown>).__oronTestEnv = runtimeEnv;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'cloudflare:workers') {
+      return { url: 'data:text/javascript,export const env=globalThis.__oronTestEnv', shortCircuit: true };
+    }
+    if (specifier === './agent' && context.parentURL?.endsWith('/lib/oron/scheduling.ts')) {
+      return { url: 'data:text/javascript,export const ask=(...args)=>globalThis.__oronTestAsk(...args)', shortCircuit: true };
+    }
+    if (specifier === '@/app/chatgpt-auth') {
+      return { url: 'data:text/javascript,export const getChatGPTUser=async()=>null', shortCircuit: true };
+    }
+    if (specifier.startsWith('@/')) {
+      const path = `../${specifier.slice(2)}${specifier.endsWith('.ts') ? '' : '.ts'}`;
+      return { url: new URL(path, import.meta.url).href, shortCircuit: true };
+    }
+    if (specifier.startsWith('.') && !/\.[A-Za-z0-9]+$/.test(specifier)) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+type SqlValue = string | number | null | Uint8Array;
+class D1Statement {
+  database: DatabaseSync;
+  sql: string;
+  values: SqlValue[];
+  constructor(database: DatabaseSync, sql: string, values: SqlValue[] = []) { this.database = database; this.sql = sql; this.values = values; }
+  bind(...values: SqlValue[]) { return new D1Statement(this.database, this.sql, values); }
+  async first<T>() { return (this.database.prepare(this.sql).get(...this.values) as T | undefined) || null; }
+  async all<T>() { return { results: this.database.prepare(this.sql).all(...this.values) as T[] }; }
+  async run() {
+    const result = this.database.prepare(this.sql).run(...this.values);
+    return { success: true, meta: { changes: Number(result.changes) } };
+  }
+}
+class D1Fixture {
+  sqlite = new DatabaseSync(':memory:');
+  constructor() {
+    this.sqlite.exec(`
+      CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE telegram_updates (id INTEGER PRIMARY KEY, status TEXT NOT NULL, payload TEXT, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+      CREATE INDEX records_owner_kind ON records(owner,kind,updated_at);
+    `);
+  }
+  prepare(sql: string) { return new D1Statement(this.sqlite, sql); }
+  async batch(statements: D1Statement[]) {
+    this.sqlite.exec('BEGIN');
+    try {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      this.sqlite.exec('COMMIT');
+      return results;
+    } catch (error) {
+      this.sqlite.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  close() { this.sqlite.close(); }
+}
+
+const telegramCalls: { method: string; payload: Record<string, unknown> }[] = [];
+let telegramMode: 'success' | 'reject' | 'network' = 'success';
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const method = url.pathname.split('/').at(-1) || '';
+  const payload = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+  if (url.hostname === 'api.telegram.org') {
+    telegramCalls.push({ method, payload });
+    if (method === 'sendMessage' && telegramMode === 'network') throw new Error('connection reset after request');
+    if (method === 'sendMessage' && telegramMode === 'reject') return Response.json({ ok: false, description: 'temporary rejection' });
+    return Response.json({ ok: true, result: method === 'getMe' ? { username: 'oron_test_bot' } : { message_id: telegramCalls.length } });
+  }
+  throw new Error(`Unexpected fetch to ${url.origin}`);
+}) as typeof fetch;
+
+const { keyGet, keySet, put, get, saveSettings } = await import('../lib/oron/store.ts');
+const { getBriefStatus, setBriefPreferences, tickScheduled } = await import('../lib/oron/scheduling.ts');
+const { createFollowup, listFollowups, snoozeFollowup, dismissFollowup, stopFollowup, checkDueWatches, deliverDueFollowups } = await import('../lib/oron/followups.ts');
+const { serviceAccessEnabled } = await import('../lib/oron/service-capability.ts');
+const now = Date.parse('2026-10-11T12:00:00.000Z');
+const owner = 'test-owner';
+const reply = { summary: 'Today is ready.', sections: [], sources: [], followUp: null };
+
+async function fixture() {
+  const fake = new D1Fixture();
+  runtimeEnv.DB = fake as unknown as D1Database;
+  runtimeEnv.TELEGRAM_BOT_TOKEN = '12345:abcdefghijklmnopqrstuvwxyz';
+  runtimeEnv.SERVICE_TICKS_ENABLED = 'true';
+  runtimeEnv.SITE_OWNER_PRIVATE = 'true';
+  telegramMode = 'success';
+  telegramCalls.length = 0;
+  (globalThis as Record<string, unknown>).__oronTestAsk = async () => ({ reply });
+  await keySet('owner', owner);
+  await saveSettings(owner, { telegramChatId: 'private-chat', telegramUserId: 'private-user', briefEnabled: false, briefTime: '08:00', timeZone: 'UTC', quietHours: { start: '22:00', end: '06:00' }, schedulerConnected: true });
+  return fake;
+}
+
+test('service capability requires both a private Site and the explicit service switch', () => {
+  assert.equal(serviceAccessEnabled({ siteOwnerPrivate: 'true', serviceTicksEnabled: 'true' }), true);
+  assert.equal(serviceAccessEnabled({ siteOwnerPrivate: 'false', serviceTicksEnabled: 'true' }), false);
+  assert.equal(serviceAccessEnabled({ siteOwnerPrivate: 'true', serviceTicksEnabled: 'false' }), false);
+  assert.equal(serviceAccessEnabled({}), false);
+});
+
+test('brief preferences validate real time zones and report a future local due time', async () => {
+  const fake = await fixture();
+  try {
+    const status = await setBriefPreferences(owner, { briefEnabled: true, briefTime: '08:00', timeZone: 'Europe/London', quietHours: { start: '22:00', end: '07:00' } });
+    assert.equal(status.enabled, true);
+    assert.equal(status.timeZone, 'Europe/London');
+    assert.equal(status.deliveryReady, true);
+    assert.equal(status.triggerReady, true);
+    await assert.rejects(() => setBriefPreferences(owner, { timeZone: 'Mars/Olympus' }), /valid time zone/i);
+    const early = await getBriefStatus(owner, Date.parse('2026-10-25T06:59:00Z'));
+    assert.equal(early.nextDue, Date.parse('2026-10-25T08:00:00Z'));
+    const quiet = await setBriefPreferences(owner, { briefTime: '02:00' });
+    assert.equal(quiet.quietHours.start, '22:00');
+    const atNight = await getBriefStatus(owner, Date.parse('2026-10-25T02:00:00Z'));
+    assert.equal(atNight.nextDue, Date.parse('2026-10-25T07:00:00Z'), 'quiet hours defer the brief to the configured local end time');
+  } finally { fake.close(); }
+});
+
+test('brief tick stays idle when Telegram is unlinked or no token is available', async () => {
+  const fake = await fixture();
+  try {
+    runtimeEnv.TELEGRAM_BOT_TOKEN = undefined;
+    await saveSettings(owner, { briefEnabled: true, briefTime: '00:00', timeZone: 'UTC', telegramChatId: null });
+    let generations = 0;
+    (globalThis as Record<string, unknown>).__oronTestAsk = async () => { generations++; return { reply }; };
+    const status = await getBriefStatus(owner, now);
+    assert.equal(status.deliveryReady, false);
+    assert.equal((await tickScheduled(owner, now)).brief, 'delivery_not_ready');
+    assert.equal(generations, 0);
+    assert.equal(telegramCalls.some((call) => call.method === 'sendMessage'), false);
+  } finally { fake.close(); }
+});
+
+test('brief retries a definite pre-delivery failure, then remains idempotent after success', async () => {
+  const fake = await fixture();
+  try {
+    await setBriefPreferences(owner, { briefEnabled: true, briefTime: '00:00', timeZone: 'UTC' });
+    let generations = 0;
+    (globalThis as Record<string, unknown>).__oronTestAsk = async () => { generations++; return { reply }; };
+    telegramMode = 'reject';
+    const failed = await tickScheduled(owner, now);
+    assert.equal(failed.brief, 'failed');
+    assert.equal(JSON.parse((await keyGet(`brief-run:${owner}:2026-10-11`))!).status, 'failed');
+    telegramMode = 'success';
+    const sent = await tickScheduled(owner, now);
+    assert.equal(sent.brief, 'sent');
+    const sentAgain = await tickScheduled(owner, now);
+    assert.equal(sentAgain.brief, 'sent');
+    assert.equal(generations, 2);
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 2);
+  } finally { fake.close(); }
+});
+
+test('concurrent brief ticks share one generation and one Telegram delivery', async () => {
+  const fake = await fixture();
+  try {
+    await setBriefPreferences(owner, { briefEnabled: true, briefTime: '00:00', timeZone: 'UTC' });
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const gated = new Promise<void>((resolve) => { release = resolve; });
+    let generations = 0;
+    (globalThis as Record<string, unknown>).__oronTestAsk = async () => { generations++; start(); await gated; return { reply }; };
+    const first = tickScheduled(owner, now);
+    await started;
+    const overlapping = await tickScheduled(owner, now);
+    assert.equal(overlapping.brief, 'running');
+    release();
+    assert.equal((await first).brief, 'sent');
+    assert.equal(generations, 1);
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 1);
+  } finally { fake.close(); }
+});
+
+test('uncertain brief delivery is recorded and never retried automatically', async () => {
+  const fake = await fixture();
+  try {
+    await setBriefPreferences(owner, { briefEnabled: true, briefTime: '00:00', timeZone: 'UTC' });
+    let generations = 0;
+    (globalThis as Record<string, unknown>).__oronTestAsk = async () => { generations++; return { reply }; };
+    telegramMode = 'network';
+    const first = await tickScheduled(owner, now);
+    assert.equal(first.brief, 'uncertain');
+    telegramMode = 'success';
+    const retry = await tickScheduled(owner, now);
+    assert.equal(retry.brief, 'uncertain');
+    assert.equal(generations, 1);
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 1);
+  } finally { fake.close(); }
+});
+
+test('follow-up delivery retries explicit Telegram rejection but never retries an uncertain send', async () => {
+  const fake = await fixture();
+  try {
+    const rejected = await createFollowup(owner, { title: 'Retry after rejection', dueAt: now - 1000 });
+    telegramMode = 'reject';
+    assert.equal(await deliverDueFollowups(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    assert.equal((await get(owner, 'followup', rejected.id))?.status, 'active');
+    telegramMode = 'success';
+    assert.equal(await deliverDueFollowups(owner, now + 1, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal((await get(owner, 'followup', rejected.id))?.status, 'completed');
+
+    const uncertain = await createFollowup(owner, { title: 'Do not duplicate', dueAt: now - 1000 });
+    telegramMode = 'network';
+    assert.equal(await deliverDueFollowups(owner, now + 2, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    telegramMode = 'success';
+    assert.equal(await deliverDueFollowups(owner, now + 3, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    assert.equal((await get(owner, 'followup', uncertain.id))?.deliveryState, 'uncertain');
+  } finally { fake.close(); }
+});
+
+test('follow-up controls persist, and source watches notify only on content changes', async () => {
+  const fake = await fixture();
+  try {
+    const followup = await createFollowup(owner, { title: 'Review the proposal', dueAt: now - 1000 });
+    const snoozed = await snoozeFollowup(owner, followup.id, now + 60_000);
+    assert.equal(snoozed?.status, 'snoozed');
+    assert.equal((await dismissFollowup(owner, followup.id))?.status, 'dismissed');
+    const watchSource = await put(owner, 'source', { title: 'Release notes', content: 'Version one', status: 'ready', accessStatus: 'available', url: 'https://example.com/releases' });
+    const watch = await createFollowup(owner, { title: 'Release notes changed', kind: 'watch', sourceId: watchSource.id, dueAt: now - 1000, intervalMinutes: 60 });
+    await put(owner, 'source', { ...watchSource, content: 'Version two' }, watchSource.id);
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal((await get(owner, 'watch', watch.id))?.status, 'active', 'a watch remains active after detecting a change');
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 1);
+    assert.equal(await checkDueWatches(owner, now + 1, 'UTC', { start: '00:00', end: '00:00' }), 0, 'an unchanged source is not announced again');
+    await put(owner, 'source', { ...watchSource, content: 'Version three' }, watchSource.id);
+    await put(owner, 'watch', { ...(await get(owner, 'watch', watch.id)), dueAt: now - 1000 }, watch.id);
+    assert.equal(await checkDueWatches(owner, now + 2, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 2);
+    assert.equal((await stopFollowup(owner, watch.id))?.status, 'stopped');
+    assert.ok((await listFollowups(owner)).some((item) => item.id === followup.id));
+  } finally { fake.close(); }
+});

@@ -2,10 +2,18 @@ import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} fr
 import {ask} from './agent';
 import {renderAssistantReply,splitTelegram} from './format';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
+export class TelegramDeliveryError extends HttpError {uncertain:boolean;constructor(uncertain:boolean){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;}}
 async function call(token:string,method:string,payload:Data={}){
  let response:Response;
- try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(15000)});}catch{throw new HttpError(502,'Telegram could not be reached.');}
- const data=await response.json() as Data;if(!response.ok||!data.ok)throw new HttpError(502,'Telegram could not complete that request. Check the bot token and connection.');return data.result;
+ try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(15000)});}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram could not be reached.');}
+ let data:Data;try{data=await response.json() as Data;}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
+ if(!response.ok||!data.ok){if(method==='sendMessage')throw new TelegramDeliveryError(false);throw new HttpError(502,'Telegram could not complete that request. Check the bot token and connection.');}return data.result;
+}
+async function resolveToken(owner:string){
+ const s=await settings(owner);
+ const token=s.telegramToken?await unseal(s.telegramToken,owner):runtime().TELEGRAM_BOT_TOKEN||'';
+ if(!token)throw new HttpError(409,'Add a Telegram bot token first.');
+ return token;
 }
 export async function saveBot(owner:string,token:string){
  if(!/^\d{5,15}:[A-Za-z0-9_-]{20,100}$/.test(token))throw new HttpError(400,'Enter the full BotFather token.');
@@ -14,18 +22,29 @@ export async function saveBot(owner:string,token:string){
 }
 /** Checks the saved bot token without reading or processing pending updates. */
 export async function checkBotConnection(owner:string){
- const s=await settings(owner);if(!s.telegramToken)throw new HttpError(409,'Add a Telegram bot token first.');
- await call(await unseal(s.telegramToken,owner),'getMe');
- return {linked:!!s.telegramChatId,username:s.telegramUsername||null};
+ const s=await settings(owner);const token=await resolveToken(owner);const bot=await call(token,'getMe') as Data;
+ if(!s.telegramUsername&&bot.username)await saveSettings(owner,{...s,telegramUsername:bot.username});
+ return {linked:!!s.telegramChatId,username:s.telegramUsername||bot.username||null,tokenSource:s.telegramToken?'settings':'runtime'};
 }
 export async function linkBot(owner:string){
- const s=await settings(owner);if(!s.telegramToken)throw new HttpError(400,'Add the BotFather token in Settings first.');
+ const s=await settings(owner);const token=await resolveToken(owner);const bot=await call(token,'getMe') as Data;
+ if(bot.username&&!s.telegramUsername)await saveSettings(owner,{...s,telegramUsername:bot.username});
  const code=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
- const expiresAt=Date.now()+10*60*1000;await keySet('telegram-link',JSON.stringify({owner,code,expiresAt}));return {code,username:s.telegramUsername,expiresAt};
+ const expiresAt=Date.now()+10*60*1000;await keySet('telegram-link',JSON.stringify({owner,code,expiresAt}));return {code,username:s.telegramUsername||bot.username,expiresAt};
 }
 export async function sendReply(owner:string,reply:unknown){
- const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(400,'Link your Telegram account first.');const token=await unseal(s.telegramToken,owner);
- for(const part of splitTelegram(renderAssistantReply(reply))){await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true}});}
+ const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner);
+ let sent=0;for(const part of splitTelegram(renderAssistantReply(reply))){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
+}
+export async function sendPlainText(owner:string,text:string){
+ const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner);
+ const safe=text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,' ').trim().slice(0,12000);
+ if(!safe)throw new TypeError('Telegram message is empty.');
+ let sent=0;for(const part of splitTelegram({text:safe,entities:[]})){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
+}
+export async function ensureDeliveryReady(owner:string){
+ const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');
+ const token=await resolveToken(owner);await call(token,'getMe');return true;
 }
 export async function handleUpdate(update:Data){
  if(!Number.isSafeInteger(update.update_id))return;
@@ -33,39 +52,57 @@ export async function handleUpdate(update:Data){
  const message=update.message;
  if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
  await enqueueUpdate(update);
- const claim=await db().prepare('UPDATE telegram_updates SET status=?,attempts=attempts+1,updated_at=? WHERE id=? AND attempts<3 AND (status=? OR (status=? AND updated_at<?))').bind('processing',Date.now(),update.update_id,'pending','processing',Date.now()-180000).run();if(!claim.meta.changes)return;
+ const claimId=crypto.randomUUID();
+ const claim=await db().prepare('UPDATE telegram_updates SET status=?,reply=?,attempts=attempts+1,updated_at=? WHERE id=? AND attempts<3 AND (status=? OR (status=? AND updated_at<?))').bind('processing',claimId,Date.now(),update.update_id,'pending','processing',Date.now()-180000).run();if(!claim.meta.changes)return;
+ let deliveryStarted=false;
+ const beginDelivery=async(reply:string)=>!!(await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(reply,'sending',Date.now(),update.update_id,'processing',claimId).run()).meta.changes;
  try{
-  const s=await settings(owner);const token=await unseal(s.telegramToken,owner);
+  const s=await settings(owner);const token=await resolveToken(owner);
   if(message.text.startsWith('/start ')){
    const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;
-   if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
+  if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
     const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind('telegram-link',raw).run();
-    if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});await call(token,'sendMessage',{chat_id:message.chat.id,text:'Oron is linked. Ask a question, scout an item, or send /brief.'});}
+    if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Oron is linked. Ask a question, scout an item, or send /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
-   if(message.text==='/start'||message.text==='/help')await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ask anything, send /brief, or open Oron to edit memory and review drafts. Shopping is scouting only.'});
+   if(message.text==='/start'||message.text==='/help'){if(!await beginDelivery('help response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ask anything, send /brief, or open Oron to edit memory and review drafts. Shopping is scouting only.'});}
    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const {reply}=await ask(owner,prompt);
-    await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=?').bind(JSON.stringify(reply),'sending',Date.now(),update.update_id).run();
+    if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
+    deliveryStarted=true;
     await sendReply(owner,reply);}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
- }catch(e){
-  await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('failed',Date.now(),update.update_id).run();
-  const s=await settings(owner);if(String(message.chat.id)===s.telegramChatId){try{const token=await unseal(s.telegramToken,owner);await call(token,'sendMessage',{chat_id:message.chat.id,text:e instanceof HttpError?e.message:'Oron could not finish that request. Please try again.'});}catch{}}
+ }catch(error){
+  if(deliveryStarted){
+   const uncertain=!(error instanceof TelegramDeliveryError)||error.uncertain;
+   const current=await db().prepare('SELECT attempts FROM telegram_updates WHERE id=? AND status=?').bind(update.update_id,'sending').first<{attempts:number}>();
+   const nextStatus=uncertain?'uncertain':(current?.attempts||0)>=3?'failed':'pending';
+   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=?').bind(nextStatus,Date.now(),update.update_id,'sending').run();
+  }
+  else{
+   const current=await db().prepare('SELECT attempts FROM telegram_updates WHERE id=? AND status=? AND reply=?').bind(update.update_id,'processing',claimId).first<{attempts:number}>();
+   const status=(current?.attempts||0)>=3?'failed':'pending';
+   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(status,Date.now(),update.update_id,'processing',claimId).run();
+  }
  }
 }
 export async function pollBot(owner:string){
- const s=await settings(owner);if(!s.telegramToken)throw new HttpError(400,'Add the BotFather token first.');
- const token=await unseal(s.telegramToken,owner);const info=await call(token,'getWebhookInfo');if(info.url)throw new HttpError(409,'The bot is using a webhook. Disable it before switching to polling.');
- const offset=Number(await keyGet('telegram-offset')||'0');const updates=await call(token,'getUpdates',{offset,limit:5,timeout:0,allowed_updates:['message']});let processed=0;
- for(const update of updates){await handleUpdate(update);await keySet('telegram-offset',String(update.update_id+1));processed++;}return {processed};
+ const token=await resolveToken(owner);const info=await call(token,'getWebhookInfo');if(info.url)throw new HttpError(409,'The bot is using a webhook. Disable it before switching to polling.');
+ const leaseKey=`telegram-poll-lease:${owner}`;const now=Date.now();const prior=await keyGet(leaseKey);const lease=prior?JSON.parse(prior) as {until:number}:null;if(lease&&lease.until>now)return {processed:0,busy:true};
+ const next=JSON.stringify({until:now+30000});const claim=prior?await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(next,now,leaseKey,prior).run():await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(leaseKey,next,now).run();if(!claim.meta.changes)return {processed:0,busy:true};
+ try{
+  const offsetKey=`telegram-offset:${owner}`;const offset=Number(await keyGet(offsetKey)||'0');const updates=await call(token,'getUpdates',{offset,limit:20,timeout:0,allowed_updates:['message']}) as Data[];let accepted=0;
+  for(const update of updates){await enqueueUpdate(update);accepted++;}
+  if(updates.length)await keySet(offsetKey,String(updates[updates.length-1].update_id+1));
+  const drained=await drainTelegram();return {processed:drained.processed,received:updates.length,accepted};
+ }finally{await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(leaseKey,next).run();}
 }
 export async function registerWebhook(owner:string){
  if(runtime().SITE_OWNER_PRIVATE==='true')throw new HttpError(409,'Always-on Telegram needs a publicly reachable webhook. This Site is currently private.');
- const s=await settings(owner);if(!s.telegramToken)throw new HttpError(400,'Add the BotFather token first.');
+ const token=await resolveToken(owner);
  if(!runtime().SITE_ORIGIN||!runtime().TELEGRAM_WEBHOOK_SECRET)throw new HttpError(503,'The webhook needs server configuration.');
- return call(await unseal(s.telegramToken,owner),'setWebhook',{url:runtime().SITE_ORIGIN+'/api/telegram/webhook',secret_token:runtime().TELEGRAM_WEBHOOK_SECRET,allowed_updates:['message'],max_connections:1});
+ return call(token,'setWebhook',{url:runtime().SITE_ORIGIN+'/api/telegram/webhook',secret_token:runtime().TELEGRAM_WEBHOOK_SECRET,allowed_updates:['message'],max_connections:1});
 }
 
 export async function enqueueUpdate(update:Data){
@@ -73,11 +110,12 @@ export async function enqueueUpdate(update:Data){
  const message=update.message;if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
  const owner=await keyGet('owner');if(!owner)return;
  const cfg=await settings(owner);const linked=String(message.chat.id)===cfg.telegramChatId&&String(message.from.id)===cfg.telegramUserId;
- if(!linked){const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;if(!message.text.startsWith('/start ')||!link||link.expiresAt<Date.now()||!constantTimeEqual(message.text.slice(7).trim(),link.code))return;}
+ if(!linked){const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;if(!message.text.startsWith('/start ')||!link||link.expiresAt<=Date.now()||!constantTimeEqual(message.text.slice(7).trim(),link.code))return;}
  await db().prepare('INSERT OR IGNORE INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(update.update_id,'pending',JSON.stringify(update),Date.now()).run();
 }
 export async function drainTelegram(){
- const jobs=await db().prepare('SELECT payload FROM telegram_updates WHERE attempts<3 AND (status=? OR (status=? AND updated_at<?)) ORDER BY id LIMIT 3').bind('pending','processing',Date.now()-180000).all<{payload:string}>();
+ await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE status=? AND updated_at<?').bind('uncertain',Date.now(),'sending',Date.now()-180000).run();
+ const jobs=await db().prepare('SELECT payload FROM telegram_updates WHERE attempts<3 AND (status=? OR (status=? AND updated_at<?)) ORDER BY id LIMIT 5').bind('pending','processing',Date.now()-180000).all<{payload:string}>();
  for(const job of jobs.results||[])if(job.payload)await handleUpdate(JSON.parse(job.payload));
  return {processed:jobs.results?.length||0};
 }

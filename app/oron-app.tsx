@@ -1,6 +1,5 @@
 "use client";
 import { Form } from "@/components/ui/form";
-import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "@/components/ui/collapsible";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,7 +27,6 @@ import {
   Link2,
   Lightbulb,
   ImagePlus,
-  LoaderCircle,
   MessageCircle,
   MoreHorizontal,
   Monitor,
@@ -100,6 +98,33 @@ type Source = {
   updatedAt?: string | number;
   syncedAt?: string | number;
   syncError?: string;
+  coverage?: string;
+  documentCount?: number;
+  partial?: boolean;
+  accessStatus?: "available" | "revoked";
+};
+type FollowUp = {
+  id: string;
+  title: string;
+  detail?: string;
+  dueAt?: string | number;
+  kind: "followup" | "watch";
+  status: "active" | "snoozed" | "dismissed" | "stopped" | "completed";
+  snoozedUntil?: string | number;
+  sourceUrl?: string;
+};
+type LearningVersion = { version: number; definition: { title?: string } };
+type LearningSnapshot = {
+  outcomes: { id: string; objective: string; result: string; observableResult: string }[];
+  proposals: { id: string; definition: { title: string; template: string }; outcomeIds: string[]; sourceIds: string[]; status: string; evaluation?: { passed: boolean; pass5: number; runs: { fixtureId: string; run: number; passed: boolean }[] } | null }[];
+  skills: { id: string; version: number; status: string; definition: { title: string; capabilities?: string[] }; privileges?: string[]; versions?: LearningVersion[] }[];
+  versions?: { skillId: string; version: number; definition: { title?: string } }[];
+  engine?: string;
+};
+type ConversationSearchMatch = {
+  message: Message;
+  conversation: Conversation;
+  snippet: string;
 };
 type IntegrationCheck = { provider: string; status: "connected" | "not_connected" | "needs_attention"; detail: string };
 type Memory = { id: string; title: string; content: string };
@@ -110,6 +135,11 @@ type Draft = {
   url: string;
   fields: DraftField[];
   status: string;
+  capability?: string;
+  manualFallback?: string | null;
+  approval?: { id: string; expiresAt: number; state: "pending" | "consumed" | "expired" } | null;
+  receiptId?: string;
+  receipt?: { id?: string; receivedAt?: number; status?: string; scope?: string };
 };
 type Message = {
   id: string;
@@ -122,6 +152,10 @@ type Message = {
 type PendingAttachment = ChatAttachment & { file: File };
 type ComposerDraft = { message: string; attachments: PendingAttachment[] };
 const fileSize = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function createOptimisticMessage(content: string, conversationId: string): Message {
+  const createdAt = Date.now();
+  return { id: `local-${createdAt}`, role: "user", content, conversationId, createdAt };
+}
 type Reply = {
   summary: string;
   sections: { title: string; items: string[] }[];
@@ -141,14 +175,22 @@ type State = {
   settings: {
     googleConnected?: boolean;
     googleConfigured?: boolean;
+    googleClientId?: string;
+    googleRedirectUri?: string;
     hasGithubToken?: boolean;
     hasNotionToken?: boolean;
     telegramLinked: boolean;
     telegramUsername?: string;
     hasTelegramToken: boolean;
+    telegramMode?: "private-polling" | "webhook";
     models: { fast: string; default: string };
     briefTime: string;
+    timeZone?: string;
+    quietHours?: { start: string; end: string };
   };
+  brief?: { enabled?: boolean; briefTime?: string; timeZone?: string; quietHours?: { start: string; end: string }; delivery?: string; triggerReady?: boolean; deliveryReady?: boolean; nextDue?: number; lastRun?: { status: string; localDate: string; startedAt: number; updatedAt: number; sentAt?: number; error?: string } | null };
+  followups?: FollowUp[];
+  learning?: LearningSnapshot;
   status: { openai: boolean };
 };
 
@@ -433,6 +475,10 @@ function OronWorkspace() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatHistoryQuery, setChatHistoryQuery] = useState("");
+  const [chatAttachmentMenuOpen, setChatAttachmentMenuOpen] = useState(false);
   const [theme, setTheme] = useTheme();
   const [accent, setAccent] = useAccent();
   const mainRef = useRef<HTMLElement>(null);
@@ -443,6 +489,12 @@ function OronWorkspace() {
   }, []);
 
   const navigate = useCallback<Navigate>((next, section) => {
+    if (next !== "chat") {
+      setChatHistoryOpen(false);
+      setChatSearchOpen(false);
+      setChatHistoryQuery("");
+      setChatAttachmentMenuOpen(false);
+    }
     pendingSection.current = section;
     setPage(next);
     setVisited((items) => items.includes(next) ? items : [...items, next]);
@@ -454,6 +506,12 @@ function OronWorkspace() {
       const hash = window.location.hash.slice(1);
       const next = nav.some((item) => item.id === hash) ? hash as Page : "chat";
       if (hash === "main") return;
+      if (next !== "chat") {
+        setChatHistoryOpen(false);
+        setChatSearchOpen(false);
+        setChatHistoryQuery("");
+        setChatAttachmentMenuOpen(false);
+      }
       setPage(next);
       setVisited((items) => items.includes(next) ? items : [...items, next]);
     };
@@ -487,8 +545,73 @@ function OronWorkspace() {
     }
   };
   useEffect(() => {
-    void refresh();
+    let current = true;
+    request<State>("/api/state")
+      .then((nextState) => {
+        if (!current) return;
+        setState(nextState);
+        setError(null);
+      })
+      .catch((e: unknown) => {
+        if (current) setError(e instanceof Error ? e.message : "Unable to load Oron.");
+      })
+      .finally(() => {
+        if (current) setLoading(false);
+      });
+    return () => { current = false; };
   }, []);
+  const telegramLinked = state?.settings.telegramLinked;
+  const hasTelegramToken = state?.settings.hasTelegramToken;
+  const telegramMode = state?.settings.telegramMode;
+  useEffect(() => {
+    if (!telegramLinked || !hasTelegramToken || telegramMode !== "private-polling") return;
+
+    let disposed = false;
+    let inFlight = false;
+    let timer: number | undefined;
+    let nextDelay = 5_000;
+
+    const poll = async () => {
+      if (disposed || inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
+      try {
+        const result = await request<{ processed?: number }>("/api/telegram/poll", { method: "POST", body: "{}" });
+        nextDelay = 5_000;
+        if (result.processed && result.processed > 0) {
+          const refreshed = await request<State>("/api/state");
+          if (!disposed) setState(current => current ? {
+            ...current,
+            conversations: refreshed.conversations,
+            settings: refreshed.settings,
+          } : current);
+        }
+      } catch {
+        // Keep polling in the background without turning transient transport errors into repeated alerts.
+        nextDelay = 60_000;
+      } finally {
+        inFlight = false;
+        if (!disposed && document.visibilityState === "visible") {
+          timer = window.setTimeout(() => { timer = undefined; void poll(); }, nextDelay);
+        }
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") {
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+      } else if (!inFlight && timer === undefined) {
+        void poll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    if (document.visibilityState === "visible") void poll();
+    return () => {
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [telegramLinked, hasTelegramToken, telegramMode]);
   useEffect(() => {
     const preference = window.matchMedia("(prefers-color-scheme: dark)");
     const sync = () => { if (readStoredTheme() === "system") document.documentElement.classList.toggle("dark", preference.matches); };
@@ -605,6 +728,14 @@ function OronWorkspace() {
         <div className={`workspace-view${page === "chat" ? " chat-workspace" : ""}`} hidden={page !== "chat"}>
           <Chat
             active={page === "chat"}
+            historyOpen={chatHistoryOpen}
+            setHistoryOpen={setChatHistoryOpen}
+            historySearchOpen={chatSearchOpen}
+            setHistorySearchOpen={setChatSearchOpen}
+            historyQuery={chatHistoryQuery}
+            setHistoryQuery={setChatHistoryQuery}
+            attachmentMenuOpen={chatAttachmentMenuOpen}
+            setAttachmentMenuOpen={setChatAttachmentMenuOpen}
             state={state}
             onState={updateState}
             onError={setError}
@@ -612,7 +743,7 @@ function OronWorkspace() {
             onNavigate={navigate}
           />
         </div>
-        {visited.includes("brief") && <div className="workspace-view" hidden={page !== "brief"}><Brief state={state} onError={setError} onNavigate={navigate} /></div>}
+        {visited.includes("brief") && <div className="workspace-view" hidden={page !== "brief"}><Brief state={state} onState={updateState} onError={setError} onNavigate={navigate} /></div>}
         {visited.includes("drafts") && <div className="workspace-view" hidden={page !== "drafts"}>
           <Drafts
             state={state}
@@ -648,6 +779,7 @@ function OronWorkspace() {
             onTheme={setTheme}
             accent={accent}
             onAccent={setAccent}
+            onNavigate={navigate}
           />
         </div>}
       </main>
@@ -657,6 +789,14 @@ function OronWorkspace() {
 
 function Chat({
   active,
+  historyOpen,
+  setHistoryOpen,
+  historySearchOpen,
+  setHistorySearchOpen,
+  historyQuery,
+  setHistoryQuery,
+  attachmentMenuOpen,
+  setAttachmentMenuOpen,
   state,
   onState,
   onError,
@@ -664,6 +804,14 @@ function Chat({
   onNavigate,
 }: {
   active: boolean;
+  historyOpen: boolean;
+  setHistoryOpen: (open: boolean) => void;
+  historySearchOpen: boolean;
+  setHistorySearchOpen: (open: boolean) => void;
+  historyQuery: string;
+  setHistoryQuery: (query: string) => void;
+  attachmentMenuOpen: boolean;
+  setAttachmentMenuOpen: (open: boolean) => void;
   state: State;
   onState: StateUpdater;
   onError: (e: string) => void;
@@ -673,10 +821,11 @@ function Chat({
   const confirm = useConfirm();
   const [message, setMessage] = useState("");
   const [web, setWeb] = useState(false);
+  const [strictSources, setStrictSources] = useState(false);
   const [sending, setSending] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyQuery, setHistoryQuery] = useState("");
-  const [historySearchOpen, setHistorySearchOpen] = useState(false);
+  const [historyMatches, setHistoryMatches] = useState<ConversationSearchMatch[]>([]);
+  const [historySearchBusy, setHistorySearchBusy] = useState(false);
+  const [historySearchError, setHistorySearchError] = useState("");
   const [compactChat, setCompactChat] = useState(false);
   const [conversationBusy, setConversationBusy] = useState(false);
   const [olderBusy, setOlderBusy] = useState(false);
@@ -684,7 +833,6 @@ function Chat({
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const pendingAttachmentsRef = useRef<PendingAttachment[]>([]);
   const attachmentUrls = useRef(new Set<string>());
-  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
   const imagePickerRef = useRef<HTMLInputElement>(null);
   const filePickerRef = useRef<HTMLInputElement>(null);
   const scrollBefore = useRef<{ height: number; top: number } | null>(null);
@@ -772,7 +920,7 @@ function Chat({
     setHistorySearchOpen(false);
     setHistoryQuery("");
     requestAnimationFrame(() => historyToggleRef.current?.focus());
-  }, []);
+  }, [setHistoryOpen, setHistoryQuery, setHistorySearchOpen]);
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 760px)");
@@ -783,7 +931,7 @@ function Chat({
     sync();
     query.addEventListener("change", sync);
     return () => query.removeEventListener("change", sync);
-  }, []);
+  }, [setHistoryOpen]);
 
   useEffect(() => {
     if (!historyOpen || !compactChat || !active) return;
@@ -819,7 +967,20 @@ function Chat({
     if (historySearchOpen) historySearchRef.current?.focus();
   }, [historySearchOpen]);
 
-  useEffect(() => setLocalMessages(state.messages), [state.messages]);
+  useEffect(() => {
+    const query = historyQuery.trim();
+    if (!active || !historySearchOpen || !query) return;
+    let requestCurrent = true;
+    const timer = window.setTimeout(() => {
+      setHistorySearchBusy(true);
+      setHistorySearchError("");
+      void request<{ matches: ConversationSearchMatch[] }>(`/api/conversations/search?q=${encodeURIComponent(query)}`)
+        .then((data) => { if (requestCurrent) setHistoryMatches(data.matches || []); })
+        .catch((error) => { if (requestCurrent) setHistorySearchError(error instanceof Error ? error.message : "Message search failed."); })
+        .finally(() => { if (requestCurrent) setHistorySearchBusy(false); });
+    }, 220);
+    return () => { requestCurrent = false; window.clearTimeout(timer); };
+  }, [active, historyQuery, historySearchOpen]);
   useEffect(() => {
     const available = state.sources.filter((source) => source.status === "ready" || source.status === "stale").map((source) => source.id);
     const added = available.filter((id) => !previousReadySources.current.includes(id));
@@ -837,15 +998,6 @@ function Chat({
       scrollBefore.current = null;
     } else if (followBottom.current) el.scrollTop = el.scrollHeight;
   }, [localMessages, active]);
-
-  useEffect(() => {
-    if (!active) {
-      setHistoryOpen(false);
-      setHistorySearchOpen(false);
-      setHistoryQuery("");
-      setAttachmentMenuOpen(false);
-    }
-  }, [active]);
 
   const jumpToBottom = () => {
     followBottom.current = true;
@@ -971,15 +1123,16 @@ function Chat({
         drafts.current.delete("landing");
         onState(current => ({ ...current, conversations: [chat, ...current.conversations], activeConversationId: chat.id }));
       }
-      optimistic = { id: `local-${Date.now()}`, role: "user", content: value, attachments: files.map(({ file, ...attachment }) => attachment), conversationId, createdAt: Date.now() };
+      optimistic = { ...createOptimisticMessage(value, conversationId), attachments: files.map(({ file, ...attachment }) => { void file; return attachment; }) };
       setLocalMessages(items => [...items, optimistic!]);
-      let body: FormData | string = JSON.stringify({ message: value, web, sourceIds, conversationId });
+      const scopedRequest = strictSources ? { sourceIds } : {};
+      let body: FormData | string = JSON.stringify({ message: value, web: strictSources ? false : web, ...scopedRequest, conversationId });
       if (files.length) {
         body = new FormData();
         body.set("message", value);
         body.set("conversationId", conversationId);
-        body.set("web", String(web));
-        body.set("sourceIds", JSON.stringify(sourceIds));
+        body.set("web", String(strictSources ? false : web));
+        if (strictSources) body.set("sourceIds", JSON.stringify(sourceIds));
         for (const item of files) body.append("files", item.file, item.name);
       }
       const result = await request<{ reply: Reply; id: string; userId: string; conversation: Conversation; createdAt: number; attachments?: ChatAttachment[] }>("/api/chat", {
@@ -1019,12 +1172,24 @@ function Chat({
       <aside className="chat-inbox" id="chat-inbox" ref={historyInboxRef} role={compactChat && historyOpen ? "dialog" : undefined} aria-modal={compactChat && historyOpen ? true : undefined} aria-label="Messages">
         <div className="chat-inbox-header">
           {historySearchOpen ? (
-            <Input ref={historySearchRef} value={historyQuery} onChange={event => setHistoryQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setHistorySearchOpen(false); setHistoryQuery(""); historyCloseRef.current?.focus(); } }} aria-label="Search conversations" placeholder="Search messages…" />
+            <Input ref={historySearchRef} value={historyQuery} onChange={event => { const query = event.target.value; setHistoryQuery(query); setHistoryMatches([]); setHistorySearchError(""); setHistorySearchBusy(Boolean(query.trim())); }} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setHistorySearchOpen(false); setHistoryQuery(""); setHistoryMatches([]); setHistorySearchBusy(false); setHistorySearchError(""); historyCloseRef.current?.focus(); } }} aria-label="Search conversations" placeholder="Search messages…" />
           ) : <h2>Messages</h2>}
-          <Button variant="ghost" size="icon-sm" className="chat-inbox-search" aria-label={historySearchOpen ? "Close conversation search" : "Search conversations"} aria-expanded={historySearchOpen} onClick={() => { setHistorySearchOpen(value => !value); setHistoryQuery(""); }}>{historySearchOpen ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}</Button>
+          <Button variant="ghost" size="icon-sm" className="chat-inbox-search" aria-label={historySearchOpen ? "Close conversation search" : "Search conversations"} aria-expanded={historySearchOpen} onClick={() => { setHistorySearchOpen(!historySearchOpen); setHistoryQuery(""); setHistoryMatches([]); setHistorySearchBusy(false); setHistorySearchError(""); }}>{historySearchOpen ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}</Button>
           <Button variant="ghost" size="icon-sm" ref={historyCloseRef} className="chat-inbox-close" aria-label="Close conversation list" onClick={dismissHistory}><X aria-hidden="true" /></Button>
         </div>
         <div className="chat-inbox-list" aria-label="Your conversations">
+          {historySearchOpen && historyQuery.trim() ? <>
+            {historySearchBusy && <p className="chat-search-status" role="status">Searching full message history…</p>}
+            {historySearchError && <p className="chat-search-status chat-search-error" role="alert">{historySearchError}</p>}
+            {!historySearchBusy && !historySearchError && historyMatches.map((match) => (
+              <Button key={`${match.conversation.id}-${match.message.id}`} variant="ghost" className="chat-search-result" disabled={conversationBusy || sending || olderBusy} onClick={() => void selectConversation(match.conversation.id)}>
+                <strong>{match.conversation.title}</strong>
+                <span>{match.snippet}</span>
+                <small>{match.message.role === "assistant" ? "Oron" : "You"} · {formatClock(match.message.createdAt)}</small>
+              </Button>
+            ))}
+            {!historySearchBusy && !historySearchError && !historyMatches.length && <div className="chat-inbox-empty"><MessageCircle aria-hidden="true" /><span>No matching messages.</span></div>}
+          </> : <>
           {visibleConversations.map((chat, index) => (
             <div className="chat-inbox-row" key={chat.id}>
               <Button
@@ -1053,7 +1218,8 @@ function Chat({
             </div>
           ))}
           {!visibleConversations.length && <div className="chat-inbox-empty"><MessageCircle aria-hidden="true" /><span>{historyQuery ? "No matching conversations." : "Your conversations will appear here."}</span></div>}
-          {state.conversationCursor && <Button variant="ghost" size="sm" className="chat-load-older" disabled={conversationBusy} onClick={() => void loadChats()}>{conversationBusy ? "Loading…" : "Load older messages"}</Button>}
+          {state.conversationCursor && !historyQuery && <Button variant="ghost" size="sm" className="chat-load-older" disabled={conversationBusy} onClick={() => void loadChats()}>{conversationBusy ? "Loading…" : "Load older messages"}</Button>}
+          </>}
         </div>
         <div className="chat-inbox-footer">
           <Button variant="ghost" className="chat-new-button" onClick={() => void newConversation()} disabled={sending || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
@@ -1069,7 +1235,7 @@ function Chat({
           <span className="chat-heading-copy"><h1>{currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron"}</h1><span data-ready={state.status.openai}><i aria-hidden="true" />{state.status.openai ? "Oron is ready" : "Model needs setup"}</span></span>
         </div>
         <div className="chat-head-actions">
-          <Button variant="ghost" size="icon-sm" className={web ? "chat-icon-button chat-web-button is-selected" : "chat-icon-button chat-web-button"} title="Toggle web search" aria-label="Web search" aria-pressed={web} onClick={() => setWeb(value => !value)}><Globe2 aria-hidden="true" /><span>Web</span></Button>
+          <Button variant="ghost" size="icon-sm" className={web && !strictSources ? "chat-icon-button chat-web-button is-selected" : "chat-icon-button chat-web-button"} title="Toggle web search" aria-label="Web search" aria-pressed={web && !strictSources} disabled={strictSources} onClick={() => setWeb(value => !value)}><Globe2 aria-hidden="true" /><span>Web</span></Button>
           <Button variant="ghost" size="icon-sm" className="chat-icon-button chat-source-button" title="Browse sources" aria-label="Browse sources" onClick={() => onNavigate("sources")}><Archive aria-hidden="true" /></Button>
           <Popover>
             <PopoverTrigger render={<Button variant="ghost" size="icon-sm" className="chat-icon-button" aria-label="Chat actions" title="Chat actions" />}><MoreHorizontal aria-hidden="true" /></PopoverTrigger>
@@ -1121,17 +1287,8 @@ function Chat({
                 </div>
               </div>
             )}
-            {localMessages.map((item, index) => {
-              const previous = localMessages[index - 1];
+            {localMessages.map((item) => {
               const stamp = formatStamp(item.createdAt);
-              const previousAt = toDate(previous?.createdAt)?.getTime();
-              const currentAt = toDate(item.createdAt)?.getTime();
-              const continuation =
-                !!previous &&
-                previous.role === item.role &&
-                previousAt !== undefined &&
-                currentAt !== undefined &&
-                currentAt - previousAt < 5 * 60 * 1000;
               return (
                 <ChatMessage align={item.role === "user" ? "end" : "start"} key={item.id}>
                   <MessageAvatar>{item.role === "user" ? <Avatar><AvatarFallback>{state.user.name.slice(0,1).toUpperCase()}</AvatarFallback></Avatar> : <OronAvatar />}</MessageAvatar>
@@ -1184,17 +1341,18 @@ function Chat({
         </>}
         <Form onSubmit={send} aria-busy={sending}><InputGroup className="composer">
           <Popover open={attachmentMenuOpen} onOpenChange={setAttachmentMenuOpen}>
-            <PopoverTrigger render={<Button variant="ghost" size="icon" />} className="composer-source-control" title="Add images or files" aria-label="Add images, files, or sources" disabled={sending || conversationBusy || olderBusy}><Plus size={20} aria-hidden="true" /></PopoverTrigger>
+            <PopoverTrigger render={<Button variant="ghost" size="icon" />} className="composer-source-control" title="Add files or choose context" aria-label={`Add files or choose context${strictSources ? "; strict source mode on" : ""}`} disabled={sending || conversationBusy || olderBusy}><Plus size={20} aria-hidden="true" /></PopoverTrigger>
             <PopoverPopup side="top" align="start" className="composer-add-menu source-popover">
               <div className="composer-add-actions">
                 <Button variant="ghost" type="button" disabled={pendingAttachments.length >= MAX_CHAT_ATTACHMENTS} onClick={() => { setAttachmentMenuOpen(false); imagePickerRef.current?.click(); }}><ImagePlus aria-hidden="true" />Add images</Button>
                 <Button variant="ghost" type="button" disabled={pendingAttachments.length >= MAX_CHAT_ATTACHMENTS} onClick={() => { setAttachmentMenuOpen(false); filePickerRef.current?.click(); }}><FileText aria-hidden="true" />Add files</Button>
               </div>
               <p className="composer-file-help">Up to {MAX_CHAT_ATTACHMENTS} files · {MAX_CHAT_ATTACHMENT_BYTES / (1024 * 1024)} MB each · {MAX_CHAT_ATTACHMENT_TOTAL_BYTES / (1024 * 1024)} MB total</p>
-              {state.sources.length > 0 && <>
+              <label className="strict-source-toggle"><Checkbox checked={strictSources} onCheckedChange={(checked) => { const enabled = checked === true; setStrictSources(enabled); if (enabled) setWeb(false); }} /><span><strong>Use only selected sources</strong><small>Selected sources and files attached now are the only private context. Earlier uploads and other saved context are excluded, as is web search.</small></span></label>
+              {state.sources.length > 0 ? <>
                 <div className="composer-context-heading">Connected sources <span>{sourceIds.length}/{state.sources.length} selected</span></div>
-                <div className="source-selection">{state.sources.map(source => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={source.status !== "ready" && source.status !== "stale"} onCheckedChange={checked => setSourceIds(ids => checked ? [...ids, source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.status} /></span></label>)}</div>
-              </>}
+                <div className="source-selection">{state.sources.map(source => <label key={source.id}><Checkbox checked={sourceIds.includes(source.id)} disabled={(source.status !== "ready" && source.status !== "stale") || source.accessStatus === "revoked"} onCheckedChange={checked => setSourceIds(ids => checked ? [...ids, source.id] : ids.filter(id => id !== source.id))} aria-label={source.title} /><span className="source-selection-copy"><strong>{source.title}</strong><small>{source.provider}</small><SourceStatus status={source.accessStatus === "revoked" ? "needs_auth" : source.status} label={source.accessStatus === "revoked" ? "Access revoked" : undefined} /></span></label>)}</div>
+              </> : <div className="source-selection-empty"><p>No saved sources are connected. Files attached now remain available as task input.</p></div>}
               <Button variant="ghost" type="button" className="composer-manage-sources" onClick={() => { setAttachmentMenuOpen(false); onNavigate("sources"); }}><Archive aria-hidden="true" />{state.sources.length ? "Manage sources" : "Connect a source"}</Button>
             </PopoverPopup>
           </Popover>
@@ -1236,16 +1394,65 @@ function Chat({
 
 function Brief({
   state,
+  onState,
   onError,
   onNavigate,
 }: {
   state: State;
+  onState: StateUpdater;
   onError: (e: string) => void;
   onNavigate: Navigate;
 }) {
   const [brief, setBrief] = useState<Reply | null>(null);
   const [loading, setLoading] = useState(false);
+  const [scheduleEnabled, setScheduleEnabled] = useState(state.brief?.enabled ?? false);
+  const [briefTime, setBriefTime] = useState(state.brief?.briefTime || state.settings.briefTime || "08:00");
+  const [timeZone, setTimeZone] = useState(state.brief?.timeZone || state.settings.timeZone || "Europe/London");
+  const [quietStart, setQuietStart] = useState(state.brief?.quietHours?.start || state.settings.quietHours?.start || "22:00");
+  const [quietEnd, setQuietEnd] = useState(state.brief?.quietHours?.end || state.settings.quietHours?.end || "07:00");
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [followups, setFollowups] = useState<FollowUp[]>(state.followups || []);
+  const [busyFollowUp, setBusyFollowUp] = useState<string | null>(null);
+  const [followUpNotice, setFollowUpNotice] = useState("");
+  const saveSchedule = async (event: FormEvent) => {
+    event.preventDefault();
+    setSavingSchedule(true);
+    try {
+      await request("/api/brief/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          briefEnabled: scheduleEnabled,
+          briefTime,
+          timeZone: timeZone.trim(),
+          quietHours: { start: quietStart, end: quietEnd },
+        }),
+      });
+      const refreshed = await request<State>("/api/state");
+      onState((current) => ({ ...current, settings: refreshed.settings, brief: refreshed.brief, followups: refreshed.followups }));
+      setFollowUpNotice(scheduleEnabled ? "Morning brief schedule saved." : "Morning brief schedule turned off.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Brief schedule could not be saved.");
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+  const changeFollowUp = async (item: FollowUp, action: "snooze" | "dismiss" | "stop") => {
+    if (busyFollowUp) return;
+    setBusyFollowUp(item.id);
+    try {
+      await request(`/api/followups/${encodeURIComponent(item.id)}/${action}`, { method: "POST", body: "{}" });
+      const refreshed = await request<{ followups: FollowUp[] }>("/api/followups");
+      setFollowups(refreshed.followups || []);
+      onState((current) => ({ ...current, followups: refreshed.followups || [] }));
+      setFollowUpNotice(action === "snooze" ? "Follow-up snoozed until tomorrow." : action === "stop" ? "Watch stopped." : "Follow-up dismissed.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Follow-up could not be updated.");
+    } finally {
+      setBusyFollowUp(null);
+    }
+  };
   const readyCount = state.sources.filter((source) => source.status === "ready" || source.status === "stale").length;
+  const deliveryReady = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
   const createBrief = async () => {
     setLoading(true);
     try {
@@ -1281,7 +1488,25 @@ function Brief({
         </div>
         {brief && action("Prepare again")}
       <PageIllustration page="brief" /></header>
-      <div className="brief-dateline"><span>{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/London" })}</span><Badge variant="outline">On demand</Badge></div>
+      <div className="brief-dateline"><span>{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone })}</span><Badge variant="outline">{deliveryReady ? "Scheduled delivery ready" : state.brief?.enabled ? "Schedule saved · setup needed" : "On demand · schedule off"}</Badge></div>
+      <Card render={<section />} className="brief-schedule-card" aria-labelledby="brief-schedule-title">
+        <div className="section-head"><div><h2 id="brief-schedule-title">Delivery schedule</h2><p>Set when Oron prepares your morning brief. Schedule and delivery readiness are checked separately.</p></div><SourceStatus status={deliveryReady ? "connected" : state.brief?.enabled ? "error" : "idle"} label={deliveryReady ? "Ready" : state.brief?.enabled ? "Setup needed" : "Off"} /></div>
+        <Form className="brief-schedule-form" onSubmit={saveSchedule}>
+          <label className="brief-enabled-control"><Checkbox checked={scheduleEnabled} onCheckedChange={(checked) => setScheduleEnabled(checked === true)} /><span><strong>Enable scheduled brief</strong><small>{deliveryReady ? "Scheduler and delivery are ready." : state.brief?.enabled ? `Schedule saved. ${state.brief.triggerReady ? "Connect Telegram delivery." : "Connect the scheduled trigger."}` : "The brief runs only when you prepare it manually until enabled."}</small></span></label>
+          <div className="brief-schedule-fields">
+            <Field><FieldLabel htmlFor="brief-time">Preferred time</FieldLabel><Input id="brief-time" type="time" value={briefTime} onChange={(event) => setBriefTime(event.target.value)} /></Field>
+            <Field><FieldLabel htmlFor="brief-time-zone">Time zone</FieldLabel><Input id="brief-time-zone" value={timeZone} onChange={(event) => setTimeZone(event.target.value)} placeholder="Europe/London" autoComplete="off" /></Field>
+            <Field><FieldLabel htmlFor="brief-quiet-start">Quiet hours start</FieldLabel><Input id="brief-quiet-start" type="time" value={quietStart} onChange={(event) => setQuietStart(event.target.value)} /></Field>
+            <Field><FieldLabel htmlFor="brief-quiet-end">Quiet hours end</FieldLabel><Input id="brief-quiet-end" type="time" value={quietEnd} onChange={(event) => setQuietEnd(event.target.value)} /></Field>
+          </div>
+          <Button variant="outline" size="default" type="submit" className="secondary-button" disabled={savingSchedule}>{savingSchedule ? <Spinner /> : <Check size={15} aria-hidden="true" />}{savingSchedule ? "Saving schedule…" : "Save delivery settings"}</Button>
+        </Form>
+        <div className="brief-delivery-facts" aria-live="polite">
+          {state.brief?.enabled && state.brief.nextDue && <p><Clock3 size={14} aria-hidden="true" /> Next scheduled run: {formatStamp(state.brief.nextDue).full}</p>}
+          {state.brief?.lastRun && <p><Check size={14} aria-hidden="true" /> Last run: {state.brief.lastRun.status.replaceAll("_", " ")} · {state.brief.lastRun.localDate}{state.brief.lastRun.sentAt ? ` · sent ${formatStamp(state.brief.lastRun.sentAt).full}` : ""}</p>}
+          {state.brief?.lastRun?.error && <p className="brief-delivery-error"><CircleAlert size={14} aria-hidden="true" /> {state.brief.lastRun.error}</p>}
+        </div>
+      </Card>
       <div className="brief-overview">
           <div className={brief ? "brief-reading" : "brief-intro"}>
             {brief ? <ReplyCard reply={brief} /> : <>
@@ -1301,9 +1526,24 @@ function Brief({
             <div><Archive size={18} aria-hidden="true" /><span><strong>{readyCount} ready source{readyCount === 1 ? "" : "s"}</strong><small>Notes and connected accounts</small></span></div>
             <div><BookOpen size={18} aria-hidden="true" /><span><strong>{state.memories.length} saved memor{state.memories.length === 1 ? "y" : "ies"}</strong><small>Your preferences and priorities</small></span></div>
             <Button variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("sources")}>{state.sources.length ? "Manage sources" : "Add a source"}</Button>
-            <p><Clock3 size={15} aria-hidden="true" />Automatic delivery is off. Your preferred time is {state.settings.briefTime || "not set"}.</p>
+            <p><Clock3 size={15} aria-hidden="true" />{deliveryReady ? `Scheduled for ${state.brief?.briefTime || state.settings.briefTime || "your preferred time"} (${state.brief?.timeZone || timeZone}).` : state.brief?.enabled ? "Schedule is saved, but delivery setup is incomplete." : `Automatic delivery is off. Preferred time: ${state.brief?.briefTime || state.settings.briefTime || "not set"} (${timeZone}).`}</p>
           </aside>
         </div>
+      <section className="brief-followups" aria-labelledby="followups-title">
+        <div className="section-head"><div><p className="eyebrow">Reminders and watches</p><h2 id="followups-title">Follow-ups</h2><p>Snooze a reminder for one day, dismiss it, or stop an active watch.</p></div><Badge variant="outline">{followups.filter((item) => item.status === "active" || item.status === "snoozed").length} active</Badge></div>
+        {followUpNotice && <p className="brief-followup-status" role="status">{followUpNotice}</p>}
+        <div className="brief-followup-list">
+          {followups.filter((item) => item.status === "active" || item.status === "snoozed").map((item) => <Card render={<article />} className="brief-followup-item" key={item.id}>
+            <div><p className="eyebrow">{item.kind === "watch" ? "Watch" : "Follow-up"} · {item.status}</p><h3>{item.title}</h3>{item.detail && <p>{item.detail}</p>}{item.dueAt && <small>Due {formatStamp(item.dueAt).full}</small>}{item.sourceUrl && <a href={item.sourceUrl} target="_blank" rel="noreferrer">Open source</a>}</div>
+            <div className="row-actions">
+              {item.status === "active" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void changeFollowUp(item, "snooze")} disabled={busyFollowUp === item.id}>{busyFollowUp === item.id ? <Spinner /> : <Clock3 size={15} aria-hidden="true" />} Snooze 1 day</Button>}
+              {item.kind === "watch" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void changeFollowUp(item, "stop")} disabled={busyFollowUp === item.id}>Stop watch</Button>}
+              <Button variant="ghost" size="default" onClick={() => void changeFollowUp(item, "dismiss")} disabled={busyFollowUp === item.id}>Dismiss</Button>
+            </div>
+          </Card>)}
+          {!followups.some((item) => item.status === "active" || item.status === "snoozed") && <p className="brief-followups-empty">No active follow-ups.</p>}
+        </div>
+      </section>
     </section>
   );
 }
@@ -1476,6 +1716,104 @@ function Memory({
       </div>
       </div>
       <div hidden={view !== "wiki"}><Wiki sourceCount={state.sources.filter((source) => source.status === "ready" || source.status === "stale").length} /></div>
+      <LearningPanel initial={state.learning} />
+    </section>
+  );
+}
+
+function LearningPanel({ initial }: { initial?: LearningSnapshot }) {
+  const [snapshot, setSnapshot] = useState<LearningSnapshot | null>(initial || null);
+  const [loading, setLoading] = useState(!initial);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [rollbackChoice, setRollbackChoice] = useState<Record<string, string>>({});
+
+  async function refresh() {
+    setLoading(true);
+    setError("");
+    try {
+      setSnapshot(await request<LearningSnapshot>("/api/learning"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Learning proposals could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => {
+    let cancelled = false;
+    void request<LearningSnapshot>("/api/learning").then((data) => {
+      if (!cancelled) setSnapshot(data);
+    }).catch((e: unknown) => {
+      if (!cancelled) setError(e instanceof Error ? e.message : "Learning proposals could not be loaded.");
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  async function proposalAction(id: string, action: "evaluate" | "review") {
+    setBusy(id);
+    setError("");
+    try {
+      await request(`/api/learning/proposals/${encodeURIComponent(id)}/${action}`, { method: "POST", body: "{}" });
+      await refresh();
+      setNotice(action === "evaluate" ? "Replay evaluation completed." : "Proposal reviewed and promoted.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The learning proposal could not be updated.");
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function rollback(skillId: string, version: number) {
+    if (!Number.isInteger(version) || version < 1 || busy) return;
+    setBusy(skillId);
+    setError("");
+    try {
+      await request(`/api/learning/skills/${encodeURIComponent(skillId)}/rollback`, { method: "POST", body: JSON.stringify({ version }) });
+      await refresh();
+      setNotice(`Skill restored to version ${version}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Skill could not be rolled back.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const proposals = snapshot?.proposals || [];
+  const skills = snapshot?.skills || [];
+  return (
+    <section className="learning-panel" aria-labelledby="learning-title">
+      <div className="section-head"><div><p className="eyebrow">Reviewed improvement</p><h2 id="learning-title">Learning proposals</h2><p>Reply templates are tested against saved examples and stay inactive until you approve them.</p></div><Badge variant="outline">{snapshot?.engine ? "Template-based service" : "Checking service"}</Badge></div>
+      <p className="learning-safety-note"><ShieldCheck size={15} aria-hidden="true" /> This service promotes reviewed reply templates; it does not train or change the underlying model. Promoted templates can only draft replies and have no connector, source, spending or submission access.</p>
+      {error && <Alert variant="error" role="alert"><AlertDescription>{error}<Button variant="ghost" size="default" onClick={() => void refresh()}>Retry</Button></AlertDescription></Alert>}
+      {notice && <p className="learning-status" role="status">{notice}</p>}
+      {loading && <p role="status">Loading learning proposals…</p>}
+      {!loading && !error && <>
+        <div className="learning-proposal-list">
+          {proposals.map((proposal) => <Card render={<article />} className="learning-proposal" key={proposal.id}>
+            <div><p className="eyebrow">{proposal.status.replaceAll("_", " ")}</p><h3>{proposal.definition.title}</h3><p>{proposal.outcomeIds.length} linked outcome{proposal.outcomeIds.length === 1 ? "" : "s"} · {proposal.sourceIds.length} source reference{proposal.sourceIds.length === 1 ? "" : "s"}</p></div>
+            {proposal.evaluation && <p className={`learning-evaluation${proposal.evaluation.passed ? " is-passed" : " is-failed"}`}><strong>{proposal.evaluation.passed ? "Replay passed" : "Replay failed"}</strong><span>{Math.round(proposal.evaluation.pass5 * 100)}% of fixtures passed all five runs · {proposal.evaluation.runs.filter((run) => !run.passed).length} failing runs</span></p>}
+            <div className="row-actions">
+              {proposal.status !== "promoted" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void proposalAction(proposal.id, "evaluate")} disabled={busy === proposal.id}>{busy === proposal.id ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Run replay</Button>}
+              {proposal.status === "evaluated" && proposal.evaluation?.passed && <Button variant="default" size="default" className="primary-button" onClick={() => void proposalAction(proposal.id, "review")} disabled={busy === proposal.id}>{busy === proposal.id ? <Spinner /> : <Check size={15} aria-hidden="true" />} Approve skill</Button>}
+            </div>
+          </Card>)}
+          {!proposals.length && <p className="learning-empty">No learning proposals are waiting for review.</p>}
+        </div>
+        <div className="learning-skills">
+          <h3>Active skills</h3>
+          {skills.map((skill) => {
+            const versions = skill.versions || snapshot?.versions?.filter((version) => version.skillId === skill.id) || [];
+            const choices = versions.filter((version) => version.version < skill.version);
+            return <Card render={<article />} className="learning-skill" key={skill.id}>
+              <div><h4>{skill.definition.title}</h4><p>Version {skill.version} · {skill.status} · {skill.privileges?.join(", ") || skill.definition.capabilities?.join(", ") || "draft_reply"}</p></div>
+              {choices.length > 0 ? <div className="learning-rollback-control"><label htmlFor={`rollback-version-${skill.id}`}>Restore version</label><select id={`rollback-version-${skill.id}`} value={rollbackChoice[skill.id] || String(choices[0].version)} onChange={(event) => setRollbackChoice((current) => ({ ...current, [skill.id]: event.target.value }))}><option value="" disabled>Choose version</option>{choices.map((version) => <option key={version.version} value={version.version}>v{version.version}{version.definition.title ? ` · ${version.definition.title}` : ""}</option>)}</select><Button variant="outline" size="default" className="secondary-button" onClick={() => void rollback(skill.id, Number(rollbackChoice[skill.id] || choices[0].version))} disabled={busy === skill.id}>{busy === skill.id ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Roll back</Button></div> : <small className="learning-no-rollback">No earlier reviewed version is available.</small>}
+            </Card>;
+          })}
+          {!skills.length && <p className="learning-empty">No skills have been approved.</p>}
+        </div>
+      </>}
     </section>
   );
 }
@@ -1495,11 +1833,22 @@ function Sources({
 }) {
   const confirm = useConfirm();
   const [open, setOpen] = useState(false);
-  const [provider, setProvider] = useState<"github" | "notion" | "note">("note");
+  const [provider, setProvider] = useState<"github" | "notion" | "note" | "gmail" | "drive" | "calendar">("note");
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [repo, setRepo] = useState("");
   const [token, setToken] = useState("");
+  const [gmailQuery, setGmailQuery] = useState("in:inbox");
+  const [gmailLabels, setGmailLabels] = useState("");
+  const [gmailDays, setGmailDays] = useState("30");
+  const [driveFolderId, setDriveFolderId] = useState("");
+  const [calendarId, setCalendarId] = useState("primary");
+  const [calendarDays, setCalendarDays] = useState("14");
+  const [githubIssues, setGithubIssues] = useState(true);
+  const [githubPulls, setGithubPulls] = useState(false);
+  const [githubReleases, setGithubReleases] = useState(true);
+  const [githubCodeQuery, setGithubCodeQuery] = useState("");
+  const [githubPaths, setGithubPaths] = useState("");
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
@@ -1509,9 +1858,30 @@ function Sources({
     event.preventDefault();
     setSaving(true);
     try {
+      const selection = provider === "gmail" ? {
+        query: gmailQuery.trim(),
+        labelIds: gmailLabels.split(",").map((value) => value.trim()).filter(Boolean),
+        lookbackDays: Math.min(3650, Math.max(1, Number(gmailDays) || 30)),
+        limit: 100,
+      } : provider === "drive" ? {
+        folderId: driveFolderId.trim(),
+        mimeTypes: ["application/vnd.google-apps.document", "text/plain", "text/markdown", "text/csv", "application/json"],
+        limit: 100,
+      } : provider === "calendar" ? {
+        calendarId: calendarId.trim() || "primary",
+        upcomingDays: Math.min(365, Math.max(1, Number(calendarDays) || 14)),
+        limit: 100,
+      } : provider === "github" ? {
+        includeIssues: githubIssues,
+        includePulls: githubPulls,
+        includeReleases: githubReleases,
+        codeQuery: githubCodeQuery.trim(),
+        paths: githubPaths.split(",").map((value) => value.trim()).filter(Boolean),
+        limit: 100,
+      } : undefined;
       const source = await request<Source>("/api/sources", {
         method: "POST",
-        body: JSON.stringify({ provider, title, content, repo, token }),
+        body: JSON.stringify({ provider, title, content, repo, token, ...(selection ? { selection } : {}) }),
       });
       onState((current) => ({ ...current, sources: [source, ...current.sources.filter((item) => item.id !== source.id)] }));
       setOpen(false);
@@ -1623,7 +1993,7 @@ function Sources({
             </Button>
           </div>
           <div className="provider-pills" role="group" aria-label="Source type">
-            {(["note", "github", "notion"] as const).map((choice) => (
+            {(["note", "gmail", "drive", "calendar", "github", "notion"] as const).map((choice) => (
               <Button variant="ghost" size="default"
                 type="button"
                 key={choice}
@@ -1633,6 +2003,12 @@ function Sources({
               >
                 {choice === "note"
                   ? "Notebook"
+                  : choice === "gmail"
+                    ? "Gmail"
+                    : choice === "drive"
+                    ? "Drive"
+                    : choice === "calendar"
+                      ? "Calendar"
                   : choice === "github"
                     ? "GitHub"
                     : "Notion"}
@@ -1662,11 +2038,51 @@ function Sources({
                 />
               </Field>
             </>
+          ) : provider === "gmail" ? (
+            <div className="source-selection-fields">
+              <Field>
+                <FieldLabel htmlFor="source-gmail-query">Gmail search</FieldLabel>
+                <Input id="source-gmail-query" value={gmailQuery} onChange={(event) => setGmailQuery(event.target.value)} placeholder="in:inbox" autoFocus />
+                <small className="field-hint">Use Gmail search operators to narrow the messages Oron imports.</small>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="source-gmail-labels">Label IDs <span className="optional">optional, comma-separated</span></FieldLabel>
+                <Input id="source-gmail-labels" value={gmailLabels} onChange={(event) => setGmailLabels(event.target.value)} placeholder="Label_123, Label_456" />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="source-gmail-days">Look back days</FieldLabel>
+                <Input id="source-gmail-days" type="number" inputMode="numeric" min={1} max={3650} value={gmailDays} onChange={(event) => setGmailDays(event.target.value)} />
+              </Field>
+              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Gmail.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
+            </div>
+          ) : provider === "drive" ? (
+            <div className="source-selection-fields">
+              <Field>
+                <FieldLabel htmlFor="source-drive-folder">Drive folder ID <span className="optional">optional, leave blank for recent files</span></FieldLabel>
+                <Input id="source-drive-folder" value={driveFolderId} onChange={(event) => setDriveFolderId(event.target.value)} placeholder="Folder ID from its Drive URL" autoFocus />
+                <small className="field-hint">Google Docs, text, Markdown, CSV and JSON files are included.</small>
+              </Field>
+              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Drive files.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
+            </div>
+          ) : provider === "calendar" ? (
+            <div className="source-selection-fields">
+              <Field>
+                <FieldLabel htmlFor="source-calendar-id">Calendar ID</FieldLabel>
+                <Input id="source-calendar-id" value={calendarId} onChange={(event) => setCalendarId(event.target.value)} placeholder="primary" autoFocus />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="source-calendar-days">Upcoming days</FieldLabel>
+                <Input id="source-calendar-days" type="number" inputMode="numeric" min={1} max={365} value={calendarDays} onChange={(event) => setCalendarDays(event.target.value)} />
+              </Field>
+              <p className="field-hint">Calendar access is read-only. Existing Google connections must reconnect to grant Calendar access.</p>
+              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Calendar events.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
+            </div>
           ) : (
             <>
               <Field>
-<FieldLabel>{provider === "github" ? "Repository" : "Page link"}</FieldLabel>
+<FieldLabel htmlFor="source-repo">{provider === "github" ? "Repository" : "Page link"}</FieldLabel>
 <Input
+                  id="source-repo"
                   value={repo}
                   required
                   onChange={(event) => setRepo(event.target.value)}
@@ -1678,22 +2094,41 @@ function Sources({
                   autoFocus
                 />
               </Field>
-              <Field>
-<FieldLabel>Access token <span className="optional">optional</span></FieldLabel>
+              {provider === "github" && <div className="source-selection-fields">
+                <fieldset className="source-option-group">
+                  <legend>Include from this repository</legend>
+                  <label><Checkbox checked={githubIssues} onCheckedChange={(checked) => setGithubIssues(checked === true)} /> Issues</label>
+                  <label><Checkbox checked={githubPulls} onCheckedChange={(checked) => setGithubPulls(checked === true)} /> Pull requests</label>
+                  <label><Checkbox checked={githubReleases} onCheckedChange={(checked) => setGithubReleases(checked === true)} /> Releases</label>
+                </fieldset>
+                <Field>
+                  <FieldLabel htmlFor="source-github-query">Code search <span className="optional">optional</span></FieldLabel>
+                  <Input id="source-github-query" value={githubCodeQuery} onChange={(event) => setGithubCodeQuery(event.target.value)} placeholder="Search terms" />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="source-github-paths">Files to include <span className="optional">optional, comma-separated</span></FieldLabel>
+                  <Input id="source-github-paths" value={githubPaths} onChange={(event) => setGithubPaths(event.target.value)} placeholder="README.md, docs/guide.md" />
+                  <small className="field-hint">Select text files in the repository. Folders and binary files are skipped.</small>
+                </Field>
+              </div>}
+              {provider === "notion" && <p className="field-hint">Oron reads this page and its nested pages where access permits. Share the page with your Notion integration first.</p>}
+              {(provider === "github" || provider === "notion") && <Field>
+<FieldLabel htmlFor="source-token">Access token <span className="optional">optional</span></FieldLabel>
 <Input
+                  id="source-token"
                   type="password"
                   value={token}
                   onChange={(event) => setToken(event.target.value)}
                   placeholder="Only used to connect this source"
                   autoComplete="off"
                 />
-              </Field>
+              </Field>}
             </>
           )}
           <Button variant="default" size="default"
             className={`primary-button${saving ? " is-busy" : ""}`}
             type="submit"
-            disabled={saving || (provider === "note" ? !title.trim() || !content.trim() : !repo.trim())}
+            disabled={saving || (provider === "note" ? !title.trim() || !content.trim() : provider === "github" || provider === "notion" ? !repo.trim() : provider === "gmail" ? !gmailQuery.trim() || !state.settings.googleConnected : !state.settings.googleConnected)}
           >
             {saving && <Spinner />} Add source
           </Button>
@@ -1704,12 +2139,8 @@ function Sources({
 {state.sources.length > 0 && <div className="source-browser"><h2>Browse your library</h2><Suspense fallback={<p className="text-xs text-muted-foreground" role="status">Loading source browser…</p>}><SourceBrowser sources={state.sources} /></Suspense></div>}
       <GoogleSources
         connected={!!state.settings.googleConnected}
+        onAddSource={(nextProvider) => { setProvider(nextProvider); setOpen(true); }}
         onConnect={() => onNavigate("settings", "settings-connections")}
-        onRefresh={async () => {
-          const refreshed = await request<State>("/api/state");
-          onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
-        }}
-        onError={onError}
       />
       </aside>
       <div className="sources-registry">
@@ -1746,7 +2177,7 @@ function Sources({
                 <div className="source-detail">
                   <div>
                     <h2>{source.title}</h2>
-                    <SourceStatus status={busy === source.id ? "syncing" : source.status} />
+                    <SourceStatus status={busy === source.id ? "syncing" : source.accessStatus === "revoked" ? "needs_auth" : source.status} label={source.accessStatus === "revoked" ? "Access revoked" : undefined} />
                   </div>
                   {source.url && (
                     <a
@@ -1764,6 +2195,7 @@ function Sources({
                       ? `Synced ${formatTime(source.syncedAt || source.updatedAt!)}`
                       : "Not synced yet"}
                   </small>
+                  {(source.coverage || source.documentCount !== undefined || source.partial) && <small className="source-coverage">{source.documentCount !== undefined ? `${source.documentCount} items${source.coverage ? " · " : ""}` : ""}{source.coverage || ""}{source.partial ? " · Partial coverage" : ""}</small>}
                   {source.syncError && <small className="source-warning">Saved copy kept. Latest refresh failed: {source.syncError}</small>}
                 </div>
                 <div className="row-actions">
@@ -1861,11 +2293,41 @@ function Drafts({
         ),
       }));
       setSelected(draft);
-      onNotice(
-        "Draft marked ready to use. Complete the form yourself when ready.",
-      );
+      onNotice(draft.capability === "internal-receipt-pilot"
+        ? "Pilot approved. You can use the one-time test submission now."
+        : "Draft approved for manual handoff. Open the destination and submit it yourself.");
     } catch (e) {
       onError(e instanceof Error ? e.message : "Draft could not be approved.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const executePilot = async () => {
+    if (!selected || selected.status !== "approved" || selected.capability !== "internal-receipt-pilot" || saving) return;
+    setSaving(true);
+    try {
+      const result = await request<{ status: string; receipt?: Draft["receipt"] }>(`/api/drafts/${encodeURIComponent(selected.id)}/execute`, { method: "POST", body: "{}" });
+      const updated = { ...selected, status: result.status, receipt: result.receipt, receiptId: result.receipt?.id };
+      setSelected(updated);
+      onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
+      onNotice(result.status === "received" ? "The internal test form returned a receipt." : "Submission outcome needs reconciliation before any retry.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "The approved test could not be submitted.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const reconcilePilot = async () => {
+    if (!selected || saving) return;
+    setSaving(true);
+    try {
+      const result = await request<{ status: string; receipt?: Draft["receipt"] | null }>(`/api/drafts/${encodeURIComponent(selected.id)}/reconcile`, { method: "POST", body: "{}" });
+      const updated = { ...selected, status: result.status, receipt: result.receipt || undefined, receiptId: result.receipt?.id };
+      setSelected(updated);
+      onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
+      onNotice(result.status === "received" ? "A verified receipt was found." : "No verified receipt was found. Do not submit again.");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "The test outcome could not be checked.");
     } finally {
       setSaving(false);
     }
@@ -1891,8 +2353,7 @@ function Drafts({
           <p className="eyebrow">Review before you act</p>
           <h1>Drafts</h1>
           <p>
-            Prepare form answers here. Oron never submits or purchases on your
-            behalf.
+            External forms, including Luma, stay a manual handoff. The internal test form can return a one-use receipt after review and approval.
           </p>
         </div>
         <Button variant="outline" size="default"
@@ -2036,9 +2497,9 @@ function Drafts({
               </div>
             </div>
             <p className="review-note">
-              <ShieldCheck size={15} aria-hidden="true" /> Review every field.
-              Approval only makes this a handoff; it does not submit the form.
+              <ShieldCheck size={15} aria-hidden="true" /> Review every field. {selected.capability === "internal-receipt-pilot" ? "Only the internal test form is supported for a one-use submission." : selected.manualFallback || "This draft is a manual handoff; Oron will not submit it."}
             </p>
+            {selected.approval?.state === "pending" && <p className="draft-expiry-note">Approval expires {formatStamp(selected.approval.expiresAt).full}. Editing a field requires approval again.</p>}
             <div className="field-editor">
               {selected.fields.map((field, index) => (
                 <Field key={`${field.label}-${index}`}>
@@ -2067,20 +2528,18 @@ function Drafts({
                 </Field>
               ))}
             </div>
-            <Button variant="default" size="default"
+            {selected.status !== "received" && selected.status !== "unknown" && <Button variant="default" size="default"
               className={`primary-button${saving ? " is-busy" : ""}`}
               onClick={() => void approve()}
-              disabled={selected.status === "ready_to_use" || saving}
+              disabled={selected.status === "ready_to_use" || selected.status === "approved" || saving}
             >
-              {saving ? (
-                <Spinner />
-              ) : selected.status === "ready_to_use" ? (
-                <Check size={16} aria-hidden="true" />
-              ) : null}
-              {selected.status === "ready_to_use"
-                ? "Ready to use"
-                : "Approve handoff"}
-            </Button>
+              {saving ? <Spinner /> : selected.status === "ready_to_use" || selected.status === "approved" ? <Check size={16} aria-hidden="true" /> : null}
+              {selected.status === "ready_to_use" || selected.status === "approved" ? "Approved" : "Approve reviewed answers"}
+            </Button>}
+            {selected.status === "approved" && selected.capability === "internal-receipt-pilot" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void executePilot()} disabled={saving}>{saving ? <Spinner /> : <Check size={15} aria-hidden="true" />} Submit approved test</Button>}
+            {(selected.status === "unknown" || selected.status === "approved") && selected.capability === "internal-receipt-pilot" && <Button variant="outline" size="default" className="secondary-button" onClick={() => void reconcilePilot()} disabled={saving}>{saving ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />} Check receipt</Button>}
+            {selected.receipt && <div className="form-receipt" role="status"><Check size={16} aria-hidden="true" /><div><strong>Test receipt verified</strong><small>Received {selected.receipt.receivedAt ? formatStamp(selected.receipt.receivedAt).full : ""} · {selected.receipt.scope || "internal test"}</small></div></div>}
+            {selected.status === "unknown" && <p className="draft-expiry-note">No confirmed result yet. Check the receipt before taking any further action.</p>}
           </Card>
         )}
       </div>
@@ -2145,6 +2604,7 @@ function Settings({
   onTheme,
   accent,
   onAccent,
+  onNavigate,
 }: {
   state: State;
   onState: StateUpdater;
@@ -2154,10 +2614,8 @@ function Settings({
   onTheme: (next: Theme) => void;
   accent: AccentSet;
   onAccent: (next: AccentSet) => void;
+  onNavigate: Navigate;
 }) {
-  const [briefTime, setBriefTime] = useState(
-    state.settings.briefTime || "08:00",
-  );
   const [telegramToken, setTelegramToken] = useState("");
   const [githubToken, setGithubToken] = useState("");
   const [notionToken, setNotionToken] = useState("");
@@ -2171,7 +2629,8 @@ function Settings({
   const [exporting, setExporting] = useState(false);
   const [checkingIntegrations, setCheckingIntegrations] = useState(false);
   const [integrationHealth, setIntegrationHealth] = useState<{ checkedAt: string; integrations: IntegrationCheck[] } | null>(null);
-  const dirty = briefTime !== (state.settings.briefTime || "08:00") || !!telegramToken || !!githubToken || !!notionToken;
+  const briefReady = state.brief?.enabled === true && state.brief.triggerReady === true && state.brief.deliveryReady === true;
+  const dirty = !!telegramToken || !!githubToken || !!notionToken;
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
@@ -2182,12 +2641,10 @@ function Settings({
           telegramToken: telegramToken || undefined,
           githubToken: githubToken || undefined,
           notionToken: notionToken || undefined,
-          briefTime,
         }),
       });
       const refreshed = await request<State>("/api/state");
       onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
-      setBriefTime(refreshed.settings.briefTime || "08:00");
       setTelegramToken("");
       setGithubToken("");
       setNotionToken("");
@@ -2316,19 +2773,11 @@ function Settings({
               <div>
                 <h2>Morning brief</h2>
                 <p>
-                  Set your preferred brief time. Automatic delivery is not
-                  enabled yet.
+                  {briefReady ? `Delivery is ready for ${state.brief?.briefTime || state.settings.briefTime} (${state.brief?.timeZone || state.settings.timeZone || "Europe/London"}).` : state.brief?.enabled ? "Schedule is saved, but scheduler or Telegram delivery setup is incomplete." : "The brief is currently on demand. Configure its time, time zone and delivery state."}
                 </p>
               </div>
             </div>
-            <Field>
-<FieldLabel>Time</FieldLabel>
-<Input
-                type="time"
-                value={briefTime}
-                onChange={(event) => setBriefTime(event.target.value)}
-              />
-            </Field>
+            <Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("brief")}>Manage brief delivery</Button>
           </Card>
           <Card render={<section />} className="settings-card">
             <div className="settings-title">
@@ -2346,6 +2795,7 @@ function Settings({
                 label={state.settings.telegramLinked ? "Linked" : "Not linked"}
               />
             </div>
+            {state.settings.telegramLinked && state.settings.hasTelegramToken && state.settings.telegramMode === "private-polling" && <p className="field-hint">Checks messages while this app is open. Closed-app replies depend on hourly updates or a companion service.</p>}
             {!state.settings.telegramLinked && (
               <div className="telegram-link">
                 {link ? (
