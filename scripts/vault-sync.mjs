@@ -17,6 +17,7 @@ export async function collectVaultNotes(root=VAULT){
    if(item.isDirectory())await visit(path);
    else if(item.isFile()&&item.name.endsWith('.md')){
     const content=await readFile(path,'utf8');
+    if(!content.trim())continue;
     if(content.length>60000)throw new Error('A vault note exceeds the source limit; split it before sync.');
     notes.push({title:item.name.replace(/\.md$/,''),content,reference:'vault:Desktop/2nd Brain/'+relative(base,path).split('\\').join('/')});
    }
@@ -60,7 +61,9 @@ export async function syncVault(token,fetcher=fetch,root=VAULT){
  let manifest={written:{}};
  const savedManifest=await safeRead(manifestPath);if(savedManifest){manifest=JSON.parse(savedManifest);if(!manifest||typeof manifest.written!=='object'||!manifest.written)throw new Error('Invalid vault sync manifest.');}
  const sources=await collectVaultNotes(root);let batch=[];let size=0;
- for(const source of sources){const length=JSON.stringify(source).length;if(batch.length&&(batch.length===20||size+length>125000)){await request('vault',{sources:batch});batch=[];size=0;}batch.push(source);size+=length;}
+ const encoded=sources.map(source=>({source,length:Buffer.byteLength(JSON.stringify(source),'utf8')}));
+ if(encoded.some(item=>item.length>125000))throw new Error('A vault note exceeds the request byte limit; split it before sync.');
+ for(const {source,length} of encoded){if(batch.length&&(batch.length===20||size+length>125000)){await request('vault',{sources:batch});batch=[];size=0;}batch.push(source);size+=length;}
  if(batch.length)await request('vault',{sources:batch});
  let state=await request('state',{}),edits=[];
  for(const file of state.vault.files){
@@ -72,7 +75,10 @@ export async function syncVault(token,fetcher=fetch,root=VAULT){
  }
  const conflicts=[];
  // App notes and source files have distinct ownership. Only app-exported notes are sent as edits.
- for(let i=0;i<edits.length;i+=4){const result=await request('vault',{sources:[],files:edits.slice(i,i+4)});conflicts.push(...result.edits.conflicts);}
+ let editBatch=[],editBytes=0;
+ const sendEdits=async()=>{if(!editBatch.length)return;const result=await request('vault',{sources:[],files:editBatch});conflicts.push(...result.edits.conflicts);editBatch=[];editBytes=0;};
+ for(const file of edits){const bytes=Buffer.byteLength(JSON.stringify(file),'utf8');if(bytes>125000)throw new Error('An app note exceeds the request byte limit; split it before sync.');if(editBatch.length&&(editBatch.length===4||editBytes+bytes>125000))await sendEdits();editBatch.push(file);editBytes+=bytes;}
+ await sendEdits();
  if(edits.length)state=await request('state',{});
  await safeDirectory(stateDir);
  for(const file of state.vault.files){

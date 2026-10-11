@@ -10,7 +10,7 @@ async function fixture(t){const root=await mkdtemp(join(tmpdir(),'oron-vault-tes
 const json=value=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
 const exportPath='pages/note-id.md';
 const exported=content=>({path:exportPath,content});
-function server(initial,handler=()=>null){let current=initial;const requests=[];return {requests,fetcher:async(input,init)=>{const url=new URL(String(input));assert.equal(url.origin,'https://oron-assistant-260929.bedelau59.chatgpt.site');assert.equal(init.redirect,'error');assert.equal(new Headers(init.headers).get('oai-sites-authorization'),'Bearer fixture-service-token');const body=JSON.parse(init.body);requests.push({path:url.pathname,body});const override=handler(url,body,{setCurrent:value=>{current=value;}});if(override)return json(override);if(url.pathname.endsWith('/state'))return json({vault:{files:[exported(current)]}});return json({edits:{imported:[],conflicts:[]}});}};}
+function server(initial,handler=()=>null){let current=initial;const requests=[];return {requests,fetcher:async(input,init)=>{const url=new URL(String(input));assert.equal(url.origin,'https://oron-assistant-260929.bedelau59.chatgpt.site');assert.equal(init.redirect,'error');assert.equal(new Headers(init.headers).get('oai-sites-authorization'),'Bearer fixture-service-token');assert.ok(Buffer.byteLength(init.body,'utf8')<150000,'request including JSON envelope fits the server byte limit');const body=JSON.parse(init.body);requests.push({path:url.pathname,body});const override=handler(url,body,{setCurrent:value=>{current=value;}});if(override)return json(override);if(url.pathname.endsWith('/state'))return json({vault:{files:[exported(current)]}});return json({edits:{imported:[],conflicts:[]}});}};}
 
 test('vault collection excludes hidden metadata, symlinks, agent instructions and raw secret file types',async t=>{
  const root=await fixture(t),outside=await fixture(t);await mkdir(join(root,'notes'));await mkdir(join(root,'.private'));await mkdir(join(root,'Oron'));
@@ -23,7 +23,35 @@ test('vault collection excludes hidden metadata, symlinks, agent instructions an
 test('vault source limits reject oversized notes and bound source request batches',async t=>{
  const root=await fixture(t);await writeFile(join(root,'TooLarge.md'),'x'.repeat(60001));await assert.rejects(collectVaultNotes(root),/source limit/);await rm(join(root,'TooLarge.md'));
  for(let i=0;i<3;i++)await writeFile(join(root,`Note${i}.md`),'x'.repeat(59000));const mock=server('App note');await syncVault('fixture-service-token',mock.fetcher,root);
- const uploads=mock.requests.filter(request=>request.body.sources?.length);assert.equal(uploads.length,2);assert.ok(uploads.every(request=>request.body.sources.length<=20&&JSON.stringify(request.body).length<150000));
+ const uploads=mock.requests.filter(request=>request.body.sources?.length);assert.equal(uploads.length,2);assert.ok(uploads.every(request=>request.body.sources.length<=20&&Buffer.byteLength(JSON.stringify(request.body),'utf8')<150000));
+});
+
+test('blank and whitespace-only Markdown notes are excluded before uploading',async t=>{
+ const root=await fixture(t);await writeFile(join(root,'Empty.md'),'');await writeFile(join(root,'Whitespace.md'),' \t\r\n\u2003');await writeFile(join(root,'Evidence.md'),'Valid source evidence');
+ const notes=await collectVaultNotes(root);assert.deepEqual(notes.map(note=>note.title),['Evidence']);
+ const mock=server('App note');const result=await syncVault('fixture-service-token',mock.fetcher,root);assert.equal(result.sources,1);
+ const uploaded=mock.requests.flatMap(request=>request.body.sources||[]);assert.deepEqual(uploaded.map(note=>note.title),['Evidence']);assert.ok(uploaded.every(note=>note.content.trim()));
+});
+
+test('multibyte source notes are batched by UTF-8 request size without losing content',async t=>{
+ const root=await fixture(t),content='界'.repeat(30000);
+ for(let i=0;i<3;i++)await writeFile(join(root,`Unicode${i}.md`),content);
+ const mock=server('App note');const result=await syncVault('fixture-service-token',mock.fetcher,root);assert.equal(result.sources,3);
+ const uploads=mock.requests.filter(request=>request.body.sources?.length);assert.equal(uploads.length,3);assert.deepEqual(uploads.flatMap(request=>request.body.sources).map(note=>note.content),[content,content,content]);
+});
+
+test('a source within the character limit but beyond the byte limit rejects before any upload',async t=>{
+ const root=await fixture(t);await writeFile(join(root,'A-valid.md'),'Small valid note');await writeFile(join(root,'Z-multibyte.md'),'界'.repeat(55000));
+ assert.equal((await collectVaultNotes(root)).length,2);const mock=server('App note');await assert.rejects(syncVault('fixture-service-token',mock.fetcher,root),/byte limit.*split/i);assert.equal(mock.requests.length,0);
+});
+
+test('multibyte edits to app exports are also batched within the request byte limit',async t=>{
+ const root=await fixture(t);await mkdir(join(root,'Oron','pages'),{recursive:true});const files=[];
+ for(let i=0;i<4;i++){const file={path:`pages/unicode-${i}.md`,content:'界'.repeat(20000)+String(i)};files.push(file);await writeFile(join(root,'Oron',file.path),file.content);}
+ const mock=server('',(url,body)=>url.pathname.endsWith('/state')?{vault:{files}}:body.files?{edits:{imported:body.files.map(file=>file.path),conflicts:[]}}:null);
+ const result=await syncVault('fixture-service-token',mock.fetcher,root);assert.equal(result.exported,4);assert.equal(result.conflicts,0);
+ const uploads=mock.requests.filter(request=>request.body.files?.length);assert.equal(uploads.length,2);assert.deepEqual(uploads.flatMap(request=>request.body.files),files);
+ for(const file of files)assert.equal(await readFile(join(root,'Oron',file.path),'utf8'),file.content);
 });
 
 test('edited exports upload as edits, preserve previous local revisions and never overwrite original sources',async t=>{
