@@ -262,7 +262,7 @@ test('runtime Telegram tokens are verified and valid tokens awaiting pairing rep
   try {
     await saveSettings(owner, {});
     const unlinked = (await checkIntegrations(owner)).integrations.find(result => result.provider === 'telegram');
-    assert.equal(unlinked?.status, 'connected');
+    assert.equal(unlinked?.status, 'needs_attention');
     assert.match(unlinked?.detail || '', /Bot token works.*link your Telegram account/);
     assert.deepEqual(telegramCalls.map(call => call.method), ['getMe']);
     await saveSettings(owner, {telegramChatId:'private-chat',telegramUserId:'private-user'});

@@ -82,13 +82,26 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
       return {status:"needs_attention",detail:working.length ? `Partial access: ${working.join(", ")} works. Reconnect Google to restore missing permissions.` : "Google read access could not be verified. Reconnect or try again after a temporary outage."};
     }, "Could not verify Google access.",async error=>{if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["gmail","drive","calendar"],safeFailure(error,"Google access was revoked."));}));
   } else {
-    jobs.push(Promise.resolve({ provider: "google", status: "not_connected", detail: sources.some((source) => source.provider === "gmail" || source.provider === "drive") ? "Reconnect Google to verify Gmail, Drive and Calendar access." : "Connect Google to use Gmail and Drive." }));
+    const hasClientId = !!(runtime().GOOGLE_CLIENT_ID || config.googleClientId);
+    const hasClientSecret = !!(runtime().GOOGLE_CLIENT_SECRET || config.googleClientSecret);
+    const missingCredentials = [!hasClientId && "client ID", !hasClientSecret && "client secret"].filter(Boolean).join(" and ");
+    const reconnect = sources.some((source) => ["gmail", "drive", "calendar"].includes(source.provider));
+    jobs.push(Promise.resolve({
+      provider: "google",
+      status: "not_connected",
+      detail: missingCredentials
+        ? `Add your Google OAuth ${missingCredentials} in Settings before connecting.`
+        : `OAuth credentials are saved. ${reconnect ? "Reconnect" : "Connect"} Google and grant read-only Gmail, Drive and Calendar access.`,
+    }));
   }
 
   if (config.telegramToken || runtime().TELEGRAM_BOT_TOKEN) {
     jobs.push(check("telegram", async () => {
       const result = await checkBotConnection(owner);
-      return result.linked ? `Bot token works${result.username ? ` (@${result.username})` : ""}; your Telegram account is linked.` : `Bot token works${result.username ? ` (@${result.username})` : ""}; link your Telegram account to use it.`;
+      return {
+        status: result.linked ? "connected" : "needs_attention",
+        detail: result.linked ? `Bot token works${result.username ? ` (@${result.username})` : ""}; your Telegram account is linked.` : `Bot token works${result.username ? ` (@${result.username})` : ""}; link your Telegram account to use it.`,
+      };
     }, "Could not verify the Telegram bot token."));
   } else {
     jobs.push(Promise.resolve({ provider: "telegram", status: "not_connected", detail: "Add a bot token to connect Telegram." }));

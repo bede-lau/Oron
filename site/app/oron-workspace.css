@@ -157,9 +157,11 @@ body { background: #53636b; }
 .brief-intro h2 { font-size: clamp(24px, 2.4vw, 32px); }
 .brief-agenda li { gap: 10px; }
 .brief-agenda small { font-size: 14px; }
-.memory-profile { grid-template-columns: minmax(180px, .27fr) minmax(0, 1fr); gap: 28px; }
+.memory-profile { grid-template-columns: minmax(0, 1fr); gap: 28px; }
 .memory-guide { top: 32px; border-left: 1px solid var(--workspace-control); }
 .memory-notes { gap: 16px; }
+.connection-card .google-client-id-status { min-width: 0; overflow-wrap: anywhere; }
+.connection-card .google-client-id-status code { white-space: normal; }
 .wiki-row { border-radius: 16px; background: var(--workspace-card); padding: 22px; }
 .wiki-row small { font-size: 13px; }
 .sources-workbench { grid-template-columns: minmax(270px, 320px) minmax(0, 1fr); align-items: start; gap: 28px; }
