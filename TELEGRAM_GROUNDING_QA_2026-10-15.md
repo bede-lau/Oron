@@ -1,5 +1,7 @@
 # Live Telegram grounding QA — 15 October 2026
 
+Update: version 43 adds on-demand full-history Gmail search for ordinary chat and Telegram. The saved-capture limitation below describes version 39 and is superseded for those chat paths. See [the full Gmail history QA](GMAIL_HISTORY_QA_2026-10-15.md) for successful older/archived email checks, exact-citation verification and current bounds. Explicit selected-source chat still uses saved captures.
+
 The paired owner account sent real questions to Oron through Telegram. Gmail messages, a Notion page and a Google Drive document were independently read through their provider connectors before comparing the replies. Private message bodies, document URLs and screenshots are intentionally excluded from this public source report. The exact source links remain in the owner's Telegram and Oron conversation.
 
 ## Results after release 39
