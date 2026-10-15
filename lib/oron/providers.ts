@@ -44,6 +44,7 @@ const MAX_ITEMS = 20;
 const MAX_NOTION_BLOCK_PAGES = 10;
 const NOTION_ID_RE = /^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DRIVE_ID_RE = /^[A-Za-z0-9_-]{5,200}$/;
+const GOOGLE_QUOTA_REASONS = new Set(["dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded"]);
 
 function cleanText(value: string, limit: number): string {
   const clean = value
@@ -57,6 +58,16 @@ function plainObject(value: unknown): Data {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Data)
     : {};
+}
+
+/** Reads only Google's stable machine reason, never a provider-supplied message. */
+async function googleQuotaReason(response:Response,limit:number):Promise<string|undefined>{
+  const body=await boundedText(response,'Google',limit);
+  try{
+    const error=plainObject(plainObject(JSON.parse(body)).error);const rows=Array.isArray(error.errors)?error.errors:[];
+    for(const row of rows){const reason=plainObject(row).reason;if(typeof reason==='string'&&GOOGLE_QUOTA_REASONS.has(reason))return reason;}
+  }catch{}
+  return undefined;
 }
 
 function notionRichText(value: unknown): string {
@@ -226,6 +237,8 @@ abstract class ReadOnlyProvider {
         throw new ProviderApiError(this.provider, `${this.provider} token expired or was revoked. Reconnect the account.`, 401);
       }
       if (response.status === 403) {
+        const quotaReason=this.provider==='Google'?await googleQuotaReason(response,this.maxResponseBytes):undefined;
+        if(quotaReason)throw new ProviderApiError(this.provider,`${this.provider} rate limit reached. Retry later.`,403,retryAfter);
         throw new ProviderApiError(this.provider, `${this.provider} denied access. Check the connection permissions and sharing settings.`, 403, retryAfter);
       }
       if (response.status === 404) {

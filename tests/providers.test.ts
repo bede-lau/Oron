@@ -230,6 +230,24 @@ async function testFriendlyTokenErrorRedirectAndByteLimit(): Promise<void> {
   assert.match(sizeError.message, /size limit/);
 }
 
+async function testGoogleQuota403IsTransientWithoutExposingProviderBody(): Promise<void> {
+  for (const reason of ["dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded"]) {
+    const quota = new GoogleClient("token", {
+      fetcher: (async () => json({ error: { errors: [{ reason, message: "RAW PRIVATE PROVIDER DETAIL" }] } }, 403)) as typeof fetch,
+    });
+    const error = await expectReject(() => quota.listDrive(), ProviderApiError);
+    assert.equal(error.status, 403);
+    assert.match(error.message, /rate limit/i);
+    assert.ok(!error.message.includes("RAW PRIVATE PROVIDER DETAIL"));
+  }
+  const denied = new GoogleClient("token", {
+    fetcher: (async () => json({ error: { errors: [{ reason: "insufficientPermissions", message: "RAW PRIVATE PROVIDER DETAIL" }] } }, 403)) as typeof fetch,
+  });
+  const error = await expectReject(() => denied.listDrive(), ProviderApiError);
+  assert.match(error.message, /denied access/i);
+  assert.ok(!error.message.includes("RAW PRIVATE PROVIDER DETAIL"));
+}
+
 async function testNotionDatabaseFallbackReadsAllDataSourcesWithinBound(): Promise<void> {
   const databaseId = "ca14773d-b66b-4bb8-9137-bd744222d701";
   const firstDataSource = "11111111-1111-4111-8111-111111111111";
@@ -327,6 +345,7 @@ await testGmailInboxMetadataAndBase64UrlBody();
 await testDriveListAndPlaintextExport();
 await testGoogleDocsOnlyAndFixedDriveLink();
 await testFriendlyTokenErrorRedirectAndByteLimit();
+await testGoogleQuota403IsTransientWithoutExposingProviderBody();
 await testNotionDatabaseFallbackReadsAllDataSourcesWithinBound();
 await testNotionDatabaseFallbackDisclosesUnqueriedDataSourcesAndKeepsPermissionErrors();
 await testNotionDatabaseRowsDiscloseOmittedPropertiesAndTruncation();
