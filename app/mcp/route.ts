@@ -3,14 +3,16 @@ import {serviceOwner,serviceTick} from '@/lib/oron/service';
 import {getBriefStatus} from '@/lib/oron/scheduling';
 import {keyGet,runtime} from '@/lib/oron/store';
 import {getChatGPTUser} from '@/app/chatgpt-auth';
+import {onboardingTools,noArguments,runOnboardingTool} from '@/lib/oron/mcp-operations';
 
 export const dynamic='force-dynamic';
 const tools=[
+ ...onboardingTools,
  {name:'oron_status',description:'Read the private assistant delivery status, without reading source bodies.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'oron_run_updates',description:'Poll the owner bot, refresh selected saved sources and run due briefs and reminders once. No purchases or external form submissions.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 export async function POST(request:Request){
- let rpc:{jsonrpc?:string;method?:string;id?:string|number|null;params?:{name?:string;arguments?:Record<string,unknown>}}|undefined;
+ let rpc:{jsonrpc?:string;method?:string;id?:string|number|null;params?:{name?:string;arguments?:unknown}}|undefined;
  const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
  try{
   const body=await request.text();if(body.length>16000)throw new HttpError(413,'Request is too large.');
@@ -23,11 +25,11 @@ export async function POST(request:Request){
   else if(rpc.method==='tools/call'){
    const identity=await getChatGPTUser();
    const owner=identity?(await ownerUser(request)).userId:await serviceOwner();
-   if(rpc.params?.arguments&&Object.keys(rpc.params.arguments).length)throw new HttpError(400,'This tool accepts no arguments.');
+   if(['oron_status','oron_run_updates'].includes(rpc.params?.name??''))noArguments(rpc.params?.arguments);
    let data:unknown;
    if(rpc.params?.name==='oron_status')data={brief:await getBriefStatus(owner),lastTick:await keyGet('last-service-tick:'+owner),transport:runtime().SITE_OWNER_PRIVATE==='true'?'private-polling':'webhook'};
    else if(rpc.params?.name==='oron_run_updates')data=await serviceTick(owner);
-   else throw new HttpError(404,'Tool not found.');
+   else data=await runOnboardingTool(owner,rpc.params?.name??'',rpc.params?.arguments);
    result={content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,isError:false};
   }else return response({jsonrpc:'2.0',id:rpc.id??null,error:{code:-32601,message:'Method not found.'}});
   return response({jsonrpc:'2.0',id:rpc.id??null,result});
