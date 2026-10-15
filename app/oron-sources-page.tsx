@@ -394,7 +394,8 @@ export default function Sources({
                       ? `Synced ${formatTime(source.syncedAt || source.updatedAt!)}`
                       : "Not synced yet"}
                   </small>
-                  {(source.coverage || source.documentCount !== undefined || source.partial) && <small className="source-coverage">{source.documentCount !== undefined ? `${source.documentCount} items${source.coverage ? " · " : ""}` : ""}{source.coverage || ""}{source.partial ? " · Partial coverage" : ""}</small>}
+                  {(source.coverage || source.documentCount !== undefined || source.partial) && <small className="source-coverage">{source.documentCount !== undefined ? `${source.documentCount} saved items${source.coverage ? " · " : ""}` : ""}{source.coverage || ""}{source.partial ? " · Partial coverage" : ""}</small>}
+                  {source.provider === "gmail" && <small className="source-coverage">Chat can search older and archived Gmail on demand. Selected-source mode uses this saved capture only.</small>}
                   {source.syncError && <small className="source-warning">Saved copy kept. Latest refresh failed: {source.syncError}</small>}
                 </div>
                 <div className="row-actions">

@@ -2,6 +2,8 @@
 import type { ChatAttachment } from "./attachment-types";
 import { normalizePlainText } from "./format.ts";
 export type Conversation = { id: string; title: string; preview: string; messageCount: number; createdAt: number; updatedAt: number };
+/** Transient connection comparison; never copied into message details. */
+export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string};
 export type Message = { attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[]; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 type Cursor = { time: number; id: string };
@@ -112,7 +114,7 @@ export function conversationStore(database: D1Database) {
     const oldest = visible.at(-1);
     return { conversation, messages: visible.reverse().map(row => decode<Message>(row)), olderCursor: rows.length > count && oldest ? encodeCursor(oldest.created_at, oldest.id) : null };
   }
-  async function append(owner: string, id: string, prompt: string, reply: unknown, details: Record<string, unknown> = {}, attachments: ChatAttachment[] = []) {
+  async function append(owner: string, id: string, prompt: string, reply: unknown, details: Record<string, unknown> = {}, attachments: ChatAttachment[] = [], googleConnectionGuard?:GoogleConnectionGuard) {
     const now = Date.now();
     const userId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
@@ -120,6 +122,7 @@ export function conversationStore(database: D1Database) {
     const sourceRevisions = JSON.stringify(details.sourceRevisions || []);
     const memoryIds = JSON.stringify(details.memoryIds || []), wikiIds = JSON.stringify(details.wikiIds || []);
     // The same transaction that appends checks source existence, access, revision and expiry.
+    const connectionClause=googleConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
     const provenanceGuard = `AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
@@ -127,8 +130,8 @@ export function conversationStore(database: D1Database) {
       OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
       OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))`;
-    const provenanceBindings=[sourceRevisions,owner,Date.now(),memoryIds,owner,wikiIds,owner];
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))${connectionClause}`;
+    const provenanceBindings=[sourceRevisions,owner,Date.now(),memoryIds,owner,wikiIds,owner,...(googleConnectionGuard?[`settings:${owner}`,'$.'+googleConnectionGuard.field,googleConnectionGuard.value]:[])];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings);

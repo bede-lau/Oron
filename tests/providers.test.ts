@@ -192,6 +192,15 @@ async function testDriveListAndPlaintextExport(): Promise<void> {
   assert.equal(calls.length, 3);
 }
 
+async function testExplicitGmailSpamTrashScope():Promise<void>{
+  const queries=["in:anywhere old receipt","in:trash old receipt","-in:spam old receipt","old receipt"];
+  const {fetcher,calls}=mockFetcher(()=>json({messages:[]}));
+  const client=new GoogleClient("fixture-token",{fetcher});
+  for(const query of queries)await client.listGmail(query,8,{});
+  assert.deepEqual(calls.map(call=>call.url.searchParams.get("includeSpamTrash")),["true","true",null,null]);
+  assert.ok(calls.every(call=>!call.url.searchParams.has("labelIds")));
+}
+
 async function testGoogleDocsOnlyAndFixedDriveLink(): Promise<void> {
   const fileId = "file_id-123";
   let calls = 0;
@@ -342,6 +351,7 @@ await testNotionSearchAndBoundedBlockRead();
 await testNotionRejectsInvalidPageIdBeforeNetwork();
 await testConnectionChecksUseMetadataEndpointsOnly();
 await testGmailInboxMetadataAndBase64UrlBody();
+await testExplicitGmailSpamTrashScope();
 await testDriveListAndPlaintextExport();
 await testGoogleDocsOnlyAndFixedDriveLink();
 await testFriendlyTokenErrorRedirectAndByteLimit();
