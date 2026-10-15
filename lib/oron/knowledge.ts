@@ -103,6 +103,8 @@ const STOP_WORDS = new Set([
   "would",
   "you",
   "your",
+  "keep", "under", "words", "word", "cite", "citing", "link", "sources", "source",
+  "specific", "original", "document", "page", "file", "gmail", "notion", "drive",
 ]);
 function tokens(value: string): string[] {
   return value.toLocaleLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [];
@@ -119,10 +121,12 @@ function time(value: number | string | undefined): number {
 }
 
 type QueryMatcher = { terms: string[]; expression: RegExp };
+/** Shared content terms for document retrieval and excerpt ranking. */
+export function knowledgeQueryTerms(query: string): string[] {
+  return [...new Set(tokens(query).filter((token) => !STOP_WORDS.has(token)))];
+}
 function matcher(query: string): QueryMatcher | null {
-  const terms = [
-    ...new Set(tokens(query).filter((token) => !STOP_WORDS.has(token))),
-  ];
+  const terms = knowledgeQueryTerms(query);
   if (!terms.length) return null;
   return {
     terms,
@@ -228,14 +232,15 @@ export function rankKnowledgeRecords<T extends KnowledgeRecord>(
   records: T[],
   query: string,
   limit = 8,
+  allowFallback = true,
 ): T[] {
   const queryMatcher = matcher(query),
     lastSync = (record: KnowledgeRecord) =>
       time(record.syncedAt ?? record.updatedAt);
   if (!queryMatcher)
-    return [...records]
+    return allowFallback ? [...records]
       .sort((a, b) => lastSync(b) - lastSync(a))
-      .slice(0, limit);
+      .slice(0, limit) : [];
   const documents = records.map((record) => {
     const title = (record.title ?? "").toLocaleLowerCase(),
       content = (record.content ?? "").toLocaleLowerCase();
@@ -293,9 +298,9 @@ export function rankKnowledgeRecords<T extends KnowledgeRecord>(
     .map((item) => item.record);
   return relevant.length
     ? relevant
-    : [...records]
+    : allowFallback ? [...records]
         .sort((a, b) => lastSync(b) - lastSync(a))
-        .slice(0, Math.min(limit, 4));
+        .slice(0, Math.min(limit, 4)) : [];
 }
 /** A denial or expired task capture can never be used as saved evidence. */
 export function isSourceEligible(
