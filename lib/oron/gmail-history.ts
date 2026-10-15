@@ -69,22 +69,59 @@ export function shouldSearchGmailHistory(question:string){
  return /\b(?:flight|boarding|itinerary|receipt|invoice|booking|reservation|confirmation|order|shipment|tracking)\b/.test(value);
 }
 
-function allowsSpamOrTrash(question:string){return /\b(?:spam|trash|bin|deleted mail|deleted email)\b/i.test(question);}
+function allowsSpamOrTrash(question:string){
+ const value=question.toLowerCase();
+ if(/\b(?:without|excluding|exclude|no|not)\b[^.!?]{0,24}\b(?:spam|trash|bin|deleted mail|deleted email)\b/.test(value))return false;
+ return /\b(?:spam|trash|bin|deleted mail|deleted email)\b/.test(value);
+}
 
 function validQuery(value:unknown,question:string){
  if(typeof value!=='string')return null;
  const query=value.trim().replace(/\s+/g,' ');
  if(!query||query.length>200||/[\r\n\0]/.test(query))return null;
  // Gmail otherwise searches All Mail. Do not widen into spam/trash unless asked.
- if(/\bin:anywhere\b/i.test(query)&&!allowsSpamOrTrash(question))return null;
+ if(/(?:^|[\s({])in:(?:anywhere|spam|trash)\b/i.test(query)&&!allowsSpamOrTrash(question))return null;
  return query;
 }
 
+const FALLBACK_FILLER=new Set([
+ 'full','history','search','older','old','message','messages','mail','email','emails','gmail','inbox','find','show','look','lookup','up','invitation','invite',
+ 'top','story','stories','sent','send','dated','date','dates','exact','keep','under','word','words','cite','citing','link','links',
+ 'opening','hours','hour','venue','level','give','gives','what','where','when','which','who','how','does','did','was','were','the',
+ 'my','your','our','from','and','with','for','that','this','it','in','on','at','of','to','a','an','without','excluding','exclude','no','not',
+]);
+const MONTHS:Record<string,number>={january:0,february:1,march:2,april:3,may:4,june:5,july:6,august:7,september:8,october:9,november:10,december:11};
+
+function dateRange(question:string){
+ const named=/\b(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})\b/i.exec(question);
+ const iso=/\b(\d{4})-(\d{2})-(\d{2})\b/.exec(question);
+ const match=named??iso;
+ if(!match)return '';
+ // An event date is not necessarily the email's date. Only bound a search when
+ // the sentence explicitly connects it to a message or newsletter header.
+ const clause=question.slice(Math.max(question.lastIndexOf('.',match.index),question.lastIndexOf('?',match.index),question.lastIndexOf('!',match.index))+1,match.index);
+ if(!/\b(?:e-?mail|mail|newsletter|message|invitation|invite)\b[^.!?]{0,80}\b(?:dated|sent|received)(?:\s+on)?\s*$/i.test(clause))return '';
+ let year:number,month:number,day:number;
+ if(named){day=Number(named[1]);month=MONTHS[named[2].toLowerCase()];year=Number(named[3]);}
+ else if(iso){year=Number(iso[1]);month=Number(iso[2])-1;day=Number(iso[3]);}
+ else return '';
+ const exact=new Date(Date.UTC(year,month,day));
+ if(exact.getUTCFullYear()!==year||exact.getUTCMonth()!==month||exact.getUTCDate()!==day)return '';
+ // Gmail's date filters use Pacific-time midnights. The adjacent UTC day keeps
+ // an explicitly requested date bounded while accommodating received-time zones.
+ const before=new Date(exact.getTime()+86_400_000),after=new Date(exact.getTime()-86_400_000);
+ const format=(value:Date)=>`${value.getUTCFullYear()}/${String(value.getUTCMonth()+1).padStart(2,'0')}/${String(value.getUTCDate()).padStart(2,'0')}`;
+ return `after:${format(after)} before:${format(before)}`;
+}
+
 function fallbackQuery(question:string){
- const terms=knowledgeQueryTerms(question).filter(term=>!['full','history','search','older','old','message','messages','mail'].includes(term)).slice(0,10);
+ // Keep the first sentence: later sentences usually specify response format,
+ // rather than evidence to retrieve ("under 50 words", "cite the email").
+ const evidenceClause=question.split(/[.!?](?:\s|$)/,1)[0]||question;
+ const terms=knowledgeQueryTerms(evidenceClause).filter(term=>!FALLBACK_FILLER.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
  if(!terms.length)return null;
- const scope=/\b(?:spam|trash|bin|deleted mail|deleted email)\b/i.test(question)?'in:anywhere ':'';
- return validQuery(scope+terms.join(' '),question);
+ const scope=allowsSpamOrTrash(question)?'in:anywhere ':'';
+ return validQuery([scope.trim(),terms.join(' '),dateRange(question)].filter(Boolean).join(' '),question);
 }
 
 function plannerText(data:Data){
@@ -98,10 +135,10 @@ async function modelQueries(question:string):Promise<string[]>{
  let response:Response;
  try{
   response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({
-   model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',store:false,max_output_tokens:320,
-   instructions:'Turn this private user question into one or two narrow Gmail search queries. Return JSON only: {"queries":["..."]}. Use only the question, never invent names, senders, dates, or mailbox facts. Prefer subject/sender/topic/date terms actually stated. Do not use in:inbox or a date range unless the user explicitly asks. Gmail already excludes spam and trash; use in:anywhere only if the user explicitly asks to include spam, trash, bin, or deleted mail. If the question lacks a searchable topic, return an empty array.',
-   input:question,text:{format:{type:'json_schema',name:'gmail_queries',strict:true,schema:{type:'object',additionalProperties:false,required:['queries'],properties:{queries:{type:'array',maxItems:MAX_QUERIES,items:{type:'string',maxLength:200}}}}}}
-  }),signal:AbortSignal.timeout(5_000)});
+   model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',store:false,max_output_tokens:512,reasoning:{effort:'low'},
+   instructions:'Turn this private user question into one narrow Gmail search query. Return JSON only: {"queries":["..."]}. Use only the question, never invent names, senders, dates, or mailbox facts. Prefer subject/sender/topic/date terms actually stated. Do not use in:inbox or a date range unless the user explicitly asks. Gmail already excludes spam and trash; use in:anywhere only if the user explicitly asks to include spam, trash, bin, or deleted mail. If the question lacks a searchable topic, return an empty array.',
+   input:question,text:{format:{type:'json_schema',name:'gmail_queries',strict:true,schema:{type:'object',additionalProperties:false,required:['queries'],properties:{queries:{type:'array',maxItems:1,items:{type:'string',maxLength:200}}}}}}
+  }),signal:AbortSignal.timeout(8_000)});
   if(!response.ok)return [];
   const parsed=JSON.parse(plannerText(await response.json() as Data));
   return Array.isArray(parsed.queries)?parsed.queries.filter((query:unknown)=>validQuery(query,question)).slice(0,MAX_QUERIES):[];
@@ -181,8 +218,12 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  if(!connection.guard.value)return unavailable(sourceId,'Gmail is not connected. Reconnect Google and try again.');
  const planned=options.query?[options.query]:await (options.planner??modelQueries)(question);
  if(now()-started>=SEARCH_TIMEOUT_MS)return unavailable(sourceId,'Gmail search timed out. Try again shortly.');
- const queries=[...new Set(planned.map(query=>validQuery(query,question)).filter((query):query is string=>Boolean(query)))].slice(0,MAX_QUERIES);
- if(!queries.length){const fallback=fallbackQuery(question);if(fallback)queries.push(fallback);}
+ const explicitQuery=options.query!==undefined;
+ const preferred=planned.map(query=>validQuery(query,question)).find((query):query is string=>Boolean(query));
+ const fallback=explicitQuery?null:fallbackQuery(question);
+ // A planner result gets one precise attempt. If it misses, a deterministic
+ // lexical/date query gets the only fallback attempt; neither widens a hit.
+ const queries=[...new Set([preferred??fallback,...(!explicitQuery&&preferred&&fallback&&preferred!==fallback?[fallback]:[])].filter((query):query is string=>Boolean(query)))].slice(0,MAX_QUERIES);
  if(!queries.length)return {status:'skipped',documents:[],sourceId,coverage:'Tell Oron a sender, subject, date, or topic to search your full Gmail history.'};
  const abort=new AbortController();
  const providerFetcher:typeof fetch=(async(input:RequestInfo|URL,init:RequestInit={})=>{

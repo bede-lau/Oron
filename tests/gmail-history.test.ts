@@ -74,10 +74,28 @@ test('requires an owned eligible Gmail anchor before reading and rejects source 
  await assert.rejects(assertGmailHistoryConnection('owner',result),/connection changed/);
 });
 
-test('uses at most one fallback query after no result and reports provider failures as unavailable',async t=>{
+test('uses a topic-and-date fallback after an empty planner result or wrong valid planner result',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();const emptyQueries:string[]=[];
+ const empty=await searchGmailHistory('owner','Search my Gmail history: what was in the Daily Digest email dated 29 December 2025? Keep it under 50 words and cite the exact email.',[source],{planner:async()=>[],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{emptyQueries.push(query);return [];}})});
+ assert.equal(empty.status,'searched');assert.deepEqual(emptyQueries,['daily digest after:2025/12/28 before:2025/12/30']);assert.equal(empty.documents.length,0);
+ const wrongQueries:string[]=[];
+ const found=await searchGmailHistory('owner','From my Gmail, find the Home Living Exhibition invitation sent on 20 February 2024. What dates and opening hours does it give?',[source],{planner:async()=>['subject:wrong'],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{wrongQueries.push(query);return query==='subject:wrong'?[]:[gmail('fallback','Home Living Exhibition','Opening hours')];}})});
+ assert.deepEqual(wrongQueries,['subject:wrong','home living exhibition after:2024/02/19 before:2024/02/21']);assert.equal(found.documents[0].title,'Home Living Exhibition');
+ const eventQueries:string[]=[];
+ await searchGmailHistory('owner','Find my flight confirmation for 20 February 2024',[source],{planner:async()=>[],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{eventQueries.push(query);return [];}})});
+ assert.deepEqual(eventQueries,['flight confirmation']);
+});
+
+test('rejects unrequested spam/trash expansion, preserves an explicit caller query, and reports provider failures as unavailable',async t=>{
  const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();const queries:string[]=[];
- const none=await searchGmailHistory('owner','Find my hotel invoice',[source],{planner:async()=>['hotel invoice','invoice'],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return [];}})});
- assert.equal(none.status,'searched');assert.deepEqual(queries,['hotel invoice','invoice']);assert.equal(none.documents.length,0);
+ const scoped=await searchGmailHistory('owner','Find my hotel invoice',[source],{planner:async()=>['(in:spam hotel invoice)'],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return [];}})});
+ assert.equal(scoped.status,'searched');assert.deepEqual(queries,['hotel invoice']);
+ const excludedQueries:string[]=[];
+ await searchGmailHistory('owner','Find my hotel invoice without spam and trash',[source],{planner:async()=>['in:anywhere hotel invoice'],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{excludedQueries.push(query);return [];}})});
+ assert.deepEqual(excludedQueries,['hotel invoice']);
+ const explicitQueries:string[]=[];
+ await searchGmailHistory('owner','Find my hotel invoice',[source],{query:'subject:(hotel invoice)',getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{explicitQueries.push(query);return [];}})});
+ assert.deepEqual(explicitQueries,['subject:(hotel invoice)']);
  const failure=await searchGmailHistory('owner','Find my hotel invoice',[source],{planner:async()=>['hotel invoice'],getToken:async()=> 'token',createClient:()=>({listGmail:async()=>{throw new Error('network');}})});
  assert.equal(failure.status,'unavailable');assert.equal(failure.documents.length,0);
 });
