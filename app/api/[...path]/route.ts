@@ -19,6 +19,7 @@ import {learningStore} from '@/lib/oron/learning';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {aggregateMetrics} from '@/lib/oron/metrics';
+import {searchGmailHistory,assertGmailHistoryConnection} from '@/lib/oron/gmail-history';
 function sourceMetadata(source:Record<string,unknown>){const metadata={...source};delete metadata.content;delete metadata.captureKey;return metadata;}
 function json(data:unknown,status=200,serverTiming?:number){const headers=new Headers({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});if(serverTiming!==undefined)headers.set('Server-Timing',`state;dur=${serverTiming.toFixed(1)}`);return Response.json(data,{status,headers});}
 const MAX_CHAT_MULTIPART_BYTES=MAX_CHAT_ATTACHMENT_TOTAL_BYTES+256*1024;
@@ -41,6 +42,13 @@ async function handle(request:Request){
    if(path[1]==='tick')return json(await serviceTick(owner));
    if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
    if(path[1]==='telegram-status')return json(await webhookStatus(owner));
+   if(path[1]==='gmail-search'){
+    const body=await jsonBody(request);
+    if(typeof body.question!=='string'||!body.question.trim()||body.question.length>12000||body.query!==undefined&&(typeof body.query!=='string'||!body.query.trim()||body.query.length>200))throw new HttpError(400,'Provide a Gmail question and an optional search query.');
+    const result=await searchGmailHistory(owner,body.question,await list(owner,'source',200),{query:body.query});
+    await assertGmailHistoryConnection(owner,result);
+    return json({status:result.status,query:result.query,coverage:result.coverage,messages:result.documents.map(document=>({id:document.id,title:document.title,url:document.url,partial:document.partial}))});
+   }
    if(path[1]==='scheduler'){const b=await jsonBody(request);if(typeof b.automationId!=='string'||!b.automationId||b.automationId.length>200)throw new HttpError(400,'Choose the verified schedule.');await markSchedulerConnected(owner,b.automationId);return json({ok:true});}
    if(path[1]==='state')return json({brief:await getBriefStatus(owner),vault:await vaultStore(db()).export(owner),sources:(await list(owner,'source',200)).map(sourceMetadata)});
    if(path[1]==='vault'){
