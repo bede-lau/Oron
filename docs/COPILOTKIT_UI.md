@@ -18,9 +18,9 @@ The owner's supplied WhatsApp export informed aggregate writing-style guidance: 
 
 ## Verification
 
-Local browser checks confirmed the real SDK components load after hydration, prompt choices fill and focus without sending, Enter submits the controlled text, Shift+Enter keeps a newline, and failed requests restore the draft. File-only sends preserve the existing attachment transport; reading file content is checked separately against the deployed provider. Strict source selection and answer refinement remain connected to the existing request path. The mobile conversation drawer closes with Escape and restores focus.
+Local browser checks confirmed the real SDK components load after hydration, prompt choices fill and focus without sending, Enter submits the controlled text, Shift+Enter keeps a newline, and failed requests restore the draft. File-only sends preserve the existing attachment transport. Live acceptance caught a separate provider parsing failure for plain-text file data: supported text, Markdown, CSV and JSON uploads now become explicit untrusted text evidence, capped at 24,000 Unicode code points per file with visible truncation metadata. Image, PDF and Office binary paths are unchanged. Strict source selection and answer refinement remain connected to the existing request path. The mobile conversation drawer closes with Escape and restores focus.
 
-The focused agent-context, conversation and Gmail-history suites passed 31 cases. TypeScript passed. Desktop, 390px mobile, 706px compact and dark-theme views were inspected; a shrinking prompt-grid width was corrected and no horizontal overflow was observed. Independent reviewers checked the composer bridge and the final visual correction. Assistive-technology and forced-colors testing were not performed.
+The focused agent-context, conversation, Gmail-history and model-attachment suites passed 35 cases. TypeScript passed. Desktop, 390px mobile, 706px compact and dark-theme views were inspected; a shrinking prompt-grid width was corrected and no horizontal overflow was observed. Independent reviewers checked the composer bridge and the final visual correction. Assistive-technology and forced-colors testing were not performed.
 
 ## References
 
