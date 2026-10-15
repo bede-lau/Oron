@@ -30,7 +30,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const startedAt=Date.now();
  const [allMemories,sources,thread,allWiki,prior]=await Promise.all([list(owner,'memory',50),list(owner,'source',200),chats.messages(owner,conversation.id,null,16),list(owner,'wiki-page',50),message.trim()?chats.search(owner,message.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8}):Promise.resolve({matches:[]})]);
  const scoped=scopeKnowledgeContext({sources,memories:allMemories,wiki:allWiki,history:[...(thread?.messages||[]),...prior.matches.map(x=>x.message)],sourceIds});
- const mailboxOnly=sourceIds===undefined&&/\b(?:gmail|e-?mail|inbox|mailbox)\b/i.test(message)&&!/\b(?:from|using|check|search|and|with|compare)\s+(?:my\s+|the\s+)?(?:notion|(?:google\s+)?drive|obsidian|calendar|github|wiki)\b/i.test(message);
+ const mailboxOnly=sourceIds===undefined&&/\b(?:gmail|e-?mails?|inbox|mailbox)\b/i.test(message)&&!/\b(?:from|using|check|search|and|with|compare)\s+(?:my\s+|the\s+)?(?:notion|(?:google\s+)?drive|obsidian|calendar|github|wiki)\b/i.test(message);
  const memories=mailboxOnly?[]:scoped.memories;const wiki=mailboxOnly?[]:scoped.wiki;
  const allowedHistory=new Set(scoped.history.filter(m=>sourceIds===undefined||!m.attachments?.length).map(m=>m.id));
  const history=mailboxOnly?[]:(thread?.messages||[]).filter(m=>allowedHistory.has(m.id));
