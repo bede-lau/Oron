@@ -1,13 +1,11 @@
 "use client";
-import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { isSourceEligible } from "@/lib/oron/knowledge";
-import { Archive, ArrowDown, BookOpen, CalendarDays, Check, CircleAlert, Clock3, FilePenLine, FileText, GitBranch, Globe2, Lightbulb, ImagePlus, MessageCircle, MoreHorizontal, PanelLeft, Plus, RefreshCw, Search, Send, Settings2, ShieldCheck, ShoppingBag, Sun, Trash2, X } from "lucide-react";
-import { FormEvent, ClipboardEvent, lazy, Suspense, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Archive, ArrowDown, BookOpen, CalendarDays, Check, CircleAlert, Clock3, FilePenLine, FileText, GitBranch, Globe2, Lightbulb, ImagePlus, MessageCircle, MoreHorizontal, PanelLeft, Plus, RefreshCw, Search, Settings2, ShieldCheck, ShoppingBag, Sun, Trash2, X } from "lucide-react";
+import { ClipboardEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePageMotion } from "./oron-motion";
-import { PageIllustration, ConfirmProvider, useConfirm } from "./oron-ui";
+import { ConfirmProvider, useConfirm } from "./oron-ui";
 import { OronMark, OronAvatar } from "@/components/oron/marks";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Message as ChatMessage, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
@@ -16,7 +14,7 @@ import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, Attach
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverTrigger, PopoverPopup } from "@/components/ui/popover";
 import { Command, CommandInput, CommandList, CommandEmpty, CommandItem } from "@/components/ui/command";
-import { InputGroup } from "@/components/ui/input-group";
+import { OronCopilotComposer } from "@/components/oron/copilot-composer";
 import { SidebarProvider, Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuItem, SidebarMenuButton } from "@/components/ui/sidebar";
 import { Alert, AlertDescription, AlertAction } from "@/components/ui/alert";
 import {
@@ -796,9 +794,8 @@ function Chat({
     } catch (e) { onError(e instanceof Error ? e.message : "Earlier messages could not be loaded."); }
     finally { setOlderBusy(false); }
   };
-  const send = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const value = message.trim();
+  const send = async (submittedText: string) => {
+    const value = submittedText.trim();
     const files = pendingAttachmentsRef.current;
     const draftKey = state.activeConversationId || "landing";
     if ((!value && !files.length) || sending || conversationBusy || olderBusy) return;
@@ -848,13 +845,6 @@ function Chat({
       updateAttachments(restoredAttachments);
       if (!optimistic) setTimeout(() => composerRef.current?.focus(), 0);
     } finally { setSending(false); }
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      void send();
-    }
   };
 
   const applySuggestion = (text: string) => {
@@ -931,7 +921,7 @@ function Chat({
           {item.role !== "user" && reply && <>
             <AgentSourceCards sources={reply.sources || []} />
             <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
-              <span className="agent-answer-target">{selectedAnswer?.messageId === item.id ? "Selected text" : "This answer"}</span>
+              {selectedAnswer?.messageId === item.id && <span className="agent-answer-target">Selected text</span>}
               <AgentAnswerActions onRefine={() => prepareAnswerFollowUp(item.id, reply, "refine")} onShorten={() => prepareAnswerFollowUp(item.id, reply, "shorten")} onCopy={() => void copyAnswer(item.id, reply)} />
             </div>
           </>}
@@ -1043,8 +1033,7 @@ function Chat({
             {state.olderCursor && <Button variant="outline" size="sm" className="chat-load-earlier" onClick={() => void loadMessages()} disabled={olderBusy || sending}>{olderBusy ? "Loading…" : "Load earlier messages"}</Button>}
             {empty && !conversationBusy && (
               <div className="empty-chat">
-                <div className="empty-chat-heading"><div><h2>What’s on your mind{state.user.name ? `, ${state.user.name.split(" ")[0]}` : ""}?</h2>
-                <p>Find clarity, make a plan, or bring a few ideas together.</p></div><PageIllustration page="chat" /></div>
+                <div className="empty-chat-heading"><OronAvatar /><h2>What’s the move{state.user.name ? `, ${state.user.name.split(" ")[0]}` : ""}?</h2></div>
                 <AgentPromptCards items={starterPrompts.slice(0, 4).map(({ label, preview, prompt, icon: Icon }) => ({
                   label,
                   description: preview,
@@ -1053,9 +1042,8 @@ function Chat({
                 }))} />
                 <div className="chat-context">
                   <Popover open={promptSearchOpen} onOpenChange={setPromptSearchOpen}><PopoverTrigger render={<Button variant="ghost" size="sm" />}><Search aria-hidden="true" />Find a prompt</PopoverTrigger><PopoverPopup className="w-80 p-0"><Command items={starterPrompts.map(item => item.label)}><CommandInput aria-label="Search starting prompts" placeholder="Find a starting point…" /><CommandEmpty>No matching prompts.</CommandEmpty><CommandList>{(label: string) => <CommandItem key={label} value={label} onClick={() => { const item = starterPrompts.find(item => item.label === label); if (item) applySuggestion(item.prompt); setPromptSearchOpen(false); }}>{label}</CommandItem>}</CommandList></Command></PopoverPopup></Popover>
-                  <span>Make it personal</span>
-                  <Button variant="ghost" size="default" onClick={() => onNavigate("sources")}><Archive size={15} aria-hidden="true" />{state.sources.length ? `${state.sources.length} connected sources` : "Add your first source"}</Button>
-                  <Button variant="ghost" size="default" onClick={() => onNavigate("memory")}><BookOpen size={15} aria-hidden="true" />{state.memories.length ? `${state.memories.length} saved memories` : "Tell Oron about you"}</Button>
+                  <Button variant="ghost" size="default" onClick={() => onNavigate("sources")}><Archive size={15} aria-hidden="true" />{state.sources.length ? `${state.sources.length} connected ${state.sources.length === 1 ? "source" : "sources"}` : "Add your first source"}</Button>
+                  <Button variant="ghost" size="default" onClick={() => onNavigate("memory")}><BookOpen size={15} aria-hidden="true" />{state.memories.length ? `${state.memories.length} saved ${state.memories.length === 1 ? "memory" : "memories"}` : "Tell Oron about you"}</Button>
                 </div>
               </div>
             )}
@@ -1093,7 +1081,10 @@ function Chat({
           </> : undefined}
           controls={<p className="composer-caption">{strictSources ? <span className="composer-scope-status">Selected sources only · {sourceIds.length} {sourceIds.length === 1 ? "source" : "sources"}</span> : pendingAttachments.length > 0 ? <span className="composer-scope-status">{pendingAttachments.length} {pendingAttachments.length === 1 ? "attachment" : "attachments"} ready to send</span> : null}<span className="composer-keyboard-help"><kbd>Enter</kbd> send · <kbd>Shift</kbd> + <kbd>Enter</kbd> newline</span></p>}
         >
-        <Form onSubmit={send} aria-busy={sending}><InputGroup className="composer">
+        <OronCopilotComposer value={message} onChange={setMessage} onSend={send}
+          onPaste={pasteAttachments} textareaRef={composerRef}
+          busy={sending || conversationBusy || olderBusy} hasAttachments={pendingAttachments.length > 0}
+          addControl={
           <Popover open={attachmentMenuOpen} onOpenChange={setAttachmentMenuOpen}>
             <PopoverTrigger render={<Button variant="ghost" size="icon" />} className="composer-source-control" title="Add files or choose context" aria-label={`Add files or choose context${strictSources ? "; strict source mode on" : ""}`} disabled={sending || conversationBusy || olderBusy}><Plus size={20} aria-hidden="true" /></PopoverTrigger>
             <PopoverPopup side="top" align="start" className="composer-add-menu source-popover">
@@ -1120,32 +1111,8 @@ function Chat({
               </> : <div className="source-selection-empty"><p>No saved sources are connected. Files attached now remain available as task input.</p></div>}
               <Button variant="ghost" type="button" className="composer-manage-sources" onClick={() => { setAttachmentMenuOpen(false); onNavigate("sources"); }}><Archive aria-hidden="true" />{state.sources.length ? "Manage sources" : "Connect a source"}</Button>
             </PopoverPopup>
-          </Popover>
-          <div className="composer-field">
-          <Textarea unstyled
-            ref={composerRef}
-            aria-label="Message Oron"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={onKeyDown}
-            onPaste={pasteAttachments}
-            placeholder="Message Oron…"
-            readOnly={sending || conversationBusy}
-            aria-describedby="composer-help"
-          />
-          </div>
-          <div className="composer-actions">
-            <Button variant="default" size="default"
-              className="send-button"
-              type="submit"
-              disabled={(!message.trim() && !pendingAttachments.length) || sending || conversationBusy || olderBusy}
-              aria-label={sending ? "Sending message" : "Send message"}
-              title={sending ? "Sending message" : "Send message"}
-            >
-              {sending ? <Spinner /> : <Send size={20} aria-hidden="true" />}
-            </Button>
-          </div>
-        </InputGroup></Form>
+          </Popover>}
+        />
         </AgentComposerFrame>
         <span className="visually-hidden" id="composer-help">Enter to send. Paste images or files here, or use the plus button to add them.</span>
       </div>

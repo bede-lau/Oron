@@ -11,16 +11,15 @@ export function AgentAnswerActions({ onRefine, onShorten, onCopy }: AgentAnswerA
   return (
     <div className="agent-answer-actions" role="group" aria-label="Answer actions">
       <div className="agent-answer-actions__bar">
-      <button className="agent-answer-actions__button" type="button" aria-label="Refine" title="Refine this text" onClick={onRefine}>
+        <button className="agent-answer-actions__button" type="button" aria-label="Refine answer" title="Refine this text" onClick={onRefine}>
           <Sparkles aria-hidden="true" />
           <span>Refine</span>
         </button>
-      <button className="agent-answer-actions__button" type="button" aria-label="Shorten" title="Shorten this text" onClick={onShorten}>
+        <button className="agent-answer-actions__button" type="button" aria-label="Shorten answer" title="Shorten this text" onClick={onShorten}>
           <Minimize2 aria-hidden="true" />
           <span>Shorten</span>
         </button>
-        <span className="agent-answer-actions__divider" aria-hidden="true" />
-      <button className="agent-answer-actions__button" type="button" aria-label="Copy" title="Copy this text" onClick={onCopy}>
+        <button className="agent-answer-actions__button" type="button" aria-label="Copy answer" title="Copy this text" onClick={onCopy}>
           <Copy aria-hidden="true" />
           <span>Copy</span>
         </button>

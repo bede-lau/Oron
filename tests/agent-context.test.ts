@@ -6,6 +6,7 @@ import {registerHooks} from 'node:module';
 const environment:Data={OPENAI_API_KEY:'fixture-key'};(globalThis as unknown as Data).__oronAgentTestEnv=environment;
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-agent-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-agent-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-agent-test:env')return {format:'module',source:'export const env=globalThis.__oronAgentTestEnv;',shortCircuit:true};if(url==='oron-agent-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
 const {ask,compileWiki,draftForm}=await import('../lib/oron/agent.ts');
+const {ORON_PERSONA}=await import('../lib/oron/persona.ts');
 const {conversationStore}=await import('../lib/oron/conversations.ts');
 const {saveChatAttachments,drainChatAttachmentCleanups}=await import('../lib/oron/attachments.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
@@ -32,7 +33,7 @@ test('actual ask searches older archived Gmail beyond saved import bounds and ci
   if(target.hostname==='api.openai.com'){
    const body=JSON.parse(String(init?.body));modelCalls++;
    if(body.text?.format?.name==='gmail_queries')return modelResponse({queries:['Home Expo after:2024/02/01 before:2024/03/01']});
-   const reference=JSON.parse(body.input[0].content);assert.equal(reference.gmailSearch.status,'searched');assert.match(JSON.stringify(reference.sources),/11am–9pm/);assert.ok(!JSON.stringify(reference.sources).includes('SAVED_CAPTURE_MUST_NOT_REPLACE_LIVE_EVIDENCE'));assert.equal(reference.sources[0].url,'https://mail.google.com/mail/u/0/#all/18deadbeef');assert.equal(body.tools,undefined);assert.match(body.instructions,/occasional dry humour/);
+   const reference=JSON.parse(body.input[0].content);assert.equal(reference.gmailSearch.status,'searched');assert.match(JSON.stringify(reference.sources),/11am–9pm/);assert.ok(!JSON.stringify(reference.sources).includes('SAVED_CAPTURE_MUST_NOT_REPLACE_LIVE_EVIDENCE'));assert.equal(reference.sources[0].url,'https://mail.google.com/mail/u/0/#all/18deadbeef');assert.equal(body.tools,undefined);assert.ok(body.instructions.includes(ORON_PERSONA),'Private synthesis receives the current configured voice');
    return modelResponse({...reply,summary:'11am–9pm.',sources:[{title:'Home Expo invitation',url:reference.sources[0].url}]});
   }
   assert.equal(target.hostname,'gmail.googleapis.com');gmailCalls++;assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer fixture-google-only');
