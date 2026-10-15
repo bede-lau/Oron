@@ -1,4 +1,4 @@
-import {NotionClient,GoogleClient,type SourceDocument} from './providers';
+import {NotionClient,GoogleClient,ProviderApiError,type SourceDocument} from './providers';
 import {googleToken} from './google';
 import {GitHubClient,validateRepo} from './github';
 import {get,list,put,remove,settings,saveSettings,seal,unseal,capture,deleteCaptures,db,runtime,keyGet,keySet,type Data} from './store';
@@ -45,8 +45,22 @@ export async function readSelectedSource(provider:string,selection:SourceSelecti
  if(provider==='gmail')return {documents:await new GoogleClient(token).listGmail(selection.query??'',selection.limit,selection),coverage:`Up to ${selection.limit} matching messages, paginated; plaintext MIME bodies and snippets, no attachments.`};
  if(provider==='drive'){
   const client=new GoogleClient(token);const files=await client.listDrive(selection.limit,selection);const documents:SourceDocument[]=[];
-  for(const file of files){const doc=await client.readDrive(String(file.metadata.fileId));doc.metadata.partial=!!file.metadata.partial||!!doc.metadata.truncated;documents.push(doc);}
-  return {documents,coverage:`Up to ${selection.limit} text files in the selected folder (direct children) and types; Google Docs exports and text files. Binary files excluded.`};
+  let skipped=0;
+  for(const file of files){
+   try{
+    const doc=await client.readDrive(String(file.metadata.fileId));doc.metadata.partial=!!file.metadata.partial||!!doc.metadata.truncated;documents.push(doc);
+   }catch(error){
+    // A listing can become stale between list and read. Only the known per-file
+    // representation limits are safe to omit; authorization loss still revokes
+    // the complete Google connection through syncSource's normal lifecycle path.
+    if(isSkippableDriveDocumentError(error)){skipped++;continue;}
+    throw error;
+   }
+  }
+  if(!documents.length)throw new ProviderApiError('Google','No readable Drive files could be imported from the selected scope.',415);
+  if(skipped)for(const document of documents)document.metadata.partial=true;
+  const skippedCoverage=skipped?` ${skipped} listed file${skipped===1?' was':'s were'} skipped because it could not be exported as bounded plaintext.`:'';
+  return {documents,coverage:`Up to ${selection.limit} text files in the selected folder (direct children) and types; Google Docs exports and text files. Binary files excluded.${skippedCoverage}`};
  }
  if(provider==='calendar')return {documents:await new GoogleClient(token).listCalendarEvents(selection),coverage:`Up to ${selection.limit} events in the selected time range; expanded recurring events, cancelled events excluded.`};
  if(provider==='github'){
@@ -68,11 +82,16 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  const current=await get(owner,'source',source.id);if(!current)throw new HttpError(404,'Source was deleted during refresh.');
  if(Number(current.revision||0)!==Number(source.revision||0))throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');
  const captureKey=await capture(owner,source.id,content);const revision=Number(current.revision||0)+1;
- const updated={...current,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:documents.map(d=>({id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata:d.metadata})),commit:documents[0]?.metadata.commit??null};
+ const title=current.provider==='notion'&&current.title==='Notion page'&&documents[0]?.title?documents[0].title.slice(0,160):current.title;
+ const updated={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:documents.map(d=>({id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata:d.metadata})),commit:documents[0]?.metadata.commit??null};
  const clean:Data={...updated};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
  const saved=await db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?").bind(JSON.stringify(clean),syncedAt,owner,source.id,Number(current.revision||0)).run();
  if(!saved.meta.changes){if(captureKey)await runtime().BUCKET?.delete(captureKey);throw new HttpError(409,'Source was deleted or access changed during refresh.');}
  return {...updated,updatedAt:syncedAt};
+}
+
+function isSkippableDriveDocumentError(error:unknown):boolean {
+ return error instanceof ProviderApiError&&error.provider==='Google'&&(error.status===415||/response exceeded the configured size limit\.$/i.test(error.message));
 }
 export async function syncSource(owner:string,id:string){
  const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');if(source.provider==='note')return source;

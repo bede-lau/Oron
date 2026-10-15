@@ -42,6 +42,16 @@ test('a capture write racing source deletion is cleaned and cannot recreate the 
  await assert.rejects(saveSourceDocuments('owner',{id:'src',revision:1},[{id:'d',title:'Doc',url:'https://www.notion.so/',content:'new',updatedAt:null,metadata:{}}],'coverage'),/deleted or access changed/);assert.equal(get('src'),null);assert.equal(captures.size,0);
 });
 
+test('a default Notion source title becomes the imported page title without overwriting a custom title',async t=>{
+ const {insert,get}=fixture(t);const document={id:'notion:page',title:'Python Notes',url:'https://www.notion.so/page',content:'Notes',updatedAt:null,metadata:{}};
+ insert('default-title','source',{provider:'notion',title:'Notion page',status:'syncing',revision:0,content:''});
+ insert('custom-title','source',{provider:'notion',title:'My curated notes',status:'syncing',revision:0,content:''});
+ await saveSourceDocuments('owner',{id:'default-title',revision:0},[document],'coverage');
+ await saveSourceDocuments('owner',{id:'custom-title',revision:0},[document],'coverage');
+ assert.equal(get('default-title').title,'Python Notes');
+ assert.equal(get('custom-title').title,'My curated notes');
+});
+
 test('vault reference imports update content and revision idempotently without duplicating sources',async t=>{
  const {sqlite}=fixture(t);const one=await createSource('owner',{provider:'manual',reference:'vault:notes/one.md',title:'One',content:'First'});const same=await createSource('owner',{provider:'manual',reference:'vault:notes/one.md',title:'One',content:'First'});assert.equal(same.id,one.id);assert.equal(same.revision,1);const changed=await createSource('owner',{provider:'manual',reference:'vault:notes/one.md',title:'One',content:'Revised'});assert.equal(changed.id,one.id);assert.equal(changed.revision,2);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='source'").get()?.count,1);
 });
