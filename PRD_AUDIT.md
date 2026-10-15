@@ -2,7 +2,7 @@
 
 ## Current status — 15 October 2026 (build 38 and live Telegram activation)
 
-Build 38 source `5527c9bad6fe49dd125169a1b44d965d6e8ff267` and tree `4c0006ac8c8c90339c937cb561645650a69e9dc2` are live on the owner-private main Site, environment 6, version `appgprj_6abb1e9652448191a536aaedd345ff00~appgver_75ede06aa9d4819197ce942c65160205`, deployment `appgdep_6ad1284ba3208191918b036c309da826` (success, 20:24:12.674 Europe/London). The separately approved public relay is deployed at `https://oron-telegram-relay-261015.bedelau59.chatgpt.site/`, project `appgprj_6ad12811be948191a3afef7946da384d`, source `318330b1cb1abc32cd0a691565a49ce428950eae`, tree `ac249fab207c23b071293d57f7ad32961fc571a4`, version `appgprj_6ad12811be948191a3afef7946da384d~appgver_4702770361b08191a5dd094e45691bea`, deployment `appgdep_6ad12888bd9881918f4682a232096102` (success, 20:25:17.797 Europe/London).
+Build 38 source `5527c9bad6fe49dd125169a1b44d965d6e8ff267` and tree `4c0006ac8c8c90339c937cb561645650a69e9dc2` are live on the owner-private main Site, environment 6, version `appgprj_6abb1e9652448191a536aaedd345ff00~appgver_75ede06aa9d4819197ce942c65160205`, deployment `appgdep_6ad1284ba3208191918b036c309da826` (success, 20:24:12.674 Europe/London). The separately approved public relay is deployed at `https://oron-telegram-relay-261015.bedelau59.chatgpt.site/`, project `appgprj_6ad12811be948191a3afef7946da384d`, source `05e04daa33d20ae6a6e7a7902d5200df1ba00f74`, tree `e0f3a816b41ba6bef8d44b3572a23d702bdb51cf`, version `appgprj_6ad12811be948191a3afef7946da384d~appgver_ccab02b78c1481919a01f05fe827ea63`, deployment `appgdep_6ad129d37b408191a2f549833cf8138f` (success, 20:30:45.879 Europe/London).
 
 Live activation evidence: relay root 404, unauthenticated webhook POST 401, authorized ignored-update POST 200 with no private-data reflection; private setup returned 200 with configured/active/registered true and zero pending updates; native `oron_status` reported webhook mode and `confirmed:true`. At 20:26 London time, the paired native Telegram account received the unique reply “Oron instant check 2041 passed.” while Oron was closed and the in-app browser showed about:blank, visible about 18 seconds after sending. This is one observed round trip, not an API latency measurement or reliability study. The test used no polling, `run_updates`, manual drain, local daemon or Mac process.
 
@@ -25,7 +25,7 @@ Eleven focused main-webhook tests, four relay tests, TypeScript and production b
 
 Remaining acceptance gates include resolving the System People root; stress-testing hourly and Telegram reliability; reviewed wiki/vault round-trip and restoration evidence; repeated internal-form receipt/recovery and a proven external workflow; calendar and follow-up controls; and representative live quality evaluation. Provider permissions and imports alone do not satisfy implementation or workflow gates. Detailed findings and recommendations below remain the 10 October audit baseline; use this status for present evidence.
 
-Release alignment: the main Site uses build 38 source `5527c9bad6fe49dd125169a1b44d965d6e8ff267`; the relay uses source `318330b1cb1abc32cd0a691565a49ce428950eae`. Both source snapshots are verified against their native trees before the release commit.
+Release alignment: the main Site uses build 38 source `5527c9bad6fe49dd125169a1b44d965d6e8ff267`; the relay uses source `05e04daa33d20ae6a6e7a7902d5200df1ba00f74`. Both source snapshots are verified against their native trees before the release commit.
 
 ---
 
