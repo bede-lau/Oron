@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {runtime,keyGet,keySet,settings,saveSettings} from './store';
 import {syncAllSources} from './sources';
-import {pollBot} from './telegram';
+import {drainTelegram,pollBot,webhookStatus} from './telegram';
 import {tickScheduled,getBriefStatus} from './scheduling';
 import {serviceAccessEnabled} from './service-capability';
 
@@ -15,7 +15,14 @@ export async function serviceOwner(){
 export async function serviceTick(owner:string){
  const result:Record<string,unknown>={};
  const prefs=await settings(owner);
- if(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN){try{result.telegram=await pollBot(owner);}catch(error){result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}}
+ if(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN){try{
+  const webhook=await webhookStatus(owner);
+  if(webhook.active){
+   result.telegram={...webhook,transport:'webhook'};
+   result.telegramQueue=await drainTelegram();
+  }else if(webhook.registered){result.telegram={...webhook,transport:'webhook',error:'Telegram webhook needs attention in Settings.'};}
+  else result.telegram=await pollBot(owner);
+ }catch(error){result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}}
  const cursor=await keyGet('automation-sync-cursor:'+owner);
  try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch{result.sources={error:'Source refresh needs attention in Sources.'};}
  result.delivery=await tickScheduled(owner);

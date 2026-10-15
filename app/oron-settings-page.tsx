@@ -144,6 +144,24 @@ export default function Settings({
       if (mounted.current) setTelegramBusy(false);
     }
   };
+  const enableInstantTelegram = async () => {
+    if (telegramInFlight.current || !state.settings.hasTelegramToken) return;
+    telegramInFlight.current = true;
+    setTelegramBusy(true);
+    try {
+      const status = await request<{ active: boolean }>("/api/telegram/webhook-register", { method: "POST", body: "{}" });
+      if (!status.active) throw new Error("Telegram did not confirm the instant-reply relay.");
+      const refreshed = await request<State>("/api/state");
+      if (!mounted.current) return;
+      onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
+      onNotice("Instant Telegram replies are enabled.");
+    } catch (e) {
+      if (mounted.current) onError(e instanceof Error ? e.message : "Instant Telegram replies could not be enabled.");
+    } finally {
+      telegramInFlight.current = false;
+      if (mounted.current) setTelegramBusy(false);
+    }
+  };
   const poll = useCallback(async (automatic = false, signal?: AbortSignal) => {
     if (telegramInFlight.current || signal?.aborted || !mounted.current) return false;
     telegramInFlight.current = true;
@@ -325,7 +343,7 @@ export default function Settings({
                 label={state.settings.telegramLinked ? "Linked" : "Not linked"}
               />
             </div>
-            {state.settings.telegramLinked && state.settings.hasTelegramToken && state.settings.telegramMode === "private-polling" && <p className="field-hint">Checks messages while this app is open. Closed-app replies depend on hourly updates or a companion service.</p>}
+            {state.settings.telegramMode === "webhook" ? <p className="field-hint">Instant relay registered. Replies work while Oron is closed.</p> : state.settings.hasTelegramToken && <p className="field-hint">{state.settings.telegramRelayConfigured ? "Enable instant replies to keep Telegram responsive when Oron is closed." : "Checks messages while this app is open. Closed-app replies use scheduled updates."}</p>}
             {!state.settings.telegramLinked && (
               <div className="telegram-link">
                 {link && !linkExpired ? (
@@ -392,6 +410,9 @@ export default function Settings({
                 autoComplete="new-password"
               />
             </Field>
+            {state.settings.hasTelegramToken && state.settings.telegramRelayConfigured && <Button variant="outline" size="default" type="button" className="secondary-button" onClick={() => void enableInstantTelegram()} disabled={telegramBusy}>
+              {telegramBusy ? <Spinner /> : <MessageCircle size={15} aria-hidden="true" />} {state.settings.telegramMode === "webhook" ? "Refresh instant replies" : "Enable instant replies"}
+            </Button>}
           </Card>
         </div>
 

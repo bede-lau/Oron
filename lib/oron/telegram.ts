@@ -3,6 +3,7 @@ import {ask} from './agent';
 import {renderAssistantReply,splitTelegram} from './format';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;constructor(uncertain:boolean){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;}}
+class TelegramRequestError extends HttpError {telegramStatus:number;constructor(telegramStatus:number){super(502,'Telegram could not complete that request. Check the bot token and connection.');this.telegramStatus=telegramStatus;}}
 type NetworkErrorDetails={name?:unknown;code?:unknown;message?:unknown;cause?:unknown};
 /** Only fixed categories and explicitly allowed metadata may cross the private transport boundary. */
 function safeNetworkFailure(error:unknown){
@@ -39,7 +40,7 @@ async function call(token:string,method:string,payload:Data={}){
  // Never follow a credential-bearing URL. A redirect cannot confirm whether a send completed.
  if(response.status>=300&&response.status<400){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unexpected redirect. No redirected request was sent.');}
  let data:Data;try{data=await response.json() as Data;}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
- if(!response.ok||!data.ok){if(method==='sendMessage')throw new TelegramDeliveryError(false);throw new HttpError(502,'Telegram could not complete that request. Check the bot token and connection.');}return data.result;
+ if(!response.ok||!data.ok){if(method==='sendMessage')throw new TelegramDeliveryError(false);const status=Number.isInteger(data.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}return data.result;
 }
 async function resolveToken(owner:string){
  const s=await settings(owner);
@@ -47,10 +48,51 @@ async function resolveToken(owner:string){
  if(!token)throw new HttpError(409,'Add a Telegram bot token first.');
  return token;
 }
+async function deleteWebhookForToken(token:string){
+ const info=await call(token,'getWebhookInfo') as Data;
+ if(typeof info.url==='string'&&info.url)return call(token,'deleteWebhook',{drop_pending_updates:false});
+ return null;
+}
+/** Remove Telegram's remote callback before the local credentials are replaced or removed. */
+export async function removeWebhook(owner:string){return deleteWebhookForToken(await resolveToken(owner));}
+export async function disconnectBot(owner:string){
+ const saved=await settings(owner);
+ if(saved.telegramToken||runtime().TELEGRAM_BOT_TOKEN)await removeWebhook(owner);
+ for(const key of ['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl'])delete saved[key];
+ await saveSettings(owner,saved);
+}
+function configuredWebhookUrl(required=false){
+ const raw=runtime().TELEGRAM_WEBHOOK_URL?.trim()||'';
+ const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
+ if(!raw||!secret){if(required)throw new HttpError(503,'Instant Telegram replies need the relay configuration.');return null;}
+ let url:URL;try{url=new URL(raw);}catch{if(required)throw new HttpError(503,'Instant Telegram replies need a valid relay URL.');return null;}
+ if(url.protocol!=='https:'||!url.hostname.endsWith('.chatgpt.site')||url.hostname==='chatgpt.site'||url.port||url.username||url.password||url.pathname!=='/api/telegram/webhook'||url.search||url.hash){if(required)throw new HttpError(503,'Instant Telegram replies need a valid relay URL.');return null;}
+ return url.href;
+}
+export function webhookRelayAvailable(){return !!configuredWebhookUrl()&&(runtime().TELEGRAM_WEBHOOK_SECRET||'').length>=16;}
+function isTelegramUpdate(value:unknown):value is Data{
+ return !!value&&typeof value==='object'&&Number.isSafeInteger((value as Data).update_id);
+}
+function webhookSummary(info:Data,expected:string){
+ const registered=typeof info.url==='string'&&info.url.length>0;
+ return {
+  configured: true,
+  active: info.url===expected,
+  registered,
+  pendingUpdates: typeof info.pending_update_count==='number'&&Number.isSafeInteger(info.pending_update_count)?Math.max(0,info.pending_update_count):0,
+ };
+}
 export async function saveBot(owner:string,token:string){
  if(!/^\d{5,15}:[A-Za-z0-9_-]{20,100}$/.test(token))throw new HttpError(400,'Enter the full BotFather token.');
  const bot=await call(token,'getMe');const s=await settings(owner);
- await saveSettings(owner,{...s,telegramToken:await seal(token,owner),telegramUsername:bot.username,telegramChatId:null});return {username:bot.username};
+ const previous=s.telegramToken?await unseal(s.telegramToken,owner):runtime().TELEGRAM_BOT_TOKEN||'';
+ if(previous)try{await deleteWebhookForToken(previous);}catch(error){
+  // A BotFather rotation can revoke the old token before this replacement reaches us.
+  // Its webhook cannot be removed, but a known 401 must not block saving the valid new token.
+  if(!(error instanceof TelegramRequestError&&error.telegramStatus===401))throw error;
+ }
+ delete s.telegramTransport;delete s.telegramWebhookUrl;
+ await saveSettings(owner,{...s,telegramToken:await seal(token,owner),telegramUsername:bot.username,telegramChatId:null,telegramUserId:null});return {username:bot.username};
 }
 /** Checks the saved bot token without reading or processing pending updates. */
 export async function checkBotConnection(owner:string){
@@ -78,8 +120,8 @@ export async function ensureDeliveryReady(owner:string){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');
  const token=await resolveToken(owner);await call(token,'getMe');return true;
 }
-export async function handleUpdate(update:Data){
- if(!Number.isSafeInteger(update.update_id))return;
+export async function handleUpdate(update:unknown){
+ if(!isTelegramUpdate(update))return;
  const owner=await keyGet('owner');if(!owner)return;
  const message=update.message;
  if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
@@ -131,14 +173,29 @@ export async function pollBot(owner:string){
  }finally{await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(leaseKey,next).run();}
 }
 export async function registerWebhook(owner:string){
- if(runtime().SITE_OWNER_PRIVATE==='true')throw new HttpError(409,'Always-on Telegram needs a publicly reachable webhook. This Site is currently private.');
+ const webhookUrl=configuredWebhookUrl(true)!;
+ const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
+ if(secret.length<16)throw new HttpError(503,'Instant Telegram replies need a stronger relay secret.');
  const token=await resolveToken(owner);
- if(!runtime().SITE_ORIGIN||!runtime().TELEGRAM_WEBHOOK_SECRET)throw new HttpError(503,'The webhook needs server configuration.');
- return call(token,'setWebhook',{url:runtime().SITE_ORIGIN+'/api/telegram/webhook',secret_token:runtime().TELEGRAM_WEBHOOK_SECRET,allowed_updates:['message'],max_connections:1});
+ await call(token,'setWebhook',{url:webhookUrl,secret_token:secret,allowed_updates:['message'],max_connections:1});
+ const info=await call(token,'getWebhookInfo') as Data;
+ const status=webhookSummary(info,webhookUrl);
+ if(!status.active)throw new HttpError(502,'Telegram did not confirm the instant-reply relay.');
+ const saved=await settings(owner);
+ await saveSettings(owner,{...saved,telegramTransport:'webhook',telegramWebhookUrl:webhookUrl});
+ return status;
 }
 
-export async function enqueueUpdate(update:Data){
- if(!Number.isSafeInteger(update.update_id))throw new HttpError(400,'Invalid Telegram update.');
+/** Read Telegram's authoritative webhook state without exposing the relay URL or token. */
+export async function webhookStatus(owner:string){
+ const webhookUrl=configuredWebhookUrl();
+ if(!webhookUrl)return {configured:false,active:false,registered:false,pendingUpdates:0};
+ const token=await resolveToken(owner);
+ return webhookSummary(await call(token,'getWebhookInfo') as Data,webhookUrl);
+}
+
+export async function enqueueUpdate(update:unknown){
+ if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
  const message=update.message;if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
  const owner=await keyGet('owner');if(!owner)return;
  const cfg=await settings(owner);const linked=String(message.chat.id)===cfg.telegramChatId&&String(message.from.id)===cfg.telegramUserId;
@@ -153,6 +210,20 @@ export async function drainTelegram(){
 }
 export async function webhookRequest(request:Request,ctx:{waitUntil(p:Promise<unknown>):void}){
  if(request.method!=='POST')return new Response('Method not allowed',{status:405});
- if(!constantTimeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token')||'',runtime().TELEGRAM_WEBHOOK_SECRET||''))return new Response('Unauthorized',{status:401});
- try{const update=await jsonBody(request);await enqueueUpdate(update);ctx.waitUntil(drainTelegram());return Response.json({ok:true});}catch(e){return Response.json({error:e instanceof HttpError?e.message:'Unable to accept update.'},{status:e instanceof HttpError?e.status:500});}
+ const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
+ if(!secret||!constantTimeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token')||'',secret))return new Response('Unauthorized',{status:401});
+ try{
+  const update=await jsonBody(request);
+  if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
+  // Telegram retries only non-2xx responses. Process this update before acknowledging it;
+  // the durable insert and claim make a repeated delivery harmless.
+  const processing=handleUpdate(update);
+  ctx.waitUntil(processing);
+  await processing;
+  const current=await db().prepare('SELECT status FROM telegram_updates WHERE id=?').bind(update.update_id).first<{status:string}>();
+  // An unlinked or non-owner message is intentionally ignored. For a tracked update,
+  // ask Telegram to retry until the durable handler reaches a terminal state.
+  if(current&&['pending','processing','sending'].includes(current.status))return Response.json({error:'Update is still processing.'},{status:503});
+  return Response.json({ok:true});
+ }catch(e){return Response.json({error:e instanceof HttpError?e.message:'Unable to accept update.'},{status:e instanceof HttpError?e.status:500});}
 }

@@ -7,6 +7,7 @@ import { waitUntil } from "cloudflare:workers";
 import { getBriefStatus } from "./scheduling";
 import { listFollowups } from "./followups";
 import { learningStore } from "./learning";
+import { webhookRelayAvailable } from "./telegram";
 
 function scheduleAttachmentCleanup(owner: string) {
   const cleanup = drainChatAttachmentCleanups(owner).catch(() => console.error("Attachment cleanup retry failed"));
@@ -31,6 +32,11 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
   ]);
   const active = history.conversations[0];
   const thread = active ? await chats.messages(owner, active.id) : null;
+  // This is set only after Telegram's getWebhookInfo confirms the configured relay.
+  // Do not infer closed-app support from the Site's privacy setting alone.
+  const webhookActive = savedSettings.telegramTransport === "webhook" &&
+    typeof savedSettings.telegramWebhookUrl === "string" &&
+    savedSettings.telegramWebhookUrl === runtime().TELEGRAM_WEBHOOK_URL?.trim();
   return {
     state: {
       user: { name: user.fullName || user.email.split("@")[0] },
@@ -49,6 +55,7 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
         telegramLinked: !!savedSettings.telegramChatId,
         telegramUsername: savedSettings.telegramUsername || "Oron_bot",
         hasTelegramToken: !!savedSettings.telegramToken || !!runtime().TELEGRAM_BOT_TOKEN,
+        telegramRelayConfigured: webhookRelayAvailable(),
         hasGithubToken: !!savedSettings.githubToken,
         hasNotionToken: !!savedSettings.notionToken,
         googleConnected: !!savedSettings.googleAccessToken,
@@ -59,7 +66,7 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
         briefTime: savedSettings.briefTime || "08:00",
         timeZone: savedSettings.timeZone || "Europe/London",
         quietHours: savedSettings.quietHours || { start: "22:00", end: "07:00" },
-        telegramMode: runtime().SITE_OWNER_PRIVATE === "true" ? "private-polling" : "webhook",
+        telegramMode: webhookActive ? "webhook" : "private-polling",
       },
       status: { openai: !!runtime().OPENAI_API_KEY },
     },

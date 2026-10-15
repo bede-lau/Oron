@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers';
 export type OronEnv = Cloudflare.Env & {
   OPENAI_API_KEY?:string;TOKEN_ENCRYPTION_KEY?:string;AUTOMATION_SECRET?:string;
-  TELEGRAM_WEBHOOK_SECRET?:string;SITE_ORIGIN?:string;OPENAI_MODEL_FAST?:string;
+  TELEGRAM_WEBHOOK_SECRET?:string;TELEGRAM_WEBHOOK_URL?:string;SITE_ORIGIN?:string;OPENAI_MODEL_FAST?:string;
   OPENAI_MODEL_DEFAULT?:string;OPENAI_MODEL_REASONING?:string;OPENAI_REASONING_ENABLED?:string;SITE_OWNER_PRIVATE?:string;
   TELEGRAM_BOT_TOKEN?:string;SERVICE_TICKS_ENABLED?:string;
   GOOGLE_CLIENT_ID?:string;GOOGLE_CLIENT_SECRET?:string;

@@ -108,6 +108,7 @@ export type State = {
     telegramLinked: boolean;
     telegramUsername?: string;
     hasTelegramToken: boolean;
+    telegramRelayConfigured?: boolean;
     telegramMode?: "private-polling" | "webhook";
     models: { fast: string; default: string };
     briefTime: string;
