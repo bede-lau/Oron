@@ -43,6 +43,13 @@ test('provider failure retains its source ID and retries refresh without duplica
  const args={provider:'gmail',limit:2};await assert.rejects(runOnboardingTool('owner','oron_import_source',args,deps),/Provider unavailable/);
  await runOnboardingTool('owner','oron_import_source',args,deps);assert.deepEqual(calls,['claim','create','sync:owner:failed']);
 });
+test('Notion imports reuse a page saved in the UI despite its unused legacy item limit',async()=>{
+ const {deps,rows,calls}=fixture();
+ rows.push({provider:'notion',pageId:'01234567-89ab-cdef-0123-456789abcdef',selection:{limit:50},id:'ui-page',title:'Existing page',status:'ready',documentCount:1});
+ const result=await runOnboardingTool('owner','oron_import_source',{provider:'notion',reference:'0123456789abcdef0123456789abcdef',limit:10},deps);
+ assert.deepEqual(result,{id:'ui-page',provider:'notion',title:'Existing page',status:'ready',documentCount:1});
+ assert.deepEqual(calls,[]);
+});
 test('interrupted claims never recreate uncertain imports and can recover an existing old syncing record',async()=>{
  const {deps,rows,keys,calls}=fixture();deps.create=async()=>{throw new Error('Interrupted');};const args={provider:'drive'};
  await assert.rejects(runOnboardingTool('owner','oron_import_source',args,deps),/Interrupted/);

@@ -32,7 +32,8 @@ export function normalizeImportArguments(value:unknown):Data{
  return result;
 }
 function stable(value:unknown):string{if(Array.isArray(value))return JSON.stringify(value);if(value&&typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([key,v])=>JSON.stringify(key)+':'+stable(v)).join(',')+'}';return JSON.stringify(value);}
-function identity(source:Data){let reference=source.repo??source.pageId??'';try{if(source.provider==='github')reference=validateRepo(reference).fullName.toLowerCase();if(source.provider==='notion')reference=normalizeNotionReference(reference).replaceAll('-','').toLowerCase();return stable({provider:source.provider,reference,selection:normalizeSourceSelection(source.provider,source.selection??{})});}catch{return '';}}
+// Notion reads have a page/request budget; the UI's unused item limit must not duplicate a page.
+function identity(source:Data){let reference=source.repo??source.pageId??'';try{if(source.provider==='github')reference=validateRepo(reference).fullName.toLowerCase();if(source.provider==='notion')reference=normalizeNotionReference(reference).replaceAll('-','').toLowerCase();const selection=normalizeSourceSelection(source.provider,source.selection??{});return stable({provider:source.provider,reference,selection:source.provider==='notion'?{}:selection});}catch{return '';}}
 export function sourceMetadata(source:Data){const result:Data={};for(const key of ['id','provider','title','status','documentCount','partial','coverage','syncedAt'])if(source[key]!==undefined)result[key]=source[key];return result;}
 export type OnboardingDependencies={
  check:(owner:string)=>Promise<unknown>;sources:(owner:string)=>Promise<Data[]>;create:(owner:string,input:Data)=>Promise<Data>;sync:(owner:string,id:string)=>Promise<Data>;
