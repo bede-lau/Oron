@@ -302,7 +302,15 @@ export class NotionClient extends ReadOnlyProvider {
 
   async readPage(pageIdInput: string): Promise<SourceDocument> {
     const pageId = normalizeNotionId(pageIdInput);
-    const page = await this.requestJson(new URL(`https://api.notion.com/v1/pages/${pageId}`), this.token);
+    let page:Data;
+    try {page=await this.requestJson(new URL(`https://api.notion.com/v1/pages/${pageId}`), this.token);}
+    catch(error){
+      // In API version 2026-03-11 databases are no longer pages. A selected
+      // database ID consequently returns 400/404 from the page endpoint.
+      // Permission denials deliberately bypass this fallback.
+      if(error instanceof ProviderApiError&&(error.status===400||error.status===404))return this.readDatabase(pageId);
+      throw error;
+    }
     const title = cleanText(notionTitle(page), 500) || "Untitled Notion page";
     const pieces: string[] = [];
     let requestCount = 0, blockCount = 0, chars = 0, partial = false;
@@ -348,6 +356,70 @@ export class NotionClient extends ReadOnlyProvider {
       metadata: { pageId, partial, blockCount, requestCount, maxDepth: this.maxDepth, retrievedAt: new Date().toISOString() },
     };
   }
+
+  /**
+   * Database fallback for a selected Notion root. The current Notion API splits
+   * databases from data sources, so this reads bounded row properties only.
+   * It intentionally does not fetch every row page body.
+   */
+  private async readDatabase(databaseId:string):Promise<SourceDocument>{
+    const database=await this.requestJson(new URL(`https://api.notion.com/v1/databases/${databaseId}`),this.token);
+    const title=cleanText(notionTitle(database),500)||'Untitled Notion database';
+    const dataSources=(Array.isArray(database.data_sources)?database.data_sources:[])
+      .map(plainObject).filter(source=>typeof source.id==='string'&&NOTION_ID_RE.test(source.id as string));
+    if(!dataSources.length)throw new ProviderApiError('Notion','This Notion database has no readable data sources.',400);
+
+    const pieces:string[]=[];const queriedDataSourceIds:string[]=[];let requestCount=1,rows=0,chars=0,partial=false;
+    for(const dataSource of dataSources){
+      const dataSourceId=normalizeNotionId(String(dataSource.id));let cursor:string|undefined;const cursors=new Set<string>();let queried=false;
+      while(true){
+        if(requestCount>=this.maxPages||chars>=this.maxContentChars){partial=true;break;}
+        const body:Record<string,unknown>={page_size:25};if(cursor)body.start_cursor=cursor;
+        const result=await this.requestJson(new URL(`https://api.notion.com/v1/data_sources/${dataSourceId}/query`),this.token,{method:'POST',body});
+        requestCount++;queried=true;
+        for(const value of Array.isArray(result.results)?result.results:[]){
+          if(chars>=this.maxContentChars){partial=true;break;}
+          const row=plainObject(value);if(row.object!=='page'){partial=true;continue;}
+          const rendered=notionDatabaseRowText(row);if(!rendered.text)continue;
+          partial||=rendered.partial;pieces.push(rendered.text);rows++;chars+=rendered.text.length+1;
+        }
+        const requestStatus=plainObject(result.request_status);if(requestStatus.type==='incomplete')partial=true;
+        if(!result.has_more)break;
+        if(typeof result.next_cursor!=='string'||cursors.has(result.next_cursor)){partial=true;break;}
+        cursor=result.next_cursor;cursors.add(cursor);
+      }
+      if(queried)queriedDataSourceIds.push(dataSourceId);
+      if(requestCount>=this.maxPages||chars>=this.maxContentChars){if(queriedDataSourceIds.length<dataSources.length)partial=true;break;}
+    }
+    const content=cleanText(pieces.join('\n'),this.maxContentChars);partial||=content.endsWith('…[truncated]')||queriedDataSourceIds.length<dataSources.length;
+    return {id:`notion:${databaseId}`,title,url:`https://www.notion.so/${databaseId.replace(/-/g,'')}`,content,updatedAt:typeof database.last_edited_time==='string'?database.last_edited_time:null,metadata:{pageId:databaseId,databaseId,dataSourceIds:dataSources.map(source=>normalizeNotionId(String(source.id))),queriedDataSourceIds,partial,rowCount:rows,requestCount,maxRequests:this.maxPages,coverage:'Database row properties only; page bodies, comments and attachments are excluded.',retrievedAt:new Date().toISOString()}};
+  }
+}
+
+function notionDatabaseRowText(row:Data):{text:string;partial:boolean}{
+ const properties=plainObject(row.properties);let partial=false;const values=Object.entries(properties).map(([name,value])=>{
+  const property=notionPropertyText(plainObject(value));partial||=property.partial;return property.text?`${cleanText(name,200)}: ${property.text}`:'';
+ }).filter(Boolean);
+ const title=cleanText(notionTitle(row),500)||'Untitled database row';
+ const rowId=typeof row.id==='string'?cleanText(row.id,200):'';const updatedAt=typeof row.last_edited_time==='string'?cleanText(row.last_edited_time,100):'';
+ const text=cleanText([`## ${title}`,rowId?`Row ID: ${rowId}`:'',updatedAt?`Last edited: ${updatedAt}`:'',...values].filter(Boolean).join('\n'),4000);
+ return {text,partial:partial||text.includes('…[truncated]')};
+}
+
+function notionPropertyText(property:Data):{text:string;partial:boolean}{
+ const type=typeof property.type==='string'?property.type:'';const value=plainObject(property[type]);
+ const bounded=(text:string,limit:number)=>{const clean=cleanText(text,limit);return {text:clean,partial:clean.includes('…[truncated]')};};
+ if(type==='title'||type==='rich_text')return bounded(notionRichText(property[type]),1000);
+ if(type==='select'||type==='status')return bounded(typeof value.name==='string'?value.name:'',500);
+ if(type==='multi_select')return bounded((Array.isArray(property.multi_select)?property.multi_select:[]).map(item=>typeof plainObject(item).name==='string'?plainObject(item).name:'').filter(Boolean).join(', '),1000);
+ if(type==='date'){const start=typeof value.start==='string'?value.start:'';const end=typeof value.end==='string'?value.end:'';return bounded([start,end].filter(Boolean).join(' – '),500);}
+ if(type==='number'||type==='string')return {text:typeof property[type]==='number'||typeof property[type]==='string'?String(property[type]):'',partial:false};
+ if(type==='checkbox'||type==='boolean')return {text:typeof property[type]==='boolean'?String(property[type]):'',partial:false};
+ if(['url','email','phone_number','created_time','last_edited_time'].includes(type))return bounded(typeof property[type]==='string'?property[type]:'',1000);
+ if(type==='people')return bounded((Array.isArray(property.people)?property.people:[]).map(item=>{const person=plainObject(item);return typeof person.name==='string'?person.name:'';}).filter(Boolean).join(', '),1000);
+ if(type==='formula'){const formula=plainObject(property.formula);const formulaType=typeof formula.type==='string'?formula.type:'';return notionPropertyText({type:formulaType,[formulaType]:formula[formulaType]});}
+ if(type==='rollup'){const rollup=plainObject(property.rollup);const rollupType=typeof rollup.type==='string'?rollup.type:'';if(rollupType==='array'){const values=(Array.isArray(rollup.array)?rollup.array:[]).map(item=>notionPropertyText(plainObject(item)));const result=bounded(values.map(item=>item.text).filter(Boolean).join(', '),1000);return {...result,partial:result.partial||values.some(item=>item.partial)};}return notionPropertyText({type:rollupType,[rollupType]:rollup[rollupType]});}
+ return {text:'',partial:Boolean(type)};
 }
 
 export class GoogleClient extends ReadOnlyProvider {

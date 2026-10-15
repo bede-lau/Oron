@@ -230,6 +230,96 @@ async function testFriendlyTokenErrorRedirectAndByteLimit(): Promise<void> {
   assert.match(sizeError.message, /size limit/);
 }
 
+async function testNotionDatabaseFallbackReadsAllDataSourcesWithinBound(): Promise<void> {
+  const databaseId = "ca14773d-b66b-4bb8-9137-bd744222d701";
+  const firstDataSource = "11111111-1111-4111-8111-111111111111";
+  const secondDataSource = "22222222-2222-4222-8222-222222222222";
+  const { fetcher, calls } = mockFetcher((url, init) => {
+    assert.equal(url.origin, "https://api.notion.com");
+    assert.equal(new Headers(init.headers).get("notion-version"), "2026-03-11");
+    if (url.pathname === `/v1/pages/${databaseId}`) return json({ object: "error" }, 400);
+    if (url.pathname === `/v1/databases/${databaseId}`) return json({
+      object: "database", id: databaseId, last_edited_time: "2026-10-15T12:00:00.000Z",
+      title: [{ plain_text: "Daily Spending" }],
+      data_sources: [{ id: firstDataSource, name: "Current" }, { id: secondDataSource, name: "Archive" }],
+    });
+    if (url.pathname === `/v1/data_sources/${firstDataSource}/query`) {
+      assert.equal(init.method, "POST");
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.page_size, 25);
+      if (!body.start_cursor) return json({ results: [databaseRow("row-1", "Coffee", "5.50")], has_more: true, next_cursor: "first-next" });
+      assert.equal(body.start_cursor, "first-next");
+      return json({ results: [databaseRow("row-2", "Lunch", "12")], has_more: false, next_cursor: null });
+    }
+    if (url.pathname === `/v1/data_sources/${secondDataSource}/query`) return json({ results: [databaseRow("row-3", "Travel", "30")], has_more: false, next_cursor: null });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const document = await new NotionClient("notion-secret", { fetcher, maxPages: 4 }).readPage(databaseId);
+  assert.equal(document.title, "Daily Spending");
+  assert.match(document.content, /Coffee[\s\S]*Amount: 5.5/);
+  assert.match(document.content, /Travel[\s\S]*Amount: 30/);
+  assert.equal(document.metadata.partial, false);
+  assert.deepEqual(document.metadata.dataSourceIds, [firstDataSource, secondDataSource]);
+  assert.deepEqual(document.metadata.queriedDataSourceIds, [firstDataSource, secondDataSource]);
+  assert.equal(document.metadata.rowCount, 3);
+  assert.match(String(document.metadata.coverage), /row properties only/);
+  assert.equal(calls.filter(call => call.url.pathname.startsWith("/v1/blocks/")).length, 0, "database fallback must not fetch row page bodies");
+}
+
+async function testNotionDatabaseFallbackDisclosesUnqueriedDataSourcesAndKeepsPermissionErrors(): Promise<void> {
+  const databaseId = "ca14773d-b66b-4bb8-9137-bd744222d701";
+  const firstDataSource = "11111111-1111-4111-8111-111111111111";
+  const secondDataSource = "22222222-2222-4222-8222-222222222222";
+  const { fetcher, calls } = mockFetcher((url) => {
+    if (url.pathname === `/v1/pages/${databaseId}`) return json({}, 400);
+    if (url.pathname === `/v1/databases/${databaseId}`) return json({ title: [{ plain_text: "Daily Spending" }], data_sources: [{ id: firstDataSource }, { id: secondDataSource }] });
+    if (url.pathname === `/v1/data_sources/${firstDataSource}/query`) return json({ results: [databaseRow("row-1", "Coffee", "5.50")], has_more: true, next_cursor: "next" });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const limited = await new NotionClient("notion-secret", { fetcher, maxPages: 2 }).readPage(databaseId);
+  assert.equal(limited.metadata.partial, true);
+  assert.deepEqual(limited.metadata.queriedDataSourceIds, [firstDataSource]);
+  assert.equal(calls.some(call => call.url.pathname.includes(secondDataSource)), false);
+
+  let deniedCalls = 0;
+  const denied = new NotionClient("notion-secret", { fetcher: (async () => { deniedCalls++; return json({}, 403); }) as typeof fetch });
+  const error = await expectReject(() => denied.readPage(databaseId), ProviderApiError);
+  assert.equal(error.status, 403);
+  assert.equal(deniedCalls, 1, "403 page access must not trigger a database fallback");
+}
+
+async function testNotionDatabaseRowsDiscloseOmittedPropertiesAndTruncation(): Promise<void> {
+  const databaseId = "ca14773d-b66b-4bb8-9137-bd744222d701";
+  const dataSourceId = "11111111-1111-4111-8111-111111111111";
+  const rowId = "33333333-3333-4333-8333-333333333333";
+  const { fetcher } = mockFetcher((url) => {
+    if (url.pathname === `/v1/pages/${databaseId}`) return json({}, 400);
+    if (url.pathname === `/v1/databases/${databaseId}`) return json({ title: [{ plain_text: "Daily Spending" }], data_sources: [{ id: dataSourceId }] });
+    if (url.pathname === `/v1/data_sources/${dataSourceId}/query`) return json({ results: [{
+      object: "page", id: rowId, last_edited_time: "2026-10-15T12:00:00.000Z", properties: {
+        Name: { type: "title", title: [{ plain_text: "Bounded row" }] },
+        Detail: { type: "rich_text", rich_text: [{ plain_text: "x".repeat(1001) }] },
+        Related: { type: "relation", relation: [{ id: "44444444-4444-4444-8444-444444444444" }] },
+      },
+    }], has_more: false, next_cursor: null });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const document = await new NotionClient("notion-secret", { fetcher, maxPages: 2 }).readPage(databaseId);
+  assert.equal(document.metadata.partial, true);
+  assert.match(document.content, new RegExp(`Row ID: ${rowId}`));
+  assert.match(document.content, /Last edited: 2026-10-15T12:00:00.000Z/);
+  assert.match(document.content, /…\[truncated\]/);
+  assert.doesNotMatch(document.content, /Related:/, "unsupported relation values are omitted and disclosed through partial state");
+}
+
+function databaseRow(id: string, name: string, amount: string) {
+  return { object: "page", id, last_edited_time: "2026-10-15T12:00:00.000Z", properties: {
+    Name: { type: "title", title: [{ plain_text: name }] },
+    Amount: { type: "number", number: Number(amount) },
+    Status: { type: "select", select: { name: "Recorded" } },
+  } };
+}
+
 await testNotionSearchAndBoundedBlockRead();
 await testNotionRejectsInvalidPageIdBeforeNetwork();
 await testConnectionChecksUseMetadataEndpointsOnly();
@@ -237,4 +327,7 @@ await testGmailInboxMetadataAndBase64UrlBody();
 await testDriveListAndPlaintextExport();
 await testGoogleDocsOnlyAndFixedDriveLink();
 await testFriendlyTokenErrorRedirectAndByteLimit();
+await testNotionDatabaseFallbackReadsAllDataSourcesWithinBound();
+await testNotionDatabaseFallbackDisclosesUnqueriedDataSourcesAndKeepsPermissionErrors();
+await testNotionDatabaseRowsDiscloseOmittedPropertiesAndTruncation();
 console.log("Oron Notion and Google source provider tests passed.");

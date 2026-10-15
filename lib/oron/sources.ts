@@ -41,7 +41,7 @@ export async function createSource(owner:string,data:Data):Promise<Data & {id:st
 
 /** Shared token adapter for saved OAuth and visitor-bound Sites connectors. */
 export async function readSelectedSource(provider:string,selection:SourceSelection,token:string,reference?:string):Promise<{documents:SourceDocument[];coverage:string}> {
- if(provider==='notion'){return {documents:[await new NotionClient(token,{maxContentChars:60000}).readPage(String(reference))],coverage:'Recursive page text; up to 10 child requests and 8 nesting levels. Attachments and embedded media are excluded.'};}
+ if(provider==='notion'){const document=await new NotionClient(token,{maxContentChars:60000}).readPage(String(reference));return {documents:[document],coverage:document.metadata.databaseId?`Database row properties from data sources queried within the request budget; row page bodies, comments and attachments are excluded.${document.metadata.partial?' Results are partial.':''}`:'Recursive page text; up to 10 child requests and 8 nesting levels. Attachments and embedded media are excluded.'};}
  if(provider==='gmail')return {documents:await new GoogleClient(token).listGmail(selection.query??'',selection.limit,selection),coverage:`Up to ${selection.limit} matching messages, paginated; plaintext MIME bodies and snippets, no attachments.`};
  if(provider==='drive'){
   const client=new GoogleClient(token);const files=await client.listDrive(selection.limit,selection);const documents:SourceDocument[]=[];
