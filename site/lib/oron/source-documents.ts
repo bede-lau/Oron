@@ -1,0 +1,107 @@
+import {db,type Data,type RecordItem} from './store';
+import {HttpError} from './auth';
+import type {SourceDocument} from './providers';
+import {knowledgeQueryTerms} from './knowledge';
+
+const MAX_DOCUMENTS=200;
+const MAX_DOCUMENT_CHARS=60_000;
+const MAX_INDEX_CHARS=6_000_000;
+const MATCH_LIMIT=120;
+const MATCH_BYTES=7_000_000;
+
+type IndexedDocument={
+ id:string;
+ data:Data;
+};
+
+export type LoadedSourceDocument={
+ id:string;
+ title:string;
+ url:string;
+ content:string;
+ sourceId:string;
+ parentRevision:number;
+ updatedAt?:number;
+ provider?:string;
+};
+
+function cleanContent(value:unknown){
+ return String(value??'').slice(0,MAX_DOCUMENT_CHARS);
+}
+function cleanTitle(value:unknown){return String(value??'Untitled document').slice(0,160);}
+function cleanUrl(value:unknown){return String(value??'').slice(0,2048);}
+async function derivedId(sourceId:string,revision:number,syncToken:string,documentId:string){
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${sourceId}\u0000${revision}\u0000${syncToken}\u0000${documentId}`));
+ return `source-document-${Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('')}`;
+}
+
+/**
+ * Keeps the full per-document corpus outside the aggregate source preview. The
+ * parent source is advanced first in the same D1 batch as children; child
+ * inserts can only succeed after that exact revision and nonce exist.
+ */
+export async function indexSourceDocuments(input:{owner:string;source:RecordItem;documents:SourceDocument[];parentData:Data;syncedAt:number}){
+ const {owner,source,parentData,syncedAt}=input;
+ const previousRevision=Number(source.revision||0);
+ const parentRevision=previousRevision+1;
+ const syncToken=crypto.randomUUID();
+ let total=0;let truncated=input.documents.length>MAX_DOCUMENTS;
+ const indexed:IndexedDocument[]=[];
+ for(const document of input.documents.slice(0,MAX_DOCUMENTS)){
+  const raw=String(document.content??'');const remaining=Math.max(0,MAX_INDEX_CHARS-total);
+  const content=raw.slice(0,Math.min(MAX_DOCUMENT_CHARS,remaining));
+  if(raw.length>content.length)truncated=true;
+  if(!content.length&&raw.length){truncated=true;continue;}
+  if(total+content.length>MAX_INDEX_CHARS){truncated=true;break;}
+  total+=content.length;
+  const id=await derivedId(source.id,parentRevision,syncToken,String(document.id));
+  indexed.push({id,data:{
+   sourceIds:[source.id],sourceId:source.id,parentRevision,syncToken,
+   documentId:String(document.id).slice(0,512),title:cleanTitle(document.title),url:cleanUrl(document.url),content,
+   capturedAt:syncedAt,providerUpdatedAt:document.updatedAt??null,provider:source.provider,contentTruncated:raw.length>content.length,
+  }});
+  if(total>=MAX_INDEX_CHARS){truncated=true;break;}
+ }
+ const parent:RecordItem={...parentData,id:source.id,createdAt:source.createdAt,updatedAt:syncedAt,revision:parentRevision,partial:!!parentData.partial||truncated,docSyncToken:syncToken,indexedCount:indexed.length,indexedChars:total,indexTruncated:truncated};
+ const clean:Data={...parent};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
+ const parentStatement=db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?").bind(JSON.stringify(clean),syncedAt,owner,source.id,previousRevision);
+ const children=indexed.map(item=>db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'source-document',?,?,? WHERE EXISTS (SELECT 1 FROM records parent WHERE parent.owner=? AND parent.kind='source' AND parent.id=? AND COALESCE(json_extract(parent.data,'$.revision'),0)=? AND json_extract(parent.data,'$.docSyncToken')=? AND COALESCE(json_extract(parent.data,'$.status'),'')='ready' AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten'))").bind(item.id,owner,JSON.stringify(item.data),syncedAt,syncedAt,owner,source.id,parentRevision,syncToken));
+ const result=await db().batch([parentStatement,...children]);
+ if(!result[0]?.meta?.changes)throw new HttpError(409,'Source was deleted or access changed during refresh.');
+ // If a newer refresh won before this cleanup, leave stale children in place:
+ // they are unreachable because loadSourceDocuments requires the current marker.
+ await db().prepare("DELETE FROM records WHERE owner=? AND kind='source-document' AND json_extract(data,'$.sourceId')=? AND (COALESCE(json_extract(data,'$.parentRevision'),-1)<>? OR COALESCE(json_extract(data,'$.syncToken'),'')<>?) AND EXISTS (SELECT 1 FROM records parent WHERE parent.owner=? AND parent.kind='source' AND parent.id=? AND COALESCE(json_extract(parent.data,'$.revision'),0)=? AND json_extract(parent.data,'$.docSyncToken')=?)").bind(owner,source.id,parentRevision,syncToken,owner,source.id,parentRevision,syncToken).run();
+ return {parent,indexedCount:indexed.length,indexTruncated:truncated};
+}
+
+function escapedLike(term:string){return `%${term.replace(/[\\%_]/g,match=>`\\${match}`)}%`;}
+
+/**
+ * Loads only documents whose parent source is still owned, selected, eligible,
+ * and on the exact revision/nonce that produced the child record.
+ */
+export async function loadSourceDocuments(owner:string,sources:RecordItem[],query:string):Promise<LoadedSourceDocument[]>{
+ const eligible=sources.filter(source=>['ready','stale'].includes(String(source.status))&&!['revoked','denied','disconnected','forgotten'].includes(String(source.accessStatus??''))).slice(0,200);
+ if(!eligible.length)return [];
+ const ids=eligible.map(source=>source.id);const terms=knowledgeQueryTerms(query).filter(term=>term.length<=80).slice(0,8);
+ const matches=terms.length?` AND (${terms.map(()=>"(lower(json_extract(document.data,'$.title')) LIKE ? ESCAPE '\\' OR lower(json_extract(document.data,'$.content')) LIKE ? ESCAPE '\\')").join(' OR ')})`:'';
+ const rows:{id:string;data:string;updated_at:number;parent_data:string}[]=[];
+ // D1's binding ceiling is intentionally kept below 100 even with query terms.
+ for(let start=0;start<ids.length;start+=70){
+  const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
+  const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data FROM records document JOIN records parent ON parent.owner=document.owner AND parent.kind='source' AND parent.id=json_extract(document.data,'$.sourceId') WHERE document.owner=? AND document.kind='source-document' AND parent.id IN (${placeholders}) AND COALESCE(json_extract(parent.data,'$.status'),'') IN ('ready','stale') AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_type(parent.data,'$.expiresAt') IS NULL OR json_type(parent.data,'$.expiresAt')='null' OR (json_type(parent.data,'$.expiresAt') IN ('integer','real') AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?) OR (json_type(parent.data,'$.expiresAt')='text' AND ((length(json_extract(parent.data,'$.expiresAt'))>=20 AND json_extract(parent.data,'$.expiresAt')>?) OR (length(json_extract(parent.data,'$.expiresAt'))<20 AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?)))) AND COALESCE(json_extract(parent.data,'$.revision'),-1)=COALESCE(json_extract(document.data,'$.parentRevision'),-2) AND COALESCE(json_extract(parent.data,'$.docSyncToken'),'')=COALESCE(json_extract(document.data,'$.syncToken'),'')${matches} ORDER BY document.updated_at DESC LIMIT ?`;
+  const now=Date.now();const values:(string|number)[]=[owner,...group,now,new Date(now).toISOString(),now];for(const term of terms){const pattern=escapedLike(term);values.push(pattern,pattern);}values.push(MATCH_LIMIT);
+  rows.push(...((await db().prepare(sql).bind(...values).all<{id:string;data:string;updated_at:number;parent_data:string}>()).results??[]));
+ }
+ rows.sort((a,b)=>b.updated_at-a.updated_at);
+ let size=0;const output:LoadedSourceDocument[]=[];
+ for(const row of rows.slice(0,MATCH_LIMIT)){
+  const parent=JSON.parse(row.parent_data) as Data;const expiresAt=parent.expiresAt;
+  const expiry=typeof expiresAt==='number'?expiresAt:typeof expiresAt==='string'?(Date.parse(expiresAt)||Number(expiresAt)):Infinity;
+  if(Number.isFinite(expiry)&&expiry<=Date.now())continue;
+  const item=JSON.parse(row.data) as Data;const content=cleanContent(item.content);
+  if(size+content.length>MATCH_BYTES)break;size+=content.length;
+  output.push({id:row.id,title:cleanTitle(item.title),url:cleanUrl(item.url),content,sourceId:String(item.sourceId),parentRevision:Number(item.parentRevision),updatedAt:row.updated_at,provider:typeof item.provider==='string'?item.provider:undefined});
+ }
+ return output;
+}

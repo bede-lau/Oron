@@ -14,6 +14,8 @@ The live endpoints are configured and registered. Setup via private `POST /api/s
 
 ## Verification status
 
+Main Site version 39 subsequently added document-level retrieval and tighter citation filtering. It deployed successfully on 15 October at 20:53 London time, source `93cff5b2b9047a7950ad38d7f3f8ebbb7b4b3bb8`, deployment `appgdep_6ad12f0adc1c819181791396e9a5a693`. Real Gmail, Notion and Drive questions plus missing-information and acknowledgement checks passed over Telegram after the source refresh. See [the grounding QA report](TELEGRAM_GROUNDING_QA_2026-10-15.md) for the checked facts, coverage limits and exact verification scope. The relay and disabled schedules are unchanged.
+
 The current relay is version 2. Its only change from the first successful live chat test is excluding a generated TypeScript build cache from source; the request handler is unchanged. A second closed-app `/help` round trip passed on version 2 at 20:31 London time.
 
 Main Site build 38 source `5527c9bad6fe49dd125169a1b44d965d6e8ff267`, tree `4c0006ac8c8c90339c937cb561645650a69e9dc2`, was successfully redeployed to owner-private environment 6 at 20:24:12.674 Europe/London (`appgdep_6ad1284ba3208191918b036c309da826`). Relay project `appgprj_6ad12811be948191a3afef7946da384d` uses source `05e04daa33d20ae6a6e7a7902d5200df1ba00f74`, tree `e0f3a816b41ba6bef8d44b3572a23d702bdb51cf`, version `appgprj_6ad12811be948191a3afef7946da384d~appgver_ccab02b78c1481919a01f05fe827ea63`, and successful deployment `appgdep_6ad129d37b408191a2f549833cf8138f` at 20:30:45.879 Europe/London.

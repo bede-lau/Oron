@@ -7,6 +7,7 @@ import {selectSyncBatch} from './sync-queue';
 import {normalizeSourceSelection,normalizeNotionReference,sourceFailureKind,type SourceSelection} from './source-selection';
 import {provenanceIds} from './knowledge';
 import {conversationStore} from './conversations';
+import {indexSourceDocuments} from './source-documents';
 export {normalizeSourceSelection} from './source-selection';
 async function referenceTombstoneKey(owner:string,reference:string){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(reference));return 'forgotten-source-reference:'+owner+':'+Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');}
 
@@ -84,10 +85,13 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  const captureKey=await capture(owner,source.id,content);const revision=Number(current.revision||0)+1;
  const title=current.provider==='notion'&&current.title==='Notion page'&&documents[0]?.title?documents[0].title.slice(0,160):current.title;
  const updated={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:documents.map(d=>({id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata:d.metadata})),commit:documents[0]?.metadata.commit??null};
- const clean:Data={...updated};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
- const saved=await db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?").bind(JSON.stringify(clean),syncedAt,owner,source.id,Number(current.revision||0)).run();
- if(!saved.meta.changes){if(captureKey)await runtime().BUCKET?.delete(captureKey);throw new HttpError(409,'Source was deleted or access changed during refresh.');}
- return {...updated,updatedAt:syncedAt};
+ try{
+  const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt});
+  return {...indexed.parent,updatedAt:syncedAt};
+ }catch(error){
+  if(captureKey)await runtime().BUCKET?.delete(captureKey);
+  throw error;
+ }
 }
 
 function isSkippableDriveDocumentError(error:unknown):boolean {
