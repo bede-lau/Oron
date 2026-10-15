@@ -1,4 +1,4 @@
-import { FileText } from "lucide-react";
+import { ExternalLink, FileText } from "lucide-react";
 
 export type AgentSource = {
   title: string;
@@ -10,8 +10,13 @@ export function AgentSourceCards({ sources }: { sources: AgentSource[] }) {
   if (sources.length === 0) return null;
 
   return (
-    <ul className="agent-source-cards" aria-label="Sources">
-      {sources.map((source, index) => {
+    <section className="agent-source-shelf" aria-label={`Sources (${sources.length})`}>
+      <div className="agent-source-shelf__header">
+        <span>Sources</span>
+        <span className="agent-source-shelf__count">{sources.length}</span>
+      </div>
+      <ul className="agent-source-cards">
+        {sources.map((source, index) => {
         let domain = source.domain;
         if (!domain) {
           try {
@@ -32,7 +37,8 @@ export function AgentSourceCards({ sources }: { sources: AgentSource[] }) {
             >
               <span className="agent-source-card__bar">
                 <FileText className="agent-source-card__icon" aria-hidden="true" />
-                <span className="agent-source-card__title">{source.title}</span>
+                <span className="agent-source-card__title" title={source.title}>{source.title}</span>
+                <ExternalLink className="agent-source-card__external" aria-hidden="true" />
               </span>
               {domain ? (
                 <span className="agent-source-card__footer">
@@ -42,7 +48,8 @@ export function AgentSourceCards({ sources }: { sources: AgentSource[] }) {
             </a>
           </li>
         );
-      })}
-    </ul>
+        })}
+      </ul>
+    </section>
   );
 }

@@ -9,6 +9,8 @@ Oron is a personal assistant for research, knowledge, and reviewed tasks. The co
 - [Chat redesign QA](CHAT_UI_QA_2026-10-11.md)
 - [Live Telegram source-answer QA](TELEGRAM_GROUNDING_QA_2026-10-15.md)
 - [Full Gmail history and voice QA](GMAIL_HISTORY_QA_2026-10-15.md)
+- [CopilotKit chat and persona release QA](COPILOTKIT_UI_QA_2026-10-15.md)
+- [CopilotKit integration and references](site/docs/COPILOTKIT_UI.md)
 - [UI implementation and references](site/docs/UI_RESEARCH.md)
 
 In the Desktop working copy, `site/` is also connected to the ChatGPT Sites source repository used for deployment. Keep that source, this repository's `site/` snapshot, and the live Site aligned. See [AGENTS.md](AGENTS.md) for the project workflow.

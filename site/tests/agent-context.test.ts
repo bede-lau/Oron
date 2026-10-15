@@ -6,6 +6,7 @@ import {registerHooks} from 'node:module';
 const environment:Data={OPENAI_API_KEY:'fixture-key'};(globalThis as unknown as Data).__oronAgentTestEnv=environment;
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-agent-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-agent-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-agent-test:env')return {format:'module',source:'export const env=globalThis.__oronAgentTestEnv;',shortCircuit:true};if(url==='oron-agent-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
 const {ask,compileWiki,draftForm}=await import('../lib/oron/agent.ts');
+const {ORON_PERSONA}=await import('../lib/oron/persona.ts');
 const {conversationStore}=await import('../lib/oron/conversations.ts');
 const {saveChatAttachments,drainChatAttachmentCleanups}=await import('../lib/oron/attachments.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
@@ -32,7 +33,7 @@ test('actual ask searches older archived Gmail beyond saved import bounds and ci
   if(target.hostname==='api.openai.com'){
    const body=JSON.parse(String(init?.body));modelCalls++;
    if(body.text?.format?.name==='gmail_queries')return modelResponse({queries:['Home Expo after:2024/02/01 before:2024/03/01']});
-   const reference=JSON.parse(body.input[0].content);assert.equal(reference.gmailSearch.status,'searched');assert.match(JSON.stringify(reference.sources),/11am–9pm/);assert.ok(!JSON.stringify(reference.sources).includes('SAVED_CAPTURE_MUST_NOT_REPLACE_LIVE_EVIDENCE'));assert.equal(reference.sources[0].url,'https://mail.google.com/mail/u/0/#all/18deadbeef');assert.equal(body.tools,undefined);assert.match(body.instructions,/occasional dry humour/);
+   const reference=JSON.parse(body.input[0].content);assert.equal(reference.gmailSearch.status,'searched');assert.match(JSON.stringify(reference.sources),/11am–9pm/);assert.ok(!JSON.stringify(reference.sources).includes('SAVED_CAPTURE_MUST_NOT_REPLACE_LIVE_EVIDENCE'));assert.equal(reference.sources[0].url,'https://mail.google.com/mail/u/0/#all/18deadbeef');assert.equal(body.tools,undefined);assert.ok(body.instructions.includes(ORON_PERSONA),'Private synthesis receives the current configured voice');
    return modelResponse({...reply,summary:'11am–9pm.',sources:[{title:'Home Expo invitation',url:reference.sources[0].url}]});
   }
   assert.equal(target.hostname,'gmail.googleapis.com');gmailCalls++;assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer fixture-google-only');
@@ -94,12 +95,12 @@ test('strict tasks exclude historical uploads and their legacy derived replies, 
  insert('old-upload','message',{conversationId:'current',role:'user',content:'budget historical file',sourceIds:['source'],attachments:[descriptor]});insert('old-upload-answer','message',{conversationId:'current',role:'assistant',content:{summary:'LEGACY_ATTACHMENT_DERIVED_SECRET'},sourceIds:['source']});
  globalThis.fetch=(async(_url,init)=>{const payload=JSON.stringify(JSON.parse(String(init?.body)).input);assert.ok(!payload.includes('LEGACY_ATTACHMENT_DERIVED_SECRET'));assert.ok(!payload.includes('HISTORICAL_ATTACHMENT_SECRET'));assert.ok(!payload.includes('input_file'));return modelResponse(reply);}) as typeof fetch;
  await ask('owner','What budget?',false,['source'],'current');assert.equal((await conversationStore(environment.DB).search('owner','budget',{selectedSourceIds:['source']})).matches.some(m=>m.message.id==='old-upload'),false);
- const current=await saveChatAttachments('owner','current',[new File(['CURRENT_EXPLICIT_ATTACHMENT'],'new.txt',{type:'text/plain'})]);globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.ok(body.input.at(-1).content.some((part:Data)=>part.type==='input_file'&&part.file_data.endsWith(btoa('CURRENT_EXPLICIT_ATTACHMENT'))));return modelResponse(reply);}) as typeof fetch;
+ const current=await saveChatAttachments('owner','current',[new File(['CURRENT_EXPLICIT_ATTACHMENT'],'new.txt',{type:'text/plain'})]);globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.ok(body.input.at(-1).content.some((part:Data)=>part.type==='input_text'&&part.text.includes('CURRENT_EXPLICIT_ATTACHMENT')));return modelResponse(reply);}) as typeof fetch;
  const result=await ask('owner','',false,['source'],'current',{},current);const row=sqlite.prepare('SELECT data FROM records WHERE id=?').get(result.id);const saved=JSON.parse(String(row?.data));assert.equal(saved.unscopedContext,true);assert.deepEqual(saved.attachmentIds,[current[0].id]);assert.equal((await conversationStore(environment.DB).search('owner','Fixture answer',{selectedSourceIds:['source']})).matches.some(m=>m.message.id===result.id),false);
 });
-test('attachment history uses owner-scoped R2 objects and current binary limits do not consume the text context budget',async t=>{
+test('attachment history uses owner-scoped R2 objects and current uploads enforce byte limits',async t=>{
  const {insert}=fixture(t);insert('current','conversation',{title:'New chat',preview:'',messageCount:0});const uploads=await saveChatAttachments('owner','current',[new File(['ALLOWED_HISTORICAL_ATTACHMENT'],'one.txt',{type:'text/plain'})]);await conversationStore(environment.DB).append('owner','current','Read file',reply,{},uploads.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})));
- globalThis.fetch=(async(_url,init)=>{assert.match(JSON.stringify(JSON.parse(String(init?.body)).input),new RegExp(btoa('ALLOWED_HISTORICAL_ATTACHMENT')));return modelResponse(reply);}) as typeof fetch;await ask('owner','Explain the file',false,undefined,'current');
+ globalThis.fetch=(async(_url,init)=>{assert.match(JSON.stringify(JSON.parse(String(init?.body)).input),/ALLOWED_HISTORICAL_ATTACHMENT/);return modelResponse(reply);}) as typeof fetch;await ask('owner','Explain the file',false,undefined,'current');
  const bytes=new Uint8Array(4*1024*1024+1);await assert.rejects(ask('owner','Oversized',false,undefined,'current',{},[{id:crypto.randomUUID(),name:'large.txt',mimeType:'text/plain',size:bytes.length,url:'/api/attachments/large',bytes}]),/4 MB/);
 });
 test('forgetting profile-derived messages cleans only their upload objects and retries failed R2 cleanup',async t=>{

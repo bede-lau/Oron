@@ -21,7 +21,7 @@ export function AgentContextCards({ items, onToggle, onSelectAvailable, onClear 
   return (
     <section className="agent-context-cards" aria-label="Conversation sources">
       <div className="agent-context-cards__header">
-        <h3 className="agent-context-cards__title">Source selection</h3>
+        <h3 className="agent-context-cards__title">Context</h3>
         <div className="agent-context-cards__actions">
           <button className="agent-context-cards__action" type="button" onClick={onSelectAvailable}>
             Select available
