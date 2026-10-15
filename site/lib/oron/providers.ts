@@ -468,6 +468,7 @@ export class GoogleClient extends ReadOnlyProvider {
     const dateQuery = [selection.after && `after:${validateDate(selection.after)}`, selection.before && `before:${validateDate(selection.before)}`].filter(Boolean).join(" ");
     const listUrl = new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages");
     if (query.trim() || dateQuery) listUrl.searchParams.set("q", [query.trim(), dateQuery].filter(Boolean).join(" "));
+    if (/(?:^|[\s({])in:(?:anywhere|spam|trash)\b/i.test(query)) listUrl.searchParams.set("includeSpamTrash", "true");
     for (const label of labelIds) listUrl.searchParams.append("labelIds", label);
     listUrl.searchParams.set("maxResults", String(Math.min(maxResults, MAX_ITEMS)));
     const { rows: refs, partial } = await this.listPages(listUrl, "messages", maxResults);

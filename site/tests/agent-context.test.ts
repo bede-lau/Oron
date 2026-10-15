@@ -9,6 +9,7 @@ const {ask,compileWiki,draftForm}=await import('../lib/oron/agent.ts');
 const {conversationStore}=await import('../lib/oron/conversations.ts');
 const {saveChatAttachments,drainChatAttachmentCleanups}=await import('../lib/oron/attachments.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
+const {seal}=await import('../lib/oron/store.ts');
 type TestStatement={bind:(...values:SQLInputValue[])=>TestStatement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 function fixture(t:{after:(fn:()=>void)=>void}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
@@ -21,13 +22,37 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 }
 const reply={summary:'Fixture answer',sections:[],sources:[],followUp:null};
 const modelResponse=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:200,output_tokens:40}});
+test('actual ask searches older archived Gmail beyond saved import bounds and cites the exact live message',async t=>{
+ const {insert,sqlite}=fixture(t);environment.TOKEN_ENCRYPTION_KEY=btoa('0'.repeat(32));
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('fixture-google-only','owner'),googleRefreshToken:await seal('fixture-refresh','owner'),googleExpires:Date.now()+3600000}));
+ insert('mail','source',{provider:'gmail',title:'Saved inbox',content:'SAVED_CAPTURE_MUST_NOT_REPLACE_LIVE_EVIDENCE',status:'ready',revision:1,selection:{query:'in:inbox',after:'2026-09-15',limit:100}});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ let gmailCalls=0,modelCalls=0;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));
+  if(target.hostname==='api.openai.com'){
+   const body=JSON.parse(String(init?.body));modelCalls++;
+   if(body.text?.format?.name==='gmail_queries')return modelResponse({queries:['Home Expo after:2024/02/01 before:2024/03/01']});
+   const reference=JSON.parse(body.input[0].content);assert.equal(reference.gmailSearch.status,'searched');assert.match(JSON.stringify(reference.sources),/11am–9pm/);assert.ok(!JSON.stringify(reference.sources).includes('SAVED_CAPTURE_MUST_NOT_REPLACE_LIVE_EVIDENCE'));assert.equal(reference.sources[0].url,'https://mail.google.com/mail/u/0/#all/18deadbeef');assert.equal(body.tools,undefined);assert.match(body.instructions,/occasional dry humour/);
+   return modelResponse({...reply,summary:'11am–9pm.',sources:[{title:'Home Expo invitation',url:reference.sources[0].url}]});
+  }
+  assert.equal(target.hostname,'gmail.googleapis.com');gmailCalls++;assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer fixture-google-only');
+  if(target.pathname.endsWith('/messages')){assert.match(target.searchParams.get('q')!,/2024/);assert.ok(!target.searchParams.get('q')!.includes('2026'));assert.ok(!target.searchParams.has('labelIds'));return Response.json({messages:[{id:'18deadbeef'}]});}
+  return Response.json({id:'18deadbeef',threadId:'thread',internalDate:'1708430400000',payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Home Expo invitation'},{name:'From',value:'events@example.test'},{name:'Date',value:'20 February 2024'}],body:{data:Buffer.from('Home Expo runs 11am–9pm at Example Centre.').toString('base64url')}}});
+ }) as typeof fetch;
+ const result=await ask('owner','From my Gmail, what time did the Home Expo invitation in February 2024 list?',true,undefined,'current');assert.equal(result.route.web,false);assert.equal(gmailCalls,2);assert.equal(modelCalls,2);assert.equal(result.reply.sources[0].url,'https://mail.google.com/mail/u/0/#all/18deadbeef');assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='source'").get()?.count,1);assert.ok(!String(sqlite.prepare("SELECT data FROM records WHERE id='mail'").get()?.data).includes('11am'));
+});
+test('explicit Gmail source selection keeps chat inside the saved capture without any live query',async t=>{
+ const {insert}=fixture(t);insert('mail','source',{provider:'gmail',title:'Budget mail',content:'Captured budget is GBP 40.',status:'ready',revision:1});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});let calls=0;
+ globalThis.fetch=(async(url,init)=>{calls++;assert.equal(String(url),'https://api.openai.com/v1/responses');const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');assert.match(body.input[0].content,/Captured budget/);return modelResponse(reply);}) as typeof fetch;
+ await ask('owner','From my Gmail capture, what budget is saved?',false,['mail'],'current');assert.equal(calls,1);
+});
 test('answers retrieve late indexed documents with exact citations and parent provenance',async t=>{
  const {insert,sqlite}=fixture(t);
  insert('mail','source',{title:'Selected messages',content:'Preview ends before the event',status:'ready',revision:4,docSyncToken:'sync',url:'https://mail.google.com/',links:[{title:'Other mail',url:'https://mail.google.com/other'}]});
  insert('event','source-document',{sourceId:'mail',sourceIds:['mail'],parentRevision:4,syncToken:'sync',title:'Buildathon invitation',url:'https://mail.google.com/mail/u/0/#all/event',content:'Buildathon starts on 14 October at 17:30 GMT+1 at Example Space.'});
  insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body)),reference=JSON.parse(body.input[0].content);assert.equal(reference.sources[0].id,'event');assert.equal(reference.sources[0].sourceId,'mail');assert.match(reference.sources[0].content,/17:30 GMT\+1/);assert.equal(reference.sources[0].url,'https://mail.google.com/mail/u/0/#all/event');return modelResponse({...reply,summary:'14 October, 17:30 GMT+1, Example Space.',sources:[{title:'Buildathon invitation',url:reference.sources[0].url},{title:'Unseen mail',url:'https://mail.google.com/other'}]});}) as typeof fetch;
- const result=await ask('owner','From my Gmail, when is the Buildathon?',false,undefined,'current');
+ const result=await ask('owner','When is the Buildathon?',false,undefined,'current');
  assert.deepEqual(result.reply.sources,[{title:'Buildathon invitation',url:'https://mail.google.com/mail/u/0/#all/event'}]);
  const saved=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(result.id)?.data));assert.deepEqual(saved.sourceIds,['mail']);assert.equal(saved.sourceRevisions[0].revision,4);
 });
@@ -35,6 +60,12 @@ test('greetings and unsupported citations do not acquire arbitrary saved-source 
  const {insert}=fixture(t);insert('source','source',{title:'Budget',content:'Annual budget',status:'ready',revision:1,url:'https://example.test/budget'});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.deepEqual(JSON.parse(body.input[0].content).sources,[]);return modelResponse({...reply,summary:'Hello.',sources:[{title:'Unrelated budget',url:'https://example.test/budget'}]});}) as typeof fetch;
  const result=await ask('owner','Hello!',false,undefined,'current');assert.deepEqual(result.reply.sources,[]);
+});
+test('a Gmail-only search with no matches never substitutes another provider, memory, wiki or prior reply',async t=>{
+ const {insert,sqlite}=fixture(t);environment.TOKEN_ENCRYPTION_KEY=btoa('0'.repeat(32));sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('fixture-google-only','owner'),googleExpires:Date.now()+3600000}));
+ insert('mail','source',{provider:'gmail',title:'Saved mail',content:'Budget imported',status:'ready',revision:1});insert('drive','source',{provider:'drive',title:'Budget',content:'OTHER_PROVIDER_PRIVATE_BUDGET',url:'https://example.test/drive',status:'ready',revision:1});insert('profile','memory',{title:'Budget',content:'MEMORY_PRIVATE_BUDGET'});insert('wiki','wiki-page',{title:'Budget',content:'WIKI_PRIVATE_BUDGET',reviewed:true});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ globalThis.fetch=(async(url,init)=>{if(new URL(String(url)).hostname==='gmail.googleapis.com')return Response.json({messages:[]});const body=JSON.parse(String(init?.body));if(body.text.format.name==='gmail_queries')return modelResponse({queries:['subject:budget before:2020/01/01']});const reference=JSON.parse(body.input[0].content);assert.equal(reference.gmailSearch.status,'searched');for(const key of ['sources','memories','wiki','previousSessions'])assert.deepEqual(reference[key],[]);assert.ok(!JSON.stringify(body.input).includes('PRIVATE_BUDGET'));return modelResponse({...reply,summary:'No matching email was found in that search.',sources:[{title:'Other budget',url:'https://example.test/drive'}]});}) as typeof fetch;
+ const result=await ask('owner','From my emails, what did my budget message before 2020 say?',false,undefined,'current');assert.deepEqual(result.reply.sources,[]);
 });
 test('indexed document answers reject a parent refresh while the model is pending',async t=>{
  const {insert,sqlite}=fixture(t);insert('source','source',{title:'Notes',content:'Preview',status:'ready',revision:1,docSyncToken:'one'});insert('doc','source-document',{sourceId:'source',sourceIds:['source'],parentRevision:1,syncToken:'one',title:'Buildathon',url:'https://example.test/event',content:'Buildathon event details'});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});

@@ -187,3 +187,15 @@ test('Telegram and brief callers retain a stable default stream separate from ne
   assert.notEqual(activity.id, web.id);
   assert.equal((await chats.messages('owner', web.id))?.messages.length, 0);
 });
+
+test('live Gmail answers atomically require the same owner connection without persisting credentials',async t=>{
+ const {chats,sqlite}=fixture(t);const chat=await chats.create('owner');
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:'sealed-access',googleRefreshToken:'sealed-refresh'}));
+ const guard={field:'googleRefreshToken' as const,value:'sealed-refresh'};
+ const accepted=await chats.append('owner',chat.id,'Older email?',{summary:'Verified'}, {},[],guard);assert.ok(accepted);
+ const stored=sqlite.prepare("SELECT data FROM records WHERE kind='message'").all().map(row=>String(row.data)).join('');assert.ok(!stored.includes('sealed-refresh'));assert.ok(!stored.includes('sealed-access'));
+ sqlite.prepare("UPDATE keys SET value='{}' WHERE key='settings:owner'").run();
+ assert.equal(await chats.append('owner',chat.id,'Disconnected?',{}, {},[],guard),null);
+ sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({googleAccessToken:'new-access',googleRefreshToken:'new-connection'}),'settings:owner');
+ assert.equal(await chats.append('owner',chat.id,'New account?',{}, {},[],guard),null);assert.equal((await chats.messages('owner',chat.id))?.messages.length,2);
+});
