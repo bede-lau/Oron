@@ -1,5 +1,33 @@
 # Connection setup runbook
 
+Status updated 15 October 2026 with verified build 37/provider evidence. Canonical site: [Oron](https://oron-assistant-260929.bedelau59.chatgpt.site/). This status supersedes the historical snapshot below.
+
+## Current status — 15 October 2026
+
+- **Release:** Native build 37 completed deployment to owner-private environment 5 at 13:10:10.617 London time. Source `0d8b8388ecd30e202bfb2ab8834788cbd9f7a2a1`, native tree `27dd4f57926de3f24be7abd11b693f5ec536cdb7`, deployment `appgdep_6ad0c28cbe2c8191a61a5f7a63b109d8`, version `appgprj_6abb1e9652448191a536aaedd345ff00~appgver_f782836f73d081918bd137385663afe9`. Build 37 fixes Google quota/403 classification: transient quota errors are sanitized as transient, while unknown permission errors remain revocation. Focused provider/lifecycle tests, TypeScript and production build passed. Native tree is clean. No full-suite pass is claimed. The source snapshot recorded here matches native build 37; the outer source snapshot is verified against the same native tree before the release commit.
+- **Connection health and imports:** Check all reports all four integrations Connected. The 13:08 bulk sync shows all 23 remote sources and 35 vault sources ready (58 source cards; no `notReady` cards). Imports remain bounded and can be partial: Drive returned 71 files, with 29 listed oversized/unsupported files skipped and marked partial; Gmail returned 100 messages ready/partial; Calendar returned 16 events ready; GitHub returned one README document ready; all 19 identified Notion roots are ready, including all three database roots. The System People root ID could not be resolved, so no import is claimed for that root.
+- **Credentials and scope:** Google read-only consent covers Gmail, Drive and Calendar. Notion permissions cover Read, Update and Insert on all 20 current top-level pages, including private pages (System 1, Workspace 6, Shared 1, Private 12); provider permissions do not establish that Oron write tools exist. The GitHub PAT is saved and scoped to bede-lau/Oron; broader private-repository access is not granted. Google OAuth remains in Testing; token longevity is not established.
+- **Chat smoke test:** Build 37 answered a next-event time question using only the selected saved Calendar source and returned one Calendar citation. The citation links to the Calendar provider, not an individual event. Normal chat context was restored afterward: all available sources selected, strict source mode off, web search unchanged/off. This is one live retrieval check, not a general grounding benchmark.
+- **Telegram and scheduled delivery:** One clean cloud-only MCP writer/delivery run is verified: the MCP run reported one item processed/received/accepted, and Telegram separately delivered one unique reply while the Oron tab was closed. The run started `11:54:17Z`, completed `11:55:25Z`, and recorded `lastTick=11:55:15.747Z`. This proves one run; ongoing hourly reliability is not stress-tested. The hourly schedule is preserved and the task prompt says to run once per invocation. No due brief or reminders were found; brief delivery remains disabled and on-demand.
+
+## Verification checklist
+
+- [x] Check all reports Gmail, Drive, Calendar, Notion, GitHub and Telegram connected/read access working.
+- [x] Gmail returned 100 messages ready/partial after explicit retry; Calendar returned 16 events ready.
+- [x] Drive returned 71 files; 29 listed oversized/unsupported files were skipped with partial status.
+- [x] All 19 identified Notion roots, including all three databases, are ready.
+- [ ] Resolve the System People root ID; no import is claimed.
+- [x] All 35 vault source cards are ready.
+- [x] GitHub PAT is saved; the Oron README import is ready.
+- [x] One clean cloud-only MCP writer run correlated with one actual Telegram delivery while the tab was closed.
+- [ ] Stress-test continued hourly-run reliability.
+
+Keep credentials out of chat, source control, screenshots and this runbook. Google client secret, Notion token and GitHub PAT are saved in live private Settings; do not copy them into documentation.
+
+---
+
+## Historical snapshot — 11 October 2026 (superseded above)
+
 Status recorded 11 October 2026. Canonical site: [Oron](https://oron-assistant-260929.bedelau59.chatgpt.site/).
 
 ## Google

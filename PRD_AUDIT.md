@@ -1,6 +1,33 @@
-# Oron v1 PRD audit — current status 11 October 2026
+# Oron v1 PRD audit — status snapshots through 15 October 2026
 
-## Current status — 11 October 2026
+## Current status — 15 October 2026 (build 37)
+
+This status supersedes the 11 October snapshot below wherever newer evidence is recorded. Oron remains a partial implementation of the finalized PRD. Provider health and ready imports prove only the specific results described here; complete workflow acceptance remains open.
+
+- **Release and checks:** Native build 37 completed deployment to owner-private environment 5 at 13:10:10.617 London time. Source `0d8b8388ecd30e202bfb2ab8834788cbd9f7a2a1`, native tree `27dd4f57926de3f24be7abd11b693f5ec536cdb7`, deployment `appgdep_6ad0c28cbe2c8191a61a5f7a63b109d8`, version `appgprj_6abb1e9652448191a536aaedd345ff00~appgver_f782836f73d081918bd137385663afe9`. Build 37 fixes Google quota/403 classification so transient quota errors are sanitized while unknown permission failures still indicate revocation. Focused provider/lifecycle tests, TypeScript and production build passed; native tree is clean. No full-suite pass is claimed. The source snapshot matches native build 37; the outer source snapshot is verified against the same native tree before the release commit.
+- **Connections and imports:** Check all reports all four integrations Connected. At 13:08, Bulk Sync All showed all 23 remote sources and 35 vault sources ready (58 source cards; no `notReady` cards). Imports are bounded and may be partial: Drive returned 71 files, with 29 listed oversized/unsupported files skipped and explicitly marked partial; Gmail returned 100 messages ready/partial; Calendar returned 16 events ready; GitHub returned one README document ready; all 19 identified Notion roots, including all three databases, are ready. The System People root ID could not be resolved, so no import is claimed for it.
+- **Consent and scope:** Google consent remains read-only for Gmail, Drive and Calendar. Notion permissions cover Read, Update and Insert on all 20 current top-level pages, including private pages (System 1, Workspace 6, Shared 1, Private 12). These provider permissions do not establish that Oron write tools are implemented. The GitHub PAT is saved and scoped to bede-lau/Oron; broader private-repository access is not granted. Google OAuth remains in Testing, and token longevity is not established.
+- **Telegram and scheduled delivery:** One clean cloud-only MCP writer/delivery run is verified. Cloud MCP reported one item processed/received/accepted; Telegram separately delivered one unique reply while the Oron tab was closed. The run started `11:54:17Z`, completed `11:55:25Z`, and recorded `lastTick=11:55:15.747Z`. This verifies one run; ongoing hourly reliability is not stress-tested. The hourly schedule is preserved and the task prompt says to run once per invocation. No due brief or reminders were found; brief delivery remains disabled and on-demand.
+- **Code-supported behavior:** Earlier regression evidence remains relevant for source selection, revision-guarded writes, forgetting cleanup, protected citations, vault conflict handling and Telegram formatting. It does not substitute for provider or workflow acceptance. The 100×5 frozen evaluation is synthetic, not a live-user quality benchmark.
+- **Live retrieval smoke test:** Build 37 answered a next-event time question with only the saved Calendar source selected and returned one Calendar citation. The citation targets the Calendar provider rather than an individual event. This verifies one live retrieval path; representative grounding evaluation remains open. Normal chat context was restored after the test.
+
+| PRD phase | Current evidence | Remaining operational / acceptance status |
+| --- | --- | --- |
+| 0 — hosting, identity, Telegram and callbacks | Successful private build 37 deployment; strict no-argument health and bounded read/import MCP tools; focused provider/lifecycle tests, TypeScript and build passed; one clean closed-tab MCP writer run correlated with one Telegram delivery | Continued hourly reliability and recovery remain untested; no full-suite pass is claimed. |
+| 1 — grounded personal assistant | Four integrations connected; 23 remote and 35 vault source cards ready; Drive 71 files with 29 unsupported/oversized skips explicitly partial; Gmail 100 ready/partial; Calendar 16 ready; 19 Notion roots ready; GitHub README ready | System People root ID unresolved; representative live grounding evaluation remains open. |
+| 2 — wiki and daily brief | Existing wiki drafts and saved hourly Europe/London task remain in evidence | Brief delivery remains disabled and on-demand; no due brief/reminders were found. Reviewed wiki/vault round-trip and calendar/reminder CRUD acceptance remain open. |
+| 3 — primary action pilots | Earlier synthetic internal-form receipt pilot is documented | Repeated recovery and an external supported workflow remain unproven. Luma remains manual handoff. |
+| 4 — learning and measured routing | Governed draft templates, deterministic routing and synthetic evaluation remain code evidence | Autonomous procedural-skill evolution, calibrated quality targets and representative live benchmark remain unproven. |
+
+Remaining acceptance gates include resolving the System People root; stress-testing hourly reliability; reviewed wiki/vault round-trip and restoration evidence; repeated internal-form receipt/recovery and a proven external workflow; calendar and follow-up controls; and representative live quality evaluation. Provider permissions and imports alone do not satisfy implementation or workflow gates. Detailed findings and recommendations below remain the 10 October audit baseline; use this status for present evidence.
+
+Release alignment: the source snapshot recorded above matches native build 37; the outer source snapshot is verified against the same native tree before the release commit.
+
+---
+
+## Historical status snapshot — 11 October 2026 (superseded above)
+
+## Status recorded 11 October 2026
 
 This update supersedes the 10 October snapshot below wherever newer evidence is recorded. The release has closed several code-level correctness gaps and demonstrated parts of the workflow live. The complete PRD remains **partially implemented**: source commits, passing tests, successful API calls and saved schedules each prove only their own scope.
 
