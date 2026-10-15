@@ -1,7 +1,8 @@
 import {ownerUser,HttpError} from '@/lib/oron/auth';
 import {serviceOwner,serviceTick} from '@/lib/oron/service';
 import {getBriefStatus} from '@/lib/oron/scheduling';
-import {keyGet,runtime} from '@/lib/oron/store';
+import {keyGet} from '@/lib/oron/store';
+import {webhookStatus} from '@/lib/oron/telegram';
 import {getChatGPTUser} from '@/app/chatgpt-auth';
 import {onboardingTools,noArguments,runOnboardingTool} from '@/lib/oron/mcp-operations';
 
@@ -27,7 +28,11 @@ export async function POST(request:Request){
    const owner=identity?(await ownerUser(request)).userId:await serviceOwner();
    if(['oron_status','oron_run_updates'].includes(rpc.params?.name??''))noArguments(rpc.params?.arguments);
    let data:unknown;
-   if(rpc.params?.name==='oron_status')data={brief:await getBriefStatus(owner),lastTick:await keyGet('last-service-tick:'+owner),transport:runtime().SITE_OWNER_PRIVATE==='true'?'private-polling':'webhook'};
+   if(rpc.params?.name==='oron_status'){
+    let transport:{mode:'webhook'|'private-polling'|'unknown';confirmed:boolean}={mode:'private-polling',confirmed:false};
+    try{const webhook=await webhookStatus(owner);transport={mode:webhook.active?'webhook':'private-polling',confirmed:webhook.active};}catch{transport={mode:'unknown',confirmed:false};}
+    data={brief:await getBriefStatus(owner),lastTick:await keyGet('last-service-tick:'+owner),transport};
+   }
    else if(rpc.params?.name==='oron_run_updates')data=await serviceTick(owner);
    else data=await runOnboardingTool(owner,rpc.params?.name??'',rpc.params?.arguments);
    result={content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,isError:false};

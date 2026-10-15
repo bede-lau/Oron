@@ -1,5 +1,9 @@
 # Oron v1 PRD audit — status snapshots through 15 October 2026
 
+## Telegram transport readiness — build 38
+
+Private build 38 (`5527c9bad6fe49dd125169a1b44d965d6e8ff267`) is deployed successfully with synchronous secret-validated webhook processing, durable retry/deduplication, verified relay registration and polling suppression after activation. Eleven focused webhook tests, four relay tests, TypeScript and both production builds pass. A public relay is prepared in `telegram-relay/`, but creating and exposing it awaits explicit owner approval. No webhook cutover or immediate closed-app round trip is claimed; current native status remains private polling, unconfirmed. The existing hourly task is currently disabled and was preserved. This readiness update does not close Phase 0's live immediate-chat acceptance or any source/workflow acceptance gate below.
+
 ## Current status — 15 October 2026 (build 37)
 
 This status supersedes the 11 October snapshot below wherever newer evidence is recorded. Oron remains a partial implementation of the finalized PRD. Provider health and ready imports prove only the specific results described here; complete workflow acceptance remains open.

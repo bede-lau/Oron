@@ -1,5 +1,15 @@
 # Connection setup runbook
 
+## Immediate Telegram upgrade — 15 October 2026, build 38
+
+The private backend is deployed, but **instant delivery is not active yet**. A separate public Telegram ingress relay is prepared locally under `telegram-relay/` and awaits the owner's explicit approval of that public endpoint. The existing Oron app remains owner-private; no relay Site has been registered, no new runtime secret has been configured, and Telegram's webhook has not been switched.
+
+Build 38 source is `5527c9bad6fe49dd125169a1b44d965d6e8ff267`, native tree `4c0006ac8c8c90339c937cb561645650a69e9dc2`. Deployment `appgdep_6ad1118d5a7c8191a023aa5e95af6f51` succeeded at 18:47:14.525 London time with environment revision 5. Version: `appgprj_6abb1e9652448191a536aaedd345ff00~appgver_75ede06aa9d4819197ce942c65160205`. Native source, outer snapshot and GitHub are synchronized against this tree before completing the release commit.
+
+Verification: 11 private webhook tests and 4 relay tests pass, TypeScript passes, and both production builds pass. Tests cover authentication, fixed-target forwarding, awaiting generation, duplicate updates, retryable pre-send errors, uncertain-send non-replay, token rotation and disconnect teardown. A live native MCP status readback confirms transport is still `private-polling` with `confirmed:false`. This is backend readiness, not an end-to-end immediate delivery acceptance.
+
+The existing hourly task currently reports disabled; it was left unchanged. Incoming webhook chat will not need it. Brief delivery remains disabled/on-demand. See [TELEGRAM_DELIVERY.md](TELEGRAM_DELIVERY.md) for activation and the required closed-app round trip after approval. The provider/import results below remain the latest verified source coverage; they were not reimported by this transport change.
+
 Status updated 15 October 2026 with verified build 37/provider evidence. Canonical site: [Oron](https://oron-assistant-260929.bedelau59.chatgpt.site/). This status supersedes the historical snapshot below.
 
 ## Current status — 15 October 2026

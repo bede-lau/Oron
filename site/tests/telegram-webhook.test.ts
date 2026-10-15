@@ -1,0 +1,236 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { registerHooks } from 'node:module';
+
+const runtimeEnv: Record<string, unknown> = {};
+(globalThis as Record<string, unknown>).__oronWebhookTestEnv = runtimeEnv;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'cloudflare:workers') return { url: 'data:text/javascript,export const env=globalThis.__oronWebhookTestEnv', shortCircuit: true };
+    if (specifier === './agent' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,export const ask=(...args)=>globalThis.__oronWebhookAsk(...args)', shortCircuit: true };
+    if (specifier.startsWith('@/')) return { url: new URL(`../${specifier.slice(2)}${specifier.endsWith('.ts') ? '' : '.ts'}`, import.meta.url).href, shortCircuit: true };
+    if (specifier.startsWith('.') && !/\.[A-Za-z0-9]+$/.test(specifier)) return nextResolve(`${specifier}.ts`, context);
+    return nextResolve(specifier, context);
+  },
+});
+
+type SqlValue = string | number | null | Uint8Array;
+class Statement {
+  database: DatabaseSync;
+  sql: string;
+  values: SqlValue[];
+  constructor(database: DatabaseSync, sql: string, values: SqlValue[] = []) { this.database = database; this.sql = sql; this.values = values; }
+  bind(...values: SqlValue[]) { return new Statement(this.database, this.sql, values); }
+  async first<T>() { return (this.database.prepare(this.sql).get(...this.values) as T | undefined) || null; }
+  async all<T>() { return { results: this.database.prepare(this.sql).all(...this.values) as T[] }; }
+  async run() { const result = this.database.prepare(this.sql).run(...this.values); return { success: true, meta: { changes: Number(result.changes) } }; }
+}
+class FixtureDb {
+  sqlite = new DatabaseSync(':memory:');
+  constructor() {
+    this.sqlite.exec(`
+      CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE telegram_updates (id INTEGER PRIMARY KEY, status TEXT NOT NULL, payload TEXT, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+    `);
+  }
+  prepare(sql: string) { return new Statement(this.sqlite, sql); }
+  close() { this.sqlite.close(); }
+}
+
+let webhookUrl = '';
+let sends = 0;
+let webhookDeletes = 0;
+let sendMode: 'success' | 'network' = 'success';
+let revokedToken = '';
+let askCalls = 0;
+let askImpl: () => Promise<{reply:unknown}> = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
+(globalThis as Record<string, unknown>).__oronWebhookAsk = () => { askCalls++; return askImpl(); };
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.hostname !== 'api.telegram.org') throw new Error(`Unexpected fetch to ${url.origin}`);
+  const method = url.pathname.split('/').at(-1);
+  const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+  if (revokedToken&&url.pathname.includes(`/bot${revokedToken}/`)&&method === 'getWebhookInfo') return Response.json({ ok: false, error_code: 401 }, { status: 401 });
+  if (method === 'setWebhook') { webhookUrl = String(body.url); return Response.json({ ok: true, result: true }); }
+  if (method === 'getWebhookInfo') return Response.json({ ok: true, result: { url: webhookUrl, pending_update_count: 0 } });
+  if (method === 'deleteWebhook') { webhookDeletes++; webhookUrl = ''; return Response.json({ ok: true, result: true }); }
+  if (method === 'sendMessage') { sends++; if(sendMode==='network')throw new Error('fixture network reset'); return Response.json({ ok: true, result: { message_id: sends } }); }
+  if (method === 'getMe') return Response.json({ ok: true, result: { username: 'oron_test_bot' } });
+  throw new Error(`Unexpected Telegram method ${method}`);
+}) as typeof fetch;
+
+const { keySet, saveSettings, settings } = await import('../lib/oron/store.ts');
+const { disconnectBot, registerWebhook, saveBot, webhookRequest, webhookStatus } = await import('../lib/oron/telegram.ts');
+const owner = 'webhook-owner';
+const token = '12345:abcdefghijklmnopqrstuvwx';
+const secret = 'relay-shared-test-secret';
+const relay = 'https://oron-relay.chatgpt.site/api/telegram/webhook';
+
+async function fixture() {
+  const database = new FixtureDb();
+  runtimeEnv.DB = database as unknown as D1Database;
+  runtimeEnv.TELEGRAM_BOT_TOKEN = token;
+  runtimeEnv.TELEGRAM_WEBHOOK_SECRET = secret;
+  runtimeEnv.TELEGRAM_WEBHOOK_URL = relay;
+  runtimeEnv.TOKEN_ENCRYPTION_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+  webhookUrl = '';
+  sends = 0;
+  webhookDeletes = 0;
+  sendMode = 'success';
+  revokedToken = '';
+  askCalls = 0;
+  askImpl = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
+  await keySet('owner', owner);
+  await saveSettings(owner, { telegramChatId: 'chat-1', telegramUserId: 'user-1' });
+  return database;
+}
+
+function request(update: unknown, suppliedSecret = secret) {
+  return new Request('https://private.example/api/telegram/webhook', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': suppliedSecret }, body: JSON.stringify(update),
+  });
+}
+
+test('registerWebhook verifies the public relay before marking webhook mode ready', async () => {
+  const database = await fixture();
+  try {
+    assert.deepEqual(await registerWebhook(owner), { configured: true, active: true, registered: true, pendingUpdates: 0 });
+    assert.deepEqual(await webhookStatus(owner), { configured: true, active: true, registered: true, pendingUpdates: 0 });
+  } finally { database.close(); }
+});
+
+test('replacing a bot token removes its previous webhook before polling can resume', async () => {
+  const database = await fixture();
+  try {
+    await registerWebhook(owner);
+    await saveBot(owner, '54321:zyxwvutsrqponmlkjihgfedc');
+    assert.equal(webhookDeletes, 1);
+    assert.equal(webhookUrl, '');
+    const saved = await settings(owner);
+    assert.equal(saved.telegramTransport, undefined);
+    assert.equal(saved.telegramChatId, null);
+  } finally { database.close(); }
+});
+
+test('a revoked previous token does not prevent saving its valid replacement', async () => {
+  const database = await fixture();
+  try {
+    await registerWebhook(owner);
+    revokedToken = token;
+    await saveBot(owner, '54321:zyxwvutsrqponmlkjihgfedc');
+    assert.ok((await settings(owner)).telegramToken);
+    assert.equal(webhookDeletes, 0);
+  } finally { database.close(); }
+});
+
+test('disconnecting Telegram removes its remote callback before local credentials are forgotten', async () => {
+  const database = await fixture();
+  try {
+    await registerWebhook(owner);
+    await disconnectBot(owner);
+    assert.equal(webhookDeletes, 1);
+    const saved = await settings(owner);
+    assert.equal(saved.telegramToken, undefined);
+    assert.equal(saved.telegramTransport, undefined);
+  } finally { database.close(); }
+});
+
+test('webhook processes an owner update once and refuses forged or invalid requests', async () => {
+  const database = await fixture();
+  const waits: Promise<unknown>[] = [];
+  const context = { waitUntil(promise: Promise<unknown>) { waits.push(promise); } };
+  const ownerUpdate = { update_id: 41, message: { text: '/help', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  try {
+    assert.equal((await webhookRequest(request(ownerUpdate, 'wrong-secret'), context)).status, 401);
+    assert.equal((await webhookRequest(request({ update_id: 'bad' }), context)).status, 400);
+    assert.equal((await webhookRequest(request(ownerUpdate), context)).status, 200);
+    await Promise.all(waits);
+    assert.equal(sends, 1);
+    assert.equal((await webhookRequest(request(ownerUpdate), context)).status, 200);
+    assert.equal(sends, 1, 'duplicate Telegram delivery is not replayed');
+  } finally { database.close(); }
+});
+
+test('webhook asks Telegram to retry a tracked update that is still being processed', async () => {
+  const database = await fixture();
+  const context = { waitUntil() {} };
+  const update = { update_id: 42, message: { text: 'hello', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  try {
+    await (runtimeEnv.DB as unknown as FixtureDb).prepare('INSERT INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(42, 'processing', JSON.stringify(update), Date.now()).run();
+    assert.equal((await webhookRequest(request(update), context)).status, 503);
+    assert.equal(sends, 0);
+  } finally { database.close(); }
+});
+
+test('webhook waits for generation, then delivers one owner reply exactly once', async () => {
+  const database = await fixture();
+  const waits: Promise<unknown>[] = [];
+  const context = { waitUntil(promise: Promise<unknown>) { waits.push(promise); } };
+  let release!: (value: {reply:unknown}) => void;
+  const started = new Promise<void>((resolve) => { askImpl = () => { resolve(); return new Promise((done) => { release = done; }); }; });
+  const update = { update_id: 61, message: { text: 'What is next?', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  try {
+    const response = webhookRequest(request(update), context);
+    await started;
+    assert.equal(sends, 0, 'the webhook does not acknowledge while generation is unresolved');
+    release({ reply: { summary: 'Your next item is ready.', sections: [], sources: [], followUp: null } });
+    assert.equal((await response).status, 200);
+    await Promise.all(waits);
+    assert.equal(askCalls, 1);
+    assert.equal(sends, 1);
+    assert.equal((await webhookRequest(request(update), context)).status, 200);
+    assert.equal(askCalls, 1);
+    assert.equal(sends, 1);
+  } finally { database.close(); }
+});
+
+test('a pre-send generation failure returns retryable status and a later Telegram retry succeeds', async () => {
+  const database = await fixture();
+  const context = { waitUntil() {} };
+  const update = { update_id: 62, message: { text: 'retry generation', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  try {
+    askImpl = async () => { throw new Error('fixture generation failure'); };
+    assert.equal((await webhookRequest(request(update), context)).status, 503);
+    assert.equal(sends, 0);
+    askImpl = async () => ({ reply: { summary: 'Recovered.', sections: [], sources: [], followUp: null } });
+    assert.equal((await webhookRequest(request(update), context)).status, 200);
+    assert.equal(askCalls, 2);
+    assert.equal(sends, 1);
+  } finally { database.close(); }
+});
+
+test('webhook ignores non-owner messages without calling the model or Telegram', async () => {
+  const database = await fixture();
+  const context = { waitUntil() {} };
+  const outsider = { update_id: 63, message: { text: 'private data?', chat: { id: 'other-chat', type: 'private' }, from: { id: 'other-user', is_bot: false } } };
+  try {
+    assert.equal((await webhookRequest(request(outsider), context)).status, 200);
+    assert.equal(askCalls, 0);
+    assert.equal(sends, 0);
+  } finally { database.close(); }
+});
+
+test('uncertain Telegram delivery is terminal and is never replayed on a duplicate update', async () => {
+  const database = await fixture();
+  const context = { waitUntil() {} };
+  const update = { update_id: 64, message: { text: 'deliver once', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  try {
+    sendMode = 'network';
+    assert.equal((await webhookRequest(request(update), context)).status, 200);
+    assert.equal(askCalls, 1);
+    assert.equal(sends, 1);
+    sendMode = 'success';
+    assert.equal((await webhookRequest(request(update), context)).status, 200);
+    assert.equal(askCalls, 1);
+    assert.equal(sends, 1);
+  } finally { database.close(); }
+});
+
+test('webhook registration rejects relay destinations outside the fixed public path', async () => {
+  const database = await fixture();
+  try {
+    runtimeEnv.TELEGRAM_WEBHOOK_URL = 'https://relay.example/api/telegram/webhook';
+    await assert.rejects(() => registerWebhook(owner), /valid relay URL/);
+  } finally { database.close(); }
+});

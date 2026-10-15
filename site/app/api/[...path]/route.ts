@@ -10,7 +10,7 @@ import {createSource,syncSource,syncAllSources,forgetSource,invalidateProviderSo
 import {checkIntegrations} from '@/lib/oron/integrations';
 import {deleteChatAttachments,fetchChatAttachment,queueChatAttachmentCleanup,saveChatAttachments} from '@/lib/oron/attachments';
 import {MAX_CHAT_ATTACHMENT_TOTAL_BYTES} from '@/lib/oron/attachment-types';
-import {saveBot,linkBot,pollBot,registerWebhook,drainTelegram} from '@/lib/oron/telegram';
+import {saveBot,linkBot,pollBot,registerWebhook,disconnectBot,webhookStatus,drainTelegram} from '@/lib/oron/telegram';
 import {getBriefStatus,setBriefPreferences,tickScheduled} from '@/lib/oron/scheduling';
 import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions} from '@/lib/oron/followups';
 import {formsStore,FormError} from '@/lib/oron/forms';
@@ -39,6 +39,8 @@ async function handle(request:Request){
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
    if(path[1]==='tick')return json(await serviceTick(owner));
+   if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
+   if(path[1]==='telegram-status')return json(await webhookStatus(owner));
    if(path[1]==='scheduler'){const b=await jsonBody(request);if(typeof b.automationId!=='string'||!b.automationId||b.automationId.length>200)throw new HttpError(400,'Choose the verified schedule.');await markSchedulerConnected(owner,b.automationId);return json({ok:true});}
    if(path[1]==='state')return json({brief:await getBriefStatus(owner),vault:await vaultStore(db()).export(owner),sources:(await list(owner,'source',200)).map(sourceMetadata)});
    if(path[1]==='vault'){
@@ -178,8 +180,9 @@ async function handle(request:Request){
   if(path[0]==='integrations'&&path[1]==='check'&&method==='POST')return json(await checkIntegrations(owner));
   if(path[0]==='integrations'&&path[1]==='disconnect'&&method==='POST'){
    const b=await jsonBody(request),s=await settings(owner);
-   const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires'],github:['githubToken'],notion:['notionToken'],telegram:['telegramToken','telegramChatId','telegramUserId']};
+  const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires'],github:['githubToken'],notion:['notionToken'],telegram:['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl']};
    if(!keys[b.provider])throw new HttpError(400,'Choose a connection.');
+  if(b.provider==='telegram'){await disconnectBot(owner);return json({ok:true});}
    for(const k of keys[b.provider])delete s[k];await saveSettings(owner,s);
    if(b.provider!=='telegram')await invalidateProviderSources(owner,b.provider==='google'?['gmail','drive','calendar']:[b.provider],'Connection removed by owner.');
    return json({ok:true});
@@ -195,6 +198,7 @@ async function handle(request:Request){
    if(path[1]==='link')return json(await linkBot(owner));
    if(path[1]==='poll')return json(await pollBot(owner));
    if(path[1]==='webhook-register')return json(await registerWebhook(owner));
+   if(path[1]==='webhook-status')return json(await webhookStatus(owner));
   }
   if(path[0]==='export'&&method==='GET'){
    const memories=await list(owner,'memory');const sources=await list(owner,'source');
