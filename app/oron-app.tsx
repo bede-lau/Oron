@@ -364,7 +364,6 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
         activePage={page}
         onNavigate={id => { const target = nav.find(item => item.id === id); if (target) navigate(target.id); }}
         userName={state.user.name}
-        modelReady={state.status.openai}
         conversations={state.conversations}
         activeConversationId={state.activeConversationId}
         onNewChat={() => { navigate("chat"); chatCommandsRef.current?.newChat(); }}
