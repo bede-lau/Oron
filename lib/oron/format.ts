@@ -18,15 +18,19 @@ export type RenderedReply = {
 };
 
 const MAX_REPLY_UNITS = 1000;
-const MAX_SUMMARY = 420;
-const MAX_SECTIONS = 4;
-const MAX_SECTION_TITLE = 64;
-const MAX_ITEMS_PER_SECTION = 5;
-const MAX_ITEM = 180;
-const MAX_SOURCES = 5;
-const MAX_SOURCE_TITLE = 100;
-const MAX_FOLLOW_UP = 240;
-const MAX_URL = 2048;
+export const ASSISTANT_REPLY_LIMITS = {
+  summary: 420, sections: 4, sectionTitle: 64, itemsPerSection: 5,
+  item: 180, sources: 5, sourceTitle: 100, followUp: 240, url: 2048,
+} as const;
+const MAX_SUMMARY = ASSISTANT_REPLY_LIMITS.summary;
+const MAX_SECTIONS = ASSISTANT_REPLY_LIMITS.sections;
+const MAX_SECTION_TITLE = ASSISTANT_REPLY_LIMITS.sectionTitle;
+const MAX_ITEMS_PER_SECTION = ASSISTANT_REPLY_LIMITS.itemsPerSection;
+const MAX_ITEM = ASSISTANT_REPLY_LIMITS.item;
+const MAX_SOURCES = ASSISTANT_REPLY_LIMITS.sources;
+const MAX_SOURCE_TITLE = ASSISTANT_REPLY_LIMITS.sourceTitle;
+const MAX_FOLLOW_UP = ASSISTANT_REPLY_LIMITS.followUp;
+const MAX_URL = ASSISTANT_REPLY_LIMITS.url;
 
 function graphemes(value: string): string[] {
   const SegmenterCtor = (Intl as unknown as {
