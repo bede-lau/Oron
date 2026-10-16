@@ -4,6 +4,7 @@ import {
   normalizeAssistantReply,
   plainTextFallback,
   renderAssistantReply,
+  sameReplyText,
   splitTelegram,
   type RenderedReply
 } from '../lib/oron/format.ts';
@@ -18,6 +19,25 @@ const valid = {
 test('normalizes valid object and valid JSON input', () => {
   assert.deepEqual(normalizeAssistantReply(valid), valid);
   assert.deepEqual(normalizeAssistantReply(JSON.stringify(valid)), valid);
+});
+
+test('renders a follow-up only when it differs from the summary', () => {
+  const input = {
+    ...valid,
+    summary: 'How many minutes do you have?',
+    sections: [],
+    sources: [],
+    followUp: '  how   many minutes do you have?  '
+  };
+
+  const normalized = normalizeAssistantReply(input);
+  assert.equal(normalized.followUp, 'how many minutes do you have?');
+  assert.equal(renderAssistantReply(input).text, input.summary);
+  assert.equal(sameReplyText(input.summary, input.followUp), true);
+
+  const distinct = renderAssistantReply({ ...input, followUp: 'What should we focus on?' });
+  assert.equal(distinct.text, `${input.summary}\n\nWhat should we focus on?`);
+  assert.equal(sameReplyText(input.summary, 'What should we focus on?'), false);
 });
 
 test('rejects empty, malformed JSON, and invalid schema', () => {

@@ -5,7 +5,7 @@ export const metadata: Metadata = {
   title: "Oron — Your personal assistant",
   description:
     "Your private workspace for research, memory and reviewed tasks.",
-  icons: { icon: "/favicon.svg" },
+  icons: { icon: [{ url: "/images/oron-avatar-v1.webp?v=avatar", type: "image/webp" }] },
 };
 
 export const viewport: Viewport = {

@@ -1,0 +1,74 @@
+"use client";
+
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import type { ChatAttachment } from "@/lib/oron/attachment-types";
+import type { Conversation } from "@/lib/oron/conversations";
+import type { AssistantReply } from "@/lib/oron/format";
+import { OronAgentRuntimeLoader } from "./agent-runtime-loader";
+
+export type ChatResult = {
+  reply: AssistantReply;
+  id: string;
+  userId: string;
+  conversation: Conversation;
+  createdAt: number;
+  attachments?: ChatAttachment[];
+};
+
+export type OronRuntimeInput = {
+  message: string;
+  conversationId: string;
+  web: boolean;
+  sourceIds?: string[];
+};
+
+export type OronRuntimeActivity = {
+  id: string;
+  label: string;
+  status: "pending" | "complete" | "error";
+};
+
+export type OronRuntime = {
+  ready: boolean;
+  transport: "copilotkit" | "native";
+  run: (input: OronRuntimeInput) => Promise<ChatResult>;
+  activity: OronRuntimeActivity[];
+  error?: string;
+};
+
+const unavailable = async (): Promise<ChatResult> => {
+  throw new Error("Oron's agent runtime is still connecting.");
+};
+
+export const nativeOronRuntime: OronRuntime = {
+  ready: false,
+  transport: "native",
+  run: unavailable,
+  activity: [],
+};
+
+const OronRuntimeContext = createContext<OronRuntime>(nativeOronRuntime);
+
+/**
+ * The workspace is deliberately outside the dynamically loaded SDK provider.
+ * Loading (or failing to load) the browser-only CopilotKit chunk therefore
+ * cannot remount the composer, its draft, or workspace settings.
+ */
+export function OronRuntimeProvider({ children }: { children: ReactNode }) {
+  const [runtime, setRuntime] = useState<OronRuntime>(nativeOronRuntime);
+  const updateRuntime = useCallback((next: OronRuntime) => {
+    setRuntime(current => current === next ? current : next);
+  }, []);
+  const context = useMemo(() => runtime, [runtime]);
+
+  return (
+    <OronRuntimeContext.Provider value={context}>
+      {children}
+      <OronAgentRuntimeLoader onRuntimeChange={updateRuntime} />
+    </OronRuntimeContext.Provider>
+  );
+}
+
+export function useOronRuntime() {
+  return useContext(OronRuntimeContext);
+}

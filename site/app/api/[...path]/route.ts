@@ -20,6 +20,7 @@ import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/servic
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {aggregateMetrics} from '@/lib/oron/metrics';
 import {searchGmailHistory,assertGmailHistoryConnection} from '@/lib/oron/gmail-history';
+import {handleCopilotGateway} from '@/lib/oron/copilot-gateway';
 function sourceMetadata(source:Record<string,unknown>){const metadata={...source};delete metadata.content;delete metadata.captureKey;return metadata;}
 function json(data:unknown,status=200,serverTiming?:number){const headers=new Headers({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});if(serverTiming!==undefined)headers.set('Server-Timing',`state;dur=${serverTiming.toFixed(1)}`);return Response.json(data,{status,headers});}
 const MAX_CHAT_MULTIPART_BYTES=MAX_CHAT_ATTACHMENT_TOTAL_BYTES+256*1024;
@@ -79,6 +80,7 @@ async function handle(request:Request){
    throw new HttpError(404,'Not found.');
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
+  if(path[0]==='copilotkit')return handleCopilotGateway(request,owner,path.slice(1));
   if(path[0]==='metrics'&&method==='GET')return json(aggregateMetrics(await list(owner,'task-outcome',100)));
   if(path[0]==='google'){
    if(path[1]==='start'&&method==='POST')return json(await googleStart(owner,new URL(request.url).origin));

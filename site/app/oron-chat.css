@@ -178,7 +178,6 @@
   .chat-head-actions .chat-source-button { display: none; }
   .chat-head-actions [data-slot="button"] { min-width: 44px; }
   .agent-answer-actions__button { padding-inline: 7px; }
-  .agent-answer-actions__button span { display: none; }
   .composer-caption { display: flex; }
 }
 

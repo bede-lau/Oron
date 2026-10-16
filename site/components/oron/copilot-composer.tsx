@@ -69,9 +69,11 @@ function ComposerSendButton({ onClick, disabled: _disabled, children: _children,
   </Button>;
 }
 
-export function OronCopilotComposer({ value, onChange, onSend, onPaste, textareaRef, busy, hasAttachments, addControl }: ComposerBridge & {
+export function OronCopilotComposer({ value, onChange, onSend, onPaste, textareaRef, busy, hasAttachments, addControl, footerControl }: ComposerBridge & {
   onChange: (text: string) => void;
   addControl: ReactNode;
+  /** Live skills/model controls render in the PromptBar command row. */
+  footerControl?: ReactNode;
 }) {
   const [SdkInput, setSdkInput] = useState<typeof import("@copilotkit/react-core/v2").CopilotChatInput | null>(null);
   const pendingFocus = useRef<{ start: number; end: number } | null>(null);
@@ -95,9 +97,14 @@ export function OronCopilotComposer({ value, onChange, onSend, onPaste, textarea
 
   const controls = (textArea: ReactNode, sendButton: ReactNode, sdk: boolean) => <Form aria-busy={busy} onSubmit={event => { event.preventDefault(); if (!busy) void onSend(value.trim()); }}>
     <InputGroup className="composer" data-composer={sdk ? "copilotkit" : "native"}>
-      {addControl}
       <div className="composer-field">{textArea}</div>
-      <div className="composer-actions">{sendButton}</div>
+      <div className="composer-commandbar">
+        <div className="composer-commandbar__tools">
+          <span className="composer-commandbar__add">{addControl}</span>
+          {footerControl ? <span className="composer-commandbar__footer">{footerControl}</span> : null}
+        </div>
+        <div className="composer-actions">{sendButton}</div>
+      </div>
     </InputGroup>
   </Form>;
 

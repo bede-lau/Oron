@@ -237,7 +237,7 @@ test('follow-up controls persist, and source watches notify only on content chan
   const fake = await fixture();
   try {
     const followup = await createFollowup(owner, { title: 'Review the proposal', dueAt: now - 1000 });
-    const snoozed = await snoozeFollowup(owner, followup.id, now + 60_000);
+    const snoozed = await snoozeFollowup(owner, followup.id, Date.now() + 60_000);
     assert.equal(snoozed?.status, 'snoozed');
     assert.equal((await dismissFollowup(owner, followup.id))?.status, 'dismissed');
     const watchSource = await put(owner, 'source', { title: 'Release notes', content: 'Version one', status: 'ready', accessStatus: 'available', url: 'https://example.com/releases' });

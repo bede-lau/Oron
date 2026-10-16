@@ -49,6 +49,12 @@ export function normalizePlainText(value: string): string {
     .trim();
 }
 
+/** Compare reply text after plain-text, whitespace, and case normalization. */
+export function sameReplyText(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  return normalizePlainText(a).toLowerCase() === normalizePlainText(b).toLowerCase();
+}
+
 function cleanText(value: string, maxUnits: number): string {
   const normalized = normalizePlainText(value);
   let out = '';
@@ -187,7 +193,7 @@ export function renderAssistantReply(input: unknown): RenderedReply {
     }
   }
 
-  if (reply.followUp) {
+  if (reply.followUp && !sameReplyText(reply.summary, reply.followUp)) {
     const separator = text ? '\n\n' : '';
     const room = MAX_REPLY_UNITS - text.length - separator.length;
     if (room > 0) {
