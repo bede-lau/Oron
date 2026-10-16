@@ -1,0 +1,309 @@
+/**
+ * Bounded exploration of public links that were already extracted from an
+ * authorized private source. This is intentionally not a web-search client:
+ * it never turns private mail content into a search query or forwards cookies,
+ * credentials, or a Referer header. Callers must supply the source provenance
+ * for each seed and retain the returned trace with the task outcome.
+ */
+
+export type TrustedLinkSeed = {
+  /** Exact URL extracted from an authorized source document, never user text. */
+  url: string;
+  sourceId: string;
+  documentId?: string;
+  label?: string;
+};
+
+export type LinkExplorationOptions = {
+  fetcher?: typeof fetch;
+  now?: () => number;
+  timeoutMs?: number;
+  maxDepth?: number;
+  maxFetches?: number;
+  maxRedirects?: number;
+  maxPageBytes?: number;
+  maxTotalBytes?: number;
+  /** Extra public hosts a caller explicitly allowed for this task. */
+  allowedHosts?: string[];
+};
+
+export type LinkTrace = {
+  url: string;
+  requestedUrl: string;
+  /** Sanitized actual request destination (for example GitHub raw content). */
+  fetchUrl?: string;
+  sourceId: string;
+  documentId?: string;
+  depth: number;
+  status: number | null;
+  contentType?: string;
+  bytes: number;
+  truncated: boolean;
+  kind: "seed" | "linked";
+  outcome: "fetched" | "redirect" | "skipped" | "failed";
+  detail?: string;
+};
+
+export type ExploredPage = {
+  url: string;
+  requestedUrl: string;
+  fetchUrl: string;
+  sourceId: string;
+  documentId?: string;
+  depth: number;
+  status: number;
+  contentType: string;
+  content: string;
+  bytes: number;
+  truncated: boolean;
+  classification: "config" | "architecture" | "readme" | "documentation" | "other";
+};
+
+export type LinkExplorationResult = {
+  pages: ExploredPage[];
+  trace: LinkTrace[];
+  complete: boolean;
+  coverage: string[];
+};
+
+type QueueItem = TrustedLinkSeed & { depth: number; kind: "seed" | "linked"; requestedUrl: string };
+
+const DEFAULTS = {
+  timeoutMs: 30_000,
+  maxDepth: 3,
+  maxFetches: 8,
+  maxRedirects: 3,
+  maxPageBytes: 250_000,
+  maxTotalBytes: 1_500_000,
+} as const;
+
+const CONTENT_TYPES = /^(?:text\/(?:plain|html|markdown)|application\/(?:json|(?:[a-z.+-]+\+)?json|xml))/i;
+const RELEVANT_LINK = /(?:config(?:uration)?|readme|architecture|model|event|hackathon|challenge|video|real[-\s]?time|intelligence|docs?|guide|setup|reference|requirements?)/i;
+// This is intentionally a small, product-owned catalogue. `allowedHosts` can
+// narrow a task's scope but cannot turn an arbitrary email link into a fetch.
+const TRUSTED_PUBLIC_HOSTS = new Set([
+  "github.com", "api.github.com", "raw.githubusercontent.com", "luma.link", "luma.com", "tokensand.com", "www.tokensand.com",
+  "docs.nvidia.com", "developer.nvidia.com", "nvidia.com", "www.nvidia.com", "vastdata.com", "www.vastdata.com",
+]);
+const ACTION_OR_SECRET_URL = /(?:^|[/?&=._-])(?:access[_-]?token|token|sig(?:nature)?|auth(?:orize|entication)?|api[_-]?key|password|oauth|login|unsubscribe|register|rsvp|checkout|purchase|payment)(?:[/?&=._-]|$)/i;
+
+function isPrivateIpv4(host: string) {
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
+  const [a, b] = parts.map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+function isPublicHttps(value: string): URL | null {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (url.protocol !== "https:" || !host || host.includes(":") || /^\d+(?:\.\d+){3}$/.test(host) || url.username || url.password || url.port ||
+      host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      isPrivateIpv4(host) || host === "::1" || host === "::" ||
+      host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) return null;
+    url.hash = "";
+    return url;
+  } catch { return null; }
+}
+
+function isTrustedPublicUrl(value: string, allowedHosts: ReadonlySet<string>, permitOpaqueLuma = false): URL | null {
+  const url = isPublicHttps(value);
+  if (!url || !TRUSTED_PUBLIC_HOSTS.has(url.hostname.toLowerCase()) || !allowedHosts.has(url.hostname.toLowerCase())) return null;
+  const hasSensitivePart = ACTION_OR_SECRET_URL.test(`${url.pathname}${url.search}`);
+  // A user can explicitly ask us to follow a short Luma invite. The opaque URL
+  // is used only for this transient request and is redacted from all receipts.
+  if (hasSensitivePart && !(permitOpaqueLuma && url.hostname.toLowerCase() === "luma.link")) return null;
+  return url;
+}
+
+/** URLs from email often have opaque tracking parameters; don't persist them. */
+function safeUrl(value: URL | string) {
+  const url = typeof value === "string" ? new URL(value) : new URL(value.href);
+  url.search = ""; url.hash = "";
+  return url.href;
+}
+
+/** GitHub's HTML blob pages are converted to public raw content for bounded reading. */
+function githubFetchUrl(url: URL) {
+  if (url.hostname.toLowerCase() !== "github.com") return url;
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length === 2) {
+    const [owner, repo] = parts;
+    return new URL(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents`);
+  }
+  if (parts.length === 4 && parts[2] === "tree") {
+    const [owner, repo, , ref] = parts;
+    if (owner && repo && ref) return new URL(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents?ref=${encodeURIComponent(ref)}`);
+  }
+  if (parts.length < 5 || parts[2] !== "blob") return url;
+  const [owner, repo, , ref, ...path] = parts;
+  if (!owner || !repo || !ref || !path.length) return url;
+  return new URL(`https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(ref)}/${path.map(encodeURIComponent).join("/")}`);
+}
+
+function sameHost(a: URL, b: URL) { return a.hostname.toLowerCase() === b.hostname.toLowerCase(); }
+
+function decodeHtml(value: string) {
+  return value.replace(/&(?:amp|quot|#39|lt|gt);/g, (entity) => ({ "&amp;": "&", "&quot;": '"', "&#39;": "'", "&lt;": "<", "&gt;": ">" })[entity] || entity);
+}
+
+function textContent(value: string) {
+  return decodeHtml(value)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function classify(url: string, content: string): ExploredPage["classification"] {
+  const value = `${url}\n${content.slice(0, 4_000)}`.toLowerCase();
+  if (/\bconfig(?:uration)?\b|\.(?:ya?ml|json|toml|ini|env)\b/.test(value)) return "config";
+  if (/\barchitecture\b/.test(value)) return "architecture";
+  if (/\breadme\b/.test(value)) return "readme";
+  if (/\b(?:docs?|guide|reference)\b/.test(value)) return "documentation";
+  return "other";
+}
+
+function linkedUrls(content: string, base: URL): { url: URL; label: string }[] {
+  const found: { url: URL; label: string }[] = [];
+  const add = (target: string, label: string) => {
+    const url = isPublicHttps(new URL(decodeHtml(target), base).href);
+    if (url && RELEVANT_LINK.test(`${label}\n${url.pathname}`)) found.push({ url, label });
+  };
+  for (const match of content.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) add(match[1], textContent(match[2]));
+  for (const match of content.matchAll(/\[([^\]]{1,300})\]\((https:\/\/[^\s)]+)\)/g)) add(match[2], match[1]);
+  // GitHub contents API is deliberately used for repository roots so the
+  // explorer discovers actual files rather than scraping a large UI page.
+  try {
+    const parsed: unknown = JSON.parse(content);
+    if (Array.isArray(parsed)) for (const entry of parsed) {
+      if (!entry || typeof entry !== "object") continue;
+      const row = entry as {name?: unknown; html_url?: unknown; type?: unknown};
+      if (row.type === "file" && typeof row.name === "string" && typeof row.html_url === "string") add(row.html_url, row.name);
+    }
+  } catch { /* HTML and Markdown are expected most of the time. */ }
+  return found;
+}
+
+function linkPriority(link: { url: URL; label: string }) {
+  const value = `${link.label}\n${link.url.pathname}`.toLowerCase();
+  if (/event|challenge|hackathon|video|real[-\s]?time|intelligence/.test(value)) return 5;
+  if (/config(?:uration)?|\.(?:ya?ml|json|toml|ini|env)\b/.test(value)) return 4;
+  if (/architecture/.test(value)) return 3;
+  if (/readme/.test(value)) return 2;
+  return 1;
+}
+
+function navigationUrl(url: URL) {
+  const host = url.hostname.toLowerCase(), path = url.pathname.toLowerCase().replace(/\/$/, "");
+  return host === "luma.com" && /\/(?:discover|tokensand|calendar|communities|about|terms|privacy)$/.test(path) ||
+    (host === "www.vastdata.com" && /^\/(?:events|about|company|careers)$/.test(path));
+}
+
+async function readBounded(response: Response, limit: number): Promise<{ text: string; bytes: number; truncated: boolean }> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel();
+    return { text: "", bytes: 0, truncated: true };
+  }
+  if (!response.body) return { text: "", bytes: 0, truncated: false };
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0, truncated = false;
+  try {
+    while (true) {
+      const item = await reader.read();
+      if (item.done) break;
+      const available = Math.max(0, limit - bytes);
+      if (item.value.byteLength > available) {
+        if (available) chunks.push(item.value.slice(0, available));
+        bytes += available; truncated = true; await reader.cancel(); break;
+      }
+      chunks.push(item.value); bytes += item.value.byteLength;
+    }
+  } finally { reader.releaseLock(); }
+  const merged = new Uint8Array(bytes); let offset = 0;
+  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+  return { text: new TextDecoder("utf-8", { fatal: false }).decode(merged), bytes, truncated };
+}
+
+/**
+ * Fetches a small, provenance-bound public link graph. Failures are traceable
+ * incomplete coverage, rather than an exception that erases otherwise useful
+ * evidence. It is deliberately sequential: each hop can be inspected and the
+ * task deadline applies to the whole chain.
+ */
+export async function exploreSourceLinks(seeds: TrustedLinkSeed[], options: LinkExplorationOptions = {}): Promise<LinkExplorationResult> {
+  const timeoutMs = options.timeoutMs ?? DEFAULTS.timeoutMs;
+  const maxDepth = options.maxDepth ?? DEFAULTS.maxDepth;
+  const maxFetches = options.maxFetches ?? DEFAULTS.maxFetches;
+  const maxRedirects = options.maxRedirects ?? DEFAULTS.maxRedirects;
+  const maxPageBytes = options.maxPageBytes ?? DEFAULTS.maxPageBytes;
+  const maxTotalBytes = options.maxTotalBytes ?? DEFAULTS.maxTotalBytes;
+  if (![timeoutMs, maxDepth, maxFetches, maxRedirects, maxPageBytes, maxTotalBytes].every((value) => Number.isInteger(value) && value > 0)) throw new TypeError("Link exploration limits must be positive integers.");
+  const now = options.now ?? Date.now, started = now(), fetcher = options.fetcher ?? fetch;
+  const trace: LinkTrace[] = [], pages: ExploredPage[] = [], coverage: string[] = [];
+  const permitted = new Set((options.allowedHosts?.length ? options.allowedHosts : [...TRUSTED_PUBLIC_HOSTS])
+    .map((host) => host.toLowerCase()).filter((host) => TRUSTED_PUBLIC_HOSTS.has(host)));
+  const queue: QueueItem[] = [];
+  for (const seed of seeds) {
+    const url = isTrustedPublicUrl(seed.url, permitted, true);
+    if (url) queue.push({ ...seed, url: url.href, requestedUrl: url.href, depth: 0, kind: "seed" });
+    else {
+      trace.push({url: "(unsupported public link)", requestedUrl: "(unsupported public link)", sourceId: seed.sourceId, documentId: seed.documentId, depth: 0, status: null, bytes: 0, truncated: false, kind: "seed", outcome: "skipped", detail: "The link host or URL shape is not approved for exploration."});
+      coverage.push("A linked public host or URL shape is not approved for exploration.");
+    }
+  }
+  const seen = new Set<string>();
+  let totalBytes = 0, attempts = 0;
+  while (queue.length && attempts < maxFetches) {
+    if (now() - started >= timeoutMs) { coverage.push("The public link exploration deadline elapsed before every candidate could be read."); break; }
+    const item = queue.shift()!;
+    const candidate = isTrustedPublicUrl(item.url, permitted, item.kind === "seed");
+    if (!candidate || seen.has(candidate.href)) continue;
+    seen.add(candidate.href);
+    let current = candidate, redirectCount = 0, response: Response | null = null;
+    while (redirectCount <= maxRedirects) {
+      if (attempts >= maxFetches) { coverage.push(`Exploration stopped after ${maxFetches} public requests.`); break; }
+      const fetchTarget = githubFetchUrl(current);
+      attempts++;
+      try {
+        response = await fetcher(fetchTarget.href, { method: "GET", redirect: "manual", headers: { Accept: "text/html, text/plain, text/markdown, application/json;q=0.9, */*;q=0.1", "User-Agent": "Oron public-link reader" }, signal: AbortSignal.timeout(Math.max(100, timeoutMs - (now() - started))) });
+      } catch {
+        trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: null, bytes: 0, truncated: false, outcome: "failed", detail: "The public link could not be reached." });
+        coverage.push(`Could not read ${current.hostname}.`); response = null; break;
+      }
+      if (response.status < 300 || response.status >= 400) break;
+      await response.body?.cancel();
+      const destination = response.headers.get("location"); const next = destination ? isTrustedPublicUrl(new URL(destination, current).href, permitted, item.kind === "seed") : null;
+      trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: response.status, bytes: 0, truncated: false, outcome: "redirect", detail: next ? undefined : "Redirect target was not a public HTTPS URL." });
+      if (!next) { coverage.push(`A redirect from ${current.hostname} was not safe to follow.`); response = null; break; }
+      current = next; redirectCount++;
+    }
+    if (!response) continue;
+    if (redirectCount > maxRedirects) { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: null, bytes: 0, truncated: false, outcome: "skipped", detail: "Redirect limit reached." }); coverage.push(`Redirect limit reached for ${safeUrl(item.requestedUrl)}.`); continue; }
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!response.ok) { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, bytes: 0, truncated: false, outcome: "failed", detail: `HTTP ${response.status}.` }); coverage.push(`${current.hostname} returned HTTP ${response.status}.`); continue; }
+    if (!CONTENT_TYPES.test(contentType)) { await response.body?.cancel(); trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Unsupported content type." }); coverage.push(`${current.hostname} returned an unsupported content type.`); continue; }
+    const totalRemaining = maxTotalBytes - totalBytes;
+    if (totalRemaining <= 0) { await response.body?.cancel(); trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Total byte budget reached." }); coverage.push("The public link byte budget was reached."); break; }
+    const remaining = Math.min(maxPageBytes, totalRemaining);
+    let body: {text:string;bytes:number;truncated:boolean};
+    try { body = await readBounded(response, remaining); }
+    catch { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, bytes: 0, truncated: false, outcome: "failed", detail: "The public link body could not be read." }); coverage.push(`Could not read the response body from ${current.hostname}.`); continue; }
+    totalBytes += body.bytes;
+    const content = /html/i.test(contentType) ? textContent(body.text) : body.text.replace(/\s+/g, " ").trim();
+    const page: ExploredPage = { ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, content, bytes: body.bytes, truncated: body.truncated, classification: classify(current.href, content) };
+    pages.push(page);
+    trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, bytes: body.bytes, truncated: body.truncated, outcome: "fetched" });
+    if (body.truncated) coverage.push(`${current.hostname} was truncated to the configured byte budget.`);
+    if (item.depth >= maxDepth || body.truncated || !content) continue;
+    for (const link of linkedUrls(body.text, current).sort((a, b) => linkPriority(b) - linkPriority(a))) {
+      const trusted = isTrustedPublicUrl(link.url.href, permitted);
+      const allowed = trusted && (sameHost(trusted, current) || permitted.has(trusted.hostname.toLowerCase()));
+      if (allowed && !navigationUrl(trusted) && !seen.has(trusted.href)) queue.push({ url: trusted.href, requestedUrl: trusted.href, sourceId: item.sourceId, documentId: item.documentId, label: link.label, depth: item.depth + 1, kind: "linked" });
+    }
+  }
+  if (queue.length) coverage.push(`Exploration stopped after ${maxFetches} public requests.`);
+  return { pages, trace, complete: coverage.length === 0, coverage };
+}

@@ -1,0 +1,37 @@
+import type {TrustedLinkSeed} from './link-exploration';
+export type LinkDocument={id:string;sourceId:string;title?:string;content?:string;url?:string};
+const DANGEROUS=/\b(?:unsubscribe|opt[-_]?out|sign[-_]?out|logout|delete|remove|reset|verify[-_]?email|confirm[-_]?rsvp|accept[-_]?invite|cancel[-_]?registration)\b/i;
+const PRIVATE_HOST=/^(?:mail\.google\.com|accounts\.google\.com|drive\.google\.com|docs\.google\.com|discord(?:app)?\.com|t\.me|api\.telegram\.org)$/i;
+const RESEARCH=/\b(?:resources?|prepar(?:e|ation)|docs?|documentation|readme|architecture|config|model|challenge|hackathon|builders?|guide|overview|learn|video|github|setup|hack|build)\b/i;
+/** Only link destinations from freshly read authorized documents; never model-invented URLs. */
+export function selectResearchLinks(documents:LinkDocument[],question:string,maxSeeds=4):TrustedLinkSeed[]{
+ const topic=[...new Set(question.toLowerCase().match(/[a-z][a-z0-9-]{3,}/g)||[])].filter(t=>!['gmail','email','emails','search','find','what','which','please','from','with','that','this','your','recent','about','check','current','question','links'].includes(t));
+ const candidates:Array<TrustedLinkSeed&{score:number}>=[];
+ for(const doc of documents){
+  const content=doc.content||'';
+  const relevance=topic.filter(term=>(doc.title||'').toLowerCase().includes(term)).length;
+  for(const match of content.matchAll(/https:\/\/[^\s<>"\u0000-\u0020]+/g)){
+   const raw=match[0].replace(/[),.;\]}]+$/g,'').replace(/&amp;/g,'&');
+   let url:URL;try{url=new URL(raw);}catch{continue;}
+   if(url.username||url.password||url.port||PRIVATE_HOST.test(url.hostname)||DANGEROUS.test(url.pathname+' '+url.search))continue;
+   const nearby=content.slice(Math.max(0,(match.index||0)-100),Math.min(content.length,(match.index||0)+raw.length+80));
+   const label=content.slice(Math.max(0,(match.index||0)-80),match.index).split('\n').at(-1)||'';
+   if(DANGEROUS.test(label)||/\b(?:discord|sign up|create.{0,15}account|unsubscribe|view event|directions)\b/i.test(label))continue;
+   const directResource=/\b(?:hack page|getting started|resources?|prepar\w*|guides?|overview|reference|documentation|example|config\w*|architecture|challenge|repo(?:sitory)?)\b/i.test(label);
+   const score=relevance+(RESEARCH.test(url.pathname)?4:0)+(directResource?12:RESEARCH.test(label)?2:0)+(url.hostname==='github.com'?6:0);
+   if(score<2)continue;
+   url.hash='';if(url.hostname==='luma.com'||url.hostname==='tokensand.com')url.search='';
+   candidates.push({url:url.href,sourceId:doc.sourceId,documentId:doc.id,label:doc.title?.slice(0,120),score});
+  }
+ }
+ const seen=new Set<string>();return candidates.sort((a,b)=>b.score-a.score).filter(c=>{if(seen.has(c.url))return false;seen.add(c.url);return true;}).slice(0,Math.max(0,Math.min(6,maxSeeds))).map(({score:_,...seed})=>seed);
+}
+export function wantsLinkedResearch(question:string){return /\b(?:links?|resources?|repo(?:sitory)?|documentation|config(?:uration)?|which\s+(?:\w+\s+){0,2}model|what\s+(?:\w+\s+){0,3}model|model\s+to\s+use|setup|requirements?)\b/i.test(question);}
+/** Receipts retain origin/path only; opaque mail tracking identifiers are transient. */
+export function publicTraceUrl(value:string){try{const u=new URL(value);u.search='';u.hash='';if(u.hostname==='luma.link'||u.pathname.length>160||/(?:[A-Za-z0-9_-]{40,}|%[0-9A-F]{2})/.test(u.pathname))u.pathname='/[private-link]';return u.href;}catch{return '[invalid link]';}}
+/** A separate public worker receives only canonical URLs of pages already read. */
+export function publicDiscoveryQuestion(pages:Array<{url:string;content:string}>):string|null{
+ const urls=[...new Set(pages.filter(p=>p.content.trim()).map(p=>publicTraceUrl(p.url)).filter(url=>url.startsWith('https://')&&!url.includes('[private-link]')&&!url.startsWith('https://api.github.com/')))].slice(0,4);
+ if(!urls.length)return null;
+ return 'Investigate only these publicly accessible event/project resources: '+urls.join(' ')+' . Find the organizer-specific project repository and its authoritative configuration or technical requirements. Report exact supplied model identifiers and roles when present; distinguish a reasoning model from an embedding model. Search the organizer public repositories if a generic blueprint is all that is linked. Prefer event/project-specific configuration over generic documentation. Verify the decisive configuration file and cite its exact URL. State unavailable details as unknown. This is public research only; do not sign in, register, send messages or perform actions.';
+}

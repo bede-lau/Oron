@@ -35,7 +35,17 @@ export function learningStore(database:D1Database){
  }
  async function dependencies(owner:string,record:Data){
   const refs:{kind:string;record:Data}[]=[];
-  for(const [field,kind] of [['sourceIds','source'],['memoryIds','memory'],['wikiIds','wiki-page'],['outcomeIds','task-outcome']] as const){for(const id of field==='sourceIds'?[...new Set([...(record.sourceIds||[]),...(record.sourceRevisions||[]).map((ref:Data)=>ref.id)])]:record[field]||[]){const item=await get(owner,kind,id);if(!item||(kind==='source'&&!isSourceEligible(item)))throw new TypeError('A referenced '+kind+' was removed, changed or revoked.');refs.push({kind,record:item});}}
+  const targets:{kind:string;id:string}[]=[];
+  for(const [field,kind] of [['sourceIds','source'],['memoryIds','memory'],['wikiIds','wiki-page'],['outcomeIds','task-outcome']] as const){for(const id of field==='sourceIds'?[...new Set([...(record.sourceIds||[]),...(record.sourceRevisions||[]).map((ref:Data)=>ref.id)])]:record[field]||[])targets.push({kind,id});}
+  for(let offset=0;offset<targets.length;offset+=4){
+   const batch=targets.slice(offset,offset+4);
+   const records=await Promise.all(batch.map(target=>get(owner,target.kind,target.id)));
+   for(let index=0;index<batch.length;index++){
+    const {kind}=batch[index],item=records[index];
+    if(!item||(kind==='source'&&!isSourceEligible(item)))throw new TypeError('A referenced '+kind+' was removed, changed or revoked.');
+    refs.push({kind,record:item});
+   }
+  }
   return refs;
  }
  async function list(owner:string,kind:string){return ((await database.prepare('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT 100').bind(owner,kind).all<Row>()).results||[]).map(r=>({...JSON.parse(r.data),id:r.id}));}

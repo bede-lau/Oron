@@ -141,3 +141,44 @@ test('briefing prompts disable automatic public research while explicit owner we
  const brief=await ask('owner',privatePrompt,false,undefined,'current',{allowAutoWeb:false});assert.equal(brief.route.web,false);assert.equal(calls.length,1);assert.equal(calls.at(0)?.tools,undefined);
  calls.length=0;const research=await ask('owner','Find the latest public weather report',true,undefined,'current');assert.equal(research.route.web,true);assert.equal(calls.length,2);assert.equal(calls[0]!.tools[0].type,'web_search');assert.ok(!JSON.stringify(calls[0]).includes('PRIVATE_PENDING_DECISION'));
 });
+
+test('trivial replies skip persisted evidence reads and expose numeric timing and cache diagnostics',async t=>{
+ const {insert,sqlite}=fixture(t);
+ insert('private-source','source',{title:'Private fixture',content:'SOURCE_BODY_MUST_NOT_LOAD',status:'ready',revision:1,docSyncToken:'fixture'});
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ const queries:string[]=[];const originalPrepare=environment.DB.prepare;
+ environment.DB.prepare=(sql:string)=>{queries.push(sql);return originalPrepare(sql);};
+ globalThis.fetch=(async(_url,init)=>{
+  const body=JSON.parse(String(init?.body));assert.deepEqual(body.reasoning,{effort:'low'});assert.match(body.prompt_cache_key,/^[a-f0-9]{64}$/);
+  const reference=JSON.parse(body.input[0].content);for(const key of ['sources','memories','wiki','previousSessions'])assert.deepEqual(reference[key],[]);
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({...reply,summary:'OK.'})}]}],usage:{input_tokens:120,output_tokens:10,input_tokens_details:{cached_tokens:64,cache_write_tokens:0},output_tokens_details:{reasoning_tokens:2}}});
+ }) as typeof fetch;
+ const result=await ask('owner','Reply with exactly: OK.',false,undefined,'current');
+ assert.equal(result.performance.retrievalSkipped,true);assert.equal(result.performance.cachedInputTokens,64);assert.equal(result.performance.reasoningTokens,2);assert.equal(result.performance.documentCount,0);
+ assert.ok(result.performance.phaseTimings.synthesis!>=0);assert.ok(result.performance.phaseTimings.append!>=0);assert.ok(result.performance.phaseTimings.outcome!>=0);
+ assert.ok(!queries.some(sql=>sql.includes('json_remove(data')));assert.ok(!queries.some(sql=>sql.includes('JOIN records parent')));
+ assert.ok(!JSON.stringify(result.performance).includes('SOURCE_BODY_MUST_NOT_LOAD'));
+ const outcome=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome'").get()?.data));assert.ok(outcome.phaseTimings.synthesis>=0);
+});
+
+test('live Gmail-only requests skip the unused saved-document scan while retaining planner and provider timing',async t=>{
+ const {insert,sqlite}=fixture(t);environment.TOKEN_ENCRYPTION_KEY=btoa('0'.repeat(32));
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('fixture-token','owner'),googleExpires:Date.now()+3600000}));
+ insert('mail','source',{provider:'gmail',title:'Mail',status:'ready',revision:1,docSyncToken:'one'});
+ insert('document','source-document',{sourceId:'mail',parentRevision:1,syncToken:'one',title:'Fixture invitation',content:'Saved fixture',url:'https://example.test/fixture'});
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ const queries:string[]=[];const originalPrepare=environment.DB.prepare;environment.DB.prepare=(sql:string)=>{queries.push(sql);return originalPrepare(sql);};
+ globalThis.fetch=(async(url,init)=>{if(new URL(String(url)).hostname==='gmail.googleapis.com')return Response.json({messages:[]});const body=JSON.parse(String(init?.body));return modelResponse(body.text.format.name==='gmail_queries'?{queries:['subject:fixture']}:reply);}) as typeof fetch;
+ const result=await ask('owner','From my Gmail, find the fixture invitation.',false,undefined,'current');
+ assert.equal(result.performance.retrievalSkipped,false);assert.ok(!queries.some(sql=>sql.includes('JOIN records parent')));
+ for(const phase of ['gmail_token','gmail_planner','gmail_search','gmail_retrieval'] as const)assert.ok(result.performance.phaseTimings[phase]!>=0);
+});
+
+test('a trivial acknowledgement does not inherit a prior Gmail investigation into fresh retrieval',async t=>{
+ const {insert}=fixture(t);
+ insert('mail','source',{provider:'gmail',title:'Mail',status:'ready',revision:1});
+ insert('current','conversation',{title:'Email investigation',preview:'',messageCount:1});
+ insert('prior-user','message',{conversationId:'current',role:'user',content:'From my Gmail, investigate the hackathon resources.',sourceIds:['mail'],sourceRevisions:[{id:'mail',revision:1}]});
+ globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const reference=JSON.parse(body.input[0].content);assert.equal(reference.taskPlan.inheritedContext,false);assert.equal(reference.gmailSearch.status,'skipped');return modelResponse({...reply,summary:'You are welcome.'});}) as typeof fetch;
+ const result=await ask('owner','Thanks!',false,undefined,'current');assert.equal(result.performance.retrievalSkipped,true);
+});

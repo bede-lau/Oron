@@ -4,6 +4,7 @@ import {isSourceEligible,knowledgeQueryTerms} from './knowledge';
 import {GoogleClient,ProviderApiError,type SourceDocument} from './providers';
 import {get,runtime,settings,type Data,type RecordItem} from './store';
 import type {GoogleConnectionGuard} from './conversations';
+import {createLatencyTrace,type LatencyPhase} from './latency';
 
 const MAX_QUERIES=2;
 const MAX_MESSAGES=8;
@@ -35,12 +36,16 @@ export type GmailHistorySearch={
 export type GmailHistoryOptions={
  /** An explicit saved-source scope is intentionally capture-only. */
  sourceIds?:string[];
+ /** Explicit rejected labels from the current user correction, never from source text. */
+ excludeTerms?:string[];
  /** Test and internal escape hatch for a previously validated Gmail query. */
  query?:string;
  planner?:(question:string)=>Promise<string[]>;
  getToken?:(owner:string)=>Promise<string>;
  createClient?:(token:string,timeoutMs:number)=>Pick<GoogleClient,'listGmail'>;
  now?:()=>number;
+ /** Numeric phase diagnostics only; queries and credentials are never reported. */
+ onTiming?:(phase:LatencyPhase,elapsed:number)=>void;
 };
 const connectionGuards=new WeakMap<GmailHistorySearch,GoogleConnectionGuard>();
 
@@ -114,11 +119,11 @@ function dateRange(question:string){
  return `after:${format(after)} before:${format(before)}`;
 }
 
-function fallbackQuery(question:string){
+function fallbackQuery(question:string,excludeTerms:string[]=[]){
  // Keep the first sentence: later sentences usually specify response format,
  // rather than evidence to retrieve ("under 50 words", "cite the email").
  const evidenceClause=question.split(/[.!?](?:\s|$)/,1)[0]||question;
- const terms=knowledgeQueryTerms(evidenceClause).filter(term=>!FALLBACK_FILLER.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
+ const terms=knowledgeQueryTerms(evidenceClause).filter(term=>!excludeTerms.includes(term)&&!FALLBACK_FILLER.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
  if(!terms.length)return null;
  const scope=allowsSpamOrTrash(question)?'in:anywhere ':'';
  return validQuery([scope.trim(),terms.join(' '),dateRange(question)].filter(Boolean).join(' '),question);
@@ -200,6 +205,8 @@ function documentFrom(sourceId:string,document:SourceDocument,remaining:number):
  * mailbox. It does not write message content, queries, or credentials to D1/R2.
  */
 export async function searchGmailHistory(owner:string,question:string,sources:RecordItem[],options:GmailHistoryOptions={}):Promise<GmailHistorySearch>{
+ const timings=createLatencyTrace();
+ const measured=async<T>(phase:LatencyPhase,run:()=>Promise<T>)=>{const before=timings.snapshot().phaseTimings[phase]||0;try{return await timings.measure(phase,run);}finally{try{options.onTiming?.(phase,(timings.snapshot().phaseTimings[phase]||0)-before);}catch{/* Diagnostics never change retrieval. */}}};
  if(Array.isArray(options.sourceIds))return {status:'skipped',documents:[],coverage:'A saved-source selection was supplied, so Oron kept this answer within that selected capture.'};
  if(!shouldSearchGmailHistory(question))return {status:'skipped',documents:[],coverage:'This question did not request Gmail evidence.'};
  const anchor=await liveAnchor(owner,sources);
@@ -208,7 +215,7 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  const now=options.now??Date.now;
  const started=now();
  let token:string;
- try{token=await deadline((options.getToken??googleToken)(owner),SEARCH_TIMEOUT_MS-(now()-started));}catch(error){
+ try{token=await measured('gmail_token',()=>deadline((options.getToken??googleToken)(owner),SEARCH_TIMEOUT_MS-(now()-started)));}catch(error){
   if(error instanceof HttpError&&(error.status===401||error.status===409))throw new HttpError(409,'Gmail access changed or was revoked. Reconnect Google and try again.');
   return unavailable(sourceId,error instanceof Error&&error.message==='deadline'?'Gmail search timed out. Try again shortly.':undefined);
  }
@@ -216,14 +223,15 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  if(!afterToken||afterToken.provider!=='gmail'||!isSourceEligible(afterToken)||Number(afterToken.revision||0)!==Number(anchor.revision||0))throw new HttpError(409,'Gmail source changed or access was revoked. Ask again using the current sources.');
  const connection=await connectionState(owner);
  if(!connection.guard.value)return unavailable(sourceId,'Gmail is not connected. Reconnect Google and try again.');
- const planned=options.query?[options.query]:await (options.planner??modelQueries)(question);
+ const planned=options.query?[options.query]:await measured('gmail_planner',()=>(options.planner??modelQueries)(question));
  if(now()-started>=SEARCH_TIMEOUT_MS)return unavailable(sourceId,'Gmail search timed out. Try again shortly.');
  const explicitQuery=options.query!==undefined;
  const preferred=planned.map(query=>validQuery(query,question)).find((query):query is string=>Boolean(query));
- const fallback=explicitQuery?null:fallbackQuery(question);
+ const excluded=(options.excludeTerms||[]).filter(term=>typeof term==='string'&&/^[a-z0-9][a-z0-9-]{1,39}$/i.test(term)).slice(0,8).map(term=>term.toLowerCase());
+ const fallback=explicitQuery?null:fallbackQuery(question,excluded);
  // A planner result gets one precise attempt. If it misses, a deterministic
  // lexical/date query gets the only fallback attempt; neither widens a hit.
- const queries=[...new Set([preferred??fallback,...(!explicitQuery&&preferred&&fallback&&preferred!==fallback?[fallback]:[])].filter((query):query is string=>Boolean(query)))].slice(0,MAX_QUERIES);
+ const queries=[...new Set([preferred??fallback,...(!explicitQuery&&preferred&&fallback&&preferred!==fallback?[fallback]:[])].filter((query):query is string=>Boolean(query)))].slice(0,MAX_QUERIES).map(query=>excluded.length?query+' '+excluded.map(term=>'-'+term).join(' '):query);
  if(!queries.length)return {status:'skipped',documents:[],sourceId,coverage:'Tell Oron a sender, subject, date, or topic to search your full Gmail history.'};
  const abort=new AbortController();
  const providerFetcher:typeof fetch=(async(input:RequestInfo|URL,init:RequestInit={})=>{
@@ -240,7 +248,7 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
   const remaining=SEARCH_TIMEOUT_MS-(now()-started);
   if(remaining<=0)return unavailable(sourceId,'Gmail search timed out. Try again shortly.');
   let matches:SourceDocument[];
-  try{matches=await deadline(client.listGmail(query,MAX_MESSAGES,{}),remaining,abort);}catch(error){
+  try{matches=await measured('gmail_search',()=>deadline(client.listGmail(query,MAX_MESSAGES,{}),remaining,abort));}catch(error){
    if(error instanceof ProviderApiError&&(error.status===401||error.status===403))throw new HttpError(409,'Gmail access changed or was revoked. Reconnect Google and try again.');
    return unavailable(sourceId,error instanceof Error&&error.message==='deadline'?'Gmail search timed out. Try again shortly.':'Gmail search is temporarily unavailable. Try again shortly.');
   }

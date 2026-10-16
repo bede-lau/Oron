@@ -160,6 +160,58 @@ async function testGmailInboxMetadataAndBase64UrlBody(): Promise<void> {
   assert.ok(calls.every((call) => call.init.method === undefined || call.init.method === "GET"));
 }
 
+async function testGmailDetailReadsAreBoundedOrderedAndStopAfterFailure(): Promise<void> {
+  const detailIds: string[] = [];
+  const releases = new Map<string, (response: Response) => void>();
+  let releaseFirstWave!: () => void;
+  let releaseFourth!: () => void;
+  let releaseFifth!: () => void;
+  const firstWave = new Promise<void>(resolve => { releaseFirstWave = resolve; });
+  const fourth = new Promise<void>(resolve => { releaseFourth = resolve; });
+  const fifth = new Promise<void>(resolve => { releaseFifth = resolve; });
+  const message = (id: string) => json({ id, snippet: `preview ${id}`, payload: { headers: [{ name: "Subject", value: `Subject ${id}` }] } });
+  const fetcher = (async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname === "/gmail/v1/users/me/messages") return json({ messages: ["m1", "m2", "m3", "m4", "m5"].map(id => ({ id })) });
+    const id = url.pathname.split("/").at(-1)!;
+    detailIds.push(id);
+    if (detailIds.length === 3) releaseFirstWave();
+    if (detailIds.length === 4) releaseFourth();
+    if (detailIds.length === 5) releaseFifth();
+    return new Promise<Response>(resolve => { releases.set(id, resolve); });
+  }) as typeof fetch;
+  const pending = new GoogleClient("token", { fetcher }).listGmail("all mail", 5);
+  await firstWave;
+  assert.deepEqual(detailIds, ["m1", "m2", "m3"], "only three message details begin at once");
+  releases.get("m3")!(message("m3"));
+  await fourth;
+  assert.deepEqual(detailIds, ["m1", "m2", "m3", "m4"]);
+  releases.get("m1")!(message("m1"));
+  await fifth;
+  assert.deepEqual(detailIds, ["m1", "m2", "m3", "m4", "m5"]);
+  releases.get("m4")!(message("m4"));
+  releases.get("m5")!(message("m5"));
+  releases.get("m2")!(message("m2"));
+  const documents = await pending;
+  assert.deepEqual(documents.map(document => document.id), ["gmail:m1", "gmail:m2", "gmail:m3", "gmail:m4", "gmail:m5"], "documents retain Gmail's list order");
+
+  const failedIds: string[] = [];
+  const failedReleases = new Map<string, (response: Response) => void>();
+  const failed = new GoogleClient("token", { fetcher: (async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname === "/gmail/v1/users/me/messages") return json({ messages: ["bad", "slow1", "slow2", "queued"].map(id => ({ id })) });
+    const id = url.pathname.split("/").at(-1)!;
+    failedIds.push(id);
+    if (id === "bad") return json({}, 403);
+    return new Promise<Response>(resolve => { failedReleases.set(id, resolve); });
+  }) as typeof fetch }).listGmail("all mail", 4);
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+  assert.deepEqual(failedIds, ["bad", "slow1", "slow2"], "a failed detail read does not start queued messages");
+  failedReleases.get("slow1")!(message("slow1"));
+  failedReleases.get("slow2")!(message("slow2"));
+  await assert.rejects(failed, ProviderApiError);
+}
+
 async function testDriveListAndPlaintextExport(): Promise<void> {
   const fileId = "file_id-123";
   const { fetcher, calls } = mockFetcher((url, init) => {
@@ -351,6 +403,7 @@ await testNotionSearchAndBoundedBlockRead();
 await testNotionRejectsInvalidPageIdBeforeNetwork();
 await testConnectionChecksUseMetadataEndpointsOnly();
 await testGmailInboxMetadataAndBase64UrlBody();
+await testGmailDetailReadsAreBoundedOrderedAndStopAfterFailure();
 await testExplicitGmailSpamTrashScope();
 await testDriveListAndPlaintextExport();
 await testGoogleDocsOnlyAndFixedDriveLink();
