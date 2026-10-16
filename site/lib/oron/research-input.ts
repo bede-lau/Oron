@@ -1,5 +1,42 @@
 import type {TrustedLinkSeed} from './link-exploration';
 export type LinkDocument={id:string;sourceId:string;title?:string;content?:string;url?:string};
+type ResearchTurn={role:string;content:unknown;sourceIds?:readonly string[];gmailMessageIds?:readonly string[];researchResourceUrls?:readonly string[]};
+function researchResourceUrl(value:string):string|null{
+ let url:URL;try{url=new URL(value);}catch{return null;}
+ const path=url.pathname.split('/').filter(Boolean),resource=path.slice(4).join('/');
+ if(url.origin!=='https://github.com'||url.username||url.password||url.search||url.hash||path[2]!=='blob'||!resource||!/(?:config(?:uration)?|architecture|\.(?:ya?ml|toml|ini)\b)/i.test(resource))return null;
+ if(/\b(?:generic|blueprint|template|sample|tutorial|demo)\b/i.test(path[1].replace(/[-_]/g,' ')))return null;
+ return url.href;
+}
+/** Only a successful explorer read can create a reusable public URL receipt. */
+export function readResearchResourceUrls(pages:readonly {url:string;content:string;truncated:boolean}[]):string[]{
+ return [...new Set(pages.filter(page=>page.content.trim()&&!page.truncated).map(page=>researchResourceUrl(page.url)).filter((url):url is string=>!!url))].slice(0,8);
+}
+/** Same-task citations are URL pointers, never reusable factual evidence. The
+ * caller passes only current eligible turns; every returned URL is fetched anew. */
+export function selectPriorResearchLinks(turns:readonly ResearchTurn[],documents:readonly LinkDocument[]):TrustedLinkSeed[]{
+ if(!documents.length)return [];
+ const sourceId=documents[0].sourceId;
+ if(documents.some(doc=>doc.sourceId!==sourceId))return [];
+ const messageIds=new Set(documents.map(doc=>doc.id.replace(/^gmail:/,'')));
+ const candidates:TrustedLinkSeed[]=[];
+ for(const turn of [...turns.slice(-8)].reverse()){
+  if(turn.role!=='assistant'||!Array.isArray(turn.sourceIds)||!turn.sourceIds.includes(sourceId)||!Array.isArray(turn.gmailMessageIds)||!turn.gmailMessageIds.length||!Array.isArray(turn.researchResourceUrls))continue;
+  const previous=new Set(turn.gmailMessageIds);
+  if(previous.size!==messageIds.size||[...previous].some(id=>!messageIds.has(id)))continue;
+  let content:unknown=turn.content;
+  if(typeof content==='string'){try{content=JSON.parse(content);}catch{continue;}}
+  if(!content||typeof content!=='object'||!('sources' in content)||!Array.isArray(content.sources))continue;
+  for(const citation of content.sources.slice(0,5)){
+   if(!citation||typeof citation.url!=='string')continue;
+   const url=researchResourceUrl(citation.url);
+   if(!url||!turn.researchResourceUrls.includes(url))continue;
+   candidates.push({url,sourceId,label:'Prior same-task public document; re-read required'});
+  }
+ }
+ const seen=new Set<string>();
+ return candidates.sort((a,b)=>Number(/config|\.(?:ya?ml|toml|ini)\b/i.test(new URL(b.url).pathname.split('/').slice(5).join('/')))-Number(/config|\.(?:ya?ml|toml|ini)\b/i.test(new URL(a.url).pathname.split('/').slice(5).join('/')))).filter(seed=>{if(seen.has(seed.url))return false;seen.add(seed.url);return true;}).slice(0,2);
+}
 const DANGEROUS=/\b(?:unsubscribe|opt[-_]?out|sign[-_]?out|logout|delete|remove|reset|verify[-_]?email|confirm[-_]?rsvp|accept[-_]?invite|cancel[-_]?registration)\b/i;
 const PRIVATE_HOST=/^(?:mail\.google\.com|accounts\.google\.com|drive\.google\.com|docs\.google\.com|discord(?:app)?\.com|t\.me|api\.telegram\.org)$/i;
 const RESEARCH=/\b(?:resources?|prepar(?:e|ation)|docs?|documentation|readme|architecture|config|model|challenge|hackathon|builders?|guide|overview|learn|video|github|setup|hack|build)\b/i;
