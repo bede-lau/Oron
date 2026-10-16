@@ -172,6 +172,26 @@ function linkedUrls(content: string, base: URL): { url: URL; label: string }[] {
   };
   for (const match of content.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) add(match[1], textContent(match[2]));
   for (const match of content.matchAll(/\[([^\]]{1,300})\]\((https:\/\/[^\s)]+)\)/g)) add(match[2], match[1]);
+  // GitHub's public HTML carries the actual file tree before its rendered
+  // links. Parse this inert JSON only as same-repository URL leads.
+  if (base.hostname === 'github.com') {
+    const baseParts = base.pathname.split('/').filter(Boolean), [owner, repo] = baseParts;
+    for (const match of content.matchAll(/<script\b[^>]*data-target=["']react-app\.embeddedData["'][^>]*>([\s\S]*?)<\/script>/g)) {
+      try {
+        const payload = JSON.parse(match[1]).payload;
+        const route = payload?.codeViewRepoRoute, identity = payload?.codeViewLayoutRoute?.repo;
+        const ref = route?.refInfo?.name;
+        if (identity?.name !== repo || String(identity?.ownerLogin).toLowerCase() !== owner?.toLowerCase() || typeof ref !== 'string' || !/^[\w.-]{1,100}$/.test(ref)) continue;
+        if (baseParts[2] === 'tree' && ref !== decodeURIComponent(baseParts[3] || '')) continue;
+        for (const entry of (Array.isArray(route?.tree?.items) ? route.tree.items : []).slice(0,100)) {
+          if (entry?.contentType !== 'file' || typeof entry.path !== 'string' || entry.path.length > 300) continue;
+          const parts = entry.path.split('/');
+          if (parts.some((part:string) => !part || part === '.' || part === '..')) continue;
+          add(`https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blob/${encodeURIComponent(ref)}/${parts.map(encodeURIComponent).join('/')}`,entry.path);
+        }
+      } catch { /* Partial or unrelated script data supplies no leads. */ }
+    }
+  }
   // GitHub contents API is deliberately used for repository roots so the
   // explorer discovers actual files rather than scraping a large UI page.
   try {
@@ -204,9 +224,9 @@ function navigationUrl(url: URL) {
     (host === "www.vastdata.com" && /^\/(?:events|about|company|careers)$/.test(path));
 }
 
-async function readBounded(response: Response, limit: number): Promise<{ text: string; bytes: number; truncated: boolean }> {
+async function readBounded(response: Response, limit: number, readPrefix = false): Promise<{ text: string; bytes: number; truncated: boolean }> {
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > limit) {
+  if (!readPrefix && Number.isFinite(declared) && declared > limit) {
     await response.body?.cancel();
     return { text: "", bytes: 0, truncated: true };
   }
@@ -266,16 +286,20 @@ export async function exploreSourceLinks(seeds: TrustedLinkSeed[], options: Link
     const candidate = isTrustedPublicUrl(item.url, permitted, item.kind === "seed");
     if (!candidate || seen.has(candidate.href)) continue;
     seen.add(candidate.href);
-    let current = candidate, redirectCount = 0, response: Response | null = null;
+    let current = candidate, redirectCount = 0, response: Response | null = null, htmlFallback = false;
     while (redirectCount <= maxRedirects) {
       if (attempts >= maxFetches) { coverage.push(`Exploration stopped after ${maxFetches} public requests.`); break; }
-      const fetchTarget = githubFetchUrl(current);
+      const fetchTarget = htmlFallback ? new URL(safeUrl(current)) : githubFetchUrl(current);
       attempts++;
       try {
         response = await fetcher(fetchTarget.href, { method: "GET", redirect: "manual", headers: { Accept: "text/html, text/plain, text/markdown, application/json;q=0.9, */*;q=0.1", "User-Agent": "Oron public-link reader" }, signal: AbortSignal.timeout(Math.max(100, timeoutMs - (now() - started))) });
       } catch {
         trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: null, bytes: 0, truncated: false, outcome: "failed", detail: "The public link could not be reached." });
         coverage.push(`Could not read ${current.hostname}.`); response = null; break;
+      }
+      if (!htmlFallback && fetchTarget.hostname === 'api.github.com' && [403,429].includes(response.status)) {
+        trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: response.status, bytes: 0, truncated: false, outcome: 'failed', detail: 'Public GitHub API unavailable; trying its public HTML file listing.' });
+        await response.body?.cancel(); response = null; htmlFallback = true; continue;
       }
       if (response.status < 300 || response.status >= 400) break;
       await response.body?.cancel();
@@ -285,23 +309,25 @@ export async function exploreSourceLinks(seeds: TrustedLinkSeed[], options: Link
       current = next; redirectCount++;
     }
     if (!response) continue;
-    if (redirectCount > maxRedirects) { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: null, bytes: 0, truncated: false, outcome: "skipped", detail: "Redirect limit reached." }); coverage.push(`Redirect limit reached for ${safeUrl(item.requestedUrl)}.`); continue; }
+    const completedFetchUrl = safeUrl(htmlFallback ? current : githubFetchUrl(current));
+    if (redirectCount > maxRedirects) { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: null, bytes: 0, truncated: false, outcome: "skipped", detail: "Redirect limit reached." }); coverage.push(`Redirect limit reached for ${safeUrl(item.requestedUrl)}.`); continue; }
     const contentType = response.headers.get("content-type") ?? "";
-    if (!response.ok) { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, bytes: 0, truncated: false, outcome: "failed", detail: `HTTP ${response.status}.` }); coverage.push(`${current.hostname} returned HTTP ${response.status}.`); continue; }
-    if (!CONTENT_TYPES.test(contentType)) { await response.body?.cancel(); trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Unsupported content type." }); coverage.push(`${current.hostname} returned an unsupported content type.`); continue; }
+    if (!response.ok) { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, bytes: 0, truncated: false, outcome: "failed", detail: `HTTP ${response.status}.` }); coverage.push(`${current.hostname} returned HTTP ${response.status}.`); continue; }
+    if (!CONTENT_TYPES.test(contentType)) { await response.body?.cancel(); trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Unsupported content type." }); coverage.push(`${current.hostname} returned an unsupported content type.`); continue; }
     const totalRemaining = maxTotalBytes - totalBytes;
-    if (totalRemaining <= 0) { await response.body?.cancel(); trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Total byte budget reached." }); coverage.push("The public link byte budget was reached."); break; }
+    if (totalRemaining <= 0) { await response.body?.cancel(); trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Total byte budget reached." }); coverage.push("The public link byte budget was reached."); break; }
     const remaining = Math.min(maxPageBytes, totalRemaining);
+    const listingFallback = htmlFallback && current.hostname === "github.com" && /html/i.test(contentType);
     let body: {text:string;bytes:number;truncated:boolean};
-    try { body = await readBounded(response, remaining); }
-    catch { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, bytes: 0, truncated: false, outcome: "failed", detail: "The public link body could not be read." }); coverage.push(`Could not read the response body from ${current.hostname}.`); continue; }
+    try { body = await readBounded(response, remaining, listingFallback); }
+    catch { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "failed", detail: "The public link body could not be read." }); coverage.push(`Could not read the response body from ${current.hostname}.`); continue; }
     totalBytes += body.bytes;
     const content = /html/i.test(contentType) ? textContent(body.text) : body.text.replace(/\s+/g, " ").trim();
-    const page: ExploredPage = { ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, content, bytes: body.bytes, truncated: body.truncated, classification: classify(current.href, content) };
+    const page: ExploredPage = { ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, content, bytes: body.bytes, truncated: body.truncated, classification: classify(current.href, content) };
     pages.push(page);
-    trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(githubFetchUrl(current)), status: response.status, contentType, bytes: body.bytes, truncated: body.truncated, outcome: "fetched" });
+    trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: body.bytes, truncated: body.truncated, outcome: "fetched" });
     if (body.truncated) coverage.push(`${current.hostname} was truncated to the configured byte budget.`);
-    if (item.depth >= maxDepth || body.truncated || !content) continue;
+    if (item.depth >= maxDepth || body.truncated && !listingFallback || !content && !listingFallback) continue;
     for (const link of linkedUrls(body.text, current).sort((a, b) => linkPriority(b) - linkPriority(a))) {
       const trusted = isTrustedPublicUrl(link.url.href, permitted);
       const allowed = trusted && (sameHost(trusted, current) || permitted.has(trusted.hostname.toLowerCase()));

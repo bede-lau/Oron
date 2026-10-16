@@ -54,6 +54,27 @@ test('an event-named repository reads its decisive configuration before general 
  assert.equal(result.pages[1].classification,'config');
 });
 
+test('GitHub API denial falls back to bounded inert public listing metadata before reading the actual config',async()=>{
+ const repo='https://github.com/example/builders-challenge', calls:string[]=[];
+ const data={payload:{codeViewRepoRoute:{refInfo:{name:'main'},tree:{items:[{contentType:'file',path:'config.example'},{contentType:'file',path:'README.md'},{contentType:'file',path:'../config.secret'}]}},codeViewLayoutRoute:{repo:{name:'builders-challenge',ownerLogin:'example'}}}};
+ const html='<script type="application/json" data-target="react-app.embeddedData">'+JSON.stringify(data)+'</script>'+'x'.repeat(3000);
+ const result=await exploreSourceLinks([{url:repo+'?recipient=private-tracker',sourceId:'mail',documentId:'event'}],{maxFetches:3,maxPageBytes:1024,fetcher:async input=>{
+  const url=String(input);calls.push(url);
+  if(url.startsWith('https://api.github.com/'))return new Response('Rate limit',{status:403});
+  if(url===repo)return new Response(html,{headers:{'content-type':'text/html','content-length':String(html.length)}});
+  assert.equal(url,'https://raw.githubusercontent.com/example/builders-challenge/main/config.example');
+  return new Response('COSMOS3_REASON_MODEL=vendor/event-reason',{headers:{'content-type':'text/plain'}});
+ }});
+ assert.equal(calls.length,3);assert.equal(result.pages[0].fetchUrl,repo);assert.equal(result.pages[0].truncated,true);
+ assert.equal(result.pages[1].url,repo+'/blob/main/config.example');assert.match(result.pages[1].content,/vendor\/event-reason/);
+ assert.ok(result.trace.some(entry=>entry.status===403&&entry.outcome==='failed'));
+ assert.ok(!calls.some(url=>url.includes('config.secret')));
+ assert.ok(!calls.some(url=>url.includes('private-tracker')||url.includes('?')),'public HTML fallback never forwards email tracking queries');
+});
+
+test('an exhausted request budget never records or dispatches the HTML fallback',async()=>{let calls=0;const result=await exploreSourceLinks([{url:'https://github.com/example/builders-challenge',sourceId:'mail'}],{maxFetches:1,fetcher:async()=>{calls++;return new Response('Rate limited',{status:403});}});assert.equal(calls,1);assert.equal(result.pages.length,0);assert.equal(result.trace.length,1);assert.match(result.trace[0].fetchUrl!,/^https:\/\/api\.github\.com\//);});
+test('public tree listing metadata cannot change the requested branch',async()=>{const calls:string[]=[];const payload={payload:{codeViewRepoRoute:{refInfo:{name:'other'},tree:{items:[{contentType:'file',path:'config.example'}]}},codeViewLayoutRoute:{repo:{name:'challenge',ownerLogin:'example'}}}};await exploreSourceLinks([{url:'https://github.com/example/challenge/tree/main',sourceId:'mail'}],{maxFetches:3,fetcher:async input=>{const url=String(input);calls.push(url);return url.startsWith('https://api.github.com/')?new Response('Rate limited',{status:403}):new Response('<script data-target="react-app.embeddedData">'+JSON.stringify(payload)+'</script>',{headers:{'content-type':'text/html'}});}});assert.equal(calls.length,2);assert.ok(!calls.some(url=>url.startsWith('https://raw.githubusercontent.com/')));});
+
 test("never follows unsafe URLs and represents unavailable public evidence as incomplete coverage", async () => {
   let calls = 0;
   const result = await exploreSourceLinks([
