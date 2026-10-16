@@ -16,7 +16,7 @@ import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateC
 import type {OronAgentStage} from './agent-ui-contract';
 import {createLatencyTrace,synthesisReasoning,modelUsageCounters,modelCacheKey} from './latency';
 import {loadChatSources,hydrateLegacySourceFallback,shouldRetrieveKnowledge} from './retrieval';
-import {resolveTaskPlan} from './task-plan';
+import {resolveTaskPlan,citedGmailMessageIds} from './task-plan';
 import {exploreSourceLinks,type LinkExplorationResult} from './link-exploration';
 import {selectResearchLinks,wantsLinkedResearch,publicTraceUrl,publicDiscoveryQuestion} from './research-input';
 import {assessTaskCompletion,requestsUnavailableAction} from './task-completion';
@@ -48,14 +48,15 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  reportStage(options.onStage,enteredStages,'gather_context');
  const [allMemories,sources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([retrieveKnowledge?list(owner,'memory',50):Promise.resolve([]),retrieveKnowledge?loadChatSources(owner):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),retrieveKnowledge?list(owner,'wiki-page',50):Promise.resolve([]),retrieveKnowledge&&message.trim()?chats.search(owner,message.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8}):Promise.resolve({matches:[]})]));
  const scoped=scopeKnowledgeContext({sources,memories:allMemories,wiki:allWiki,history:[...(thread?.messages||[]),...prior.matches.map(x=>x.message)],sourceIds});
- const taskPlan=resolveTaskPlan({latestUserMessage:message,recentTurns:(retrieveKnowledge&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds}))});
+ const eligibleTurnIds=new Set(scoped.history.map(m=>m.id));
+ const taskPlan=resolveTaskPlan({latestUserMessage:message,recentTurns:(retrieveKnowledge&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)&&eligibleTurnIds.has(m.id)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds,gmailMessageIds:m.gmailMessageIds}))});
  const retrievalQuestion=sourceIds===undefined&&taskPlan.sourceStrategy.mode==='requery'&&taskPlan.inheritedContext?'Search my Gmail for this active topic: '+taskPlan.sourceStrategy.queryTerms.join(' ')+'. Current request: '+message:message;
  const mailboxOnly=sourceIds===undefined&&(/\b(?:gmail|e-?mails?|inbox|mailbox)\b/i.test(message)||taskPlan.sourceStrategy.providers.includes('gmail'))&&!/\b(?:from|using|check|search|and|with|compare)\s+(?:my\s+|the\s+)?(?:notion|(?:google\s+)?drive|obsidian|calendar|github|wiki)\b/i.test(message);
  const memories=mailboxOnly?[]:scoped.memories;const wiki=mailboxOnly?[]:scoped.wiki;
  const allowedHistory=new Set(scoped.history.filter(m=>sourceIds===undefined||!m.attachments?.length).map(m=>m.id));
  const history=mailboxOnly?[]:(thread?.messages||[]).filter(m=>allowedHistory.has(m.id));
  const previousSessions=mailboxOnly?[]:prior.matches.filter(m=>allowedHistory.has(m.message.id));
- const [documents,gmailSearch]=await Promise.all([latency.measure('document_retrieval',()=>retrieveKnowledge&&!mailboxOnly?loadSourceDocuments(owner,scoped.sources,retrievalQuestion):Promise.resolve([])),latency.measure('gmail_retrieval',()=>searchGmailHistory(owner,retrievalQuestion,scoped.sources,{sourceIds,excludeTerms:taskPlan.corrections,onTiming:latency.add}))]);
+ const [documents,gmailSearch]=await Promise.all([latency.measure('document_retrieval',()=>retrieveKnowledge&&!mailboxOnly?loadSourceDocuments(owner,scoped.sources,retrievalQuestion):Promise.resolve([])),latency.measure('gmail_retrieval',()=>searchGmailHistory(owner,retrievalQuestion,scoped.sources,{sourceIds,messageIds:taskPlan.sourceStrategy.messageAnchorIds.length?taskPlan.sourceStrategy.messageAnchorIds:undefined,excludeTerms:taskPlan.corrections,onTiming:latency.add}))]);
  // Indexed documents retain evidence beyond the source's short UI preview.
  // Legacy/manual captures remain usable until their next provider refresh.
  const liveMailbox=gmailSearch.status==='searched';
@@ -164,7 +165,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  await latency.measure('validation',()=>assertGmailHistoryConnection(owner,gmailSearch));
  const completion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\bmodel\b/i.test(message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:requestsUnavailableAction(message)});
  const exploration=linkedEvidence?{complete:linkedEvidence.complete,trace:linkedEvidence.trace.map(t=>({url:publicTraceUrl(t.url),sourceId:t.sourceId,documentId:t.documentId,depth:t.depth,status:t.status,bytes:t.bytes,truncated:t.truncated,outcome:t.outcome}))}:null;
- const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{model:route.model,web:route.web,sourceIds:contextSourceIds,sourceRevisions,memoryIds,wikiIds,attachmentIds,unscopedContext,taskCaptureId:taskCapture.id,completion,usage:result.usage||null},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)));
+ const citedMessageIds=citedGmailMessageIds(reply);
+ const gmailMessageIds=gmailSearch.documents.filter(d=>!citedMessageIds.length||citedMessageIds.includes(d.id.replace(/^gmail:/,''))).map(d=>d.id.replace(/^gmail:/,'')).slice(0,8);
+ const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,sourceRevisions,memoryIds,wikiIds,attachmentIds,unscopedContext,taskCaptureId:taskCapture.id,completion,usage:result.usage||null},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)));
  if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
  await latency.measure('outcome',()=>outcomes.recordSystemOutcome(owner,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds:contextSourceIds,memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:sourceIds??null,sourceRevisions,result:'answered',completion,exploration,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:result.usage||null,inputChars:bounded.inputChars,attachmentBytes,attachmentIds,droppedContext:bounded.dropped,latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}).catch(()=>undefined)); // Forgotten context cannot recreate an outcome after a successful append.
  completed=true;

@@ -86,8 +86,9 @@ test('PA-01 email event link config: follow-up re-reads Gmail and uses event con
 
  const first=await ask('owner','Find the NVIDIA Build Challenge email and its resources.',false,undefined,'conversation');
  const second=await ask('owner','Can you check what NVIDIA model to use?',false,undefined,'conversation');
- assert.equal(gmailLists,2,'the short follow-up must trigger a fresh Gmail retrieval');
- assert.equal(plannerCalls,2);assert.equal(synthesisCalls,2);
+ assert.equal(gmailLists,1,'the short follow-up must re-read its exact Gmail message instead of re-ranking other events');
+ assert.equal(requests.filter(url=>url.startsWith('https://gmail.googleapis.com/gmail/v1/users/me/messages/event-42?')).length,2);
+ assert.equal(plannerCalls,1);assert.equal(synthesisCalls,2);
  assert.ok(synthesisPayloads.every(payload=>payload.includes('"status":"searched"')));
  assert.ok(synthesisPayloads.some(payload=>payload.includes('nvidia/event-model-2026')),`event config must be delivered to synthesis; payloads: ${synthesisPayloads.map(payload=>JSON.stringify({linkedEvidence:JSON.parse(payload).linkedEvidence,sourcePreview:JSON.parse(payload).sources?.[0]?.content?.slice(0,240)})).join(' | ')}; requests: ${requests.join(', ')}`);
  assert.ok(requests.includes('https://raw.githubusercontent.com/example/challenge/main/config/event.yaml'));
@@ -296,4 +297,52 @@ test('PA-10 unrelated discovery repository lead is not fetched and cannot satisf
  assert.equal(result.completion.status,'incomplete');
  assert.equal(result.completion.checks.find(check=>check.id==='requested_configuration')?.status,'missing');
  assert.doesNotMatch(result.reply.summary,/nvidia\/tokensand-reason-v9/);
+});
+
+test('PA-11 short model follow-ups re-read only the originally cited Gmail event instead of drifting to another matching hackathon',async t=>{
+ const {insert,sqlite}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('anchored-followup-token','owner'),googleExpires:Date.now()+3_600_000}));
+ insert('gmail','source',{provider:'gmail',title:'Mailbox anchor',content:'',status:'ready',accessStatus:'available',revision:1});
+ insert('conversation','conversation',{title:'Anchored event follow-up',preview:'',messageCount:0});
+ const realId='real-time-video-agents';const otherId='recursive-agents';
+ const realMail=()=>Response.json({id:realId,threadId:'thread-'+realId,internalDate:'1790000000000',payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Real-Time Video Agents Hack'},{name:'From',value:'video@example.test'},{name:'Date',value:'14 October 2026'}],body:{data:btoa('Real-Time Video Agents Hack resources. Event configuration: https://github.com/example/video-agents-challenge/blob/main/config/event.yaml')}}});
+ const otherMail=()=>Response.json({id:otherId,threadId:'thread-'+otherId,internalDate:'1790000000001',payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Recursive Agents Hackathon'},{name:'From',value:'recursive@example.test'},{name:'Date',value:'15 October 2026'}],body:{data:btoa('RECURSIVE_AGENTS_EVENT_ONLY: Recursive Agents Hackathon has unrelated NVIDIA material.')}}});
+ const requests:string[]=[];const synthesisPayloads:string[]=[];let plannerCalls=0,listCalls=0,synthesisCalls=0;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));requests.push(target.href);
+  if(target.hostname==='api.openai.com'){
+   const body=JSON.parse(String(init?.body));
+   if(body.text?.format?.name==='gmail_queries'){plannerCalls++;assert.match(String(body.input),/Real-Time Video Agents Hack/);return model({queries:['"Real-Time Video Agents Hack"']});}
+   synthesisCalls++;const payload=String(body.input[0].content);synthesisPayloads.push(payload);
+   if(synthesisCalls>1)assert.ok(!payload.includes('RECURSIVE_AGENTS_EVENT_ONLY'),'anchored follow-ups must not include the other event body');
+   if(synthesisCalls===1)return model({...emptyReply,summary:'The Real-Time Video Agents Hack is the matching event.',sources:[{title:'Real-Time Video Agents Hack email',url:'https://mail.google.com/mail/u/0/#all/'+realId}]});
+   if(synthesisCalls===2){assert.match(payload,/nvidia\/video-reason-2026/);assert.ok(!payload.includes('nvidia/recursive-reason-2026'));return model({...emptyReply,summary:'Use nvidia/video-reason-2026 for the event reasoning model.',sources:[{title:'Real-Time Video event config',url:'https://github.com/example/video-agents-challenge/blob/main/config/event.yaml'}]});}
+   assert.match(payload,/nvidia\/video-embed-2026/);assert.ok(!payload.includes('nvidia/recursive-embed-2026'));return model({...emptyReply,summary:'Use nvidia/video-embed-2026 for embeddings.',sources:[{title:'Real-Time Video event config',url:'https://github.com/example/video-agents-challenge/blob/main/config/event.yaml'}]});
+  }
+  if(target.hostname==='gmail.googleapis.com'){
+   if(target.pathname.endsWith('/messages')){listCalls++;assert.match(target.searchParams.get('q')||'',/Real-Time Video Agents Hack/);return Response.json({messages:[{id:realId},{id:otherId}]});}
+   if(target.pathname.endsWith('/'+realId))return realMail();
+   if(target.pathname.endsWith('/'+otherId))return otherMail();
+  }
+  if(target.href==='https://raw.githubusercontent.com/example/video-agents-challenge/main/config/event.yaml')return new Response('event: real-time-video-agents-hack\nREASON_MODEL=nvidia/video-reason-2026\nEMBED_MODEL=nvidia/video-embed-2026\n',{headers:{'content-type':'text/plain'}});
+  throw new Error('Unexpected outbound request '+target.href);
+ }) as typeof fetch;
+
+ const first=await ask('owner','Find my Real-Time Video Agents Hack email and its resources.',false,undefined,'conversation');
+ const second=await ask('owner','What model should I use?',false,undefined,'conversation');
+ const third=await ask('owner','And which embedding model?',false,undefined,'conversation');
+ assert.deepEqual(first.reply.sources,[{title:'Real-Time Video Agents Hack email',url:'https://mail.google.com/mail/u/0/#all/'+realId}],'the original selection must cite only the intended event email');
+ assert.equal(listCalls,1,'only the initial request may search and rank the mailbox');
+ assert.equal(plannerCalls,1,'short referential follow-ups must not invoke the Gmail query planner');
+ assert.equal(requests.filter(url=>url.includes('/messages/'+realId)).length,3,'the selected Gmail message is read for the original request and both follow-ups');
+ assert.equal(requests.filter(url=>url.includes('/messages/'+otherId)).length,1,'the competing event may be read only during the initial bounded search');
+ assert.equal(synthesisCalls,3);
+ assert.ok(synthesisPayloads.slice(1).every(payload=>payload.includes('https://mail.google.com/mail/u/0/#all/'+realId)),'follow-up evidence keeps the original Gmail citation URL');
+ assert.ok(synthesisPayloads.slice(1).every(payload=>payload.includes('nvidia/video-reason-2026')&&payload.includes('nvidia/video-embed-2026')),'both exact model identifiers remain available after re-reading the selected event');
+ assert.match(second.reply.summary,/nvidia\/video-reason-2026/);assert.match(third.reply.summary,/nvidia\/video-embed-2026/);
+ assert.deepEqual(second.reply.sources,[{title:'Real-Time Video event config',url:'https://github.com/example/video-agents-challenge/blob/main/config/event.yaml'}]);
+ assert.deepEqual(third.reply.sources,[{title:'Real-Time Video event config',url:'https://github.com/example/video-agents-challenge/blob/main/config/event.yaml'}]);
+ assert.equal(second.completion.status,'evidence_ready');assert.equal(third.completion.status,'evidence_ready');
+ const assistants=(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at,id").all() as {data:string}[]).map(row=>JSON.parse(row.data));
+ assert.deepEqual(assistants.map(message=>message.gmailMessageIds),[[realId],[realId],[realId]],'the selected message ID must persist even after an answer cites only the public configuration');
 });

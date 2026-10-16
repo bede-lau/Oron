@@ -4,7 +4,7 @@ import { normalizePlainText } from "./format.ts";
 export type Conversation = { id: string; title: string; preview: string; messageCount: number; createdAt: number; updatedAt: number };
 /** Transient connection comparison; never copied into message details. */
 export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string};
-export type Message = { attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[]; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
+export type Message = { attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[]; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 type Cursor = { time: number; id: string };
 const decode = <T>(row: Row): T => ({ ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at });

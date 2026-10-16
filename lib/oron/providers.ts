@@ -656,56 +656,69 @@ export class GoogleClient extends ReadOnlyProvider {
     const messageIds = refs
       .map(ref => ref?.id)
       .filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id));
-    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, async (messageId) => {
-      const detailUrl = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}`);
-      detailUrl.searchParams.set("format", "full");
-      const message = await this.requestJson(detailUrl, this.accessToken);
-      const headers = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
-      const header = (name: string): string => {
-        const found = headers.find((item: Data) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
-        return typeof found?.value === "string" ? cleanText(found.value, 500) : "";
-      };
-      const bodyParts: string[] = [];
-      collectPlainParts(message.payload, bodyParts);
-      const snippet = typeof message.snippet === "string" ? cleanText(message.snippet, 2000) : "";
-      const hasPlaintext = bodyParts.length > 0;
-      let bodyCoverage: "plaintext" | "html" | "snippet_only" = bodyParts.length ? "plaintext" : "snippet_only";
-      const htmlParts: string[] = [];
-      collectHtmlParts(message.payload, htmlParts);
-      if (!hasPlaintext) {
-        if (htmlParts.length) {
-          const rendered = htmlToText(htmlParts.join("\n"), Math.max(1, this.maxContentChars - snippet.length));
-          if (rendered) {
-            bodyParts.push(rendered);
-            bodyCoverage = "html";
-          }
+    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial));
+  }
+
+  /** Reads exact Gmail IDs without running a mailbox query. */
+  async readGmailMessages(messageIds: string[]): Promise<SourceDocument[]> {
+    if (!Array.isArray(messageIds) || messageIds.length < 1 || messageIds.length > 8 || messageIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) || new Set(messageIds).size !== messageIds.length) {
+      throw new TypeError("Gmail message IDs must contain between 1 and 8 safe IDs.");
+    }
+    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true));
+  }
+
+  private async readGmailMessage(messageId: string, partial: boolean, requireExactId = false): Promise<SourceDocument> {
+    const detailUrl = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}`);
+    detailUrl.searchParams.set("format", "full");
+    const message = await this.requestJson(detailUrl, this.accessToken);
+    if (requireExactId && message.id !== messageId) {
+      throw new ProviderApiError("Google", "Gmail returned a different message than the requested ID.", 502);
+    }
+    const headers = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
+    const header = (name: string): string => {
+      const found = headers.find((item: Data) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
+      return typeof found?.value === "string" ? cleanText(found.value, 500) : "";
+    };
+    const bodyParts: string[] = [];
+    collectPlainParts(message.payload, bodyParts);
+    const snippet = typeof message.snippet === "string" ? cleanText(message.snippet, 2000) : "";
+    const hasPlaintext = bodyParts.length > 0;
+    let bodyCoverage: "plaintext" | "html" | "snippet_only" = bodyParts.length ? "plaintext" : "snippet_only";
+    const htmlParts: string[] = [];
+    collectHtmlParts(message.payload, htmlParts);
+    if (!hasPlaintext) {
+      if (htmlParts.length) {
+        const rendered = htmlToText(htmlParts.join("\n"), Math.max(1, this.maxContentChars - snippet.length));
+        if (rendered) {
+          bodyParts.push(rendered);
+          bodyCoverage = "html";
         }
-      } else if (htmlParts.length) {
-        const plaintext = bodyParts.join("\n");
-        const remaining = Math.max(1, this.maxContentChars - snippet.length - plaintext.length);
-        const resourceLinks = htmlParts.map(html => htmlLinksMissingFromPlaintext(html, plaintext, remaining)).filter(Boolean).join("\n");
-        if (resourceLinks) bodyParts.push(resourceLinks);
       }
-      const bodyText = cleanText(bodyParts.join("\n"), Math.max(1, this.maxContentChars - snippet.length));
-      const content = cleanText([snippet, bodyText].filter(Boolean).join("\n\n"), this.maxContentChars);
-      return {
-        id: `gmail:${messageId}`,
-        title: header("Subject") || "(no subject)",
-        url: `https://mail.google.com/mail/u/0/#inbox/${encodeURIComponent(messageId)}`,
-        content,
-        updatedAt: timestampFromMessage(message.internalDate),
-        metadata: {
-          messageId, partial, bodyCoverage, truncated: content.endsWith("…[truncated]"),
-          threadId: typeof message.threadId === "string" ? message.threadId : null,
-          from: header("From"),
-          to: header("To"),
-          date: header("Date"),
-          labels: Array.isArray(message.labelIds) ? message.labelIds : [],
-          snippet,
-          retrievedAt: new Date().toISOString(),
-        },
-      };
-    });
+    } else if (htmlParts.length) {
+      const plaintext = bodyParts.join("\n");
+      const remaining = Math.max(1, this.maxContentChars - snippet.length - plaintext.length);
+      const resourceLinks = htmlParts.map(html => htmlLinksMissingFromPlaintext(html, plaintext, remaining)).filter(Boolean).join("\n");
+      if (resourceLinks) bodyParts.push(resourceLinks);
+    }
+    const bodyText = cleanText(bodyParts.join("\n"), Math.max(1, this.maxContentChars - snippet.length));
+    const content = cleanText([snippet, bodyText].filter(Boolean).join("\n\n"), this.maxContentChars);
+    return {
+      id: `gmail:${messageId}`,
+      title: header("Subject") || "(no subject)",
+      url: `https://mail.google.com/mail/u/0/#inbox/${encodeURIComponent(messageId)}`,
+      content,
+      updatedAt: timestampFromMessage(message.internalDate),
+      metadata: {
+        messageId, partial, bodyCoverage, truncated: content.endsWith("…[truncated]"),
+        threadId: typeof message.threadId === "string" ? message.threadId : null,
+        from: header("From"),
+        to: header("To"),
+        date: header("Date"),
+        labels: Array.isArray(message.labelIds) ? message.labelIds : [],
+        snippet,
+        retrievedAt: new Date().toISOString(),
+      },
+    };
   }
 
   async listDrive(limit = MAX_ITEMS, selection: DriveSelection = {}): Promise<SourceDocument[]> {

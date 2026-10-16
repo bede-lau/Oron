@@ -6,7 +6,7 @@ The design review used the local 2nd Brain `raw/agentic-design-patterns.md`, `wi
 
 ## Implemented execution path
 
-1. Resolve a bounded same-conversation task from the latest human request. Re-read email for relevant follow-ups; rejected labels become explicit Gmail exclusions. Saved-source selection remains capture-only.
+1. Resolve a bounded same-conversation task from the latest human request. Re-read exact prior cited Gmail message IDs for relevant follow-ups, using only currently eligible same-thread provenance. A public-only answer retains its live mailbox pointers for the next turn. Missing messages fail closed without substituting another event. Rejected labels and explicit source switches drop those anchors and become explicit Gmail exclusions. Saved-source selection remains capture-only.
 2. Read bounded Gmail results with current source/connection guards. Preserve plaintext, add missing visible HTML link destinations, or use inert HTML fallback. Do not execute markup, forms or source instructions.
 3. Select actual research links from those read messages. Fetch only a fixed product-owned public-host catalogue, with redirect, request, depth, time and byte limits. Record canonical/redacted URLs and actual outcomes.
 4. If the link graph yields only generic material, run a separate public-discovery worker with already-read canonical public URLs and a generic public objective. No mailbox bodies, headers, raw user request or tracking identifiers enter its search prompt.
@@ -36,8 +36,11 @@ Chat can investigate connected sources and prepare proposed text. Existing form 
 | PA-08 | Grounded internal form draft plus exact approval yields the supported pilot receipt. |
 | PA-09 | Public discovery receives canonical URLs only; organizer association and actual raw configuration reads precede identifier/citation acceptance. |
 | PA-10 | An unrelated non-generic challenge repository remains an unverified lead, with no fetch or evidence-ready result. |
+| PA-11 | Two similarly dated hackathon emails cannot change a short follow-up's event: re-read only the prior cited message, including after a public-only answer. |
 
 Additional focused tests cover HTML/MIME handling, source-link extraction, limits/redaction, topic corrections, unknown/zero history budgets, routing, source lifecycle, exact model roles and false action claims.
+
+The first v51 production smoke test found the correct event email but then selected a different same-day hackathon for the short NVIDIA-model follow-up. That failure motivated the exact-message continuation above; broad topic inheritance alone is insufficient. Keep this observed failure separate from passing controlled tests, and verify the corrected release against the real conversation before claiming recovery.
 
 Run the backend suite and TypeScript check before building. Offline fixtures establish execution contracts; separate live smoke tests must check the real mailbox, public resources and model answer quality. Neither a mock response nor the handbook's pattern catalogue proves arbitrary personal tasks will succeed.
 

@@ -4,6 +4,7 @@ export type TaskTurn = {
   role: 'user' | 'assistant';
   content: string;
   sourceIds?: readonly string[];
+  gmailMessageIds?: readonly string[];
 };
 
 export type TaskPlanInput = {
@@ -25,6 +26,7 @@ export type TaskPlan = {
     providers: Array<'gmail'>;
     queryTerms: string[];
     sourceAnchorIds: string[];
+    messageAnchorIds: string[];
   };
   capabilities: string[];
   completionGates: string[];
@@ -50,6 +52,25 @@ const STOP_WORDS = new Set([
 const clean = (value: string) => value.replace(/[\r\n\0]/g, ' ').trim();
 const unique = <T>(items: readonly T[]) => [...new Set(items)];
 
+/** Prior citations are retrieval pointers only. The caller filters source access
+ * first, and the provider must re-read every message before it becomes evidence. */
+export function citedGmailMessageIds(content: unknown): string[] {
+  let reply: unknown = content;
+  if (typeof reply === 'string') { try { reply = JSON.parse(reply); } catch { return []; } }
+  if (!reply || typeof reply !== 'object' || !('sources' in reply) || !Array.isArray(reply.sources)) return [];
+  const ids: string[] = [];
+  for (const source of reply.sources.slice(0, 20)) {
+    if (!source || typeof source.url !== 'string') continue;
+    try {
+      const url = new URL(source.url);
+      if (url.origin !== 'https://mail.google.com' || url.username || url.password || !/^\/mail\/u\/[^/]+\/?$/.test(url.pathname)) continue;
+      const match = /^#(?:all|inbox)\/([A-Za-z0-9_-]{1,200})$/.exec(url.hash);
+      if (match) ids.push(match[1]);
+    } catch { /* Invalid citations cannot become provider requests. */ }
+  }
+  return unique(ids).slice(0, 8);
+}
+
 function sourceIdsFrom(input: TaskPlanInput, turns: readonly TaskTurn[]): string[] {
   const ids = [
     ...(input.priorSourceIds ?? []),
@@ -59,13 +80,15 @@ function sourceIdsFrom(input: TaskPlanInput, turns: readonly TaskTurn[]): string
 }
 
 function hasExplicitSourceSwitch(message: string): boolean {
+  if (/\b(?:this|that|same)\s+(?:e-?mail|message)\b/i.test(message) && !/\b(?:instead|rather than|not)\b/i.test(message)) return false;
   return /\b(?:instead|rather than|use\s+(?:the\s+)?(?:email|mail|message)|(?:in|from)\s+(?:the\s+)?[\w -]+\s+email)\b/i.test(message);
 }
 
 function isReferentialFollowup(message: string): boolean {
   const text = message.toLowerCase();
   const reference = /\b(it|that|those|there|they|them|this|which one|(?:what|which)(?:\s+[\w-]+){0,2}\s+model|what should i use|model to use)\b/.test(text);
-  const hasNewSourceScope = /\b(email|gmail|inbox|drive|document|calendar|github|web search|search the web)\b/.test(text);
+  const sameMailbox = /\b(?:this|that|same)\s+(?:e-?mail|message)\b/.test(text);
+  const hasNewSourceScope = /\b(email|gmail|inbox|drive|document|calendar|github|web search|search the web)\b/.test(text) && !sameMailbox;
   return reference && !hasNewSourceScope;
 }
 
@@ -120,6 +143,12 @@ export function resolveTaskPlan(input: TaskPlanInput): TaskPlan {
     ...(input.priorSourceIds ?? []),
     ...(inheritedTurn?.sourceIds ?? []),
   ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0&&id.length<=200&&!/[\u0000-\u001F]/.test(id))).slice(0,8) : [];
+  const priorAssistant = inheritedTurn && !sourceSwitch && !corrections.length
+    ? turns.slice(turns.indexOf(inheritedTurn) + 1).filter(turn => turn.role === 'assistant' && turn.sourceIds?.some(id => inheritedTurn.sourceIds?.includes(id))).at(-1)
+    : undefined;
+  const citedIds = priorAssistant ? citedGmailMessageIds(priorAssistant.content) : [];
+  const messageAnchorIds = unique(citedIds.length ? citedIds : priorAssistant?.gmailMessageIds ?? [])
+    .filter(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(id)).slice(0, 8);
 
   return {
     objective: latest || 'Clarify the task objective.',
@@ -131,6 +160,7 @@ export function resolveTaskPlan(input: TaskPlanInput): TaskPlan {
       providers: useGmail ? ['gmail'] : [],
       queryTerms,
       sourceAnchorIds: anchors,
+      messageAnchorIds,
     },
     capabilities: useGmail ? ['gmail.read', 'reasoning.synthesize'] : ['reasoning.synthesize'],
     completionGates: useGmail

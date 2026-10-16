@@ -40,6 +40,8 @@ Source ownership, eligibility, TTL, exact revision/document nonce, explicit sour
 
 ## Controlled verification
 
+A live v51 Gmail request on 16 October at 17:48:02 UTC completed `ask()` in 7,606 ms: synthesis 3,406 ms, Gmail retrieval 3,197 ms (planner 2,063 ms and search 830 ms), workspace read 447 ms and document retrieval 0 ms. It recorded 8,738 input tokens, zero cached input and 8,735 cache-write tokens. This is one workload, not a before/after speed comparison. The later exact-message continuation fix avoids re-planning and re-ranking an already cited email; its primary purpose is event continuity.
+
 - The isolated candidate passed the backend suite and TypeScript check, plus focused concurrency, revocation, metadata projection, retrieval-gate, cache-counter, and timing tests. Combined-release results are recorded in the publication handoff.
 - With eight simulated Gmail details taking 40 ms each, the original code took 343/332/331 ms; concurrency three took 127/125/125 ms, returning the same eight ordered documents. This is an artificial network fixture, not a production speed guarantee.
 - For 35 fixture sources with 60,000-character aggregates, the original serialized D1 result was 2,108,346 bytes; metadata projection was 5,406 bytes. This measures transfer size, not end-to-end response speed.
