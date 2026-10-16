@@ -41,6 +41,7 @@ const DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
 const DEFAULT_MAX_CONTENT_CHARS = 20_000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_ITEMS = 20;
+const GMAIL_DETAIL_CONCURRENCY = 3;
 const MAX_NOTION_BLOCK_PAGES = 10;
 const NOTION_ID_RE = /^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DRIVE_ID_RE = /^[A-Za-z0-9_-]{5,200}$/;
@@ -112,7 +113,10 @@ function notionBlockText(block: Data): string {
 }
 
 function decodeBase64Url(value: string): string {
-  const standard = value.replace(/-/g, "+").replace(/_/g, "/");
+  if (typeof value !== "string" || value.length > DEFAULT_MAX_RESPONSE_BYTES * 2 || !/^[A-Za-z0-9_-]*={0,2}$/.test(value) || value.replace(/=+$/, '').length % 4 === 1) {
+    throw new TypeError("Malformed base64url data.");
+  }
+  const standard = value.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
   const padded = standard + "=".repeat((4 - (standard.length % 4)) % 4);
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
@@ -120,19 +124,196 @@ function decodeBase64Url(value: string): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 }
 
-function collectPlainParts(part: unknown, out: string[]): void {
-  const value = plainObject(part);
-  const body = plainObject(value.body);
-  if (value.mimeType === "text/plain" && typeof body.data === "string") {
-    try {
-      out.push(decodeBase64Url(body.data));
-    } catch {
-      // Ignore malformed individual MIME parts; the message snippet remains available.
+const SUPPRESSED_HTML_TAGS = new Set(["script", "style", "noscript", "form"]);
+const BLOCK_HTML_TAGS = new Set(["address", "article", "blockquote", "br", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "section", "table", "tr", "ul"]);
+
+function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39|#x[\da-f]{1,6}|#\d{1,7});/gi, entity => {
+    const name = entity.slice(1, -1).toLowerCase();
+    const named: Record<string, string> = {amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'"};
+    if (name in named) return named[name];
+    const numeric = name.startsWith("#x") ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
+    if (!Number.isInteger(numeric) || numeric < 1 || numeric > 0x10ffff || (numeric >= 0xd800 && numeric <= 0xdfff)) return entity;
+    try { return String.fromCodePoint(numeric); } catch { return entity; }
+  });
+}
+
+/** Converts a bounded Gmail HTML part to inert readable text. It never interprets markup as code or fetches links. */
+function htmlToText(html: string, limit: number): string {
+  const output: string[] = [];
+  const anchors: {href: string; start: number}[] = [];
+  const suppressed: string[] = [];
+  let length = 0;
+  const append = (text: string): void => {
+    if (length >= limit + 1 || !text) return;
+    const remaining = limit + 1 - length;
+    const bounded = text.slice(0, remaining);
+    output.push(bounded);
+    length += bounded.length;
+  };
+  const tokens = html.slice(0, Math.min(html.length, Math.max(8192, (limit + 1) * 8)))
+    .match(/<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>|[^<]+|</g) ?? [];
+  for (const token of tokens) {
+    if (length >= limit + 1) break;
+    if (!token.startsWith("<")) {
+      if (!suppressed.length) append(decodeHtmlEntities(token));
+      continue;
+    }
+    if (token.startsWith("<!--")) continue;
+    const tag = token.match(/^<\s*(\/?)\s*([a-zA-Z][\w:-]*)\b([^>]*)>/);
+    if (!tag) { if (!suppressed.length && token === "<") append(token); continue; }
+    const closing = Boolean(tag[1]);
+    const name = tag[2].toLowerCase();
+    if (suppressed.length) {
+      if (!closing && SUPPRESSED_HTML_TAGS.has(name) && !/\/\s*>$/.test(token)) suppressed.push(name);
+      else if (closing) {
+        const index = suppressed.lastIndexOf(name);
+        if (index >= 0) suppressed.splice(index);
+      }
+      continue;
+    }
+    if (!closing && SUPPRESSED_HTML_TAGS.has(name)) {
+      if (!/\/\s*>$/.test(token)) suppressed.push(name);
+      continue;
+    }
+    if (name === "a") {
+      if (!closing) {
+        const href = tag[3].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        let safeHref = "";
+        if (href) {
+          try {
+            const url = new URL(decodeHtmlEntities(href[1] ?? href[2] ?? href[3] ?? ""));
+            if (url.protocol === "https:" && !url.username && !url.password && url.href.length <= 2048) safeHref = url.href;
+          } catch { /* Invalid or relative destinations are omitted. */ }
+        }
+        anchors.push({href: safeHref, start: length});
+      } else {
+        const anchor = anchors.pop();
+        if (anchor?.href && length > anchor.start) append(` (${anchor.href})`);
+      }
+    }
+    if (BLOCK_HTML_TAGS.has(name)) append("\n");
+  }
+  return output.join("").replace(/[\t\f\v ]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Extracts only visible anchor labels and safe HTTPS destinations for plaintext MIME messages. */
+function htmlLinksMissingFromPlaintext(html: string, plaintext: string, limit: number): string {
+  const links: {href: string; label: string}[] = [];
+  const anchors: {href: string; label: string}[] = [];
+  const suppressed: string[] = [];
+  const tokens = html.slice(0, Math.min(html.length, Math.max(8192, (limit + 1) * 8)))
+    .match(/<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>|[^<]+|</g) ?? [];
+  for (const token of tokens) {
+    if (!token.startsWith("<")) {
+      if (!suppressed.length && anchors.length) anchors[anchors.length - 1].label += decodeHtmlEntities(token);
+      continue;
+    }
+    if (token.startsWith("<!--")) continue;
+    const tag = token.match(/^<\s*(\/?)\s*([a-zA-Z][\w:-]*)\b([^>]*)>/);
+    if (!tag) continue;
+    const closing = Boolean(tag[1]);
+    const name = tag[2].toLowerCase();
+    if (suppressed.length) {
+      if (!closing && SUPPRESSED_HTML_TAGS.has(name) && !/\/\s*>$/.test(token)) suppressed.push(name);
+      else if (closing) {
+        const index = suppressed.lastIndexOf(name);
+        if (index >= 0) suppressed.splice(index);
+      }
+      continue;
+    }
+    if (!closing && SUPPRESSED_HTML_TAGS.has(name)) {
+      if (!/\/\s*>$/.test(token)) suppressed.push(name);
+      continue;
+    }
+    if (name !== "a") continue;
+    if (!closing) {
+      const href = tag[3].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      let safeHref = "";
+      if (href) {
+        try {
+          const url = new URL(decodeHtmlEntities(href[1] ?? href[2] ?? href[3] ?? ""));
+          if (url.protocol === "https:" && !url.username && !url.password && url.href.length <= 2048) safeHref = url.href;
+        } catch { /* Invalid or relative destinations are omitted. */ }
+      }
+      anchors.push({href: safeHref, label: ""});
+    } else {
+      const anchor = anchors.pop();
+      const label = anchor?.label.replace(/[\t\f\v\r\n ]+/g, " ").trim() ?? "";
+      if (anchor?.href && label && !plaintext.includes(anchor.href)) links.push({href: anchor.href, label});
     }
   }
-  if (Array.isArray(value.parts)) {
-    for (const child of value.parts) collectPlainParts(child, out);
+  const seen = new Set<string>();
+  const output: string[] = [];
+  let length = 0;
+  for (const link of links) {
+    if (seen.has(link.href)) continue;
+    seen.add(link.href);
+    const line = `${link.label} (${link.href})`;
+    if (length + line.length + 1 > limit + 1) break;
+    output.push(line);
+    length += line.length + 1;
   }
+  return output.join("\n");
+}
+
+function collectHtmlParts(part: unknown, out: string[]): void {
+  const pending: {part: unknown; depth: number}[] = [{part, depth: 0}];
+  let visited = 0;
+  while (pending.length && visited++ < 1000) {
+    const current = pending.pop()!;
+    if (current.depth > 32) continue;
+    const value = plainObject(current.part);
+    const body = plainObject(value.body);
+    if (value.mimeType === "text/html" && typeof body.data === "string") {
+      try { out.push(decodeBase64Url(body.data)); } catch { /* Ignore malformed individual MIME parts. */ }
+    }
+    if (Array.isArray(value.parts)) {
+      for (let index = value.parts.length - 1; index >= 0; index--) pending.push({part: value.parts[index], depth: current.depth + 1});
+    }
+  }
+}
+
+function collectPlainParts(part: unknown, out: string[]): void {
+  const pending: {part: unknown; depth: number}[] = [{part, depth: 0}];
+  let visited = 0;
+  while (pending.length && visited++ < 1000) {
+    const current = pending.pop()!;
+    if (current.depth > 32) continue;
+    const value = plainObject(current.part);
+    const body = plainObject(value.body);
+    if (value.mimeType === "text/plain" && typeof body.data === "string") {
+      try {
+        out.push(decodeBase64Url(body.data));
+      } catch {
+        // Ignore malformed individual MIME parts; the message snippet remains available.
+      }
+    }
+    if (Array.isArray(value.parts)) {
+      for (let index = value.parts.length - 1; index >= 0; index--) pending.push({part: value.parts[index], depth: current.depth + 1});
+    }
+  }
+}
+
+async function mapWithConcurrency<T, Result>(items: T[], concurrency: number, mapper: (item: T) => Promise<Result>): Promise<Result[]> {
+  const results = new Array<Result>(items.length);
+  let next = 0;
+  let failure: { error: unknown } | undefined;
+  const worker = async (): Promise<void> => {
+    while (!failure) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        results[index] = await mapper(items[index]);
+      } catch (error) {
+        failure = { error };
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  if (failure) throw failure.error;
+  return results;
 }
 
 async function boundedText(response: Response, provider: "Notion" | "Google", limit: number): Promise<string> {
@@ -472,42 +653,72 @@ export class GoogleClient extends ReadOnlyProvider {
     for (const label of labelIds) listUrl.searchParams.append("labelIds", label);
     listUrl.searchParams.set("maxResults", String(Math.min(maxResults, MAX_ITEMS)));
     const { rows: refs, partial } = await this.listPages(listUrl, "messages", maxResults);
-    const documents: SourceDocument[] = [];
-    for (const ref of refs) {
-      if (typeof ref?.id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(ref.id)) continue;
-      const detailUrl = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}`);
-      detailUrl.searchParams.set("format", "full");
-      const message = await this.requestJson(detailUrl, this.accessToken);
-      const headers = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
-      const header = (name: string): string => {
-        const found = headers.find((item: Data) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
-        return typeof found?.value === "string" ? cleanText(found.value, 500) : "";
-      };
-      const bodyParts: string[] = [];
-      collectPlainParts(message.payload, bodyParts);
-      const snippet = typeof message.snippet === "string" ? cleanText(message.snippet, 2000) : "";
-      const bodyText = cleanText(bodyParts.join("\n"), Math.max(1, this.maxContentChars - snippet.length));
-      const content = cleanText([snippet, bodyText].filter(Boolean).join("\n\n"), this.maxContentChars);
-      const messageId = ref.id;
-      documents.push({
-        id: `gmail:${messageId}`,
-        title: header("Subject") || "(no subject)",
-        url: `https://mail.google.com/mail/u/0/#inbox/${encodeURIComponent(messageId)}`,
-        content,
-        updatedAt: timestampFromMessage(message.internalDate),
-        metadata: {
-          messageId, partial, bodyCoverage: bodyParts.length ? "plaintext" : "snippet_only", truncated: content.endsWith("…[truncated]"),
-          threadId: typeof message.threadId === "string" ? message.threadId : null,
-          from: header("From"),
-          to: header("To"),
-          date: header("Date"),
-          labels: Array.isArray(message.labelIds) ? message.labelIds : [],
-          snippet,
-          retrievedAt: new Date().toISOString(),
-        },
-      });
+    const messageIds = refs
+      .map(ref => ref?.id)
+      .filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id));
+    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial));
+  }
+
+  /** Reads exact Gmail IDs without running a mailbox query. */
+  async readGmailMessages(messageIds: string[]): Promise<SourceDocument[]> {
+    if (!Array.isArray(messageIds) || messageIds.length < 1 || messageIds.length > 8 || messageIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) || new Set(messageIds).size !== messageIds.length) {
+      throw new TypeError("Gmail message IDs must contain between 1 and 8 safe IDs.");
     }
-    return documents;
+    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true));
+  }
+
+  private async readGmailMessage(messageId: string, partial: boolean, requireExactId = false): Promise<SourceDocument> {
+    const detailUrl = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}`);
+    detailUrl.searchParams.set("format", "full");
+    const message = await this.requestJson(detailUrl, this.accessToken);
+    if (requireExactId && message.id !== messageId) {
+      throw new ProviderApiError("Google", "Gmail returned a different message than the requested ID.", 502);
+    }
+    const headers = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
+    const header = (name: string): string => {
+      const found = headers.find((item: Data) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
+      return typeof found?.value === "string" ? cleanText(found.value, 500) : "";
+    };
+    const bodyParts: string[] = [];
+    collectPlainParts(message.payload, bodyParts);
+    const snippet = typeof message.snippet === "string" ? cleanText(message.snippet, 2000) : "";
+    const hasPlaintext = bodyParts.length > 0;
+    let bodyCoverage: "plaintext" | "html" | "snippet_only" = bodyParts.length ? "plaintext" : "snippet_only";
+    const htmlParts: string[] = [];
+    collectHtmlParts(message.payload, htmlParts);
+    if (!hasPlaintext) {
+      if (htmlParts.length) {
+        const rendered = htmlToText(htmlParts.join("\n"), Math.max(1, this.maxContentChars - snippet.length));
+        if (rendered) {
+          bodyParts.push(rendered);
+          bodyCoverage = "html";
+        }
+      }
+    } else if (htmlParts.length) {
+      const plaintext = bodyParts.join("\n");
+      const remaining = Math.max(1, this.maxContentChars - snippet.length - plaintext.length);
+      const resourceLinks = htmlParts.map(html => htmlLinksMissingFromPlaintext(html, plaintext, remaining)).filter(Boolean).join("\n");
+      if (resourceLinks) bodyParts.push(resourceLinks);
+    }
+    const bodyText = cleanText(bodyParts.join("\n"), Math.max(1, this.maxContentChars - snippet.length));
+    const content = cleanText([snippet, bodyText].filter(Boolean).join("\n\n"), this.maxContentChars);
+    return {
+      id: `gmail:${messageId}`,
+      title: header("Subject") || "(no subject)",
+      url: `https://mail.google.com/mail/u/0/#inbox/${encodeURIComponent(messageId)}`,
+      content,
+      updatedAt: timestampFromMessage(message.internalDate),
+      metadata: {
+        messageId, partial, bodyCoverage, truncated: content.endsWith("…[truncated]"),
+        threadId: typeof message.threadId === "string" ? message.threadId : null,
+        from: header("From"),
+        to: header("To"),
+        date: header("Date"),
+        labels: Array.isArray(message.labelIds) ? message.labelIds : [],
+        snippet,
+        retrievedAt: new Date().toISOString(),
+      },
+    };
   }
 
   async listDrive(limit = MAX_ITEMS, selection: DriveSelection = {}): Promise<SourceDocument[]> {

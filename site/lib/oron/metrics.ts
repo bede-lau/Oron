@@ -4,6 +4,7 @@ export type MetricsOutcome = {
   result?: unknown;
   usage?: unknown;
   latencyMs?: unknown;
+  phaseTimings?: unknown;
   costUsd?: unknown;
   createdAt?: unknown;
   created_at?: unknown;
@@ -18,10 +19,21 @@ export type ModelMetrics = {
   latencySamples: number;
   inputTokens: number | null;
   inputTokenSamples: number;
+  cachedInputTokens: number | null;
+  cachedInputTokenSamples: number;
+  cacheWriteTokens: number | null;
+  cacheWriteTokenSamples: number;
   outputTokens: number | null;
   outputTokenSamples: number;
   costUsd: number | null;
   costSamples: number;
+};
+
+export type PhaseMetrics = {
+  phase: MetricsPhase;
+  samples: number;
+  avgMs: number;
+  p95Ms: number;
 };
 
 export type MetricsResponse = {
@@ -30,12 +42,45 @@ export type MetricsResponse = {
   sampleDescription: string;
   coverage: { firstSeen: string | null; lastSeen: string | null };
   models: ModelMetrics[];
+  phases: PhaseMetrics[];
 };
 
 const DEFAULT_SAMPLE_LIMIT = 100;
+const METRICS_PHASES = [
+  'conversation',
+  'workspace_read',
+  'document_retrieval',
+  'gmail_token',
+  'gmail_planner',
+  'gmail_search',
+  'gmail_retrieval',
+  'history_attachments',
+  'capture',
+  'public_research',
+  'linked_research',
+  'synthesis',
+  'validation',
+  'append',
+] as const;
+type MetricsPhase = typeof METRICS_PHASES[number];
+const METRICS_PHASE_SET = new Set<string>(METRICS_PHASES);
 
 function finiteNonNegative(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function nonNegativeInteger(value: unknown): number | null {
+  const number = finiteNonNegative(value);
+  return number !== null && Number.isInteger(number) ? number : null;
+}
+
+function phaseTimingEntries(value: unknown): Array<[MetricsPhase, number]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  return Object.entries(value as Record<string, unknown>).flatMap(([phase, timing]) => {
+    if (!METRICS_PHASE_SET.has(phase)) return [];
+    const milliseconds = finiteNonNegative(timing);
+    return milliseconds === null ? [] : [[phase as MetricsPhase, milliseconds]];
+  });
 }
 
 function timestamp(value: unknown): number | null {
@@ -68,22 +113,32 @@ export function aggregateMetrics(
     latencies: number[];
     inputTokens: number;
     inputUsageCount: number;
+    cachedInputTokens: number;
+    cachedInputUsageCount: number;
+    cacheWriteTokens: number;
+    cacheWriteUsageCount: number;
     outputTokens: number;
     outputUsageCount: number;
     costUsd: number;
     costCount: number;
   }>();
+  const phaseSamples = new Map<MetricsPhase, number[]>();
   const times: number[] = [];
 
   for (const outcome of sample) {
     const created = timestamp(outcome.createdAt ?? outcome.created_at);
     if (created !== null) times.push(created);
+    for (const [phase, milliseconds] of phaseTimingEntries(outcome.phaseTimings)) {
+      const timings = phaseSamples.get(phase) ?? [];
+      timings.push(milliseconds);
+      phaseSamples.set(phase, timings);
+    }
 
     const model = typeof outcome.model === 'string' ? outcome.model.trim().slice(0, 120) : '';
     if (!model) continue;
     let group = groups.get(model);
     if (!group) {
-      group = { failed: 0, latencies: [], inputTokens: 0, inputUsageCount: 0, outputTokens: 0, outputUsageCount: 0, costUsd: 0, costCount: 0 };
+      group = { failed: 0, latencies: [], inputTokens: 0, inputUsageCount: 0, cachedInputTokens: 0, cachedInputUsageCount: 0, cacheWriteTokens: 0, cacheWriteUsageCount: 0, outputTokens: 0, outputUsageCount: 0, costUsd: 0, costCount: 0 };
       groups.set(model, group);
     }
     if (outcome.result === 'failure') group.failed += 1;
@@ -93,13 +148,23 @@ export function aggregateMetrics(
 
     if (outcome.usage && typeof outcome.usage === 'object') {
       const usage = outcome.usage as Record<string, unknown>;
-      const input = finiteNonNegative(usage.input_tokens ?? usage.inputTokens);
-      const output = finiteNonNegative(usage.output_tokens ?? usage.outputTokens);
-      if (input !== null && Number.isInteger(input)) {
+      const input = nonNegativeInteger(usage.input_tokens ?? usage.inputTokens);
+      const cachedInput = nonNegativeInteger((usage.input_tokens_details as Record<string, unknown> | null | undefined)?.cached_tokens);
+      const cacheWrite = nonNegativeInteger((usage.input_tokens_details as Record<string, unknown> | null | undefined)?.cache_write_tokens);
+      const output = nonNegativeInteger(usage.output_tokens ?? usage.outputTokens);
+      if (input !== null) {
         group.inputTokens += input;
         group.inputUsageCount += 1;
       }
-      if (output !== null && Number.isInteger(output)) {
+      if (cachedInput !== null) {
+        group.cachedInputTokens += cachedInput;
+        group.cachedInputUsageCount += 1;
+      }
+      if (cacheWrite !== null) {
+        group.cacheWriteTokens += cacheWrite;
+        group.cacheWriteUsageCount += 1;
+      }
+      if (output !== null) {
         group.outputTokens += output;
         group.outputUsageCount += 1;
       }
@@ -124,6 +189,10 @@ export function aggregateMetrics(
       latencySamples: sortedLatencies.length,
       inputTokens: group.inputUsageCount ? group.inputTokens : null,
       inputTokenSamples: group.inputUsageCount,
+      cachedInputTokens: group.cachedInputUsageCount ? group.cachedInputTokens : null,
+      cachedInputTokenSamples: group.cachedInputUsageCount,
+      cacheWriteTokens: group.cacheWriteUsageCount ? group.cacheWriteTokens : null,
+      cacheWriteTokenSamples: group.cacheWriteUsageCount,
       outputTokens: group.outputUsageCount ? group.outputTokens : null,
       outputTokenSamples: group.outputUsageCount,
       costUsd: group.costCount ? round(group.costUsd, 6) : null,
@@ -134,11 +203,24 @@ export function aggregateMetrics(
   times.sort((a, b) => a - b);
   const firstSeen = times.length ? new Date(times[0]).toISOString() : null;
   const lastSeen = times.length ? new Date(times[times.length - 1]).toISOString() : null;
+  const phases = METRICS_PHASES.flatMap((phase): PhaseMetrics[] => {
+    const timings = phaseSamples.get(phase);
+    if (!timings?.length) return [];
+    const sortedTimings = [...timings].sort((a, b) => a - b);
+    const p95Index = Math.ceil(sortedTimings.length * 0.95) - 1;
+    return [{
+      phase,
+      samples: sortedTimings.length,
+      avgMs: round(sortedTimings.reduce((sum, value) => sum + value, 0) / sortedTimings.length),
+      p95Ms: round(sortedTimings[p95Index]),
+    }];
+  });
   return {
     sampleLimit: limit,
     sampleSize: sample.length,
     sampleDescription: `Latest ${limit} recorded outcomes at most; figures describe this sample, not lifetime totals.`,
     coverage: { firstSeen, lastSeen },
     models,
+    phases,
   };
 }

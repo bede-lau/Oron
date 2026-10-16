@@ -62,6 +62,21 @@ test('skill replay, explicit promotion and rollback preserve privileges',async t
  const {database}=fixture(t);const learning=learningStore(database);const outcome=await learning.recordOutcome('owner',{objective:'Draft reply',result:'corrected',observableResult:'Too long',correction:'Use one line'});const proposal=await learning.propose('owner',{definition,outcomeIds:[outcome.id]});await assert.rejects(learning.promote('owner',proposal.id),/evaluation/);const evaluated=await learning.evaluate('owner',proposal.id);assert.equal(evaluated.evaluation.pass5,1);assert.equal(evaluated.evaluation.runs.length,15);const skill=await learning.promote('owner',proposal.id);assert.equal((await learning.execute('owner',skill.id,'Test')).output,'Answer: Test');const rollback=await learning.rollback('owner',skill.id,1);assert.deepEqual(rollback.privileges,['draft_reply']);assert.equal(rollback.version,2);await assert.rejects(learning.execute('another',skill.id,'Test'),/not found/);
  assert.throws(()=>validateSkill({...definition,capabilities:['submit_form']}),/cannot gain/);assert.equal(evaluateSkill({...definition,fixtures:definition.fixtures.map(f=>({...f,expectedOutput:'Incorrect'}))}).passed,false);
 });
+test('learning dependency reads use ordered batches of four and retain revocation rejection',async t=>{
+ const {database,insert,sqlite}=fixture(t);for(const id of ['s1','s2','s3','s4','s5'])insert(id,'source',{status:'ready',revision:1});
+ const reads:string[]=[];const releases=new Map<string,()=>void>();let releaseFirstBatch!:()=>void;let releaseSecondBatch!:()=>void;
+ const firstBatch=new Promise<void>(resolve=>{releaseFirstBatch=resolve;});const secondBatch=new Promise<void>(resolve=>{releaseSecondBatch=resolve;});
+ const gated={...database,prepare:(sql:string)=>{const statement=database.prepare(sql);if(!sql.includes('SELECT * FROM records WHERE owner=? AND kind=? AND id=?'))return statement;return {...statement,bind:(...values:(string|number|null)[])=>{const bound=statement.bind(...values);return {...bound,first:async()=>{const id=String(values[2]);reads.push(id);if(reads.length===4)releaseFirstBatch();if(reads.length===5)releaseSecondBatch();return new Promise(resolve=>{releases.set(id,()=>{void bound.first().then(resolve);});});}};}};}} as unknown as D1Database;
+ const pending=learningStore(gated).recordOutcome('owner',{objective:'Parallel provenance',result:'success',observableResult:'Reviewed',sourceIds:['s1','s2','s3','s4','s5']});
+ await firstBatch;assert.deepEqual(reads,['s1','s2','s3','s4']);
+ releases.get('s4')!();releases.get('s2')!();releases.get('s1')!();releases.get('s3')!();
+ await secondBatch;assert.deepEqual(reads,['s1','s2','s3','s4','s5']);releases.get('s5')!();
+ const outcome=await pending;assert.deepEqual(outcome.sourceIds,['s1','s2','s3','s4','s5']);
+
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','revoked') WHERE id='s3'").run();
+ await assert.rejects(learningStore(database).recordOutcome('owner',{objective:'Revoked source',result:'success',observableResult:'Reviewed',sourceIds:['s1','s2','s3','s4','s5']}),/removed, changed or revoked/);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,1);
+});
 test('routing only escalates under explicit enablement and enforces configured output budget',()=>{
  assert.equal(planRoute('Hello',false).tier,'fast');assert.equal(planRoute('Compare current prices',false).web,true);assert.equal(planRoute('Reason through this',false,{reasoning:'reasoner',reasoningEnabled:true},false).tier,'fast');assert.equal(planRoute('Reason through this',false,{reasoning:'reasoner',reasoningEnabled:true},true).tier,'reasoning');assert.throws(()=>planRoute('Hello',false,{maxCostUsd:.001,outputUsdPerMillion:{'gpt-6-luna':10}}),/cost limit/);
 });
