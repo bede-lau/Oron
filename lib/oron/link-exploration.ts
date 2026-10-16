@@ -175,13 +175,14 @@ function linkedUrls(content: string, base: URL): { url: URL; label: string }[] {
   // GitHub's public HTML carries the actual file tree before its rendered
   // links. Parse this inert JSON only as same-repository URL leads.
   if (base.hostname === 'github.com') {
-    const [owner, repo] = base.pathname.split('/').filter(Boolean);
+    const baseParts = base.pathname.split('/').filter(Boolean), [owner, repo] = baseParts;
     for (const match of content.matchAll(/<script\b[^>]*data-target=["']react-app\.embeddedData["'][^>]*>([\s\S]*?)<\/script>/g)) {
       try {
         const payload = JSON.parse(match[1]).payload;
         const route = payload?.codeViewRepoRoute, identity = payload?.codeViewLayoutRoute?.repo;
         const ref = route?.refInfo?.name;
         if (identity?.name !== repo || String(identity?.ownerLogin).toLowerCase() !== owner?.toLowerCase() || typeof ref !== 'string' || !/^[\w.-]{1,100}$/.test(ref)) continue;
+        if (baseParts[2] === 'tree' && ref !== decodeURIComponent(baseParts[3] || '')) continue;
         for (const entry of (Array.isArray(route?.tree?.items) ? route.tree.items : []).slice(0,100)) {
           if (entry?.contentType !== 'file' || typeof entry.path !== 'string' || entry.path.length > 300) continue;
           const parts = entry.path.split('/');
@@ -288,7 +289,7 @@ export async function exploreSourceLinks(seeds: TrustedLinkSeed[], options: Link
     let current = candidate, redirectCount = 0, response: Response | null = null, htmlFallback = false;
     while (redirectCount <= maxRedirects) {
       if (attempts >= maxFetches) { coverage.push(`Exploration stopped after ${maxFetches} public requests.`); break; }
-      const fetchTarget = htmlFallback ? current : githubFetchUrl(current);
+      const fetchTarget = htmlFallback ? new URL(safeUrl(current)) : githubFetchUrl(current);
       attempts++;
       try {
         response = await fetcher(fetchTarget.href, { method: "GET", redirect: "manual", headers: { Accept: "text/html, text/plain, text/markdown, application/json;q=0.9, */*;q=0.1", "User-Agent": "Oron public-link reader" }, signal: AbortSignal.timeout(Math.max(100, timeoutMs - (now() - started))) });
