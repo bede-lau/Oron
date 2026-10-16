@@ -12,6 +12,7 @@ The design review used the local 2nd Brain `raw/agentic-design-patterns.md`, `wi
 4. If the link graph yields only generic material, run a separate public-discovery worker with already-read canonical public URLs and a generic public objective. No mailbox bodies, headers, raw user request or tracking identifiers enter its search prompt.
 5. Treat discovery results as leads. Associate a candidate with a read organizer domain/repository, then fetch its public repository listing/configuration through the bounded reader. Generic blueprint configuration cannot establish an event's exact model. For video reasoning, an embedding identifier cannot substitute for the reasoner.
    Successful, nontruncated configuration/architecture reads can retain URL-only receipts. A same-task follow-up re-fetches at most two cited receipt URLs only when current Gmail IDs and eligible source provenance match exactly. A search lead cannot create such a receipt; prior prose and model facts are never reused as evidence. These seeds remain within the existing exploration budget.
+   Older chats can recover URL receipts from at most two owner-scoped recorded explorations, requiring exact capture/message/conversation bindings and a previously satisfied configuration check. Recognizable descriptive VAST blog slugs remain available to public discovery; query identifiers and opaque tracking paths stay redacted.
 6. Synthesize from received evidence. Filter unsupported URLs, revalidate owner/source revisions and the mailbox connection, then atomically append the conversation. Keep the existing execution stages and task-detail access protections.
 7. Record an operational evidence receipt separately from the existence of an answer. `evidence_ready` means the checked evidence/citation/identifier requirements passed; it is not a general semantic task-success score. Missing evidence, clarification and unavailable actions remain distinct.
 
@@ -39,6 +40,7 @@ Chat can investigate connected sources and prepare proposed text. Existing form 
 | PA-10 | An unrelated non-generic challenge repository remains an unverified lead, with no fetch or evidence-ready result. |
 | PA-11 | Two similarly dated hackathon emails cannot change a short follow-up's event: re-read only the prior cited message, including after a public-only answer. |
 | PA-12 | A writing follow-up re-fetches eligible prior public configuration URLs, excludes stale assistant prose, and does not rediscover an already verified configuration. |
+| PA-13 | A legacy successful exploration can recover only its correctly bound URL receipts and still must fetch them again before synthesis. |
 
 Additional focused tests cover HTML/MIME handling, source-link extraction, limits/redaction, topic corrections, unknown/zero history budgets, routing, source lifecycle, exact model roles and false action claims.
 

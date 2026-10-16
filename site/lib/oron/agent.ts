@@ -18,7 +18,7 @@ import {createLatencyTrace,synthesisReasoning,modelUsageCounters,modelCacheKey} 
 import {loadChatSources,hydrateLegacySourceFallback,shouldRetrieveKnowledge} from './retrieval';
 import {resolveTaskPlan,citedGmailMessageIds} from './task-plan';
 import {exploreSourceLinks,type LinkExplorationResult} from './link-exploration';
-import {selectResearchLinks,selectPriorResearchLinks,readResearchResourceUrls,wantsLinkedResearch,publicTraceUrl,publicDiscoveryQuestion} from './research-input';
+import {selectResearchLinks,selectPriorResearchLinks,readResearchResourceUrls,legacyResearchResourceUrls,wantsLinkedResearch,publicTraceUrl,publicDiscoveryQuestion} from './research-input';
 import {assessTaskCompletion,requestsUnavailableAction} from './task-completion';
 import {configurationEvidence,associateRepository} from './evidence-adequacy';
 const replySchema={type:'object',additionalProperties:false,required:['summary','sections','sources','followUp'],properties:{summary:{type:'string',minLength:1,maxLength:replyLimits.summary},sections:{type:'array',maxItems:replyLimits.sections,items:{type:'object',additionalProperties:false,required:['title','items'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sectionTitle},items:{type:'array',maxItems:replyLimits.itemsPerSection,items:{type:'string',minLength:1,maxLength:replyLimits.item}}}}},sources:{type:'array',maxItems:replyLimits.sources,items:{type:'object',additionalProperties:false,required:['title','url'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sourceTitle},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}},followUp:{type:['string','null'],maxLength:replyLimits.followUp}}};
@@ -100,7 +100,16 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  let linkedEvidence:LinkExplorationResult|null=null;
  let publicDiscoveryUsed=false;
  if(linkedResearchRequested&&gmailSearch.status==='searched'){
-  const priorLinks=taskPlan.sourceStrategy.messageAnchorIds.length?selectPriorResearchLinks((thread?.messages||[]).filter(m=>eligibleTurnIds.has(m.id)),gmailSearch.documents):[];
+  const researchTurns=(thread?.messages||[]).filter(m=>eligibleTurnIds.has(m.id)).slice(-8);
+  if(taskPlan.sourceStrategy.messageAnchorIds.length){
+   const ids=new Set(gmailSearch.documents.map(doc=>doc.id.replace(/^gmail:/,'')));
+   const legacy=researchTurns.filter(turn=>turn.role==='assistant'&&!Array.isArray(turn.researchResourceUrls)&&turn.taskCaptureId&&turn.sourceIds?.includes(gmailSearch.sourceId||'')&&turn.gmailMessageIds?.length===ids.size&&turn.gmailMessageIds.every(id=>ids.has(id))&&turn.completion?.checks?.some(check=>check.id==='requested_configuration'&&check.status==='satisfied')).reverse().slice(0,2);
+   await latency.measure('workspace_read',()=>Promise.all(legacy.map(async turn=>{
+    const row=await db().prepare("SELECT data FROM records WHERE owner=? AND kind='task-outcome' AND json_extract(data,'$.taskCaptureId')=? AND json_extract(data,'$.observableResult.messageId')=? ORDER BY updated_at DESC LIMIT 1").bind(owner,turn.taskCaptureId!,turn.id).first<{data:string}>();
+    if(row){try{turn.researchResourceUrls=legacyResearchResourceUrls(turn,JSON.parse(row.data));}catch{/* An invalid old receipt is not a reusable source. */}}
+   })));
+  }
+  const priorLinks=taskPlan.sourceStrategy.messageAnchorIds.length?selectPriorResearchLinks(researchTurns,gmailSearch.documents):[];
   const seedUrls=new Set<string>();
   const seeds=[...priorLinks,...selectResearchLinks(gmailSearch.documents,retrievalQuestion)].filter(seed=>{if(seedUrls.has(seed.url))return false;seedUrls.add(seed.url);return true;}).slice(0,4);
   if(seeds.length){

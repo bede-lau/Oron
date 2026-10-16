@@ -1,6 +1,6 @@
 import type {TrustedLinkSeed} from './link-exploration';
 export type LinkDocument={id:string;sourceId:string;title?:string;content?:string;url?:string};
-type ResearchTurn={role:string;content:unknown;sourceIds?:readonly string[];gmailMessageIds?:readonly string[];researchResourceUrls?:readonly string[]};
+type ResearchTurn={role:string;content:unknown;id?:string;conversationId?:string;taskCaptureId?:string;sourceIds?:readonly string[];gmailMessageIds?:readonly string[];researchResourceUrls?:readonly string[]};
 function researchResourceUrl(value:string):string|null{
  let url:URL;try{url=new URL(value);}catch{return null;}
  const path=url.pathname.split('/').filter(Boolean),resource=path.slice(4).join('/');
@@ -11,6 +11,17 @@ function researchResourceUrl(value:string):string|null{
 /** Only a successful explorer read can create a reusable public URL receipt. */
 export function readResearchResourceUrls(pages:readonly {url:string;content:string;truncated:boolean}[]):string[]{
  return [...new Set(pages.filter(page=>page.content.trim()&&!page.truncated).map(page=>researchResourceUrl(page.url)).filter((url):url is string=>!!url))].slice(0,8);
+}
+/** Upgrade older URL receipts from their recorded successful exploration, never
+ * from the old reply's prose or an unverified search citation. */
+export function legacyResearchResourceUrls(turn:ResearchTurn,value:unknown):string[]{
+ if(!value||typeof value!=='object')return [];
+ const outcome=value as Record<string,any>;
+ if(!turn.id||!turn.taskCaptureId||outcome.result!=='answered'||outcome.taskCaptureId!==turn.taskCaptureId||outcome.conversationId!==turn.conversationId||outcome.observableResult?.messageId!==turn.id)return [];
+ if(!Array.isArray(outcome.sourceIds)||!turn.sourceIds?.every(id=>outcome.sourceIds.includes(id)))return [];
+ if(!Array.isArray(outcome.completion?.checks)||!outcome.completion.checks.some((check:Record<string,unknown>)=>check.id==='requested_configuration'&&check.status==='satisfied'))return [];
+ const trace=Array.isArray(outcome.exploration?.trace)?outcome.exploration.trace:[];
+ return readResearchResourceUrls(trace.slice(0,32).filter((entry:Record<string,any>)=>entry.outcome==='fetched'&&entry.status>=200&&entry.status<300&&entry.bytes>0&&!entry.truncated&&typeof entry.url==='string').map((entry:Record<string,any>)=>({url:entry.url,content:'Recorded successful read',truncated:false})));
 }
 /** Same-task citations are URL pointers, never reusable factual evidence. The
  * caller passes only current eligible turns; every returned URL is fetched anew. */
@@ -65,7 +76,7 @@ export function selectResearchLinks(documents:LinkDocument[],question:string,max
 }
 export function wantsLinkedResearch(question:string){return /\b(?:links?|resources?|repo(?:sitory)?|documentation|config(?:uration)?|which\s+(?:\w+\s+){0,2}model|what\s+(?:\w+\s+){0,3}model|model\s+to\s+use|setup|requirements?)\b/i.test(question);}
 /** Receipts retain origin/path only; opaque mail tracking identifiers are transient. */
-export function publicTraceUrl(value:string){try{const u=new URL(value);u.search='';u.hash='';if(u.hostname==='luma.link'||u.pathname.length>160||/(?:[A-Za-z0-9_-]{40,}|%[0-9A-F]{2})/.test(u.pathname))u.pathname='/[private-link]';return u.href;}catch{return '[invalid link]';}}
+export function publicTraceUrl(value:string){try{const u=new URL(value);if(u.username||u.password)return '[invalid link]';u.search='';u.hash='';const parts=u.pathname.split('/').filter(Boolean);const article=(u.hostname==='www.vastdata.com'||u.hostname==='vastdata.com')&&parts.length===2&&parts[0]==='blog';const opaque=parts.some((part,index)=>/%[0-9A-F]{2}/i.test(part)||part.length>=40&&!(article&&index===parts.length-1&&/^[a-z]{1,24}(?:-[a-z]{1,24}){3,}$/.test(part)));if(u.hostname==='luma.link'||u.pathname.length>160||opaque)u.pathname='/[private-link]';return u.href;}catch{return '[invalid link]';}}
 /** A separate public worker receives only canonical URLs of pages already read. */
 export function publicDiscoveryQuestion(pages:Array<{url:string;content:string}>):string|null{
  const urls=[...new Set(pages.filter(p=>p.content.trim()).map(p=>publicTraceUrl(p.url)).filter(url=>url.startsWith('https://')&&!url.includes('[private-link]')&&!url.startsWith('https://api.github.com/')))].slice(0,4);
