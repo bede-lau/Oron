@@ -346,3 +346,54 @@ test('PA-11 short model follow-ups re-read only the originally cited Gmail event
  const assistants=(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at,id").all() as {data:string}[]).map(row=>JSON.parse(row.data));
  assert.deepEqual(assistants.map(message=>message.gmailMessageIds),[[realId],[realId],[realId]],'the selected message ID must persist even after an answer cites only the public configuration');
 });
+
+test('PA-12 a writing follow-up freshly verifies prior eligible event configuration links without reusing stale assistant prose',async t=>{
+ const {insert,sqlite}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('prior-research-token','owner'),googleExpires:Date.now()+3_600_000}));
+ insert('gmail','source',{provider:'gmail',title:'Mailbox anchor',content:'',status:'ready',accessStatus:'available',revision:1});
+ insert('conversation','conversation',{title:'Prior event research',preview:'',messageCount:2});
+ insert('prior-user','message',{role:'user',content:'Read my event email.',conversationId:'conversation',sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}]});
+ insert('prior-assistant','message',{role:'assistant',conversationId:'conversation',sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}],gmailMessageIds:['event-12'],researchResourceUrls:['https://github.com/example/event-12/blob/main/config/event.yaml','https://github.com/example/event-12/blob/main/docs/architecture.md'],content:{summary:'STALE_PRIOR_MODEL=nvidia/stale-model-should-never-reach-synthesis',sections:[],followUp:null,sources:[
+  {title:'Prior event config',url:'https://github.com/example/event-12/blob/main/config/event.yaml'},
+  {title:'Prior architecture',url:'https://github.com/example/event-12/blob/main/docs/architecture.md'}
+ ]}});
+ sqlite.prepare('UPDATE records SET created_at=?,updated_at=? WHERE id=?').run(10,10,'prior-user');
+ sqlite.prepare('UPDATE records SET created_at=?,updated_at=? WHERE id=?').run(11,11,'prior-assistant');
+ const requests:string[]=[];let plannerCalls=0,listCalls=0,discoveryCalls=0,synthesisCalls=0;let synthesisPayload='';
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));requests.push(target.href);
+  if(target.hostname==='api.openai.com'){
+   const body=JSON.parse(String(init?.body));
+   if(body.text?.format?.name==='gmail_queries'){plannerCalls++;throw new Error('the active exact Gmail message must be re-read without planning');}
+   if(body.tools){discoveryCalls++;throw new Error('freshly verified configuration must suppress public discovery');}
+   synthesisCalls++;synthesisPayload=String(body.input[0].content);
+   assert.ok(!synthesisPayload.includes('STALE_PRIOR_MODEL'),'prior assistant prose is not evidence for the private mailbox synthesis');
+   assert.match(synthesisPayload,/nvidia\/fresh-event-reason-2026/);
+   assert.match(synthesisPayload,/https:\/\/github\.com\/example\/event-12\/blob\/main\/config\/event\.yaml/);
+   return model({...emptyReply,summary:'Draft: use nvidia/fresh-event-reason-2026 for the event reasoning model.',sources:[{title:'Fresh event config',url:'https://github.com/example/event-12/blob/main/config/event.yaml'}]});
+  }
+  if(target.hostname==='gmail.googleapis.com'){
+   if(target.pathname.endsWith('/messages')){listCalls++;throw new Error('the known Gmail ID must not be rediscovered through a list query');}
+   if(target.pathname.endsWith('/event-12'))return gmailMessage('event-12','Resources: Visit Hack Page https://tokensand.com/event/unavailable-generic-page');
+  }
+  if(target.href==='https://raw.githubusercontent.com/example/event-12/main/config/event.yaml')return new Response('event: event-12\nREASON_MODEL=nvidia/fresh-event-reason-2026\nEMBED_MODEL=nvidia/fresh-event-embed-2026\n',{headers:{'content-type':'text/plain'}});
+  if(target.href==='https://raw.githubusercontent.com/example/event-12/main/docs/architecture.md')return new Response('Event-12 architecture requires the configured reasoning model.',{headers:{'content-type':'text/markdown'}});
+  if(target.href==='https://tokensand.com/event/unavailable-generic-page')return new Response('not found',{status:404,headers:{'content-type':'text/plain'}});
+  throw new Error('Unexpected outbound request '+target.href);
+ }) as typeof fetch;
+
+ const result=await ask('owner','Write a concise briefing from it, including its model configuration.',false,undefined,'conversation');
+ assert.equal(plannerCalls,0);assert.equal(listCalls,0);assert.equal(discoveryCalls,0);
+ assert.equal(synthesisCalls,1);
+ assert.ok(requests.some(url=>url.includes('/messages/event-12')),'the previously cited Gmail message must be read live');
+ assert.ok(requests.includes('https://raw.githubusercontent.com/example/event-12/main/config/event.yaml'),'the prior canonical configuration URL must be fetched anew before writing');
+ assert.ok(requests.includes('https://raw.githubusercontent.com/example/event-12/main/docs/architecture.md'),'eligible prior architecture evidence is refreshed as a bounded seed');
+ assert.ok(requests.includes('https://tokensand.com/event/unavailable-generic-page'),'a generic current link may fail without preventing the verified configuration from being used');
+ assert.ok(!synthesisPayload.includes('nvidia/stale-model-should-never-reach-synthesis'));
+ assert.match(result.reply.summary,/nvidia\/fresh-event-reason-2026/);
+ assert.deepEqual(result.reply.sources,[{title:'Fresh event config',url:'https://github.com/example/event-12/blob/main/config/event.yaml'}]);
+ assert.equal(result.completion.status,'evidence_ready');
+ const latest=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at,id DESC LIMIT 1").get()?.data));
+ assert.deepEqual(latest.gmailMessageIds,['event-12']);
+ assert.ok(latest.researchResourceUrls.includes('https://github.com/example/event-12/blob/main/config/event.yaml'),'only actually read configuration URLs become continuation receipts');
+});

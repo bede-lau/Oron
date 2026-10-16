@@ -18,7 +18,7 @@ import {createLatencyTrace,synthesisReasoning,modelUsageCounters,modelCacheKey} 
 import {loadChatSources,hydrateLegacySourceFallback,shouldRetrieveKnowledge} from './retrieval';
 import {resolveTaskPlan,citedGmailMessageIds} from './task-plan';
 import {exploreSourceLinks,type LinkExplorationResult} from './link-exploration';
-import {selectResearchLinks,wantsLinkedResearch,publicTraceUrl,publicDiscoveryQuestion} from './research-input';
+import {selectResearchLinks,selectPriorResearchLinks,readResearchResourceUrls,wantsLinkedResearch,publicTraceUrl,publicDiscoveryQuestion} from './research-input';
 import {assessTaskCompletion,requestsUnavailableAction} from './task-completion';
 import {configurationEvidence,associateRepository} from './evidence-adequacy';
 const replySchema={type:'object',additionalProperties:false,required:['summary','sections','sources','followUp'],properties:{summary:{type:'string',minLength:1,maxLength:replyLimits.summary},sections:{type:'array',maxItems:replyLimits.sections,items:{type:'object',additionalProperties:false,required:['title','items'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sectionTitle},items:{type:'array',maxItems:replyLimits.itemsPerSection,items:{type:'string',minLength:1,maxLength:replyLimits.item}}}}},sources:{type:'array',maxItems:replyLimits.sources,items:{type:'object',additionalProperties:false,required:['title','url'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sourceTitle},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}},followUp:{type:['string','null'],maxLength:replyLimits.followUp}}};
@@ -100,7 +100,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  let linkedEvidence:LinkExplorationResult|null=null;
  let publicDiscoveryUsed=false;
  if(linkedResearchRequested&&gmailSearch.status==='searched'){
-  const seeds=selectResearchLinks(gmailSearch.documents,retrievalQuestion);
+  const priorLinks=taskPlan.sourceStrategy.messageAnchorIds.length?selectPriorResearchLinks((thread?.messages||[]).filter(m=>eligibleTurnIds.has(m.id)),gmailSearch.documents):[];
+  const seedUrls=new Set<string>();
+  const seeds=[...priorLinks,...selectResearchLinks(gmailSearch.documents,retrievalQuestion)].filter(seed=>{if(seedUrls.has(seed.url))return false;seedUrls.add(seed.url);return true;}).slice(0,4);
   if(seeds.length){
    reportStage(options.onStage,enteredStages,'public_research');
    linkedEvidence=await latency.measure('linked_research',()=>exploreSourceLinks(seeds,{maxFetches:12,allowedHosts:['api.github.com','github.com','raw.githubusercontent.com','tokensand.com','luma.com','luma.link','docs.nvidia.com','developer.nvidia.com','www.vastdata.com'],fetcher:async(input,init)=>{await latency.measure('validation',()=>assertGmailHistoryConnection(owner,gmailSearch));return fetch(input,init);}}));
@@ -167,7 +169,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const exploration=linkedEvidence?{complete:linkedEvidence.complete,trace:linkedEvidence.trace.map(t=>({url:publicTraceUrl(t.url),sourceId:t.sourceId,documentId:t.documentId,depth:t.depth,status:t.status,bytes:t.bytes,truncated:t.truncated,outcome:t.outcome}))}:null;
  const citedMessageIds=citedGmailMessageIds(reply);
  const gmailMessageIds=gmailSearch.documents.filter(d=>!citedMessageIds.length||citedMessageIds.includes(d.id.replace(/^gmail:/,''))).map(d=>d.id.replace(/^gmail:/,'')).slice(0,8);
- const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,sourceRevisions,memoryIds,wikiIds,attachmentIds,unscopedContext,taskCaptureId:taskCapture.id,completion,usage:result.usage||null},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)));
+ const researchResourceUrls=readResearchResourceUrls(linkedEvidence?.pages||[]);
+ const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,wikiIds,attachmentIds,unscopedContext,taskCaptureId:taskCapture.id,completion,usage:result.usage||null},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)));
  if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
  await latency.measure('outcome',()=>outcomes.recordSystemOutcome(owner,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds:contextSourceIds,memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:sourceIds??null,sourceRevisions,result:'answered',completion,exploration,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:result.usage||null,inputChars:bounded.inputChars,attachmentBytes,attachmentIds,droppedContext:bounded.dropped,latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}).catch(()=>undefined)); // Forgotten context cannot recreate an outcome after a successful append.
  completed=true;

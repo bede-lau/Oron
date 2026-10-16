@@ -1,7 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {selectResearchLinks,wantsLinkedResearch,publicTraceUrl} from '../lib/oron/research-input.ts';
+import {selectResearchLinks,selectPriorResearchLinks,readResearchResourceUrls,wantsLinkedResearch,publicTraceUrl} from '../lib/oron/research-input.ts';
 test('selects actual research links and never login, unsubscribe, Discord or model-invented links',()=>{const docs=[{id:'message',sourceId:'gmail',title:'Video hackathon preparation',content:'Prepare using the resources https://luma.link/abc\nChallenge repo https://github.com/example/video-challenge\nUnsubscribe https://mail.example/unsubscribe?id=secret\nDiscord https://discord.com/channels/secret'}];const seeds=selectResearchLinks(docs,'Check the NVIDIA model for the video hackathon');assert.deepEqual(seeds.map(x=>x.url),['https://github.com/example/video-challenge','https://luma.link/abc']);assert.ok(seeds.every(x=>x.sourceId==='gmail'&&x.documentId==='message'));});
 test('short model followups request investigation, small talk and logistics do not',()=>{assert.equal(wantsLinkedResearch('Can you check what NVIDIA model to use'),true);assert.equal(wantsLinkedResearch('What time do doors open?'),false);assert.equal(wantsLinkedResearch('Thanks!'),false);});
 test('tracking identifiers never enter persisted traces',()=>{assert.equal(publicTraceUrl('https://example.com/resources?recipient=private#token'),'https://example.com/resources');assert.equal(publicTraceUrl('https://example.com/'+'x'.repeat(100)),'https://example.com/[private-link]');});
 test('public discovery receives only canonical public URLs and no source body or tracking identifiers',async()=>{const {publicDiscoveryQuestion}=await import('../lib/oron/research-input.ts');const q=publicDiscoveryQuestion([{url:'https://tokensand.com/event?recipient=PRIVATE_TRACKER',content:'PRIVATE_PAGE_SENTINEL'},{url:'https://luma.link/secret-shortlink',content:'PRIVATE_SOURCE_SENTINEL'}]);assert.ok(q?.includes('https://tokensand.com/event'));assert.doesNotMatch(q||'',/PRIVATE|secret-shortlink/);assert.equal(publicDiscoveryQuestion([]),null);});
+
+test('same-task public continuation retains only bounded canonical URL pointers, with config before architecture',()=>{
+ const config='https://github.com/example/builders-challenge/blob/main/config.example',architecture='https://github.com/example/builders-challenge/blob/main/ARCHITECTURE_REFERENCE.md';
+ const turns=[{role:'assistant',sourceIds:['gmail'],gmailMessageIds:['event'],researchResourceUrls:[config,architecture],content:{summary:'PRIVATE_PRIOR_FACT',sources:[{url:architecture},{url:config},{url:config},{url:'https://github.com/example/builders-challenge/blob/main/README.md'}]}}];
+ const pointers=selectPriorResearchLinks(turns,[{id:'gmail:event',sourceId:'gmail'}]);
+ assert.deepEqual(pointers.map(seed=>seed.url),[config,architecture]);
+ assert.ok(pointers.every(seed=>seed.sourceId==='gmail'&&seed.documentId===undefined),'a task-level pointer must not invent a specific email-to-URL discovery edge');
+ assert.doesNotMatch(JSON.stringify(pointers),/PRIVATE_PRIOR_FACT/);
+ assert.deepEqual(selectPriorResearchLinks(turns,[{id:'gmail:different-event',sourceId:'gmail'}]),[]);
+ assert.deepEqual(selectPriorResearchLinks(turns,[{id:'gmail:event',sourceId:'other-source'}]),[]);
+ assert.deepEqual(selectPriorResearchLinks(turns,[{id:'gmail:event',sourceId:'gmail'},{id:'gmail:another',sourceId:'gmail'}]),[]);
+});
+
+test('public continuation excludes unscoped/user citations, tracking URLs, private hosts and generic repositories',()=>{
+ const urls=['https://github.com/example/builders-challenge/blob/main/config.example?token=private','https://github.com/example/builders-challenge/blob/main/config.example#private','https://mail.google.com/mail/u/0/#all/private','https://github.com/example/generic-blueprint/blob/main/config.example','https://user:secret@github.com/example/challenge/blob/main/config.example'];
+ const message={sourceIds:['gmail'],gmailMessageIds:['event'],researchResourceUrls:urls,content:JSON.stringify({sources:urls.map(url=>({url}))})};
+ assert.deepEqual(selectPriorResearchLinks([{...message,role:'assistant'}],[{id:'gmail:event',sourceId:'gmail'}]),[]);
+ assert.deepEqual(selectPriorResearchLinks([{...message,role:'user',content:{sources:[{url:'https://github.com/example/challenge/blob/main/config.example'}]}}],[{id:'gmail:event',sourceId:'gmail'}]),[]);
+});
+
+test('unverified discovery citations and incomplete pages cannot create reusable URL receipts',()=>{
+ const config='https://github.com/example/challenge/blob/main/config.example';
+ const pages=[{url:config,content:'',truncated:false},{url:config,content:'partial assignment',truncated:true}];
+ assert.deepEqual(readResearchResourceUrls(pages),[]);
+ assert.deepEqual(readResearchResourceUrls([{url:config,content:'MODEL=nvidia/verified',truncated:false}]),[config]);
+ const message={role:'assistant',sourceIds:['gmail'],gmailMessageIds:['event'],researchResourceUrls:[],content:{sources:[{url:config}]}};
+ assert.deepEqual(selectPriorResearchLinks([message],[{id:'gmail:event',sourceId:'gmail'}]),[],'a search citation without an actual read receipt must not bypass repository association');
+});
