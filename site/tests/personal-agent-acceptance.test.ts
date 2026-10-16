@@ -239,11 +239,11 @@ test('PA-09 public discovery receives only canonical public context, then verifi
     discoveryCalls++;
     assert.match(String(body.input),/https:\/\/tokensand\.com\/event/,'discovery receives the canonical organizer URL');
     for(const secret of ['PRIVATE_EMAIL_BODY_DO_NOT_SEARCH','UNIQUE_USER_REFERENCE_DO_NOT_LEAK','tracking-opaque-12345'])assert.ok(!String(body.input).includes(secret),`private value leaked to public discovery: ${secret}`);
-    return Response.json({output:[{type:'message',content:[{type:'output_text',text:'The organizer repository is public.',annotations:[{title:'Tokensand challenge repository',url:'https://github.com/tokensand/challenge'}]}]}]});
+    return Response.json({output:[{type:'message',content:[{type:'output_text',text:'The organizer repository is public.',annotations:[{title:'Generic platform blueprint',url:'https://github.com/tokensand/vss-blueprint'},{title:'Tokensand challenge repository',url:'https://github.com/tokensand/challenge'}]}]}]});
    }
    synthesisPayload=String(body.input[0].content);
    assert.match(synthesisPayload,/nvidia\/tokensand-reason-v9/,'synthesis must receive the verified raw configuration');
-   return model({...emptyReply,summary:'Use nvidia/tokensand-reason-v9 as the event reasoning model.',sources:[{title:'Tokensand event config',url:'https://github.com/tokensand/challenge/blob/main/config/event.yaml'}]});
+   return model({...emptyReply,summary:'Use nvidia/tokensand-reason-v9 as the event reasoning model.',sources:[{title:'Organizer event page',url:'https://tokensand.com/event'}]});
   }
   if(target.hostname==='gmail.googleapis.com'){
    if(target.pathname.endsWith('/messages'))return Response.json({messages:[{id:'tokensand-mail'}]});
@@ -262,7 +262,8 @@ test('PA-09 public discovery receives only canonical public context, then verifi
  assert.ok(requests.includes('https://raw.githubusercontent.com/tokensand/challenge/main/config/event.yaml'),'the configuration itself must be read');
  assert.match(synthesisPayload,/https:\/\/github\.com\/tokensand\/challenge\/blob\/main\/config\/event\.yaml/,'the synthesis citation is the canonical source URL while the trace records its raw fetch target');
  assert.match(result.reply.summary,/nvidia\/tokensand-reason-v9/);
- assert.deepEqual(result.reply.sources,[{title:'Tokensand event config',url:'https://github.com/tokensand/challenge/blob/main/config/event.yaml'}]);
+ assert.ok(result.reply.sources.some(source=>source.url==='https://github.com/tokensand/challenge/blob/main/config/event.yaml'),'a supported exact identifier retains its actually read configuration citation even if synthesis omits it');
+ assert.ok(!requests.some(url=>url.includes('/repos/tokensand/vss-blueprint/')),'a generic first search hit cannot consume the project verification budget');
  assert.equal(result.completion.status,'evidence_ready');
  const outcome=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome' ORDER BY updated_at DESC LIMIT 1").get()?.data));
  assert.ok(outcome.exploration.trace.some((item:Data)=>item.url==='https://github.com/tokensand/challenge'&&item.outcome==='fetched'),'the persisted trace records the verified repository; observed HTTP dispatch above confirms its GitHub API fetch target');

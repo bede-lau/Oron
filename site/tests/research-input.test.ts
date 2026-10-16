@@ -18,6 +18,12 @@ test('same-task public continuation retains only bounded canonical URL pointers,
  assert.deepEqual(selectPriorResearchLinks(turns,[{id:'gmail:event',sourceId:'gmail'},{id:'gmail:another',sourceId:'gmail'}]),[]);
 });
 
+test('same-task continuation reuses a verified receipt even when the prior reply omitted that citation',()=>{
+ const config='https://github.com/example/builders-challenge/blob/main/config.example',architecture='https://github.com/example/builders-challenge/blob/main/ARCHITECTURE_REFERENCE.md';
+ const turns=[{role:'assistant',sourceIds:['gmail'],gmailMessageIds:['event'],researchResourceUrls:[config,architecture],content:{summary:'Use vendor/event-reason.',sources:[{url:architecture}]}}];
+ assert.deepEqual(selectPriorResearchLinks(turns,[{id:'gmail:event',sourceId:'gmail'}]).map(seed=>seed.url),[config,architecture]);
+});
+
 test('public continuation excludes unscoped/user citations, tracking URLs, private hosts and generic repositories',()=>{
  const urls=['https://github.com/example/builders-challenge/blob/main/config.example?token=private','https://github.com/example/builders-challenge/blob/main/config.example#private','https://mail.google.com/mail/u/0/#all/private','https://github.com/example/generic-blueprint/blob/main/config.example','https://user:secret@github.com/example/challenge/blob/main/config.example'];
  const message={sourceIds:['gmail'],gmailMessageIds:['event'],researchResourceUrls:urls,content:JSON.stringify({sources:urls.map(url=>({url}))})};
