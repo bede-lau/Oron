@@ -250,7 +250,8 @@ test('PA-09 public discovery receives only canonical public context, then verifi
    return gmailMessage('tokensand-mail','PRIVATE_EMAIL_BODY_DO_NOT_SEARCH\nResources: Visit Hack Page https://tokensand.com/event?tracking=tracking-opaque-12345');
   }
   if(target.href==='https://tokensand.com/event')return new Response('Tokensand Build Challenge public event page. This page links only to a generic platform blueprint; consult the organizer project configuration for the actual model.',{headers:{'content-type':'text/plain'}});
-  if(target.href==='https://api.github.com/repos/tokensand/challenge/contents')return Response.json([{type:'file',name:'event.config.yaml',html_url:'https://github.com/tokensand/challenge/blob/main/config/event.yaml'}]);
+  if(target.href==='https://api.github.com/repos/tokensand/challenge/contents')return new Response('Public API rate limited',{status:403});
+  if(target.href==='https://github.com/tokensand/challenge')return new Response('<script type="application/json" data-target="react-app.embeddedData">'+JSON.stringify({payload:{codeViewRepoRoute:{refInfo:{name:'main'},tree:{items:[{contentType:'file',path:'config/event.yaml'}]}},codeViewLayoutRoute:{repo:{name:'challenge',ownerLogin:'tokensand'}}}})+'</script>',{headers:{'content-type':'text/html'}});
   if(target.href==='https://raw.githubusercontent.com/tokensand/challenge/main/config/event.yaml')return new Response('event: tokensand-build-challenge\nREASON_MODEL=nvidia/tokensand-reason-v9\nEMBED_MODEL=nvidia/tokensand-embed-v2\n',{headers:{'content-type':'text/plain'}});
   throw new Error('Unexpected outbound request '+target.href);
  }) as typeof fetch;
@@ -259,6 +260,7 @@ test('PA-09 public discovery receives only canonical public context, then verifi
  assert.equal(discoveryCalls,1,'a generic organizer page requires exactly one bounded public discovery request');
  assert.ok(requests.includes('https://tokensand.com/event'));
  assert.ok(requests.includes('https://api.github.com/repos/tokensand/challenge/contents'),'the associated repository root must be verified through the GitHub API');
+ assert.ok(requests.includes('https://github.com/tokensand/challenge'),'a denied API read recovers through its bounded public file listing');
  assert.ok(requests.includes('https://raw.githubusercontent.com/tokensand/challenge/main/config/event.yaml'),'the configuration itself must be read');
  assert.match(synthesisPayload,/https:\/\/github\.com\/tokensand\/challenge\/blob\/main\/config\/event\.yaml/,'the synthesis citation is the canonical source URL while the trace records its raw fetch target');
  assert.match(result.reply.summary,/nvidia\/tokensand-reason-v9/);
