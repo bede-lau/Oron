@@ -3,7 +3,7 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { ORON_AGENT_ID, type OronAgentStage, type OronAgentState, type OronForwardedProps } from "@/lib/oron/agent-ui-contract";
 import { loadCopilotUi } from "./copilot-sdk";
-import type { ChatResult, OronRuntime, OronRuntimeActivity, OronRuntimeInput } from "./agent-runtime";
+import type { ChatResult, OronRuntime, OronRuntimeActivity, OronRuntimeInput, OronRuntimeRun } from "./agent-runtime";
 
 type CopilotUi = typeof import("@copilotkit/react-core/v2");
 type ControllerProps = { ui: CopilotUi; onRuntimeChange: (runtime: OronRuntime) => void };
@@ -84,9 +84,17 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
   const { agent, isReady } = ui.useAgent({ agentId: ORON_AGENT_ID });
   const { copilotkit } = ui.useCopilotKit();
   const attempts = useRef(new Map<string, string>());
+  const [runMeta, setRunMeta] = useState<OronRuntimeRun | undefined>();
   const state = readAgentState(agent.state);
   const activity = useMemo(() => activityFor(state), [state]);
   const stateError = errorFor(state);
+  const currentRun = useMemo<OronRuntimeRun | undefined>(() => {
+    if (!runMeta) return undefined;
+    if (state?.run.id !== runMeta.id) return runMeta;
+    return { ...runMeta, status: runMeta.status === "failed" && state.run.status === "running" ? "failed" : state.run.status, startedAt: state.run.startedAt,
+      ...(state.run.finishedAt ? { finishedAt: state.run.finishedAt } : {}),
+      ...(state.receipt?.messageId ? { messageId: state.receipt.messageId } : {}) };
+  }, [runMeta, state]);
 
   const run = useCallback(async (input: OronRuntimeInput): Promise<ChatResult> => {
     const message = input.message.trim();
@@ -98,6 +106,7 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
     // with precisely one user message so no browser transcript can be replayed.
     prepareFreshRun(agent, input.conversationId, message);
     const runId = newId();
+    setRunMeta({ id: runId, conversationId: input.conversationId, objective: message, status: "running", startedAt: Date.now() });
     const key = attemptKey(input, message);
     const attemptId = attempts.current.get(key) ?? newId();
     attempts.current.set(key, attemptId);
@@ -111,6 +120,7 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
     try {
       await copilotkit.runAgent({ agent, runId, forwardedProps });
     } catch (error) {
+      setRunMeta(current => current?.id === runId ? { ...current, status: "failed", finishedAt: Date.now() } : current);
       const failedState = readAgentState(agent.state);
       if (failedState?.run.id === runId && failedState.run.status === "failed") {
         if (failedState.run.errorCode !== "attempt_pending") attempts.current.delete(key);
@@ -137,6 +147,7 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
       if (finalState.run.errorCode !== "attempt_pending") attempts.current.delete(key);
       throw new Error(errorFor(finalState));
     }
+    setRunMeta(current => current?.id === runId ? { ...current, status: "failed", finishedAt: Date.now() } : current);
     throw new Error("Connection interrupted; check this conversation before retrying.");
   }, [agent, copilotkit, isReady]);
 
@@ -146,9 +157,10 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
       transport: "copilotkit",
       run,
       activity,
+      currentRun,
       ...(stateError ? { error: stateError } : {}),
     });
-  }, [activity, isReady, onRuntimeChange, run, stateError]);
+  }, [activity, currentRun, isReady, onRuntimeChange, run, stateError]);
 
   return null;
 }

@@ -64,7 +64,9 @@ Interaction timing is tokenized at 100ms press, 140ms hover, 160ms pop, and 220m
 
 Reduced motion is respected in every new motion path: exact thinking/card transitions and the busy-send rotation become static; Coss slot transitions are removed, RubberSegment jumps directly to its target, and StatusMark uses a static/reduced representation elsewhere. [oron-exact-cards.css](app/oron-exact-cards.css) [oron-motion.tsx](app/oron-motion.tsx) [oron-coss.css](app/oron-coss.css) [RubberSegment.tsx](components/react-bits/RubberSegment.tsx:114) [StatusMark.tsx](components/react-bits/StatusMark.tsx:66)
 
-The shell retains a skip link, navigation announces the active route with `aria-current`, page changes move programmatic focus to the active heading, errors use a semantic Alert, and the loading answer has a polite status label. [oron-app.tsx](app/oron-app.tsx)
+The shell retains a skip link, navigation announces the active route with `aria-current`, page changes move programmatic focus to the active heading, errors use a semantic Alert, and the loading answer has a polite status label. Agents handoffs focus the composer after navigation. Thinking disclosures have named controls and make closed traces inert. Question dismissal restores useful focus without overriding parent navigation. [oron-app.tsx](app/oron-app.tsx)
+
+Agents keeps the current run and selected historical task in separate sections. A selected task owns its recorded stages, answer, sources and follow-up; row and selector selection stay aligned. Flow cards expose complete details below the graph, with separate drag handles, keyboard movement and reset. Insights have an accessible value list and preserve vertical touch scrolling. Source disclosures and insight controls have 44px targets, and reduced motion disables all new card transitions. [oron-agents-page.tsx](app/oron-agents-page.tsx) [oron-exact-cards.css](app/oron-exact-cards.css)
 
 ## Responsive rules
 

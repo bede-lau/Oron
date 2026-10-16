@@ -73,6 +73,7 @@ export type Message = {
   content: string | Reply;
   createdAt?: string | number;
   conversationId?: string;
+  questionDismissedAt?: number;
   attachments?: ChatAttachment[];
 };
 export type PendingAttachment = ChatAttachment & { file: File };

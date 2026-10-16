@@ -39,7 +39,8 @@ const Drafts = lazy(() => import("./oron-drafts-page"));
 const Settings = lazy(() => import("./oron-settings-page"));
 const Agents = lazy(() => import("./oron-agents-page"));
 
-type ChatCommands = { newChat: () => void; select: (id: string) => void; prompt: (text: string) => void };
+type TaskScope = { sourceIds: string[] | null; web: boolean } | null;
+type ChatCommands = { newChat: () => void; select: (id: string) => void; prompt: (text: string) => void; focusComposer: () => void; handoff: (text: string, conversationId?: string, scope?: TaskScope) => Promise<boolean> };
 
 const nav: { id: Page; label: string; short: string; icon: typeof MessageCircle }[] = [
   { id: "chat", label: "Chat", short: "Chat", icon: MessageCircle },
@@ -181,6 +182,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
   const mainRef = useRef<HTMLElement>(null);
   usePageMotion(mainRef, page, Boolean(state));
   const pendingSection = useRef<string | undefined>(undefined);
+  const pendingChatFocus = useRef(false);
   const updateState = useCallback<StateUpdater>((update) => {
     setState((current) => current ? (typeof update === "function" ? update(current) : update) : current);
   }, []);
@@ -221,7 +223,10 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
     document.title = `${nav.find((item) => item.id === page)?.label || "Chat"} · Oron`;
     const section = pendingSection.current ? document.getElementById(pendingSection.current) : null;
     const heading = section || mainRef.current?.querySelector<HTMLElement>(".workspace-view:not([hidden]) h1");
-    if (heading) {
+    if (page === "chat" && pendingChatFocus.current) {
+      chatCommandsRef.current?.focusComposer();
+      pendingChatFocus.current = false;
+    } else if (heading) {
       heading.tabIndex = -1;
       heading.focus({ preventScroll: true });
     }
@@ -408,7 +413,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
           />
         </div>
         <Suspense fallback={<div className="chat-load-status" role="status"><Spinner /> Loading page…</div>}>
-        {visited.includes("agents") && <div className="workspace-view" hidden={page !== "agents"}><Agents active={page === "agents"} state={state} onNavigate={navigate} onPrompt={text => { navigate("chat"); if (text) chatCommandsRef.current?.prompt(text); }} /></div>}
+        {visited.includes("agents") && <div className="workspace-view" hidden={page !== "agents"}><Agents active={page === "agents"} state={state} onNavigate={navigate} onPrompt={async (text, conversationId, scope) => { const opened = await chatCommandsRef.current?.handoff(text, conversationId, scope); if (opened) { pendingChatFocus.current = true; navigate("chat"); } return !!opened; }} /></div>}
         {visited.includes("brief") && <div className="workspace-view" hidden={page !== "brief"}><Brief state={state} onState={updateState} onError={setError} onNavigate={navigate} /></div>}
         {visited.includes("drafts") && <div className="workspace-view" hidden={page !== "drafts"}>
           <Drafts
@@ -681,7 +686,7 @@ function Chat({
     updateAttachments(draft?.attachments || []);
   };
   const selectConversation = async (id: string) => {
-    if (sending || conversationBusy || olderBusy) return;
+    if (sending || conversationBusy || olderBusy) return false;
     rememberDraft();
     setConversationBusy(true);
     try {
@@ -695,7 +700,8 @@ function Chat({
       setHistorySearchOpen(false);
       setHistoryQuery("");
       requestAnimationFrame(() => composerRef.current?.focus());
-    } catch (e) { onError(e instanceof Error ? e.message : "This chat could not be opened."); }
+      return true;
+    } catch (e) { onError(e instanceof Error ? e.message : "This chat could not be opened."); return false; }
     finally { setConversationBusy(false); }
   };
   const newConversation = async () => {
@@ -832,8 +838,25 @@ function Chat({
     composerRef.current?.focus();
   }, []);
 
+  const handoffTask = async (text: string, conversationId?: string, scope?: TaskScope): Promise<boolean> => {
+    if (sending || conversationBusy || olderBusy) { onError("Wait for the current request before opening another task."); return false; }
+    const targetId = conversationId || state.activeConversationId;
+    const targetDraft = targetId && targetId !== state.activeConversationId ? drafts.current.get(targetId) : { message, attachments: pendingAttachmentsRef.current };
+    if (text && (targetDraft?.attachments.length || (targetDraft?.message.trim() && targetDraft.message.trim() !== text.trim()))) {
+      onError("That chat has an unsent draft. Open it to review the draft before adding this answer.");
+      return false;
+    }
+    if (conversationId && !await selectConversation(conversationId)) return false;
+    if (text) {
+      if (scope) { setStrictSources(scope.sourceIds !== null); setSourceIds(scope.sourceIds ?? state.sources.filter(isSourceEligible).map(source => source.id)); setWeb(scope.sourceIds !== null ? false : scope.web); }
+      setMessage(text);
+    }
+    requestAnimationFrame(() => composerRef.current?.focus());
+    return true;
+  };
+
   useLayoutEffect(() => {
-    commandsRef.current = { newChat: () => { void newConversation(); }, select: id => { void selectConversation(id); }, prompt: applySuggestion };
+    commandsRef.current = { newChat: () => { void newConversation(); }, select: id => { void selectConversation(id); }, prompt: applySuggestion, focusComposer: () => composerRef.current?.focus(), handoff: handoffTask };
     return () => { commandsRef.current = null; };
   });
 
@@ -900,8 +923,8 @@ function Chat({
                   <AttachmentContent><AttachmentTitle title={file.name}>{file.name}</AttachmentTitle><AttachmentDescription>{fileSize(file.size)}</AttachmentDescription></AttachmentContent>
                 </a>
               </Attachment>)}</div>}
-              {reply ? <ReplyCard reply={reply} showSources={false} showFollowUp={item.id !== lastAssistantId} /> : plainText(item.content) ? <p>{plainText(item.content)}</p> : null}
-              {reply?.followUp && item.id === lastAssistantId && <ExactQuestion key={item.id} question={reply.followUp} disabled={sending} onAnswer={value => { if (value) applySuggestion(value); else requestAnimationFrame(() => composerRef.current?.focus()); }} />}
+              {reply ? <ReplyCard reply={reply} showSources={false} showFollowUp={item.id !== lastAssistantId || !!item.questionDismissedAt} /> : plainText(item.content) ? <p>{plainText(item.content)}</p> : null}
+              {reply?.followUp && !item.questionDismissedAt && item.id === lastAssistantId && <ExactQuestion key={item.id} question={reply.followUp} disabled={sending} onAnswer={value => { if (value) applySuggestion(value); else requestAnimationFrame(() => composerRef.current?.focus()); }} />}
               <time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time>
             </BubbleContent>
           </Bubble>

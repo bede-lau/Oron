@@ -78,7 +78,7 @@ test('actual ask payload enforces selected scope across sources, profile, wiki a
  let calls=0;globalThis.fetch=(async(url,init)=>{calls++;assert.equal(String(url),'https://api.openai.com/v1/responses');const body=JSON.parse(String(init?.body));assert.equal(body.tools,undefined);const payload=JSON.stringify(body.input);for(const secret of ['FOREIGN_SOURCE_SECRET','UNSCOPED_PROFILE_SECRET','UNSCOPED_WIKI_SECRET','UNSCOPED_HISTORY_SECRET','UNSCOPED_THREAD_TITLE'])assert.ok(!payload.includes(secret),secret);assert.match(payload,/Allowed budget/);assert.match(payload,/allowed earlier evidence/);return modelResponse(reply);}) as typeof fetch;
  const result=await ask('owner','What budget did we discuss?',true,['source'],'current');assert.equal(calls,1);assert.equal(result.route.web,false);
  const saved=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.conversationId')='current' AND json_extract(data,'$.role')='assistant'").get()?.data));assert.deepEqual(saved.sourceIds,['source']);assert.equal(saved.unscopedContext,false);assert.deepEqual(saved.wikiIds,['selected-wiki']);
- const outcome=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome'").get()?.data));assert.equal(outcome.observableResult.messageId,result.id);assert.deepEqual(outcome.usage,{input_tokens:200,output_tokens:40});
+ const outcome=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome'").get()?.data));assert.equal(outcome.observableResult.messageId,result.id);assert.deepEqual(outcome.stages,['validate','gather_context','synthesize','validate_and_persist']);assert.deepEqual(outcome.selectedSourceIds,['source']);assert.deepEqual(outcome.usage,{input_tokens:200,output_tokens:40});
 });
 test('actual answer and wiki completion refuse sources forgotten while the model is pending',async t=>{
  const {insert,sqlite}=fixture(t);insert('source','source',{title:'Budget',content:'Private budget',status:'ready',revision:1});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});globalThis.fetch=(async()=>{sqlite.prepare("DELETE FROM records WHERE id='source'").run();return modelResponse(reply);}) as typeof fetch;await assert.rejects(ask('owner','Budget?',false,['source'],'current'),/revoked/);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,0);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,0);
@@ -118,6 +118,20 @@ test('late failure logging does not recreate forgotten task context or replace t
  await assert.rejects(ask('owner','Private objective',false,['source'],'current'),/Oron took too long/);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,0);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,0);
+});
+
+test('recorded failures retain only the execution stages actually entered and the original source selection',async t=>{
+ const {insert,sqlite}=fixture(t);insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ globalThis.fetch=(async()=>{throw new Error('Fixture transport interrupted');}) as typeof fetch;
+ await assert.rejects(ask('owner','Private objective',false,undefined,'current'),/Oron took too long/);
+ const outcome=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome'").get()?.data));assert.equal(outcome.result,'failure');assert.equal(outcome.selectedSourceIds,null);assert.deepEqual(outcome.stages,['validate','gather_context','synthesize']);assert.deepEqual(outcome.observableResult,{reason:'private_synthesis_timeout_or_network_failure',stages:['validate','gather_context','synthesize']});
+});
+
+test('an unreadable model response is recorded as a safe failure before persistence validation',async t=>{
+ const {insert,sqlite}=fixture(t);insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ globalThis.fetch=(async()=>new Response('not json',{status:200,headers:{'Content-Type':'text/plain'}})) as typeof fetch;
+ await assert.rejects(ask('owner','Private objective',false,undefined,'current'),/unreadable response/);
+ const outcome=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome'").get()?.data));assert.equal(outcome.result,'failure');assert.equal(outcome.observableResult.reason,'private_synthesis_invalid_response');assert.deepEqual(outcome.stages,['validate','gather_context','synthesize']);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,0);
 });
 
 test('briefing prompts disable automatic public research while explicit owner web research remains available',async t=>{

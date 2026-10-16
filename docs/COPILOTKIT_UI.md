@@ -20,11 +20,15 @@ Text-only sends use the agent runtime when it is ready. Native multipart attachm
 
 ## Agents view
 
-The Agents page is composed from current workspace, learning, metrics, and follow-up records. It shows available skills, recorded outcomes, source/model readiness, measured request data, and saved decisions. Recommendations only navigate or prefill a user request. Approved reply templates retain their explicit approval label. The page has no sample activity, fabricated insight, demo timer, or exposed chain-of-thought.
+The Agents page is composed from current workspace, learning, metrics, and follow-up records. Live run metadata stays separate from the selected historical outcome, and terminal runs refresh recorded work. Every selected outcome loads its own owner-scoped answer, exact source links, original conversation and known source selection through `/api/learning/outcomes/:id`. Replies whose source access or revisions changed are withheld. Historical stages are shown only when actually recorded; legacy outcomes show only their recorded request/route/result.
+
+Question answers open their original conversation and restore its known scope, including a strict empty source selection. They stage text for review and never send it automatically. Existing drafts and uploads are preserved; a conflicting draft blocks replacement. Skip/dismiss is persisted on the selected assistant message. Older or already-answered questions do not become pending again. Failed tasks open the original chat instead of replaying a truncated objective or missing files. Interrupted browser attempts explicitly require checking the original conversation before retrying.
+
+The decision flow supports inspection, separate pointer/keyboard movement handles, bounded movement and layout reset. Full step details remain readable below the graph. Insights expose category values as an accessible list alongside their chart, and partial refresh failures retain successfully loaded data. Recommendations only navigate or prefill a user request. Approved reply templates retain their explicit approval label. The page has no sample activity, fabricated insight, demo timer, or exposed chain-of-thought.
 
 ## Verification status
 
-The backend suite passes 255 tests, including concurrent attempts, aborted streams, replay after success/failure, revocation, owner boundaries and uncertain post-append marker writes. TypeScript and browser interaction checks pass. Independent visual review confirmed the fixes from its initial desktop/mobile/dark batch. Publication details and source alignment are recorded in the dated outer QA report.
+The baseline 255-test release verification is recorded in `AGENT_UI_QA_2026-10-16.md` in the outer repository. The additional Agents acceptance pass, focused regressions, real-task checks and publication alignment are recorded separately in `AGENTS_ACCEPTANCE_QA_2026-10-16.md`.
 
 The Telegram check recorded four of four tests on 16 October 2026, 17:06–17:08 Europe/London: a historical Gmail invitation, a Notion technical note, and a Drive growth SOP were answered accurately within 55-, 70-, and 80-word limits; the persona response was a one-line witty, actionable reply with no sources. Exact citation URLs were verified in saved conversation replies. Native labels were observed and were not clicked. This report intentionally omits private URLs, quotations, names, credentials, tokens, and screenshots.
 
