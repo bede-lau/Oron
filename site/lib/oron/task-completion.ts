@@ -49,7 +49,7 @@ export function assessTaskCompletion(reply:AssistantReply,evidence:CompletionEvi
   if(!ok)limitations.push(checks.at(-1)!.detail);
   if(evidence.linkFailures)limitations.push(`${evidence.linkFailures} linked fetches did not complete; coverage is partial.`);
  }
- const targetCited=evidence.requiredTargetUrls===undefined?undefined:evidence.requiredTargetUrls.some(url=>reply.sources.some(source=>source.url===url))&&(!evidence.targetValues?.length||evidence.targetValues.some(value=>[reply.summary,...reply.sections.flatMap(section=>section.items)].join(' ').includes(value)));
+ const targetCited=evidence.requiredTargetUrls===undefined?undefined:evidence.requiredTargetUrls.some(url=>reply.sources.some(source=>source.url===url))&&(!evidence.targetValues?.length||evidence.targetValues.some(value=>hasExactIdentifier([reply.summary,...reply.sections.flatMap(section=>section.items)].join(' '),value)));
  if(targetCited!==undefined){checks.push({id:'requested_configuration',status:targetCited?'satisfied':'missing',detail:targetCited?'A read configuration supports the cited exact identifier.':'No task-specific read configuration supports the requested identifier.'});if(!targetCited)limitations.push(checks.at(-1)!.detail);}
  const citationsRequired=(evidence.mailboxMatches>0&&evidence.mailboxRequested)||evidence.pagesRead>0;
  checks.push({id:'received_citations',status:citationsRequired?(reply.sources.length?'satisfied':'missing'):'not_required',detail:citationsRequired?`${reply.sources.length} citations survived the received-URL check.`:'No retrieved factual source was required.'});

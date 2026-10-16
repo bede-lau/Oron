@@ -50,3 +50,6 @@
 .agents-pending-decisions { display:grid; gap:12px; }.agents-pending-decisions h2 { margin:0; font-size:13px; font-weight:600; }
 
 .agents-section__heading input::placeholder { color:var(--workspace-secondary); opacity:1; }
+
+.agents-page .exact-task--pending .exact-task__header>em{color:var(--muted-foreground)}
+.agents-completion-note{margin:0 0 14px;color:var(--muted-foreground);font-size:12px;line-height:1.5}.agents-completion-note strong{color:var(--foreground);font-weight:550}

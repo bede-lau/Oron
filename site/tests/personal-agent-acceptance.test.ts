@@ -239,7 +239,7 @@ test('PA-09 public discovery receives only canonical public context, then verifi
     discoveryCalls++;
     assert.match(String(body.input),/https:\/\/tokensand\.com\/event/,'discovery receives the canonical organizer URL');
     for(const secret of ['PRIVATE_EMAIL_BODY_DO_NOT_SEARCH','UNIQUE_USER_REFERENCE_DO_NOT_LEAK','tracking-opaque-12345'])assert.ok(!String(body.input).includes(secret),`private value leaked to public discovery: ${secret}`);
-    return Response.json({output:[{type:'message',content:[{type:'output_text',text:'The organizer repository is public.',annotations:[{title:'Generic platform blueprint',url:'https://github.com/tokensand/vss-blueprint'},{title:'Tokensand challenge repository',url:'https://github.com/tokensand/challenge'}]}]}]});
+    return Response.json({output:[{type:'web_search_call',action:{sources:[{url:'https://github.com/tokensand/challenge/blob/main/ARCHITECTURE.md'}]}},{type:'message',content:[{type:'output_text',text:'The organizer uses a public platform blueprint.',annotations:[{title:'Generic platform blueprint',url:'https://github.com/tokensand/vss-blueprint'}]}]}]});
    }
    synthesisPayload=String(body.input[0].content);
    assert.match(synthesisPayload,/nvidia\/tokensand-reason-v9/,'synthesis must receive the verified raw configuration');
