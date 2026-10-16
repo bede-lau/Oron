@@ -20,6 +20,15 @@ export function configurationEvidence(question:string,pages:Array<{url:string;co
  return {urls:[...new Set(urls)],identifiers:[...new Set(identifiers)]};
 }
 export type RepositoryAssociation={repository:string;basisUrl:string;kind:'read_source_link'|'organizer_domain'};
+/** Search ordering is not authority: spend the verification budget on the
+ * associated project rather than a generic blueprint returned before it. */
+export function selectAssociatedRepositories(citations:readonly {url:string}[],pages:Array<{url:string;content:string}>):string[]{
+ const candidates=citations.map(c=>associateRepository(c.url,pages)).filter((item):item is RepositoryAssociation=>!!item);
+ const name=(item:RepositoryAssociation)=>new URL(item.repository).pathname.split('/').at(-1)!.replace(/[-_]/g,' ');
+ const generic=(item:RepositoryAssociation)=>/\b(?:generic|blueprint|template|sample|tutorial|demo)\b/i.test(name(item));
+ const score=(item:RepositoryAssociation)=>Number(/\b(?:event|hack(?:athon)?|buildathon|challenge|builders?)\b/i.test(name(item)))*2+Number(item.kind==='organizer_domain');
+ return [...new Set(candidates.filter(item=>!generic(item)).sort((a,b)=>score(b)-score(a)).map(item=>item.repository))].slice(0,1);
+}
 /** Discovery is a lead until it matches a repository already read or a read organizer's domain. */
 export function associateRepository(value:string,pages:Array<{url:string;content:string}>):RepositoryAssociation|null{
  let candidate:URL;try{candidate=new URL(value);}catch{return null;}

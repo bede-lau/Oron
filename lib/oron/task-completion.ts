@@ -3,6 +3,36 @@ import type {AssistantReply} from './format';
 export type CompletionCheck={id:string;status:'satisfied'|'missing'|'not_required';detail:string};
 export type CompletionReceipt={status:'evidence_ready'|'needs_input'|'incomplete'|'action_unavailable';checks:CompletionCheck[];limitations:string[]};
 export type CompletionEvidence={mailboxRequested:boolean;mailboxStatus:'searched'|'unavailable'|'skipped';mailboxMatches:number;linksRequested:boolean;pagesRead:number;linkFailures:number;externalActionRequested:boolean;linkedUrls?:string[];mailboxUrls?:string[];requiredTargetUrls?:string[];targetValues?:string[]};
+/** A configuration page that was read to completion and whose extracted values
+ * belong to that exact URL.  Callers must not construct this from discovery
+ * citations or model output. */
+export type VerifiedConfigurationCitation={url:string;identifiers:readonly string[];title?:string};
+
+function hasExactIdentifier(text:string,identifier:string){
+ if(!identifier)return false;
+ const escaped=identifier.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ // IDs may contain '/', '.', and '-'. Treat those as part of the token so a
+ // prefix such as "vendor/reason-v1-preview" cannot borrow a v1 receipt.
+ // A period can close a sentence, but cannot introduce an extension such as
+ // `.preview`. Other ID characters must never immediately follow.
+ return new RegExp(`(^|[^A-Za-z0-9_./-])${escaped}(?=$|[^A-Za-z0-9_./-]|\\.(?=$|[\\s,;:!?)}\\]]))`).test(text);
+}
+
+/**
+ * Bind a source the model omitted only when its exact, already-verified model
+ * identifier is literally present in the answer. This is citation repair, not
+ * answer generation: no identifier, URL, or semantic claim is invented.
+ */
+export function bindVerifiedConfigurationCitation(reply:AssistantReply,configs:readonly VerifiedConfigurationCitation[],maxSources=5):AssistantReply{
+ if(!Number.isInteger(maxSources)||maxSources<1)return reply;
+ const body=[reply.summary,...reply.sections.flatMap(section=>section.items)].join('\n');
+ const config=configs.find(candidate=>candidate.url&&candidate.identifiers.some(identifier=>hasExactIdentifier(body,identifier)));
+ if(!config)return reply;
+ if(reply.sources.some(source=>source.url===config.url))return reply;
+ const source={title:config.title||'Verified configuration',url:config.url};
+ const sources=reply.sources.length<maxSources?[...reply.sources,source]:[...reply.sources.slice(0,Math.max(0,maxSources-1)),source];
+ return {...reply,sources};
+}
 /** Operational evidence checks, not a semantic success score. A saved reply never proves an action happened. */
 export function assessTaskCompletion(reply:AssistantReply,evidence:CompletionEvidence):CompletionReceipt{
  const checks:CompletionCheck[]=[];

@@ -35,13 +35,12 @@ export function selectPriorResearchLinks(turns:readonly ResearchTurn[],documents
   if(turn.role!=='assistant'||!Array.isArray(turn.sourceIds)||!turn.sourceIds.includes(sourceId)||!Array.isArray(turn.gmailMessageIds)||!turn.gmailMessageIds.length||!Array.isArray(turn.researchResourceUrls))continue;
   const previous=new Set(turn.gmailMessageIds);
   if(previous.size!==messageIds.size||[...previous].some(id=>!messageIds.has(id)))continue;
-  let content:unknown=turn.content;
-  if(typeof content==='string'){try{content=JSON.parse(content);}catch{continue;}}
-  if(!content||typeof content!=='object'||!('sources' in content)||!Array.isArray(content.sources))continue;
-  for(const citation of content.sources.slice(0,5)){
-   if(!citation||typeof citation.url!=='string')continue;
-   const url=researchResourceUrl(citation.url);
-   if(!url||!turn.researchResourceUrls.includes(url))continue;
+  // These are receipts from a successful, non-truncated read, not URLs inferred
+  // from assistant prose. Requiring the model to have cited every receipt would
+  // make a verified configuration unavailable to a later same-task re-read.
+  for(const receipt of turn.researchResourceUrls){
+   const url=researchResourceUrl(receipt);
+   if(!url)continue;
    candidates.push({url,sourceId,label:'Prior same-task public document; re-read required'});
   }
  }
