@@ -186,11 +186,15 @@ function linkedUrls(content: string, base: URL): { url: URL; label: string }[] {
 }
 
 function linkPriority(link: { url: URL; label: string }) {
-  const value = `${link.label}\n${link.url.pathname}`.toLowerCase();
-  if (/event|challenge|hackathon|video|real[-\s]?time|intelligence/.test(value)) return 5;
-  if (/config(?:uration)?|\.(?:ya?ml|json|toml|ini|env)\b/.test(value)) return 4;
-  if (/architecture/.test(value)) return 3;
-  if (/readme/.test(value)) return 2;
+  const parts = link.url.pathname.split('/').filter(Boolean);
+  // A repository name such as "builders-challenge" is shared by every file;
+  // score the actual resource so it cannot erase the decisive-file priority.
+  const resource = link.url.hostname === 'github.com' && ['blob', 'tree'].includes(parts[2]) ? parts.slice(4).join('/') : link.url.pathname;
+  const value = `${link.label}\n${resource}`.toLowerCase();
+  if (/config(?:uration)?|\.(?:ya?ml|json|toml|ini|env)\b/.test(value)) return 6;
+  if (/architecture/.test(value)) return 5;
+  if (/event|challenge|hackathon|video|real[-\s]?time|intelligence/.test(value)) return 4;
+  if (/readme/.test(value)) return 3;
   return 1;
 }
 
