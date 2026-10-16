@@ -8,7 +8,7 @@ type QuestionHandler = (value: string) => Resolution;
 type DismissHandler = () => Resolution;
 
 /** One supplied approval-card question, bound to a parent-owned answer or dismissal. */
-export function ExactQuestion({ question, onAnswer, onDismiss, disabled = false, options }: { question: string; onAnswer: QuestionHandler; onDismiss?: DismissHandler; disabled?: boolean; options?: string[] }) {
+export function ExactQuestion({ question, onAnswer, onDismiss, disabled = false, options, primaryLabel = "Continue" }: { question: string; onAnswer: QuestionHandler; onDismiss?: DismissHandler; disabled?: boolean; options?: string[]; primaryLabel?: string }) {
   const [value, setValue] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -75,6 +75,6 @@ export function ExactQuestion({ question, onAnswer, onDismiss, disabled = false,
       <label className="exact-question__input" htmlFor={id}><span className="sr-only">Your answer</span><input id={id} maxLength={12000} value={value} disabled={unavailable} onChange={(event) => { setValue(event.target.value); if (event.target.value) setSelected(null); }} onKeyDown={onEnter} placeholder={options?.length ? "Or type your own answer…" : "Type your answer…"} /></label>
       {error && <p className="exact-question__error" role="alert">{error}</p>}
     </div>
-    <footer className="exact-question__footer"><span><button type="button" disabled={unavailable} onClick={() => { if (onDismiss) void resolve(onDismiss, "dismiss"); else void resolve(() => onAnswer(""), "dismiss"); }}>{pendingAction === "dismiss" ? "Dismissing…" : "Skip"}</button><button type="button" disabled={unavailable || !answer} onClick={submit}>{pendingAction === "answer" ? "Continuing…" : <>Continue <span aria-hidden="true">↵</span></>}</button></span></footer>
+    <footer className="exact-question__footer"><span><button type="button" disabled={unavailable} onClick={() => { if (onDismiss) void resolve(onDismiss, "dismiss"); else void resolve(() => onAnswer(""), "dismiss"); }}>{pendingAction === "dismiss" ? "Dismissing…" : "Skip"}</button><button type="button" disabled={unavailable || !answer} onClick={submit}>{pendingAction === "answer" ? "Continuing…" : <>{primaryLabel} <span aria-hidden="true">↵</span></>}</button></span></footer>
   </section>;
 }
