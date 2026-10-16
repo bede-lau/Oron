@@ -9,7 +9,7 @@ import { type ChatAttachment } from "@/lib/oron/attachment-types";
 
 
 
-export type Page = "chat" | "brief" | "drafts" | "memory" | "sources" | "settings";
+export type Page = "chat" | "agents" | "brief" | "drafts" | "memory" | "sources" | "settings";
 export type Theme = "system" | "light" | "dark";
 export type AccentSet = "aurora" | "tide" | "citrus" | "slate";
 export type StateUpdater = (update: State | ((current: State) => State)) => void;
@@ -219,7 +219,7 @@ export function Spinner({ size = 16 }: { size?: number }) {
   return <CossSpinner style={{ width: size, height: size }} aria-hidden="true" />;
 }
 
-export function ReplyCard({ reply, showSources = true }: { reply: Reply; showSources?: boolean }) {
+export function ReplyCard({ reply, showSources = true, showFollowUp = true }: { reply: Reply; showSources?: boolean; showFollowUp?: boolean }) {
   return (
     <div className="reply-card">
       <p className="reply-summary">{reply.summary}</p>
@@ -250,7 +250,7 @@ export function ReplyCard({ reply, showSources = true }: { reply: Reply; showSou
           ))}
         </div>
       )}
-      {reply.followUp && <p className="follow-up">{reply.followUp}</p>}
+      {showFollowUp && reply.followUp && <p className="follow-up">{reply.followUp}</p>}
     </div>
   );
 }
