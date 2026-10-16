@@ -26,6 +26,8 @@ Question answers open their original conversation and restore its known scope, i
 
 The decision flow supports inspection, separate pointer/keyboard movement handles, bounded movement and layout reset. Full step details remain readable below the graph. Insights expose category values as an accessible list alongside their chart, and partial refresh failures retain successfully loaded data. Recommendations only navigate or prefill a user request. Approved reply templates retain their explicit approval label. The page has no sample activity, fabricated insight, demo timer, or exposed chain-of-thought.
 
+The persistent workspace also tracks native `/api/chat` requests independently of SDK readiness. File uploads and early sends show an honest waiting state without fabricated streaming milestones, and their success/failure refreshes Agents just like an SDK run. Recorded backend stages become available after completion.
+
 ## Verification status
 
 The baseline 255-test release verification is recorded in `AGENT_UI_QA_2026-10-16.md` in the outer repository. The additional Agents acceptance pass, focused regressions, real-task checks and publication alignment are recorded separately in `AGENTS_ACCEPTANCE_QA_2026-10-16.md`.

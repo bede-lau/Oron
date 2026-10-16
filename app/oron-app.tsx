@@ -14,7 +14,7 @@ import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, Attach
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverTrigger, PopoverPopup } from "@/components/ui/popover";
 import { Command, CommandInput, CommandList, CommandEmpty, CommandItem } from "@/components/ui/command";
-import { OronRuntimeProvider, useOronRuntime, type ChatResult } from "@/components/oron/agent-runtime";
+import { OronRuntimeProvider, useOronRuntime, type ChatResult, type OronWorkspaceRequest } from "@/components/oron/agent-runtime";
 import { OronCopilotComposer } from "@/components/oron/copilot-composer";
 import { ORON_SKILLS } from "@/components/oron/agent-skills";
 import { ExactSidebar } from "@/components/oron/exact-chat-shell";
@@ -172,6 +172,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
   const [loading, setLoading] = useState(!initialState && !initialError);
   const [error, setError] = useState<string | null>(initialError || null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [requestRun, setRequestRun] = useState<OronWorkspaceRequest>();
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatHistoryQuery, setChatHistoryQuery] = useState("");
@@ -409,10 +410,11 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
             onError={setError}
             onNotice={setNotice}
             onNavigate={navigate}
+            onRequestRun={setRequestRun}
           />
         </div>
         <Suspense fallback={<div className="chat-load-status" role="status"><Spinner /> Loading page…</div>}>
-        {visited.includes("agents") && <div className="workspace-view" hidden={page !== "agents"}><Agents active={page === "agents"} state={state} onNavigate={navigate} onPrompt={async (text, conversationId, scope) => { const opened = await chatCommandsRef.current?.handoff(text, conversationId, scope); if (opened) { pendingChatFocus.current = true; navigate("chat"); } return !!opened; }} /></div>}
+        {visited.includes("agents") && <div className="workspace-view" hidden={page !== "agents"}><Agents active={page === "agents"} state={state} requestRun={requestRun} onNavigate={navigate} onPrompt={async (text, conversationId, scope) => { const opened = await chatCommandsRef.current?.handoff(text, conversationId, scope); if (opened) { pendingChatFocus.current = true; navigate("chat"); } return !!opened; }} /></div>}
         {visited.includes("brief") && <div className="workspace-view" hidden={page !== "brief"}><Brief state={state} onState={updateState} onError={setError} onNavigate={navigate} /></div>}
         {visited.includes("drafts") && <div className="workspace-view" hidden={page !== "drafts"}>
           <Drafts
@@ -474,6 +476,7 @@ function Chat({
   onError,
   onNotice,
   onNavigate,
+  onRequestRun,
 }: {
   active: boolean;
   commandsRef: React.RefObject<ChatCommands | null>;
@@ -490,6 +493,7 @@ function Chat({
   onError: (e: string) => void;
   onNotice: (s: string) => void;
   onNavigate: Navigate;
+  onRequestRun: (run: OronWorkspaceRequest) => void;
 }) {
   const confirm = useConfirm();
   const agentRuntime = useOronRuntime();
@@ -790,6 +794,7 @@ function Chat({
     setSending(true);
     let optimistic: Message | null = null;
     let conversationId = state.activeConversationId;
+    let workspaceRequest: OronWorkspaceRequest | undefined;
     try {
       if (!conversationId) {
         const chat = await request<Conversation>("/api/conversations", { method: "POST", body: "{}" });
@@ -810,6 +815,8 @@ function Chat({
         for (const item of files) body.append("files", item.file, item.name);
       }
       const useAgent = !files.length && agentRuntime.ready;
+      workspaceRequest = { id: crypto.randomUUID(), conversationId, objective: value || files.map(item => item.name).join(", "), status: "running", startedAt: Date.now(), transport: useAgent ? "agent" : "native" };
+      onRequestRun(workspaceRequest);
       setUsingAgentRuntime(useAgent);
       const result: ChatResult = useAgent
         ? await agentRuntime.run({ message: value, conversationId, web: strictSources ? false : web, ...scopedRequest })
@@ -821,7 +828,9 @@ function Chat({
       drafts.current.delete(draftKey);
       drafts.current.delete(conversationId);
       releaseAttachments(files);
+      onRequestRun({ ...workspaceRequest, status: "succeeded", finishedAt: Date.now(), messageId: result.id });
     } catch (e) {
+      if (workspaceRequest) onRequestRun({ ...workspaceRequest, status: "failed", finishedAt: Date.now() });
       const reason = e instanceof Error ? e.message : "Your message was not sent.";
       onError(`${reason} Your draft${files.length ? " and files are" : " is"} restored.${reason.includes("Connection interrupted") ? " Refresh the conversation before sending again; the answer may have been saved." : " Press Send to try again."}`);
       if (optimistic) setLocalMessages(items => items.filter(item => item.id !== optimistic!.id));

@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, RefreshCw, Check, CircleAlert, ChevronRight } from "lucide-react";
+import { ArrowUpRight, RefreshCw, Check, CircleAlert, ChevronRight, LoaderCircle } from "lucide-react";
 import { OronAvatar } from "@/components/oron/marks";
-import { useOronRuntime } from "@/components/oron/agent-runtime";
+import { useOronRuntime, type OronWorkspaceRequest } from "@/components/oron/agent-runtime";
 import { ExactThinking, ExactDecisionFlow, ExactInsights, ExactQuestion, ExactRecommendation, ExactSources, ExactTasks } from "@/components/oron/exact-agent-cards";
 import { ORON_SKILLS } from "@/components/oron/agent-skills";
 import { isSourceEligible } from "@/lib/oron/knowledge";
@@ -23,7 +23,7 @@ const answered = (outcome: Outcome) => outcome.result === "answered" || outcome.
 function citationCount(outcome: Outcome) { const value = outcome.observableResult; return value && typeof value === "object" && "citationCount" in value && typeof value.citationCount === "number" ? value.citationCount : null; }
 function taskTitle(outcome: Outcome) { return outcome.objective || "File-only request"; }
 
-export default function Agents({ active, state, onNavigate, onPrompt }: { active: boolean; state: State; onNavigate: Navigate; onPrompt: (text: string, conversationId?: string, scope?: Scope) => Promise<boolean> }) {
+export default function Agents({ active, state, onNavigate, onPrompt, requestRun }: { active: boolean; state: State; onNavigate: Navigate; onPrompt: (text: string, conversationId?: string, scope?: Scope) => Promise<boolean>; requestRun?: OronWorkspaceRequest }) {
   const runtime = useOronRuntime();
   const [learning, setLearning] = useState<Learning>(emptyLearning);
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
@@ -41,8 +41,11 @@ export default function Agents({ active, state, onNavigate, onPrompt }: { active
   const [decisionVersion, setDecisionVersion] = useState(0);
   const refreshSequence = useRef(0);
   const evidenceSequence = useRef(0);
-  const currentRun = runtime.currentRun?.status === "running" ? runtime.currentRun : null;
-  const attentionRun = runtime.currentRun?.status === "failed" ? runtime.currentRun : null;
+  const runtimeRun = runtime.currentRun ? { ...runtime.currentRun, transport: "agent" as const } : undefined;
+  const displayedRun = requestRun ?? runtimeRun;
+  const currentRun = displayedRun?.status === "running" ? displayedRun : null;
+  const attentionRun = displayedRun?.status === "failed" ? displayedRun : null;
+  const sdkLive = !!currentRun && currentRun.transport === "agent" && runtime.currentRun?.status === "running" && runtime.currentRun.conversationId === currentRun.conversationId;
 
   const refresh = useCallback(async () => {
     const sequence = ++refreshSequence.current;
@@ -61,9 +64,9 @@ export default function Agents({ active, state, onNavigate, onPrompt }: { active
 
   useEffect(() => { if (active) void refresh(); }, [active, refresh]);
   useEffect(() => {
-    const run = runtime.currentRun;
+    const run = displayedRun;
     if (active && run && ["succeeded", "failed", "cancelled"].includes(run.status)) void refresh();
-  }, [active, refresh, runtime.currentRun?.id, runtime.currentRun?.status]);
+  }, [active, displayedRun?.id, displayedRun?.status, refresh]);
 
   const outcome = learning.outcomes.find(item => item.id === selectedTask) || learning.outcomes[0];
   useEffect(() => {
@@ -147,7 +150,7 @@ export default function Agents({ active, state, onNavigate, onPrompt }: { active
     <header className="agents-page__header"><div><h1>Agents</h1><p>Oron’s skills and recent work.</p></div><button className="agents-quiet-button" type="button" disabled={busy} onClick={() => void refresh()} aria-label="Refresh agent activity"><RefreshCw size={16} className={busy ? "agents-spin" : ""} />Refresh</button></header>
     {error && <div className="agents-error" role="alert"><CircleAlert size={17} /><span>{error}</span><button type="button" onClick={() => void refresh()}>Try again</button></div>}
     <div className="agents-overview"><div className="agents-identity"><OronAvatar /><div><h2>Oron</h2><span><i className={state.status.openai ? "is-ready" : ""} />{state.status.openai ? "Ready to help" : "Needs setup"}</span></div></div><button className="agents-primary-button" type="button" onClick={() => { void onPrompt(""); }}>Open chat<ArrowUpRight size={15} /></button></div>
-    {currentRun && <section className="agents-live-activity" aria-label="Current request"><p className="agents-live-activity__label">Live request</p><strong>{currentRun.objective || "Working on your request"}</strong><ExactThinking busy label="Oron is working" steps={runtime.activity} /><ExactDecisionFlow steps={runtime.activity.map(step => ({ id: `live-${step.id}`, title: step.label, status: step.status }))} /></section>}
+    {currentRun && <section className="agents-live-activity" aria-label="Current request"><p className="agents-live-activity__label">{currentRun.transport === "native" ? "Waiting for Oron’s answer" : "Live request"}</p><strong>{currentRun.objective || "Working on your request"}</strong>{sdkLive ? <><ExactThinking busy label="Oron is working" steps={runtime.activity} /><ExactDecisionFlow steps={runtime.activity.map(step => ({ id: `live-${step.id}`, title: step.label, status: step.status }))} /></> : <p className="agents-live-activity__waiting" role="status"><LoaderCircle size={15} className="agents-spin" aria-hidden="true" />Waiting for Oron’s answer. Detailed stages are unavailable for this request.</p>}</section>}
     {attentionRun && <section className="agents-live-activity agents-live-activity--attention" aria-label="Request needs attention"><p className="agents-live-activity__label">Request needs attention</p><strong>{attentionRun.objective || "Recent request"}</strong><p>Open the original chat to check whether an answer was saved before trying again.</p><button type="button" className="agents-open-chat" onClick={() => { void onPrompt("", attentionRun.conversationId); }}>Open original chat <ArrowUpRight size={14} /></button></section>}
     <div className="agents-columns"><div className="agents-main">
       <section className="agents-section"><div className="agents-section__heading"><h2>Skills</h2><span className="agents-skill-search"><input type="search" value={skillQuery} onChange={event => setSkillQuery(event.target.value)} aria-label="Find a skill" placeholder="Find a skill…" />{skillQuery && <button type="button" onClick={() => setSkillQuery("")}>Clear</button>}</span></div><div className="agents-skills">{ORON_SKILLS.filter(skill => `${skill.title} ${skill.detail}`.toLowerCase().includes(skillQuery.trim().toLowerCase())).map(skill => { const available = !currentRun && (!skill.requiresSources || eligible.length > 0) && (!skill.requiresGmail || gmailReady) && (state.status.openai || !!skill.page); return <button type="button" key={skill.id} className="agents-skill" disabled={!available} onClick={() => skill.page ? onNavigate(skill.page) : void onPrompt(skill.prompt || "")}><skill.icon size={18} /><span><strong>{skill.title}</strong><small>{available ? skill.detail : currentRun ? "Wait for the current request to finish." : skill.requiresGmail ? "Connect Gmail to use this skill." : skill.requiresSources ? "Add an available source first." : "Finish model setup first."}</small></span><ChevronRight size={15} /></button>; })}</div>{!ORON_SKILLS.some(skill => `${skill.title} ${skill.detail}`.toLowerCase().includes(skillQuery.trim().toLowerCase())) && <p className="agents-empty">No skills match “{skillQuery.trim()}”.</p>}{activeSkills.length > 0 && <div className="agents-custom-skills"><h3>Approved reply templates</h3>{activeSkills.map(skill => <p key={skill.id}><Check size={14} />{skill.definition.title}<small>v{skill.version}</small></p>)}</div>}</section>

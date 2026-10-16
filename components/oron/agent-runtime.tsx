@@ -38,6 +38,8 @@ export type OronRuntimeRun = {
   messageId?: string;
 };
 
+export type OronWorkspaceRequest = OronRuntimeRun & { transport: "native" | "agent" };
+
 export type OronRuntime = {
   ready: boolean;
   transport: "copilotkit" | "native";
