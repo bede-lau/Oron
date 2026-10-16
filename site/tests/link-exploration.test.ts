@@ -36,6 +36,24 @@ test("reads GitHub blob links through raw content while retaining a human citati
   assert.equal(result.pages[0].classification, "config");
 });
 
+test('an event-named repository reads its decisive configuration before general files within a small budget',async()=>{
+ const repository='https://github.com/example/builders-challenge';
+ const files=['ARCHITECTURE_REFERENCE.md','API_GUIDE.md','README.md','config.example','detector.py','video_pipeline.py'];
+ const calls:string[]=[];
+ const result=await exploreSourceLinks([{url:repository,sourceId:'mail',documentId:'event'}],{
+  maxFetches:2,
+  fetcher:async input=>{
+   const url=String(input);calls.push(url);
+   if(url==='https://api.github.com/repos/example/builders-challenge/contents')return Response.json(files.map(name=>({name,type:'file',html_url:repository+'/blob/main/'+name})));
+   assert.equal(url,'https://raw.githubusercontent.com/example/builders-challenge/main/config.example');
+   return new Response('COSMOS3_REASON_MODEL=nvidia/fixture-reasoner',{headers:{'content-type':'text/plain'}});
+  },
+ });
+ assert.equal(calls.length,2);assert.equal(result.pages[1].url,repository+'/blob/main/config.example');
+ assert.match(result.pages[1].content,/nvidia\/fixture-reasoner/);
+ assert.equal(result.pages[1].classification,'config');
+});
+
 test("never follows unsafe URLs and represents unavailable public evidence as incomplete coverage", async () => {
   let calls = 0;
   const result = await exploreSourceLinks([
