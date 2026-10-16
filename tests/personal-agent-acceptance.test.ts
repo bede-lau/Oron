@@ -347,16 +347,17 @@ test('PA-11 short model follow-ups re-read only the originally cited Gmail event
  assert.deepEqual(assistants.map(message=>message.gmailMessageIds),[[realId],[realId],[realId]],'the selected message ID must persist even after an answer cites only the public configuration');
 });
 
-test('PA-12 a writing follow-up freshly verifies prior eligible event configuration links without reusing stale assistant prose',async t=>{
+for(const legacy of [false,true])test(legacy?'PA-13 an older successful exploration receipt safely upgrades into fresh same-task public reads':'PA-12 a writing follow-up freshly verifies prior eligible event configuration links without reusing stale assistant prose',async t=>{
  const {insert,sqlite}=fixture(t);
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('prior-research-token','owner'),googleExpires:Date.now()+3_600_000}));
  insert('gmail','source',{provider:'gmail',title:'Mailbox anchor',content:'',status:'ready',accessStatus:'available',revision:1});
  insert('conversation','conversation',{title:'Prior event research',preview:'',messageCount:2});
  insert('prior-user','message',{role:'user',content:'Read my event email.',conversationId:'conversation',sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}]});
- insert('prior-assistant','message',{role:'assistant',conversationId:'conversation',sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}],gmailMessageIds:['event-12'],researchResourceUrls:['https://github.com/example/event-12/blob/main/config/event.yaml','https://github.com/example/event-12/blob/main/docs/architecture.md'],content:{summary:'STALE_PRIOR_MODEL=nvidia/stale-model-should-never-reach-synthesis',sections:[],followUp:null,sources:[
+ insert('prior-assistant','message',{role:'assistant',conversationId:'conversation',taskCaptureId:'old-capture',completion:{checks:[{id:'requested_configuration',status:'satisfied'}]},sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}],gmailMessageIds:['event-12'],researchResourceUrls:legacy?undefined:['https://github.com/example/event-12/blob/main/config/event.yaml','https://github.com/example/event-12/blob/main/docs/architecture.md'],content:{summary:'STALE_PRIOR_MODEL=nvidia/stale-model-should-never-reach-synthesis',sections:[],followUp:null,sources:[
   {title:'Prior event config',url:'https://github.com/example/event-12/blob/main/config/event.yaml'},
   {title:'Prior architecture',url:'https://github.com/example/event-12/blob/main/docs/architecture.md'}
  ]}});
+ if(legacy)insert('old-outcome','task-outcome',{result:'answered',taskCaptureId:'old-capture',conversationId:'conversation',sourceIds:['gmail'],observableResult:{messageId:'prior-assistant'},completion:{checks:[{id:'requested_configuration',status:'satisfied'}]},exploration:{trace:['https://github.com/example/event-12/blob/main/config/event.yaml','https://github.com/example/event-12/blob/main/docs/architecture.md'].map(url=>({url,outcome:'fetched',status:200,bytes:500,truncated:false}))}});
  sqlite.prepare('UPDATE records SET created_at=?,updated_at=? WHERE id=?').run(10,10,'prior-user');
  sqlite.prepare('UPDATE records SET created_at=?,updated_at=? WHERE id=?').run(11,11,'prior-assistant');
  const requests:string[]=[];let plannerCalls=0,listCalls=0,discoveryCalls=0,synthesisCalls=0;let synthesisPayload='';
@@ -393,7 +394,8 @@ test('PA-12 a writing follow-up freshly verifies prior eligible event configurat
  assert.match(result.reply.summary,/nvidia\/fresh-event-reason-2026/);
  assert.deepEqual(result.reply.sources,[{title:'Fresh event config',url:'https://github.com/example/event-12/blob/main/config/event.yaml'}]);
  assert.equal(result.completion.status,'evidence_ready');
- const latest=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at,id DESC LIMIT 1").get()?.data));
+ const latest=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.match(latest.content.summary,/nvidia\/fresh-event-reason-2026/);
  assert.deepEqual(latest.gmailMessageIds,['event-12']);
  assert.ok(latest.researchResourceUrls.includes('https://github.com/example/event-12/blob/main/config/event.yaml'),'only actually read configuration URLs become continuation receipts');
 });
