@@ -901,12 +901,12 @@ function Chat({
                 </a>
               </Attachment>)}</div>}
               {reply ? <ReplyCard reply={reply} showSources={false} showFollowUp={item.id !== lastAssistantId} /> : plainText(item.content) ? <p>{plainText(item.content)}</p> : null}
+              {reply?.followUp && item.id === lastAssistantId && <ExactQuestion key={item.id} question={reply.followUp} disabled={sending} onAnswer={value => { if (value) applySuggestion(value); else requestAnimationFrame(() => composerRef.current?.focus()); }} />}
               <time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time>
             </BubbleContent>
           </Bubble>
           {item.role !== "user" && reply && <>
             <ExactSources sources={reply.sources || []} />
-            {reply.followUp && item.id === lastAssistantId && <ExactQuestion key={item.id} question={reply.followUp} disabled={sending} onAnswer={value => { if (value) applySuggestion(value); }} />}
             <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
               {selectedAnswer?.messageId === item.id && <span className="agent-answer-target">Selected text</span>}
               <AgentAnswerActions onRefine={() => prepareAnswerFollowUp(item.id, reply, "refine")} onShorten={() => prepareAnswerFollowUp(item.id, reply, "shorten")} onCopy={() => void copyAnswer(item.id, reply)} />

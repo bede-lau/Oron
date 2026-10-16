@@ -24,7 +24,7 @@ The Agents page is composed from current workspace, learning, metrics, and follo
 
 ## Verification status
 
-The backend suite passes 254 tests, including concurrent attempts, aborted streams, replay after success/failure, revocation, owner boundaries and uncertain post-append marker writes. TypeScript and browser interaction checks pass. Independent visual review confirmed the fixes from its initial desktop/mobile/dark batch. Publication details and source alignment are recorded in the dated outer QA report.
+The backend suite passes 255 tests, including concurrent attempts, aborted streams, replay after success/failure, revocation, owner boundaries and uncertain post-append marker writes. TypeScript and browser interaction checks pass. Independent visual review confirmed the fixes from its initial desktop/mobile/dark batch. Publication details and source alignment are recorded in the dated outer QA report.
 
 The Telegram check recorded four of four tests on 16 October 2026, 17:06–17:08 Europe/London: a historical Gmail invitation, a Notion technical note, and a Drive growth SOP were answered accurately within 55-, 70-, and 80-word limits; the persona response was a one-line witty, actionable reply with no sources. Exact citation URLs were verified in saved conversation replies. Native labels were observed and were not clicked. This report intentionally omits private URLs, quotations, names, credentials, tokens, and screenshots.
 
@@ -34,3 +34,5 @@ The Telegram check recorded four of four tests on 16 October 2026, 17:06–17:08
 - [Tagged input implementation](https://github.com/CopilotKit/CopilotKit/blob/v1.79.0/packages/react-core/src/v2/components/chat/CopilotChatInput.tsx)
 - [SDK component reference](https://docs.copilotkit.ai/reference/v2/components/CopilotChatInput)
 - [MIT license](https://github.com/CopilotKit/CopilotKit/blob/v1.79.0/LICENSE)
+
+Final live validation found an identical summary/follow-up question. The web card now renders it once, and the Telegram formatter suppresses the duplicate while retaining the structured question. A regression covers whitespace/case-equivalent text. The provider response schema requires a non-empty summary, matching the existing reply validator.

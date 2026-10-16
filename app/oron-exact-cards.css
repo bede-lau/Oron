@@ -12,3 +12,5 @@
 .exact-question__footer { justify-content:flex-end; }
 .exact-recommendation__footer { gap:4px; padding-inline:9px; }
 .exact-recommendation__footer button { padding-inline:6px; white-space:nowrap; font-size:12px; }
+
+.exact-question { width:320px; max-width:100%; margin-top:10px; }

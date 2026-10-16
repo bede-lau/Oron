@@ -1,5 +1,5 @@
 "use client";
-import { normalizeAssistantReply } from "@/lib/oron/format";
+import { normalizeAssistantReply, sameReplyText } from "@/lib/oron/format";
 import { Archive, BookOpen, ChevronRight, CircleAlert, FilePenLine, GitBranch } from "lucide-react";
 import { EmptyState } from "./oron-ui";
 import { SourceStatus } from "@/components/oron/source-status";
@@ -220,9 +220,10 @@ export function Spinner({ size = 16 }: { size?: number }) {
 }
 
 export function ReplyCard({ reply, showSources = true, showFollowUp = true }: { reply: Reply; showSources?: boolean; showFollowUp?: boolean }) {
+  const duplicateQuestion = sameReplyText(reply.summary, reply.followUp);
   return (
     <div className="reply-card">
-      <p className="reply-summary">{reply.summary}</p>
+      {(showFollowUp || !duplicateQuestion) && <p className="reply-summary">{reply.summary}</p>}
       {reply.sections?.map((section, index) => (
         <section className={`reply-section${/source status|missing sources/i.test(section.title) ? " reply-source-status" : ""}`} key={`${section.title}-${index}`}>
           <h4>{/source status|missing sources/i.test(section.title) && <Archive size={14} aria-hidden="true" />}{section.title}</h4>
@@ -250,7 +251,7 @@ export function ReplyCard({ reply, showSources = true, showFollowUp = true }: { 
           ))}
         </div>
       )}
-      {showFollowUp && reply.followUp && <p className="follow-up">{reply.followUp}</p>}
+      {showFollowUp && reply.followUp && !duplicateQuestion && <p className="follow-up">{reply.followUp}</p>}
     </div>
   );
 }
