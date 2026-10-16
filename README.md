@@ -11,6 +11,7 @@ Oron is a personal assistant for research, knowledge, and reviewed tasks. The co
 - [Full Gmail history and voice QA](GMAIL_HISTORY_QA_2026-10-15.md)
 - [CopilotKit chat and persona release QA](COPILOTKIT_UI_QA_2026-10-15.md)
 - [Agent UI and Telegram verification report](AGENT_UI_QA_2026-10-16.md)
+- [Agents component acceptance and real-task QA](AGENTS_ACCEPTANCE_QA_2026-10-16.md)
 - [CopilotKit integration and references](site/docs/COPILOTKIT_UI.md)
 - [UI implementation and references](site/docs/UI_RESEARCH.md)
 

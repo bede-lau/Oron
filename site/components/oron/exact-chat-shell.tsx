@@ -23,7 +23,6 @@ type ExactSidebarProps = {
   activePage: string;
   onNavigate: (id: string) => void;
   userName: string;
-  modelReady: boolean;
   onNewChat: () => void;
   conversations: ExactConversation[];
   activeConversationId: string | null;
@@ -40,7 +39,6 @@ export function ExactSidebar({
   activePage,
   onNavigate,
   userName,
-  modelReady,
   onNewChat,
   conversations,
   activeConversationId,
@@ -110,10 +108,6 @@ export function ExactSidebar({
       </section>
 
       <div className="exact-sidebar__footer">
-        <div className="exact-sidebar__presence">
-          <span className="exact-sidebar__presence-dot" aria-hidden="true" />
-          <span>{modelReady ? "Model configured" : "Model needs setup"}</span>
-        </div>
         <div className="exact-sidebar__account">
           <span aria-hidden="true">{userName.slice(0, 1).toUpperCase()}</span>
           <strong>{userName}</strong>

@@ -1,49 +1,89 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, RefreshCw, Bot, Check, CircleAlert, ChevronRight } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, RefreshCw, Check, CircleAlert, ChevronRight, LoaderCircle } from "lucide-react";
 import { OronAvatar } from "@/components/oron/marks";
-import { useOronRuntime } from "@/components/oron/agent-runtime";
-import { ExactThinking, ExactDecisionFlow, ExactInsights, ExactQuestion, ExactRecommendation, ExactTasks } from "@/components/oron/exact-agent-cards";
+import { useOronRuntime, type OronWorkspaceRequest } from "@/components/oron/agent-runtime";
+import { ExactThinking, ExactDecisionFlow, ExactInsights, ExactQuestion, ExactRecommendation, ExactSources, ExactTasks } from "@/components/oron/exact-agent-cards";
 import { ORON_SKILLS } from "@/components/oron/agent-skills";
 import { isSourceEligible } from "@/lib/oron/knowledge";
 import type { MetricsResponse } from "@/lib/oron/metrics";
-import { readReply, request, type Navigate, type State } from "./oron-shared";
+import type { OronAgentStage } from "@/lib/oron/agent-ui-contract";
+import type { TaskDetail, TaskDetailScope } from "@/lib/oron/task-detail";
+import { request, type Navigate, type State } from "./oron-shared";
 
 type Outcome = { id: string; objective: string; result: string; observableResult: unknown; conversationId?: string; sourceIds?: string[]; latencyMs?: number; route?: { tier?: string; web?: boolean; reason?: string } };
 type Learning = { outcomes: Outcome[]; skills: { id: string; status: string; version: number; definition: { title: string } }[] };
-type Decision = { id: string; title: string; detail?: string; kind: string; status: string; sourceUrl?: string };
+type Decision = { id: string; title: string; detail?: string; kind: string; status: string };
+type Scope = TaskDetailScope | null;
+type OutcomeEvidence = TaskDetail;
 const emptyLearning: Learning = { outcomes: [], skills: [] };
+const stageLabels: Record<OronAgentStage, string> = { validate: "Checking your request", gather_context: "Gathering authorised context", public_research: "Researching public sources", synthesize: "Preparing your answer", validate_and_persist: "Validating and saving your answer" };
 const answered = (outcome: Outcome) => outcome.result === "answered" || outcome.result === "success";
 function citationCount(outcome: Outcome) { const value = outcome.observableResult; return value && typeof value === "object" && "citationCount" in value && typeof value.citationCount === "number" ? value.citationCount : null; }
+function taskTitle(outcome: Outcome) { return outcome.objective || "File-only request"; }
 
-export default function Agents({ active, state, onNavigate, onPrompt }: { active: boolean; state: State; onNavigate: Navigate; onPrompt: (text: string) => void }) {
+export default function Agents({ active, state, onNavigate, onPrompt, requestRun }: { active: boolean; state: State; onNavigate: Navigate; onPrompt: (text: string, conversationId?: string, scope?: Scope) => Promise<boolean>; requestRun?: OronWorkspaceRequest }) {
   const runtime = useOronRuntime();
-  const runBusy = runtime.activity.some(step => step.status === "pending");
   const [learning, setLearning] = useState<Learning>(emptyLearning);
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
+  const [evidence, setEvidence] = useState<OutcomeEvidence | null>(null);
+  const [evidenceError, setEvidenceError] = useState("");
+  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const [questionBusy, setQuestionBusy] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [selectedSuggestion, setSelectedSuggestion] = useState<string | null>(null);
+  const [learningRevision, setLearningRevision] = useState(0);
+  const [decisionVersion, setDecisionVersion] = useState(0);
+  const refreshSequence = useRef(0);
+  const evidenceSequence = useRef(0);
+  const runtimeRun = runtime.currentRun ? { ...runtime.currentRun, transport: "agent" as const } : undefined;
+  const displayedRun = requestRun ?? runtimeRun;
+  const currentRun = displayedRun?.status === "running" ? displayedRun : null;
+  const attentionRun = displayedRun?.status === "failed" ? displayedRun : null;
+  const sdkLive = !!currentRun && currentRun.transport === "agent" && runtime.currentRun?.status === "running" && runtime.currentRun.conversationId === currentRun.conversationId;
+
   const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
     setBusy(true); setError("");
-    try {
-      const [next, measured, followups] = await Promise.all([request<Learning>("/api/learning"), request<MetricsResponse>("/api/metrics"), request<{ followups: Decision[] }>("/api/followups")]);
-      setLearning(next); setMetrics(measured); setDecisions(followups.followups.filter(item => item.kind === "decision" && ["active", "snoozed"].includes(item.status)));
-    } catch (error) { setError(error instanceof Error ? error.message : "Could not load agent activity. Try refreshing."); }
-    finally { setBusy(false); }
+    const [learningResult, metricsResult, followupsResult] = await Promise.allSettled([
+      request<Learning>("/api/learning"), request<MetricsResponse>("/api/metrics"), request<{ followups: Decision[] }>("/api/followups"),
+    ]);
+    if (sequence !== refreshSequence.current) return;
+    const unavailable: string[] = [];
+    if (learningResult.status === "fulfilled") { setLearning(learningResult.value); setLearningRevision(current => current + 1); } else unavailable.push("recent tasks");
+    if (metricsResult.status === "fulfilled") setMetrics(metricsResult.value); else unavailable.push("usage insights");
+    if (followupsResult.status === "fulfilled") setDecisions(followupsResult.value.followups.filter(item => item.kind === "decision" && ["active", "snoozed"].includes(item.status))); else unavailable.push("decisions");
+    if (unavailable.length) setError(`Could not refresh ${unavailable.join(", ")}. Existing information is still shown where available.`);
+    setBusy(false);
   }, []);
+
   useEffect(() => { if (active) void refresh(); }, [active, refresh]);
+  useEffect(() => {
+    const run = displayedRun;
+    if (active && run && ["succeeded", "failed", "cancelled"].includes(run.status)) void refresh();
+  }, [active, displayedRun?.id, displayedRun?.status, refresh]);
+
+  const outcome = learning.outcomes.find(item => item.id === selectedTask) || learning.outcomes[0];
+  useEffect(() => {
+    const sequence = ++evidenceSequence.current;
+    const id = outcome?.id;
+    if (!active || !id) { setEvidence(null); setEvidenceError(""); setEvidenceLoading(false); return; }
+    setEvidence(null); setEvidenceError(""); setEvidenceLoading(true);
+    void request<OutcomeEvidence>(`/api/learning/outcomes/${encodeURIComponent(id)}`)
+      .then(next => { if (sequence === evidenceSequence.current) setEvidence(next); })
+      .catch(reason => { if (sequence === evidenceSequence.current) setEvidenceError(reason instanceof Error ? reason.message : "Could not load this task's answer and sources."); })
+      .finally(() => { if (sequence === evidenceSequence.current) setEvidenceLoading(false); });
+  }, [active, learningRevision, outcome?.id]);
+
   const eligible = state.sources.filter(source => isSourceEligible(source));
   const gmailReady = eligible.some(source => source.provider === "gmail") && state.settings.googleConnected;
   const pendingDrafts = state.drafts.filter(draft => draft.status === "draft");
   const attention = state.sources.filter(source => !isSourceEligible(source));
-  const latestAssistant = state.messages.findLast(message => message.role === "assistant");
-  const latest = latestAssistant ? readReply(latestAssistant.content) : null;
-  const outcome = learning.outcomes.find(item => item.id === selectedTask) || learning.outcomes[0];
   const completed = learning.outcomes.filter(answered).length;
   const activeSkills = learning.skills.filter(skill => skill.status === "active");
   const suggestions = useMemo(() => [
@@ -54,25 +94,68 @@ export default function Agents({ active, state, onNavigate, onPrompt }: { active
   ], [state.status.openai, pendingDrafts.length, attention.length, eligible.length]);
   const suggestion = suggestions.find(item => item.id === selectedSuggestion) || suggestions[0];
   const insights = [
-    { id: "requests", title: "Recorded requests", detail: "The latest measured sample, not lifetime usage.", value: String(metrics?.sampleSize ?? learning.outcomes.length), chart: "bars" as const, series: metrics?.models.map(model => ({ label: model.model, value: model.totalRequests })) },
-    { id: "outcomes", title: "Answered requests", detail: `${completed} of the latest ${learning.outcomes.length} outcomes recorded an answer. This does not score answer accuracy.`, value: String(completed) },
+    { id: "requests", title: "Recorded requests", detail: metrics?.sampleDescription || "No measured request sample is available yet.", value: metrics ? String(metrics.sampleSize) : "—", chart: "bars" as const, series: metrics?.models.map(model => ({ label: model.model, value: model.totalRequests })) },
+    { id: "outcomes", title: "Saved answers", detail: `${completed} of ${learning.outcomes.length} recorded outcomes saved an answer. This does not assess answer quality.`, value: String(completed) },
     { id: "sources", title: "Available sources", detail: `${attention.length} sources need attention. Availability is checked again for every answer.`, value: String(eligible.length) },
   ];
   const flow: { id: string; title: string; detail?: string; status: "complete" | "pending" | "error" }[] = outcome ? [
-    { id: "request", title: "Request received", detail: outcome.objective || "File-only request", status: "complete" },
+    { id: "request", title: "Request received", detail: taskTitle(outcome), status: "complete" },
     ...(outcome.route ? [{ id: "route", title: outcome.route.tier === "fast" ? "Quick answer route" : "Standard answer route", detail: outcome.route.web ? "Public web research was used." : "Answering from permitted context.", status: "complete" as const }] : []),
-    { id: "result", title: answered(outcome) ? "Answer saved" : "Request did not complete", detail: (citationCount(outcome) || 0) > 0 ? `${citationCount(outcome)} cited sources in the answer.` : undefined, status: answered(outcome) ? "complete" : "error" },
+    { id: "result", title: answered(outcome) ? "Answer saved" : "Request did not complete", detail: evidence?.failureReason || ((citationCount(outcome) || 0) > 0 ? `${citationCount(outcome)} cited ${citationCount(outcome) === 1 ? "source" : "sources"} in the answer.` : undefined), status: answered(outcome) ? "complete" : "error" },
   ] : [];
+  const recordedSteps = evidence?.stages?.map((stage, index, stages) => ({ id: stage, label: stageLabels[stage], status: index === stages.length - 1 && !answered(outcome!) ? "error" as const : "complete" as const }));
+  const historicalFlow = evidence?.stages?.length ? [
+    ...evidence.stages.map((stage, index, stages) => ({ id: stage, title: stageLabels[stage], detail: stage === "validate" && outcome?.route ? outcome.route.web ? "Public web research was requested." : "Answering from permitted context." : undefined, status: index === stages.length - 1 && !answered(outcome!) ? "error" as const : "complete" as const })),
+    { id: "recorded-result", title: answered(outcome!) ? "Answer saved" : "Request did not complete", detail: evidence.failureReason, status: answered(outcome!) ? "complete" as const : "error" as const },
+  ] : flow;
+  let previewItemCount = 0;
+  const answerSections = (evidence?.reply?.sections || []).flatMap(section => {
+    const items = section.items.slice(0, Math.max(0, 5 - previewItemCount));
+    previewItemCount += items.length;
+    return items.length ? [{ title: section.title, items }] : [];
+  });
+  const dismissQuestion = useCallback(async () => {
+    if (!evidence) return false;
+    setQuestionBusy(true);
+    try {
+      await request(`/api/learning/outcomes/${encodeURIComponent(evidence.outcomeId)}/question/dismiss`, { method: "POST", body: "{}" });
+      setEvidence(current => current?.outcomeId === evidence.outcomeId ? { ...current, followUpPending: false } : current);
+      return true;
+    } catch (reason) { setEvidenceError(reason instanceof Error ? reason.message : "Could not dismiss this question."); return false; }
+    finally { setQuestionBusy(false); }
+  }, [evidence]);
+  const continueQuestion = useCallback(async (answer: string) => {
+    if (!evidence) return;
+    if (!answer) { await dismissQuestion(); return; }
+    if (!evidence.conversationId) return;
+    const scope = evidence.scope;
+    if (!scope) return onPrompt("", evidence.conversationId);
+    return onPrompt(answer, evidence.conversationId, scope);
+  }, [dismissQuestion, evidence, onPrompt]);
+  const dismissDecision = useCallback(async (id: string) => {
+    try {
+      await request(`/api/followups/${encodeURIComponent(id)}/dismiss`, { method: "POST", body: "{}" });
+      setDecisions(current => current.filter(decision => decision.id !== id));
+      return true;
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not dismiss this decision."); return false; }
+  }, []);
+  const stageDecision = useCallback(async (decision: Decision, value: string) => {
+    if (!value) return dismissDecision(decision.id);
+    const opened = await onPrompt(`${decision.title}: ${value}`);
+    if (opened) setDecisionVersion(current => current + 1);
+    return opened;
+  }, [dismissDecision, onPrompt]);
 
   return <div className="agents-page">
     <header className="agents-page__header"><div><h1>Agents</h1><p>Oron’s skills and recent work.</p></div><button className="agents-quiet-button" type="button" disabled={busy} onClick={() => void refresh()} aria-label="Refresh agent activity"><RefreshCw size={16} className={busy ? "agents-spin" : ""} />Refresh</button></header>
     {error && <div className="agents-error" role="alert"><CircleAlert size={17} /><span>{error}</span><button type="button" onClick={() => void refresh()}>Try again</button></div>}
-    <div className="agents-overview"><div className="agents-identity"><OronAvatar /><div><h2>Oron</h2><span><i className={state.status.openai ? "is-ready" : ""} />{state.status.openai ? "Ready to help" : "Needs setup"}</span></div></div><button className="agents-primary-button" type="button" onClick={() => onPrompt("")}>Open chat<ArrowUpRight size={15} /></button></div>
-    {runtime.activity.length > 0 && <div className="agents-live-activity"><ExactThinking busy={runBusy} label={runBusy ? "Oron is working" : runtime.error ? "Last request needs attention" : "Latest agent activity"} steps={runtime.activity} /></div>}
+    <div className="agents-overview"><div className="agents-identity"><OronAvatar /><div><h2>Oron</h2><span><i className={state.status.openai ? "is-ready" : ""} />{state.status.openai ? "Ready to help" : "Needs setup"}</span></div></div><button className="agents-primary-button" type="button" onClick={() => { void onPrompt(""); }}>Open chat<ArrowUpRight size={15} /></button></div>
+    {currentRun && <section className="agents-live-activity" aria-label="Current request"><p className="agents-live-activity__label">{currentRun.transport === "native" ? "Waiting for Oron’s answer" : "Live request"}</p><strong>{currentRun.objective || "Working on your request"}</strong>{sdkLive ? <><ExactThinking busy label="Oron is working" steps={runtime.activity} /><ExactDecisionFlow steps={runtime.activity.map(step => ({ id: `live-${step.id}`, title: step.label, status: step.status }))} /></> : <p className="agents-live-activity__waiting" role="status"><LoaderCircle size={15} className="agents-spin" aria-hidden="true" />Waiting for Oron’s answer. Detailed stages are unavailable for this request.</p>}</section>}
+    {attentionRun && <section className="agents-live-activity agents-live-activity--attention" aria-label="Request needs attention"><p className="agents-live-activity__label">Request needs attention</p><strong>{attentionRun.objective || "Recent request"}</strong><p>Open the original chat to check whether an answer was saved before trying again.</p><button type="button" className="agents-open-chat" onClick={() => { void onPrompt("", attentionRun.conversationId); }}>Open original chat <ArrowUpRight size={14} /></button></section>}
     <div className="agents-columns"><div className="agents-main">
-      <section className="agents-section"><div className="agents-section__heading"><h2>Skills</h2><input type="search" value={skillQuery} onChange={event => setSkillQuery(event.target.value)} aria-label="Find a skill" placeholder="Find a skill…" /></div><div className="agents-skills">{ORON_SKILLS.filter(skill => `${skill.title} ${skill.detail}`.toLowerCase().includes(skillQuery.toLowerCase())).map(skill => { const available = (!skill.requiresSources || eligible.length > 0) && (!skill.requiresGmail || gmailReady) && (state.status.openai || !!skill.page); return <button type="button" key={skill.id} className="agents-skill" disabled={!available} onClick={() => skill.page ? onNavigate(skill.page) : onPrompt(skill.prompt || "")}><skill.icon size={18} /><span><strong>{skill.title}</strong><small>{available ? skill.detail : skill.requiresGmail ? "Connect Gmail to use this skill." : skill.requiresSources ? "Add an available source first." : "Finish model setup first."}</small></span><ChevronRight size={15} /></button>; })}</div>{activeSkills.length > 0 && <div className="agents-custom-skills"><h3>Approved reply templates</h3>{activeSkills.map(skill => <p key={skill.id}><Check size={14} />{skill.definition.title}<small>v{skill.version}</small></p>)}</div>}</section>
-      <section className="agents-section"><div className="agents-section__heading"><h2>Recent tasks</h2><span>{learning.outcomes.length} recorded</span></div>{busy && !learning.outcomes.length ? <p role="status" className="agents-empty">Loading recent work…</p> : learning.outcomes.length ? <><div className="agents-task-selector"><label htmlFor="agents-task">View task</label><select id="agents-task" value={outcome?.id || ""} onChange={event => setSelectedTask(event.target.value)}>{learning.outcomes.slice(0, 20).map(item => <option key={item.id} value={item.id}>{item.objective || "File-only request"}</option>)}</select></div><ExactTasks tasks={learning.outcomes.slice(0, 8).map(item => ({ id: item.id, title: item.objective || "File-only request", status: answered(item) ? "completed" : "failed", details: [answered(item) ? "The response was saved to its conversation." : "The request ended without a saved answer.", ...((citationCount(item) || 0) > 0 ? [`${citationCount(item)} sources cited.`] : [])], onRetry: !answered(item) && item.objective.trim() ? () => onPrompt(item.objective) : undefined }))} /></> : <p className="agents-empty">Tasks appear here after you ask Oron to do something.</p>}</section>
-      <section className="agents-section"><div className="agents-section__heading"><h2>Decisions and actions</h2><span>Recorded activity</span></div>{outcome ? <ExactDecisionFlow steps={runBusy ? runtime.activity.map(step => ({ id: step.id, title: step.label, status: step.status })) : flow} /> : <p className="agents-empty">Select a completed task to see its recorded path.</p>}{decisions.map(decision => <ExactQuestion key={decision.id} question={[decision.title, decision.detail].filter(Boolean).join(" — ")} onAnswer={value => { if (value) onPrompt(`${decision.title}: ${value}`); }} />)}</section>
-    </div><aside className="agents-aside" aria-label="Agent insights"><ExactInsights items={insights} /><ExactRecommendation key={suggestion.id} title={suggestion.title} body={suggestion.detail} options={suggestions.filter(item => item.id !== suggestion.id).map(item => ({ id: item.id, title: item.title, detail: item.detail }))} onChoose={setSelectedSuggestion} onPrimary={() => onNavigate(suggestion.page)} primaryLabel={suggestion.title === "Review your drafts" ? "Review drafts" : "Open"} />{latest?.followUp && <ExactQuestion key={latest.followUp} question={latest.followUp} onAnswer={value => { if (value) onPrompt(value); }} />}</aside></div>
+      <section className="agents-section"><div className="agents-section__heading"><h2>Skills</h2><span className="agents-skill-search"><input type="search" value={skillQuery} onChange={event => setSkillQuery(event.target.value)} aria-label="Find a skill" placeholder="Find a skill…" />{skillQuery && <button type="button" onClick={() => setSkillQuery("")}>Clear</button>}</span></div><div className="agents-skills">{ORON_SKILLS.filter(skill => `${skill.title} ${skill.detail}`.toLowerCase().includes(skillQuery.trim().toLowerCase())).map(skill => { const available = !currentRun && (!skill.requiresSources || eligible.length > 0) && (!skill.requiresGmail || gmailReady) && (state.status.openai || !!skill.page); return <button type="button" key={skill.id} className="agents-skill" disabled={!available} onClick={() => skill.page ? onNavigate(skill.page) : void onPrompt(skill.prompt || "")}><skill.icon size={18} /><span><strong>{skill.title}</strong><small>{available ? skill.detail : currentRun ? "Wait for the current request to finish." : skill.requiresGmail ? "Connect Gmail to use this skill." : skill.requiresSources ? "Add an available source first." : "Finish model setup first."}</small></span><ChevronRight size={15} /></button>; })}</div>{!ORON_SKILLS.some(skill => `${skill.title} ${skill.detail}`.toLowerCase().includes(skillQuery.trim().toLowerCase())) && <p className="agents-empty">No skills match “{skillQuery.trim()}”.</p>}{activeSkills.length > 0 && <div className="agents-custom-skills"><h3>Approved reply templates</h3>{activeSkills.map(skill => <p key={skill.id}><Check size={14} />{skill.definition.title}<small>v{skill.version}</small></p>)}</div>}</section>
+      <section className="agents-section"><div className="agents-section__heading"><h2>Recent tasks</h2><span>{learning.outcomes.length} recorded</span></div>{busy && !learning.outcomes.length ? <p role="status" className="agents-empty">Loading recent work…</p> : learning.outcomes.length ? <><div className="agents-task-selector"><label htmlFor="agents-task">View task</label><select id="agents-task" value={outcome?.id || ""} onChange={event => setSelectedTask(event.target.value)}>{learning.outcomes.map(item => <option key={item.id} value={item.id}>{taskTitle(item)}</option>)}</select></div><ExactTasks selectedId={outcome?.id} onSelect={setSelectedTask} tasks={learning.outcomes.slice(0, 8).map(item => ({ id: item.id, title: taskTitle(item), status: answered(item) ? "completed" : "failed", details: [answered(item) ? "An answer was saved in its conversation." : "This request ended without a saved answer.", ...((citationCount(item) || 0) > 0 ? [`${citationCount(item)} cited ${citationCount(item) === 1 ? "source" : "sources"}.`] : [])] }))} /></> : <p className="agents-empty">Tasks appear here after you ask Oron to do something.</p>}</section>
+      <section className="agents-section"><div className="agents-section__heading"><h2>Selected task</h2><span>Recorded activity</span></div>{outcome ? <><p className="agents-selected-objective">{taskTitle(outcome)}</p>{evidenceLoading && <p className="agents-empty" role="status">Loading task evidence…</p>}{evidenceError && <p className="agents-evidence-error" role="alert">{evidenceError}</p>}{evidence?.reply && <div className="agents-answer-preview"><h3>Saved answer</h3><p>{evidence.reply.summary}</p>{answerSections.length > 0 && <div className="agents-answer-preview__sections">{answerSections.map(section => <section key={section.title}><h4>{section.title}</h4><ul>{section.items.map((item, index) => <li key={`${section.title}-${index}`}>{item}</li>)}</ul></section>)}</div>}<ExactSources sources={evidence.reply.sources || []} /></div>}{evidence && !evidence.reply && <p className="agents-empty">{evidence.unavailableReason || "The saved answer is no longer available."}</p>}{evidence?.canContinue && evidence.conversationId && <button type="button" className="agents-open-chat" disabled={!!currentRun} onClick={() => { void onPrompt("", evidence.conversationId ?? undefined); }}>Open original chat <ArrowUpRight size={14} /></button>}{evidence?.reply?.followUp && evidence.followUpPending && evidence.scope && evidence.conversationId && <ExactQuestion key={evidence.outcomeId} question={evidence.reply.followUp} disabled={questionBusy || !!currentRun} onAnswer={continueQuestion} onDismiss={dismissQuestion} />}{evidence?.reply?.followUp && evidence.followUpPending && !evidence.scope && evidence.canContinue && evidence.conversationId && <section className="agents-question-handoff"><p>{evidence.reply.followUp}</p><small>Open the original chat to answer using its current context.</small><button type="button" disabled={!!currentRun} onClick={() => { void onPrompt("", evidence.conversationId ?? undefined); }}>Open original chat <ArrowUpRight size={14} /></button></section>}{recordedSteps?.length ? <ExactThinking key={`thinking-${outcome.id}`} busy={false} label="Recorded stages" steps={recordedSteps} /> : null}<ExactDecisionFlow key={`flow-${outcome.id}`} steps={historicalFlow} /></> : <p className="agents-empty">Select a completed task to see its recorded path.</p>}</section>
+    </div><aside className="agents-aside" aria-label="Agent insights"><ExactInsights items={insights} /><ExactRecommendation key={suggestion.id} title={suggestion.title} body={suggestion.detail} options={suggestions.filter(item => item.id !== suggestion.id).map(item => ({ id: item.id, title: item.title, detail: item.detail }))} onChoose={setSelectedSuggestion} onPrimary={() => onNavigate(suggestion.page)} primaryLabel={suggestion.title === "Review your drafts" ? "Review drafts" : "Open"} />{decisions.length > 0 && <section className="agents-pending-decisions" aria-label="Pending decisions"><h2>Pending decisions</h2>{decisions.map(decision => <ExactQuestion key={`${decision.id}-${decisionVersion}`} question={[decision.title, decision.detail].filter(Boolean).join(" — ")} disabled={!!currentRun} onAnswer={value => stageDecision(decision, value)} onDismiss={() => dismissDecision(decision.id)} />)}</section>}</aside></div>
   </div>;
 }

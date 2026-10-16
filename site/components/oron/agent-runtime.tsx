@@ -28,11 +28,24 @@ export type OronRuntimeActivity = {
   status: "pending" | "complete" | "error";
 };
 
+export type OronRuntimeRun = {
+  id: string;
+  conversationId: string;
+  objective: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  startedAt: number;
+  finishedAt?: number;
+  messageId?: string;
+};
+
+export type OronWorkspaceRequest = OronRuntimeRun & { transport: "native" | "agent" };
+
 export type OronRuntime = {
   ready: boolean;
   transport: "copilotkit" | "native";
   run: (input: OronRuntimeInput) => Promise<ChatResult>;
   activity: OronRuntimeActivity[];
+  currentRun?: OronRuntimeRun;
   error?: string;
 };
 

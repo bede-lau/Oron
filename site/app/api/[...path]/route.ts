@@ -16,6 +16,7 @@ import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup
 import {formsStore,FormError} from '@/lib/oron/forms';
 import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
+import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {aggregateMetrics} from '@/lib/oron/metrics';
@@ -157,6 +158,12 @@ async function handle(request:Request){
   }
   if(path[0]==='learning'){
    const learning=learningStore(db());
+   if(method==='GET'&&path[1]==='outcomes'&&path[2]&&!path[3]){
+    const detail=await taskDetail(owner,decodeURIComponent(path[2]));if(!detail)throw new HttpError(404,'Task outcome not found.');return json(detail);
+   }
+   if(method==='POST'&&path[1]==='outcomes'&&path[2]&&path[3]==='question'&&path[4]==='dismiss'){
+    if(!await dismissTaskOutcomeQuestion(owner,decodeURIComponent(path[2])))throw new HttpError(404,'Task question not found.');return json({ok:true});
+   }
    if(method==='GET')return json(await learning.state(owner));
    if(method==='POST'){
     const b=await jsonBody(request);
