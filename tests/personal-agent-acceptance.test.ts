@@ -593,3 +593,15 @@ test('PA-25 a named document stays scoped when the standard route declines compa
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const evidence=JSON.parse(body.input[0].content).sources;assert.equal(evidence.length,1);assert.equal(evidence[0].url,'https://example.test/target');return model({...emptyReply,summary:'The checkpoint is violet-482.',sources:[{title:'Cedar Notes',url:'https://example.test/target'},{title:'Distractor',url:'https://example.test/other'}]});}) as typeof fetch;
  const result=await ask('owner','From my Notion page Cedar Notes, what is the detailed Cedar checkpoint?',false,undefined,'conversation');assert.equal(result.route.tier,'standard');assert.deepEqual(result.reply.sources,[{title:'Cedar Notes',url:'https://example.test/target'}]);
 });
+
+test('PA-26 Telegram may defer learning only after the validated answer is durable; forgetting still wins',async t=>{
+ for(const forget of [false,true])await t.test(forget?'forgotten before log':'log completes',async sub=>{
+  const {insert,sqlite}=fixture(sub);insert('notion-source','source',{provider:'notion',title:'Cedar Notes',content:'Cedar checkpoint is violet-482.',url:'https://example.test/cedar',status:'ready',revision:1});insert('conversation','conversation',{title:'Background',messageCount:0});
+  let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});const prepare=environment.DB.prepare;
+  environment.DB.prepare=(sql:string)=>{const wrap=(statement:Statement,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>wrap(statement.bind(...bound),bound),first:async()=>{if(values[1]==='task-capture')await gate;return statement.first();},all:()=>statement.all(),run:()=>statement.run()});return wrap(prepare(sql));};
+  globalThis.fetch=(async()=>model({summary:'The saved checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null})) as typeof fetch;
+  const pending:Promise<unknown>[]=[];const answer=await ask('owner','From my Notion page Cedar Notes, what is the Cedar checkpoint? Cite the exact source.',false,undefined,'conversation',{waitUntil:work=>{pending.push(work);}});
+  assert.match(answer.reply.summary,/violet-482/);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,0);assert.equal(pending.length,1);
+  if(forget)sqlite.prepare("DELETE FROM records WHERE kind='task-capture'").run();release();await Promise.all(pending);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,forget?0:1);
+ });
+});

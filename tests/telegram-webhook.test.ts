@@ -44,14 +44,17 @@ let webhookDeletes = 0;
 let sendMode: 'success' | 'network' = 'success';
 let revokedToken = '';
 let askCalls = 0;
-let askImpl: () => Promise<{reply:unknown}> = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
+let askImpl: (...args: unknown[]) => Promise<{reply:unknown}> = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
+let lastAskArguments: unknown[] = [];
+let sentTokens: string[] = [];
+let sentChats: unknown[] = [];
 let telegramPerformanceLogs: string[] = [];
 const originalConsoleInfo = console.info;
 console.info = ((...args: Parameters<typeof console.info>) => {
   if (args[0] === 'oron.telegram.performance' && typeof args[1] === 'string') telegramPerformanceLogs.push(args[1]);
   else originalConsoleInfo(...args);
 }) as typeof console.info;
-(globalThis as Record<string, unknown>).__oronWebhookAsk = () => { askCalls++; return askImpl(); };
+(globalThis as Record<string, unknown>).__oronWebhookAsk = (...args: unknown[]) => { askCalls++; lastAskArguments = args; return askImpl(...args); };
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.hostname !== 'api.telegram.org') throw new Error(`Unexpected fetch to ${url.origin}`);
@@ -61,12 +64,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (method === 'setWebhook') { webhookUrl = String(body.url); return Response.json({ ok: true, result: true }); }
   if (method === 'getWebhookInfo') return Response.json({ ok: true, result: { url: webhookUrl, pending_update_count: 0 } });
   if (method === 'deleteWebhook') { webhookDeletes++; webhookUrl = ''; return Response.json({ ok: true, result: true }); }
-  if (method === 'sendMessage') { sends++; if(sendMode==='network')throw new Error('fixture network reset'); return Response.json({ ok: true, result: { message_id: sends } }); }
+  if (method === 'sendMessage') { sends++; sentTokens.push(url.pathname.split('/')[1].replace(/^bot/, '')); sentChats.push(body.chat_id); if(sendMode==='network')throw new Error('fixture network reset'); return Response.json({ ok: true, result: { message_id: sends } }); }
   if (method === 'getMe') return Response.json({ ok: true, result: { username: 'oron_test_bot' } });
   throw new Error(`Unexpected Telegram method ${method}`);
 }) as typeof fetch;
 
-const { keySet, saveSettings, settings } = await import('../lib/oron/store.ts');
+const { keySet, saveSettings, seal, settings } = await import('../lib/oron/store.ts');
 const { disconnectBot, registerWebhook, saveBot, webhookRequest, webhookStatus } = await import('../lib/oron/telegram.ts');
 const owner = 'webhook-owner';
 const token = '12345:abcdefghijklmnopqrstuvwx';
@@ -86,6 +89,9 @@ async function fixture() {
   sendMode = 'success';
   revokedToken = '';
   askCalls = 0;
+  lastAskArguments = [];
+  sentTokens = [];
+  sentChats = [];
   telegramPerformanceLogs = [];
   askImpl = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
   await keySet('owner', owner);
@@ -196,6 +202,32 @@ test('webhook waits for generation, then delivers one owner reply exactly once',
     assert.equal(askCalls, 1);
     assert.equal(sends, 1);
     assert.equal(telegramPerformanceLogs.length, 1, 'duplicate updates do not emit a second delivered trace');
+  } finally { database.close(); }
+});
+
+test('webhook forwards waitUntil for background outcome work and sends using the fresh saved token and chat', async () => {
+  const database = await fixture();
+  const waits: Promise<unknown>[] = [];
+  const context = { waitUntil(promise: Promise<unknown>) { waits.push(promise); } };
+  let finishOutcome!: () => void;
+  const backgroundOutcome = new Promise<void>((resolve) => { finishOutcome = resolve; });
+  const update = { update_id: 612, message: { text: 'Current connection', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  try {
+    askImpl = async (...args) => {
+      const options = args[5] as {waitUntil?: (promise: Promise<unknown>) => void};
+      assert.equal(typeof options?.waitUntil, 'function', 'the webhook execution context reaches ask options');
+      options.waitUntil!(backgroundOutcome);
+      await saveSettings(owner, { telegramChatId: 'chat-current', telegramUserId: 'user-1', telegramToken: await seal('54321:zyxwvutsrqponmlkjihgfedc', owner) });
+      return { reply: { summary: 'Current destination.', sections: [], sources: [], followUp: null } };
+    };
+    assert.equal((await webhookRequest(request(update), context)).status, 200);
+    assert.equal(typeof (lastAskArguments[5] as {waitUntil?: unknown})?.waitUntil, 'function');
+    assert.equal(sends, 1);
+    assert.deepEqual(sentTokens, ['54321:zyxwvutsrqponmlkjihgfedc']);
+    assert.deepEqual(sentChats, ['chat-current']);
+    assert.ok(waits.includes(backgroundOutcome), 'registered outcome work is managed by the webhook context');
+    finishOutcome();
+    await Promise.all(waits);
   } finally { database.close(); }
 });
 

@@ -42,8 +42,8 @@ async function call(token:string,method:string,payload:Data={}){
  let data:Data;try{data=await response.json() as Data;}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
  if(!response.ok||!data.ok){if(method==='sendMessage')throw new TelegramDeliveryError(false);const status=Number.isInteger(data.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}return data.result;
 }
-async function resolveToken(owner:string){
- const s=await settings(owner);
+async function resolveToken(owner:string,currentSettings?:Data){
+ const s=currentSettings??await settings(owner);
  const token=s.telegramToken?await unseal(s.telegramToken,owner):runtime().TELEGRAM_BOT_TOKEN||'';
  if(!token)throw new HttpError(409,'Add a Telegram bot token first.');
  return token;
@@ -107,31 +107,32 @@ export async function saveBot(owner:string,token:string){
 }
 /** Checks the saved bot token without reading or processing pending updates. */
 export async function checkBotConnection(owner:string){
- const s=await settings(owner);const token=await resolveToken(owner);const bot=await call(token,'getMe') as Data;
+ const s=await settings(owner);const token=await resolveToken(owner,s);const bot=await call(token,'getMe') as Data;
  if(!s.telegramUsername&&bot.username)await saveSettings(owner,{...s,telegramUsername:bot.username});
  return {linked:!!s.telegramChatId,username:s.telegramUsername||bot.username||null,tokenSource:s.telegramToken?'settings':'runtime'};
 }
 export async function linkBot(owner:string){
- const s=await settings(owner);const token=await resolveToken(owner);const bot=await call(token,'getMe') as Data;
+ const s=await settings(owner);const token=await resolveToken(owner,s);const bot=await call(token,'getMe') as Data;
  if(bot.username&&!s.telegramUsername)await saveSettings(owner,{...s,telegramUsername:bot.username});
  const code=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
  const expiresAt=Date.now()+10*60*1000;await keySet('telegram-link',JSON.stringify({owner,code,expiresAt}));return {code,username:s.telegramUsername||bot.username,expiresAt};
 }
 export async function sendReply(owner:string,reply:unknown){
- const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner);
+ const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
  let sent=0;for(const part of splitTelegram(renderTelegramReply(reply))){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
 }
 export async function sendPlainText(owner:string,text:string){
- const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner);
+ const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
  const safe=text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,' ').trim().slice(0,12000);
  if(!safe)throw new TypeError('Telegram message is empty.');
  let sent=0;for(const part of splitTelegram({text:safe,entities:[]})){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
 }
 export async function ensureDeliveryReady(owner:string){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');
- const token=await resolveToken(owner);await call(token,'getMe');return true;
+ const token=await resolveToken(owner,s);await call(token,'getMe');return true;
 }
-export async function handleUpdate(update:unknown){
+type HandleUpdateOptions={waitUntil?:(promise:Promise<unknown>)=>void};
+export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}){
  const receivedAt=monotonicNow();
  if(!isTelegramUpdate(update))return;
  const owner=await keyGet('owner');if(!owner)return;
@@ -147,7 +148,7 @@ export async function handleUpdate(update:unknown){
  let deliveryStarted=false;
  const beginDelivery=async(reply:string)=>!!(await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(reply,'sending',Date.now(),update.update_id,'processing',claimId).run()).meta.changes;
  try{
-  const s=await settings(owner);const token=await resolveToken(owner);
+  const s=await settings(owner);const token=await resolveToken(owner,s);
   if(message.text.startsWith('/start ')){
    const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;
   if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
@@ -156,7 +157,7 @@ export async function handleUpdate(update:unknown){
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    if(message.text==='/start'||message.text==='/help'){if(!await beginDelivery('help response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ask anything, send /brief, or open Oron to edit memory and review drafts. Shopping is scouting only.'});}
-   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askStarted=monotonicNow();const {reply}=await ask(owner,prompt);askMs=elapsedMs(askStarted,monotonicNow());
+   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askOptions=options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{};const askStarted=monotonicNow();const {reply}=await ask(owner,prompt,false,undefined,undefined,askOptions);askMs=elapsedMs(askStarted,monotonicNow());
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
@@ -237,7 +238,7 @@ export async function webhookRequest(request:Request,ctx:{waitUntil(p:Promise<un
   if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
   // Telegram retries only non-2xx responses. Process this update before acknowledging it;
   // the durable insert and claim make a repeated delivery harmless.
-  const processing=handleUpdate(update);
+  const processing=handleUpdate(update,{waitUntil:(promise)=>ctx.waitUntil(promise)});
   ctx.waitUntil(processing);
   await processing;
   const current=await db().prepare('SELECT status FROM telegram_updates WHERE id=?').bind(update.update_id).first<{status:string}>();
