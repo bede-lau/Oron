@@ -165,7 +165,7 @@ export async function deliverDueFollowups(owner: string, now = Date.now(), timeZ
     }
     try {
       const kind = item.kind === 'watch' ? 'Watch' : item.kind === 'decision' ? 'Decision' : 'Follow-up';
-      await sendPlainText(owner, `${kind}: ${item.title}${item.detail ? `\n${item.detail}` : ''}${item.sourceUrl ? `\n${item.sourceUrl}` : ''}`);
+      await sendPlainText(owner, `${kind}: ${item.title}${item.detail ? `\n${item.detail}` : ''}`);
       await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: 'sent', startedAt: now, sentAt: Date.now() } satisfies DeliveryState), Date.now(), `followup-delivery:${item.id}`).run();
       await put(owner, item.kind === 'watch' ? 'watch' : 'followup', { ...item, status: 'completed', reminderSentAt: Date.now() }, item.id);
       sent++;
@@ -243,7 +243,7 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
     }
     try {
       const title = typeof source.title === 'string' ? source.title : item.title;
-      await sendPlainText(owner, `Watch update: ${item.title}\nThe saved source “${title}” has changed.${source.url ? `\n${source.url}` : ''}`);
+      await sendPlainText(owner, `Watch update: ${item.title}\nThe saved source “${title}” has changed.`);
       await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: 'sent', startedAt: now, sentAt: Date.now() } satisfies DeliveryState), Date.now(), `watch-delivery:${item.id}:${currentHash}`).run();
       await put(owner, kind, { ...item, observedHash: currentHash, lastNotifiedHash: currentHash, monitorState: 'watching', lastCheckedAt: now, dueAt: now + interval * 60_000 }, item.id);
       notified++;
