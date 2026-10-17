@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { actionsStore, ActionError, type ActionConnection } from "../lib/oron/actions-store.ts";
-import type { ActionPayload, ActionProviderReceipt } from "../lib/oron/action-types.ts";
+import type { ActionPayload, ActionProviderReceipt, ActionReconcileOptions } from "../lib/oron/action-types.ts";
 
 type SqlValue = string | number | null;
 
@@ -47,7 +47,7 @@ function connection(): ActionConnection {
 function dependencies(overrides: Partial<{
   connection: (owner: string, payload: ActionPayload) => Promise<ActionConnection>;
   execute: (owner: string, payload: ActionPayload, executionId: string, current: ActionConnection) => Promise<ActionProviderReceipt>;
-  reconcile: (owner: string, payload: ActionPayload, executionId: string, current: ActionConnection) => Promise<ActionProviderReceipt | null>;
+  reconcile: (owner: string, payload: ActionPayload, executionId: string, current: ActionConnection, options?: ActionReconcileOptions) => Promise<ActionProviderReceipt | null>;
   now: () => number;
 }> = {}) {
   return {
@@ -153,6 +153,67 @@ test("an uncertain provider outcome is reconciliation-only and is never resent",
   assert.equal(checked.status, "unknown");
   assert.equal(sends, 1);
   assert.equal(reads, 1);
+});
+
+test("a partial unverified receipt persists as unknown and is supplied to reconciliation without another send", async t => {
+  const { database } = fixture(t);
+  const partial: ActionProviderReceipt = { provider: "gmail", externalId: "1a1476f0c469b515", url: "https://mail.google.com/mail/u/0/#all/1a1476f0c469b515", verified: false, detail: "Gmail accepted the request but did not preserve the custom message ID." };
+  let sends = 0;
+  let observed: unknown;
+  const store = actionsStore(database, dependencies({
+    execute: async () => { sends++; return partial; },
+    reconcile: async (_owner, _payload, _executionId, _connection, options) => { observed = options; return null; },
+  }));
+  const draft = await store.create("owner", email);
+  const approved = await store.approve("owner", draft.id, draft.revision);
+  const uncertain = await store.execute("owner", draft.id, approved.revision);
+  assert.equal(uncertain.status, "unknown");
+  assert.deepEqual(uncertain.receipt, partial);
+
+  const checked = await store.reconcile("owner", draft.id);
+  assert.equal(checked.status, "unknown");
+  assert.deepEqual(checked.receipt, partial);
+  assert.deepEqual(observed, { receipt: partial, notBefore: uncertain.executionStartedAt, manual: false });
+  assert.equal(sends, 1);
+});
+
+test("manual Gmail reconciliation is email-only, owner-scoped, and keeps the original execution window", async t => {
+  const { database } = fixture(t);
+  let clock = 10_000;
+  let sends = 0;
+  const observed: Array<{ receipt?: ActionProviderReceipt; notBefore?: number; manual?: boolean }> = [];
+  const store = actionsStore(database, dependencies({
+    now: () => clock,
+    execute: async () => { sends++; throw new Error("connection closed after send"); },
+    reconcile: async (_owner, _payload, _executionId, _connection, options) => { observed.push(options || {}); return null; },
+  }));
+  const draft = await store.create("owner", email);
+  const approved = await store.approve("owner", draft.id, draft.revision);
+  const uncertain = await store.execute("owner", draft.id, approved.revision);
+  assert.equal(uncertain.status, "unknown");
+  assert.equal(uncertain.executionStartedAt, 10_000);
+
+  const messageId = "1a1476f0c469b515";
+  await store.reconcile("owner", draft.id, messageId);
+  clock = 90_000;
+  await store.reconcile("owner", draft.id, messageId);
+  assert.equal(sends, 1);
+  assert.equal(observed.length, 2);
+  for (const options of observed) {
+    assert.equal(options.manual, true);
+    assert.equal(options.notBefore, 10_000);
+    assert.deepEqual(options.receipt, { provider: "gmail", externalId: messageId, url: `https://mail.google.com/mail/u/0/#all/${messageId}`, verified: false, detail: "Owner supplied message ID for read-only reconciliation." });
+  }
+  await assert.rejects(store.reconcile("owner", draft.id, "bad/id"), /exact Gmail message ID/i);
+  await assert.rejects(store.reconcile("other", draft.id, messageId), /not found/i);
+
+  const calendar: ActionPayload = { kind: "calendar", calendarId: "primary", title: "Review", start: "2026-10-20T09:00:00Z", end: "2026-10-20T10:00:00Z", timeZone: "UTC", description: "", location: "" };
+  const calendarDraft = await store.create("owner", calendar);
+  const calendarApproved = await store.approve("owner", calendarDraft.id, calendarDraft.revision);
+  const calendarUnknown = await store.execute("owner", calendarDraft.id, calendarApproved.revision);
+  assert.equal(calendarUnknown.status, "unknown");
+  await assert.rejects(store.reconcile("owner", calendarDraft.id, messageId), /exact Gmail message ID/i);
+  assert.equal(observed.length, 2, "invalid, cross-owner, and non-email manual IDs never reach the read-only provider check");
 });
 
 test("connection revision, source revision, and memory revision changes block execution before send", async t => {

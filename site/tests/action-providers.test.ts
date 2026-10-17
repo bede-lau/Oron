@@ -37,8 +37,7 @@ test("Gmail send uses RFC message, fixed host, one mutation, and verifies readba
     ];
     const raw = JSON.parse(String(calls[1].init.body)).raw;
     const decoded = decode(String(raw));
-    const msgId = decoded.match(/Message-ID: (.*)\r\n/)?.[1];
-    headers[0].value = msgId!;
+    headers[0].value = "<CAH4K3LfjgH1B8OgmcXYvS6bQ=hXLbNUR12LCqzfQ65T9+vYQ5Q@mail.gmail.com>";
     const body = decoded.split("\r\n\r\n").at(-1)!;
     return json({ id: "sent-1", payload: { headers, mimeType: "multipart/alternative", parts: [{ mimeType: "text/html", body: { data: encode("<p>ignored</p>") } }, { mimeType: "text/plain", body: { data: encode(body) } }] } });
   }, async calls => {
@@ -158,6 +157,49 @@ test("Gmail mutation timeout is unknown and does not retry", async () => {
       assert.ok(error instanceof ActionProviderError); assert.equal(error.outcome, "unknown"); assert.equal(error.status, 0); assert.equal(error.message.includes("secret"), false); return true;
     });
     assert.equal(calls, 2);
+  });
+});
+
+test("Gmail preserves the send ID when readback is uncertain and later reconciles by that ID", async () => {
+  const action: ActionPayload = { kind: "email", to: "person@example.com", subject: "Sent", body: "hello" };
+  let failReadback = true;
+  await withFetch((url, init) => {
+    if (url.pathname.endsWith("/profile")) return json({ emailAddress: "owner@example.com" });
+    if (url.pathname.endsWith("/send")) return json({ id: "known-sent-id" });
+    if (failReadback) throw new Error("temporary readback failure");
+    return json({ id: "known-sent-id", labelIds: ["SENT", "INBOX"], internalDate: "1760000000000", payload: { mimeType: "text/plain", headers: [
+      { name: "To", value: action.to }, { name: "From", value: "owner@example.com" }, { name: "Subject", value: action.subject },
+      { name: "Message-ID", value: "<rewritten-by-google@mail.gmail.com>" },
+    ], body: { data: encode(action.body) } } });
+  }, async calls => {
+    const partial = await executeProviderAction(action, { googleAccessToken: "token" }, "partial-send");
+    assert.equal(partial.externalId, "known-sent-id"); assert.equal(partial.verified, false);
+    failReadback = false;
+    const completed = await reconcileProviderAction(action, { googleAccessToken: "token" }, "partial-send", { receipt: partial });
+    assert.equal(completed?.externalId, "known-sent-id"); assert.equal(completed?.verified, true);
+    assert.equal(calls.filter(c => c.init.method === "POST").length, 1);
+  });
+});
+
+test("manual Gmail reconciliation requires matching payload, SENT label, and a bounded time window", async () => {
+  const action: ActionPayload = { kind: "email", to: "person@example.com", subject: "Manual", body: "note" };
+  const manualReceipt = { provider: "gmail", externalId: "manual-id-1", verified: false, url: "https://mail.google.com/mail/u/0/#all/manual-id-1", detail: "Owner supplied message ID for reconciliation." } as const;
+  const notBefore = 1_760_000_000_000;
+  let variant: "good" | "wrong-body" | "not-sent" | "late" = "good";
+  await withFetch(url => {
+    if (url.pathname.endsWith("/profile")) return json({ emailAddress: "owner@example.com" });
+    const body = variant === "wrong-body" ? "foreign content" : action.body;
+    const timestamp = variant === "late" ? notBefore + 5 * 60_001 : notBefore + 1000;
+    const labels = variant === "not-sent" ? ["INBOX"] : ["SENT"];
+    return json({ id: manualReceipt.externalId, labelIds: labels, internalDate: String(timestamp), payload: { mimeType: "text/plain", headers: [
+      { name: "To", value: action.to }, { name: "From", value: "owner@example.com" }, { name: "Subject", value: action.subject },
+    ], body: { data: encode(body) } } });
+  }, async () => {
+    const options = { receipt: manualReceipt, manual: true, notBefore };
+    assert.equal((await reconcileProviderAction(action, { googleAccessToken: "token" }, "legacy", options))?.verified, true);
+    variant = "wrong-body"; assert.equal(await reconcileProviderAction(action, { googleAccessToken: "token" }, "legacy", options), null);
+    variant = "not-sent"; assert.equal(await reconcileProviderAction(action, { googleAccessToken: "token" }, "legacy", options), null);
+    variant = "late"; assert.equal(await reconcileProviderAction(action, { googleAccessToken: "token" }, "legacy", options), null);
   });
 });
 

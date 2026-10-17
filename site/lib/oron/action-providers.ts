@@ -91,6 +91,27 @@ function gmailPlainText(partInput: unknown): string | undefined {
   return undefined;
 }
 function normalizeNewlines(value: string): string { return value.replace(/\r\n?/g, "\n"); }
+function decodeHeaderSubject(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/=\?([^?]+)\?([bq])\?([^?]*)\?=/gi, (_all, charset: string, encoding: string, data: string) => {
+    try {
+      let bytes: Uint8Array;
+      if (encoding.toLowerCase() === "b") {
+        const binary = atob(data);
+        bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+      } else {
+        const binary = data.replace(/_/g, " ").replace(/=([\da-f]{2})/gi, (_match: string, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+        bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+      }
+      return new TextDecoder(charset, { fatal: false }).decode(bytes);
+    } catch { return _all; }
+  }).replace(/\r?\n[\t ]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function normalizedAddress(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const angle = value.match(/<([^<>]+)>/);
+  return (angle?.[1] ?? value).trim().toLowerCase();
+}
 function encodeSubject(value: string): string {
   const clean = value.replace(/[\r\n]/g, " ");
   if (/^[\x20-\x7e]*$/.test(clean)) return clean;
@@ -200,11 +221,25 @@ async function gmail(action: EmailAction, token: string, executionId: string): P
   const send = await request("gmail", new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/send"), token, { method: "POST", body: JSON.stringify({ raw: base64url(raw) }) }, true);
   const id = typeof send.id === "string" ? send.id : "";
   if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new ActionProviderError(502, "unknown", "Gmail accepted the request without returning a verifiable message identifier.");
-  const verified = await uncertainReadback(request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=full`), token), "Gmail may have sent the message, but its contents could not be confirmed.");
-  const headers = Array.isArray(object(verified.payload).headers) ? object(verified.payload).headers as Json[] : [];
+  const url = `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`;
+  const pending = "Gmail sent the message, but its contents could not be confirmed yet.";
+  try {
+    const verified = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=full`), token);
+    const matches = gmailPayloadMatches(action, profile.emailAddress, verified);
+    return receipt("gmail", id, url, matches ? "Email sent and verified in Gmail." : pending, matches);
+  } catch {
+    return receipt("gmail", id, url, pending, false);
+  }
+}
+
+function gmailPayloadMatches(action: EmailAction, sender: string, message: Json): boolean {
+  const headers = Array.isArray(object(message.payload).headers) ? object(message.payload).headers as Json[] : [];
   const header = (name: string) => headers.find(h => String(h.name).toLowerCase() === name.toLowerCase())?.value;
-  if (header("Message-ID") !== messageId || header("To") !== action.to || header("From") !== profile.emailAddress || header("Subject") !== action.subject || normalizeNewlines(gmailPlainText(verified.payload) ?? "\u0000") !== normalizeNewlines(action.body)) throw new ActionProviderError(502, "unknown", "Gmail sent a message, but its contents could not be verified.");
-  return receipt("gmail", id, `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`, "Email sent and verified in Gmail.");
+  return normalizedAddress(header("To")) === normalizedAddress(action.to)
+    && normalizedAddress(header("From")) === normalizedAddress(sender)
+    && decodeHeaderSubject(header("Subject")) === decodeHeaderSubject(action.subject)
+    && gmailPlainText(message.payload) !== undefined
+    && normalizeNewlines(gmailPlainText(message.payload) ?? "") === normalizeNewlines(action.body);
 }
 
 async function calendar(action: CalendarAction, token: string, executionId: string): Promise<ActionProviderReceipt> {
@@ -262,19 +297,41 @@ export async function executeProviderAction(action: ActionPayload, credentials: 
   return notion(action, token, executionId);
 }
 
-export async function reconcileProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string): Promise<ActionProviderReceipt | null> {
+export type ReconcileProviderOptions = { receipt?: ActionProviderReceipt; notBefore?: number; manual?: boolean };
+export async function reconcileProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string, options: ReconcileProviderOptions = {}): Promise<ActionProviderReceipt | null> {
   const { provider, token } = tokenFor(action, credentials);
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
   if (action.kind === "email") {
-    const id = `<oron.${await digest(executionId)}@oron.local>`;
-    const list = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(`rfc822msgid:${id}`)}&maxResults=2`), token);
-    const message = Array.isArray(list.messages) ? list.messages[0] as Json | undefined : undefined;
-    if (typeof message?.id !== "string") return null;
-    const detail = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(message.id)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=To&metadataHeaders=Subject`), token);
-    const headers = Array.isArray(object(detail.payload).headers) ? object(detail.payload).headers as Json[] : [];
-    const get = (name: string) => headers.find(h => String(h.name).toLowerCase() === name.toLowerCase())?.value;
-    const full = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(message.id)}?format=full`), token);
-    return get("Message-ID") === id && get("To") === action.to && get("Subject") === action.subject && gmailPlainText(full.payload) === action.body ? receipt("gmail", message.id, `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(message.id)}`, "Email found and verified in Gmail.") : null;
+    const profile = await request("gmail", new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"), token);
+    if (typeof profile.emailAddress !== "string") return null;
+    const readById = async (id: string, manual = false): Promise<ActionProviderReceipt | null> => {
+      if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) return null;
+      let message: Json;
+      try { message = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=full`), token); }
+      catch (error) { if (error instanceof ActionProviderError && error.status === 404) return null; throw error; }
+      if (message.id !== id || !gmailPayloadMatches(action, profile.emailAddress as string, message)) return null;
+      if (manual) {
+        const notBefore = options.notBefore;
+        const timestamp = Number(message.internalDate);
+        const labels = Array.isArray(message.labelIds) ? message.labelIds : [];
+        if (!Number.isFinite(notBefore) || !Number.isFinite(timestamp) || !labels.includes("SENT") || timestamp < notBefore! || timestamp > notBefore! + 5 * 60_000) return null;
+      }
+      return receipt("gmail", id, `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`, "Email found and verified in Gmail.");
+    };
+    if (options.receipt) {
+      if (options.receipt.provider !== "gmail") throw new ActionProviderError(400, "failed", "The stored receipt does not belong to Gmail.");
+      if (options.manual && !Number.isFinite(options.notBefore)) throw new ActionProviderError(400, "failed", "Manual Gmail reconciliation requires an execution time window.");
+      return readById(options.receipt.externalId, options.manual === true);
+    }
+    if (options.manual) throw new ActionProviderError(400, "failed", "Manual Gmail reconciliation requires a selected message ID.");
+    const rfcId = `<oron.${await digest(executionId)}@oron.local>`;
+    const list = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(`rfc822msgid:${rfcId}`)}&maxResults=2`), token);
+    for (const message of Array.isArray(list.messages) ? list.messages as Json[] : []) {
+      if (typeof message.id !== "string") continue;
+      const match = await readById(message.id);
+      if (match) return match;
+    }
+    return null;
   }
   if (action.kind === "calendar") {
     const id = `a${(await digest(executionId)).slice(0, 40)}`;
