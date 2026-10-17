@@ -36,6 +36,24 @@ export function synthesisReasoning(model: string, tier: 'fast' | 'standard' | 'r
   return { reasoning: { effort: tier === 'fast' ? 'low' : tier === 'reasoning' ? 'high' : 'medium' } };
 }
 
+/** Opt into Fast only for explicitly configured direct GPT-6 Luna/Sol requests. */
+export function directSourceServiceTier(model: string, configured: string | undefined, isDirect: boolean) {
+  if (configured !== undefined && configured !== '' && configured !== 'default' && configured !== 'fast') {
+    throw new TypeError('Unsupported direct source service tier.');
+  }
+  if (configured !== 'fast' || !isDirect || !/^gpt-6-(?:luna|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model)) return {};
+  return { service_tier: 'fast' as const };
+}
+
+/** Numeric-only telemetry for opt-in Fast requests and the tier actually used. */
+export function modelServiceTierCounters(fastRequested: boolean, result: unknown) {
+  const serviceTier = result && typeof result === 'object' ? (result as Record<string, unknown>).service_tier : undefined;
+  return {
+    fastTierRequested: fastRequested ? 1 : 0,
+    fastTierServed: serviceTier === 'fast' || serviceTier === 'priority' ? 1 : 0,
+  };
+}
+
 export type ModelUsageCounters = Partial<Record<'inputTokens' | 'outputTokens' | 'cachedInputTokens' | 'cacheWriteTokens' | 'reasoningTokens', number>>;
 
 export function modelUsageCounters(value: unknown): ModelUsageCounters {

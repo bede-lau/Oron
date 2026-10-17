@@ -83,3 +83,29 @@ test('a verified public-only reply preserves its re-read mailbox pointers for th
  const unscoped=turns.map(turn=>({...turn,sourceIds:['other']}));unscoped[0].sourceIds=['mailbox'];
  assert.deepEqual(resolveTaskPlan({latestUserMessage:'Which model?',recentTurns:unscoped}).sourceStrategy.messageAnchorIds,[]);
 });
+
+test('a fresh Gmail factual negation never becomes a source exclusion',()=>{
+ const question='From my Gmail, use the email with subject "Real-Time Video Agents Hack (Oct 17) - Location & Details", sent on 16 October 2026. Which types of ID are not accepted? Under 35 words with the exact email source.';
+ const plan=resolveTaskPlan({latestUserMessage:question});
+ assert.deepEqual(plan.corrections,[]);assert.ok(plan.topic.includes('accepted'));assert.equal(plan.inheritedContext,false);
+ for(const text of ['From my Gmail, which tickets are not valid?','From my Gmail, what items are not allowed?','From my Gmail, which documents are not required?','Not accepted, the list mentions passports.','Not vaccinated, the attendee cannot enter.','Not vaccinated, the attendee cannot enter the event.'])assert.deepEqual(resolveTaskPlan({latestUserMessage:text}).corrections,[],text);
+});
+
+test('explicit source corrections still exclude only the rejected label',()=>{
+ for(const text of ['Not robotics, the NVIDIA one.','Not robotics, use the NVIDIA email.']){
+  const plan=resolveTaskPlan({latestUserMessage:text,recentTurns:[{role:'user',content:'Read my robotics event email.',sourceIds:['mailbox']}]});
+  assert.deepEqual(plan.corrections,['robotics']);assert.ok(!plan.topic.includes('robotics'));assert.equal(plan.sourceStrategy.mode,'requery');
+ }
+ const quoted=resolveTaskPlan({latestUserMessage:'From my Gmail, find the email with subject "Not robotics, the NVIDIA one". What does it say?'});
+ assert.deepEqual(quoted.corrections,[]);
+});
+
+test('a negative factual follow-up retains the exact previously cited message',()=>{
+ const turns=[{role:'user' as const,content:'Read my event email.',sourceIds:['mailbox']},{role:'assistant' as const,content:JSON.stringify({summary:'Event details.',sources:[{url:'https://mail.google.com/mail/u/0/#all/event-17'}]}),sourceIds:['mailbox']}];
+ const plan=resolveTaskPlan({latestUserMessage:'In that email, which types of ID are not accepted?',recentTurns:turns});
+ assert.deepEqual(plan.corrections,[]);assert.deepEqual(plan.sourceStrategy.messageAnchorIds,['event-17']);
+});
+
+test('a negative factual clause containing a source noun is not a replacement instruction',()=>{
+ for(const message of ['From my Gmail. Not vaccinated, the attendee missed the event. What policy applies?','From my Gmail. Not vaccinated, the attendee cannot enter. Which policy applies?'])assert.deepEqual(resolveTaskPlan({latestUserMessage:message}).corrections,[]);
+});
