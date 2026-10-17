@@ -37,4 +37,4 @@ async function credentials(owner:string,payload:ActionPayload,approved:ActionCon
  return {googleAccessToken:actualGoogleToken,notionToken:payload.kind==='notion'?await unseal(s.notionToken,owner):undefined};
 }
 
-export function ownerActions(){return actionsStore(db(),{connection,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id)});}
+export function ownerActions(){return actionsStore(db(),{connection,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c,options)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id,options)});}
