@@ -512,3 +512,21 @@ test('PA-16 a failed fresh configuration read never uses a prior cross-conversat
  assert.doesNotMatch(payloads.at(-1)||'',new RegExp(oldId.replace('/','\\/')));
  assert.equal(fresh.completion.status,'incomplete');
 });
+
+test('PA-17 a read-only email/config question cannot enter external action preparation',async t=>{
+ const {insert,sqlite}=fixture(t);insert('conversation','conversation',{title:'Read intent',preview:'',messageCount:0});
+ const prompt='From my Gmail, use the email with subject "Real-Time Video Agents Hack (Oct 17) - Location & Details", sent on 16 October 2026. Follow its preparation links and name the configured NVIDIA reasoning and embedding model IDs. Cite the email and exact config file. Under 90 words.';
+ let modelCalls=0;
+ globalThis.fetch=(async(url,init)=>{assert.equal(String(url),'https://api.openai.com/v1/responses');const body=JSON.parse(String(init?.body));assert.notEqual(body.tool_choice?.name,'prepare_external_action');modelCalls++;return model({...emptyReply,summary:'The selected source scope contains no event evidence.'});}) as typeof fetch;
+ const result=await ask('owner',prompt,false,[],'conversation');
+ assert.equal(modelCalls,1);assert.deepEqual(result.actionIds,[]);assert.equal(result.reply.summary,'The selected source scope contains no event evidence.');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ assert.notEqual(result.completion.status,'approval_required');
+});
+
+test('PA-18 semantic read-only tool result preserves the answer rather than inventing an action clarification',async t=>{
+ const {insert,sqlite}=fixture(t);insert('conversation','conversation',{title:'Ambiguous read',preview:'',messageCount:0});let calls=0;
+ globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));if(body.tool_choice?.name==='prepare_external_action')return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({requestedAction:false,kind:null,clarification:null})}]});return model({...emptyReply,summary:'Here is the requested explanation in this chat.'});}) as typeof fetch;
+ const result=await ask('owner','Send the email to me in this chat as an explanation, without sending an external email.',false,[],'conversation');
+ assert.equal(calls,2);assert.equal(result.reply.summary,'Here is the requested explanation in this chat.');assert.equal(result.reply.followUp,null);assert.deepEqual(result.actionIds,[]);assert.equal(result.completion.status,'incomplete');assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+});

@@ -131,7 +131,6 @@ export default function Drafts({
   };
   return (
     <section className="page drafts-page">
-      <ActionCenter onNotice={onNotice} />
       <header className="page-header">
         <div>
           <p className="eyebrow">Review before you act</p>
@@ -145,6 +144,7 @@ export default function Drafts({
           <Plus size={16} aria-hidden="true" /> Enter fields manually
         </Button>
       <PageIllustration page="drafts" /></header>
+      <ActionCenter onNotice={onNotice} />
       {creating && (
         <Card className="p-5 gap-4"><Form className=" flex flex-col gap-4" onSubmit={create}>
           <div className="form-head">
