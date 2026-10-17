@@ -118,7 +118,7 @@ function safeReceiptUrl(value: unknown, allowedHost: string, fallback: string): 
   if (typeof value !== "string") return fallback;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === allowedHost && !url.port && !url.username && !url.password ? url.href : fallback;
+    return url.protocol === "https:" && (url.hostname === allowedHost || allowedHost === "calendar.google.com" && url.hostname === "www.google.com" && url.pathname === "/calendar/event") && !url.port && !url.username && !url.password ? url.href : fallback;
   } catch { return fallback; }
 }
 async function digest(text: string): Promise<string> {

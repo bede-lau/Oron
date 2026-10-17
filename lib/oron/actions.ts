@@ -1,7 +1,7 @@
 import {db,settings,unseal} from './store';
 import {googleToken} from './google';
 import {actionsStore,actionHash,ActionError,type ActionConnection} from './actions-store';
-import {executeProviderAction,reconcileProviderAction,inspectNotionActionTarget} from './action-providers';
+import {executeProviderAction,reconcileProviderAction,inspectNotionActionTarget,ActionProviderError} from './action-providers';
 import type {ActionCapabilities,ActionPayload} from './action-types';
 export {ActionError};
 const sendScope='https://www.googleapis.com/auth/gmail.send',calendarScope='https://www.googleapis.com/auth/calendar.events';
@@ -32,7 +32,9 @@ async function credentials(owner:string,payload:ActionPayload,approved:ActionCon
  const s=await settings(owner);
  const fingerprint=payload.kind==='notion'?await actionHash(s.notionToken):await actionHash({identity:s.googleConnectionId||s.googleRefreshToken||s.googleAccessToken,scopes:s.googleScopes});
  if(fingerprint!==approved.fingerprint)throw new ActionError(409,'The provider connection changed after approval.');
- return {googleAccessToken:googleAccessToken?await unseal(s.googleAccessToken,owner):undefined,notionToken:payload.kind==='notion'?await unseal(s.notionToken,owner):undefined};
+ const actualGoogleToken=googleAccessToken?await unseal(s.googleAccessToken,owner):undefined;
+ if(actualGoogleToken){const r=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile',{headers:{Authorization:`Bearer ${actualGoogleToken}`},redirect:'manual',signal:AbortSignal.timeout(10000)});if(!r.ok)throw new ActionError(409,'The Google sending account could not be verified.');const profile=await r.json() as {emailAddress?:unknown};if(profile.emailAddress!==approved.target?.id)throw new ActionError(409,'The Google account differs from the approved account.');}
+ return {googleAccessToken:actualGoogleToken,notionToken:payload.kind==='notion'?await unseal(s.notionToken,owner):undefined};
 }
 
-export function ownerActions(){return actionsStore(db(),{connection,execute:async(owner,payload,id,c)=>executeProviderAction(payload,await credentials(owner,payload,c),id),reconcile:async(owner,payload,id,c)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id)});}
+export function ownerActions(){return actionsStore(db(),{connection,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id)});}

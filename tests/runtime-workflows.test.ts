@@ -402,3 +402,21 @@ test('a refresh racing disconnect cannot restore removed Google credentials',asy
   assert.equal(saved.googleConnectionId,undefined);
  }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;fake.close();}
 });
+
+test('Google reauthorization without a returned refresh token never retains a prior account refresh credential',async()=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('d'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';runtimeEnv.SITE_ORIGIN='https://oron.example';
+ try{
+  await saveSettings(owner,{...(JSON.parse((await keyGet('settings:'+owner))||'{}')),googleAccessToken:await seal('account-a-access',owner),googleRefreshToken:await seal('account-a-refresh',owner),googleExpires:1,googleConnectionId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'});
+  const started=await googleStart(owner,'https://untrusted.example','actions');
+  globalThis.fetch=(async(input,init)=>{
+   assert.equal(new URL(String(input)).href,'https://oauth2.googleapis.com/token');assert.equal(init?.redirect,'manual');
+   return Response.json({access_token:'account-b-access',expires_in:3600,scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events'});
+  }) as typeof fetch;
+  await googleCallback(owner,new URL(`https://oron.example/api/google/callback?state=${encodeURIComponent(new URL(started.url).searchParams.get('state')!)}&code=account-b-code`));
+  const saved=JSON.parse((await keyGet('settings:'+owner))||'{}');
+  assert.equal(await unseal(saved.googleAccessToken,owner),'account-b-access');
+  assert.equal(saved.googleRefreshToken,undefined);
+  assert.notEqual(saved.googleConnectionId,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+ }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();}
+});

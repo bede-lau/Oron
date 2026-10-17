@@ -278,3 +278,31 @@ test("execution rechecks the approved Google account target before provider muta
   await assert.rejects(store.execute("owner", draft.id, approved.revision), /connected account changed/i);
   assert.equal(sends, 0);
 });
+
+test("reconciliation can record a verified receipt after context revocation through a same-account reconnection", async t => {
+  const { database, insert, setConnection, sqlite } = fixture(t);
+  let revision = "1";
+  let sends = 0;
+  let reads = 0;
+  const account = { id: "primary@example.test", title: "primary@example.test", url: "https://mail.google.com/", type: "account" as const };
+  const store = actionsStore(database, dependencies({
+    connection: async () => ({ fingerprint: `google-connection-${revision}`, guards: [{ path: "$.actionConnectionRevision", value: revision }], target: account }),
+    execute: async () => { sends++; throw new Error("connection closed after send"); },
+    reconcile: async () => { reads++; return receipt; },
+  }));
+  insert("source", "source", { status: "ready", accessStatus: "available", revision: 1 });
+  const draft = await store.create("owner", email, { sourceRevisions: [{ id: "source", revision: 1 }] });
+  const inspected = await store.inspect("owner", draft.id, draft.revision);
+  const approved = await store.approve("owner", draft.id, inspected.revision);
+  const uncertain = await store.execute("owner", draft.id, approved.revision);
+  assert.equal(uncertain.status, "unknown");
+
+  sqlite.prepare("UPDATE records SET data=json_set(data, '$.status', 'revoked') WHERE id='source'").run();
+  revision = "2";
+  setConnection(revision);
+  const recovered = await store.reconcile("owner", draft.id);
+  assert.equal(recovered.status, "succeeded");
+  assert.deepEqual(recovered.receipt, receipt);
+  assert.equal(sends, 1);
+  assert.equal(reads, 1);
+});
