@@ -94,5 +94,5 @@ export function buildDirectSourceReply(message:string,context:DirectSourceEviden
   if(prose.some(text=>/https?:\/\//i.test(text)))throw new TypeError('Direct source reply must not contain URLs in prose');
   return reply;
  };
- return {provider,instructions,input,schema,maxOutputTokens:900,normalize};
+ return {provider,instructions:instructions+' Put short direct answers in the summary. Use sections only when needed to include all requested facts. Follow the requested word or sentence limit. Do not repeat a supporting quotation or a source heading in the prose; sourceRefs provides the citations.',input,schema,maxOutputTokens:900,normalize};
 }
