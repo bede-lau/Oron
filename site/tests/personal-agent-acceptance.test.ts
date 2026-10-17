@@ -44,7 +44,9 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  environment.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
  const objects=new Map<string,Uint8Array>();
  environment.BUCKET={put:async(key:string,bytes:Uint8Array)=>{objects.set(key,Uint8Array.from(bytes));},get:async(key:string)=>{const bytes=objects.get(key);return bytes?{arrayBuffer:async()=>Uint8Array.from(bytes).buffer}:null;},delete:async(keys:string|string[])=>{for(const key of Array.isArray(keys)?keys:[keys])objects.delete(key);},list:async({prefix}:{prefix:string})=>({objects:[...objects.keys()].filter(key=>key.startsWith(prefix)).map(key=>({key})),truncated:false})};
- const insert=(id:string,kind:string,data:unknown)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run(id,'owner',kind,JSON.stringify(data));
+ // Synthetic indexed sources in these scenarios have a complete identity index.
+ // Individual loader tests exercise incomplete and unknown index generations.
+ const insert=(id:string,kind:string,data:unknown)=>{const item=data as Data;const value=kind==='source'&&item.docSyncToken&&item.indexTruncated===undefined?{...item,indexTruncated:false}:data;return sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run(id,'owner',kind,JSON.stringify(value));};
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
  return {sqlite,insert,objects};
 }
@@ -596,7 +598,7 @@ test('PA-25 a named document stays scoped when the standard route declines compa
 
 test('PA-26 Telegram may defer learning only after the validated answer is durable; forgetting still wins',async t=>{
  for(const forget of [false,true])await t.test(forget?'forgotten before log':'log completes',async sub=>{
-  const {insert,sqlite}=fixture(sub);insert('notion-source','source',{provider:'notion',title:'Cedar Notes',content:'Cedar checkpoint is violet-482.',url:'https://example.test/cedar',status:'ready',revision:1});insert('conversation','conversation',{title:'Background',messageCount:0});
+  const {insert,sqlite}=fixture(sub);insert('notion-source','source',{provider:'notion',title:'Cedar Notes',content:'Cedar checkpoint is violet-482.',url:'https://example.test/cedar',status:'ready',revision:1,indexTruncated:false});insert('conversation','conversation',{title:'Background',messageCount:0});
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});const prepare=environment.DB.prepare;
   environment.DB.prepare=(sql:string)=>{const wrap=(statement:Statement,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>wrap(statement.bind(...bound),bound),first:async()=>{if(values[1]==='task-capture')await gate;return statement.first();},all:()=>statement.all(),run:()=>statement.run()});return wrap(prepare(sql));};
   globalThis.fetch=(async()=>model({summary:'The saved checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null})) as typeof fetch;
@@ -643,4 +645,42 @@ test('PA-29 standalone Notion fact resets prior Gmail scope and never searches m
   globalThis.fetch=(async(url,init)=>{assert.equal(new URL(String(url)).hostname,'api.openai.com','no Google call is authorised by this standalone Notion question');calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');assert.doesNotMatch(JSON.stringify(body.input),/old-mail/);return model({summary:question.startsWith('in')?'Run bench start from frappe-bench.':'cedar@example.test',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
   const result=await ask('owner','From my Notion page Cedar Notes, '+question+' Under 30 words with the exact page source.',false,undefined,'conversation');assert.equal(calls,1);assert.deepEqual(result.reply.sources,[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]);
  });
+});
+
+
+test('PA-30 a named page keeps its complete bounded body for two facts far apart',async t=>{
+ const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Notebook',status:'ready',revision:1,docSyncToken:'nonce'});
+ const content='Server command: bench start. Run it from frappe-bench.\n'+'Unrelated saved reference material. '.repeat(700)+'\nEnvironment command: refreshenv.';
+ assert.ok(content.length>6000&&content.length<60000);
+ insert('cedar-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content,capturedAt:1792000000000,contentTruncated:false});
+ insert('conversation','conversation',{title:'Full named body',messageCount:0});let calls=0;
+ globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');const evidence=JSON.parse(body.input[0].content);assert.equal(evidence.sources.length,1);assert.equal(evidence.sources[0].content,content,'both far-apart facts must reach the same model call');assert.equal(evidence.sources[0].partial,false);return model({summary:'Run bench start from frappe-bench; use refreshenv to refresh environment variables.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
+ const result=await ask('owner','From my Notion page Cedar Notes, which commands are listed for starting the server and refreshing environment variables? Under 30 words with the exact page source.',false,undefined,'conversation');assert.equal(calls,1);assert.match(result.reply.summary,/bench start.*refreshenv/);assert.deepEqual(result.reply.sources,[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]);assert.equal(result.completion.status,'evidence_ready');
+});
+
+
+test('PA-31 named page synthesis preserves differently titled sections of the same canonical page',async t=>{
+ const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Notebook',status:'ready',revision:1,docSyncToken:'nonce'});
+ for(const [id,title,content] of [['main','Cedar Notes','Environment command: refreshenv.'],['appendix','Server appendix','Server command: bench start.']])insert(id,'source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title,url:'https://www.notion.so/cedar-notes',content,capturedAt:1792000000000,contentTruncated:false});
+ insert('conversation','conversation',{title:'Full named page',messageCount:0});
+ globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');const evidence=JSON.parse(body.input[0].content);assert.equal(evidence.sources.length,2);assert.match(JSON.stringify(evidence.sources),/refreshenv/);assert.match(JSON.stringify(evidence.sources),/bench start/);return model({summary:'Start with bench start; refresh variables with refreshenv.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
+ const result=await ask('owner','From my Notion page Cedar Notes, which commands start the server and refresh variables? Cite the exact source.',false,undefined,'conversation');assert.equal(result.completion.status,'evidence_ready');assert.equal(result.reply.sources[0].url,'https://www.notion.so/cedar-notes');
+});
+
+
+test('PA-32 input bounding marks remaining parts of a named page partial',async t=>{
+ const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Notebook',status:'ready',revision:1,docSyncToken:'nonce'});
+ for(let index=0;index<9;index++)insert('chunk-'+index,'source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:index?'Section '+index:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Cedar reference material. '.repeat(340),capturedAt:1792000000000,contentTruncated:false});
+ insert('conversation','conversation',{title:'Bounded parts',messageCount:0});
+ globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const reference=JSON.parse(body.input[0].content);assert.ok(reference.sources.length>0&&reference.sources.length<9);for(const source of reference.sources){assert.equal(source.partial,true);assert.match(source.freshness,/other parts.*omitted/);}assert.ok(JSON.stringify(body.input).length<=64000);return model({...emptyReply,summary:'The supplied capture is partial.',sources:[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]});}) as typeof fetch;
+ const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/partial/);assert.equal(result.reply.sources[0].url,'https://www.notion.so/cedar-notes');
+});
+
+
+test('PA-33 an entirely omitted named document reports the input limit, never absence of a fact',async t=>{
+ const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Notebook',status:'ready',revision:1,docSyncToken:'nonce'});
+ insert('large-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Cedar deadline: 30 October. '+('\\'.repeat(40000)),capturedAt:1792000000000,contentTruncated:false});
+ insert('conversation','conversation',{title:'Budget omission',messageCount:0});
+ globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');assert.deepEqual(JSON.parse(body.input[0].content).sources,[]);return model({...emptyReply,summary:'The deadline is not specified.',sources:[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]});}) as typeof fetch;
+ const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/exceeds.*input limit/);assert.doesNotMatch(result.reply.summary,/not specified/);assert.deepEqual(result.reply.sources,[]);
 });

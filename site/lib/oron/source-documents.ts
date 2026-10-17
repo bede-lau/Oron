@@ -1,7 +1,9 @@
 import {db,type Data,type RecordItem} from './store';
 import {HttpError} from './auth';
 import type {SourceDocument} from './providers';
-import {knowledgeQueryTerms} from './knowledge';
+import {isSourceEligible,knowledgeQueryTerms} from './knowledge';
+import {directSourceTitleKey,isCanonicalDirectSourceUrl} from './direct-source-identity';
+import type {DirectSourceProvider} from './direct-source-reply';
 
 const MAX_DOCUMENTS=200;
 const MAX_DOCUMENT_CHARS=60_000;
@@ -78,6 +80,22 @@ export async function indexSourceDocuments(input:{owner:string;source:RecordItem
 }
 
 function escapedLike(term:string){return `%${term.replace(/[\\%_]/g,match=>`\\${match}`)}%`;}
+type DocumentRow={id:string;data:string;updated_at:number;parent_data:string};
+const DOCUMENT_JOIN="FROM records document JOIN records parent ON parent.owner=document.owner AND parent.kind='source' AND parent.id=json_extract(document.data,'$.sourceId') WHERE document.owner=? AND document.kind='source-document'";
+const PARENT_GUARDS="AND COALESCE(json_extract(parent.data,'$.status'),'') IN ('ready','stale') AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_type(parent.data,'$.expiresAt') IS NULL OR json_type(parent.data,'$.expiresAt')='null' OR (json_type(parent.data,'$.expiresAt') IN ('integer','real') AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?) OR (json_type(parent.data,'$.expiresAt')='text' AND ((length(json_extract(parent.data,'$.expiresAt'))>=20 AND json_extract(parent.data,'$.expiresAt')>?) OR (length(json_extract(parent.data,'$.expiresAt'))<20 AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?))))";
+const DOCUMENT_GUARDS=`${PARENT_GUARDS} AND COALESCE(json_extract(parent.data,'$.revision'),-1)=COALESCE(json_extract(document.data,'$.parentRevision'),-2) AND COALESCE(json_extract(parent.data,'$.docSyncToken'),'')=COALESCE(json_extract(document.data,'$.syncToken'),'')`;
+function expiryBindings():[number,string,number]{const now=Date.now();return [now,new Date(now).toISOString(),now];}
+function isExpired(parentData:string){
+ const expiresAt=(JSON.parse(parentData) as Data).expiresAt;
+ const expiry=typeof expiresAt==='number'?expiresAt:typeof expiresAt==='string'?(Date.parse(expiresAt)||Number(expiresAt)):Infinity;
+ return Number.isFinite(expiry)&&expiry<=Date.now();
+}
+function loadedDocument(row:DocumentRow):LoadedSourceDocument{
+ const item=JSON.parse(row.data) as Data;const content=cleanContent(item.content);
+ const clipped=String(item.content??'').length>content.length;
+ const hasPartial=typeof item.partial==='boolean'||typeof item.contentTruncated==='boolean'||clipped;
+ return {id:row.id,title:cleanTitle(item.title),url:cleanUrl(item.url),content,sourceId:String(item.sourceId),parentRevision:Number(item.parentRevision),updatedAt:row.updated_at,capturedAt:typeof item.capturedAt==='string'||typeof item.capturedAt==='number'?item.capturedAt:undefined,partial:hasPartial?item.partial===true||item.contentTruncated===true||clipped:undefined,provider:typeof item.provider==='string'?item.provider:undefined};
+}
 
 /**
  * Loads only documents whose parent source is still owned, selected, eligible,
@@ -88,26 +106,80 @@ export async function loadSourceDocuments(owner:string,sources:RecordItem[],quer
  if(!eligible.length)return [];
  const ids=eligible.map(source=>source.id);const terms=knowledgeQueryTerms(query).filter(term=>term.length<=80).slice(0,8);
  const matches=terms.length?` AND (${terms.map(()=>"(lower(json_extract(document.data,'$.title')) LIKE ? ESCAPE '\\' OR lower(json_extract(document.data,'$.content')) LIKE ? ESCAPE '\\')").join(' OR ')})`:'';
- const reads:Promise<{results?:{id:string;data:string;updated_at:number;parent_data:string}[]}>[]=[];
+ const reads:Promise<{results?:DocumentRow[]}>[]=[];
  // D1's binding ceiling is intentionally kept below 100 even with query terms.
  for(let start=0;start<ids.length;start+=70){
   const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
-  const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data FROM records document JOIN records parent ON parent.owner=document.owner AND parent.kind='source' AND parent.id=json_extract(document.data,'$.sourceId') WHERE document.owner=? AND document.kind='source-document' AND parent.id IN (${placeholders}) AND COALESCE(json_extract(parent.data,'$.status'),'') IN ('ready','stale') AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_type(parent.data,'$.expiresAt') IS NULL OR json_type(parent.data,'$.expiresAt')='null' OR (json_type(parent.data,'$.expiresAt') IN ('integer','real') AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?) OR (json_type(parent.data,'$.expiresAt')='text' AND ((length(json_extract(parent.data,'$.expiresAt'))>=20 AND json_extract(parent.data,'$.expiresAt')>?) OR (length(json_extract(parent.data,'$.expiresAt'))<20 AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?)))) AND COALESCE(json_extract(parent.data,'$.revision'),-1)=COALESCE(json_extract(document.data,'$.parentRevision'),-2) AND COALESCE(json_extract(parent.data,'$.docSyncToken'),'')=COALESCE(json_extract(document.data,'$.syncToken'),'')${matches} ORDER BY document.updated_at DESC LIMIT ?`;
-  const now=Date.now();const values:(string|number)[]=[owner,...group,now,new Date(now).toISOString(),now];for(const term of terms){const pattern=escapedLike(term);values.push(pattern,pattern);}values.push(MATCH_LIMIT);
-  reads.push(db().prepare(sql).bind(...values).all<{id:string;data:string;updated_at:number;parent_data:string}>());
+  const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS}${matches} ORDER BY document.updated_at DESC LIMIT ?`;
+  const values:(string|number)[]=[owner,...group,...expiryBindings()];for(const term of terms){const pattern=escapedLike(term);values.push(pattern,pattern);}values.push(MATCH_LIMIT);
+  reads.push(db().prepare(sql).bind(...values).all<DocumentRow>());
  }
  const rows=(await Promise.all(reads)).flatMap(result=>result.results??[]);
  rows.sort((a,b)=>b.updated_at-a.updated_at);
  let size=0;const output:LoadedSourceDocument[]=[];
  for(const row of rows.slice(0,MATCH_LIMIT)){
-  const parent=JSON.parse(row.parent_data) as Data;const expiresAt=parent.expiresAt;
-  const expiry=typeof expiresAt==='number'?expiresAt:typeof expiresAt==='string'?(Date.parse(expiresAt)||Number(expiresAt)):Infinity;
-  if(Number.isFinite(expiry)&&expiry<=Date.now())continue;
-  const item=JSON.parse(row.data) as Data;const content=cleanContent(item.content);
-  if(size+content.length>MATCH_BYTES)break;size+=content.length;
-  const clipped=String(item.content??'').length>content.length;
-  const hasPartial=typeof item.partial==='boolean'||typeof item.contentTruncated==='boolean'||clipped;
-  output.push({id:row.id,title:cleanTitle(item.title),url:cleanUrl(item.url),content,sourceId:String(item.sourceId),parentRevision:Number(item.parentRevision),updatedAt:row.updated_at,capturedAt:typeof item.capturedAt==='string'||typeof item.capturedAt==='number'?item.capturedAt:undefined,partial:hasPartial?item.partial===true||item.contentTruncated===true||clipped:undefined,provider:typeof item.provider==='string'?item.provider:undefined});
+  if(isExpired(row.parent_data))continue;
+  const item=loadedDocument(row);
+  if(size+item.content.length>MATCH_BYTES)break;size+=item.content.length;
+  output.push(item);
  }
  return output;
+}
+
+/** Resolve identity across guarded metadata before loading any named artifact bodies. */
+export async function loadNamedSourceDocuments(owner:string,sources:RecordItem[],request:{provider:DirectSourceProvider;artifactName:string}):Promise<{status:'resolved'|'missing'|'ambiguous'|'bounded';documents:LoadedSourceDocument[]}>{
+ const empty=(status:'missing'|'ambiguous'|'bounded')=>({status,documents:[]});
+ const title=directSourceTitleKey(request.artifactName);
+ if(!title)return empty('missing');
+ const eligible=sources.filter(source=>source.provider===request.provider&&isSourceEligible(source));
+ if(eligible.length>200||eligible.some(source=>source.indexTruncated!==false))return empty('bounded');
+ const ids=[...new Set(eligible.map(source=>source.id))];
+ if(!ids.length)return empty('missing');
+ const hasIncompleteParent=async()=>{
+  const checks:Promise<{results?:{id:string}[]}>[]=[];
+  for(let start=0;start<ids.length;start+=70){
+   const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
+   const sql=`SELECT parent.id FROM records parent WHERE parent.owner=? AND parent.kind='source' AND parent.id IN (${placeholders}) ${PARENT_GUARDS} AND json_extract(parent.data,'$.provider')=? AND COALESCE(json_type(parent.data,'$.indexTruncated'),'')<>'false' LIMIT 1`;
+   checks.push(db().prepare(sql).bind(owner,...group,...expiryBindings(),request.provider).all<{id:string}>());
+  }
+  return (await Promise.all(checks)).some(result=>(result.results??[]).length>0);
+ };
+ if(await hasIncompleteParent())return empty('bounded');
+ type Metadata={id:string;title:unknown;url:unknown;source_id:string;updated_at:number;parent_data:string};
+ const metadataReads:Promise<{results?:Metadata[]}>[]=[];
+ for(let start=0;start<ids.length;start+=70){
+  const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
+  const sql=`SELECT document.id,json_extract(document.data,'$.title') AS title,json_extract(document.data,'$.url') AS url,json_extract(document.data,'$.sourceId') AS source_id,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS} AND json_extract(parent.data,'$.provider')=? ORDER BY document.updated_at DESC LIMIT ?`;
+  metadataReads.push(db().prepare(sql).bind(owner,...group,...expiryBindings(),request.provider,5001).all<Metadata>());
+ }
+ const metadata=(await Promise.all(metadataReads)).flatMap(result=>result.results??[]);
+ // Never assert uniqueness from a partial enumeration.
+ if(metadata.length>5000||await hasIncompleteParent())return empty('bounded');
+ const matching=metadata.filter(row=>!isExpired(row.parent_data)&&typeof row.title==='string'&&directSourceTitleKey(row.title)===title);
+ if(!matching.length||matching.some(row=>!isCanonicalDirectSourceUrl(row.url)))return empty('missing');
+ if(new Set(matching.map(row=>row.url)).size!==1)return empty('ambiguous');
+ // Once identity is unique, retain all chunks for that same canonical URL,
+ // including chunks whose own title is a section or appendix name.
+ const selected=metadata.filter(row=>!isExpired(row.parent_data)&&row.url===matching[0].url);
+ if(matching.some(row=>!selected.includes(row)))return empty('missing');
+ if(selected.length>MATCH_LIMIT)return empty('bounded');
+ const reads:Promise<{results?:DocumentRow[]}>[]=[];
+ for(let start=0;start<selected.length;start+=70){
+  const group=selected.slice(start,start+70).map(row=>row.id);const placeholders=group.map(()=>'?').join(',');
+  const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (SELECT value FROM json_each(?)) AND document.id IN (${placeholders}) ${DOCUMENT_GUARDS} AND json_extract(parent.data,'$.provider')=? LIMIT ?`;
+  reads.push(db().prepare(sql).bind(owner,JSON.stringify(ids),...group,...expiryBindings(),request.provider,group.length).all<DocumentRow>());
+ }
+ const rows=(await Promise.all(reads)).flatMap(result=>result.results??[]);
+ if(await hasIncompleteParent())return empty('bounded');
+ if(rows.length!==selected.length||rows.some(row=>isExpired(row.parent_data)))return empty('missing');
+ const byId=new Map(rows.map(row=>[row.id,loadedDocument(row)]));
+ const documents:LoadedSourceDocument[]=[];let size=0;
+ for(const metadataRow of selected){
+  const item=byId.get(metadataRow.id);
+  if(!item||item.sourceId!==metadataRow.source_id||item.url!==metadataRow.url||item.title!==cleanTitle(metadataRow.title))return empty('missing');
+  size+=item.content.length;
+  if(size>MATCH_BYTES)return empty('bounded');
+  documents.push(item);
+ }
+ return {status:'resolved',documents};
 }
