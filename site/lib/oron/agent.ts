@@ -9,7 +9,7 @@ import {saveWikiProposals} from './wiki';
 import {boundModelInput} from './task-budget';
 import {sourceCitationUrl} from './source-links';
 import {loadSourceDocuments} from './source-documents';
-import {searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection} from './gmail-history';
+import {searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection,type GmailHistorySearch} from './gmail-history';
 import {ORON_PERSONA} from './persona';
 import {asModelContent,loadModelAttachment,type ModelAttachment} from './attachments';
 import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
@@ -63,7 +63,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const allowedHistory=new Set(scoped.history.filter(m=>sourceIds===undefined||!m.attachments?.length).map(m=>m.id));
  const history=mailboxOnly?[]:(thread?.messages||[]).filter(m=>allowedHistory.has(m.id));
  const previousSessions=mailboxOnly?[]:prior.matches.filter(m=>allowedHistory.has(m.message.id));
- const [documents,gmailSearch]=await Promise.all([latency.measure('document_retrieval',()=>retrieveKnowledge&&!mailboxOnly?loadSourceDocuments(owner,scoped.sources,retrievalQuestion):Promise.resolve([])),latency.measure('gmail_retrieval',()=>searchGmailHistory(owner,retrievalQuestion,scoped.sources,{sourceIds,messageIds:taskPlan.sourceStrategy.messageAnchorIds.length?taskPlan.sourceStrategy.messageAnchorIds:undefined,excludeTerms:taskPlan.corrections,onTiming:latency.add}))]);
+ const [documents,gmailSearch]=await Promise.all([latency.measure('document_retrieval',()=>retrieveKnowledge&&!mailboxOnly?loadSourceDocuments(owner,scoped.sources,retrievalQuestion):Promise.resolve([])),latency.measure('gmail_retrieval',()=>directRequest&&directRequest.provider!=='gmail'?Promise.resolve<GmailHistorySearch>({status:'skipped',documents:[],coverage:'This standalone question explicitly requests a different source provider.'}):searchGmailHistory(owner,retrievalQuestion,scoped.sources,{sourceIds,messageIds:taskPlan.sourceStrategy.messageAnchorIds.length?taskPlan.sourceStrategy.messageAnchorIds:undefined,excludeTerms:taskPlan.corrections,onTiming:latency.add}))]);
  // Indexed documents retain evidence beyond the source's short UI preview.
  // Legacy/manual captures remain usable until their next provider refresh.
  const liveMailbox=gmailSearch.status==='searched';

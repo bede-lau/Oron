@@ -109,3 +109,14 @@ test('a negative factual follow-up retains the exact previously cited message',(
 test('a negative factual clause containing a source noun is not a replacement instruction',()=>{
  for(const message of ['From my Gmail. Not vaccinated, the attendee missed the event. What policy applies?','From my Gmail. Not vaccinated, the attendee cannot enter. Which policy applies?'])assert.deepEqual(resolveTaskPlan({latestUserMessage:message}).corrections,[]);
 });
+
+test('an explicit Notion or Drive request never inherits a prior Gmail task',()=>{
+ const turns=[{role:'user' as const,content:'Find my event in Gmail.',sourceIds:['mailbox']},{role:'assistant' as const,content:JSON.stringify({summary:'Event details.',sources:[{url:'https://mail.google.com/mail/u/0/#all/event-17'}]}),sourceIds:['mailbox']}];
+ const prompt='From my Notion page Python Notes, in which directory should I run the command that starts the development server? Under 30 words with the exact page source.';
+ for(const question of [prompt,'From my Drive file Project Notes, what is the title of that project?','From my Notion page Python Notes, what email address is listed?']){
+  const plan=resolveTaskPlan({latestUserMessage:question,recentTurns:turns});
+  assert.equal(plan.inheritedContext,false,question);assert.equal(plan.sourceStrategy.mode,'none',question);assert.deepEqual(plan.sourceStrategy.providers,[],question);assert.deepEqual(plan.sourceStrategy.messageAnchorIds,[],question);
+ }
+ const both=resolveTaskPlan({latestUserMessage:'From my Notion page Project Notes, compare the deadline with my Gmail.',recentTurns:turns});
+ assert.equal(both.inheritedContext,false);assert.equal(both.sourceStrategy.mode,'requery');
+});
