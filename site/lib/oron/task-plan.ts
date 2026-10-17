@@ -79,8 +79,8 @@ function sourceIdsFrom(input: TaskPlanInput, turns: readonly TaskTurn[]): string
   return unique(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0));
 }
 
-function hasExplicitSourceSwitch(message: string): boolean {
-  if (/\b(?:this|that|same)\s+(?:e-?mail|message)\b/i.test(message) && !/\b(?:instead|rather than|not)\b/i.test(message)) return false;
+function hasExplicitSourceSwitch(message: string, corrections: readonly string[]): boolean {
+  if (/\b(?:this|that|same)\s+(?:e-?mail|message)\b/i.test(message) && !/\b(?:instead|rather than)\b/i.test(message) && !corrections.length) return false;
   return /\b(?:instead|rather than|use\s+(?:the\s+)?(?:email|mail|message)|(?:in|from)\s+(?:the\s+)?[\w -]+\s+email)\b/i.test(message);
 }
 
@@ -97,14 +97,30 @@ function extractTerms(text: string): string[] {
     .filter((term) => term.length > 1 && !STOP_WORDS.has(term));
 }
 
-function stripContradictedLabels(text: string, corrections: string[]): string {
-  let result = text;
-  for (const match of text.matchAll(/\bnot\s+([\w-]+)/gi)) {
-    const label = match[1];
-    if (!label) continue;
-    corrections.push(label);
-    result = result.replace(new RegExp(`\\b${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ' ');
+function correctionLabels(text: string): string[] {
+  // Only an explicit correction followed by a replacement/source instruction
+  // becomes a search exclusion. A factual predicate such as "not accepted"
+  // is evidence to answer, not a rejected source label. Quoted source names
+  // are data, not correction instructions.
+  const unquoted = text.replace(/"[^"\r\n]*"/g, match => ' '.repeat(match.length))
+    .replace(/(^|[\s:])'[^'\r\n]*'(?=$|[\s,.;!?])/g, match => ' '.repeat(match.length));
+  const labels: string[] = [];
+  for (const match of unquoted.matchAll(/(?:^|[.!?]\s*)\s*not\s+([\w-]+)\s*,\s*([^.!?]*)/gi)) {
+    const label = match[1].toLowerCase();
+    if (/^(?:accepted|allowed|permitted|valid|available|included|required|supported|provided|eligible|working|approved|ready|possible|correct)$/i.test(label)) continue;
+    const replacement = match[2].trim();
+    const namedTarget = /^the\s+[\w-]+(?:\s+[\w-]+){0,3}\s+one$/i.test(replacement);
+    const sourceInstruction = /^(?:use|access|find|search|look|show|check)\b(?=[^.!?]*\b(?:e-?mail|mail|message|gmail|inbox|links?|event|document|page|file|one)\b)/i.test(replacement);
+    const deicticCorrection = /^(?:that|this|it)$/i.test(label) && /^which\b/i.test(replacement);
+    if (!namedTarget && !sourceInstruction && !deicticCorrection) continue;
+    labels.push(label);
   }
+  return unique(labels);
+}
+
+function stripContradictedLabels(text: string, corrections: readonly string[]): string {
+  let result = text;
+  for (const label of corrections) result = result.replace(new RegExp(`\\b${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ' ');
   return result;
 }
 
@@ -116,10 +132,10 @@ export function resolveTaskPlan(input: TaskPlanInput): TaskPlan {
   const turns=maxRecentTurns?(input.recentTurns??[]).slice(-maxRecentTurns):[];
   const priorUserTurns = turns.filter((turn) => turn.role === 'user');
   const priorUserMessages = priorUserTurns.map((turn) => clean(turn.content));
-  const corrections: string[] = [];
+  const corrections = correctionLabels(latest);
   const correctedLatest = stripContradictedLabels(latest, corrections);
-  const sourceSwitch = hasExplicitSourceSwitch(latest);
-  const referential = isReferentialFollowup(latest);
+  const sourceSwitch = hasExplicitSourceSwitch(latest, corrections);
+  const referential = isReferentialFollowup(latest) || (corrections.length > 0 && /\bthe\s+[\w-]+(?:\s+[\w-]+){0,3}\s+one\b/i.test(latest));
   // A follow-up belongs to the closest preceding user task that explicitly
   // established a mailbox scope. Do not pool old unrelated chat topics.
   const inheritedTurn = !sourceSwitch && referential
@@ -134,7 +150,7 @@ export function resolveTaskPlan(input: TaskPlanInput): TaskPlan {
   const mode: TaskPlan['sourceStrategy']['mode'] = useGmail ? 'requery' : 'none';
   const contextForTerms = stripContradictedLabels(combinedText, corrections);
   const queryTerms = extractTerms(contextForTerms).slice(0, 16);
-  const topic = extractTerms(`${inheritedText} ${correctedLatest}`).slice(0, 24);
+  const topic = extractTerms(contextForTerms).slice(0, 24);
   const constraints = unique([
     ...combinedText.match(/\b(?:today|tomorrow|yesterday|this week|next week|hackathon|conference|event|deadline)\b/gi) ?? [],
     ...combinedText.match(/\b(?:NVIDIA|physical AI|robotics|model)\b/gi) ?? [],

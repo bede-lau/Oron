@@ -539,7 +539,7 @@ test('PA-19 standalone Notion and Drive facts retain canonical citations without
   insert('conversation','conversation',{title:'Fact test',preview:'',messageCount:1});
   insert('unrelated-turn','message',{conversationId:'conversation',role:'assistant',content:'UNRELATED_HISTORY_MARKER',sourceIds:[],unscopedContext:true});
   let calls=0;
-  globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');assert.equal(body.model,'gpt-6-luna');assert.deepEqual(body.reasoning,{effort:'low'});assert.doesNotMatch(JSON.stringify(body),/UNRELATED_HISTORY_MARKER/);const evidence=JSON.parse(body.input[0].content);assert.equal(evidence.sources.length,1);assert.match(evidence.sources[0].freshness,/saved capture/);assert.equal(evidence.sources[0].partial,false);assert.match(evidence.sources[0].content,/violet-482/);return model({summary:'The saved Cedar checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
+  globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');assert.equal(body.model,'gpt-6-luna');assert.deepEqual(body.reasoning,{effort:'low'});assert.equal(body.service_tier,undefined);assert.doesNotMatch(JSON.stringify(body),/UNRELATED_HISTORY_MARKER/);const evidence=JSON.parse(body.input[0].content);assert.equal(evidence.sources.length,1);assert.match(evidence.sources[0].freshness,/saved capture/);assert.equal(evidence.sources[0].partial,false);assert.match(evidence.sources[0].content,/violet-482/);return model({summary:'The saved Cedar checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
   const prefix=provider==='notion'?'Notion page Cedar Notes':'Drive file Cedar SOP';
   const result=await ask('owner',`From my ${prefix}, what is the Cedar checkpoint? One sentence with the exact source.`,false,undefined,'conversation');
   assert.equal(calls,1);assert.deepEqual(result.reply.sources,[{title:provider==='notion'?'Cedar Notes':'Cedar SOP',url}]);assert.deepEqual(result.actionIds,[]);assert.equal(result.completion.status,'evidence_ready');
@@ -603,5 +603,30 @@ test('PA-26 Telegram may defer learning only after the validated answer is durab
   const pending:Promise<unknown>[]=[];const answer=await ask('owner','From my Notion page Cedar Notes, what is the Cedar checkpoint? Cite the exact source.',false,undefined,'conversation',{waitUntil:work=>{pending.push(work);}});
   assert.match(answer.reply.summary,/violet-482/);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,0);assert.equal(pending.length,1);
   if(forget)sqlite.prepare("DELETE FROM records WHERE kind='task-capture'").run();release();await Promise.all(pending);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,forget?0:1);
+ });
+});
+
+test('PA-27 asking which IDs are not accepted never turns accepted into a mailbox exclusion',async t=>{
+ const {insert,sqlite}=fixture(t);sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('acceptance-google-token','owner'),googleExpires:Date.now()+3_600_000}));insert('gmail-source','source',{provider:'gmail',title:'Mailbox',status:'ready',revision:1});insert('conversation','conversation',{title:'Negative fact',messageCount:0});let calls=0;
+ globalThis.fetch=(async(url,init)=>{const target=new URL(String(url));if(target.hostname==='gmail.googleapis.com'){if(target.pathname.endsWith('/messages')){assert.doesNotMatch(target.searchParams.get('q')||'',/-accepted/);return Response.json({messages:[{id:'cedar-message'}]});}return Response.json({id:'cedar-message',threadId:'cedar-thread',payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Cedar logistics'},{name:'Date',value:'Fri, 16 Oct 2026 10:00:00 +0100'}],body:{data:btoa('Student cards and digital IDs are not accepted.')}}});}calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');assert.match(body.input[0].content,/Student cards and digital IDs are not accepted/);return model({summary:'Student cards and digital IDs are not accepted.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
+ const result=await ask('owner','From my Gmail, use the email with subject "Cedar logistics", sent on 16 October 2026. Which types of ID are not accepted? Under 35 words with the exact email source.',false,undefined,'conversation');assert.equal(calls,1);assert.match(result.reply.summary,/Student cards and digital IDs/);assert.equal(result.reply.sources[0].url,'https://mail.google.com/mail/u/0/#all/cedar-message');assert.equal(result.completion.status,'evidence_ready');
+});
+
+
+test('PA-28 opt-in Fast keeps model, evidence and effort, measures actual tier, and enforces premium caps',async t=>{
+ const keys=['OPENAI_CHAT_SERVICE_TIER','OPENAI_MAX_OUTPUT_COST_USD','OPENAI_OUTPUT_RATES_JSON'];
+ const saved=Object.fromEntries(keys.map(key=>[key,environment[key]]));
+ t.after(()=>{for(const key of keys){if(saved[key]===undefined)delete environment[key];else environment[key]=saved[key];}});
+ for(const scenario of ['served','downgraded','over-budget','unknown-rate'])await t.test(scenario,async sub=>{
+  const {insert}=fixture(sub);environment.OPENAI_CHAT_SERVICE_TIER='fast';
+  environment.OPENAI_MAX_OUTPUT_COST_USD=scenario==='over-budget'?'0.001':'0.01';
+  if(scenario==='unknown-rate')delete environment.OPENAI_OUTPUT_RATES_JSON;else environment.OPENAI_OUTPUT_RATES_JSON=JSON.stringify({'gpt-6-luna':0.5});
+  insert('notion-source','source',{provider:'notion',title:'Cedar Notes',status:'ready',revision:1,docSyncToken:'nonce'});
+  insert('cedar-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Cedar checkpoint: violet-482.'});
+  insert('conversation','conversation',{title:'Fast fact',messageCount:0});let calls=0;
+  globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.service_tier,'fast');assert.equal(body.model,'gpt-6-luna');assert.deepEqual(body.reasoning,{effort:'low'});assert.match(body.input[0].content,/violet-482/);return Response.json({service_tier:scenario==='downgraded'?'default':'fast',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({summary:'The checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null})}]}]});}) as typeof fetch;
+  const invoke=()=>ask('owner','From my Notion page Cedar Notes, what is the Cedar checkpoint? Cite the exact source.',false,undefined,'conversation');
+  if(scenario==='over-budget'||scenario==='unknown-rate'){await assert.rejects(invoke(),/task cost limit/);assert.equal(calls,0);}
+  else{const answer=await invoke();assert.equal(calls,1);assert.equal(answer.performance.fastTierRequested,1);assert.equal(answer.performance.fastTierServed,scenario==='served'?1:0);assert.deepEqual(answer.reply.sources,[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]);}
  });
 });
