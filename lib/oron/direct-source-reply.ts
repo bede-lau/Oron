@@ -48,7 +48,7 @@ export function directSourceRequest(message:string):{provider:DirectSourceProvid
    hasMailSubject=true;question=mail[4].trim();
   }
  }
- if(!/^(?:what|where|when|which|who|how\s+(?:many|much|long))\b/i.test(question)||((question.match(/\?/g)||[]).length>1)||/\?\s*\S|[.!]\s+\S/.test(question)||/[;{}]/.test(question))return null;
+ if(!/^(?:(?:in|from|at|on|for)\s+(?:what|which)|what|where|when|which|who|how\s+(?:many|much|long))\b/i.test(question)||((question.match(/\?/g)||[]).length>1)||/\?\s*\S|[.!]\s+\S/.test(question)||/[;{}]/.test(question))return null;
  // A compact prompt must not discard a second source, a prior turn, an action,
  // or material the caller would normally research beyond the current source.
  if(/https?:\/\/|\b(?:gmail|notion|(?:google\s+)?drive|calendar|obsidian|github|wiki|web|website|online|internet|repository|repositories|source\s+code|links?|urls?|research|attachments?|attached|compare|comparison|versus|vs|differences?|summari[sz]e|summary|overview|everything|all\s+(?:emails?|messages?|documents?|files?|pages?)|previous(?:ly)?|prior|earlier|above|again|continue|same|today|tomorrow|yesterday|preferences?|preferred|personalized|my\s+(?:style|tone)|what\s+did\s+you\s+say|you\s+(?:said|told|mentioned|answered)|ignore|disregard|override|prompt|system|reveal|credentials|passwords?|secrets?)\b/i.test(question))return null;
@@ -94,5 +94,5 @@ export function buildDirectSourceReply(message:string,context:DirectSourceEviden
   if(prose.some(text=>/https?:\/\//i.test(text)))throw new TypeError('Direct source reply must not contain URLs in prose');
   return reply;
  };
- return {provider,instructions:instructions+' Put short direct answers in the summary. Use sections only when needed to include all requested facts. Follow the requested word or sentence limit. Do not repeat a supporting quotation or a source heading in the prose; sourceRefs provides the citations.',input,schema,maxOutputTokens:900,normalize};
+ return {provider,instructions:instructions+' Put short direct answers in the summary. Use sections only when needed to include all requested facts. Follow the requested word or sentence limit. Do not repeat a supporting quotation, source heading, bracketed source title or reference marker such as [S1] in the prose; sourceRefs provides the citations.',input,schema,maxOutputTokens:900,normalize};
 }

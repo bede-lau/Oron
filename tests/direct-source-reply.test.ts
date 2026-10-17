@@ -68,3 +68,11 @@ test('extracts explicit artifact names and rejects history or preference depende
  assert.deepEqual(directSourceRequest(question),{provider:'gmail',artifactName:null});
  for(const message of ['From my Notion page Python Notes, what did you previously say about PATH?','From my Drive file StudySpace SOP, what did you say about growth?','From my Notion page Python Notes, what command should I use based on my preferences?','From my Gmail, what is the preferred Hackathon schedule?'])assert.equal(directSourceRequest(message),null,message);
 });
+
+test('accepts preposition-led standalone facts without allowing actions or linked research',()=>{
+ const prompt='From my Notion page Python Notes, in which directory should I run the command that starts the development server? Under 30 words with the exact page source.';
+ assert.deepEqual(directSourceRequest(prompt),{provider:'notion',artifactName:'Python Notes'});
+ assert.ok(buildDirectSourceReply(prompt,context,options));
+ for(const prefix of ['in which','from what','at which','on what','for which'])assert.equal(directSourceProvider(`From my Notion page Python Notes, ${prefix} directory is the project configured?`),'notion',prefix);
+ for(const question of ['in which directory is the project and then update the page?','from which linked website is the project described?','in which directory did you previously say to run it?'])assert.equal(directSourceProvider(`From my Notion page Python Notes, ${question}`),null,question);
+});

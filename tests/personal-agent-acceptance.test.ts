@@ -630,3 +630,17 @@ test('PA-28 opt-in Fast keeps model, evidence and effort, measures actual tier, 
   else{const answer=await invoke();assert.equal(calls,1);assert.equal(answer.performance.fastTierRequested,1);assert.equal(answer.performance.fastTierServed,scenario==='served'?1:0);assert.deepEqual(answer.reply.sources,[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]);}
  });
 });
+
+
+test('PA-29 standalone Notion fact resets prior Gmail scope and never searches mail for a page email address',async t=>{
+ for(const question of ['in which directory should I run the command that starts the development server?','what is the contact email address?'])await t.test(question,async sub=>{
+  const {insert}=fixture(sub);insert('gmail-source','source',{provider:'gmail',title:'Mailbox',status:'ready',revision:1});
+  insert('notion-source','source',{provider:'notion',title:'Cedar Notes',status:'ready',revision:1,docSyncToken:'nonce'});
+  insert('cedar-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Run bench start from frappe-bench. Contact: cedar@example.test.'});
+  insert('conversation','conversation',{title:'Scope switch',messageCount:2});
+  insert('old-user','message',{conversationId:'conversation',role:'user',content:'Read my event email.',sourceIds:['gmail-source'],gmailMessageIds:['old-mail']});
+  insert('old-answer','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'Event details.',sources:[{url:'https://mail.google.com/mail/u/0/#all/old-mail'}]}),sourceIds:['gmail-source'],gmailMessageIds:['old-mail']});let calls=0;
+  globalThis.fetch=(async(url,init)=>{assert.equal(new URL(String(url)).hostname,'api.openai.com','no Google call is authorised by this standalone Notion question');calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');assert.doesNotMatch(JSON.stringify(body.input),/old-mail/);return model({summary:question.startsWith('in')?'Run bench start from frappe-bench.':'cedar@example.test',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
+  const result=await ask('owner','From my Notion page Cedar Notes, '+question+' Under 30 words with the exact page source.',false,undefined,'conversation');assert.equal(calls,1);assert.deepEqual(result.reply.sources,[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]);
+ });
+});

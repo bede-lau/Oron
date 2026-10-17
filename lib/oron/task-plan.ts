@@ -80,6 +80,7 @@ function sourceIdsFrom(input: TaskPlanInput, turns: readonly TaskTurn[]): string
 }
 
 function hasExplicitSourceSwitch(message: string, corrections: readonly string[]): boolean {
+  if (/^\s*from\s+my\s+(?:notion|(?:google\s+)?drive)\b/i.test(message)) return true;
   if (/\b(?:this|that|same)\s+(?:e-?mail|message)\b/i.test(message) && !/\b(?:instead|rather than)\b/i.test(message) && !corrections.length) return false;
   return /\b(?:instead|rather than|use\s+(?:the\s+)?(?:email|mail|message)|(?:in|from)\s+(?:the\s+)?[\w -]+\s+email)\b/i.test(message);
 }
@@ -145,7 +146,10 @@ export function resolveTaskPlan(input: TaskPlanInput): TaskPlan {
   const combinedText = `${inheritedText} ${correctedLatest}`.trim();
   const hasGmailScope = /\b(?:email|emails|mail|gmail|inbox|message)\b/i.test(combinedText);
   const inheritedGmailScope = Boolean(inheritedTurn) && hasGmailScope;
-  const explicitGmailScope = /\b(?:email|emails|mail|gmail|inbox|message)\b/i.test(latest);
+  const explicitOtherScope = /^\s*from\s+my\s+(?:notion|(?:google\s+)?drive)\b/i.test(latest);
+  const explicitGmailScope = explicitOtherScope
+    ? /\b(?:gmail|inbox|mailbox)\b|\b(?:my|our)\s+(?:e-?mails?|mail|messages?)\b|\b(?:from|with|search|check|read|find)\s+(?:(?:my|the)\s+)?(?:e-?mails?|mail|messages?)\b/i.test(latest)
+    : /\b(?:email|emails|mail|gmail|inbox|message)\b/i.test(latest);
   const useGmail = explicitGmailScope || (referential && inheritedGmailScope);
   const mode: TaskPlan['sourceStrategy']['mode'] = useGmail ? 'requery' : 'none';
   const contextForTerms = stripContradictedLabels(combinedText, corrections);
