@@ -675,3 +675,12 @@ test('PA-32 input bounding marks remaining parts of a named page partial',async 
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const reference=JSON.parse(body.input[0].content);assert.ok(reference.sources.length>0&&reference.sources.length<9);for(const source of reference.sources){assert.equal(source.partial,true);assert.match(source.freshness,/other parts.*omitted/);}assert.ok(JSON.stringify(body.input).length<=64000);return model({...emptyReply,summary:'The supplied capture is partial.',sources:[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]});}) as typeof fetch;
  const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/partial/);assert.equal(result.reply.sources[0].url,'https://www.notion.so/cedar-notes');
 });
+
+
+test('PA-33 an entirely omitted named document reports the input limit, never absence of a fact',async t=>{
+ const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Notebook',status:'ready',revision:1,docSyncToken:'nonce'});
+ insert('large-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Cedar deadline: 30 October. '+('\\'.repeat(40000)),capturedAt:1792000000000,contentTruncated:false});
+ insert('conversation','conversation',{title:'Budget omission',messageCount:0});
+ globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');assert.deepEqual(JSON.parse(body.input[0].content).sources,[]);return model({...emptyReply,summary:'The deadline is not specified.',sources:[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]});}) as typeof fetch;
+ const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/exceeds.*input limit/);assert.doesNotMatch(result.reply.summary,/not specified/);assert.deepEqual(result.reply.sources,[]);
+});

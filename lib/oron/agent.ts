@@ -201,7 +201,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const known=new Set([...dispatchedUrls.filter(Boolean),...(webEvidence?.urls||[])]);
  for(const item of output){for(const s of item.action?.sources||[])if(s.url)known.add(s.url);for(const part of item.content||[])for(const a of part.annotations||[])if(a.url)known.add(a.url);}
  reply.sources=reply.sources.filter(s=>known.has(s.url)||known.has(s.url.replace(/\/$/,'')));
- if(directRequest?.artifactName&&directEvidence?.status!=='resolved')reply={summary:`I couldn't identify one saved ${directRequest.provider==='notion'?'page':'file'} matching “${directRequest.artifactName}”.`,sections:[],sources:[],followUp:'Please give its exact title or source link.'};
+ if(namedRequest&&directEvidence?.status==='resolved'&&!dispatchedReference.sources?.length)reply={summary:'The saved document exceeds this answer’s input limit, so I could not read its evidence. Ask about a smaller section or provide a shorter excerpt.',sections:[],sources:[],followUp:null};
+ else if(namedStatus==='bounded')reply={summary:'The saved source index is incomplete or exceeds the lookup limit, so I could not verify one matching document. Refresh the source or provide its exact page link.',sections:[],sources:[],followUp:null};
+ else if(directRequest?.artifactName&&directEvidence?.status!=='resolved')reply={summary:`I couldn't identify one saved ${directRequest.provider==='notion'?'page':'file'} matching “${directRequest.artifactName}”.`,sections:[],sources:[],followUp:'Please give its exact title or source link.'};
  if(linkedResearchRequested){
   const configs=(linkedEvidence?.pages||[]).flatMap(page=>{const verified=configurationEvidence(taskPlan.topic.join(' ')+' '+message,[page]);return verified.urls.includes(page.url)&&known.has(page.url)?[{url:page.url,identifiers:verified.identifiers,title:'Event configuration'}]:[];});
   reply=bindVerifiedConfigurationCitation(reply,configs,replyLimits.sources);
