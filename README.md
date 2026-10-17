@@ -1,45 +1,97 @@
 # Oron
 
-Private app: https://oron-assistant-260929.bedelau59.chatgpt.site
+Oron is a private, single-owner personal assistant. It answers questions using connected personal sources, researches the public web, helps compare purchases, prepares form drafts for review, creates a morning brief, and maintains a reviewed personal wiki. The web app supports text, image, and document attachments. Telegram can provide paired access to the same assistant.
 
-Oron's canonical working copy is `~/Desktop/Oron/site`. Its Sites source checkout and the outer GitHub snapshot must match the deployed source. See the outer repository's AGENTS.md and PRD_AUDIT.md for alignment and acceptance evidence.
+Oron is deployed as a private ChatGPT Site. Its Next.js/React application runs on the Sites runtime, with Cloudflare D1 and R2 for persistent application data. The current private app is [oron-assistant-260929](https://oron-assistant-260929.bedelau59.chatgpt.site).
 
-## Implemented capabilities
+## App areas
 
-- Persistent full-message conversation search and cited answers; explicit selected-source mode filters source, profile, wiki and history context together. Source revisions expire task captures, and late model writes cannot revive forgotten context.
-- Read-only GitHub repository/files/issues/PR/releases, recursively bounded Notion pages, selected Gmail labels/search/date ranges, Drive folders/types and Calendar event ranges. Coverage limits, refresh dates, partial captures, stale transient outages and revoked access are distinguished.
-- Owner-reviewed profile and wiki notes with provenance. Forgetting invalidates dependent notes, versions, conversation copies, drafts and skill records. A local vault tombstone prevents automatic reimport undoing Forget.
-- Shared bounded response schema, safe Telegram link entities, merchant links and owner-protected saved-source citation pages. Shopping remains research only; no purchase tools exist.
-- Editable form drafts, exact field/target approval hashes, expiring one-use execution and receipts for the internal non-paid form pilot. External Luma and other unsupported forms require manual handoff. The internal pilot is not evidence of a Luma submission capability.
-- Timezone-aware daily brief preferences, quiet hours, source watches and follow-up snooze/dismiss/stop. Durable claims distinguish retryable pre-send failures from ambiguous delivery. These need an actual trigger and paired Telegram account.
-- Expiring owner pairing, token checks, durable Telegram update queue and polling leases. Immediate closed-app chat uses an explicitly configured public relay into this private Site. Verified webhook registration disables browser polling; polling and discrete scheduled updates alone are not an always-on chat listener.
-- Two-way app-note import/export with revision conflicts, preserved local backups and reviewed conflict resolution; an explicit GitHub SHA bridge. `scripts/vault-sync.mjs` imports selected Desktop/2nd Brain Markdown and writes app-owned exports only under its Oron subfolder, rejecting symlinks. It does not make the cloud Worker able to read a local disk without a local bridge run.
-- Outcome records, replay evaluation, owner-promoted deterministic reply-template skills, privilege checks and rollback. This is a template-based learning foundation, not autonomous procedural learning or model training.
-- Modular providers, retrieval, transport, scheduling, vault, forms and learning modules. Routing uses bounded deterministic rules, optional explicitly enabled reasoning escalation, usage/latency records and optional configured output-cost ceilings. There are no calibrated quality/cost thresholds yet.
-- Settings shows model request counts, failures, token usage and latency from the latest 100 recorded outcomes, with sample coverage. Missing cost data is shown as unavailable; API credits are not inferred from token usage.
+- **Chat:** persistent conversations, source-aware answers, public web research, and selected-source mode.
+- **Agents:** built-in skills, task and action activity, and reviewable proposed actions.
+- **Brief:** timezone-aware brief preferences, quiet hours, source watches, and follow-up controls.
+- **Drafts:** editable form answer drafts and review of proposed actions before approval or execution.
+- **Memory:** owner-managed profile facts and reviewed wiki notes, with provenance and forgetting controls.
+- **Sources:** connected-source status, bounded source browsing, and saved evidence.
+- **Settings:** integrations, Telegram pairing, brief delivery, model routing, metrics, and appearance.
 
-## Local development and verification
+The current read-only source integrations include GitHub, Notion, Gmail, Google Drive, and Google Calendar. Access is limited to the connected account's permissions and the scopes/ranges selected in Oron. Shopping is research only: there are no purchase or payment tools. Form submission is limited to the configured internal pilot; unsupported external forms require manual handoff. Generated wiki notes and action drafts require owner review.
 
-Node 22.13+; run `npm run install:ci`, then `npm run dev`. Local authentication uses the Sites development mock only. Production visitor identity and service access are enforced by Sites dispatch and owner checks. Preserve owner-private access and `SITE_OWNER_PRIVATE=true`.
+Evidence and source records remain available in the web app. Telegram replies and scheduled briefs omit the source list; follow-up/watch notifications omit appended source URLs. Telegram requires a configured bot token and owner pairing. Immediate incoming chat requires a secret-validated webhook relay or an authorized poller. Briefs and follow-ups also need an active trigger and a paired Telegram account; enabling Telegram alone does not schedule delivery.
 
-Run `npx tsc --noEmit`, `npm run lint`, and `npm run test:backend`. Publish through the native Sites source/build/package workflow. Tests include actual orchestration with fake model transport, SQLite race checks and a frozen 100-case repeated synthetic contract corpus. They do not establish real-world merchant, OAuth, Luma or autonomous-learning performance.
+## Development
 
-## Connections and secrets
+Requirements: Node.js 22.13 or later. From this directory:
 
-Never commit credentials. Local values belong in ignored `.dev.vars`; production secrets use native Sites environment settings. Names: `OPENAI_API_KEY`, `TOKEN_ENCRYPTION_KEY`, `AUTOMATION_SECRET`, `TELEGRAM_WEBHOOK_SECRET`, optional `TELEGRAM_BOT_TOKEN`, `GOOGLE_CLIENT_SECRET`; configuration includes `SITE_ORIGIN`, `TELEGRAM_WEBHOOK_URL`, `GOOGLE_CLIENT_ID`, model names, `SITE_OWNER_PRIVATE` and `SERVICE_TICKS_ENABLED`. Saved provider tokens are encrypted with owner-bound authenticated data and never returned to clients or model context.
+```sh
+npm run install:ci
+npm run dev
+```
 
-GitHub public repositories work without a token. Private repositories need a narrowly scoped token. Notion needs a read integration shared with the selected pages. Configure Google Gmail, Drive and Calendar APIs, OAuth test users if applicable and the exact `<SITE_ORIGIN>/api/google/callback`. Save the client secret privately in Settings and use Connect Google; Google Pro/ChatGPT subscriptions do not supply an OAuth client secret.
+The local preview uses the Sites development authentication mock. Use it to work on the app, not to validate production identity or private service access. Available package scripts:
 
-## Unattended work
+| Command | Purpose |
+| --- | --- |
+| `npm run install:ci` | Install locked dependencies with the repository's install wrapper. |
+| `npm run dev` | Start the local app preview. |
+| `npm run build` | Build the app with the configured framework wrapper. |
+| `npm run start` | Start the built app in local Wrangler mode. |
+| `npm run lint` | Run ESLint. |
+| `npm run test:backend` | Run backend tests. |
+| `npm run db:generate` | Generate database artifacts with Drizzle Kit. |
 
-An owner-private Site's supported service access may call `POST /api/service/tick` to poll, refresh a bounded batch and deliver due briefs/reminders. `/api/service/state` reads source metadata and app-note exports; `/api/service/vault` accepts bounded bridge imports. These routes rely on the private Sites dispatch boundary and an explicit runtime capability flag. They do not create visitor identity or connected-app consent. Source access uses only the separately authorized provider credentials.
+The app checkout is the source for the private Sites deployment. Publish through the native Sites source/build/package workflow and keep the Sites source checkout aligned with the outer repository snapshot. Preserve the private Site audience and `SITE_OWNER_PRIVATE=true`. The local preview does not reproduce all production Sites dispatch and identity boundaries.
 
-`POST /mcp` exposes private status and one update tick through the platform-managed Site plugin. Discovery contains no personal data. MCP publication alone does not prove a plugin is installed or connected. Activate a native Site-linked schedule only after checking existing schedules and exercising its unattended writer. An hourly update tick supports periodic briefs and sync, but messages may wait until the next tick. Prompt interactive Telegram needs an additional public secret-validated webhook ingress or persistent authorized poller; preserve the private Site audience.
+## Configuration and connections
 
-`POST /api/automation/*` additionally requires the independent AUTOMATION_SECRET. Delivery receipts and uncertain-send states prevent blind duplicate retries. Check Brief's trigger and delivery indicators separately. Gemini Notebook remains deferred to version 2.
+Never commit credentials. For local development, put runtime values in the ignored `.dev.vars`; configure production secrets through private Sites environment settings. The runtime recognizes these variable names (values are intentionally omitted):
 
-For immediate incoming Telegram chat, configure `TELEGRAM_WEBHOOK_URL` as the approved relay's HTTPS `/api/telegram/webhook` URL and give both Sites the same webhook secret. The relay holds only that secret and private Sites service access; it forwards only this fixed path and never returns private upstream data. `POST /api/service/telegram-setup` registers the configured callback and verifies Telegram's `getWebhookInfo` before saving transport mode; `/api/service/telegram-status` reads its current status. Incoming requests are secret-validated, owner-filtered and durably deduplicated. Processing is awaited before acknowledgement, rather than depending solely on post-response background execution. Failed pre-send work remains retryable; uncertain sends are not blindly replayed. This incoming path does not enable a brief/reminder schedule.
+| Variable | Purpose |
+| --- | --- |
+| `OPENAI_API_KEY` | OpenAI Responses API access. |
+| `TOKEN_ENCRYPTION_KEY` | Encrypt saved provider credentials and private settings. |
+| `SITE_OWNER_PRIVATE` | Require the private owner Site configuration. |
+| `SITE_ORIGIN` | Canonical published Site URL, including the Google OAuth callback origin. |
+| `OPENAI_MODEL_FAST`, `OPENAI_MODEL_DEFAULT`, `OPENAI_MODEL_REASONING` | Optional model routing choices. |
+| `OPENAI_REASONING_ENABLED` | Enable optional reasoning escalation. |
+| `OPENAI_MAX_OUTPUT_COST_USD`, `OPENAI_OUTPUT_RATES_JSON` | Optional configured output-cost ceiling and per-model output rates. |
+| `TELEGRAM_BOT_TOKEN` | Optional runtime bot token; a token may also be saved in Oron settings. |
+| `TELEGRAM_WEBHOOK_URL`, `TELEGRAM_WEBHOOK_SECRET` | Configure the public relay callback and shared webhook secret. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional runtime Google OAuth client credentials; credentials may also be configured in Oron settings. |
+| `AUTOMATION_SECRET` | Authenticate automation endpoints. |
+| `SERVICE_TICKS_ENABLED` | Enable supported private service tick routes. |
 
-## Vault bridge
+GitHub public repositories can be connected without a token; private repository access requires an appropriately scoped credential. Share the intended Notion pages with the read integration. Google connections need Gmail, Drive, and Calendar APIs enabled as applicable, OAuth test users where required, and the exact redirect URI `<SITE_ORIGIN>/api/google/callback`. A Google or ChatGPT subscription does not provide an OAuth client secret.
 
-`node scripts/vault-sync.mjs --check` validates the configured Desktop/2nd Brain scope without uploading. An authorized run accepts a fresh private Sites service token through hidden stdin, never an argument or saved credential file. Original vault Markdown is not modified. App-owned export revisions are backed up under `Oron/.history`; conflicts stay visible in Oron's Wiki. Cloud deployment does not itself schedule this local process or restore deleted original notes.
+Saved provider tokens are encrypted with owner-bound authenticated data and are not returned to the client or supplied as model context. Oron's connection settings show which integrations are configured and their access status.
+
+## Telegram and scheduled work
+
+For interactive incoming Telegram chat while the Site is closed, configure a public relay at the HTTPS `TELEGRAM_WEBHOOK_URL` and a matching `TELEGRAM_WEBHOOK_SECRET` on the relay and private Site. The relay should forward only the Telegram webhook path into the private Site. Oron's Telegram setup registers the callback and checks Telegram's webhook status. Incoming updates are owner-filtered and deduplicated. Webhook setup does not itself enable brief or reminder scheduling.
+
+Private service routes support bounded source refresh and delivery work when the Sites service-access boundary and `SERVICE_TICKS_ENABLED` are configured. The `POST /api/service/tick` route processes a bounded update batch; `POST /api/service/state` reports service metadata and app-note exports; `POST /api/service/vault` accepts bounded vault bridge imports. The `/mcp` route exposes private status and an update tick through the platform-managed Site plugin. These routes do not grant provider consent or create a schedule. Configure and verify a supported trigger separately; delivery may wait until its next tick. Automation endpoints additionally require `AUTOMATION_SECRET`.
+
+Delivery receipts distinguish retryable failures from sends with an uncertain outcome, so uncertain deliveries are not blindly replayed. Check the Brief screen's trigger and delivery status. Gemini Notebook integration is deferred.
+
+## Local vault bridge
+
+The optional `scripts/vault-sync.mjs` bridge syncs selected Desktop/2nd Brain Markdown with Oron's app-owned notes. Check the configured scope without uploading:
+
+```sh
+node scripts/vault-sync.mjs --check
+```
+
+An authorized sync accepts a fresh private Sites service token through hidden stdin; it does not take a token as a command-line argument or save it as a credential file. Original vault Markdown is not modified. App-owned exports are written under the Oron subfolder, with revision conflicts preserved for review. Cloud deployment cannot read a local disk or schedule this local bridge process by itself.
+
+## Code layout and contributions
+
+- `app/`: screens, chat interface, API routes, and app styles.
+- `lib/oron/`: retrieval, assistant orchestration, providers, Telegram, scheduling, and persistence.
+- `components/`: shared interface components.
+- `migrations/`: database migrations; `public/`: static assets.
+- `scripts/`: local development, installation, and vault tools; `tests/`: backend coverage.
+
+Keep changes focused, update the relevant documentation, and keep source selection, owner authorization, and review-before-action boundaries intact. `npx tsc --noEmit` checks TypeScript. Run the relevant backend tests when verifying behavior; do not use real provider credentials or send live Telegram messages as part of routine automated checks.
+
+## Project notes
+
+The outer repository contains product, build, QA, and design references. Start at the [repository README](../README.md) for those links. This project does not currently declare a license.

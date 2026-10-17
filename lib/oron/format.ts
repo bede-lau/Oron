@@ -208,6 +208,12 @@ export function renderAssistantReply(input: unknown): RenderedReply {
   return { text, entities: entities.filter(e => e.length > 0) };
 }
 
+/** Render a reply for Telegram without exposing its structured source list. */
+export function renderTelegramReply(input: unknown): RenderedReply {
+  const reply = normalizeAssistantReply(input);
+  return renderAssistantReply({ ...reply, sources: [] });
+}
+
 function measureLines(lines: Line[]): number {
   return lines.reduce((total, line, index) => total + line.text.length + (index ? 2 : 0), 0);
 }
