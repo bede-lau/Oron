@@ -402,3 +402,113 @@ for(const legacy of [false,true])test(legacy?'PA-13 an older successful explorat
  assert.deepEqual(latest.gmailMessageIds,['event-12']);
  assert.ok(latest.researchResourceUrls.includes('https://github.com/example/event-12/blob/main/config/event.yaml'),'only actually read configuration URLs become continuation receipts');
 });
+
+test('PA-14 supported email prepares an exact unapproved action, persists chat handoff, and never sends',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Action acceptance',preview:'',messageCount:0});
+ const outbound:string[]=[];
+ const action={kind:'email',to:'ada@example.test',subject:'Oron approval test',body:'This is a reviewed test.'};
+ globalThis.fetch=(async(url,init)=>{
+  outbound.push(String(url));assert.equal(String(url),'https://api.openai.com/v1/responses');
+  const body=JSON.parse(String(init?.body));
+  if(body.tool_choice?.name==='prepare_external_action'){
+   assert.equal(body.tools.length,1);assert.equal(body.tools[0].strict,true);
+   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({...Object.fromEntries(['to','subject','body','calendarId','title','start','end','timeZone','description','location','pageId','text','clarification'].map(k=>[k,null])),...action})}]});
+  }
+  return model({...emptyReply,summary:'Sent. This model claim must never prove execution.'});
+ }) as typeof fetch;
+ const result=await ask('owner','Send an email to ada@example.test with subject Oron approval test and body This is a reviewed test.',false,[],'conversation');
+ assert.equal(outbound.length,2);assert.equal(result.completion.status,'approval_required');assert.equal(result.actionIds.length,1);
+ const row=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));
+ assert.deepEqual(row.payload,action);assert.equal(row.status,'draft');assert.equal(row.approval,undefined);assert.equal(row.receipt,undefined);
+ const message=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant'").get()?.data));
+ assert.deepEqual(message.actionIds,result.actionIds);assert.match(result.reply.summary,/Nothing has been changed externally/);
+ assert.match(result.reply.sources[0].url,/\?action=.*#drafts$/);
+});
+
+test('PA-15 a verified receipt from another conversation re-fetches the configuration and never carries forward its old model value',async t=>{
+ const {insert,sqlite}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('cross-chat-token','owner'),googleExpires:Date.now()+3_600_000}));
+ insert('gmail','source',{provider:'gmail',title:'Mailbox anchor',content:'',status:'ready',accessStatus:'available',revision:1});
+ insert('prior-chat','conversation',{title:'Earlier event research',preview:'',messageCount:0});
+ insert('current-chat','conversation',{title:'Fresh event question',preview:'',messageCount:0});
+ const messageId='cross-chat-event';
+ const config='https://github.com/example/cross-chat-event/blob/main/config/event.yaml';
+ const raw='https://raw.githubusercontent.com/example/cross-chat-event/main/config/event.yaml';
+ const oldId='nvidia/cross-chat-old-2026',newId='nvidia/cross-chat-new-2026';
+ const payloads:string[]=[];let configReads=0,publicSearches=0,syntheses=0;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));
+  if(target.hostname==='api.openai.com'){
+   const body=JSON.parse(String(init?.body));
+   if(body.text?.format?.name==='gmail_queries')return model({queries:['"Cross Chat Event"']});
+   if(body.tools){publicSearches++;throw new Error('a freshly re-read configuration must not trigger public search');}
+   const synthesis=String(body.input[0].content);payloads.push(synthesis);syntheses++;
+   if(syntheses===1){assert.match(synthesis,new RegExp(oldId.replace('/','\\/')));return model({...emptyReply,summary:`Use ${oldId} for the event reasoning model.`,sources:[{title:'Cross Chat configuration',url:config}]});}
+   assert.match(synthesis,new RegExp(newId.replace('/','\\/')));
+   assert.match(synthesis,new RegExp(config.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+   assert.doesNotMatch(synthesis,new RegExp(oldId.replace('/','\\/')));
+   return model({...emptyReply,summary:`Use ${newId} for the event reasoning model.`,sources:[{title:'Cross Chat configuration',url:config}]});
+  }
+  if(target.hostname==='gmail.googleapis.com'){
+   if(target.pathname.endsWith('/messages'))return Response.json({messages:[{id:messageId}]});
+   if(target.pathname.endsWith('/'+messageId))return gmailMessage(messageId,`Cross Chat Event resources: configuration ${config}`);
+  }
+  if(target.href===raw){configReads++;return new Response(`event: cross-chat\nREASON_MODEL=${configReads===1?oldId:newId}\n`,{headers:{'content-type':'text/plain'}});}
+  throw new Error('Unexpected outbound request '+target.href);
+ }) as typeof fetch;
+
+ const prior=await ask('owner','Find the Cross Chat Event model configuration from my Gmail.',false,undefined,'prior-chat');
+ const fresh=await ask('owner','From my Gmail, which model is configured for the Cross Chat Event?',false,undefined,'current-chat');
+ assert.equal(configReads,2,'the cross-conversation pointer must fetch the public configuration again');
+ assert.equal(publicSearches,0);assert.equal(syntheses,2);
+ assert.match(prior.reply.summary,new RegExp(oldId.replace('/','\\/')));
+ assert.match(fresh.reply.summary,new RegExp(newId.replace('/','\\/')));
+ assert.doesNotMatch(fresh.reply.summary,new RegExp(oldId.replace('/','\\/')));
+ assert.deepEqual(fresh.reply.sources,[{title:'Cross Chat configuration',url:config}]);
+ assert.doesNotMatch(payloads.at(-1)||'',new RegExp(oldId.replace('/','\\/')));
+ const newest=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.match(newest.content.summary,new RegExp(newId.replace('/','\\/')));
+ assert.doesNotMatch(JSON.stringify(newest.content),new RegExp(oldId.replace('/','\\/')));
+});
+
+test('PA-16 a failed fresh configuration read never uses a prior cross-conversation model value or citation',async t=>{
+ const {insert,sqlite}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('cross-chat-unavailable-token','owner'),googleExpires:Date.now()+3_600_000}));
+ insert('gmail','source',{provider:'gmail',title:'Mailbox anchor',content:'',status:'ready',accessStatus:'available',revision:1});
+ insert('prior-chat','conversation',{title:'Earlier event research',preview:'',messageCount:0});
+ insert('current-chat','conversation',{title:'Fresh event question',preview:'',messageCount:0});
+ const messageId='cross-chat-unavailable';
+ const config='https://github.com/example/cross-chat-unavailable/blob/main/config/event.yaml';
+ const raw='https://raw.githubusercontent.com/example/cross-chat-unavailable/main/config/event.yaml';
+ const oldId='nvidia/cross-chat-stale-2026';
+ const payloads:string[]=[];let configReads=0,syntheses=0;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));
+  if(target.hostname==='api.openai.com'){
+   const body=JSON.parse(String(init?.body));
+   if(body.text?.format?.name==='gmail_queries')return model({queries:['"Cross Chat unavailable"']});
+   if(body.tools)throw new Error('no public page was read, so this case must report incomplete evidence');
+   const synthesis=String(body.input[0].content);payloads.push(synthesis);syntheses++;
+   if(syntheses===1)return model({...emptyReply,summary:`Use ${oldId} for the event reasoning model.`,sources:[{title:'Prior configuration',url:config}]});
+   assert.doesNotMatch(synthesis,new RegExp(oldId.replace('/','\\/')));
+   return model({...emptyReply,summary:'The current configuration could not be read, so the configured model is unknown.',sources:[]});
+  }
+  if(target.hostname==='gmail.googleapis.com'){
+   if(target.pathname.endsWith('/messages'))return Response.json({messages:[{id:messageId}]});
+   if(target.pathname.endsWith('/'+messageId))return gmailMessage(messageId,`Cross Chat unavailable resources: configuration ${config}`);
+  }
+  if(target.href===raw){configReads++;return configReads===1?new Response(`event: cross-chat\nREASON_MODEL=${oldId}\n`,{headers:{'content-type':'text/plain'}}):new Response('not found',{status:404,headers:{'content-type':'text/plain'}});}
+  throw new Error('Unexpected outbound request '+target.href);
+ }) as typeof fetch;
+
+ await ask('owner','Find the Cross Chat unavailable model configuration from my Gmail.',false,undefined,'prior-chat');
+ const fresh=await ask('owner','From my Gmail, which model is configured for the Cross Chat unavailable event?',false,undefined,'current-chat');
+ assert.equal(configReads,2,'the pointer is re-read even when its current public resource is unavailable');
+ assert.equal(syntheses,2);
+ assert.match(fresh.reply.summary,/unknown/);
+ assert.doesNotMatch(fresh.reply.summary,new RegExp(oldId.replace('/','\\/')));
+ assert.deepEqual(fresh.reply.sources,[]);
+ assert.doesNotMatch(payloads.at(-1)||'',new RegExp(oldId.replace('/','\\/')));
+ assert.equal(fresh.completion.status,'incomplete');
+});

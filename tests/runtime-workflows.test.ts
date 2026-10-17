@@ -360,3 +360,45 @@ test('Google code and refresh exchanges use manual redirects, reject them safely
   responseMode='success';assert.equal(await googleToken(owner),'fixture-access');
  }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();}
 });
+
+test('Google action consent is opt-in and callback persists the returned scopes with a fresh connection revision',async()=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('c'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';runtimeEnv.SITE_ORIGIN='https://oron.example';
+ try{
+  const readOnly=await googleStart(owner,'https://untrusted.example');
+  const readOnlyScopes=new Set((new URL(readOnly.url).searchParams.get('scope')||'').split(/\s+/));
+  assert.equal(readOnlyScopes.has('https://www.googleapis.com/auth/gmail.send'),false);
+  assert.equal(readOnlyScopes.has('https://www.googleapis.com/auth/calendar.events'),false);
+  const started=await googleStart(owner,'https://untrusted.example','actions');
+  const authorize=new URL(started.url);
+  const scopes=(authorize.searchParams.get('scope')||'').split(/\s+/);
+  assert.ok(scopes.includes('https://www.googleapis.com/auth/gmail.send'));
+  assert.ok(scopes.includes('https://www.googleapis.com/auth/calendar.events'));
+  globalThis.fetch=(async(input,init)=>{
+   const target=new URL(String(input));assert.equal(target.href,'https://oauth2.googleapis.com/token');assert.equal(init?.redirect,'manual');
+   return Response.json({access_token:'action-access',refresh_token:'action-refresh',expires_in:3600,scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events'});
+  }) as typeof fetch;
+  await googleCallback(owner,new URL(`https://oron.example/api/google/callback?state=${encodeURIComponent(authorize.searchParams.get('state')!)}&code=action-code`));
+  const saved=JSON.parse((await keyGet('settings:'+owner))||'{}');
+  assert.deepEqual(saved.googleScopes,['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/gmail.send','https://www.googleapis.com/auth/calendar.events']);
+  assert.match(saved.googleConnectionId,/^[0-9a-f-]{36}$/i);
+ }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();}
+});
+
+test('a refresh racing disconnect cannot restore removed Google credentials',async()=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('d'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';
+ try{
+  await saveSettings(owner,{googleAccessToken:await seal('expired-access',owner),googleRefreshToken:await seal('refresh-token',owner),googleExpires:0,googleScopes:['https://www.googleapis.com/auth/gmail.readonly'],googleConnectionId:'old-connection'});
+  globalThis.fetch=(async(input,init)=>{
+   const target=new URL(String(input));assert.equal(target.href,'https://oauth2.googleapis.com/token');assert.equal(init?.redirect,'manual');
+   await saveSettings(owner,{});
+   return Response.json({access_token:'replacement-access',expires_in:3600});
+  }) as typeof fetch;
+  await assert.rejects(googleToken(owner),/Connection settings changed during token refresh/);
+  const saved=JSON.parse((await keyGet('settings:'+owner))||'{}');
+  assert.equal(saved.googleAccessToken,undefined);
+  assert.equal(saved.googleRefreshToken,undefined);
+  assert.equal(saved.googleConnectionId,undefined);
+ }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;fake.close();}
+});

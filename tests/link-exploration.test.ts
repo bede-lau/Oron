@@ -6,6 +6,128 @@ function reply(body: string, init: ResponseInit = {}) {
   return new Response(body, { status: 200, headers: { "content-type": "text/html" }, ...init });
 }
 
+test("fetches independent candidates concurrently while retaining priority, provenance, and trace order", async () => {
+  const seeds = ["one", "two", "three"].map((name, index) => ({ url: `https://tokensand.com/${name}`, sourceId: `mail-${index}`, documentId: `doc-${index}` }));
+  const resolvers = new Map<string, (response: Response) => void>();
+  let started = 0;
+  let allStarted!: () => void;
+  const allStartedPromise = new Promise<void>((resolve) => { allStarted = resolve; });
+  const pending = exploreSourceLinks(seeds, {
+    concurrency: 3,
+    maxFetches: 12,
+    fetcher: async (input) => new Promise<Response>((resolve) => {
+      resolvers.set(String(input), resolve);
+      if (++started === 3) allStarted();
+    }),
+  });
+  await allStartedPromise;
+  assert.equal(resolvers.size, 3, "all independent requests begin before any delayed response resolves");
+  for (const name of ["three", "two", "one"]) resolvers.get(`https://tokensand.com/${name}`)!(reply(name));
+  const result = await pending;
+  assert.deepEqual(result.pages.map((page) => page.url), seeds.map((seed) => seed.url));
+  assert.deepEqual(result.pages.map((page) => [page.sourceId, page.documentId]), seeds.map((seed) => [seed.sourceId, seed.documentId]));
+  assert.deepEqual(result.trace.filter((entry) => entry.outcome === "fetched").map((entry) => entry.url), seeds.map((seed) => seed.url));
+});
+
+test("concurrency one retains serial dispatch", async () => {
+  const started: string[] = [];
+  const resolvers = new Map<string, (response: Response) => void>();
+  const pending = exploreSourceLinks([
+    { url: "https://tokensand.com/one", sourceId: "mail" },
+    { url: "https://tokensand.com/two", sourceId: "mail" },
+  ], {
+    concurrency: 1,
+    fetcher: async (input) => new Promise<Response>((resolve) => { started.push(String(input)); resolvers.set(String(input), resolve); }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(started, ["https://tokensand.com/one"]);
+  resolvers.get("https://tokensand.com/one")!(reply("123456"));
+  while (started.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
+  resolvers.get("https://tokensand.com/two")!(reply("abcdef"));
+  const result = await pending;
+  assert.equal(result.pages.length, 2);
+  await assert.rejects(exploreSourceLinks([], { concurrency: 0 }), /positive integers/);
+});
+
+test("concurrent responses reserve the shared total byte budget", async () => {
+  const result = await exploreSourceLinks([
+    { url: "https://tokensand.com/one", sourceId: "mail" },
+    { url: "https://tokensand.com/two", sourceId: "mail" },
+  ], {
+    concurrency: 2,
+    maxPageBytes: 8,
+    maxTotalBytes: 10,
+    fetcher: async (input) => reply(String(input).endsWith("one") ? "123456" : "abcdef"),
+  });
+  assert.equal(result.pages.reduce((sum, page) => sum + page.bytes, 0), 10);
+  assert.ok(result.pages.every((page) => page.bytes <= 8));
+  assert.ok(result.pages.some((page) => page.truncated));
+});
+
+test("a small request budget reserves the earliest seed's redirect follow-up before later siblings", async () => {
+  const calls: string[] = [];
+  const result = await exploreSourceLinks([
+    { url: "https://tokensand.com/first", sourceId: "mail", documentId: "first" },
+    { url: "https://tokensand.com/later", sourceId: "mail", documentId: "later" },
+  ], {
+    concurrency: 2,
+    maxFetches: 2,
+    fetcher: async (input) => {
+      const url = String(input); calls.push(url);
+      if (url === "https://tokensand.com/first") return new Response(null, { status: 302, headers: { location: "/final" } });
+      assert.equal(url, "https://tokensand.com/final");
+      return reply("first seed evidence");
+    },
+  });
+  assert.deepEqual(calls, ["https://tokensand.com/first", "https://tokensand.com/final"]);
+  assert.equal(result.pages[0].url, "https://tokensand.com/final");
+  assert.equal(result.pages[0].sourceId, "mail");
+  assert.equal(result.pages[0].documentId, "first");
+});
+
+test("a small request budget reserves an earliest seed's complete redirect chain before later siblings", async () => {
+  const calls: string[] = [];
+  const result = await exploreSourceLinks([
+    { url: "https://tokensand.com/first", sourceId: "mail" },
+    { url: "https://tokensand.com/later", sourceId: "mail" },
+  ], {
+    concurrency: 2,
+    maxFetches: 3,
+    maxRedirects: 2,
+    fetcher: async (input) => {
+      const url = String(input); calls.push(url);
+      if (url === "https://tokensand.com/first") return new Response(null, { status: 302, headers: { location: "/second" } });
+      if (url === "https://tokensand.com/second") return new Response(null, { status: 302, headers: { location: "/final" } });
+      assert.equal(url, "https://tokensand.com/final");
+      return reply("complete earliest evidence");
+    },
+  });
+  assert.deepEqual(calls, ["https://tokensand.com/first", "https://tokensand.com/second", "https://tokensand.com/final"]);
+  assert.equal(result.pages[0].url, "https://tokensand.com/final");
+});
+
+test("a small request budget reserves GitHub API fallback evidence before later siblings", async () => {
+  const repository = "https://github.com/example/challenge";
+  const calls: string[] = [];
+  const result = await exploreSourceLinks([
+    { url: repository, sourceId: "mail", documentId: "repository" },
+    { url: "https://tokensand.com/later", sourceId: "mail", documentId: "later" },
+  ], {
+    concurrency: 2,
+    maxFetches: 2,
+    fetcher: async (input) => {
+      const url = String(input); calls.push(url);
+      if (url.startsWith("https://api.github.com/")) return new Response("Rate limited", { status: 403 });
+      assert.equal(url, repository);
+      return reply("repository fallback evidence");
+    },
+  });
+  assert.deepEqual(calls, ["https://api.github.com/repos/example/challenge/contents", repository]);
+  assert.equal(result.pages[0].url, repository);
+  assert.equal(result.pages[0].sourceId, "mail");
+  assert.equal(result.pages[0].documentId, "repository");
+});
+
 test("follows only provenance-bound relevant public links and retains an evidence trace", async () => {
   const requests: string[] = [];
   const pages = new Map<string, Response>([

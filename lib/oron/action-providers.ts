@@ -1,0 +1,294 @@
+import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, NotionAction } from "./action-types";
+
+const TIMEOUT_MS = 15_000;
+const MAX_RESPONSE_BYTES = 1_048_576;
+const NOTION_VERSION = "2026-03-11";
+
+export class ActionProviderError extends Error {
+  readonly status: number;
+  readonly outcome: "failed" | "unknown";
+  constructor(status: number, outcome: "failed" | "unknown", message: string) {
+    super(message);
+    this.name = "ActionProviderError";
+    this.status = status;
+    this.outcome = outcome;
+  }
+}
+
+type Provider = "gmail" | "calendar" | "notion";
+type Json = Record<string, unknown>;
+const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
+
+function safeUrl(url: URL, provider: Provider): void {
+  const hosts = provider === "notion" ? ["api.notion.com"] : provider === "gmail" ? ["gmail.googleapis.com"] : ["www.googleapis.com"];
+  if (url.protocol !== "https:" || !hosts.includes(url.hostname) || url.port || url.username || url.password) throw new ActionProviderError(0, "failed", "Provider request target is invalid.");
+}
+
+async function request(provider: Provider, url: URL, token: string, init: RequestInit = {}, mutation = false): Promise<Json> {
+  safeUrl(url, provider);
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  headers.set("Accept", "application/json");
+  if (provider === "notion") headers.set("Notion-Version", NOTION_VERSION);
+  if (init.body !== undefined) headers.set("Content-Type", "application/json");
+  let response: Response;
+  try {
+    response = await fetch(url, { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch {
+    throw new ActionProviderError(0, mutation ? "unknown" : "failed", mutation ? "The provider may have completed the action, but its response could not be confirmed." : "The provider could not be reached to verify the action.");
+  }
+  if (response.status >= 300 && response.status < 400) throw new ActionProviderError(response.status, mutation ? "unknown" : "failed", "The provider redirected the request; no redirected request was sent.");
+  if (!response.ok) {
+    const outcome = mutation && response.status >= 500 ? "unknown" : "failed";
+    const message = response.status === 401 ? "The provider token expired or was revoked. Reconnect the account."
+      : response.status === 403 ? "The provider denied access. Check connection permissions and sharing settings."
+        : response.status === 404 ? "The provider could not find this target or the connection cannot access it."
+          : response.status === 429 ? "The provider rate limit was reached. Try again later."
+            : outcome === "unknown" ? "The provider may have completed the action, but returned an uncertain response."
+              : "The provider rejected the action or verification request.";
+    throw new ActionProviderError(response.status, outcome, message);
+  }
+  let text: string;
+  try {
+    if (!response.body) text = "";
+    else {
+      const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
+      while (true) {
+        const chunk = await reader.read(); if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > MAX_RESPONSE_BYTES) { await reader.cancel(); throw new ActionProviderError(response.status, mutation ? "unknown" : "failed", "The provider response was too large to verify safely."); }
+        chunks.push(chunk.value);
+      }
+      const bytes = new Uint8Array(size); let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      text = new TextDecoder().decode(bytes);
+    }
+  } catch (error) {
+    if (error instanceof ActionProviderError) throw error;
+    throw new ActionProviderError(response.status, mutation ? "unknown" : "failed", "The provider response could not be read safely.");
+  }
+  try { return object(JSON.parse(text)); } catch { throw new ActionProviderError(response.status, mutation ? "unknown" : "failed", "The provider returned a response that could not be verified."); }
+}
+
+function base64url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+function decodeBase64url(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  try { return new TextDecoder().decode(Uint8Array.from(atob(normalized + "=".repeat((4 - normalized.length % 4) % 4)), c => c.charCodeAt(0))); } catch { return ""; }
+}
+function gmailPlainText(partInput: unknown): string | undefined {
+  const part = object(partInput);
+  if (part.mimeType === "text/plain") return decodeBase64url(object(part.body).data);
+  for (const child of Array.isArray(part.parts) ? part.parts : []) {
+    const text = gmailPlainText(child);
+    if (text !== undefined) return text;
+  }
+  return undefined;
+}
+function normalizeNewlines(value: string): string { return value.replace(/\r\n?/g, "\n"); }
+function encodeSubject(value: string): string {
+  const clean = value.replace(/[\r\n]/g, " ");
+  if (/^[\x20-\x7e]*$/.test(clean)) return clean;
+  const chars = Array.from(clean); const words: string[] = [];
+  for (let i = 0; i < chars.length;) {
+    let chunk = "";
+    while (i < chars.length) {
+      const next = chunk + chars[i];
+      const encoded = btoa(Array.from(new TextEncoder().encode(next), byte => String.fromCharCode(byte)).join(""));
+      if (chunk && encoded.length > 48) break;
+      chunk = next; i++;
+    }
+    const binary = Array.from(new TextEncoder().encode(chunk), byte => String.fromCharCode(byte)).join("");
+    words.push(`=?UTF-8?B?${btoa(binary)}?=`);
+  }
+  return words.join(" ");
+}
+function uncertainReadback<T>(promise: Promise<T>, message: string): Promise<T> {
+  return promise.catch(error => {
+    if (error instanceof ActionProviderError) throw new ActionProviderError(error.status, "unknown", message);
+    throw new ActionProviderError(0, "unknown", message);
+  });
+}
+function safeReceiptUrl(value: unknown, allowedHost: string, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === allowedHost && !url.port && !url.username && !url.password ? url.href : fallback;
+  } catch { return fallback; }
+}
+async function digest(text: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+function marker(executionId: string): string { return `oron-action-${executionId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100)}`; }
+function receipt(provider: Provider, externalId: string, url: string, detail: string, verified = true): ActionProviderReceipt {
+  return { provider, externalId, url, verified, detail } as ActionProviderReceipt;
+}
+
+const NOTION_READ_PAGES = 10;
+const NOTION_PAGE_SIZE = 100;
+function notionPageUrl(pageId: string): string { return `https://www.notion.so/${pageId}`; }
+function notionContent(block: Json): string {
+  const rich = Array.isArray(object(block.paragraph).rich_text) ? object(block.paragraph).rich_text as Json[] : [];
+  return rich.map(part => String(object(part.text).content ?? "")).join("");
+}
+function notionPageTitle(page: Json): string {
+  const properties = object(page.properties);
+  for (const [name, raw] of Object.entries(properties)) {
+    const property = object(raw);
+    if (property.type !== "title" && name.toLowerCase() !== "title") continue;
+    const values = Array.isArray(property.title) ? property.title as Json[] : [];
+    const title = values.map(value => {
+      const part = object(value);
+      return typeof part.plain_text === "string" ? part.plain_text : String(object(part.text).content ?? "");
+    }).join("").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+    if (title) return Array.from(title).slice(0, 160).join("");
+  }
+  return "Untitled Notion page";
+}
+async function notionPage(pageId: string, token: string): Promise<{id:string;title:string;url:string;type:"page"}> {
+  const page = await request("notion", new URL(`https://api.notion.com/v1/pages/${pageId}`), token);
+  if (page.object !== "page" || String(page.id).replace(/-/g, "").toLowerCase() !== pageId.toLowerCase() || page.in_trash !== false || page.archived === true) {
+    throw new ActionProviderError(409, "failed", "The selected Notion page is unavailable, trashed, or could not be verified safely.");
+  }
+  const id = `${pageId.slice(0, 8)}-${pageId.slice(8, 12)}-${pageId.slice(12, 16)}-${pageId.slice(16, 20)}-${pageId.slice(20)}`.toLowerCase();
+  return { id, title: notionPageTitle(page), url: `https://www.notion.so/${pageId}`, type: "page" };
+}
+async function findNotionMarker(pageId: string, token: string, expected: string): Promise<{blockId?: string; complete: boolean}> {
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  for (let page = 0; page < NOTION_READ_PAGES; page++) {
+    const url = new URL(`https://api.notion.com/v1/blocks/${pageId}/children`);
+    url.searchParams.set("page_size", String(NOTION_PAGE_SIZE));
+    if (cursor) url.searchParams.set("start_cursor", cursor);
+    const result = await request("notion", url, token);
+    for (const row of Array.isArray(result.results) ? result.results as Json[] : []) {
+      if (notionContent(row) === expected && typeof row.id === "string") return { blockId: row.id, complete: true };
+    }
+    if (!result.has_more) return { complete: true };
+    if (typeof result.next_cursor !== "string" || !result.next_cursor || seen.has(result.next_cursor)) return { complete: false };
+    cursor = result.next_cursor;
+    seen.add(cursor);
+  }
+  return { complete: false };
+}
+function notionRichText(content: string): Json[] {
+  const chars = Array.from(content);
+  const rich: Json[] = [];
+  for (let i = 0; i < chars.length; i += 2000) {
+    rich.push({ type: "text", text: { content: chars.slice(i, i + 2000).join("") } });
+  }
+  return rich;
+}
+
+async function gmail(action: EmailAction, token: string, executionId: string): Promise<ActionProviderReceipt> {
+  const profile = await request("gmail", new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"), token);
+  if (typeof profile.emailAddress !== "string" || !/^[^\s<>@]+@[^\s<>@]+$/.test(profile.emailAddress)) throw new ActionProviderError(502, "failed", "Gmail could not confirm the connected sender address.");
+  const messageId = `<oron.${await digest(executionId)}@oron.local>`;
+  const raw = [
+    `To: ${action.to.replace(/[\r\n]/g, "")}`,
+    `From: ${profile.emailAddress}`,
+    `Subject: ${encodeSubject(action.subject)}`,
+    "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: 8bit",
+    `Message-ID: ${messageId}`, "", normalizeNewlines(action.body).replace(/\n/g, "\r\n"),
+  ].join("\r\n");
+  const send = await request("gmail", new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/send"), token, { method: "POST", body: JSON.stringify({ raw: base64url(raw) }) }, true);
+  const id = typeof send.id === "string" ? send.id : "";
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new ActionProviderError(502, "unknown", "Gmail accepted the request without returning a verifiable message identifier.");
+  const verified = await uncertainReadback(request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=full`), token), "Gmail may have sent the message, but its contents could not be confirmed.");
+  const headers = Array.isArray(object(verified.payload).headers) ? object(verified.payload).headers as Json[] : [];
+  const header = (name: string) => headers.find(h => String(h.name).toLowerCase() === name.toLowerCase())?.value;
+  if (header("Message-ID") !== messageId || header("To") !== action.to || header("From") !== profile.emailAddress || header("Subject") !== action.subject || normalizeNewlines(gmailPlainText(verified.payload) ?? "\u0000") !== normalizeNewlines(action.body)) throw new ActionProviderError(502, "unknown", "Gmail sent a message, but its contents could not be verified.");
+  return receipt("gmail", id, `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`, "Email sent and verified in Gmail.");
+}
+
+async function calendar(action: CalendarAction, token: string, executionId: string): Promise<ActionProviderReceipt> {
+  const id = `a${(await digest(executionId)).slice(0, 40)}`;
+  const calendarId = encodeURIComponent(action.calendarId);
+  const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events`);
+  const inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title, description: action.description || undefined, location: action.location || undefined, start: { dateTime: action.start, timeZone: action.timeZone }, end: { dateTime: action.end, timeZone: action.timeZone } }) }, true);
+  const eventId = typeof inserted.id === "string" ? inserted.id : id;
+  if (eventId !== id || !/^[a-v0-9]{5,1024}$/.test(eventId)) throw new ActionProviderError(502, "unknown", "Calendar returned an event identifier that could not be verified.");
+  const get = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`);
+  const event = await uncertainReadback(request("calendar", get, token), "Calendar may have created the event, but its details could not be confirmed.");
+  if (event.id !== id || event.summary !== action.title || Date.parse(String(object(event.start).dateTime)) !== Date.parse(action.start) || object(event.start).timeZone !== action.timeZone || Date.parse(String(object(event.end).dateTime)) !== Date.parse(action.end) || object(event.end).timeZone !== action.timeZone || String(event.description ?? "") !== action.description || String(event.location ?? "") !== action.location) throw new ActionProviderError(502, "unknown", "Calendar created an event, but its details could not be verified.");
+  return receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event created and verified.");
+}
+
+async function notion(action: NotionAction, token: string, executionId: string): Promise<ActionProviderReceipt> {
+  const pageId = action.pageId.replace(/-/g, "");
+  if (!/^[0-9a-f]{32}$/i.test(pageId)) throw new ActionProviderError(400, "failed", "The selected Notion page ID is invalid.");
+  await notionPage(pageId, token);
+  const id = marker(executionId);
+  const content = `${id}\n${action.text}`;
+  if (Array.from(content).length > 200_000) throw new ActionProviderError(400, "failed", "The Notion note is too long to append safely.");
+  const appendUrl = new URL(`https://api.notion.com/v1/blocks/${pageId}/children`);
+  const appended = await request("notion", appendUrl, token, { method: "PATCH", body: JSON.stringify({ children: [{ object: "block", type: "paragraph", paragraph: { rich_text: notionRichText(content) } }] }) }, true);
+  const results = Array.isArray(appended.results) ? appended.results as Json[] : [];
+  const block = results.find(row => typeof row.id === "string");
+  if (!block || typeof block.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(block.id)) throw new ActionProviderError(502, "unknown", "Notion may have appended the note, but did not return a verifiable block identifier.");
+  const verifyUrl = new URL(`https://api.notion.com/v1/blocks/${block.id}`);
+  const verified = await uncertainReadback(request("notion", verifyUrl, token), "Notion may have appended the note, but verification could not be completed.");
+  const parent = object(verified.parent);
+  if (verified.id !== block.id || verified.type !== "paragraph" || String(parent.page_id ?? "").replace(/-/g, "").toLowerCase() !== pageId.toLowerCase() || notionContent(verified) !== content) throw new ActionProviderError(502, "unknown", "Notion appended the note, but its contents could not be verified.");
+  return receipt("notion", block.id, notionPageUrl(pageId), "Note appended to the selected Notion page and verified.");
+}
+
+/** Reads the exact selected page for approval-time target identity and display. */
+export async function inspectNotionActionTarget(pageIdInput: string, token: string): Promise<{id:string;title:string;url:string;type:"page"}> {
+  const pageId = pageIdInput.replace(/-/g, "");
+  if (!/^[0-9a-f]{32}$/i.test(pageId)) throw new ActionProviderError(400, "failed", "The selected Notion page ID is invalid.");
+  if (!token) throw new ActionProviderError(401, "failed", "Connect Notion before reviewing this action target.");
+  return notionPage(pageId, token);
+}
+
+function tokenFor(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }): { provider: Provider; token: string } {
+  const provider: Provider = action.kind === "email" ? "gmail" : action.kind;
+  const token = provider === "notion" ? credentials.notionToken : credentials.googleAccessToken;
+  if (!token) throw new ActionProviderError(401, "failed", `Connect ${provider === "gmail" || provider === "calendar" ? "Google" : "Notion"} before running this action.`);
+  return { provider, token };
+}
+
+export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string): Promise<ActionProviderReceipt> {
+  const { provider, token } = tokenFor(action, credentials);
+  if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
+  if (action.kind === "email") return gmail(action, token, executionId);
+  if (action.kind === "calendar") return calendar(action, token, executionId);
+  return notion(action, token, executionId);
+}
+
+export async function reconcileProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string): Promise<ActionProviderReceipt | null> {
+  const { provider, token } = tokenFor(action, credentials);
+  if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
+  if (action.kind === "email") {
+    const id = `<oron.${await digest(executionId)}@oron.local>`;
+    const list = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(`rfc822msgid:${id}`)}&maxResults=2`), token);
+    const message = Array.isArray(list.messages) ? list.messages[0] as Json | undefined : undefined;
+    if (typeof message?.id !== "string") return null;
+    const detail = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(message.id)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=To&metadataHeaders=Subject`), token);
+    const headers = Array.isArray(object(detail.payload).headers) ? object(detail.payload).headers as Json[] : [];
+    const get = (name: string) => headers.find(h => String(h.name).toLowerCase() === name.toLowerCase())?.value;
+    const full = await request("gmail", new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(message.id)}?format=full`), token);
+    return get("Message-ID") === id && get("To") === action.to && get("Subject") === action.subject && gmailPlainText(full.payload) === action.body ? receipt("gmail", message.id, `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(message.id)}`, "Email found and verified in Gmail.") : null;
+  }
+  if (action.kind === "calendar") {
+    const id = `a${(await digest(executionId)).slice(0, 40)}`;
+    const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(action.calendarId)}/events/${encodeURIComponent(id)}`);
+    try {
+      const event = await request("calendar", url, token);
+      return event.id === id && event.summary === action.title && Date.parse(String(object(event.start).dateTime)) === Date.parse(action.start) && object(event.start).timeZone === action.timeZone && Date.parse(String(object(event.end).dateTime)) === Date.parse(action.end) && object(event.end).timeZone === action.timeZone && String(event.description ?? "") === action.description && String(event.location ?? "") === action.location ? receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event found and verified.") : null;
+    } catch (error) { if (error instanceof ActionProviderError && error.status === 404) return null; throw error; }
+  }
+  const pageId = action.pageId.replace(/-/g, "");
+  if (!/^[0-9a-f]{32}$/i.test(pageId)) throw new ActionProviderError(400, "failed", "The selected Notion page ID is invalid.");
+  const id = marker(executionId);
+  const found = await findNotionMarker(pageId, token, `${id}\n${action.text}`);
+  if (found.blockId) return receipt("notion", found.blockId, notionPageUrl(pageId), "Note found and verified on the Notion page.");
+  if (!found.complete) return receipt("notion", id, notionPageUrl(pageId), "Verification is pending because the page exceeds the safe read limit.", false);
+  return null;
+}

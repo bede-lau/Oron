@@ -29,6 +29,7 @@ export type OronAgentRun = {
 
 /** Safe final receipt. It is built only after Oron's normal persistence gate. */
 export type OronAgentReceipt = {
+  actionIds?: string[];
   messageId: string;
   userMessageId: string;
   conversationId: string;

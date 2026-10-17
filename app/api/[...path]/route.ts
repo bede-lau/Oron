@@ -13,6 +13,8 @@ import {MAX_CHAT_ATTACHMENT_TOTAL_BYTES} from '@/lib/oron/attachment-types';
 import {saveBot,linkBot,pollBot,registerWebhook,disconnectBot,webhookStatus,drainTelegram} from '@/lib/oron/telegram';
 import {getBriefStatus,setBriefPreferences,tickScheduled} from '@/lib/oron/scheduling';
 import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions} from '@/lib/oron/followups';
+import {ActionProviderError} from '@/lib/oron/action-providers';
+import {ownerActions,actionCapabilities,ActionError} from '@/lib/oron/actions';
 import {formsStore,FormError} from '@/lib/oron/forms';
 import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
@@ -84,7 +86,7 @@ async function handle(request:Request){
   if(path[0]==='copilotkit')return handleCopilotGateway(request,owner,path.slice(1));
   if(path[0]==='metrics'&&method==='GET')return json(aggregateMetrics(await list(owner,'task-outcome',100)));
   if(path[0]==='google'){
-   if(path[1]==='start'&&method==='POST')return json(await googleStart(owner,new URL(request.url).origin));
+   if(path[1]==='start'&&method==='POST')return json(await googleStart(owner,new URL(request.url).origin,(await jsonBody(request)).purpose));
    if(path[1]==='callback'&&method==='GET'){await googleCallback(owner,new URL(request.url));return Response.redirect(new URL('/?connected=google',request.url));}
   }
   if(path[0]==='state'&&method==='GET'){
@@ -197,7 +199,7 @@ async function handle(request:Request){
   if(path[0]==='integrations'&&path[1]==='check'&&method==='POST')return json(await checkIntegrations(owner));
   if(path[0]==='integrations'&&path[1]==='disconnect'&&method==='POST'){
    const b=await jsonBody(request),s=await settings(owner);
-  const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires'],github:['githubToken'],notion:['notionToken'],telegram:['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl']};
+  const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires','googleScopes','googleConnectionId'],github:['githubToken'],notion:['notionToken'],telegram:['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl']};
    if(!keys[b.provider])throw new HttpError(400,'Choose a connection.');
   if(b.provider==='telegram'){await disconnectBot(owner);return json({ok:true});}
    for(const k of keys[b.provider])delete s[k];await saveSettings(owner,s);
@@ -221,6 +223,22 @@ async function handle(request:Request){
    const memories=await list(owner,'memory');const sources=await list(owner,'source');
    const md=`# Oron knowledge\n\nExported ${new Date().toISOString()}\n\n`+memories.map(m=>`## ${m.title}\n\n${m.content}\n`).join('\n')+'\n## Sources\n\n'+sources.map(s=>`### ${s.title}\n\n${s.url||''}\n\nCaptured ${new Date(s.updatedAt).toISOString()}\n\n${s.content||''}\n`).join('\n');
    return new Response(md,{headers:{'Content-Type':'text/markdown; charset=utf-8','Content-Disposition':'attachment; filename="Oron.md"','Cache-Control':'no-store'}});
+  }
+  if(path[0]==='actions'){
+   const actions=ownerActions();
+   if(!path[1]&&method==='GET')return json({actions:await actions.list(owner),capabilities:await actionCapabilities(owner)});
+   if(!path[1]&&method==='POST')return json(await actions.create(owner,await jsonBody(request)),201);
+   if(path[1]&&method==='GET')return json(await actions.get(owner,path[1]));
+   if(path[1]&&method==='PATCH'){const b=await jsonBody(request);return json(await actions.edit(owner,path[1],b.revision,b.payload));}
+   if(path[1]&&method==='DELETE')return json(await actions.cancel(owner,path[1]));
+   if(path[1]&&method==='POST'){
+    const b=await jsonBody(request);
+    if(path[2]==='inspect')return json(await actions.inspect(owner,path[1],b.revision));
+    if(path[2]==='approve')return json(await actions.approve(owner,path[1],b.revision));
+    if(path[2]==='execute')return json(await actions.execute(owner,path[1],b.revision));
+    if(path[2]==='reconcile')return json(await actions.reconcile(owner,path[1]));
+   }
+   throw new HttpError(404,'Action route not found.');
   }
   if(path[0]==='drafts'){
    if(path[1]==='suggest'&&method==='POST'){
@@ -255,9 +273,9 @@ async function handle(request:Request){
   if(path[0]==='history'&&method==='DELETE'){throw new HttpError(400,'Choose a conversation from History to delete it.');}
   throw new HttpError(404,'That page was not found.');
  }catch(error){
-  if(error instanceof HttpError||error instanceof FormError)return json({error:error.message},error.status);
+  if(error instanceof HttpError||error instanceof FormError||error instanceof ActionError||error instanceof ActionProviderError)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
   if(error instanceof TypeError||error instanceof RangeError)return json({error:error.message},400);
   console.error('Oron request failed',error instanceof Error?error.name:'unknown');return json({error:'Something went wrong. Please try again.'},500);
  }
 }
-export const GET=handle;export const POST=handle;export const DELETE=handle;
+export const GET=handle;export const POST=handle;export const DELETE=handle;export const PATCH=handle;

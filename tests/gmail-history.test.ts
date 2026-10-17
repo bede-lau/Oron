@@ -86,6 +86,15 @@ test('uses a topic-and-date fallback after an empty planner result or wrong vali
  assert.deepEqual(eventQueries,['flight confirmation']);
 });
 
+test('conversational event lookup falls back to the event topic without using its date as a mail date',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();const queries:string[]=[];
+ const result=await searchGmailHistory('owner','Are you able to access my recent email for the Real-Time Video Agents Hack on 17 October 2026?',[source],{planner:async()=>['subject:overly-specific'],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return query==='real time video agents hack'?[gmail('event-details','Real-Time Video Agents Hack (Oct 17) - Location & Details','Preparation requirements')]:[];}})});
+ assert.deepEqual(queries,['subject:overly-specific','real time video agents hack']);assert.equal(result.documents[0].id,'gmail:event-details');
+ const topicQueries:string[]=[];
+ await searchGmailHistory('owner','Find my email about access',[source],{planner:async()=>[],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{topicQueries.push(query);return [];}})});
+ assert.deepEqual(topicQueries,['access'],'access is retained when it is the requested topic rather than a conversational verb');
+});
+
 test('rejects unrequested spam/trash expansion, preserves an explicit caller query, and reports provider failures as unavailable',async t=>{
  const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();const queries:string[]=[];
  const scoped=await searchGmailHistory('owner','Find my hotel invoice',[source],{planner:async()=>['(in:spam hotel invoice)'],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return [];}})});

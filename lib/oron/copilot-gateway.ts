@@ -169,6 +169,7 @@ async function receiptFor(owner: string, attempt: AttemptRecord): Promise<OronAg
       conversationId: attempt.conversationId,
       createdAt: assistant.createdAt,
       reply: normalizeAssistantReply(assistant.content),
+      actionIds: stringArray(assistant.actionIds),
       conversation: conversation as Conversation,
     };
   } catch {
@@ -302,6 +303,7 @@ export async function handleCopilotGateway(request: Request, owner: string, path
           conversationId: props.conversationId,
           createdAt: result.createdAt,
           reply: result.reply,
+          actionIds: result.actionIds,
           conversation: result.conversation,
         };
         if (!await finishAttempt(owner, props.conversationId, props.attemptId, fingerprint, { status: 'succeeded', messageId: receipt.messageId, userMessageId: receipt.userMessageId })) {

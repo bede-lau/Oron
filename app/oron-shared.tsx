@@ -74,6 +74,7 @@ export type Message = {
   createdAt?: string | number;
   conversationId?: string;
   questionDismissedAt?: number;
+  actionIds?: string[];
   attachments?: ChatAttachment[];
 };
 export type PendingAttachment = ChatAttachment & { file: File };
