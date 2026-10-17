@@ -137,7 +137,7 @@
 .exact-ui .agent-prompt-cards { max-width: 600px; gap: 6px; }
 .exact-ui .agent-prompt-card__button { min-height: 64px; border-color: var(--exact-line); border-radius: 12px; background: #fff; }
 .exact-ui .agent-prompt-card__button:hover { border-color: #afbeb7; background: var(--exact-field); box-shadow: none; }
-.exact-ui .composer-wrap { padding: 12px clamp(18px, 5vw, 72px) 16px; border-top-color: var(--exact-line); background: var(--exact-surface); }
+.exact-ui .composer-wrap { padding: 12px clamp(18px, 5vw, 72px) 16px; background: var(--exact-surface); }
 .exact-ui .agent-composer-frame { max-width: 760px; }
 .exact-ui .composer[data-slot="input-group"] { display: flex; min-height: 92px; flex-direction: column; align-items: stretch; padding: 8px; border-color: var(--exact-line); border-radius: 13px; background: var(--exact-field); box-shadow: 0 1px 2px rgb(39 53 50 / 4%); }
 .exact-ui .composer[data-slot="input-group"]:focus-within { border-color: #90a89e; box-shadow: 0 0 0 3px rgb(119 151 137 / 16%); }
