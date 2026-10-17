@@ -115,7 +115,7 @@
 .chat-context > span { font-size: 12px; }
 
 /* ChatComposer-derived command dock, retaining Oron's real form and approval boundaries. */
-.composer-wrap { width: 100%; max-width: none; margin: 0; padding: 12px clamp(20px, 5vw, 72px) 18px; border-top: 1px solid var(--chat-line); background: color-mix(in srgb, var(--workspace-card) 96%, var(--workspace-muted)); }
+.composer-wrap { width: 100%; max-width: none; margin: 0; padding: 12px clamp(20px, 5vw, 72px) 18px; background: color-mix(in srgb, var(--workspace-card) 96%, var(--workspace-muted)); }
 .agent-composer-frame { width: min(100%, var(--chat-reading-measure)); margin-inline: auto; }
 .agent-composer-frame__attachments { margin-bottom: 7px; }
 .agent-composer-frame__controls { display: flex; justify-content: space-between; }

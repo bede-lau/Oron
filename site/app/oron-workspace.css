@@ -264,7 +264,7 @@ body { background: #53636b; }
 .chat-load-status { color: var(--workspace-secondary); font-size: 14px; }
 .chat-load-earlier[data-slot="button"] { border-radius: 12px; background: var(--workspace-card); color: var(--workspace-text); font-size: 13px; }
 .scroll-bottom[data-slot="button"] { background: var(--workspace-card); color: var(--workspace-text); border: 1px solid var(--workspace-border); }
-.composer-wrap { flex: none; width: 100%; max-width: none; margin: 0; padding: 16px 24px 18px; background: var(--workspace-card); border-top: 1px solid var(--workspace-border); }
+.composer-wrap { flex: none; width: 100%; max-width: none; margin: 0; padding: 16px 24px 18px; background: var(--workspace-card); }
 .composer[data-slot="input-group"] { display: grid; grid-template-columns: max-content minmax(0, 1fr) 44px; grid-template-rows: auto; align-items: center; min-height: 58px; padding: 6px; gap: 6px; border: 1px solid var(--workspace-control); border-radius: 18px; background: var(--workspace-field); box-shadow: 0 3px 12px rgb(15 31 24 / 5%); }
 .composer:focus-within { border-color: var(--brand-focus); box-shadow: 0 0 0 2px var(--accent-ring); }
 .composer-field { position: relative; display: flex; grid-column: 2; grid-row: 1; width: 100%; align-self: center; min-width: 0; }
