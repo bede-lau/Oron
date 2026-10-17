@@ -196,9 +196,14 @@ export function conversationStore(database: D1Database) {
       return { message, content, score: terms.reduce((score, term) => score + (normalized.includes(term) ? 1 : 0), 0) + (normalized.includes(query.toLowerCase()) ? 3 : 0) };
     }).filter(item => item.score > 0).sort((a, b) => b.score - a.score || b.message.createdAt - a.message.createdAt).slice(0, Math.max(1, Math.min(options.limit || 12, 50)));
     const matches = [];
-    for (const item of ranked) {
-      const conversation = await get(owner, item.message.conversationId);
-      if (conversation) {const lower=item.content.toLowerCase();const phrase=lower.indexOf(query.toLowerCase());const hit=phrase>=0?phrase:Math.min(...terms.map(term=>lower.indexOf(term)).filter(index=>index>=0));const start=Math.max(0,Number.isFinite(hit)?hit-120:0);matches.push({ message: item.message, conversation, snippet: (start?'…':'')+item.content.slice(start,start+1200) });}
+    for (let start = 0; start < ranked.length; start += 8) {
+      const batch = await Promise.all(ranked.slice(start, start + 8).map(async item => {
+        const conversation = await get(owner, item.message.conversationId);
+        if (!conversation) return null;
+        const lower=item.content.toLowerCase();const phrase=lower.indexOf(query.toLowerCase());const hit=phrase>=0?phrase:Math.min(...terms.map(term=>lower.indexOf(term)).filter(index=>index>=0));const offset=Math.max(0,Number.isFinite(hit)?hit-120:0);
+        return { message: item.message, conversation, snippet: (offset?'…':'')+item.content.slice(offset,offset+1200) };
+      }));
+      matches.push(...batch.filter(item => item !== null));
     }
     return { matches };
   }

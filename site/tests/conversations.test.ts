@@ -6,12 +6,13 @@ import { conversationStore, conversationTitle } from '../lib/oron/conversations.
 /** Exercise the actual owner/pagination SQL against SQLite, without model calls. */
 function fixture(t: { after: (callback: () => void) => void }) {
   const sqlite = new DatabaseSync(':memory:');
+  const hooks: { beforeFirst?: (sql: string, values: (string | number | null)[]) => Promise<void> } = {};
   t.after(() => sqlite.close());
   sqlite.exec("CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX records_owner_message_conversation_created ON records (owner,kind,data ->> '$.conversationId',created_at,id) WHERE kind = 'message'");
   function prepare(sql: string, values: (string | number | null)[] = []) {
     return {
       bind: (...bound: (string | number | null)[]) => prepare(sql, bound),
-      first: async () => sqlite.prepare(sql).get(...values) || null,
+      first: async () => { await hooks.beforeFirst?.(sql, values); return sqlite.prepare(sql).get(...values) || null; },
       all: async () => ({ results: sqlite.prepare(sql).all(...values) }),
       run: async () => ({ success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
     };
@@ -24,7 +25,7 @@ function fixture(t: { after: (callback: () => void) => void }) {
       catch (error) { sqlite.exec('ROLLBACK'); throw error; }
     },
   } as unknown as D1Database;
-  return { sqlite, chats: conversationStore(database) };
+  return { sqlite, chats: conversationStore(database), hooks };
 }
 
 test('legacy migration retains every old message, timestamp and owner and is idempotent', async t => {
@@ -131,6 +132,35 @@ test('history search keeps long and serialized assistant reply text without wrap
 
   const wrapperOnly = await chats.search('owner', 'sections');
   assert.equal(wrapperOnly.matches.length, 0);
+});
+
+test('history search overlaps bounded owner-scoped lookups and keeps ranked order when a conversation is deleted', async t => {
+  const { sqlite, chats, hooks } = fixture(t);
+  const insert = sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)');
+  for (let i = 0; i < 9; i++) {
+    insert.run(`chat-${i}`, 'owner', 'conversation', JSON.stringify({ title: `Chat ${i}`, preview: '', messageCount: 1 }), i + 1, i + 1);
+    insert.run(`message-${i}`, 'owner', 'message', JSON.stringify({ role: 'user', content: `needle ${i}`, conversationId: `chat-${i}` }), i + 1, i + 1);
+  }
+  insert.run('foreign-chat', 'other', 'conversation', JSON.stringify({ title: 'Foreign' }), 20, 20);
+  insert.run('foreign-message', 'other', 'message', JSON.stringify({ role: 'user', content: 'needle foreign', conversationId: 'foreign-chat' }), 20, 20);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let started = 0;
+  hooks.beforeFirst = async (sql, values) => {
+    if (sql.includes("kind='conversation' AND id=?")) {
+      assert.equal(values[0], 'owner'); started++;
+      await gate;
+    }
+  };
+  const pending = chats.search('owner', 'needle', { limit: 10 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const startedBeforeRelease = started;
+  sqlite.prepare("DELETE FROM records WHERE owner='owner' AND kind='conversation' AND id='chat-5'").run();
+  release();
+  const result = await pending;
+  assert.equal(startedBeforeRelease, 8);
+  assert.deepEqual(result.matches.map(match => match.message.id), ['message-8', 'message-7', 'message-6', 'message-4', 'message-3', 'message-2', 'message-1', 'message-0']);
+  assert.ok(result.matches.every(match => match.conversation.id !== 'foreign-chat'));
 });
 
 test('all older messages remain accessible across cursor pages without duplication', async t => {

@@ -33,8 +33,8 @@ test('actual ask searches older archived Gmail beyond saved import bounds and ci
   if(target.hostname==='api.openai.com'){
    const body=JSON.parse(String(init?.body));modelCalls++;
    if(body.text?.format?.name==='gmail_queries')return modelResponse({queries:['Home Expo after:2024/02/01 before:2024/03/01']});
-   const reference=JSON.parse(body.input[0].content);assert.equal(reference.gmailSearch.status,'searched');assert.match(JSON.stringify(reference.sources),/11am–9pm/);assert.ok(!JSON.stringify(reference.sources).includes('SAVED_CAPTURE_MUST_NOT_REPLACE_LIVE_EVIDENCE'));assert.equal(reference.sources[0].url,'https://mail.google.com/mail/u/0/#all/18deadbeef');assert.equal(body.tools,undefined);assert.ok(body.instructions.includes(ORON_PERSONA),'Private synthesis receives the current configured voice');
-   return modelResponse({...reply,summary:'11am–9pm.',sources:[{title:'Home Expo invitation',url:reference.sources[0].url}]});
+   const reference=JSON.parse(body.input[0].content);assert.equal(body.text.format.name,'oron_direct_source_reply');assert.equal(reference.provider,'gmail');assert.equal(reference.sources[0].freshness,'retrieved live from Gmail');assert.match(JSON.stringify(reference.sources),/11am–9pm/);assert.ok(!JSON.stringify(reference.sources).includes('SAVED_CAPTURE_MUST_NOT_REPLACE_LIVE_EVIDENCE'));assert.equal(reference.sources[0].ref,'S1');assert.equal(body.tools,undefined);assert.ok(body.instructions.includes(ORON_PERSONA),'Private synthesis receives the current configured voice');
+   return modelResponse({summary:'11am–9pm.',sections:[],sourceRefs:['S1'],followUp:null});
   }
   assert.equal(target.hostname,'gmail.googleapis.com');gmailCalls++;assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer fixture-google-only');
   if(target.pathname.endsWith('/messages')){assert.match(target.searchParams.get('q')!,/2024/);assert.ok(!target.searchParams.get('q')!.includes('2026'));assert.ok(!target.searchParams.has('labelIds'));return Response.json({messages:[{id:'18deadbeef'}]});}

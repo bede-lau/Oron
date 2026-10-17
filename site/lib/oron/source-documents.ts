@@ -22,6 +22,8 @@ export type LoadedSourceDocument={
  sourceId:string;
  parentRevision:number;
  updatedAt?:number;
+ capturedAt?:string|number;
+ partial?:boolean;
  provider?:string;
 };
 
@@ -59,6 +61,7 @@ export async function indexSourceDocuments(input:{owner:string;source:RecordItem
    sourceIds:[source.id],sourceId:source.id,parentRevision,syncToken,
    documentId:String(document.id).slice(0,512),title:cleanTitle(document.title),url:cleanUrl(document.url),content,
    capturedAt:syncedAt,providerUpdatedAt:document.updatedAt??null,provider:source.provider,contentTruncated:raw.length>content.length,
+   partial:document.metadata?.partial===true||document.metadata?.truncated===true,
   }});
   if(total>=MAX_INDEX_CHARS){truncated=true;break;}
  }
@@ -85,14 +88,15 @@ export async function loadSourceDocuments(owner:string,sources:RecordItem[],quer
  if(!eligible.length)return [];
  const ids=eligible.map(source=>source.id);const terms=knowledgeQueryTerms(query).filter(term=>term.length<=80).slice(0,8);
  const matches=terms.length?` AND (${terms.map(()=>"(lower(json_extract(document.data,'$.title')) LIKE ? ESCAPE '\\' OR lower(json_extract(document.data,'$.content')) LIKE ? ESCAPE '\\')").join(' OR ')})`:'';
- const rows:{id:string;data:string;updated_at:number;parent_data:string}[]=[];
+ const reads:Promise<{results?:{id:string;data:string;updated_at:number;parent_data:string}[]}>[]=[];
  // D1's binding ceiling is intentionally kept below 100 even with query terms.
  for(let start=0;start<ids.length;start+=70){
   const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
   const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data FROM records document JOIN records parent ON parent.owner=document.owner AND parent.kind='source' AND parent.id=json_extract(document.data,'$.sourceId') WHERE document.owner=? AND document.kind='source-document' AND parent.id IN (${placeholders}) AND COALESCE(json_extract(parent.data,'$.status'),'') IN ('ready','stale') AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_type(parent.data,'$.expiresAt') IS NULL OR json_type(parent.data,'$.expiresAt')='null' OR (json_type(parent.data,'$.expiresAt') IN ('integer','real') AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?) OR (json_type(parent.data,'$.expiresAt')='text' AND ((length(json_extract(parent.data,'$.expiresAt'))>=20 AND json_extract(parent.data,'$.expiresAt')>?) OR (length(json_extract(parent.data,'$.expiresAt'))<20 AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?)))) AND COALESCE(json_extract(parent.data,'$.revision'),-1)=COALESCE(json_extract(document.data,'$.parentRevision'),-2) AND COALESCE(json_extract(parent.data,'$.docSyncToken'),'')=COALESCE(json_extract(document.data,'$.syncToken'),'')${matches} ORDER BY document.updated_at DESC LIMIT ?`;
   const now=Date.now();const values:(string|number)[]=[owner,...group,now,new Date(now).toISOString(),now];for(const term of terms){const pattern=escapedLike(term);values.push(pattern,pattern);}values.push(MATCH_LIMIT);
-  rows.push(...((await db().prepare(sql).bind(...values).all<{id:string;data:string;updated_at:number;parent_data:string}>()).results??[]));
+  reads.push(db().prepare(sql).bind(...values).all<{id:string;data:string;updated_at:number;parent_data:string}>());
  }
+ const rows=(await Promise.all(reads)).flatMap(result=>result.results??[]);
  rows.sort((a,b)=>b.updated_at-a.updated_at);
  let size=0;const output:LoadedSourceDocument[]=[];
  for(const row of rows.slice(0,MATCH_LIMIT)){
@@ -101,7 +105,9 @@ export async function loadSourceDocuments(owner:string,sources:RecordItem[],quer
   if(Number.isFinite(expiry)&&expiry<=Date.now())continue;
   const item=JSON.parse(row.data) as Data;const content=cleanContent(item.content);
   if(size+content.length>MATCH_BYTES)break;size+=content.length;
-  output.push({id:row.id,title:cleanTitle(item.title),url:cleanUrl(item.url),content,sourceId:String(item.sourceId),parentRevision:Number(item.parentRevision),updatedAt:row.updated_at,provider:typeof item.provider==='string'?item.provider:undefined});
+  const clipped=String(item.content??'').length>content.length;
+  const hasPartial=typeof item.partial==='boolean'||typeof item.contentTruncated==='boolean'||clipped;
+  output.push({id:row.id,title:cleanTitle(item.title),url:cleanUrl(item.url),content,sourceId:String(item.sourceId),parentRevision:Number(item.parentRevision),updatedAt:row.updated_at,capturedAt:typeof item.capturedAt==='string'||typeof item.capturedAt==='number'?item.capturedAt:undefined,partial:hasPartial?item.partial===true||item.contentTruncated===true||clipped:undefined,provider:typeof item.provider==='string'?item.provider:undefined});
  }
  return output;
 }

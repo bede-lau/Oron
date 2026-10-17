@@ -530,3 +530,66 @@ test('PA-18 semantic read-only tool result preserves the answer rather than inve
  const result=await ask('owner','Send the email to me in this chat as an explanation, without sending an external email.',false,[],'conversation');
  assert.equal(calls,2);assert.equal(result.reply.summary,'Here is the requested explanation in this chat.');assert.equal(result.reply.followUp,null);assert.deepEqual(result.actionIds,[]);assert.equal(result.completion.status,'incomplete');assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
 });
+
+test('PA-19 standalone Notion and Drive facts retain canonical citations without unrelated history',async t=>{
+ for(const provider of ['notion','drive'])await t.test(provider,async sub=>{
+  const {insert}=fixture(sub);const sourceId=provider+'-fact-source';const url=provider==='notion'?'https://www.notion.so/cedar-notes':'https://docs.google.com/document/d/cedar-sop/edit';
+  insert(sourceId,'source',{provider,title:provider==='notion'?'Cedar Notes':'Cedar SOP',status:'ready',accessStatus:'available',revision:1,docSyncToken:'nonce',syncedAt:1792000000000});
+  insert('cedar-document','source-document',{sourceId,parentRevision:1,syncToken:'nonce',provider,title:provider==='notion'?'Cedar Notes':'Cedar SOP',url,content:'The Cedar checkpoint is violet-482. Evidence is a saved capture.',capturedAt:1792000000000,contentTruncated:false});
+  insert('conversation','conversation',{title:'Fact test',preview:'',messageCount:1});
+  insert('unrelated-turn','message',{conversationId:'conversation',role:'assistant',content:'UNRELATED_HISTORY_MARKER',sourceIds:[],unscopedContext:true});
+  let calls=0;
+  globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');assert.equal(body.model,'gpt-6-luna');assert.deepEqual(body.reasoning,{effort:'low'});assert.doesNotMatch(JSON.stringify(body),/UNRELATED_HISTORY_MARKER/);const evidence=JSON.parse(body.input[0].content);assert.equal(evidence.sources.length,1);assert.match(evidence.sources[0].freshness,/saved capture/);assert.equal(evidence.sources[0].partial,false);assert.match(evidence.sources[0].content,/violet-482/);return model({summary:'The saved Cedar checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
+  const prefix=provider==='notion'?'Notion page Cedar Notes':'Drive file Cedar SOP';
+  const result=await ask('owner',`From my ${prefix}, what is the Cedar checkpoint? One sentence with the exact source.`,false,undefined,'conversation');
+  assert.equal(calls,1);assert.deepEqual(result.reply.sources,[{title:provider==='notion'?'Cedar Notes':'Cedar SOP',url}]);assert.deepEqual(result.actionIds,[]);assert.equal(result.completion.status,'evidence_ready');
+ });
+});
+
+test('PA-20 direct Gmail subject is re-read live and cited without a planner call',async t=>{
+ const {insert,sqlite}=fixture(t);sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('acceptance-google-token','owner'),googleExpires:Date.now()+3_600_000}));
+ insert('gmail-source','source',{provider:'gmail',title:'Mailbox',status:'ready',accessStatus:'available',revision:1});insert('conversation','conversation',{title:'Direct mail',preview:'',messageCount:0});let modelCalls=0,reads=0;
+ globalThis.fetch=(async(url,init)=>{const target=new URL(String(url));if(target.hostname==='gmail.googleapis.com'){if(target.pathname.endsWith('/messages'))return Response.json({messages:[{id:'cedar-message'}]});reads++;return Response.json({id:'cedar-message',threadId:'cedar-thread',payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Cedar logistics'},{name:'Date',value:'Fri, 16 Oct 2026 10:00:00 +0100'}],body:{data:btoa('Cedar doors open at 8:30 AM.')}}});}assert.equal(target.hostname,'api.openai.com');modelCalls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_direct_source_reply');const evidence=JSON.parse(body.input[0].content);assert.equal(evidence.sources.length,1);assert.equal(evidence.sources[0].freshness,'retrieved live from Gmail');assert.match(evidence.sources[0].content,/8:30 AM/);return model({summary:'Doors open at 8:30 AM.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
+ const result=await ask('owner','From my Gmail, use the email with subject "Cedar logistics", sent on 16 October 2026. What time do doors open? Under 30 words with the exact email source.',false,undefined,'conversation');
+ assert.equal(modelCalls,1);assert.equal(reads,1);assert.deepEqual(result.reply.sources,[{title:'Cedar logistics',url:'https://mail.google.com/mail/u/0/#all/cedar-message'}]);assert.equal(result.completion.status,'evidence_ready');
+});
+
+test('PA-21 compact citation output cannot survive source revocation during synthesis',async t=>{
+ const {insert,sqlite}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Cedar Notes',status:'ready',revision:1,docSyncToken:'nonce'});insert('cedar-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Cedar checkpoint: violet-482.'});insert('conversation','conversation',{title:'Revocation',messageCount:0});
+ globalThis.fetch=(async(_url,init)=>{assert.equal(JSON.parse(String(init?.body)).text.format.name,'oron_direct_source_reply');sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='notion-source'").run();return model({summary:'The checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
+ await assert.rejects(ask('owner','From my Notion page Cedar Notes, what is the Cedar checkpoint? Cite the exact source.',false,undefined,'conversation'),/revoked/);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,0);
+});
+
+test('PA-22 explicit Notion and Drive names cannot borrow facts from another or ambiguous document',async t=>{
+ for(const provider of ['notion','drive'])for(const scenario of ['missing','ambiguous','exact'])await t.test(provider+' '+scenario,async sub=>{
+  const {insert}=fixture(sub);const sourceId=provider+'-source';insert(sourceId,'source',{provider,title:'Corpus',status:'ready',revision:1,docSyncToken:'nonce'});insert('conversation','conversation',{title:'Identity',messageCount:0});
+  const add=(id:string,title:string,url:string)=>insert(id,'source-document',{sourceId,parentRevision:1,syncToken:'nonce',provider,title,url,content:'Cedar checkpoint: violet-482.'});
+  add('other','Cedar Operations','https://example.test/other');
+  if(scenario!=='missing')add('target','Cedar Notes','https://example.test/target');
+  if(scenario==='ambiguous')add('duplicate','Cedar Notes','https://example.test/duplicate');
+  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));if(scenario==='exact'){assert.equal(body.text.format.name,'oron_direct_source_reply');const sources=JSON.parse(body.input[0].content).sources;assert.equal(sources.length,1);assert.equal(sources[0].title,'Cedar Notes');return model({summary:'The Cedar checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null});}assert.equal(body.text.format.name,'oron_reply');return model({...emptyReply,summary:'Unrelated candidate says violet-482.',sources:[{title:'Other',url:'https://example.test/other'}]});}) as typeof fetch;
+  const prefix=provider==='notion'?'Notion page':'Drive file';const result=await ask('owner',`From my ${prefix} Cedar Notes, what is the Cedar checkpoint? Cite the exact source.`,false,undefined,'conversation');
+  if(scenario==='exact')assert.deepEqual(result.reply.sources,[{title:'Cedar Notes',url:'https://example.test/target'}]);else{assert.doesNotMatch(result.reply.summary,/violet-482/);assert.deepEqual(result.reply.sources,[]);assert.ok(result.reply.followUp);}
+ });
+});
+
+test('PA-23 history and preference questions retain the regular context',async t=>{
+ const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Cedar Notes',content:'Cedar checkpoint notes.',status:'ready',revision:1});insert('conversation','conversation',{title:'Context',messageCount:1});insert('earlier','message',{conversationId:'conversation',role:'user',content:'HISTORY_CONTEXT_MARKER Cedar checkpoint.',sourceIds:['notion-source']});insert('preference','memory',{title:'Cedar preferences',content:'PREFERENCE_CONTEXT_MARKER',sourceIds:['notion-source']});
+ let calls=0;globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const payload=JSON.stringify(body.input);assert.match(payload,/HISTORY_CONTEXT_MARKER/);assert.match(payload,/PREFERENCE_CONTEXT_MARKER/);return model({...emptyReply,summary:'Context retained.'});}) as typeof fetch;
+ await ask('owner','From my Notion page Cedar Notes, what would you recommend based on my preferences?',false,undefined,'conversation');
+ await ask('owner','From my Notion page Cedar Notes, what did you say previously about the checkpoint?',false,undefined,'conversation');assert.equal(calls,2);
+});
+
+test('PA-24 escaped oversized evidence cannot retain citations for a source removed by input bounding',async t=>{
+ const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Cedar corpus',status:'ready',revision:1,docSyncToken:'nonce'});insert('conversation','conversation',{title:'Budget',messageCount:0});const urls=Array.from({length:8},(_,i)=>'https://example.test/evidence-'+i);
+ for(let index=0;index<8;index++)insert('evidence-'+index,'source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar checkpoint '+index,url:urls[index],content:'Cedar checkpoint '+index+' '+('\\'.repeat(5900))});
+ let omitted='';globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const sent=JSON.parse(body.input[0].content).sources.map((source:Data)=>source.url);omitted=urls.find(url=>!sent.includes(url))||'';assert.ok(omitted,'the fixture must actually drop an evidence record');return model({...emptyReply,summary:'No unsupported fact asserted.',sources:[{title:'Not dispatched',url:omitted}]});}) as typeof fetch;
+ const result=await ask('owner','From my Notion, what is the Cedar checkpoint?',false,undefined,'conversation');assert.ok(omitted);assert.deepEqual(result.reply.sources,[]);
+});
+
+test('PA-25 a named document stays scoped when the standard route declines compact synthesis',async t=>{
+ const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Cedar corpus',status:'ready',revision:1,docSyncToken:'nonce'});insert('conversation','conversation',{title:'Standard',messageCount:0});
+ for(const [id,title,url] of [['target','Cedar Notes','https://example.test/target'],['other','Cedar Operations','https://example.test/other']])insert(id,'source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title,url,content:'Cedar checkpoint: violet-482.'});
+ globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const evidence=JSON.parse(body.input[0].content).sources;assert.equal(evidence.length,1);assert.equal(evidence[0].url,'https://example.test/target');return model({...emptyReply,summary:'The checkpoint is violet-482.',sources:[{title:'Cedar Notes',url:'https://example.test/target'},{title:'Distractor',url:'https://example.test/other'}]});}) as typeof fetch;
+ const result=await ask('owner','From my Notion page Cedar Notes, what is the detailed Cedar checkpoint?',false,undefined,'conversation');assert.equal(result.route.tier,'standard');assert.deepEqual(result.reply.sources,[{title:'Cedar Notes',url:'https://example.test/target'}]);
+});
