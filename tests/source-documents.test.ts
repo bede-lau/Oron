@@ -13,7 +13,7 @@ registerHooks({resolve(specifier,context,next){
  return next(url,context);
 }});
 
-const {indexSourceDocuments,loadSourceDocuments}=await import('../lib/oron/source-documents.ts');
+const {indexSourceDocuments,loadSourceDocuments,loadNamedSourceDocuments}=await import('../lib/oron/source-documents.ts');
 const {forgetSource}=await import('../lib/oron/sources.ts');
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 function fixture(t:{after:(fn:()=>void)=>void}){
@@ -103,4 +103,92 @@ test('document query batches overlap while preserving ordering, limits and live 
  const large=await loadSourceDocuments('owner',sources,'needle');
  assert.equal(large.length,116);assert.equal(large.reduce((sum,item)=>sum+item.content.length,0),6_960_000);
  assert.deepEqual(large.map(item=>item.sourceId),Array.from({length:116},(_,i)=>`src-${144-i}`));
+});
+
+test('named retrieval identifies all same-URL chunks across the complete guarded metadata set',async t=>{
+ const {insert,record,sqlite}=fixture(t);
+ insert('notion','source',{provider:'notion',status:'ready',revision:1,docSyncToken:'nonce',indexTruncated:false});
+ insert('drive','source',{provider:'drive',status:'ready',revision:1,docSyncToken:'nonce',indexTruncated:false});
+ insert('foreign','source',{provider:'notion',status:'ready',revision:1,docSyncToken:'nonce',indexTruncated:false},'other');
+ for(let i=0;i<145;i++)insert(`noise-${i}`,'source-document',{sourceId:'notion',parentRevision:1,syncToken:'nonce',title:`Unrelated ${i}`,url:`https://www.notion.so/noise-${i}`,content:'other'});
+ const target=(id:string,sourceId:string,url:string,content:string,owner='owner')=>insert(id,'source-document',{sourceId,parentRevision:1,syncToken:'nonce',title:'📚 PYTHON Notes',url,content},owner);
+ const url='https://www.notion.so/python';
+ target('first','notion',url,'Start the server: bench start');
+ target('second','notion',url,'Refresh environment variables: bench setup requirements');
+ insert('appendix','source-document',{sourceId:'notion',parentRevision:1,syncToken:'nonce',title:'Appendix',url,content:'More of the same page'});
+ target('wrong-provider','drive','https://drive.google.com/open?id=other','unrelated');
+ target('foreign-doc','foreign','https://www.notion.so/foreign','unrelated','other');
+ const sources=[record('notion')!,record('drive')!,record('foreign','other')!];
+ const request={provider:'notion' as const,artifactName:'python notes'};
+ const result=await loadNamedSourceDocuments('owner',sources,request);
+ assert.equal(result.status,'resolved');assert.deepEqual(new Set(result.documents.map(item=>item.id)),new Set(['first','second','appendix']));
+ assert.ok(result.documents.every(item=>item.sourceId==='notion'&&item.url===url));
+ assert.match(result.documents.map(item=>item.content).join('\n'),/bench start/);
+ target('duplicate-name','notion','https://www.notion.so/different','another page');
+ assert.deepEqual(await loadNamedSourceDocuments('owner',sources,request),{status:'ambiguous',documents:[]});
+ sqlite.prepare("DELETE FROM records WHERE id='duplicate-name'").run();
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.url','') WHERE id='first'").run();
+ assert.deepEqual(await loadNamedSourceDocuments('owner',sources,request),{status:'missing',documents:[]});
+});
+
+test('named body reads recheck parent revocation, revision, nonce and expiry after metadata resolution',async t=>{
+ for(const change of [
+  "json_set(data,'$.accessStatus','revoked')",
+  "json_set(data,'$.revision',2)",
+  "json_set(data,'$.docSyncToken','changed')",
+  "json_set(data,'$.expiresAt',1)",
+ ]){
+  const {sqlite,insert,record,hooks}=fixture(t);
+  insert('src','source',{provider:'notion',status:'ready',revision:1,docSyncToken:'nonce',indexTruncated:false});
+  insert('doc','source-document',{sourceId:'src',parentRevision:1,syncToken:'nonce',title:'Python Notes',url:'https://www.notion.so/python',content:'bench start'});
+  let changed=false;
+  hooks.beforeAll=async sql=>{if(!changed&&sql.includes('document.id IN (')){changed=true;sqlite.prepare(`UPDATE records SET data=${change} WHERE id='src'`).run();}};
+  assert.deepEqual(await loadNamedSourceDocuments('owner',[record('src')!],{provider:'notion',artifactName:'Python Notes'}),{status:'missing',documents:[]});
+  assert.equal(changed,true);
+ }
+});
+
+test('named identity and body bounds fail closed without returning partial artifacts',async t=>{
+ const {sqlite,insert,record}=fixture(t);
+ insert('src','source',{provider:'notion',status:'ready',revision:1,docSyncToken:'nonce',indexTruncated:false});
+ const insertDoc=sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)');
+ const row=(i:number,title:string,content:string)=>insertDoc.run(`doc-${i}`,'owner','source-document',JSON.stringify({sourceId:'src',parentRevision:1,syncToken:'nonce',title,url:'https://www.notion.so/python',content}));
+ for(let i=0;i<121;i++)row(i,'Python Notes','content');
+ const sources=[record('src')!],request={provider:'notion' as const,artifactName:'Python Notes'};
+ assert.deepEqual(await loadNamedSourceDocuments('owner',sources,request),{status:'bounded',documents:[]});
+ for(let i=117;i<121;i++)sqlite.prepare('DELETE FROM records WHERE id=?').run(`doc-${i}`);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.content',?) WHERE kind='source-document'").run('x'.repeat(60_000));
+ assert.deepEqual(await loadNamedSourceDocuments('owner',sources,request),{status:'bounded',documents:[]});
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','small') WHERE kind='source-document'").run();
+ for(let i=121;i<5005;i++)row(i,'Unrelated','small');
+ assert.deepEqual(await loadNamedSourceDocuments('owner',sources,request),{status:'bounded',documents:[]});
+});
+
+test('named identity fails closed when a truncated index can hide another same-title document',async t=>{
+ const {insert,record}=fixture(t);insert('src','source',{provider:'notion',status:'ready',revision:1});
+ const source=record('src')!;
+ const documents=Array.from({length:201},(_,i)=>document(String(i),i===0||i===200?'Python Notes':`Other ${i}`,i===200?'https://www.notion.so/hidden':'https://www.notion.so/visible','content'));
+ await indexSourceDocuments({owner:'owner',source,documents,parentData:{...source,status:'ready'},syncedAt:10});
+ const current=record('src')!;assert.equal(current.indexTruncated,true);
+ assert.deepEqual(await loadNamedSourceDocuments('owner',[current],{provider:'notion',artifactName:'Python Notes'}),{status:'bounded',documents:[]});
+ insert('legacy','source',{provider:'notion',status:'ready',revision:1});
+ assert.deepEqual(await loadNamedSourceDocuments('owner',[record('legacy')!],{provider:'notion',artifactName:'Python Notes'}),{status:'bounded',documents:[]});
+});
+
+test('named identity requires current index completeness but allows partial page bodies',async t=>{
+ const {sqlite,insert,record,hooks}=fixture(t);
+ insert('src','source',{provider:'notion',status:'ready',revision:1,docSyncToken:'nonce',indexTruncated:false,partial:true});
+ insert('doc','source-document',{sourceId:'src',parentRevision:1,syncToken:'nonce',title:'Python Notes',url:'https://www.notion.so/python',content:'bench start',partial:true});
+ const request={provider:'notion' as const,artifactName:'Python Notes'};
+ const saved=record('src')!;
+ assert.equal((await loadNamedSourceDocuments('owner',[saved],request)).status,'resolved');
+ insert('unrelated','source',{provider:'notion',status:'ready',revision:1,docSyncToken:'other',indexTruncated:true});
+ assert.deepEqual(await loadNamedSourceDocuments('owner',[saved,record('unrelated')!],request),{status:'bounded',documents:[]});
+ for(const stage of ['AS title','document.id IN (']){
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.indexTruncated',json('false')) WHERE id='src'").run();
+  let changed=false;
+  hooks.beforeAll=async sql=>{if(!changed&&sql.includes(stage)){changed=true;sqlite.prepare("UPDATE records SET data=json_set(data,'$.indexTruncated',json('true')) WHERE id='src'").run();}};
+  assert.deepEqual(await loadNamedSourceDocuments('owner',[saved],request),{status:'bounded',documents:[]});
+  assert.equal(changed,true);
+ }
 });
