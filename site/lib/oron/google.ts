@@ -13,14 +13,15 @@ async function exchangeTokens(parameters:URLSearchParams,failure:string){
  if(!tokens||typeof tokens!=='object'||Array.isArray(tokens))throw new HttpError(502,failure);
  return {response,tokens};
 }
-export async function googleStart(owner:string,origin:string){
+export async function googleStart(owner:string,origin:string,purpose?:string){
  // The callback uses the configured canonical Site address rather than the request origin.
  void origin;
  const c=await client(owner);if(!c.id||!c.secret)throw new HttpError(409,'Add your Google OAuth client ID and secret in Settings first.');
  const state=random();const verifier=random()+random();const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));const challenge=btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
  const canonical=runtime().SITE_ORIGIN;if(!canonical||new URL(canonical).protocol!=='https:')throw new HttpError(503,'The Google callback needs the published Site address.');const redirect=new URL('/api/google/callback',canonical).href;
  await keySet('google-oauth:'+owner,JSON.stringify({state,verifier,redirect,expiresAt:Date.now()+10*60*1000}));
- const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');url.search=new URLSearchParams({client_id:c.id,redirect_uri:redirect,response_type:'code',scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/calendar.events.readonly',access_type:'offline',prompt:'consent',state,code_challenge:challenge,code_challenge_method:'S256'}).toString();return {url:url.href};
+ const scope='https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/calendar.events.readonly'+(purpose==='actions'?' https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events':'');
+ const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');url.search=new URLSearchParams({client_id:c.id,redirect_uri:redirect,response_type:'code',scope,include_granted_scopes:'true',access_type:'offline',prompt:'consent',state,code_challenge:challenge,code_challenge_method:'S256'}).toString();return {url:url.href};
 }
 export async function googleCallback(owner:string,url:URL){
  const raw=await keyGet('google-oauth:'+owner);const data=raw?JSON.parse(raw):null;
@@ -30,7 +31,7 @@ export async function googleCallback(owner:string,url:URL){
  const code=url.searchParams.get('code');if(!code)throw new HttpError(400,'Google did not return an authorization code.');
  const c=await client(owner);const {response:r,tokens}=await exchangeTokens(new URLSearchParams({client_id:c.id,client_secret:c.secret,code,code_verifier:data.verifier,redirect_uri:data.redirect,grant_type:'authorization_code'}),'Google could not complete the connection. Please try again.');
  if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token)throw new HttpError(502,'Google could not complete the connection. Please try again.');
- const s=await settings(owner);await saveSettings(owner,{...s,googleAccessToken:await seal(tokens.access_token,owner),googleRefreshToken:tokens.refresh_token?await seal(tokens.refresh_token,owner):s.googleRefreshToken,googleExpires:Date.now()+(tokens.expires_in||3600)*1000});
+ const s=await settings(owner);await saveSettings(owner,{...s,googleAccessToken:await seal(tokens.access_token,owner),googleRefreshToken:tokens.refresh_token?await seal(tokens.refresh_token,owner):undefined,googleExpires:Date.now()+(tokens.expires_in||3600)*1000,googleScopes:typeof tokens.scope==='string'?tokens.scope.split(/\s+/).filter(Boolean):[],googleConnectionId:crypto.randomUUID()});
 }
 export async function googleToken(owner:string){
  const s=await settings(owner);if(!s.googleAccessToken)throw new HttpError(409,'Connect Google in Settings first.');
@@ -38,7 +39,9 @@ export async function googleToken(owner:string){
  if(!s.googleRefreshToken)throw new HttpError(401,'Reconnect Google to refresh access.');
  const c=await client(owner);const {response:r,tokens}=await exchangeTokens(new URLSearchParams({client_id:c.id,client_secret:c.secret,refresh_token:await unseal(s.googleRefreshToken,owner),grant_type:'refresh_token'}),'Google token refresh is temporarily unavailable. Try again shortly.');
  if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token){if(tokens.error==='invalid_grant'||r.status===401||r.status===403)throw new HttpError(401,'Google access expired or was revoked. Reconnect in Settings.');throw new HttpError(502,'Google token refresh is temporarily unavailable. Try again shortly.');}
- await saveSettings(owner,{...s,googleAccessToken:await seal(tokens.access_token,owner),googleExpires:Date.now()+(tokens.expires_in||3600)*1000});return tokens.access_token as string;
+ const refreshed={...s,googleAccessToken:await seal(tokens.access_token,owner),googleExpires:Date.now()+(tokens.expires_in||3600)*1000,...(typeof tokens.scope==='string'?{googleScopes:tokens.scope.split(/\s+/).filter(Boolean)}:{})};
+ const saved=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify(refreshed),Date.now(),'settings:'+owner,JSON.stringify(s)).run();
+ if(!saved.meta.changes)throw new HttpError(409,'Connection settings changed during token refresh. Try again with the current connection.');return tokens.access_token as string;
 }
 
 export async function googleCalendarEvents(owner:string,days=7){

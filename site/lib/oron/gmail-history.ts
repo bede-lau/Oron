@@ -124,7 +124,8 @@ function dateRange(question:string){
 function fallbackQuery(question:string,excludeTerms:string[]=[]){
  // Keep the first sentence: later sentences usually specify response format,
  // rather than evidence to retrieve ("under 50 words", "cite the email").
- const evidenceClause=question.split(/[.!?](?:\s|$)/,1)[0]||question;
+ const evidenceClause=(question.split(/[.!?](?:\s|$)/,1)[0]||question)
+  .replace(/^\s*(?:are you able to|can you|could you)\s+(?:access|check)\s+(?:my\s+)?(?:(?:recent|connected)\s+)?(?:e-?mails?|gmail|inbox)\b/i,'');
  const terms=knowledgeQueryTerms(evidenceClause).filter(term=>!excludeTerms.includes(term)&&!FALLBACK_FILLER.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
  if(!terms.length)return null;
  const scope=allowsSpamOrTrash(question)?'in:anywhere ':'';

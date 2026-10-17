@@ -23,6 +23,8 @@ export type LinkExplorationOptions = {
   maxRedirects?: number;
   maxPageBytes?: number;
   maxTotalBytes?: number;
+  /** Concurrent public requests. Results retain discovery priority order. */
+  concurrency?: number;
   /** Extra public hosts a caller explicitly allowed for this task. */
   allowedHosts?: string[];
 };
@@ -75,6 +77,7 @@ const DEFAULTS = {
   maxRedirects: 3,
   maxPageBytes: 250_000,
   maxTotalBytes: 1_500_000,
+  concurrency: 3,
 } as const;
 
 const CONTENT_TYPES = /^(?:text\/(?:plain|html|markdown)|application\/(?:json|(?:[a-z.+-]+\+)?json|xml))/i;
@@ -254,8 +257,8 @@ async function readBounded(response: Response, limit: number, readPrefix = false
 /**
  * Fetches a small, provenance-bound public link graph. Failures are traceable
  * incomplete coverage, rather than an exception that erases otherwise useful
- * evidence. It is deliberately sequential: each hop can be inspected and the
- * task deadline applies to the whole chain.
+ * evidence. Independent candidates are requested in small ordered waves; their
+ * responses are integrated in discovery order so receipts remain reproducible.
  */
 export async function exploreSourceLinks(seeds: TrustedLinkSeed[], options: LinkExplorationOptions = {}): Promise<LinkExplorationResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULTS.timeoutMs;
@@ -264,9 +267,10 @@ export async function exploreSourceLinks(seeds: TrustedLinkSeed[], options: Link
   const maxRedirects = options.maxRedirects ?? DEFAULTS.maxRedirects;
   const maxPageBytes = options.maxPageBytes ?? DEFAULTS.maxPageBytes;
   const maxTotalBytes = options.maxTotalBytes ?? DEFAULTS.maxTotalBytes;
-  if (![timeoutMs, maxDepth, maxFetches, maxRedirects, maxPageBytes, maxTotalBytes].every((value) => Number.isInteger(value) && value > 0)) throw new TypeError("Link exploration limits must be positive integers.");
+  const concurrency = options.concurrency ?? DEFAULTS.concurrency;
+  if (![timeoutMs, maxDepth, maxFetches, maxRedirects, maxPageBytes, maxTotalBytes, concurrency].every((value) => Number.isInteger(value) && value > 0)) throw new TypeError("Link exploration limits must be positive integers.");
   const now = options.now ?? Date.now, started = now(), fetcher = options.fetcher ?? fetch;
-  const trace: LinkTrace[] = [], pages: ExploredPage[] = [], coverage: string[] = [];
+  const initialTrace: LinkTrace[] = [], coverage: string[] = [];
   const permitted = new Set((options.allowedHosts?.length ? options.allowedHosts : [...TRUSTED_PUBLIC_HOSTS])
     .map((host) => host.toLowerCase()).filter((host) => TRUSTED_PUBLIC_HOSTS.has(host)));
   const queue: QueueItem[] = [];
@@ -274,66 +278,134 @@ export async function exploreSourceLinks(seeds: TrustedLinkSeed[], options: Link
     const url = isTrustedPublicUrl(seed.url, permitted, true);
     if (url) queue.push({ ...seed, url: url.href, requestedUrl: url.href, depth: 0, kind: "seed" });
     else {
-      trace.push({url: "(unsupported public link)", requestedUrl: "(unsupported public link)", sourceId: seed.sourceId, documentId: seed.documentId, depth: 0, status: null, bytes: 0, truncated: false, kind: "seed", outcome: "skipped", detail: "The link host or URL shape is not approved for exploration."});
+      initialTrace.push({url: "(unsupported public link)", requestedUrl: "(unsupported public link)", sourceId: seed.sourceId, documentId: seed.documentId, depth: 0, status: null, bytes: 0, truncated: false, kind: "seed", outcome: "skipped", detail: "The link host or URL shape is not approved for exploration."});
       coverage.push("A linked public host or URL shape is not approved for exploration.");
     }
   }
   const seen = new Set<string>();
-  let totalBytes = 0, attempts = 0;
-  while (queue.length && attempts < maxFetches) {
+  type Work = { item: QueueItem; current: URL; redirects: number; htmlFallback: boolean; trace: LinkTrace[]; page?: ExploredPage; complete: boolean };
+  type Attempt = { work: Work; target: URL; response?: Response; failed: boolean };
+  const work: Work[] = [], active: Work[] = [];
+  let totalBytes = 0, reservedBytes = 0, attempts = 0, stopped = false;
+  const stopForRequestBudget = () => {
+    if (!stopped) coverage.push(`Exploration stopped after ${maxFetches} public requests.`);
+    stopped = true;
+  };
+  // Every dispatch reserves its request slot before any asynchronous work starts.
+  const reserveFetch = () => attempts < maxFetches ? (++attempts, true) : false;
+  // A body reserves its full read limit before it is consumed, so simultaneous
+  // response handling can never exceed the global byte cap.
+  const reserveBody = () => {
+    const limit = Math.min(maxPageBytes, Math.max(0, maxTotalBytes - totalBytes - reservedBytes));
+    reservedBytes += limit;
+    return limit;
+  };
+  const traceFor = (state: Work, entry: Omit<LinkTrace, "sourceId" | "documentId" | "depth" | "kind">) => {
+    state.trace.push({ ...state.item, ...entry });
+  };
+  const startCandidates = () => {
+    while (active.length < concurrency && queue.length) {
+      const item = queue.shift()!;
+      const candidate = isTrustedPublicUrl(item.url, permitted, item.kind === "seed");
+      if (!candidate || seen.has(candidate.href)) continue;
+      seen.add(candidate.href);
+      const state: Work = { item, current: candidate, redirects: 0, htmlFallback: false, trace: [], complete: false };
+      work.push(state); active.push(state);
+    }
+  };
+  const followUpReservation = (state: Work) => {
+    const redirectsRemaining = maxRedirects - state.redirects;
+    const canFallBackFromGitHubApi = !state.htmlFallback && githubFetchUrl(state.current).hostname === "api.github.com";
+    return redirectsRemaining + (canFallBackFromGitHubApi ? 1 : 0);
+  };
+  while ((queue.length || active.length) && !stopped) {
     if (now() - started >= timeoutMs) { coverage.push("The public link exploration deadline elapsed before every candidate could be read."); break; }
-    const item = queue.shift()!;
-    const candidate = isTrustedPublicUrl(item.url, permitted, item.kind === "seed");
-    if (!candidate || seen.has(candidate.href)) continue;
-    seen.add(candidate.href);
-    let current = candidate, redirectCount = 0, response: Response | null = null, htmlFallback = false;
-    while (redirectCount <= maxRedirects) {
-      if (attempts >= maxFetches) { coverage.push(`Exploration stopped after ${maxFetches} public requests.`); break; }
-      const fetchTarget = htmlFallback ? new URL(safeUrl(current)) : githubFetchUrl(current);
-      attempts++;
+    startCandidates();
+    if (!active.length) break;
+    const wave: Attempt[] = [];
+    for (let index = 0; index < active.length; index++) {
+      const state = active[index];
+      // Keep the full bounded follow-up path available for earlier candidates:
+      // their remaining redirects and, for a GitHub root/tree API request, its
+      // one public HTML fallback. This preserves discovery priority under a
+      // tight global request cap.
+      const earlierFollowUps = active.slice(0, index).reduce((sum, earlier) => sum + followUpReservation(earlier), 0);
+      if (attempts + earlierFollowUps >= maxFetches) break;
+      if (!reserveFetch()) { stopForRequestBudget(); break; }
+      const target = state.htmlFallback ? new URL(safeUrl(state.current)) : githubFetchUrl(state.current);
+      wave.push({ work: state, target, failed: false });
+    }
+    if (!wave.length) break;
+    await Promise.all(wave.map(async (attempt) => {
       try {
-        response = await fetcher(fetchTarget.href, { method: "GET", redirect: "manual", headers: { Accept: "text/html, text/plain, text/markdown, application/json;q=0.9, */*;q=0.1", "User-Agent": "Oron public-link reader" }, signal: AbortSignal.timeout(Math.max(100, timeoutMs - (now() - started))) });
-      } catch {
-        trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: null, bytes: 0, truncated: false, outcome: "failed", detail: "The public link could not be reached." });
-        coverage.push(`Could not read ${current.hostname}.`); response = null; break;
+        attempt.response = await fetcher(attempt.target.href, { method: "GET", redirect: "manual", headers: { Accept: "text/html, text/plain, text/markdown, application/json;q=0.9, */*;q=0.1", "User-Agent": "Oron public-link reader" }, signal: AbortSignal.timeout(Math.max(100, timeoutMs - (now() - started))) });
+      } catch { attempt.failed = true; }
+    }));
+    // Process each completed wave in dispatch order, rather than response timing.
+    for (const attempt of wave) {
+      const state = attempt.work, item = state.item, current = state.current, fetchTarget = attempt.target;
+      if (attempt.failed || !attempt.response) {
+        traceFor(state, { url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: null, bytes: 0, truncated: false, outcome: "failed", detail: "The public link could not be reached." });
+        coverage.push(`Could not read ${current.hostname}.`); state.complete = true; continue;
       }
-      if (!htmlFallback && fetchTarget.hostname === 'api.github.com' && [403,429].includes(response.status)) {
-        trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: response.status, bytes: 0, truncated: false, outcome: 'failed', detail: 'Public GitHub API unavailable; trying its public HTML file listing.' });
-        await response.body?.cancel(); response = null; htmlFallback = true; continue;
+      const response = attempt.response;
+      if (!state.htmlFallback && fetchTarget.hostname === "api.github.com" && [403, 429].includes(response.status)) {
+        traceFor(state, { url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: response.status, bytes: 0, truncated: false, outcome: "failed", detail: "Public GitHub API unavailable; trying its public HTML file listing." });
+        await response.body?.cancel(); state.htmlFallback = true; continue;
       }
-      if (response.status < 300 || response.status >= 400) break;
-      await response.body?.cancel();
-      const destination = response.headers.get("location"); const next = destination ? isTrustedPublicUrl(new URL(destination, current).href, permitted, item.kind === "seed") : null;
-      trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: response.status, bytes: 0, truncated: false, outcome: "redirect", detail: next ? undefined : "Redirect target was not a public HTTPS URL." });
-      if (!next) { coverage.push(`A redirect from ${current.hostname} was not safe to follow.`); response = null; break; }
-      current = next; redirectCount++;
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel();
+        const destination = response.headers.get("location");
+        const next = destination ? isTrustedPublicUrl(new URL(destination, current).href, permitted, item.kind === "seed") : null;
+        traceFor(state, { url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(fetchTarget), status: response.status, bytes: 0, truncated: false, outcome: "redirect", detail: next ? undefined : "Redirect target was not a public HTTPS URL." });
+        if (!next) { coverage.push(`A redirect from ${current.hostname} was not safe to follow.`); state.complete = true; continue; }
+        state.current = next; state.redirects++;
+        if (state.redirects > maxRedirects) {
+          traceFor(state, { url: safeUrl(next), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: safeUrl(state.htmlFallback ? next : githubFetchUrl(next)), status: null, bytes: 0, truncated: false, outcome: "skipped", detail: "Redirect limit reached." });
+          coverage.push(`Redirect limit reached for ${safeUrl(item.requestedUrl)}.`); state.complete = true;
+        }
+        continue;
+      }
+      const completedFetchUrl = safeUrl(state.htmlFallback ? current : githubFetchUrl(current));
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!response.ok) {
+        traceFor(state, { url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, bytes: 0, truncated: false, outcome: "failed", detail: `HTTP ${response.status}.` });
+        coverage.push(`${current.hostname} returned HTTP ${response.status}.`); state.complete = true; continue;
+      }
+      if (!CONTENT_TYPES.test(contentType)) {
+        await response.body?.cancel(); traceFor(state, { url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Unsupported content type." });
+        coverage.push(`${current.hostname} returned an unsupported content type.`); state.complete = true; continue;
+      }
+      const remaining = reserveBody();
+      if (!remaining) {
+        await response.body?.cancel(); traceFor(state, { url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Total byte budget reached." });
+        coverage.push("The public link byte budget was reached."); state.complete = true; continue;
+      }
+      const listingFallback = state.htmlFallback && current.hostname === "github.com" && /html/i.test(contentType);
+      let body: { text: string; bytes: number; truncated: boolean };
+      try { body = await readBounded(response, remaining, listingFallback); }
+      catch {
+        reservedBytes -= remaining;
+        traceFor(state, { url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "failed", detail: "The public link body could not be read." });
+        coverage.push(`Could not read the response body from ${current.hostname}.`); state.complete = true; continue;
+      }
+      reservedBytes -= remaining; totalBytes += body.bytes;
+      const content = /html/i.test(contentType) ? textContent(body.text) : body.text.replace(/\s+/g, " ").trim();
+      state.page = { ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, content, bytes: body.bytes, truncated: body.truncated, classification: classify(current.href, content) };
+      traceFor(state, { url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: body.bytes, truncated: body.truncated, outcome: "fetched" });
+      if (body.truncated) coverage.push(`${current.hostname} was truncated to the configured byte budget.`);
+      state.complete = true;
+      if (item.depth >= maxDepth || body.truncated && !listingFallback || !content && !listingFallback) continue;
+      for (const link of linkedUrls(body.text, current).sort((a, b) => linkPriority(b) - linkPriority(a) || a.url.href.localeCompare(b.url.href) || a.label.localeCompare(b.label))) {
+        const trusted = isTrustedPublicUrl(link.url.href, permitted);
+        const allowed = trusted && (sameHost(trusted, current) || permitted.has(trusted.hostname.toLowerCase()));
+        if (allowed && !navigationUrl(trusted) && !seen.has(trusted.href)) queue.push({ url: trusted.href, requestedUrl: trusted.href, sourceId: item.sourceId, documentId: item.documentId, label: link.label, depth: item.depth + 1, kind: "linked" });
+      }
     }
-    if (!response) continue;
-    const completedFetchUrl = safeUrl(htmlFallback ? current : githubFetchUrl(current));
-    if (redirectCount > maxRedirects) { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: null, bytes: 0, truncated: false, outcome: "skipped", detail: "Redirect limit reached." }); coverage.push(`Redirect limit reached for ${safeUrl(item.requestedUrl)}.`); continue; }
-    const contentType = response.headers.get("content-type") ?? "";
-    if (!response.ok) { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, bytes: 0, truncated: false, outcome: "failed", detail: `HTTP ${response.status}.` }); coverage.push(`${current.hostname} returned HTTP ${response.status}.`); continue; }
-    if (!CONTENT_TYPES.test(contentType)) { await response.body?.cancel(); trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Unsupported content type." }); coverage.push(`${current.hostname} returned an unsupported content type.`); continue; }
-    const totalRemaining = maxTotalBytes - totalBytes;
-    if (totalRemaining <= 0) { await response.body?.cancel(); trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "skipped", detail: "Total byte budget reached." }); coverage.push("The public link byte budget was reached."); break; }
-    const remaining = Math.min(maxPageBytes, totalRemaining);
-    const listingFallback = htmlFallback && current.hostname === "github.com" && /html/i.test(contentType);
-    let body: {text:string;bytes:number;truncated:boolean};
-    try { body = await readBounded(response, remaining, listingFallback); }
-    catch { trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: 0, truncated: false, outcome: "failed", detail: "The public link body could not be read." }); coverage.push(`Could not read the response body from ${current.hostname}.`); continue; }
-    totalBytes += body.bytes;
-    const content = /html/i.test(contentType) ? textContent(body.text) : body.text.replace(/\s+/g, " ").trim();
-    const page: ExploredPage = { ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, content, bytes: body.bytes, truncated: body.truncated, classification: classify(current.href, content) };
-    pages.push(page);
-    trace.push({ ...item, url: safeUrl(current), requestedUrl: safeUrl(item.requestedUrl), fetchUrl: completedFetchUrl, status: response.status, contentType, bytes: body.bytes, truncated: body.truncated, outcome: "fetched" });
-    if (body.truncated) coverage.push(`${current.hostname} was truncated to the configured byte budget.`);
-    if (item.depth >= maxDepth || body.truncated && !listingFallback || !content && !listingFallback) continue;
-    for (const link of linkedUrls(body.text, current).sort((a, b) => linkPriority(b) - linkPriority(a))) {
-      const trusted = isTrustedPublicUrl(link.url.href, permitted);
-      const allowed = trusted && (sameHost(trusted, current) || permitted.has(trusted.hostname.toLowerCase()));
-      if (allowed && !navigationUrl(trusted) && !seen.has(trusted.href)) queue.push({ url: trusted.href, requestedUrl: trusted.href, sourceId: item.sourceId, documentId: item.documentId, label: link.label, depth: item.depth + 1, kind: "linked" });
-    }
+    for (let index = active.length - 1; index >= 0; index--) if (active[index].complete) active.splice(index, 1);
   }
-  if (queue.length) coverage.push(`Exploration stopped after ${maxFetches} public requests.`);
+  if ((queue.length || active.length) && !stopped) stopForRequestBudget();
+  const pages = work.flatMap((state) => state.page ? [state.page] : []);
+  const trace = [...initialTrace, ...work.flatMap((state) => state.trace)];
   return { pages, trace, complete: coverage.length === 0, coverage };
 }

@@ -137,7 +137,7 @@ export function GoogleConnection({
           <h2 id="google-connection-title">Google</h2>
           <p>
             {settings.googleConnected
-              ? "Google access saved. Existing connections must reconnect before Oron can read Calendar."
+              ? "Google read access is saved. Enable email and calendar actions from Drafts → Action review."
               : "Connect Gmail, Drive and Calendar with read-only access."}
           </p>
         </div>

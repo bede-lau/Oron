@@ -137,6 +137,7 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
       attempts.current.delete(key);
       return {
         reply: receipt.reply,
+        actionIds: receipt.actionIds,
         id: receipt.messageId,
         userId: receipt.userMessageId,
         conversation: receipt.conversation,

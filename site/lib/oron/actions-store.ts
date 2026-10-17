@@ -1,0 +1,72 @@
+import type {ActionPayload,ActionRecord,ActionProviderReceipt} from './action-types';
+export class ActionError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
+export type ActionConnection={fingerprint:string;guards:{path:string;value:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'}};
+export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt|null>;now?:()=>number};
+type Row={id:string;data:string;created_at:number;updated_at:number};
+const text=(v:unknown,name:string,max:number,empty=false)=>{if(typeof v!=='string'||v.length>max||!empty&&!v.trim()||v.includes('\0'))throw new ActionError(400,`Provide ${name} under ${max} characters.`);return v.trim();};
+function only(input:Record<string,unknown>,keys:string[]){if(Object.keys(input).some(k=>!keys.includes(k)))throw new ActionError(400,'Unsupported action fields. Review the exact supported fields.');}
+export function normalizeAction(value:unknown):ActionPayload{
+ if(!value||typeof value!=='object'||Array.isArray(value))throw new ActionError(400,'Choose an action.');
+ const x=value as Record<string,unknown>;
+ if(x.kind==='email'){
+  only(x,['kind','to','subject','body']);const to=text(x.to,'one recipient email address',254),subject=text(x.subject,'a subject',200),body=text(x.body,'an email body',20000);
+  if(!/^[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$/.test(to)||/[\r\n]/.test(subject))throw new ActionError(400,'Use one plain email address and a single-line subject.');
+  return {kind:'email',to,subject,body};
+ }
+ if(x.kind==='calendar'){
+  only(x,['kind','calendarId','title','start','end','timeZone','description','location']);const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title,'an event title',200),start=text(x.start,'an ISO start date with offset',40),end=text(x.end,'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),location=text(x.location??'','a location',500,true);
+  const explicit=/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
+  if(!explicit.test(start)||!explicit.test(end)||!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end))||Date.parse(end)<=Date.parse(start)||Date.parse(end)-Date.parse(start)>31*86400000)throw new ActionError(400,'Use an end after the start, explicit UTC offsets, and a duration under 31 days.');
+  try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
+  if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
+  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location};
+ }
+ if(x.kind==='notion'){
+  only(x,['kind','pageId','text']);let pageId=text(x.pageId,'a Notion page ID or URL',300);
+  if(/^https:\/\//.test(pageId)){let url:URL;try{url=new URL(pageId);}catch{throw new ActionError(400,'Use a Notion page ID or notion.so URL.');}if(!/(^|\.)notion\.so$/.test(url.hostname)||url.username||url.password)throw new ActionError(400,'Use a notion.so page URL.');pageId=(url.pathname.match(/[a-f0-9]{32}$/i)||url.pathname.match(/[a-f0-9-]{36}$/i)||[])[0]||'';}
+  const hex=pageId.replace(/-/g,'');if(!/^[a-f0-9]{32}$/i.test(hex))throw new ActionError(400,'Choose the exact shared Notion page ID.');pageId=`${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`.toLowerCase();
+  return {kind:'notion',pageId,text:text(x.text,'text to append',12000)};
+ }
+ throw new ActionError(400,'Choose email, calendar, or Notion.');
+}
+export async function actionHash(value:unknown){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');}
+const provenanceGuard=`AND NOT EXISTS(SELECT 1 FROM json_each(?) ref LEFT JOIN records s ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id') WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale') OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten') OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?) OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision')) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt'))) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))`;
+export function actionsStore(database:D1Database,deps:ActionDependencies){
+ const now=deps.now||Date.now;
+ async function row(owner:string,id:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();if(!r)throw new ActionError(404,'Action not found.');return r;}
+ const record=(r:Row):ActionRecord=>({...JSON.parse(r.data),id:r.id,createdAt:r.created_at,updatedAt:r.updated_at});
+ const guards=(a:ActionRecord,owner:string)=>[JSON.stringify(a.sourceRevisions||[]),owner,now(),JSON.stringify(a.memoryRevisions||[]),owner,JSON.stringify(a.wikiRevisions||[]),owner];
+ function connectionGuard(connection?:ActionConnection){return connection?.guards.map(()=>`AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,?)=?)`).join(' ')||'';}
+ function connectionValues(owner:string,c?:ActionConnection){return c?.guards.flatMap(g=>['settings:'+owner,g.path,g.value])||[];}
+ async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true){
+  const a=record(old),updated=now();const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? ${checkProvenance?provenanceGuard:''} ${connectionGuard(connection)} ${consume?"AND json_extract(data,'$.approval.expiresAt')>?":''}`).bind(JSON.stringify(data),updated,owner,old.id,old.data,...(checkProvenance?guards(a,owner):[]),...connectionValues(owner,connection),...(consume?[now()]:[])).run();
+  if(!result.meta.changes)throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');return record({...old,data:JSON.stringify(data),updated_at:updated});
+ }
+ function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
+ async function create(owner:string,payload:unknown,context:Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>={}){
+  const data={payload:normalizeAction(payload),status:'draft',revision:1,...context,sourceIds:context.sourceRevisions?.map(x=>x.id)||[],memoryIds:context.memoryRevisions?.map(x=>x.id)||[],wikiIds:context.wikiRevisions?.map(x=>x.id)||[]},id=crypto.randomUUID(),t=now();
+  const created=await database.prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard}`).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner)).run();if(!created.meta.changes)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
+ }
+ async function get(owner:string,id:string){return record(await row(owner,id));}
+ async function list(owner:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' ORDER BY updated_at DESC LIMIT 100").bind(owner).all<Row>();return (r.results||[]).map(record);}
+ async function edit(owner:string,id:string,v:unknown,payload:unknown){const old=await row(owner,id),a=record(old);revision(a,v);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action has already been attempted or cancelled.');const data=JSON.parse(old.data);delete data.approval;delete data.target;return update(owner,old,{...data,payload:normalizeAction(payload),status:'draft',revision:a.revision+1});}
+ async function inspect(owner:string,id:string,v:unknown){const old=await row(owner,id),a=record(old);revision(a,v);if(a.status!=='draft')throw new ActionError(409,'Verify an unapproved action draft.');const c=await deps.connection(owner,a.payload);if(!c.target)throw new ActionError(409,'The destination could not be verified.');return update(owner,old,{...JSON.parse(old.data),target:c.target,revision:a.revision+1},c);}
+ async function approve(owner:string,id:string,v:unknown){const old=await row(owner,id),a=record(old);revision(a,v);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action can no longer be approved.');const payload=normalizeAction(a.payload),connection=await deps.connection(owner,payload);if(connection.target&&(!a.target||JSON.stringify(a.target)!==JSON.stringify(connection.target)))throw new ActionError(409,'Verify and review the exact destination before approving.');return update(owner,old,{...JSON.parse(old.data),payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash:await actionHash(payload),connectionHash:connection.fingerprint,target:connection.target,expiresAt:now()+10*60000}},connection);}
+ async function execute(owner:string,id:string,v:unknown){
+  const old=await row(owner,id),a=record(old),payload=normalizeAction(a.payload);revision(a,v);
+  if(a.status!=='approved'||!a.approval||a.approval.expiresAt<=now()||a.approval.hash!==await actionHash(payload))throw new ActionError(409,'A current approval of this exact action is required.');
+  const connection=await deps.connection(owner,a.payload);if(connection.fingerprint!==a.approval.connectionHash||JSON.stringify(connection.target)!==JSON.stringify(a.approval.target))throw new ActionError(409,'The connected account changed. Review and approve again.');
+  const executionId=a.approval.id;
+  const claimed=await update(owner,old,{...JSON.parse(old.data),status:'executing',executionId,revision:a.revision+1},connection,true);
+  // Commit the one-use authorization before sending. A crash leaves executing,
+  // which is reconciliation-only; no route can silently send it a second time.
+  let receipt:ActionProviderReceipt|undefined,error:string|undefined,status:ActionRecord['status']='unknown';
+  try{receipt=await deps.execute(owner,payload,executionId,connection);status=receipt.verified?'succeeded':'unknown';if(!receipt.verified)error='The provider response needs read-back verification. Reconcile without resending.';}catch(e){const failure=e as {outcome?:string;message?:string};status=failure.outcome==='failed'?'failed':'unknown';error=failure.outcome?'The provider '+(status==='failed'?'rejected this action. Check connection permissions and review a new draft.':'outcome could not be verified. Reconcile before taking any further action.'):'The result is uncertain. Reconcile; this action will not be sent again.';}
+  const data={...JSON.parse((await row(owner,id)).data),status,receipt,error,revision:claimed.revision+1};
+  await database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND json_extract(data,'$.executionId')=? AND json_extract(data,'$.status')='executing'").bind(JSON.stringify(data),now(),owner,id,executionId).run();
+  return get(owner,id);
+ }
+ async function reconcile(owner:string,id:string){const old=await row(owner,id),a=record(old);if(!['executing','unknown'].includes(a.status)||!a.executionId)return a;const connection=await deps.connection(owner,a.payload);if(connection.fingerprint!==a.approval?.connectionHash&&(!connection.target||!a.approval?.target||connection.target.type!==a.approval.target.type||connection.target.id!==a.approval.target.id))throw new ActionError(409,'Reconnect the same account before checking this outcome.');let receipt:ActionProviderReceipt|null=null;try{receipt=await deps.reconcile(owner,a.payload,a.executionId,connection);}catch{throw new ActionError(502,'The provider could not be checked. This action was not resent.');}const data={...JSON.parse(old.data),status:receipt?.verified?'succeeded':'unknown',receipt:receipt||a.receipt,error:receipt?.verified?undefined:'No verified result was found. This action will not be resent automatically.',revision:a.revision+1};return update(owner,old,data,connection,false,false);}
+ async function cancel(owner:string,id:string){const old=await row(owner,id),a=record(old);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'Attempted actions retain their receipt history.');return update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,revision:a.revision+1},undefined,false,false);}
+ return {create,get,list,edit,inspect,approve,execute,reconcile,cancel};
+}

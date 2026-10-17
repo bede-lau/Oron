@@ -1,7 +1,7 @@
 import type {AssistantReply} from './format';
 
 export type CompletionCheck={id:string;status:'satisfied'|'missing'|'not_required';detail:string};
-export type CompletionReceipt={status:'evidence_ready'|'needs_input'|'incomplete'|'action_unavailable';checks:CompletionCheck[];limitations:string[]};
+export type CompletionReceipt={status:'evidence_ready'|'needs_input'|'incomplete'|'action_unavailable'|'approval_required';checks:CompletionCheck[];limitations:string[]};
 export type CompletionEvidence={mailboxRequested:boolean;mailboxStatus:'searched'|'unavailable'|'skipped';mailboxMatches:number;linksRequested:boolean;pagesRead:number;linkFailures:number;externalActionRequested:boolean;linkedUrls?:string[];mailboxUrls?:string[];requiredTargetUrls?:string[];targetValues?:string[]};
 /** A configuration page that was read to completion and whose extracted values
  * belong to that exact URL.  Callers must not construct this from discovery

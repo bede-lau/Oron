@@ -1,4 +1,5 @@
 "use client";
+import ActionCenter from "./oron-actions";
 import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -130,6 +131,7 @@ export default function Drafts({
   };
   return (
     <section className="page drafts-page">
+      <ActionCenter onNotice={onNotice} />
       <header className="page-header">
         <div>
           <p className="eyebrow">Review before you act</p>

@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ActionProviderError, executeProviderAction, inspectNotionActionTarget, reconcileProviderAction } from "../lib/oron/action-providers.ts";
+import type { ActionPayload } from "../lib/oron/action-types.ts";
+
+type Call = { url: URL; init: RequestInit };
+function json(value: unknown, status = 200): Response { return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } }); }
+function encode(text: string): string { let binary = ""; for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte); return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, ""); }
+function decode(value: string): string { const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/")); return new TextDecoder().decode(Uint8Array.from(binary, c => c.charCodeAt(0))); }
+async function withFetch(handler: (url: URL, init: RequestInit, calls: Call[]) => Response | Promise<Response>, fn: (calls: Call[]) => Promise<void>) {
+  const original = globalThis.fetch; const calls: Call[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(input instanceof Request ? input.url : String(input)); calls.push({ url, init }); return handler(url, init, calls);
+  }) as typeof fetch;
+  try { await fn(calls); } finally { globalThis.fetch = original; }
+}
+
+test("Gmail send uses RFC message, fixed host, one mutation, and verifies readback", async () => {
+  const action: ActionPayload = { kind: "email", to: "person@example.com", subject: "Hello 🌟", body: "héllo\nworld" };
+  await withFetch((url, init, calls) => {
+    assert.equal(url.hostname, "gmail.googleapis.com"); assert.equal(init.redirect, "manual");
+    if (url.pathname.endsWith("/profile")) return json({ emailAddress: "owner@example.com" });
+    if (url.pathname.endsWith("/send")) {
+      assert.equal(init.method, "POST");
+      const raw = JSON.parse(String(init.body)).raw;
+      const decoded = decode(String(raw));
+      assert.match(decoded, /Message-ID: <oron\.[a-f0-9]+@oron\.local>/);
+      assert.match(decoded, /From: owner@example\.com/);
+      assert.match(decoded, /Subject: =\?UTF-8\?B\?/);
+      assert.match(decoded, /Content-Type: text\/plain; charset=UTF-8/);
+      return json({ id: "sent-1" });
+    }
+    assert.equal(url.pathname.endsWith("/sent-1"), true);
+    const headers = [
+      { name: "Message-ID", value: `<oron.${"0".repeat(64)}@oron.local>` },
+      { name: "To", value: "person@example.com" }, { name: "From", value: "owner@example.com" }, { name: "Subject", value: action.subject },
+    ];
+    const raw = JSON.parse(String(calls[1].init.body)).raw;
+    const decoded = decode(String(raw));
+    const msgId = decoded.match(/Message-ID: (.*)\r\n/)?.[1];
+    headers[0].value = msgId!;
+    const body = decoded.split("\r\n\r\n").at(-1)!;
+    return json({ id: "sent-1", payload: { headers, mimeType: "multipart/alternative", parts: [{ mimeType: "text/html", body: { data: encode("<p>ignored</p>") } }, { mimeType: "text/plain", body: { data: encode(body) } }] } });
+  }, async calls => {
+    const result = await executeProviderAction(action, { googleAccessToken: "secret" }, "exec-email-1");
+    assert.equal(result.provider, "gmail"); assert.equal(result.externalId, "sent-1"); assert.equal(result.verified, true);
+    assert.equal(calls.filter(call => call.init.method === "POST").length, 1);
+    assert.equal(calls.length, 3);
+    assert.equal(JSON.stringify(calls).includes("secret"), false);
+  });
+});
+
+test("Calendar uses deterministic safe ID and verifies event fields", async () => {
+  const action: ActionPayload = { kind: "calendar", calendarId: "primary", title: "Review", start: "2026-10-20T10:00:00+01:00", end: "2026-10-20T10:30:00+01:00", timeZone: "Europe/London", description: "Notes", location: "Room 1" };
+  await withFetch((url, init, calls) => {
+    assert.equal(url.hostname, "www.googleapis.com");
+    if (init.method === "POST") {
+      const body = JSON.parse(String(init.body)); assert.match(body.id, /^a[0-9a-v]+$/); assert.deepEqual(body.start, { dateTime: action.start, timeZone: action.timeZone }); return json({ id: body.id });
+    }
+    return json({ id: url.pathname.split("/").at(-1), summary: action.title, start: { dateTime: "2026-10-20T09:00:00Z", timeZone: action.timeZone }, end: { dateTime: "2026-10-20T09:30:00Z", timeZone: action.timeZone }, description: action.description, location: action.location, htmlLink: "https://evil.example/event" });
+  }, async calls => {
+    const first = await executeProviderAction(action, { googleAccessToken: "token" }, "exec-calendar");
+    const again = await reconcileProviderAction(action, { googleAccessToken: "token" }, "exec-calendar");
+    assert.equal(first.externalId, again?.externalId); assert.equal(calls.filter(c => c.init.method === "POST").length, 1);
+    assert.equal(first.url, `https://calendar.google.com/calendar/u/0/r/eventedit/${first.externalId}`);
+  });
+});
+
+test("Notion append preserves existing page and reconcile checks marker plus text", async () => {
+  const action: ActionPayload = { kind: "notion", pageId: "12345678-1234-5678-1234-567812345678", text: "Append this note 🌱" };
+  const blockId = "87654321-4321-8765-4321-876543218765";
+  await withFetch((url, init, calls) => {
+    assert.equal(url.hostname, "api.notion.com"); assert.equal(new Headers(init.headers).get("notion-version"), "2026-03-11");
+    if (url.pathname.startsWith("/v1/pages/")) return json({ object: "page", id: action.pageId, in_trash: false, archived: false });
+    if (init.method === "PATCH") { const body = JSON.parse(String(init.body)); assert.equal(body.children[0].type, "paragraph"); return json({ results: [{ id: blockId }] }); }
+    if (url.pathname === `/v1/blocks/${blockId}`) {
+      const appendBody = JSON.parse(String(calls[1].init.body));
+      return json({ id: blockId, type: "paragraph", parent: { type: "page_id", page_id: action.pageId }, paragraph: { rich_text: appendBody.children[0].paragraph.rich_text } });
+    }
+    const appendBody = JSON.parse(String(calls[1].init.body));
+    return json({ results: [{ id: blockId, type: "paragraph", paragraph: { rich_text: appendBody.children[0].paragraph.rich_text } }] });
+  }, async calls => {
+    const result = await executeProviderAction(action, { notionToken: "secret" }, "notion-exec");
+    assert.equal(result.externalId, blockId); assert.ok(await reconcileProviderAction(action, { notionToken: "secret" }, "notion-exec"));
+    assert.equal(calls.filter(c => c.init.method === "PATCH").length, 1);
+  });
+});
+
+test("Notion walks bounded child pages and reports pending when the marker is beyond the cap", async () => {
+  const action: ActionPayload = { kind: "notion", pageId: "12345678-1234-5678-1234-567812345678", text: "A note" };
+  await withFetch(url => {
+    const cursor = url.searchParams.get("start_cursor");
+    const n = cursor ? Number(cursor) : 0;
+    return json({ results: [{ id: `old-${n}`, type: "paragraph", paragraph: { rich_text: [] } }], has_more: true, next_cursor: String(n + 1) });
+  }, async calls => {
+    const result = await reconcileProviderAction(action, { notionToken: "token" }, "long-page");
+    assert.equal(result?.verified, false); assert.match(result?.detail ?? "", /pending/);
+    assert.equal(calls.length, 10); assert.equal(calls[9].url.searchParams.get("start_cursor"), "9");
+  });
+});
+
+test("Notion preflight blocks trashed targets before any append", async () => {
+  const action: ActionPayload = { kind: "notion", pageId: "12345678-1234-5678-1234-567812345678", text: "Do not append" }; let mutations = 0;
+  await withFetch(url => url.pathname.startsWith("/v1/pages/") ? json({ object: "page", id: action.pageId, in_trash: true, archived: true }) : (mutations++, json({})), async () => {
+    await assert.rejects(executeProviderAction(action, { notionToken: "token" }, "trashed"), (error: unknown) => error instanceof ActionProviderError && error.status === 409 && error.outcome === "failed");
+    assert.equal(mutations, 0);
+  });
+});
+
+test("Notion approval target inspection returns a verified canonical page identity", async () => {
+  const pageId = "12345678-1234-5678-1234-567812345678";
+  await withFetch(url => json({ object: "page", id: pageId, in_trash: false, archived: false, properties: { Name: { type: "title", title: [{ plain_text: " Project 🌱  notes " }] } } }), async calls => {
+    const target = await inspectNotionActionTarget(pageId, "token");
+    assert.deepEqual(target, { id: pageId, title: "Project 🌱 notes", url: `https://www.notion.so/${pageId.replace(/-/g, "")}`, type: "page" });
+    assert.equal(calls.length, 1); assert.equal(calls[0].url.hostname, "api.notion.com");
+  });
+});
+
+test("Notion reports safe authentication, permission, and rate-limit errors", async () => {
+  const action: ActionPayload = { kind: "notion", pageId: "12345678-1234-5678-1234-567812345678", text: "Note" };
+  for (const [status, message] of [[401, /token expired/], [403, /denied access/], [429, /rate limit/]] as const) {
+    await withFetch(() => json({ token: "must not appear" }, status), async () => {
+      await assert.rejects(executeProviderAction(action, { notionToken: "private-token" }, `status-${status}`), (error: unknown) => {
+        assert.ok(error instanceof ActionProviderError); assert.equal(error.status, status); assert.equal(error.outcome, "failed"); assert.match(error.message, message);
+        assert.equal(error.message.includes("must not appear"), false); assert.equal(error.message.includes("private-token"), false); return true;
+      });
+    });
+  }
+});
+
+test("Notion redirect, timeout, and post-append readback failure remain bounded and explicit", async () => {
+  const action: ActionPayload = { kind: "notion", pageId: "12345678-1234-5678-1234-567812345678", text: "Note" };
+  await withFetch(url => url.pathname.startsWith("/v1/pages/") ? json({ object: "page", id: action.pageId, in_trash: false }) : new Response(null, { status: 302, headers: { location: "https://evil.example/" } }), async calls => {
+    await assert.rejects(executeProviderAction(action, { notionToken: "token" }, "redirect"), (error: unknown) => error instanceof ActionProviderError && error.status === 302 && error.outcome === "unknown");
+    assert.equal(calls.length, 2); assert.equal(calls[1].init.redirect, "manual");
+  });
+  let timeoutCalls = 0;
+  await withFetch(async () => { timeoutCalls++; throw new Error("raw secret"); }, async () => {
+    await assert.rejects(executeProviderAction(action, { notionToken: "token" }, "timeout"), (error: unknown) => error instanceof ActionProviderError && error.status === 0 && error.outcome === "failed" && !error.message.includes("raw secret"));
+    assert.equal(timeoutCalls, 1);
+  });
+  let calls = 0;
+  await withFetch(url => {
+    calls++;
+    if (url.pathname.startsWith("/v1/pages/")) return json({ object: "page", id: action.pageId, in_trash: false });
+    if (calls === 2) return json({ results: [{ id: "87654321-4321-8765-4321-876543218765" }] });
+    throw new Error("readback failed");
+  }, async () => {
+    await assert.rejects(executeProviderAction(action, { notionToken: "token" }, "readback"), (error: unknown) => error instanceof ActionProviderError && error.outcome === "unknown" && error.message.includes("verification"));
+    assert.equal(calls, 3);
+  });
+});
+
+test("Gmail mutation timeout is unknown and does not retry", async () => {
+  const action: ActionPayload = { kind: "email", to: "a@example.com", subject: "s", body: "b" }; let calls = 0;
+  await withFetch(async url => { calls++; if (url.pathname.endsWith("/profile")) return json({ emailAddress: "owner@example.com" }); throw new Error("secret transport failure"); }, async () => {
+    await assert.rejects(executeProviderAction(action, { googleAccessToken: "secret" }, "timeout-exec"), (error: unknown) => {
+      assert.ok(error instanceof ActionProviderError); assert.equal(error.outcome, "unknown"); assert.equal(error.status, 0); assert.equal(error.message.includes("secret"), false); return true;
+    });
+    assert.equal(calls, 2);
+  });
+});
+
+test("post-mutation verification failures remain unknown", async () => {
+  const action: ActionPayload = { kind: "notion", pageId: "12345678-1234-5678-1234-567812345678", text: "Note" }; let calls = 0;
+  await withFetch(url => {
+    calls++;
+    if (url.pathname.startsWith("/v1/pages/")) return json({ object: "page", id: action.pageId, in_trash: false });
+    if (calls === 2) return json({ results: [{ id: "87654321-4321-8765-4321-876543218765" }] });
+    return json({ error: "private provider text" }, 403);
+  }, async () => {
+    await assert.rejects(executeProviderAction(action, { notionToken: "secret" }, "readback-auth"), (error: unknown) => {
+      assert.ok(error instanceof ActionProviderError); assert.equal(error.status, 403); assert.equal(error.outcome, "unknown"); assert.doesNotMatch(error.message, /private provider text|secret/); return true;
+    });
+    assert.equal(calls, 3);
+  });
+});

@@ -9,6 +9,7 @@ import { ConfirmProvider, useConfirm } from "./oron-ui";
 import { OronMark, OronAvatar } from "@/components/oron/marks";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Message as ChatMessage, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
+import { ActionLink } from "./oron-actions";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, AttachmentDescription } from "@/components/ui/attachment";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -822,8 +823,9 @@ function Chat({
         ? await agentRuntime.run({ message: value, conversationId, web: strictSources ? false : web, ...scopedRequest })
         : await request<ChatResult>("/api/chat", { method: "POST", body });
       const user = { ...optimistic, attachments: result.attachments || [], id: result.userId, createdAt: result.createdAt - 1 };
-      const assistant: Message = { id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
+      const assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
       setLocalMessages(items => [...items.filter(item => item.id !== optimistic!.id), user, assistant]);
+      if (result.actionIds?.length) window.dispatchEvent(new Event("oron-action-created"));
       onState(current => ({ ...current, messages: [...current.messages, user, assistant], conversations: [result.conversation, ...current.conversations.filter(chat => chat.id !== result.conversation.id)] }));
       drafts.current.delete(draftKey);
       drafts.current.delete(conversationId);
@@ -937,6 +939,7 @@ function Chat({
             </BubbleContent>
           </Bubble>
           {item.role !== "user" && reply && <>
+            {item.actionIds?.map(id => <ActionLink actionId={id} key={id} />)}
             <ExactSources sources={reply.sources || []} />
             <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
               {selectedAnswer?.messageId === item.id && <span className="agent-answer-target">Selected text</span>}
