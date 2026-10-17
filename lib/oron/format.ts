@@ -208,10 +208,9 @@ export function renderAssistantReply(input: unknown): RenderedReply {
   return { text, entities: entities.filter(e => e.length > 0) };
 }
 
-/** Render a reply for Telegram without exposing its structured source list. */
+/** Telegram uses the same verified, structured source links as the web reply. */
 export function renderTelegramReply(input: unknown): RenderedReply {
-  const reply = normalizeAssistantReply(input);
-  return renderAssistantReply({ ...reply, sources: [] });
+  return renderAssistantReply(input);
 }
 
 function measureLines(lines: Line[]): number {

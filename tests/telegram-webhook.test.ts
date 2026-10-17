@@ -45,6 +45,12 @@ let sendMode: 'success' | 'network' = 'success';
 let revokedToken = '';
 let askCalls = 0;
 let askImpl: () => Promise<{reply:unknown}> = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
+let telegramPerformanceLogs: string[] = [];
+const originalConsoleInfo = console.info;
+console.info = ((...args: Parameters<typeof console.info>) => {
+  if (args[0] === 'oron.telegram.performance' && typeof args[1] === 'string') telegramPerformanceLogs.push(args[1]);
+  else originalConsoleInfo(...args);
+}) as typeof console.info;
 (globalThis as Record<string, unknown>).__oronWebhookAsk = () => { askCalls++; return askImpl(); };
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -80,6 +86,7 @@ async function fixture() {
   sendMode = 'success';
   revokedToken = '';
   askCalls = 0;
+  telegramPerformanceLogs = [];
   askImpl = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
   await keySet('owner', owner);
   await saveSettings(owner, { telegramChatId: 'chat-1', telegramUserId: 'user-1' });
@@ -169,7 +176,7 @@ test('webhook waits for generation, then delivers one owner reply exactly once',
   const context = { waitUntil(promise: Promise<unknown>) { waits.push(promise); } };
   let release!: (value: {reply:unknown}) => void;
   const started = new Promise<void>((resolve) => { askImpl = () => { resolve(); return new Promise((done) => { release = done; }); }; });
-  const update = { update_id: 61, message: { text: 'What is next?', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  const update = { update_id: 61, message: { text: 'What is next?', date: Math.floor(Date.now() / 1000) - 3, chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
   try {
     const response = webhookRequest(request(update), context);
     await started;
@@ -179,9 +186,28 @@ test('webhook waits for generation, then delivers one owner reply exactly once',
     await Promise.all(waits);
     assert.equal(askCalls, 1);
     assert.equal(sends, 1);
+    assert.equal(telegramPerformanceLogs.length, 1, 'one numeric trace follows successful delivery');
+    const trace = JSON.parse(telegramPerformanceLogs[0]) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(trace).sort(), ['askMs', 'claimMs', 'messageAgeAtDeliveryMs', 'receiveMs', 'sendMs', 'totalMs'].sort());
+    assert.ok(Object.values(trace).every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0));
+    assert.ok(Number(trace.messageAgeAtDeliveryMs) >= 2000 && Number(trace.messageAgeAtDeliveryMs) <= 4000);
+    assert.doesNotMatch(telegramPerformanceLogs[0], /What is next|chat-1|user-1|Ready\./);
     assert.equal((await webhookRequest(request(update), context)).status, 200);
     assert.equal(askCalls, 1);
     assert.equal(sends, 1);
+    assert.equal(telegramPerformanceLogs.length, 1, 'duplicate updates do not emit a second delivered trace');
+  } finally { database.close(); }
+});
+
+test('webhook telemetry omits message age for a future Telegram timestamp', async () => {
+  const database = await fixture();
+  const update = { update_id: 611, message: { text: 'Future timestamp fixture', date: Math.ceil(Date.now() / 1000) + 30, chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  try {
+    assert.equal((await webhookRequest(request(update), { waitUntil() {} })).status, 200);
+    assert.equal(telegramPerformanceLogs.length, 1);
+    const trace = JSON.parse(telegramPerformanceLogs[0]) as Record<string, unknown>;
+    assert.equal('messageAgeAtDeliveryMs' in trace, false, 'future timestamps are omitted instead of producing negative age');
+    assert.ok(Object.values(trace).every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0));
   } finally { database.close(); }
 });
 
@@ -193,10 +219,12 @@ test('a pre-send generation failure returns retryable status and a later Telegra
     askImpl = async () => { throw new Error('fixture generation failure'); };
     assert.equal((await webhookRequest(request(update), context)).status, 503);
     assert.equal(sends, 0);
+    assert.equal(telegramPerformanceLogs.length, 0, 'generation failure is never reported as delivered');
     askImpl = async () => ({ reply: { summary: 'Recovered.', sections: [], sources: [], followUp: null } });
     assert.equal((await webhookRequest(request(update), context)).status, 200);
     assert.equal(askCalls, 2);
     assert.equal(sends, 1);
+    assert.equal(telegramPerformanceLogs.length, 1);
   } finally { database.close(); }
 });
 
@@ -220,6 +248,7 @@ test('uncertain Telegram delivery is terminal and is never replayed on a duplica
     assert.equal((await webhookRequest(request(update), context)).status, 200);
     assert.equal(askCalls, 1);
     assert.equal(sends, 1);
+    assert.equal(telegramPerformanceLogs.length, 0, 'uncertain send is never reported as delivered');
     sendMode = 'success';
     assert.equal((await webhookRequest(request(update), context)).status, 200);
     assert.equal(askCalls, 1);

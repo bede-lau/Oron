@@ -73,6 +73,17 @@ export function webhookRelayAvailable(){return !!configuredWebhookUrl()&&(runtim
 function isTelegramUpdate(value:unknown):value is Data{
  return !!value&&typeof value==='object'&&Number.isSafeInteger((value as Data).update_id);
 }
+function monotonicNow(){try{return performance.now();}catch{return Date.now();}}
+function elapsedMs(start:number,end:number){const elapsed=end-start;return Number.isFinite(elapsed)&&elapsed>=0?Math.round(elapsed*10)/10:0;}
+function messageAgeAtDeliveryMs(messageDate:unknown,deliveredAt:number):number|undefined{
+ if(!Number.isSafeInteger(messageDate)||Number(messageDate)<946684800)return undefined;
+ const dateMs=Number(messageDate)*1000;const age=deliveredAt-dateMs;
+ if(!Number.isSafeInteger(dateMs)||age<0||age>30*24*60*60*1000)return undefined;
+ return Math.round(age/1000)*1000;
+}
+function reportTelegramPerformance(values:{receiveMs:number;claimMs:number;askMs:number;sendMs:number;totalMs:number;messageAgeAtDeliveryMs?:number}){
+ try{console.info('oron.telegram.performance',JSON.stringify(values));}catch{/* Telemetry never changes delivery behaviour. */}
+}
 function webhookSummary(info:Data,expected:string){
  const registered=typeof info.url==='string'&&info.url.length>0;
  return {
@@ -121,13 +132,18 @@ export async function ensureDeliveryReady(owner:string){
  const token=await resolveToken(owner);await call(token,'getMe');return true;
 }
 export async function handleUpdate(update:unknown){
+ const receivedAt=monotonicNow();
  if(!isTelegramUpdate(update))return;
  const owner=await keyGet('owner');if(!owner)return;
  const message=update.message;
  if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
+ let receiveMs=0,claimMs=0,askMs=0,sendMs=0,deliveredAt:number|undefined,deliveredReply=false;
  await enqueueUpdate(update);
+ receiveMs=elapsedMs(receivedAt,monotonicNow());
  const claimId=crypto.randomUUID();
+ const claimStarted=monotonicNow();
  const claim=await db().prepare('UPDATE telegram_updates SET status=?,reply=?,attempts=attempts+1,updated_at=? WHERE id=? AND attempts<3 AND (status=? OR (status=? AND updated_at<?))').bind('processing',claimId,Date.now(),update.update_id,'pending','processing',Date.now()-180000).run();if(!claim.meta.changes)return;
+ claimMs=elapsedMs(claimStarted,monotonicNow());
  let deliveryStarted=false;
  const beginDelivery=async(reply:string)=>!!(await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(reply,'sending',Date.now(),update.update_id,'processing',claimId).run()).meta.changes;
  try{
@@ -140,13 +156,17 @@ export async function handleUpdate(update:unknown){
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    if(message.text==='/start'||message.text==='/help'){if(!await beginDelivery('help response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ask anything, send /brief, or open Oron to edit memory and review drafts. Shopping is scouting only.'});}
-   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const {reply}=await ask(owner,prompt);
+   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askStarted=monotonicNow();const {reply}=await ask(owner,prompt);askMs=elapsedMs(askStarted,monotonicNow());
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    await sendReply(owner,reply);}
+    const sendStarted=monotonicNow();await sendReply(owner,reply);sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
+  if(deliveredReply&&deliveredAt!==undefined){
+   const messageAge=messageAgeAtDeliveryMs(message.date,deliveredAt);
+   reportTelegramPerformance({receiveMs,claimMs,askMs,sendMs,totalMs:elapsedMs(receivedAt,monotonicNow()),...(messageAge===undefined?{}:{messageAgeAtDeliveryMs:messageAge})});
+  }
  }catch(error){
   if(deliveryStarted){
    const uncertain=!(error instanceof TelegramDeliveryError)||error.uncertain;

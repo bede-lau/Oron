@@ -31,6 +31,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  return {sqlite,insert,configure};
 }
 const gmail=(id:string,subject:string,body:string,partial=false)=>({id:`gmail:${id}`,title:subject,url:`https://mail.google.com/mail/u/0/#inbox/${id}`,content:body,updatedAt:'2025-01-02T03:04:05.000Z',metadata:{messageId:id,from:'person@example.test',date:'Thu, 2 Jan 2025 03:04:05 +0000',partial}});
+const datedGmail=(id:string,subject:string,body:string,date='Fri, 16 Oct 2026 10:00:00 +0100')=>{const result=gmail(id,subject,body);result.metadata.date=date;return result;};
 const source:RecordItem={id:'gmail-source',createdAt:1,updatedAt:1,provider:'gmail',status:'ready',accessStatus:'available',revision:7};
 
 test('retrieves an archived older Gmail match live, bounds evidence, and preserves the exact all-mail URL',async t=>{
@@ -107,4 +108,114 @@ test('rejects unrequested spam/trash expansion, preserves an explicit caller que
  assert.deepEqual(explicitQueries,['subject:(hotel invoice)']);
  const failure=await searchGmailHistory('owner','Find my hotel invoice',[source],{planner:async()=>['hotel invoice'],getToken:async()=> 'token',createClient:()=>({listGmail:async()=>{throw new Error('network');}})});
  assert.equal(failure.status,'unavailable');assert.equal(failure.documents.length,0);
+});
+
+test('quoted subject searches immediately with a validated mail date and skips planning on a hit',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();const queries:string[]=[];let plans=0;
+ const result=await searchGmailHistory('owner','From my Gmail, use the email with subject "Real-Time Video Agents Hack (Oct 17) - Location & Details" sent on 16 October 2026. What should I bring?',[source],{planner:async()=>{plans++;return [];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return [datedGmail('event','Real-Time Video Agents Hack (Oct 17) - Location & Details','Details')];}})});
+ assert.deepEqual(queries,['subject:"Real-Time Video Agents Hack (Oct 17) - Location & Details" after:2026/10/15 before:2026/10/17']);assert.equal(plans,0);assert.equal(result.documents[0].id,'gmail:event');
+});
+
+test('quoted subject miss plans once and retries only with the same subject and date',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();const queries:string[]=[];let plans=0;
+ const base='subject:"Project Launch" after:2026/10/15 before:2026/10/17';
+ const result=await searchGmailHistory('owner','From my Gmail, find the email with subject "Project Launch" sent on 16 October 2026. What are the details?',[source],{planner:async()=>{plans++;return [base+' details'];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return queries.length===2?[datedGmail('launch','Project Launch','Details')]:[];}})});
+ assert.deepEqual(queries,[base,base+' details']);assert.equal(plans,1);assert.equal(result.documents[0].id,'gmail:launch');
+ const unsafe:string[]=[];
+ await searchGmailHistory('owner','From my Gmail, find the email with subject "Project Launch" sent on 16 October 2026.',[source],{planner:async()=>['subject:other OR in:anywhere'],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{unsafe.push(query);return [];}})});
+ assert.deepEqual(unsafe,[base]);
+});
+
+test('ambiguous or unsafe quoted-subject syntax stays on the ordinary planner',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ for(const question of ['From my Gmail, find subject "one" or subject "two"','From my Gmail, find subject "Project: OR anything"','From my Gmail, find the email with subject "Launch" sent on 31 February 2026','From my Gmail, find the email with subject "Launch" from Alice']){
+  const queries:string[]=[];let plans=0;
+  await searchGmailHistory('owner',question,[source],{planner:async()=>{plans++;return ['planned'];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return [gmail('m','Planned','Body')];}})});
+  assert.equal(plans,1,question);assert.deepEqual(queries,['planned'],question);
+ }
+});
+
+test('planner overlaps token readiness and token failure never calls Gmail',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ let resolveToken!:(value:string)=>void,resolvePlan!:(value:string[])=>void;
+ let tokenStarted=false,planStarted=false,calls=0;
+ const token=new Promise<string>(resolve=>{resolveToken=resolve;});const plan=new Promise<string[]>(resolve=>{resolvePlan=resolve;});
+ const pending=searchGmailHistory('owner','Find my Gmail receipt',[source],{getToken:async()=>{tokenStarted=true;return token;},planner:async()=>{planStarted=true;return plan;},createClient:()=>({listGmail:async()=>{calls++;return [gmail('m','Receipt','Body')];}})});
+ for(let i=0;i<20&&(!tokenStarted||!planStarted);i++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(tokenStarted,true);assert.equal(planStarted,true);assert.equal(calls,0);
+ resolvePlan(['receipt']);resolveToken('token');assert.equal((await pending).status,'searched');assert.equal(calls,1);
+ const denied=await searchGmailHistory('owner','Find my Gmail receipt',[source],{getToken:async()=>{throw new Error('no token');},planner:async()=>{throw new Error('planner failed');},createClient:()=>({listGmail:async()=>{calls++;return [];}})});
+ assert.equal(denied.status,'unavailable');assert.equal(calls,1);
+});
+
+test('revocation during planning stops the initial search and a subject retry',async t=>{
+ const {sqlite,insert,configure}=fixture(t);insert(source.id,'source',source);configure();let calls=0;
+ await assert.rejects(searchGmailHistory('owner','Find my Gmail receipt',[source],{getToken:async()=> 'token',planner:async()=>{sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',8) WHERE id=?").run(source.id);return ['receipt'];},createClient:()=>({listGmail:async()=>{calls++;return [];}})}),/source changed/);
+ assert.equal(calls,0);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',7) WHERE id=?").run(source.id);
+ await assert.rejects(searchGmailHistory('owner','From my Gmail, find the email with subject "Project Launch"',[source],{getToken:async()=> 'token',planner:async()=>{sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',8) WHERE id=?").run(source.id);return ['subject:"Project Launch" details'];},createClient:()=>({listGmail:async()=>{calls++;return [];}})}),/source changed/);
+ assert.equal(calls,1);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',7) WHERE id=?").run(source.id);
+ await assert.rejects(searchGmailHistory('owner','From my Gmail, find the email with subject "Project Launch"',[source],{getToken:async()=> 'token',planner:async()=>{sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({googleAccessToken:'new',googleRefreshToken:'new'}),'settings:owner');return ['subject:"Project Launch" details'];},createClient:()=>({listGmail:async()=>{calls++;return [];}})}),/connection changed/);
+ assert.equal(calls,2);
+});
+
+test('quoted subjects with inbox, archive, or category scope use the normal planner',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ for(const suffix of ['in my inbox','in the inbox','in the Important folder','in the Promotions tab','in the category Social','in archived mail']){
+  const queries:string[]=[];let plans=0;
+  const question=`From my Gmail, find the email with subject "Project Launch" ${suffix}`;
+  await searchGmailHistory('owner',question,[source],{planner:async()=>{plans++;return ['planned-scope'];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return [gmail('m','Project Launch','Body')];}})});
+  assert.equal(plans,1,suffix);assert.deepEqual(queries,['planned-scope'],suffix);
+ }
+});
+
+test('body and relative date filters use the planner; similar subjects do not count as hits',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ for(const suffix of ['that mentions booking code ABC123','within the last 30 days']){
+  let plans=0;const queries:string[]=[];
+  await searchGmailHistory('owner',`From my Gmail, find the email with subject "Receipt" ${suffix}`,[source],{planner:async()=>{plans++;return ['planner-scope'];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return [gmail('m','Receipt','Body')];}})});
+  assert.equal(plans,1);assert.deepEqual(queries,['planner-scope']);
+ }
+ let plans=0;
+ const result=await searchGmailHistory('owner','From my Gmail, find the email with subject "Receipt"',[source],{planner:async()=>{plans++;return [];},getToken:async()=> 'token',createClient:()=>({listGmail:async()=>[gmail('wrong','Receipt reminder','Body')]})});
+ assert.equal(plans,1);assert.deepEqual(result.documents,[]);
+});
+
+test('production quoted-subject question with answer format searches without the planner',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();const queries:string[]=[];let plans=0;
+ const subject='Real-Time Video Agents Hack (Oct 17) - Location & Details';
+ const question='From my Gmail, use the email with subject "Real-Time Video Agents Hack (Oct 17) - Location & Details", sent on 16 October 2026. What time do doors open and what is the address? Under 45 words with the exact email source.';
+ const result=await searchGmailHistory('owner',question,[source],{planner:async()=>{plans++;return [];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return [datedGmail('event',subject,'Doors open at 10.')];}})});
+ assert.equal(plans,0);assert.deepEqual(queries,[`subject:"${subject}" after:2026/10/15 before:2026/10/17`]);assert.equal(result.documents[0].id,'gmail:event');
+});
+
+test('format-like words in a retrieval clause do not remove a mail filter',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();let plans=0;
+ await searchGmailHistory('owner','From my Gmail, find the email with subject "Receipt" under 45 words',[source],{planner:async()=>{plans++;return ['planned'];},getToken:async()=> 'token',createClient:()=>({listGmail:async()=>[gmail('m','Receipt','Body')]})});
+ assert.equal(plans,1);
+});
+
+test('dated subject accepts only the requested London sent day, and refuses ambiguous dates',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ const question='From my Gmail, find the email with subject "Receipt" sent on 16 October 2026.';
+ const search=async(rows:ReturnType<typeof gmail>[])=>searchGmailHistory('owner',question,[source],{planner:async()=>[],getToken:async()=> 'token',createClient:()=>({listGmail:async()=>rows})});
+ const adjacent=await search([datedGmail('wrong','Receipt','WRONG','Thu, 15 Oct 2026 10:00:00 +0100')]);
+ assert.equal(adjacent.status,'searched');assert.deepEqual(adjacent.documents,[]);
+ const target=await search([datedGmail('wrong','Receipt','WRONG','Thu, 15 Oct 2026 10:00:00 +0100'),datedGmail('right','Receipt','RIGHT','Fri, 16 Oct 2026 10:00:00 +0100')]);
+ assert.deepEqual(target.documents.map(row=>row.id),['gmail:right']);
+ const london=await search([datedGmail('right','Receipt','RIGHT','Thu, 15 Oct 2026 23:30:00 +0000')]);
+ assert.deepEqual(london.documents.map(row=>row.id),['gmail:right']);
+ const missing=await search([datedGmail('bad','Receipt','WRONG','16 October 2026')]);assert.equal(missing.status,'unavailable');assert.deepEqual(missing.documents,[]);
+ const ambiguous=await search([datedGmail('one','Receipt','ONE'),datedGmail('two','Receipt','TWO')]);assert.equal(ambiguous.status,'unavailable');assert.deepEqual(ambiguous.documents,[]);
+ const cap=await search(Array.from({length:8},(_,i)=>datedGmail('m'+i,'Receipt','BODY')));assert.equal(cap.status,'unavailable');assert.deepEqual(cap.documents,[]);
+});
+
+test('received and ambiguous dated mail use the normal planner',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ for(const qualifier of ['received on','dated']){
+  let plans=0;
+  await searchGmailHistory('owner',`From my Gmail, find the email with subject "Receipt" ${qualifier} 16 October 2026.`,[source],{planner:async()=>{plans++;return ['planned'];},getToken:async()=> 'token',createClient:()=>({listGmail:async()=>[gmail('m','Receipt','Body')]})});
+  assert.equal(plans,1,qualifier);
+ }
 });

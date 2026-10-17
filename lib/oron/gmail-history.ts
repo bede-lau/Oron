@@ -5,6 +5,7 @@ import {GoogleClient,ProviderApiError,type SourceDocument} from './providers';
 import {get,runtime,settings,type Data,type RecordItem} from './store';
 import type {GoogleConnectionGuard} from './conversations';
 import {createLatencyTrace,type LatencyPhase} from './latency';
+import {stripDirectAnswerFormat} from './direct-source-reply';
 
 const MAX_QUERIES=2;
 const MAX_MESSAGES=8;
@@ -121,6 +122,60 @@ function dateRange(question:string){
  return `after:${format(after)} before:${format(before)}`;
 }
 
+// This fast path only handles an explicit, literal subject. Any extra search
+// syntax or ambiguous date is left to the ordinary planner.
+function literalSubjectQuery(question:string,excludeTerms:string[]){
+ if(excludeTerms.length)return null;
+ // Match the entire retrieval sentence, not merely a subject embedded in a
+ // longer request: extra body, sender, folder, or date filters must be planned.
+ const match=/^\s*(?:from my gmail\s*[,;:]\s*)?(?:find|use|show|read|open|search for)\s+(?:(?:the|my|an?)\s+)?(?:e-?mail|message)\s+(?:with\s+)?subject\s*(?::|(?:is|was)\s+)?\s*"([^"\r\n]+)"(?:\s*,?\s*(sent|received|dated)(?:\s+on)?\s+(\d{1,2}\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{4}|\d{4}-\d{2}-\d{2}))?\s*(?:[.!?]\s*(?:(?:what|where|when|which|who|how)\b[^.!?]*[.!?]?)?)?\s*$/i.exec(stripDirectAnswerFormat(question));
+ if(!match)return null;
+ const subject=match[1].trim();
+ if(subject.length>150||!/[\p{L}\p{N}]/u.test(subject)||!/^[\p{L}\p{N}\s.,&()_'’-]+$/u.test(subject))return null;
+ // The Date header denotes sending, not receipt; ambiguous/receipt dates use
+ // the ordinary path until a separately validated receipt timestamp is used.
+ if(match[3]&&match[2].toLowerCase()!=='sent')return null;
+ const range=match[3]?dateRange(`email ${match[2]} on ${match[3]}`):'';
+ if(match[3]&&!range)return null;
+ const named=match[3]?/^(\d{1,2})\s+([a-z]+)\s+(\d{4})$/i.exec(match[3]):null;
+ const iso=match[3]?/^(\d{4})-(\d{2})-(\d{2})$/.exec(match[3]):null;
+ const day=match[3]?new Date(Date.UTC(named?Number(named[3]):Number(iso?.[1]),named?MONTHS[named[2].toLowerCase()]:Number(iso?.[2])-1,named?Number(named[1]):Number(iso?.[3]))).toISOString().slice(0,10):null;
+ const query=validQuery([`subject:"${subject}"`,range].filter(Boolean).join(' '),question);
+ return query?{query,subject,day}:null;
+}
+
+/** Require an unambiguous RFC mail Date and compare in the owner's timezone. */
+function sentLondonDay(document:SourceDocument):string|null{
+ const value=(document.metadata as Data).date;
+ if(typeof value!=='string')return null;
+ const match=/^(?:mon|tue|wed|thu|fri|sat|sun),?\s+/.exec(value.toLowerCase());
+ const rest=match?value.slice(match[0].length):value;
+ const parts=/^(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+([+-])(\d{2})(\d{2})(?:\s+\([^)]*\))?$/i.exec(rest.trim());
+ if(!parts)return null;
+ const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+ const year=Number(parts[3]),month=months.indexOf(parts[2].toLowerCase()),day=Number(parts[1]),hour=Number(parts[4]),minute=Number(parts[5]),second=Number(parts[6]||0),zoneHour=Number(parts[8]),zoneMinute=Number(parts[9]);
+ const local=new Date(Date.UTC(year,month,day,hour,minute,second));
+ if(local.getUTCFullYear()!==year||local.getUTCMonth()!==month||local.getUTCDate()!==day||hour>23||minute>59||second>59||zoneHour>23||zoneMinute>59||(parts[7]==='-'&&zoneHour===0&&zoneMinute===0))return null;
+ const offset=(zoneHour*60+zoneMinute)*(parts[7]==='+'?1:-1);
+ const instant=new Date(local.getTime()-offset*60_000);
+ try{
+  const fields=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(instant);
+  const field=(type:string)=>fields.find(part=>part.type===type)?.value;
+  const y=field('year'),m=field('month'),d=field('day');
+  return y&&m&&d?`${y}-${m}-${d}`:null;
+ }catch{return null;}
+}
+
+// A retry may add literal narrowing terms, but cannot alter the subject/date
+// or introduce Gmail operators, boolean expressions, or mailbox expansion.
+function subjectRetry(query:string,anchor:string,question:string){
+ const value=validQuery(query,question);
+ if(!value||!value.startsWith(anchor+' '))return null;
+ const suffix=value.slice(anchor.length+1);
+ if(!/^(?:[\p{L}\p{N}][\p{L}\p{N}_'-]*|"[\p{L}\p{N} _'-]+")+(?:\s+(?:[\p{L}\p{N}][\p{L}\p{N}_'-]*|"[\p{L}\p{N} _'-]+"))*$/u.test(suffix)||/\b(?:OR|AND|NOT)\b/i.test(suffix))return null;
+ return value;
+}
+
 function fallbackQuery(question:string,excludeTerms:string[]=[]){
  // Keep the first sentence: later sentences usually specify response format,
  // rather than evidence to retrieve ("under 50 words", "cite the email").
@@ -220,6 +275,13 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  const sourceId=anchor.id;
  const now=options.now??Date.now;
  const started=now();
+ const explicitQuery=options.query!==undefined;
+ const excluded=(options.excludeTerms||[]).filter(term=>typeof term==='string'&&/^[a-z0-9][a-z0-9-]{1,39}$/i.test(term)).slice(0,8).map(term=>term.toLowerCase());
+ const subjectQuery=!exactRead&&!explicitQuery?literalSubjectQuery(question,excluded):null;
+ // Attach rejection handling immediately: token failure can return before the
+ // overlapping planner finishes. The planner sees only the user's question.
+ const plan=()=>measured('gmail_planner',()=>deadline(Promise.resolve().then(()=>(options.planner??modelQueries)(question)),SEARCH_TIMEOUT_MS-(now()-started))).catch(()=>[] as string[]);
+ const pendingPlan=!exactRead&&!explicitQuery&&!subjectQuery?plan():null;
  let token:string;
  try{token=await measured('gmail_token',()=>deadline((options.getToken??googleToken)(owner),SEARCH_TIMEOUT_MS-(now()-started)));}catch(error){
   if(error instanceof HttpError&&(error.status===401||error.status===409))throw new HttpError(409,'Gmail access changed or was revoked. Reconnect Google and try again.');
@@ -229,15 +291,16 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  if(!afterToken||afterToken.provider!=='gmail'||!isSourceEligible(afterToken)||Number(afterToken.revision||0)!==Number(anchor.revision||0))throw new HttpError(409,'Gmail source changed or access was revoked. Ask again using the current sources.');
  const connection=await connectionState(owner);
  if(!connection.guard.value)return unavailable(sourceId,'Gmail is not connected. Reconnect Google and try again.');
- const planned=exactRead?[]:options.query?[options.query]:await measured('gmail_planner',()=>(options.planner??modelQueries)(question));
+ const planned=exactRead||subjectQuery?[]:options.query?[options.query]:await pendingPlan!;
  if(now()-started>=SEARCH_TIMEOUT_MS)return unavailable(sourceId,'Gmail search timed out. Try again shortly.');
- const explicitQuery=options.query!==undefined;
+ const afterPlan=await get(owner,'source',sourceId);
+ if(!afterPlan||afterPlan.provider!=='gmail'||!isSourceEligible(afterPlan)||Number(afterPlan.revision||0)!==Number(anchor.revision||0))throw new HttpError(409,'Gmail source changed or access was revoked. Ask again using the current sources.');
+ if((await connectionState(owner)).fingerprint!==connection.fingerprint)throw new HttpError(409,'Gmail connection changed while answering. Reconnect Google and try again.');
  const preferred=planned.map(query=>validQuery(query,question)).find((query):query is string=>Boolean(query));
- const excluded=(options.excludeTerms||[]).filter(term=>typeof term==='string'&&/^[a-z0-9][a-z0-9-]{1,39}$/i.test(term)).slice(0,8).map(term=>term.toLowerCase());
  const fallback=explicitQuery?null:fallbackQuery(question,excluded);
  // A planner result gets one precise attempt. If it misses, a deterministic
  // lexical/date query gets the only fallback attempt; neither widens a hit.
- const queries=[...new Set([preferred??fallback,...(!explicitQuery&&preferred&&fallback&&preferred!==fallback?[fallback]:[])].filter((query):query is string=>Boolean(query)))].slice(0,MAX_QUERIES).map(query=>excluded.length?query+' '+excluded.map(term=>'-'+term).join(' '):query);
+ const queries=subjectQuery?[subjectQuery.query]:[...new Set([preferred??fallback,...(!explicitQuery&&preferred&&fallback&&preferred!==fallback?[fallback]:[])].filter((query):query is string=>Boolean(query)))].slice(0,MAX_QUERIES).map(query=>excluded.length?query+' '+excluded.map(term=>'-'+term).join(' '):query);
  if(!exactRead&&!queries.length)return {status:'skipped',documents:[],sourceId,coverage:'Tell Oron a sender, subject, date, or topic to search your full Gmail history.'};
  const abort=new AbortController();
  const providerFetcher:typeof fetch=(async(input:RequestInfo|URL,init:RequestInit={})=>{
@@ -284,9 +347,27 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
    return unavailable(sourceId,error instanceof Error&&error.message==='deadline'?'Gmail search timed out. Try again shortly.':'Gmail search is temporarily unavailable. Try again shortly.');
   }
   usedQuery=query;
-  appendDocuments(matches);
+  const exactSubject=subjectQuery?matches.filter(document=>document.title.trim().toLocaleLowerCase()===subjectQuery.subject.toLocaleLowerCase()):matches;
+  if(subjectQuery?.day){
+   if(matches.length>=MAX_MESSAGES){abort.abort();return unavailable(sourceId,'The bounded Gmail search could not identify the dated message unambiguously.');}
+   const dated=exactSubject.map(document=>({document,day:sentLondonDay(document)}));
+   if(dated.some(item=>!item.day)){abort.abort();return unavailable(sourceId,'The matching Gmail message has no verifiable sent date.');}
+   const selected=dated.filter(item=>item.day===subjectQuery.day).map(item=>item.document);
+   if(selected.length>1){abort.abort();return unavailable(sourceId,'Multiple messages have the requested subject and sent date.');}
+   appendDocuments(selected);
+  }else appendDocuments(exactSubject);
   // A second query is a fallback only; do not broaden a successful search.
   if(documents.length)break;
+  if(subjectQuery&&queries.length===1){
+   const retry=(await plan()).map(candidate=>subjectRetry(candidate,subjectQuery.query,question)).find((candidate):candidate is string=>Boolean(candidate));
+   if(now()-started>=SEARCH_TIMEOUT_MS)return unavailable(sourceId,'Gmail search timed out. Try again shortly.');
+   if(retry){
+    const afterRetryPlan=await get(owner,'source',sourceId);
+    if(!afterRetryPlan||afterRetryPlan.provider!=='gmail'||!isSourceEligible(afterRetryPlan)||Number(afterRetryPlan.revision||0)!==Number(anchor.revision||0))throw new HttpError(409,'Gmail source changed or access was revoked. Ask again using the current sources.');
+    if((await connectionState(owner)).fingerprint!==connection.fingerprint)throw new HttpError(409,'Gmail connection changed while answering. Reconnect Google and try again.');
+    queries.push(retry);
+   }
+  }
  }
  abort.abort();
  const latest=await get(owner,'source',sourceId);
