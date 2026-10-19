@@ -3,6 +3,7 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { ORON_AGENT_ID, type OronAgentStage, type OronAgentState, type OronForwardedProps } from "@/lib/oron/agent-ui-contract";
 import { loadCopilotUi } from "./copilot-sdk";
+import { OronRunError } from "./run-error";
 import type { ChatResult, OronRuntime, OronRuntimeActivity, OronRuntimeInput, OronRuntimeRun } from "./agent-runtime";
 
 type CopilotUi = typeof import("@copilotkit/react-core/v2");
@@ -25,6 +26,7 @@ function readAgentState(value: unknown): OronAgentState | null {
 
 function activityFor(state: OronAgentState | null): OronRuntimeActivity[] {
   const run = state?.run;
+  if (run?.status === "running" && run.queuePosition !== undefined) return [{ id: "queue", label: run.queuePosition > 0 ? `Queued behind ${run.queuePosition} earlier ${run.queuePosition === 1 ? "message" : "messages"}` : "Queued; starting shortly", status: "pending" }];
   const enteredStages = run?.stages || [];
   if (!run || !enteredStages.length) return [];
   const current = enteredStages.length - 1;
@@ -45,8 +47,13 @@ function errorFor(state: OronAgentState | null) {
   if (state.run.errorCode === "attempt_pending") return "This request may still be completing. Check this conversation shortly.";
   if (state.run.errorCode === "attempt_unavailable") return "The saved result is no longer available. Send the message again.";
   if (state.run.errorCode === "attempt_failed") return "The earlier request did not complete. Send the message again.";
+  if (state.run.errorCode === "attempt_queued") return "An earlier message in this conversation is still running. This message is queued.";
+  if (state.run.errorCode === "privacy_changed") return "Private context changed after this message was written. Review it, then Retry.";
+  if (state.run.errorCode === "attempt_unknown") return "Oron may have saved this answer, but it could not be confirmed. Check this conversation before sending again.";
   return "Oron could not complete that run.";
 }
+
+const RETAIN_ATTEMPT = new Set(["attempt_pending", "attempt_queued", "attempt_unknown"]);
 
 function isConnectionInterruption(error: unknown) {
   if (!(error instanceof Error)) return false;
@@ -108,13 +115,15 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
     const runId = newId();
     setRunMeta({ id: runId, conversationId: input.conversationId, objective: message, status: "running", startedAt: Date.now() });
     const key = attemptKey(input, message);
-    const attemptId = attempts.current.get(key) ?? newId();
+    const attemptId = input.attemptId ?? attempts.current.get(key) ?? newId();
     attempts.current.set(key, attemptId);
     const forwardedProps: OronForwardedProps = {
       conversationId: input.conversationId,
       attemptId,
       ...(input.sourceIds !== undefined ? { sourceIds: input.sourceIds } : {}),
       ...(input.web ? { web: true } : {}),
+      ...(input.retryFailed ? { retryFailed: true } : {}),
+      ...(input.privacyRevision !== undefined ? { privacyRevision: input.privacyRevision } : {}),
     };
 
     try {
@@ -123,11 +132,11 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
       setRunMeta(current => current?.id === runId ? { ...current, status: "failed", finishedAt: Date.now() } : current);
       const failedState = readAgentState(agent.state);
       if (failedState?.run.id === runId && failedState.run.status === "failed") {
-        if (failedState.run.errorCode !== "attempt_pending") attempts.current.delete(key);
-        throw new Error(errorFor(failedState));
+        if (!RETAIN_ATTEMPT.has(failedState.run.errorCode || "")) attempts.current.delete(key);
+        throw new OronRunError(errorFor(failedState) || "Oron could not complete that run.", failedState.run.errorCode);
       }
       if (isConnectionInterruption(error)) {
-        throw new Error("Connection interrupted; check this conversation before retrying.");
+        throw new OronRunError("Connection interrupted; check this conversation before retrying.", "connection_interrupted");
       }
       throw error;
     }
@@ -142,14 +151,15 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
         userId: receipt.userMessageId,
         conversation: receipt.conversation,
         createdAt: receipt.createdAt,
+        ...(typeof receipt.privacyRevision === "number" ? { privacyRevision: receipt.privacyRevision } : {}),
       };
     }
     if (finalState?.run.id === runId && finalState.run.status === "failed") {
-      if (finalState.run.errorCode !== "attempt_pending") attempts.current.delete(key);
-      throw new Error(errorFor(finalState));
+      if (!RETAIN_ATTEMPT.has(finalState.run.errorCode || "")) attempts.current.delete(key);
+      throw new OronRunError(errorFor(finalState) || "Oron could not complete that run.", finalState.run.errorCode);
     }
     setRunMeta(current => current?.id === runId ? { ...current, status: "failed", finishedAt: Date.now() } : current);
-    throw new Error("Connection interrupted; check this conversation before retrying.");
+    throw new OronRunError("Connection interrupted; check this conversation before retrying.", "connection_interrupted");
   }, [agent, copilotkit, isReady]);
 
   useEffect(() => {

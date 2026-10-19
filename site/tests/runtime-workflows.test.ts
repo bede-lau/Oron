@@ -11,7 +11,7 @@ registerHooks({
       return { url: 'data:text/javascript,export const env=globalThis.__oronTestEnv', shortCircuit: true };
     }
     if (specifier === './agent' && context.parentURL?.endsWith('/lib/oron/scheduling.ts')) {
-      return { url: 'data:text/javascript,export const ask=(...args)=>globalThis.__oronTestAsk(...args)', shortCircuit: true };
+      return { url: 'data:text/javascript,export const ask=async(...args)=>globalThis.__oronTestCommit(args,await globalThis.__oronTestAsk(...args))', shortCircuit: true };
     }
     if (specifier === '@/app/chatgpt-auth') {
       return { url: 'data:text/javascript,export const getChatGPTUser=async()=>null', shortCircuit: true };
@@ -96,6 +96,16 @@ const { serviceTick } = await import('../lib/oron/service.ts');
 const {checkBotConnection,sendPlainText,TelegramDeliveryError}=await import('../lib/oron/telegram.ts');
 const {googleStart,googleCallback,googleToken}=await import('../lib/oron/google.ts');
 const { checkIntegrations } = await import('../lib/oron/integrations.ts');
+// The mocked model turn commits like the real `ask`: message pair and turn receipt
+// are written atomically under the claimed fence of the shared default conversation.
+const { conversationStore } = await import('../lib/oron/conversations.ts');
+(globalThis as Record<string, unknown>).__oronTestCommit = async (args: unknown[], result: { reply: unknown }) => {
+  const turn = (args[5] as { turn?: { id: string; conversationId: string; fence: number } } | undefined)?.turn;
+  if (!turn) return result;
+  const saved = await conversationStore(runtimeEnv.DB as D1Database).append(String(args[0]), String(args[4]), String(args[1]).slice(0, 200), result.reply, {}, [], undefined, turn);
+  if (!saved) throw new Error('fixture commit was fenced');
+  return { ...result, ...saved };
+};
 const now = Date.parse('2026-10-11T12:00:00.000Z');
 const owner = 'test-owner';
 const reply = { summary: 'Today is ready.', sections: [], sources: [], followUp: null };
@@ -170,7 +180,7 @@ test('brief retries a definite pre-delivery failure, then remains idempotent aft
     assert.equal(sent.brief, 'sent');
     const sentAgain = await tickScheduled(owner, now);
     assert.equal(sentAgain.brief, 'sent');
-    assert.equal(generations, 2);
+    assert.equal(generations, 1, 'the committed brief is reused after a definite send rejection, not regenerated');
     assert.equal(telegramCalls.filter((call) => call.method === 'sendMessage').length, 2);
   } finally { fake.close(); }
 });

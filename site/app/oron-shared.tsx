@@ -145,7 +145,7 @@ export type Reply = {
   followUp: string | null;
 };
 export type State = {
-  user: { name: string };
+  user: { name: string; outboxScope?: string; privacyRevision?: number };
   messages: Message[];
   conversations: Conversation[];
   activeConversationId: string | null;

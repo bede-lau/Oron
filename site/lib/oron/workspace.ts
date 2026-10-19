@@ -1,6 +1,6 @@
 import type { ChatGPTUser } from "@/app/chatgpt-auth";
-import { conversationStore } from "./conversations";
-import { db, list, listSourceMetadata, runtime, settings } from "./store";
+import { conversationStore, PRIVACY_REVISION_KIND, privacyRevisionId } from "./conversations";
+import { db, get, list, listSourceMetadata, runtime, settings } from "./store";
 import { HttpError } from "./auth";
 import { drainChatAttachmentCleanups } from "./attachments";
 import { waitUntil } from "cloudflare:workers";
@@ -8,6 +8,7 @@ import { getBriefStatus } from "./scheduling";
 import { listFollowups } from "./followups";
 import { learningStore } from "./learning";
 import { webhookRelayAvailable } from "./telegram";
+import { turnFingerprint } from "./turns";
 import { filterEligibleAutoMemories } from "./auto-memory";
 
 function scheduleAttachmentCleanup(owner: string) {
@@ -41,7 +42,8 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
     savedSettings.telegramWebhookUrl === runtime().TELEGRAM_WEBHOOK_URL?.trim();
   return {
     state: {
-      user: { name: user.fullName || user.email.split("@")[0] },
+      // An opaque owner scope for browser recovery storage; it never reveals the owner ID.
+      user: { name: user.fullName || user.email.split("@")[0], outboxScope: await turnFingerprint({ purpose: "oron-outbox", owner }), privacyRevision: Number((await get(owner, PRIVACY_REVISION_KIND, privacyRevisionId(owner)))?.revision) || 0 },
       conversations: history.conversations,
       conversationCursor: history.nextCursor,
       activeConversationId: active?.id || null,

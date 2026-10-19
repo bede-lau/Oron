@@ -35,18 +35,18 @@ function fixture(t: { after: (fn: () => void) => void }) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
   t.after(() => sqlite.close());
-  let failAttemptMarker = false;
+  let failPostCommitRead = false;
   const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
     bind: (...bound) => prepare(sql, bound),
-    first: async () => sqlite.prepare(sql).get(...values) as Data || null,
-    all: async () => ({ results: sqlite.prepare(sql).all(...values) as Data[] }),
-    run: async () => {
-      if (failAttemptMarker && sql.startsWith('UPDATE records SET data=?,updated_at')) {
-        failAttemptMarker = false;
-        throw new Error('simulated marker write failure');
+    first: async () => {
+      if (failPostCommitRead && sql.startsWith("SELECT created_at FROM records WHERE owner=? AND kind='message'")) {
+        failPostCommitRead = false;
+        throw new Error('simulated crash after the atomic commit');
       }
-      return { meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } };
+      return sqlite.prepare(sql).get(...values) as Data || null;
     },
+    all: async () => ({ results: sqlite.prepare(sql).all(...values) as Data[] }),
+    run: async () => ({ meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
   });
   environment.DB = { prepare, batch: async (items: Statement[]) => { const results = []; for (const item of items) results.push(await item.run()); return results; } };
   const insert = (id: string, kind: string, data: unknown) => sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run(id, 'owner', kind, JSON.stringify(data));
@@ -56,7 +56,7 @@ function fixture(t: { after: (fn: () => void) => void }) {
     const row = sqlite.prepare('SELECT data FROM records WHERE id=?').get(`agent-run:owner:${attemptId}`) as { data: string } | undefined;
     return row ? (JSON.parse(row.data) as { status: string }).status : null;
   };
-  return { insert, replace, count, attemptStatus, failNextAttemptMarker: () => { failAttemptMarker = true; } };
+  return { insert, replace, count, attemptStatus, failAfterCommit: () => { failPostCommitRead = true; } };
 }
 
 const reply = { summary: 'Fixture answer', sections: [], sources: [], followUp: null };
@@ -219,8 +219,8 @@ test('an aborted transport keeps the attempt key pending until its one model run
   assert.equal(count('message'), 2);
 });
 
-test('a post-append attempt-marker failure remains pending and cannot create a duplicate on retry', async t => {
-  const { insert, count, attemptStatus, failNextAttemptMarker } = fixture(t);
+test('a failure after the atomic commit replays the saved receipt and never reruns the model', async t => {
+  const { insert, count, attemptStatus, failAfterCommit } = fixture(t);
   insert('conversation', 'conversation', { title: 'New chat', preview: '', messageCount: 0 });
   const previousFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = previousFetch; });
@@ -230,15 +230,15 @@ test('a post-append attempt-marker failure remains pending and cannot create a d
     return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(reply) }] }], usage: {} });
   }) as typeof fetch;
   const attemptId = '00000000-0000-4000-8000-000000000015';
-  failNextAttemptMarker();
-  const first = await handleCopilotGateway(runRequest({ runId: 'run-marker-error', attemptId }), 'owner', runPath);
+  failAfterCommit();
+  const first = await handleCopilotGateway(runRequest({ runId: 'run-post-commit-error', attemptId }), 'owner', runPath);
   const firstFrames = await frames(first);
-  assert.equal((firstFrames.at(-1) as Data).code, 'attempt_pending');
-  assert.equal(attemptStatus(attemptId), 'pending');
+  assert.equal(firstFrames.at(-1)?.type, 'RUN_FINISHED');
+  assert.ok(firstFrames.some(frame => frame.type === 'STATE_SNAPSHOT' && (frame.snapshot as Data).receipt));
+  assert.equal(attemptStatus(attemptId), 'succeeded');
   assert.equal(count('message'), 2);
-  const retry = await handleCopilotGateway(runRequest({ runId: 'run-marker-retry', attemptId }), 'owner', runPath);
-  const retryFrames = await frames(retry);
-  assert.equal((retryFrames.at(-1) as Data).code, 'attempt_pending');
+  const retry = await handleCopilotGateway(runRequest({ runId: 'run-post-commit-retry', attemptId }), 'owner', runPath);
+  assert.equal((await frames(retry)).at(-1)?.type, 'RUN_FINISHED');
   assert.equal(calls, 1);
   assert.equal(count('message'), 2);
 });

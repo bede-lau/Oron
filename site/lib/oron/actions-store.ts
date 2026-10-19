@@ -2,6 +2,25 @@ import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOpt
 import {forgottenContextGuard} from './private-context-guard.ts';
 import {sourceContextGuard} from './source-context-guard.ts';
 import type {GoogleConnectionGuard} from './conversations';
+import {contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFence} from './turn-guard.ts';
+import {autoMemorySnapshots,filterEligibleAutoMemories} from './auto-memory.ts';
+import {evidenceAnchorScopeSql} from './evidence-anchor-sql.ts';
+
+type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
+/** Durable, content-free evidence refs persisted on a draft (no raw source snapshot). */
+type MemoryEvidenceRef={memoryId:string;anchorKind:string;anchorId:string;contentHash:string;quote:string;url:string};
+function evidenceRefsOf(memories:Array<Record<string,unknown>&{id:string}>):MemoryEvidenceRef[]{
+ return memories.flatMap(memory=>{
+  const evidence=(memory.learned as {evidence?:Array<Record<string,unknown>>}|undefined)?.evidence?.[0];
+  if(!evidence||typeof evidence.anchorId!=='string')return [];
+  return [{memoryId:memory.id,anchorKind:evidence.kind==='chat'?'message':'source-document',anchorId:evidence.anchorId,contentHash:String(evidence.contentHash??''),quote:String(evidence.quote??''),url:String(evidence.url??'')}];
+ }).sort((x,y)=>x.memoryId.localeCompare(y.memoryId));
+}
+/** Learned-memory evidence must be byte-identical in the same statement as the write
+ * (compared only; raw snapshots are never persisted in action data). */
+function evidenceGuard(owner:string,snapshots?:EvidenceSnapshot[]){
+ return snapshots?.length?{sql:` AND NOT EXISTS (SELECT 1 FROM json_each(?) evidence_ref WHERE NOT EXISTS (SELECT 1 FROM records evidence_anchor WHERE evidence_anchor.owner=? AND evidence_anchor.kind=json_extract(evidence_ref.value,'$.kind') AND evidence_anchor.id=json_extract(evidence_ref.value,'$.id') AND evidence_anchor.data=json_extract(evidence_ref.value,'$.raw') AND ${evidenceAnchorScopeSql('evidence_anchor')}))`,bindings:[JSON.stringify(snapshots),owner]}:{sql:'',bindings:[] as string[]};
+}
 export class ActionError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 export type ActionConnection={fingerprint:string;accountId?:string;guards:{path:string;value:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'}};
 export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;now?:()=>number};
@@ -52,6 +71,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
  const now=deps.now||Date.now;
  async function row(owner:string,id:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();if(!r)throw new ActionError(404,'Action not found.');return r;}
  const record=(r:Row):ActionRecord=>({...JSON.parse(r.data),id:r.id,createdAt:r.created_at,updatedAt:r.updated_at});
+ /** Durable recalled-message lineage of a draft (validated, never trusted blindly). */
+ const lineageOf=(a:ActionRecord):ContextMessageRef[]=>{const value=(a as ActionRecord&{contextMessageRefs?:unknown}).contextMessageRefs;return Array.isArray(value)?value.flatMap(ref=>ref&&typeof ref==='object'&&typeof (ref as ContextMessageRef).id==='string'&&typeof (ref as ContextMessageRef).conversationId==='string'?[{id:(ref as ContextMessageRef).id,conversationId:(ref as ContextMessageRef).conversationId}]:[]):[];};
  const guards=(a:ActionRecord,owner:string)=>[JSON.stringify(a.sourceRevisions||[]),owner,now(),JSON.stringify(a.memoryRevisions||[]),owner,JSON.stringify(a.wikiRevisions||[]),owner];
  const contextReferences=(a:ActionRecord)=>{
   const extended=a as ActionRecord&{sourceIds?:unknown;memoryIds?:unknown;wikiIds?:unknown;outcomeIds?:unknown;taskCaptureId?:unknown};
@@ -63,6 +84,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    ...ids(extended.outcomeIds).map(id=>({kind:'task-outcome',id})),
    ...(typeof extended.taskCaptureId==='string'?[{kind:'task-capture',id:extended.taskCaptureId}]:[]),
    ...(typeof a.conversationId==='string'?[{kind:'conversation',id:a.conversationId}]:[]),
+   ...lineageOf(a).map(ref=>({kind:'message',id:ref.id})),
   ];
  };
  function connectionGuard(connection?:ActionConnection){return connection?.guards.map(()=>`AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,?)=?)`).join(' ')||'';}
@@ -77,23 +99,68 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!settings.googleAccessToken||typeof value!=='string'||await actionHash(value)!==lookup.hash)throw new ActionError(409,'The Google account used to check this event changed. Prepare a fresh calendar draft.');
   return {...c,guards:[...c.guards,{path:'$.'+lookup.field,value},{path:'$.googleAccessToken',value:settings.googleAccessToken}]};
  }
- async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true){
+ /** Current eligibility + exact evidence of the draft's learned memories (at their saved revisions). */
+ async function memoryEvidence(owner:string,a:ActionRecord):Promise<EvidenceSnapshot[]>{return (await memoryEvidenceChain(owner,a)).snapshots;}
+ /** The exact current learned-memory evidence chain of an action: every referenced memory
+  * exists, is eligible, its evidence anchor/hash/quote/URL still match (raw snapshots for
+  * an atomic compare, never stored), and — for a stored draft — still equals the durable
+  * refs captured at creation. Throws 409 otherwise. */
+ async function memoryEvidenceChain(owner:string,a:ActionRecord):Promise<{snapshots:EvidenceSnapshot[];refs:MemoryEvidenceRef[]}>{
+  const changed=()=>new ActionError(409,'Memory evidence for this action changed. Review a fresh draft.');
+  const revisions=a.memoryRevisions||[];if(!revisions.length)return {snapshots:[],refs:[]};
+  const rows=(await database.prepare("SELECT id,data,updated_at FROM records WHERE owner=? AND kind='memory' AND id IN (SELECT value FROM json_each(?))").bind(owner,JSON.stringify(revisions.map(ref=>ref.id))).all<{id:string;data:string;updated_at:number}>()).results||[];
+  const memories=rows.map(row=>({...JSON.parse(row.data),id:row.id,updatedAt:row.updated_at}));
+  if(memories.length!==revisions.length||(await filterEligibleAutoMemories(owner,memories)).length!==memories.length)throw changed();
+  // autoMemorySnapshots reports changed/unavailable evidence as a 409; any other failure is an
+  // operational read error and must stay one (never misclassified as definite invalidity).
+  let snapshots:EvidenceSnapshot[];try{snapshots=await autoMemorySnapshots(owner,memories);}catch(error){if((error as {status?:unknown})?.status===409)throw changed();throw error;}
+  const refs=evidenceRefsOf(memories);
+  const stored=(a as ActionRecord&{memoryEvidenceRefs?:unknown}).memoryEvidenceRefs;
+  if(Array.isArray(stored)&&JSON.stringify(stored)!==JSON.stringify(refs))throw changed();
+  return {snapshots,refs};
+ }
+ /** An unattempted draft's evidence state: definite invalidity (ActionError from the chain
+  * check) is distinguished from operational uncertainty (a failed read), which must never
+  * trigger destructive cleanup. */
+ async function evidenceState(owner:string,a:ActionRecord):Promise<'intact'|'invalid'|'unknown'>{
+  if(!['draft','approved'].includes(a.status)||!(a.memoryRevisions||[]).length)return 'intact';
+  try{await memoryEvidenceChain(owner,a);return 'intact';}catch(error){return error instanceof ActionError?'invalid':'unknown';}
+ }
+ async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true,turn?:TurnFence|null){
   const a=record(old),updated=now(),refs=contextReferences(a),forgetGuard=checkProvenance?forgottenContextGuard(owner,refs):{sql:'',bindings:[]},sourceGuard=checkProvenance?sourceContextGuard(owner,refs,updated):{sql:'',bindings:[]};
-  const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? ${checkProvenance?provenanceGuard:''} ${forgetGuard.sql} ${sourceGuard.sql} ${connectionGuard(connection)} ${consume?"AND json_extract(data,'$.approval.expiresAt')>?":''}`).bind(JSON.stringify(data),updated,owner,old.id,old.data,...(checkProvenance?guards(a,owner):[]),...forgetGuard.bindings,...sourceGuard.bindings,...connectionValues(owner,connection),...(consume?[now()]:[])).run();
+  // Recalled chat messages the draft was derived from must still exist for every edit/approval/execution,
+  // and learned memories must still be eligible with byte-identical evidence in the same statement.
+  const lineage=checkProvenance?contextMessagesGuard(owner,lineageOf(a)):{sql:'',bindings:[]};
+  const evidence=checkProvenance?evidenceGuard(owner,await memoryEvidence(owner,a)):{sql:'',bindings:[] as string[]};
+  // A chat-turn initiated transition (e.g. cancel from a control reply) also requires the turn fence.
+  const fence=turnFenceGuard(owner,turn);
+  const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? ${checkProvenance?provenanceGuard:''} ${forgetGuard.sql} ${sourceGuard.sql}${lineage.sql}${evidence.sql}${fence.sql} ${connectionGuard(connection)} ${consume?"AND json_extract(data,'$.approval.expiresAt')>?":''}`).bind(JSON.stringify(data),updated,owner,old.id,old.data,...(checkProvenance?guards(a,owner):[]),...forgetGuard.bindings,...sourceGuard.bindings,...lineage.bindings,...evidence.bindings,...fence.bindings,...connectionValues(owner,connection),...(consume?[now()]:[])).run();
   if(!result.meta.changes)throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');return record({...old,data:JSON.stringify(data),updated_at:updated});
  }
  function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
- async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard})={}){
-  const {idempotencyKey,lookupConnectionGuard,...recordContext}=context;
+ async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[]})={}){
+  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,...recordContext}=context;
+  // Learned-memory evidence read for this draft must be byte-identical at insert time
+  // (checked only, never persisted: the raw snapshots stay out of action data).
+  // Snapshots taken at model preparation (catch changes during preparation) AND the current
+  // eligibility/exact evidence of every learned memory in memoryRevisions (so no caller can
+  // omit them), compared in the insert itself. memoryRevisions stays as the durable ref that
+  // approval/execution re-validate the same way.
+  const chain=await memoryEvidenceChain(owner,{memoryRevisions:recordContext.memoryRevisions} as ActionRecord);
+  const evidence=evidenceGuard(owner,[...(autoMemoryGuards||[]),...chain.snapshots]);
+  // A stale conversation-turn worker cannot create a draft after losing its fence.
+  const fence=turnFenceGuard(owner,turn);
+  // Nor can a draft be derived from a recalled chat message deleted mid-generation.
+  const lineage=contextMessagesGuard(owner,contextMessageRefs);
   const key=idempotencyKey===undefined?undefined:text(idempotencyKey,'an action idempotency key',200);
   if(key!==undefined&&!recordContext.conversationId)throw new ActionError(400,'A conversation ID is required for keyed action creation.');
-  const normalized=normalizeAction(payload),data={payload:normalized,keyedCreate:key!==undefined,initialPayloadHash:await actionHash(normalized),...(lookupConnectionGuard?{lookupIdentity:{field:lookupConnectionGuard.field,hash:await actionHash(lookupConnectionGuard.value)}}:{}),status:'draft',revision:1,...recordContext,sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
+  const normalized=normalizeAction(payload),data={payload:normalized,keyedCreate:key!==undefined,initialPayloadHash:await actionHash(normalized),...(lookupConnectionGuard?{lookupIdentity:{field:lookupConnectionGuard.field,hash:await actionHash(lookupConnectionGuard.value)}}:{}),status:'draft',revision:1,...recordContext,...(contextMessageRefs?.length?{contextMessageRefs:contextMessageRefs.map(ref=>({id:ref.id,conversationId:ref.conversationId}))}:{}),...(chain.refs.length?{memoryEvidenceRefs:chain.refs}:{}),sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
   const refs=[...(data.sourceIds||[]).map(id=>({kind:'source',id})),...(data.memoryIds||[]).map(id=>({kind:'memory',id})),...(data.wikiIds||[]).map(id=>({kind:'wiki-page',id})),...(typeof data.conversationId==='string'?[{kind:'conversation',id:data.conversationId}]:[])];
   const forgetGuard=forgottenContextGuard(owner,refs),sourceGuard=sourceContextGuard(owner,refs,t);
   const connectionSql=lookupConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
   const connectionBindings=lookupConnectionGuard?[`settings:${owner}`,'$.'+lookupConnectionGuard.field,lookupConnectionGuard.value]:[];
-  const insertSql=`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}${connectionSql}${key===undefined?'':' ON CONFLICT(id) DO NOTHING'}`;
-  const created=await database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings,...connectionBindings).run();
+  const insertSql=`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}${connectionSql}${fence.sql}${lineage.sql}${evidence.sql}${key===undefined?'':' ON CONFLICT(id) DO NOTHING'}`;
+  const created=await database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings,...connectionBindings,...fence.bindings,...lineage.bindings,...evidence.bindings).run();
   if(created.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
   if(key===undefined)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   const existing=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
@@ -101,13 +168,46 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const saved=record(existing);
   if(saved.conversationId!==recordContext.conversationId||JSON.stringify(saved.payload)!==JSON.stringify(normalized)||JSON.stringify(saved.sourceRevisions||[])!==JSON.stringify(recordContext.sourceRevisions||[])||JSON.stringify(saved.memoryRevisions||[])!==JSON.stringify(recordContext.memoryRevisions||[])||JSON.stringify(saved.wikiRevisions||[])!==JSON.stringify(recordContext.wikiRevisions||[]))throw new ActionError(409,'This deduplicated action key belongs to a different request.');
   if(saved.status==='cancelled')throw new ActionError(409,'This action was cancelled. Prepare a new action draft.');
-  const existingRefs=contextReferences(saved),existingForgetGuard=forgottenContextGuard(owner,existingRefs),existingSourceGuard=sourceContextGuard(owner,existingRefs,now());
-  const validated=await database.prepare(`SELECT * FROM records WHERE owner=? AND kind='action' AND id=? ${provenanceGuard} ${existingForgetGuard.sql} ${existingSourceGuard.sql}${connectionSql}`).bind(owner,id,...guards(saved,owner),...existingForgetGuard.bindings,...existingSourceGuard.bindings,...connectionBindings).first<Row>();
+  const existingRefs=contextReferences(saved),existingForgetGuard=forgottenContextGuard(owner,existingRefs),existingSourceGuard=sourceContextGuard(owner,existingRefs,now()),existingLineage=contextMessagesGuard(owner,lineageOf(saved)),existingEvidence=evidenceGuard(owner,(await memoryEvidenceChain(owner,saved)).snapshots);
+  const validated=await database.prepare(`SELECT * FROM records WHERE owner=? AND kind='action' AND id=? ${provenanceGuard} ${existingForgetGuard.sql} ${existingSourceGuard.sql}${existingLineage.sql}${existingEvidence.sql}${connectionSql}`).bind(owner,id,...guards(saved,owner),...existingForgetGuard.bindings,...existingSourceGuard.bindings,...existingLineage.bindings,...existingEvidence.bindings,...connectionBindings).first<Row>();
   if(!validated)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   return record(validated);
  }
- async function get(owner:string,id:string){return record(await row(owner,id));}
- async function list(owner:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' ORDER BY updated_at DESC LIMIT 100").bind(owner).all<Row>();return (r.results||[]).map(record);}
+ /** Direct reads follow the same recalled-message lineage policy as listing: an
+  * unattempted draft whose source message/chat is gone is removed and reported as
+  * not found, so a surviving link can never fetch its derived payload. Attempted
+  * actions keep their receipt history regardless. */
+ async function get(owner:string,id:string){
+  const r=await row(owner,id),a=record(r),lineage=lineageOf(a);
+  if(!['draft','approved'].includes(a.status))return a;
+  const guard=contextMessagesGuard(owner,lineage);
+  // A failed lineage read throws (no cleanup); only a definite answer is acted on.
+  const lineageOk=!lineage.length||!!await database.prepare(`SELECT 1 AS ok WHERE 1=1${guard.sql}`).bind(...guard.bindings).first();
+  const evidence=lineageOk?await evidenceState(owner,a):'invalid';
+  if(evidence==='intact')return a;
+  // Unknown: fail closed — the draft is not shown, and nothing is deleted.
+  if(evidence==='unknown')throw new ActionError(503,'This action could not be verified right now. Try again shortly.');
+  // Definitely invalid: remove only the exact row that was checked (same data and revision),
+  // and for lineage loss only while that lineage is still missing. A concurrent edit,
+  // approval or execution changes the row, so a stale check can never delete it.
+  const stillMissing=lineageOk?'':` AND NOT (1=1${guard.sql})`;
+  const removed=await database.prepare(`DELETE FROM records WHERE owner=? AND kind='action' AND id=? AND data=? AND updated_at=? AND json_extract(data,'$.status') IN ('draft','approved')${stillMissing}`).bind(owner,id,r.data,r.updated_at,...(lineageOk?[]:guard.bindings)).run();
+  if(removed.meta.changes)throw new ActionError(404,'Action not found.');
+  const remaining=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
+  if(remaining&&!['draft','approved'].includes(record(remaining).status))return record(remaining); // Attempted meanwhile: history is kept.
+  // Changed concurrently: never expose the stale (invalid) payload; the caller re-reads.
+  throw new ActionError(remaining?409:404,remaining?'This action changed. Reload it before reviewing.':'Action not found.');
+ }
+ /** Drafts derived from a recalled chat message that no longer exists are not offered;
+  * attempted actions keep their receipt history regardless. */
+ async function list(owner:string){const r=await database.prepare(`SELECT * FROM records a WHERE a.owner=? AND a.kind='action'
+   AND NOT (json_extract(a.data,'$.status') IN ('draft','approved') AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(a.data,'$.contextMessageRefs'),'[]')) ref WHERE NOT EXISTS (SELECT 1 FROM records m JOIN records c ON c.owner=m.owner AND c.kind='conversation' AND c.id=json_extract(m.data,'$.conversationId') WHERE m.owner=a.owner AND m.kind='message' AND m.id=json_extract(ref.value,'$.id') AND json_extract(m.data,'$.conversationId')=json_extract(ref.value,'$.conversationId'))))
+   ORDER BY a.updated_at DESC LIMIT 100`).bind(owner).all<Row>();
+  // Unattempted drafts whose learned-memory evidence chain broke are not offered either.
+  const actions=(r.results||[]).map(record);
+  // Only drafts whose evidence is confirmed intact are offered; unknown is hidden, never deleted.
+  const states=await Promise.all(actions.map(action=>evidenceState(owner,action)));
+  return actions.filter((_,index)=>states[index]==='intact');}
  async function cancelledGeneration(owner:string,conversationId:string,payload:unknown){
   const normalized=normalizeAction(payload);
   const result=await database.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.status')='cancelled' AND json_extract(data,'$.keyedCreate')=1 AND (json_extract(data,'$.initialPayloadHash')=? OR (json_extract(data,'$.initialPayloadHash') IS NULL AND json_extract(data,'$.payload')=json(?)))").bind(owner,conversationId,await actionHash(normalized),JSON.stringify(normalized)).first<{count:number}>();
@@ -151,6 +251,6 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   return execute(owner,id,approved.revision);
  }
  async function reconcile(owner:string,id:string,externalId?:unknown){const old=await row(owner,id),a=record(old);if(!['executing','unknown'].includes(a.status)||!a.executionId)return a;const connection=await deps.connection(owner,a.payload),accountMatches=a.approval?.accountId===undefined||connection.accountId===a.approval.accountId;if(!accountMatches||connection.fingerprint!==a.approval?.connectionHash&&(!connection.target||!a.approval?.target||connection.target.type!==a.approval.target.type||connection.target.id!==a.approval.target.id))throw new ActionError(409,'Reconnect the same account before checking this outcome.');let receipt:ActionProviderReceipt|null=null;let candidate=a.receipt;const manual=externalId!==undefined;if(manual){if(a.payload.kind!=='email'||typeof externalId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(externalId))throw new ActionError(400,'Use the exact Gmail message ID for this email.');candidate={provider:'gmail',externalId,url:'https://mail.google.com/mail/u/0/#all/'+encodeURIComponent(externalId),verified:false,detail:'Owner supplied message ID for read-only reconciliation.'};}const executionStartedAt=a.executionStartedAt||Math.max(a.createdAt,a.updatedAt-60000);try{receipt=await deps.reconcile(owner,a.payload,a.executionId,connection,{receipt:candidate,notBefore:executionStartedAt,manual});}catch{throw new ActionError(502,'The provider could not be checked. This action was not resent.');}const data={...JSON.parse(old.data),executionStartedAt,status:receipt?.verified?'succeeded':'unknown',receipt:receipt||a.receipt,error:receipt?.verified?undefined:'No verified result was found. This action will not be resent automatically.',revision:a.revision+1};return update(owner,old,data,connection,false,false);}
- async function cancel(owner:string,id:string){const old=await row(owner,id),a=record(old);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'Attempted actions retain their receipt history.');return update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,revision:a.revision+1},undefined,false,false);}
+ async function cancel(owner:string,id:string,turn?:TurnFence|null){const old=await row(owner,id),a=record(old);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'Attempted actions retain their receipt history.');return update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,revision:a.revision+1},undefined,false,false,turn);}
  return {create,get,list,cancelledGeneration,edit,inspect,approve,execute,confirmAndExecute,reconcile,cancel};
 }

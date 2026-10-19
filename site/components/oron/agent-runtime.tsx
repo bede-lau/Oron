@@ -14,6 +14,8 @@ export type ChatResult = {
   conversation: Conversation;
   createdAt: number;
   attachments?: ChatAttachment[];
+  /** Privacy revision bound to the validated saved receipt (post-arrival checks compare against it). */
+  privacyRevision?: number;
 };
 
 export type OronRuntimeInput = {
@@ -21,7 +23,14 @@ export type OronRuntimeInput = {
   conversationId: string;
   web: boolean;
   sourceIds?: string[];
+  /** A durable request key kept across transport retries of this one message. */
+  attemptId?: string;
+  /** Owner-pressed Retry of the same key after a definite failure. */
+  retryFailed?: boolean;
+  /** Server privacy revision the message was accepted at. */
+  privacyRevision?: number;
 };
+export { OronRunError } from "./run-error";
 
 export type OronRuntimeActivity = {
   id: string;

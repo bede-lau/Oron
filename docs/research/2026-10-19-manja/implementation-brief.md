@@ -1,0 +1,26 @@
+# Manja-inspired Oron implementation
+
+User authorizes implementation, iterative checks and live QA. Devin is the implementation owner; no Cursor and no OpenAI API calls. Codex owns research, integration, independent review, release and deployment. Preserve other agents' and user edits. App checkout is `site/`, currently fa754c1. The unrelated `app/oron-agents.css` user patch is preserved as a working-tree edit and backed up in output/manja-20261019/preserved-user-edits; do not edit that file.
+
+## Evidence and decision
+
+Manja snapshot: `97164c7b931725e2d4dae54238c2f2f5c6252040`, read-only checkout in `output/research/manja-20261019`. See memory-patterns.md and oron-gap-plan.md. Manja separates canonical facts, derived summary, pending confirmation and recent history. Its message-burst coordinator preserves original text and serializes graph calls, but process-local timers can lose work on restart; do not port that failure mode. No evidence of magical self-evolving general memory: transfer explicit persistence and bounded context patterns.
+
+## Implement in successive working slices
+
+1. Shared durable conversation-turn identity and ordering for native chat, agent gateway and Telegram. Reuse existing gateway attempt receipts where compatible. Stable request key plus payload fingerprint; duplicate same request reuses canonical receipt; changed payload conflicts. Serialize at conversation scope in D1, not a process mutex. Load context after acquiring ownership. Fence stale workers at writes, including action/task side effects, or fail closed with explicit uncertain state; never silently rerun ambiguous work. Preserve existing source/forget/connection guards. Keep storage bounded and privacy deletion compatible. Prefer small additive schema or existing owner-scoped records/keys over unnecessary infrastructure.
+2. Multiple messages while working: web can accept bounded ordered pending text messages, expose queued/running/failed state and retain each request key across retry/reconnect. Preserve attachments and source scope per request, private-context invalidation and accessible status. Do not claim durable background execution without a real wakeup. A synchronous foreground drain with durable request state/recovery is acceptable. Same-conversation inputs remain ordered; different conversations independent. Fresh landing chat created only once for a burst.
+3. Context chaining: use bounded adjacent user/assistant context around retrieved conversation anchors, and/or rebuildable structured working context from canonical saved turns. Include every contributing turn's provenance in existing selection/commit guards; no out-of-scope, forgotten, revoked or deleted context. Do not promote transient facts into durable memory. Existing reviewed correction proposals remain the write boundary. Add a deterministic, source-grounded recall/continuity path where feasible, without broad keyword assumptions. Explain exactly what shipped.
+4. Telegram generation receipt reuse before outbound delivery. Definite pre-delivery send failure must not regenerate the agent turn. Timeout/partial delivery remains uncertain and is never automatically replayed. Preserve pairing/auth/token boundaries. Coalesce only durably queued eligible fragments with bounded count/time if a reliable wakeup exists; otherwise synchronous ordered updates, no lossy timer.
+
+## Verification gates
+
+Mock all providers; no model/API calls, secrets, .env or production customer data. Add focused regression cases for concurrent submissions, duplicate keys/conflicts, save-before-response retry, stale ownership/ambiguous work, predecessor context, privacy/deletion/source revocation, burst ordering and per-message scope, Telegram known send rejection vs ambiguous send, and memory-context provenance. Use existing tests/node-loader.mjs and SQLite harnesses. Run focused tests, TypeScript and full backend suite; build after final changes. Root will run independent checks and live deterministic/UI QA. Iterate on actual failures; return COMPLETE only when you stop editing.
+
+## Ownership and exclusions
+
+Devin owns relevant app/backend/UI/test changes under site, including new turn/context modules, agent/conversation/gateway/Telegram/API integrations and focused tests. No other coding worker edits those files concurrently. Codex/reviewers are read-only there until handoff. Do not change providers/models/settings, use Cursor, call external model APIs, read credentials/customer data, weaken approvals/privacy or add domain-specific Manja pet rules. Do not commit/push/deploy; root handles native Sites publication and source sync. Read repo guidance. Keep logs recoverable and output compact. Return actual changed files, design/limitations, test evidence and outstanding concerns.
+
+## Resource constraint after laptop restart
+
+User requires monitoring CPU and memory pressure, sequential heavy checks, and no force-quitting other apps without permission. Slack and Discord were approved for normal quit. At restart check CPU was mostly idle but memory pressure was elevated. Devin continues editing; preview/build/full test work is held until pressure improves. Use test runner `--test-concurrency=1` for full backend validation. Store recovery artifacts outside temporary directories.

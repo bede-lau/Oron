@@ -184,3 +184,5 @@ export async function refreshAutoMemory(owner:string,options:{limit?:number;budg
  }
  const status=await memoryLearningStatus(owner),remaining=status.backfill.remaining;return {enqueued,processed,saved,updated,conflicts,rejected,remaining,hasMore:remaining>0,status,...(!status.enabled?{skippedReason:'disabled'}:{})};
 }
+
+export {evidenceAnchorScopeSql} from './evidence-anchor-sql';
