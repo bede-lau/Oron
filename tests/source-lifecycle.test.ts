@@ -19,6 +19,7 @@ const {learningStore}=await import('../lib/oron/learning.ts');
 const {conversationStore}=await import('../lib/oron/conversations.ts');
 const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
 const {vaultStore}=await import('../lib/oron/vault.ts');
+const {seal}=await import('../lib/oron/store.ts');
 type TestStatement={bind:(...values:SQLInputValue[])=>TestStatement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 function fixture(t:{after:(fn:()=>void)=>void}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
@@ -67,6 +68,16 @@ test('refresh denial clears saved evidence, while a temporary outage retains dis
  await assert.rejects(syncSource('owner','denied'),/denied access/);assert.equal(get('denied').status,'revoked');assert.equal(get('denied').content,'');assert.equal(get('derived'),null);assert.equal(captures.size,0);
  insert('temporary','source',{provider:'github',repo:'owner/repo',status:'ready',content:'saved evidence',revision:1});globalThis.fetch=(async()=>new Response('{}',{status:503})) as typeof fetch;
  await assert.rejects(syncSource('owner','temporary'),/503/);assert.equal(get('temporary').status,'stale');assert.equal(get('temporary').content,'saved evidence');assert.match(get('temporary').syncError,/503/);
+});
+
+test('a Google settings race retains captures and derived data, while a revoked grant removes them',async t=>{
+ const {insert,get,captures,sqlite}=fixture(t);testEnv.TOKEN_ENCRYPTION_KEY=btoa('g'.repeat(32));testEnv.GOOGLE_CLIENT_ID='fixture-client';testEnv.GOOGLE_CLIENT_SECRET='fixture-secret';const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;delete testEnv.TOKEN_ENCRYPTION_KEY;delete testEnv.GOOGLE_CLIENT_ID;delete testEnv.GOOGLE_CLIENT_SECRET;});
+ const prefs={googleAccessToken:await seal('expired','owner'),googleRefreshToken:await seal('refresh','owner'),googleExpires:0};sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('settings:owner',JSON.stringify(prefs),1);
+ insert('google-source','source',{provider:'drive',status:'ready',accessStatus:'available',content:'saved evidence',revision:1});insert('document','source-document',{sourceId:'google-source',sourceIds:['google-source'],content:'saved document'});insert('derived','memory',{sourceIds:['google-source'],content:'derived fact'});captures.set('captures/owner/google-source/1.txt','saved evidence');
+ globalThis.fetch=(async(input)=>{assert.equal(String(input),'https://oauth2.googleapis.com/token');sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleConnectionId','replacement-connection') WHERE key='settings:owner'").run();return Response.json({access_token:'new-access',expires_in:3600});}) as typeof fetch;
+ await assert.rejects(syncSource('owner','google-source'),/Connection settings changed/);assert.equal(get('google-source').status,'stale');assert.equal(get('google-source').content,'saved evidence');assert.equal(get('google-source').accessStatus,'available');assert.equal(get('document').content,'saved document');assert.equal(get('derived').content,'derived fact');assert.equal(captures.get('captures/owner/google-source/1.txt'),'saved evidence');
+ globalThis.fetch=(async(input)=>{assert.equal(String(input),'https://oauth2.googleapis.com/token');return Response.json({error:'invalid_grant'},{status:400});}) as typeof fetch;
+ await assert.rejects(syncSource('owner','google-source'),/Google access expired or was revoked/);assert.equal(get('google-source').status,'revoked');assert.equal(get('google-source').content,'');assert.equal(get('document'),null);assert.equal(get('derived'),null);assert.equal(captures.size,0);
 });
 
 

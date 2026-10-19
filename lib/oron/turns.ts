@@ -23,6 +23,8 @@ import type {OronAgentReceipt, OronAgentStage} from './agent-ui-contract';
 import type {ChatAttachment} from './attachment-types';
 import {TURN_FENCE_LOST_MESSAGE,TURN_KIND,contextMessagesGuard,currentPrivacyRevisionSql,turnFenceGuard,turnRecordId,type TurnFence} from './turn-guard';
 import {forgottenContextGuard} from './private-context-guard';
+import {autoMemorySnapshots,filterEligibleAutoMemories} from './auto-memory';
+import {evidenceAnchorScopeSql} from './evidence-anchor-sql';
 
 export {turnRecordId,type TurnFence};
 export type TurnStatus='queued'|'pending'|'succeeded'|'failed'|'unknown'|'cancelled';
@@ -30,7 +32,7 @@ export type TurnChannel='web'|'agent'|'telegram'|'brief'|'scheduled-brief';
 export type TurnRecord={conversationId:string;requestHash:string;status:TurnStatus;startedAt:number;privacyRevision?:number;sequence?:number;channel?:string;touchedAt?:number;fence?:number;leaseUntil?:number;finishedAt?:number;messageId?:string;userMessageId?:string;errorCode?:string};
 export type TurnReceipt=OronAgentReceipt&{attachments?:ChatAttachment[];userContent?:string};
 export type TurnOutcome<T>=
-  |{kind:'completed';result:T}
+  |{kind:'completed';result:T;privacyRevision?:number}
   |{kind:'replayed';receipt:TurnReceipt}
   |{kind:'queued';position:number}
   |{kind:'pending'}
@@ -285,6 +287,15 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
     const saved=sourceRevisions.find(ref=>ref.id===sourceIds[index]);
     return saved?.revision!==undefined&&String(source.revision||source.syncedAt||source.updatedAt)!==String(saved.revision);
   })())||memories.some(item=>!item)||wiki.some(item=>!item))return null;
+  // Learned memories: the ORIGINAL revision the answer used must still be current, and
+  // each must still be eligible with its exact supporting evidence (anchor/quote/hash/URL);
+  // current existence alone is not enough. Raw evidence snapshots are only compared below.
+  const memoryRevisionRefs=Array.isArray(assistant.memoryRevisions)?(assistant.memoryRevisions as unknown[]).flatMap(ref=>isRecord(ref)&&typeof ref.id==='string'&&typeof ref.updatedAt==='number'?[{id:ref.id,updatedAt:ref.updatedAt}]:[]):[];
+  if(memoryRevisionRefs.some(ref=>{const row=memories.find(memory=>memory?.id===ref.id);return !row||row.updatedAt!==ref.updatedAt;}))return null;
+  const presentMemories=memories.filter((memory):memory is NonNullable<typeof memory>=>!!memory);
+  if((await filterEligibleAutoMemories(owner,presentMemories)).length!==presentMemories.length)return null;
+  let evidenceSnapshots:{memoryId:string;kind:string;id:string;raw:string}[];
+  try{evidenceSnapshots=await autoMemorySnapshots(owner,presentMemories);}catch{return null;}
   // Every recalled message the answer drew on must still exist in its own conversation.
   const contextMessages=readContextMessageRefs(assistant.contextMessageRefs);
   const lineage=await Promise.all(contextMessages.map(ref=>get(owner,'message',ref.id)));
@@ -303,18 +314,22 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
   ]);
   const lineageGuard=contextMessagesGuard(owner,contextMessages);
   const sourceRefs=JSON.stringify(sourceIds.map(id=>({id,revision:sourceRevisions.find(ref=>ref.id===id)?.revision??null})));
-  const still=await db().prepare(`SELECT 1 AS ok FROM records c WHERE c.owner=? AND c.kind='conversation' AND c.id=?
+  // The durable privacy revision is read in the SAME statement that re-validates the
+  // receipt, so a client can later tell whether anything was forgotten since.
+  const still=await db().prepare(`SELECT ${currentPrivacyRevisionSql('c.owner')} AS privacyRevision FROM records c WHERE c.owner=? AND c.kind='conversation' AND c.id=?
     AND EXISTS (SELECT 1 FROM records u WHERE u.owner=c.owner AND u.kind='message' AND u.id=? AND json_extract(u.data,'$.conversationId')=c.id)
     AND EXISTS (SELECT 1 FROM records a WHERE a.owner=c.owner AND a.kind='message' AND a.id=? AND json_extract(a.data,'$.conversationId')=c.id)
     AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=c.owner AND m.kind='memory' AND m.id=ref.value))
     AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=c.owner AND w.kind='wiki-page' AND w.id=ref.value))
+    AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records mr WHERE mr.owner=c.owner AND mr.kind='memory' AND mr.id=json_extract(ref.value,'$.id') AND mr.updated_at=json_extract(ref.value,'$.updatedAt')))
+    AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records ea WHERE ea.owner=c.owner AND ea.kind=json_extract(ref.value,'$.kind') AND ea.id=json_extract(ref.value,'$.id') AND ea.data=json_extract(ref.value,'$.raw') AND ${evidenceAnchorScopeSql('ea')}))
     AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s ON s.owner=c.owner AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
       OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
       OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
       OR (json_extract(ref.value,'$.revision') IS NOT NULL AND CAST(COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at) AS TEXT)<>CAST(json_extract(ref.value,'$.revision') AS TEXT)))
     ${lineageGuard.sql} ${forget.sql}`)
-    .bind(owner,record.conversationId,record.userMessageId,record.messageId,JSON.stringify(stringArray(assistant.memoryIds)),JSON.stringify(stringArray(assistant.wikiIds)),sourceRefs,Date.now(),...lineageGuard.bindings,...forget.bindings).first();
+    .bind(owner,record.conversationId,record.userMessageId,record.messageId,JSON.stringify(stringArray(assistant.memoryIds)),JSON.stringify(stringArray(assistant.wikiIds)),JSON.stringify(memoryRevisionRefs),JSON.stringify(evidenceSnapshots),sourceRefs,Date.now(),...lineageGuard.bindings,...forget.bindings).first<{privacyRevision:number|string|null}>();
   if(!still)return null;
   try{
     return {
@@ -327,6 +342,7 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
       conversation:conversation as Conversation,
       ...(Array.isArray(user.attachments)&&user.attachments.length?{attachments:user.attachments as ChatAttachment[]}:{}),
       ...(typeof user.content==='string'?{userContent:user.content}:{}),
+      privacyRevision:Number(still.privacyRevision)||0,
     };
   }catch{return null;}
 }
@@ -350,7 +366,7 @@ async function runClaimed<T>(owner:string,turn:TurnFence,work:(turn:TurnFence)=>
       // forget/deletion right after the append must not let this reply be disclosed.
       let receipt:TurnReceipt|null;
       try{receipt=await turnReceipt(owner,current);}catch{throw new TurnUncertainError();}
-      return receipt?{kind:'completed',result}:{kind:'unavailable'};
+      return receipt?{kind:'completed',result,privacyRevision:receipt.privacyRevision}:{kind:'unavailable'};
     }
     if(current?.status==='pending'&&current.fence===turn.fence){try{await finish(owner,turn,{status:'unknown',errorCode:'uncommitted_result'});}catch{/* Lease expiry reconciles it. */}}
     return {kind:'unknown'};

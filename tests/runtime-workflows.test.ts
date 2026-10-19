@@ -395,6 +395,40 @@ test('Google action consent is opt-in and callback persists the returned scopes 
  }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();}
 });
 
+test('a Google token refresh merges unrelated concurrent settings without losing preferences',async()=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('e'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';
+ try{
+  await saveSettings(owner,{googleAccessToken:await seal('expired-access',owner),googleRefreshToken:await seal('refresh-token',owner),googleExpires:0,googleScopes:['https://www.googleapis.com/auth/gmail.readonly'],googleConnectionId:'same-connection',theme:'light',brief:{enabled:true}});
+  globalThis.fetch=(async(input)=>{assert.equal(String(input),'https://oauth2.googleapis.com/token');const current=JSON.parse((await keyGet('settings:'+owner))!);await saveSettings(owner,{...current,theme:'dark',brief:{enabled:false}});return Response.json({access_token:'replacement-access',expires_in:3600});}) as typeof fetch;
+  assert.equal(await googleToken(owner),'replacement-access');const saved=JSON.parse((await keyGet('settings:'+owner))!);assert.equal(await unseal(saved.googleAccessToken,owner),'replacement-access');assert.equal(await unseal(saved.googleRefreshToken,owner),'refresh-token');assert.equal(saved.googleConnectionId,'same-connection');assert.deepEqual(saved.googleScopes,['https://www.googleapis.com/auth/gmail.readonly']);assert.equal(saved.theme,'dark');assert.deepEqual(saved.brief,{enabled:false});
+ }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;fake.close();}
+});
+
+test('a Google token refresh cannot overwrite a concurrent client credential change',async()=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('f'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';
+ try{
+  const expired=await seal('expired-access',owner);await saveSettings(owner,{googleAccessToken:expired,googleRefreshToken:await seal('refresh-token',owner),googleExpires:0,googleClientId:'old-client',googleConnectionId:'connection'});
+  globalThis.fetch=(async()=>{const current=JSON.parse((await keyGet('settings:'+owner))!);await saveSettings(owner,{...current,googleClientId:'new-client'});return Response.json({access_token:'stale-refresh-result',expires_in:3600});}) as typeof fetch;
+  await assert.rejects(googleToken(owner),(error:unknown)=>error instanceof Error&&(error as {code?:string}).code==='connection_settings_changed');const saved=JSON.parse((await keyGet('settings:'+owner))!);assert.equal(saved.googleClientId,'new-client');assert.equal(saved.googleAccessToken,expired);
+ }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;fake.close();}
+});
+
+test('successful and rejected old refreshes cannot overwrite or revoke a reauthorized Google connection',async()=>{
+ const fake=await fixture(),originalFetch=globalThis.fetch;
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('h'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';
+ try{
+  for(const mode of ['success','invalid_grant']){
+   await saveSettings(owner,{googleAccessToken:await seal('old-access',owner),googleRefreshToken:await seal('old-refresh',owner),googleExpires:0,googleConnectionId:'old-connection',googleScopes:['scope']});
+   const replacement={googleAccessToken:await seal('new-access',owner),googleRefreshToken:await seal('new-refresh',owner),googleExpires:Date.now()+3600000,googleConnectionId:'new-connection',googleScopes:['scope']};
+   globalThis.fetch=(async(input,init)=>{assert.equal(String(input),'https://oauth2.googleapis.com/token');assert.equal(new URLSearchParams(String(init?.body)).get('refresh_token'),'old-refresh');await saveSettings(owner,replacement);return mode==='success'?Response.json({access_token:'stale-result',expires_in:3600}):Response.json({error:'invalid_grant'},{status:400});}) as typeof fetch;
+   await assert.rejects(googleToken(owner),(error:unknown)=>error instanceof Error&&(error as {status?:number;code?:string}).status===409&&(error as {code?:string}).code==='connection_settings_changed');
+   const saved=JSON.parse((await keyGet('settings:'+owner))!);assert.equal(saved.googleConnectionId,'new-connection');assert.equal(await unseal(saved.googleAccessToken,owner),'new-access');assert.equal(await unseal(saved.googleRefreshToken,owner),'new-refresh');
+  }
+ }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;fake.close();}
+});
+
 test('a refresh racing disconnect cannot restore removed Google credentials',async()=>{
  const fake=await fixture(),originalFetch=globalThis.fetch;
  runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('d'.repeat(32));runtimeEnv.GOOGLE_CLIENT_ID='fixture-google-client';runtimeEnv.GOOGLE_CLIENT_SECRET='fixture-google-secret';
@@ -405,7 +439,7 @@ test('a refresh racing disconnect cannot restore removed Google credentials',asy
    await saveSettings(owner,{});
    return Response.json({access_token:'replacement-access',expires_in:3600});
   }) as typeof fetch;
-  await assert.rejects(googleToken(owner),/Connection settings changed during token refresh/);
+  await assert.rejects(googleToken(owner),(error:unknown)=>error instanceof Error&&error.message.includes('Connection settings changed during token refresh')&&(error as {status?:number;code?:string}).status===409&&(error as {code?:string}).code==='connection_settings_changed');
   const saved=JSON.parse((await keyGet('settings:'+owner))||'{}');
   assert.equal(saved.googleAccessToken,undefined);
   assert.equal(saved.googleRefreshToken,undefined);

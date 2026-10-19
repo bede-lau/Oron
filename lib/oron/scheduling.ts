@@ -172,7 +172,7 @@ export async function tickScheduled(owner: string, now = Date.now()) {
             // is reused (never regenerated) when a later tick retries delivery.
             const conversation = await conversationStore(db()).defaultConversation(owner);
             const outcome = await executeTurn({ owner, conversationId: conversation.id, key: `scheduled-brief:${local.date}`, requestHash: await turnFingerprint({ owner, channel: 'scheduled-brief', date: local.date }), channel: 'scheduled-brief', retryFailed: true, waitMs: TURN_LIMITS.backgroundWaitMs },
-              turn => ask(owner, prompt, false, undefined, conversation.id, turnAskOptions(owner, turn, { allowAutoWeb: false })));
+              turn => ask(owner, prompt, false, undefined, conversation.id, turnAskOptions(owner, turn, { allowAutoWeb: false, generatedPrompt: true })));
             const result = outcome.kind === 'completed' ? outcome.result : outcome.kind === 'replayed' ? outcome.receipt : null;
             if (!result) throw new Error(outcome.kind === 'queued' || outcome.kind === 'pending' ? 'The conversation is busy; the brief will retry.' : 'The brief outcome could not be confirmed.');
             renderTelegramReply(result.reply);

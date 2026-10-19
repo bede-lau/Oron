@@ -21,6 +21,7 @@ import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
+import {memoryLearningStatus,setMemoryLearning,refreshAutoMemory,resolveMemoryConflict} from '@/lib/oron/auto-memory';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {forgottenContextGuard} from '@/lib/oron/private-context-guard';
 import {sourceContextGuard} from '@/lib/oron/source-context-guard';
@@ -50,6 +51,7 @@ async function handle(request:Request){
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
    if(path[1]==='tick')return json(await serviceTick(owner));
+   if(path[1]==='memory-learn'){const text=await request.text();let body:Record<string,unknown>={};if(text){try{body=JSON.parse(text);}catch{throw new HttpError(400,'The request could not be read.');}}if(body.limit!==undefined&&(typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');return json(await refreshAutoMemory(owner,{limit:body.limit as number|undefined}));}
    if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
    if(path[1]==='telegram-status')return json(await webhookStatus(owner));
    if(path[1]==='gmail-search'){
@@ -164,7 +166,7 @@ async function handle(request:Request){
    if(record.status!=='succeeded')return json({status:record.status,...(record.errorCode?{errorCode:record.errorCode}:{}),privacyRevision});
    const r=await turnReceipt(owner,record);
    if(!r)return json({status:'unavailable',privacyRevision});
-   return json({status:'succeeded',privacyRevision,userContent:r.userContent,reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,attachments:(r.attachments||[]).map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}))});
+   return json({status:'succeeded',privacyRevision:r.privacyRevision??privacyRevision,userContent:r.userContent,reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,attachments:(r.attachments||[]).map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}))});
   }
   if(path[0]==='turns'&&method==='DELETE'&&path[1]&&!path[2]){
    // Owner discard/forget of an unsent or running browser message: cancel (and fence) it server-side.
@@ -221,8 +223,8 @@ async function handle(request:Request){
     throw error;
    }
    const publicAttachments=(items:Array<{id:string;name:string;mimeType:string;size:number;url:string}>)=>items.map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}));
-   if(outcome.kind==='completed')return json({...outcome.result,attachments:publicAttachments(attachments),requestId,status:'succeeded'});
-   if(outcome.kind==='replayed'){const r=outcome.receipt;return json({reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,attachments:publicAttachments(r.attachments||[]),requestId,status:'succeeded',replayed:true});}
+   if(outcome.kind==='completed')return json({...outcome.result,attachments:publicAttachments(attachments),requestId,status:'succeeded',privacyRevision:outcome.privacyRevision});
+   if(outcome.kind==='replayed'){const r=outcome.receipt;return json({reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,attachments:publicAttachments(r.attachments||[]),requestId,status:'succeeded',replayed:true,privacyRevision:r.privacyRevision});}
    if(outcome.kind==='queued')return json({status:'queued',requestId,position:outcome.position},202);
    if(outcome.kind==='pending')return json({status:'running',requestId},202);
    if(outcome.kind==='failed')return json({error:'The earlier request did not complete. Send the message again.',status:'failed',requestId},409);
@@ -236,7 +238,7 @@ async function handle(request:Request){
    // The brief appends to the shared default conversation, so it takes a turn there like Telegram does.
    const conversation=await conversationStore(db()).defaultConversation(owner);
    const briefKey=`brief:${crypto.randomUUID()}`;
-   const outcome=await executeTurn({owner,conversationId:conversation.id,key:briefKey,requestHash:await turnFingerprint({owner,channel:'brief',prompt}),channel:'brief',signal:request.signal},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,{allowAutoWeb:false})));
+   const outcome=await executeTurn({owner,conversationId:conversation.id,key:briefKey,requestHash:await turnFingerprint({owner,channel:'brief',prompt}),channel:'brief',signal:request.signal},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,{allowAutoWeb:false,generatedPrompt:true})));
    if(outcome.kind==='completed')return json(outcome.result);
    if(outcome.kind==='queued'||outcome.kind==='pending'){
     // Nobody can resume this one-off key, so it must not keep a place in the queue.
@@ -298,6 +300,10 @@ async function handle(request:Request){
    }
   }
   if(path[0]==='memory'){
+   if(path[1]==='learning'&&method==='GET')return json(await memoryLearningStatus(owner));
+   if(path[1]==='learning'&&method==='POST'){const b=await jsonBody(request);if(typeof b.enabled!=='boolean')throw new HttpError(400,'Choose whether learning is enabled.');const status=await setMemoryLearning(owner,b.enabled,user.fullName);if(b.enabled){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}return json(status);}
+   if(path[1]==='learn'&&method==='POST'){const b=await jsonBody(request);if(b.limit!==undefined&&(typeof b.limit!=='number'||!Number.isInteger(b.limit)||b.limit<1||b.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');if(!(await memoryLearningStatus(owner)).enabled)throw new HttpError(409,'Memory learning is disabled.');return json(await refreshAutoMemory(owner,{limit:b.limit}));}
+   if(path[1]==='conflicts'&&path[2]&&path[3]==='resolve'&&method==='POST'){const b=await jsonBody(request);if(b.decision!=='keep'&&b.decision!=='accept')throw new HttpError(400,'Choose keep or accept.');return json(await resolveMemoryConflict(owner,path[2],b.decision));}
    if(method==='POST'){
     const b=await jsonBody(request);if(typeof b.title!=='string'||!b.title.trim()||typeof b.content!=='string'||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');
     if(!b.id)return json(await put(owner,'memory',{title:b.title.slice(0,160),content:b.content,origin:'user',reviewed:true,version:1}));
@@ -371,6 +377,7 @@ async function handle(request:Request){
    if(path[1]&&method==='POST'){
     const b=await jsonBody(request);
     if(path[2]==='inspect')return json(await actions.inspect(owner,path[1],b.revision));
+    if(path[2]==='confirm')return json(await actions.confirmAndExecute(owner,path[1],b.revision));
     if(path[2]==='approve')return json(await actions.approve(owner,path[1],b.revision));
     if(path[2]==='execute')return json(await actions.execute(owner,path[1],b.revision));
     if(path[2]==='reconcile')return json(await actions.reconcile(owner,path[1],b.externalId));

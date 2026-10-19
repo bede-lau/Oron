@@ -9,6 +9,7 @@ import { listFollowups } from "./followups";
 import { learningStore } from "./learning";
 import { webhookRelayAvailable } from "./telegram";
 import { turnFingerprint } from "./turns";
+import { filterEligibleAutoMemories } from "./auto-memory";
 
 function scheduleAttachmentCleanup(owner: string) {
   const cleanup = drainChatAttachmentCleanups(owner).catch(() => console.error("Attachment cleanup retry failed"));
@@ -21,7 +22,7 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
   scheduleAttachmentCleanup(owner);
   const started = performance.now();
   const chats = conversationStore(db());
-  const [history, memories, sources, drafts, savedSettings, brief, followups, learning] = await Promise.all([
+  const [history, rawMemories, sources, drafts, savedSettings, brief, followups, learning] = await Promise.all([
     chats.list(owner),
     list(owner, "memory"),
     listSourceMetadata(owner),
@@ -31,6 +32,7 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
     listFollowups(owner),
     learningStore(db()).state(owner),
   ]);
+  const memories = await filterEligibleAutoMemories(owner, rawMemories);
   const active = history.conversations[0];
   const thread = active ? await chats.messages(owner, active.id) : null;
   // This is set only after Telegram's getWebhookInfo confirms the configured relay.

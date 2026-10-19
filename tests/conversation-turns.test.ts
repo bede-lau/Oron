@@ -89,9 +89,15 @@ function runRequest(conversationId: string, attemptId: string, message: string) 
 async function frames(response: Response) {
   return (await response.text()).trim().split('\n\n').filter(Boolean).map(frame => JSON.parse(frame.slice('data: '.length)) as Data);
 }
+/** The canonical action-intent classifier is answered here as read-only ("none"), so each
+ * test's mock sees only the answer-generation calls it is about. */
+const classifierAnswer = () => Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn', arguments: JSON.stringify({ intent: 'none', kind: null }) }], usage: {} });
 function withFetch(t: { after: (fn: () => void) => void }, impl: typeof fetch) {
   const previous = globalThis.fetch;
-  globalThis.fetch = impl;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(init?.body || '').includes('classify_action_turn')) return classifierAnswer();
+    return impl(input, init);
+  }) as typeof fetch;
   t.after(() => { globalThis.fetch = previous; });
 }
 function shortWaits(t: { after: (fn: () => void) => void }) {
@@ -827,4 +833,256 @@ test('a direct action read refuses and removes a draft whose recalled source is 
   const history = await readAction(attempted.id);
   assert.equal(history.status, 200, 'attempted actions keep their receipt history');
   assert.equal((await history.json() as Data).status, 'succeeded');
+});
+
+const { autoMemorySnapshots } = await import('../lib/oron/auto-memory.ts');
+async function sha256(value: string) { const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)); return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''); }
+/** A learned memory whose exact evidence is an owner chat message, as automatic memory stores it. */
+async function learnedMemoryFixture(t: { after: (fn: () => void) => void }, insert: (id: string, kind: string, data: unknown, at?: number) => unknown) {
+  const previousOrigin = environment.SITE_ORIGIN;
+  environment.SITE_ORIGIN = 'https://oron.test';
+  t.after(() => { environment.SITE_ORIGIN = previousOrigin; });
+  const evidenceText = 'For work trips I prefer trains over planes.';
+  insert('origin', 'conversation', { title: 'Travel', preview: '', messageCount: 1 }, 1);
+  insert('ev-msg', 'message', { conversationId: 'origin', role: 'user', content: evidenceText, sourceIds: [] }, 2);
+  const memory = { title: 'Travel preference', content: 'Prefers trains for work trips', origin: 'auto', learned: { category: 'preference', evidence: [{ kind: 'chat', anchorId: 'ev-msg', quote: 'I prefer trains', url: 'https://oron.test/chat-source/ev-msg', contentHash: await sha256(evidenceText), conversationId: 'origin' }] } };
+  insert('mem', 'memory', memory, 5);
+  return { ...memory, id: 'mem', createdAt: 5, updatedAt: 5 };
+}
+
+for (const variant of ['memory edited in place', 'exact evidence changed'] as const) test(`a saved answer is never replayed once its learned memory was ${variant}`, async t => {
+  const { insert, sqlite } = fixture(t);
+  await learnedMemoryFixture(t, insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  const store = conversationStore(db());
+  const outcome = await executeTurn({ owner: 'owner', conversationId: 'current', key: `memory-${variant}`, requestHash: 'h', channel: 'web' }, async fence => {
+    const saved = await store.append('owner', 'current', 'How should I travel?', savedReply, { memoryIds: ['mem'], memoryRevisions: [{ id: 'mem', updatedAt: 5 }] }, [], undefined, fence);
+    assert.ok(saved, 'the original memory revision and evidence are valid at commit');
+    return { ...saved, reply: savedReply };
+  });
+  assert.equal(outcome.kind, 'completed');
+  const record = (await readTurn('owner', `agent-run:owner:memory-${variant}`))!;
+  assert.ok(await turnReceipt('owner', record), 'replayable while the original memory and evidence stand');
+  if (variant === 'memory edited in place') sqlite.prepare("UPDATE records SET updated_at=6,data=json_set(data,'$.content','Prefers planes') WHERE id='mem'").run();
+  else sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','For work trips I now prefer planes.') WHERE id='ev-msg'").run();
+  assert.equal(await turnReceipt('owner', record), null, 'current existence of the memory row is not enough');
+});
+
+test('an action draft is refused when learned-memory evidence changes during preparation', async t => {
+  const { insert, sqlite, count } = fixture(t);
+  const memory = await learnedMemoryFixture(t, insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { throw new Error('unused'); }, reconcile: async () => null });
+  const snapshots = await autoMemorySnapshots('owner', [memory]);
+  const email = { kind: 'email' as const, to: 'ada@example.test', subject: 'Trip', body: 'Book trains.' };
+  const valid = await store.create('owner', email, { conversationId: 'current', memoryRevisions: [{ id: 'mem', updatedAt: 5 }], autoMemoryGuards: snapshots });
+  assert.equal((valid as unknown as Data).autoMemoryGuards, undefined, 'raw evidence snapshots are never persisted');
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','For work trips I now prefer planes.') WHERE id='ev-msg'").run();
+  await assert.rejects(store.create('owner', { ...email, subject: 'Trip 2' }, { conversationId: 'current', memoryRevisions: [{ id: 'mem', updatedAt: 5 }], autoMemoryGuards: snapshots }), ActionError);
+  assert.equal(count('action'), 1);
+});
+
+test('Telegram releases deferred memory learning once, only after a confirmed delivery following a known rejection', { timeout: 10_000 }, async t => {
+  const { sqlite } = telegramFixture(t);
+  // Automatic learning must be enabled by the owner for any learning job to be queued.
+  sqlite.prepare("UPDATE keys SET value=json_set(value,'$.memoryLearning',json('{\"enabled\":true}')) WHERE key='settings:owner'").run();
+  let sends = 0;
+  withFetch(t, (async input => {
+    const url = new URL(String(input));
+    if (url.hostname === 'api.openai.com') return answer('Noted.');
+    if (url.pathname.endsWith('/sendMessage')) { sends++; return sends === 1 ? Response.json({ ok: false, error_code: 400 }, { status: 400 }) : Response.json({ ok: true, result: { message_id: sends } }); }
+    throw new Error(`Unexpected fetch ${url.href}`);
+  }) as typeof fetch);
+  const jobs = () => Number((sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='memory-learning-job'").get() as { n: number }).n);
+  const userMessage = () => JSON.parse((sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='user'").get() as { data: string }).data) as Data;
+  await handleUpdate(telegramUpdate(950, 'I usually take the early train on Mondays.'));
+  assert.equal((sqlite.prepare('SELECT status FROM telegram_updates WHERE id=950').get() as Data).status, 'pending');
+  assert.equal(userMessage().memoryPendingDelivery, true, 'learning stays deferred after a known rejection');
+  assert.equal(jobs(), 0);
+  await handleUpdate(telegramUpdate(950, 'I usually take the early train on Mondays.'));
+  await until(() => jobs() === 1);
+  assert.equal(userMessage().memoryPendingDelivery, false, 'released by the replayed receipt’s original user-message ID');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(jobs(), 1, 'released exactly once');
+  assert.equal(sends, 2);
+});
+
+test('an existing draft cannot be approved once its learned-memory evidence changed', async t => {
+  const { insert, sqlite } = fixture(t);
+  const memory = await learnedMemoryFixture(t, insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { throw new Error('must not execute'); }, reconcile: async () => null });
+  const draft = await store.create('owner', { kind: 'email', to: 'ada@example.test', subject: 'Trip', body: 'Book trains.' }, { conversationId: 'current', memoryRevisions: [{ id: 'mem', updatedAt: 5 }], autoMemoryGuards: await autoMemorySnapshots('owner', [memory]) });
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','For work trips I now prefer planes.') WHERE id='ev-msg'").run();
+  await assert.rejects(store.approve('owner', draft.id, 1), ActionError, 'the memory row is unchanged, but its exact evidence is not');
+  assert.equal((await store.cancel('owner', draft.id)).status, 'cancelled', 'the owner can still cancel it');
+});
+
+test('turn-derived action keys: one turn never duplicates its draft; a later turn after cancellation gets a fresh one', async t => {
+  const { insert, count } = fixture(t);
+  insert('conversation', 'conversation', { title: 'New chat', preview: '', messageCount: 0 });
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { throw new Error('unused'); }, reconcile: async () => null });
+  const email = { kind: 'email' as const, to: 'ada@example.test', subject: 'Plan', body: 'Same request.' };
+  const firstTurn = await turnActionKey({ id: 'agent-run:owner:turn-1', conversationId: 'conversation', fence: 1 });
+  const draft = await store.create('owner', email, { conversationId: 'conversation', idempotencyKey: firstTurn });
+  assert.equal((await store.create('owner', email, { conversationId: 'conversation', idempotencyKey: firstTurn })).id, draft.id, 'a retry of the same turn reuses its draft');
+  await assert.rejects(store.create('owner', { ...email, body: 'Regenerated wording.' }, { conversationId: 'conversation', idempotencyKey: firstTurn }), ActionError, 'varied model output on retry never makes a second draft');
+  await store.cancel('owner', draft.id);
+  const laterTurn = await turnActionKey({ id: 'agent-run:owner:turn-2', conversationId: 'conversation', fence: 1 });
+  const fresh = await store.create('owner', email, { conversationId: 'conversation', idempotencyKey: laterTurn });
+  assert.notEqual(fresh.id, draft.id);
+  assert.equal(fresh.status, 'draft', 'a new turn after cancellation prepares a fresh draft');
+  assert.equal(count('action'), 2);
+});
+
+test('a success held in transit is reconciled after arrival: a server-only forget keeps it out, an unaffected reply keeps its identity', async t => {
+  const { insert, sqlite } = fixture(t);
+  ownerSession(t, sqlite);
+  const { arrivalDecision, deliveredResultDecision, fetchPrivacyRevision, fetchTurnStatus } = await import('../app/oron-turn-client.ts');
+  // The browser's helpers, pointed at the real route handlers (no network).
+  const server = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(new URL(String(url), 'https://oron.test'), init);
+    return request.method === 'DELETE' ? ROUTE_DELETE(request) : ROUTE_GET(request);
+  }) as typeof fetch;
+  insert('held', 'conversation', { title: 'Held', preview: '', messageCount: 0 });
+  insert('other', 'conversation', { title: 'Other', preview: '', messageCount: 0 });
+  withFetch(t, (async () => answer('Synthetic confidential canary')) as typeof fetch);
+  // Gateway success built first (so it cannot recall the held chat), then held in transit.
+  const viaGateway = receiptOf(await gatewayRun('other', uuid(96), 'Unaffected reply'))!;
+  assert.equal(typeof viaGateway.privacyRevision, 'number');
+  // Native success built by the server, then held in transit.
+  const held = await (await nativeSend('held', uuid(95), 'Hold this reply')).json() as Data;
+  assert.equal(typeof held.privacyRevision, 'number', 'the success carries the revision its receipt was validated at');
+  // Another session deletes the held chat on the server only: no local event reaches this tab.
+  assert.equal(await conversationStore(db()).remove('owner', 'held'), true);
+  // Release the held native success.
+  const nowRevision = await fetchPrivacyRevision(server);
+  assert.equal(arrivalDecision(held.privacyRevision as number, nowRevision), 'reconcile');
+  const heldStatus = await fetchTurnStatus(uuid(95), 'held', server);
+  assert.equal(deliveredResultDecision(String(held.id), heldStatus, await fetchPrivacyRevision(server)), 'drop', 'the deleted pair never reaches local state');
+  assert.doesNotMatch(JSON.stringify(heldStatus), /Synthetic confidential canary/);
+  // Release the held gateway success: the revision moved, but its own pair is intact.
+  assert.equal(arrivalDecision(viaGateway.privacyRevision as number, nowRevision), 'reconcile');
+  const otherStatus = await fetchTurnStatus(uuid(96), 'other', server);
+  assert.equal(deliveredResultDecision(String(viaGateway.messageId), otherStatus, await fetchPrivacyRevision(server)), 'apply', 'an unaffected reply is still shown');
+  assert.equal((otherStatus as Data).id, viaGateway.messageId, 'with the same canonical identity');
+  assert.equal(arrivalDecision((otherStatus as Data).privacyRevision as number, nowRevision), 'apply');
+});
+
+for (const moment of ['during model preparation', 'after draft creation'] as const) test(`removing a learned memory's evidence ${moment} blocks the draft`, async t => {
+  const { insert, sqlite, count } = fixture(t);
+  const memory = await learnedMemoryFixture(t, insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { throw new Error('must not execute'); }, reconcile: async () => null });
+  const email = { kind: 'email' as const, to: 'ada@example.test', subject: 'Trip', body: 'Book trains.' };
+  const context = { conversationId: 'current', memoryRevisions: [{ id: 'mem', updatedAt: 5 }] };
+  // Preparation reads the evidence snapshot before the (mocked) model step.
+  const snapshots = await autoMemorySnapshots('owner', [memory]);
+  if (moment === 'during model preparation') {
+    sqlite.prepare("DELETE FROM records WHERE id='ev-msg'").run();
+    await assert.rejects(store.create('owner', email, { ...context, autoMemoryGuards: snapshots }), ActionError);
+    await assert.rejects(store.create('owner', email, context), ActionError, 'omitting the snapshots cannot bypass the evidence check');
+    assert.equal(count('action'), 0);
+    return;
+  }
+  const draft = await store.create('owner', email, { ...context, autoMemoryGuards: snapshots });
+  assert.deepEqual(Object.keys(draft).filter(key => /raw|autoMemoryGuards/.test(key)), [], 'raw evidence is not persisted');
+  assert.doesNotMatch(String((sqlite.prepare('SELECT data FROM records WHERE id=?').get(draft.id) as { data: string }).data), /For work trips I prefer trains/);
+  sqlite.prepare("DELETE FROM records WHERE id='ev-msg'").run();
+  await assert.rejects(store.approve('owner', draft.id, 1), ActionError, 'approval re-validates from the durable memory ref');
+  await assert.rejects(store.edit('owner', draft.id, 1, { ...email, subject: 'Edited' }), ActionError);
+});
+
+test('a calendar continuation refuses inherited learned memories whose exact evidence is gone, before any capture or draft', { timeout: 10_000 }, async t => {
+  const { insert, sqlite, count, messages } = fixture(t);
+  await learnedMemoryFixture(t, insert);
+  insert('cal', 'conversation', { title: 'Calendar', preview: '', messageCount: 1 }, 11);
+  insert('src-turn', 'message', { conversationId: 'cal', role: 'user', content: 'Add this event to my calendar https://www.eventbrite.com/e/launch-party-tickets-123456789', sourceIds: [], memoryIds: ['mem'], wikiIds: [] }, 12);
+  let providerCalls = 0;
+  withFetch(t, (async input => {
+    if (new URL(String(input)).hostname === 'api.openai.com') providerCalls++;
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch);
+  // The memory row is unchanged; only its exact supporting evidence was removed.
+  sqlite.prepare("DELETE FROM records WHERE id='ev-msg'").run();
+  const run = await gatewayRun('cal', uuid(97), 'Is it on my calendar?');
+  assert.equal(run.at(-1)?.code, 'http_409');
+  assert.equal(providerCalls, 0);
+  assert.equal(count('task-capture'), 0, 'validated before the capture is written');
+  assert.equal(count('action'), 0);
+  assert.equal(messages('cal').length, 1, 'no answer was saved');
+});
+
+test('after its learned evidence is deleted, a draft is refused by keyed retry, hidden from listing and gone from direct reads; history stays', async t => {
+  const { insert, sqlite } = fixture(t);
+  ownerSession(t, sqlite);
+  const memory = await learnedMemoryFixture(t, insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { throw new Error('must not execute'); }, reconcile: async () => null });
+  const email = { kind: 'email' as const, to: 'ada@example.test', subject: 'Trip', body: 'EVIDENCE_DERIVED_CANARY' };
+  const context = { conversationId: 'current', memoryRevisions: [{ id: 'mem', updatedAt: 5 }], idempotencyKey: 'turn-action:evidence' };
+  const draft = await store.create('owner', email, { ...context, autoMemoryGuards: await autoMemorySnapshots('owner', [memory]) });
+  const stored = JSON.parse((sqlite.prepare('SELECT data FROM records WHERE id=?').get(draft.id) as { data: string }).data) as Data;
+  assert.deepEqual((stored.memoryEvidenceRefs as Data[]).map(ref => [ref.memoryId, ref.anchorId, ref.quote]), [['mem', 'ev-msg', 'I prefer trains']], 'durable refs, not raw content');
+  assert.doesNotMatch(JSON.stringify(stored), /For work trips I prefer trains over planes/);
+  const attempted = await store.create('owner', { ...email, subject: 'Sent' }, { conversationId: 'current', memoryRevisions: [{ id: 'mem', updatedAt: 5 }] });
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','succeeded') WHERE id=?").run(attempted.id);
+  sqlite.prepare("DELETE FROM records WHERE id='ev-msg'").run();
+  await assert.rejects(store.create('owner', email, context), ActionError, 'the idempotent retry re-validates the evidence chain');
+  assert.equal((await store.list('owner')).some(action => action.id === draft.id), false, 'not offered for approval');
+  const direct = await ROUTE_GET(new Request(`https://oron.test/api/actions/${draft.id}`));
+  assert.equal(direct.status, 404);
+  assert.doesNotMatch(await direct.text(), /EVIDENCE_DERIVED_CANARY/);
+  assert.equal((await store.get('owner', attempted.id)).status, 'succeeded', 'attempted actions keep their receipt history');
+});
+
+/** A learned memory whose exact evidence is a synced source document under a parent source. */
+async function sourceLearnedMemoryFixture(insert: (id: string, kind: string, data: unknown, at?: number) => unknown) {
+  const body = 'For flights I always prefer aisle seats.';
+  insert('src', 'source', { title: 'Travel notes', provider: 'notion', status: 'ready', accessStatus: 'available', revision: 3, docSyncToken: 'sync-1', url: 'https://www.notion.so/travel' }, 1);
+  insert('doc-1', 'source-document', { provider: 'notion', sourceId: 'src', documentId: 'page-1', parentRevision: 3, syncToken: 'sync-1', learningBody: body, url: 'https://www.notion.so/travel', providerUpdatedAt: '2026-10-01T00:00:00Z' }, 2);
+  const memory = { title: 'Seat preference', content: 'Prefers aisle seats', origin: 'auto', learned: { category: 'preference', evidence: [{ kind: 'notion', anchorId: 'doc-1', quote: 'prefer aisle seats', url: 'https://www.notion.so/travel', contentHash: await sha256(body), sourceId: 'src', documentId: 'page-1' }] } };
+  insert('seat-mem', 'memory', memory, 5);
+  return { ...memory, id: 'seat-mem', createdAt: 5, updatedAt: 5 };
+}
+
+for (const change of ['parent source revoked', 'parent source revision moved', 'parent sync token changed'] as const) test(`learned source evidence depends on its parent source: ${change} blocks replay and drafts`, async t => {
+  const { insert, sqlite, count } = fixture(t);
+  const memory = await sourceLearnedMemoryFixture(insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  const chats = conversationStore(db());
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { throw new Error('must not execute'); }, reconcile: async () => null });
+  const outcome = await executeTurn({ owner: 'owner', conversationId: 'current', key: `source-memory-${change}`, requestHash: 'h', channel: 'web' }, async fence => {
+    const saved = await chats.append('owner', 'current', 'Which seat?', savedReply, { memoryIds: ['seat-mem'], memoryRevisions: [{ id: 'seat-mem', updatedAt: 5 }] }, [], undefined, fence);
+    assert.ok(saved, 'valid while the parent source stands');
+    return { ...saved, reply: savedReply };
+  });
+  assert.equal(outcome.kind, 'completed');
+  const record = (await readTurn('owner', `agent-run:owner:source-memory-${change}`))!;
+  const snapshots = await autoMemorySnapshots('owner', [memory]);
+  const context = { conversationId: 'current', memoryRevisions: [{ id: 'seat-mem', updatedAt: 5 }] };
+  const draft = await store.create('owner', { kind: 'email', to: 'ada@example.test', subject: 'Seats', body: 'Aisle.' }, { ...context, autoMemoryGuards: snapshots });
+  // Only the parent source row changes; the source-document snapshot itself is identical.
+  const patch = change === 'parent source revoked' ? "json_set(data,'$.accessStatus','revoked')" : change === 'parent source revision moved' ? "json_set(data,'$.revision',4)" : "json_set(data,'$.docSyncToken','sync-2')";
+  sqlite.prepare(`UPDATE records SET data=${patch} WHERE id='src'`).run();
+  assert.equal(await turnReceipt('owner', record), null, 'replay is refused');
+  await assert.rejects(store.create('owner', { kind: 'email', to: 'ada@example.test', subject: 'Seats 2', body: 'Aisle.' }, { ...context, autoMemoryGuards: snapshots }), ActionError, 'creation is refused');
+  await assert.rejects(store.approve('owner', draft.id, 1), ActionError, 'approval is refused');
+  assert.equal(count('action'), 1);
+});
+
+for (const evidence of ['chat message', 'parent source'] as const) test(`an approved draft is never executed once its learned ${evidence} evidence is removed or revoked`, async t => {
+  const { insert, sqlite } = fixture(t);
+  const memory = evidence === 'chat message' ? await learnedMemoryFixture(t, insert) : await sourceLearnedMemoryFixture(insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  let executed = 0;
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { executed++; return { provider: 'gmail', externalId: 'x', url: 'https://mail.google.com/', verified: true }; }, reconcile: async () => null });
+  const draft = await store.create('owner', { kind: 'email', to: 'ada@example.test', subject: 'Plan', body: 'Uses learned preference.' }, { conversationId: 'current', memoryRevisions: [{ id: memory.id, updatedAt: 5 }], autoMemoryGuards: await autoMemorySnapshots('owner', [memory]) });
+  const approved = await store.approve('owner', draft.id, 1);
+  assert.equal(approved.status, 'approved', 'valid evidence permits approval');
+  if (evidence === 'chat message') sqlite.prepare("DELETE FROM records WHERE id='ev-msg'").run();
+  else sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='src'").run();
+  await assert.rejects(store.execute('owner', draft.id, approved.revision), ActionError);
+  assert.equal(executed, 0, 'the provider is never called');
+  assert.equal((sqlite.prepare("SELECT json_extract(data,'$.status') AS status FROM records WHERE id=?").get(draft.id) as { status: string }).status, 'approved', 'no execution was claimed');
 });

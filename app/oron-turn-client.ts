@@ -102,3 +102,24 @@ export function nextDispatchable<T extends TurnActionState>(items: readonly T[])
   if (items.some(item => item.status === "failed" && !item.discarded)) return null;
   return items.find(item => item.status === "waiting" && isSendable(item)) ?? null;
 }
+
+/**
+ * Post-arrival authority for an ordinary success (native or gateway). A response
+ * held in transit may predate a forget completed in another session, so it is shown
+ * only if the canonical receipt — re-read after arrival — still names the same saved
+ * answer AND no privacy change happened after the server built that receipt
+ * (`revisionAfter` is read after the status response). Otherwise the reply is dropped
+ * (definitely gone) or kept hidden for a later check (unverifiable now).
+ */
+export function deliveredResultDecision(resultId: string, confirmed: TurnStatusResponse | null, revisionAfter: number | null): "apply" | "drop" | "unverified" {
+  if (confirmed && ["unavailable", "cancelled", "conversation_missing"].includes(confirmed.status)) return "drop";
+  if (!confirmed || revisionAfter === null || confirmed.status !== "succeeded") return "unverified";
+  return confirmed.id === resultId && confirmed.privacyRevision === revisionAfter ? "apply" : "unverified";
+}
+
+/** First post-arrival step: a success whose bound receipt revision still equals the
+ * durable revision read after arrival is applied as is; anything else (a forget since,
+ * or no bound revision) must reconcile the exact canonical pair before it is shown. */
+export function arrivalDecision(boundRevision: number | undefined, revisionAfterArrival: number | null): "apply" | "reconcile" {
+  return typeof boundRevision === "number" && revisionAfterArrival === boundRevision ? "apply" : "reconcile";
+}

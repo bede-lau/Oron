@@ -14,6 +14,8 @@ export type ChatResult = {
   conversation: Conversation;
   createdAt: number;
   attachments?: ChatAttachment[];
+  /** Privacy revision bound to the validated saved receipt (post-arrival checks compare against it). */
+  privacyRevision?: number;
 };
 
 export type OronRuntimeInput = {

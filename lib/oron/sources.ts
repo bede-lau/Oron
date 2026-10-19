@@ -93,9 +93,10 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  if(Number(current.revision||0)!==Number(source.revision||0))throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');
  const captureKey=await capture(owner,source.id,content);const revision=Number(current.revision||0)+1;
  const title=current.provider==='notion'&&current.title==='Notion page'&&documents[0]?.title?documents[0].title.slice(0,160):current.title;
- const updated={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:documents.map(d=>({id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata:d.metadata})),commit:documents[0]?.metadata.commit??null};
+ const updated={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:documents.map(d=>{const metadata={...d.metadata};delete metadata.learningBody;return {id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata};}),commit:documents[0]?.metadata.commit??null};
  try{
   const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt});
+  const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(enqueue);}catch{void enqueue;}
   return {...indexed.parent,updatedAt:syncedAt};
  }catch(error){
   if(captureKey)await runtime().BUCKET?.delete(captureKey);

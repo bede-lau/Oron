@@ -62,6 +62,13 @@ function fixture(t: { after: (fn: () => void) => void }) {
 const reply = { summary: 'Fixture answer', sections: [], sources: [], followUp: null };
 const runPath = ['agent', 'oron', 'run'];
 
+function actionIntentFixture(init?: RequestInit) {
+  const request = JSON.parse(String(init?.body || '{}')) as { tools?: Array<{ name?: unknown }> };
+  return request.tools?.some(tool => tool.name === 'classify_action_turn')
+    ? Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn', arguments: JSON.stringify({ intent: 'none', kind: null }) }], usage: {} })
+    : null;
+}
+
 function runRequest({ runId, attemptId, message = 'Hello', sourceIds, web, signal }: { runId: string; attemptId: string; message?: string; sourceIds?: string[]; web?: boolean; signal?: AbortSignal }) {
   return new Request('https://oron.test/api/copilotkit/agent/oron/run', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
@@ -127,7 +134,9 @@ test('gateway emits one terminal error and no receipt when an authorised source 
   insert('source', 'source', source);
   const previousFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = previousFetch; });
-  globalThis.fetch = (async () => {
+  globalThis.fetch = (async (_input, init) => {
+    const classification = actionIntentFixture(init);
+    if (classification) return classification;
     replace('source', { ...source, accessStatus: 'revoked' });
     return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(reply) }] }], usage: {} });
   }) as typeof fetch;
@@ -242,7 +251,9 @@ test('terminal replay checks current source access and never returns a saved ans
   const previousFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = previousFetch; });
   let calls = 0;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = (async (_input, init) => {
+    const classification = actionIntentFixture(init);
+    if (classification) return classification;
     calls++;
     return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(reply) }] }], usage: {} });
   }) as typeof fetch;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contentHidden, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, OUTBOX_MAX_AGE_MS, type OutboxRecord } from '../app/oron-outbox.ts';
-import { cancelRemoteTurn, fetchPrivacyRevision, isSendable, nextDispatchable, retryStillEligible, submitNativeTurn } from '../app/oron-turn-client.ts';
+import { arrivalDecision, cancelRemoteTurn, deliveredResultDecision, fetchPrivacyRevision, isSendable, nextDispatchable, retryStillEligible, submitNativeTurn } from '../app/oron-turn-client.ts';
 
 /**
  * Minimal IndexedDB model with the semantics the adapter relies on: readwrite
@@ -281,4 +281,22 @@ test('restored content stays hidden whenever it is unverified, including during 
   assert.doesNotMatch(failedDiscard.error!, /UNCHECKED_SECRET/, 'the error is content-free');
   assert.equal(contentHidden({ status: 'recovered', unverified: false }), false, 'disclosed only after the server check');
   assert.equal(contentHidden({ status: 'failed' }), false);
+});
+
+test('an ordinary success held in transit is shown only if the canonical receipt still stands after it arrives', () => {
+  const saved = { status: 'succeeded' as const, id: 'answer-1', privacyRevision: 4 };
+  assert.equal(deliveredResultDecision('answer-1', saved, 4), 'apply', 'an unaffected reply is shown with its same identity');
+  assert.equal(deliveredResultDecision('answer-1', { status: 'unavailable', privacyRevision: 5 }, 5), 'drop', 'forgotten in another session while held: never shown');
+  assert.equal(deliveredResultDecision('answer-1', { status: 'conversation_missing', privacyRevision: 5 }, 5), 'drop');
+  assert.equal(deliveredResultDecision('answer-1', saved, 5), 'unverified', 'a forget after the receipt was built keeps it hidden until re-checked');
+  assert.equal(deliveredResultDecision('answer-1', null, 4), 'unverified', 'offline: hidden, same key kept');
+  assert.equal(deliveredResultDecision('answer-1', saved, null), 'unverified');
+  assert.equal(deliveredResultDecision('answer-1', { ...saved, id: 'other' }, 4), 'unverified');
+});
+
+test('a success is applied directly only while its bound receipt revision is still current', () => {
+  assert.equal(arrivalDecision(3, 3), 'apply');
+  assert.equal(arrivalDecision(3, 4), 'reconcile', 'a forget in another session since the receipt was built');
+  assert.equal(arrivalDecision(undefined, 3), 'reconcile', 'no bound revision: reconcile, never trust');
+  assert.equal(arrivalDecision(3, null), 'reconcile', 'revision unreadable after arrival');
 });

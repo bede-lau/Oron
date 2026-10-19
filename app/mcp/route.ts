@@ -5,11 +5,13 @@ import {keyGet} from '@/lib/oron/store';
 import {webhookStatus} from '@/lib/oron/telegram';
 import {getChatGPTUser} from '@/app/chatgpt-auth';
 import {onboardingTools,noArguments,runOnboardingTool} from '@/lib/oron/mcp-operations';
+import {refreshPersonalMemory} from '@/lib/oron/personal-memory-updates';
 
 export const dynamic='force-dynamic';
 const tools=[
  ...onboardingTools,
  {name:'oron_status',description:'Read the private assistant delivery status, without reading source bodies.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'oron_refresh_memory',description:'Refresh a bounded batch of the owner\'s saved Gmail, Notion and Drive selections and learn useful source-backed personal memories when automatic memory is enabled. No messages or external writes.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'oron_run_updates',description:'Poll the owner bot, refresh selected saved sources and run due briefs and reminders once. No purchases or external form submissions.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 export async function POST(request:Request){
@@ -26,13 +28,14 @@ export async function POST(request:Request){
   else if(rpc.method==='tools/call'){
    const identity=await getChatGPTUser();
    const owner=identity?(await ownerUser(request)).userId:await serviceOwner();
-   if(['oron_status','oron_run_updates'].includes(rpc.params?.name??''))noArguments(rpc.params?.arguments);
+   if(['oron_status','oron_run_updates','oron_refresh_memory'].includes(rpc.params?.name??''))noArguments(rpc.params?.arguments);
    let data:unknown;
    if(rpc.params?.name==='oron_status'){
     let transport:{mode:'webhook'|'private-polling'|'unknown';confirmed:boolean}={mode:'private-polling',confirmed:false};
     try{const webhook=await webhookStatus(owner);transport={mode:webhook.active?'webhook':'private-polling',confirmed:webhook.active};}catch{transport={mode:'unknown',confirmed:false};}
     data={brief:await getBriefStatus(owner),lastTick:await keyGet('last-service-tick:'+owner),transport};
    }
+   else if(rpc.params?.name==='oron_refresh_memory')data=await refreshPersonalMemory(owner);
    else if(rpc.params?.name==='oron_run_updates')data=await serviceTick(owner);
    else data=await runOnboardingTool(owner,rpc.params?.name??'',rpc.params?.arguments);
    result={content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,isError:false};

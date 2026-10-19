@@ -50,14 +50,16 @@ export async function findExistingCalendarEvent(owner:string,payload:CalendarPay
   let pageToken:string|undefined;
   for (let page=0;page<3;page++) {
     const url=new URL('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(payload.calendarId)+'/events');
-    url.search=new URLSearchParams({timeMin:new Date(Date.parse(payload.start)-1000).toISOString(),timeMax:new Date(Date.parse(payload.end)+1000).toISOString(),singleEvents:'true',maxResults:'100',q:payload.title,...(pageToken?{pageToken}:{})}).toString();
+    const allDay=payload.allDay===true;
+    url.search=new URLSearchParams({timeMin:allDay?`${payload.start}T00:00:00.000Z`:new Date(Date.parse(payload.start)-1000).toISOString(),timeMax:allDay?`${payload.end}T00:00:00.000Z`:new Date(Date.parse(payload.end)+1000).toISOString(),singleEvents:'true',maxResults:'100',q:payload.title,...(pageToken?{pageToken}:{})}).toString();
     const response=await fetcher(url,{headers:{Authorization:'Bearer '+token},redirect:'manual',signal});
     if (!response.ok) throw new Error('The calendar could not be checked. No duplicate was created.');
     const result=await boundedJson(response);
     if (!Array.isArray(result.items)) throw new Error('The calendar returned an invalid event list.');
     for (const item of result.items) {
       const event=object(item),start=object(event.start),end=object(event.end);
-      if (event.status==='cancelled'||typeof event.id!=='string'||!/^[a-zA-Z0-9_-]{1,1024}$/.test(event.id)||typeof event.summary!=='string'||titleKey(event.summary)!==titleKey(payload.title)||typeof start.dateTime!=='string'||typeof end.dateTime!=='string'||Date.parse(start.dateTime)!==Date.parse(payload.start)||Date.parse(end.dateTime)!==Date.parse(payload.end))continue;
+      const sameTime=allDay?start.date===payload.start&&end.date===payload.end:typeof start.dateTime==='string'&&typeof end.dateTime==='string'&&Date.parse(start.dateTime)===Date.parse(payload.start)&&Date.parse(end.dateTime)===Date.parse(payload.end);
+      if (event.status==='cancelled'||typeof event.id!=='string'||!/^[a-zA-Z0-9_-]{1,1024}$/.test(event.id)||typeof event.summary!=='string'||titleKey(event.summary)!==titleKey(payload.title)||!sameTime)continue;
       matches.set(event.id,{id:event.id,url:eventUrl(event.htmlLink,event.id),description:typeof event.description==='string'?event.description:'',eventType:typeof event.eventType==='string'?event.eventType:'default'});
     }
     if (!result.nextPageToken) {pageToken=undefined;break;}

@@ -2,6 +2,7 @@
 import type { ChatAttachment } from "./attachment-types";
 import { normalizePlainText } from "./format.ts";
 import {forgottenContextGuard} from "./private-context-guard.ts";
+import {evidenceAnchorScopeSql} from "./evidence-anchor-sql.ts";
 import {sourceContextGuard} from "./source-context-guard.ts";
 import {TURN_KIND,contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFence} from "./turn-guard.ts";
 /** Validated lineage refs; malformed entries are dropped, never trusted. */
@@ -136,6 +137,7 @@ export function conversationStore(database: D1Database) {
     const preview = typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
     const sourceRevisions = JSON.stringify(details.sourceRevisions || []);
     const memoryIds = JSON.stringify(details.memoryIds || []), wikiIds = JSON.stringify(details.wikiIds || []);
+    const memoryRevisions=JSON.stringify(details.memoryRevisions||[]),autoMemoryGuards=JSON.stringify(details.autoMemoryGuards||[]);
     const contextRefs=[
       ...(Array.isArray(details.sourceIds)?details.sourceIds:[]),
       ...(Array.isArray(details.contextSourceIds)?details.contextSourceIds:[]),
@@ -162,18 +164,23 @@ export function conversationStore(database: D1Database) {
       OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
       OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt')))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind=json_extract(ref.value,'$.kind') AND a.id=json_extract(ref.value,'$.id') AND a.data=json_extract(ref.value,'$.raw') AND ${evidenceAnchorScopeSql('a')}))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
       ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}`;
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,wikiIds,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(googleConnectionGuard?[`settings:${owner}`,'$.'+googleConnectionGuard.field,googleConnectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
+    // Both guard families hold together: learned-memory revisions/raw evidence anchors
+    // AND turn fence + recalled-message lineage, all in the same statement.
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(googleConnectionGuard?[`settings:${owner}`,'$.'+googleConnectionGuard.field,googleConnectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings);
+    const safeDetails={...details};delete safeDetails.autoMemoryGuards;
     const results = await database.batch([
       database.prepare(`UPDATE records SET data=json_set(data,'$.title',CASE WHEN json_extract(data,'$.title')='New chat' THEN ? ELSE json_extract(data,'$.title') END,
         '$.preview',?,'$.messageCount',COALESCE(json_extract(data,'$.messageCount'),0)+2),updated_at=MAX(updated_at+2,?) WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}`)
         .bind(conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings),
-      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id }, 1),
-      insert(assistantId, { ...details, sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0, role: "assistant", content: reply, conversationId: id }, 0),
+      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id, generatedPrompt:details.generatedPrompt===true,memoryPendingDelivery:details.deferMemoryJob===true }, 1),
+      insert(assistantId, { ...safeDetails, sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0, role: "assistant", content: reply, conversationId: id }, 0),
       // The turn receipt commits in the same transaction as the message pair, so
       // a saved answer and its terminal request status can never diverge.
       ...(turn?[database.prepare(`UPDATE records SET data=json_set(json_remove(data,'$.leaseUntil'),'$.status','succeeded','$.messageId',?,'$.userMessageId',?,'$.finishedAt',?),updated_at=?
@@ -181,6 +188,7 @@ export function conversationStore(database: D1Database) {
         AND COALESCE(json_extract(data,'$.leaseUntil'),0)>? AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message' AND m.id=?)`).bind(assistantId,userId,now,now,owner,turn.id,id,turn.fence,now,owner,assistantId)]:[]),
     ]);
     if (!results[0].meta.changes) return null; // Deletion during a model call cannot recreate a chat.
+    if(details.generatedPrompt!==true&&details.deferMemoryJob!==true&&!prompt.startsWith('/'))try{const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');if(await enqueueMemoryAnchor(owner,'message',userId)){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}}catch{/* Backfill retries if queueing is unavailable. */}
     const [conversation, saved] = await Promise.all([
       get(owner, id),
       database.prepare("SELECT created_at FROM records WHERE owner=? AND kind='message' AND id=?").bind(owner, assistantId).first<{ created_at: number }>(),
@@ -192,6 +200,8 @@ export function conversationStore(database: D1Database) {
     const cleanupId = crypto.randomUUID();
     const now = Date.now();
     const statements = [
+      database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('memory-conflict','memory-version') AND json_extract(data,'$.memoryId') IN (SELECT id FROM records WHERE owner=? AND kind='memory' AND json_extract(data,'$.learned.evidence[0].conversationId')=?)").bind(owner,owner,id),
+      database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('memory','memory-conflict','memory-version') AND (json_extract(data,'$.learned.evidence[0].conversationId')=? OR json_extract(data,'$.candidateEvidence[0].conversationId')=?)").bind(owner,id,id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id),
       // Every request key of the chat becomes a content-free, non-retryable

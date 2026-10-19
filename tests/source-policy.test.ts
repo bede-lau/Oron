@@ -25,7 +25,9 @@ test('source selection rejects malformed IDs, unsafe scope changes and impossibl
 });
 
 test('access loss never becomes stale evidence; temporary rate limits and outages can',()=>{
- for(const status of [401,403,404])assert.equal(sourceFailureKind({status,message:'denied'}),'revoked');
+ for(const status of [401,403,404,409])assert.equal(sourceFailureKind({status,message:'denied'}),'revoked');
+ assert.equal(sourceFailureKind({status:409,code:'connection_settings_changed'}),'transient');
+ assert.equal(sourceFailureKind({status:401,code:'connection_settings_changed'}),'revoked');
  for(const status of [0,429,502,503])assert.equal(sourceFailureKind({status}),'transient');
  assert.equal(sourceFailureKind({status:403,retryAfterSeconds:30,message:'GitHub rate limit reached.'}),'transient');
  assert.equal(sourceFailureKind(new TypeError('bad selection')),'invalid');

@@ -5,17 +5,31 @@ export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'
 export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status';anchorMessageId?:string;actionId?:string;sourceTurn:ActionTurn};
 const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.content&&typeof turn.content==='object'&&'summary' in turn.content?String((turn.content as {summary:unknown}).summary):'';
 
-export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status)\b[\s\S]{0,100}\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed|happened|calendar|event|it)\b/i.test(message)||/\b(?:have you added it|did you add it|is it on my calendar|did it get added)\b/i.test(message);}
-export function isActionCheckFollowup(message:string){return /\b(?:can|could|would) you\s+(?:(?:now|not)\s+)?(?:check|open|read|look at|inspect)\s+(?:it|this|that|the (?:event|calendar|event link|link|page))\b/i.test(message)||/^check (?:it|this|that|the (?:event|calendar|event link|link|page))\b/i.test(message);}
+export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar|did it happen|was it done)\b/i.test(message)||/\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed)\b[\s\S]{0,80}\b(?:it|that|event|email|task|reminder|calendar)\b/i.test(message);}
+export function isActionCheckFollowup(message:string){return /\b(?:can|could|would) you\s+(?:(?:now|not)\s+)?(?:check|open|read|look at|inspect|show me)\s+(?:it|this|that|the (?:event|calendar|event link|link|page|task|reminder))\b/i.test(message)||/^check (?:it|this|that|the (?:event|calendar|event link|link|page|task|reminder))\b/i.test(message);}
 export function isActionCancellation(message:string){return /^(?:please\s+)?(?:cancel(?:\s+(?:it|that|the event|the draft|the request))?|never mind|nevermind|forget it|stop(?:\s+(?:it|that|the event|the draft))?|don't\s+(?:do|add|create|prepare|check)|do not\s+(?:do|add|create|prepare|check))\b/i.test(message.trim());}
 function isClearNewTopic(message:string){
  const value=message.trim();
+ // Capability questions can refer back to a just-discussed action. Let the
+ // classifier answer them with that bounded human-turn context.
+ if(/\b(?:why|like actions?|changed settings?|settings? (?:are )?(?:changed|updated)|can you act now|act now|what can you do|what actions? can you|what are you able to do)\b/i.test(value))return false;
  return /\b(?:unrelated|different question|new topic|separately)\b/i.test(value)
   ||/^(?:also,?\s+)?(?:summari[sz]e|research|find|explain|compare|write|draft|tell me about|what(?:'s| is) the|who is|how does)\b/i.test(value)
-  ||value.includes('?')&&!/\b(?:start|end|time|date|title|link|event|location|calendar|use|it|this|that)\b/i.test(value)
+  ||value.includes('?')&&!/\b(?:start|end|time|date|title|link|event|location|calendar|task|reminder|set|remind|use|it|this|that)\b/i.test(value)
   ||/^what\b/i.test(value)&&/\b(?:weather|inbox|emails?|news|stocks?|sports?|recipe|meaning|definition|translate)\b/i.test(value);
 }
-function isClarification(message:string){return !isClearNewTopic(message)&&!isActionCancellation(message)&&!requestsSupportedAction(message);}
+export function isActionDetailAnswer(message:string){
+ const value=message.trim();
+ if(/\b(?:unrelated|different question|new topic|new (?:task|event|email)|another (?:task|event|email)|instead create|also create)\b/i.test(value))return false;
+ return /\b(?:title|name|date|time|due(?: date)?|location|description|notes|subject|body|recipient|task list)\b/i.test(value)
+  ||/^(?:use|set|call it|name it|make it|it should be|the (?:title|name|date|time|due date|location|subject|recipient) is)\b/i.test(value)
+  ||/^(?:today|tomorrow|next (?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this (?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i.test(value);
+}
+function isClarification(message:string,anchoredToInputRequest=false){return !isClearNewTopic(message)&&!isActionCancellation(message)&&(!requestsSupportedAction(message)||anchoredToInputRequest&&isActionDetailAnswer(message));}
+function assistantNeedsInput(turns:ActionTurn[],from:number,to:number){
+ const last=[...turns.slice(from,to)].reverse().find(turn=>turn.role==='assistant');
+ return last?.completion?.status==='needs_input'||last?.actionIntent?.status==='needs_input';
+}
 
 /**
  * Recover action intent exclusively from human turns in this conversation.
@@ -29,7 +43,11 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  let anchor=-1;
  for(let i=history.length-1;i>=0;i--){
   const turn=history[i];
-  if(turn.role==='user'&&requestsSupportedAction(text(turn))){anchor=i;break;}
+  const human=text(turn);
+  // Saved server metadata binds a semantic intent to its exact human turn.
+  // Assistant prose alone can never supply an action request or approval.
+  const marked=turn.role==='user'&&history.slice(i+1).some(next=>next.role==='assistant'&&next.actionIntent&&(next.actionIntent.request===human||next.actionIntent.request.startsWith(human+'\n')));
+  if(turn.role==='user'&&(requestsSupportedAction(human)||marked)){anchor=i;break;}
  }
  if(anchor<0)return null;
  const sourceTurn=history[anchor];
@@ -45,6 +63,11 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
   }
   const prior=text(turn);
   if(isActionCancellation(prior)||isClearNewTopic(prior))return null;
+  // If the assistant explicitly requested a missing field, keep field-shaped
+  // answers attached to the original request even when they contain words like
+  // “set”, “task” or “calendar”. This preserves the original title/details.
+  const waitingForInput=assistantNeedsInput(history,anchor+1,i);
+  if(waitingForInput&&isClarification(prior,true)){humanClarifications.push(prior);continue;}
   if(requestsSupportedAction(prior)){anchor=i;request=prior;actionId=undefined;continue;}
   if(isActionStatusQuestion(prior)||isActionCheckFollowup(prior))continue;
   // Clarifications are valid only directly after an assistant requested input.
@@ -59,7 +82,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  if(isActionCheckFollowup(current))return {request:linkedHumanRequest,kind:'check',...(actionId?{actionId}:{}),sourceTurn};
  const lastAssistant=[...history].reverse().find(turn=>turn.role==='assistant');
  if(lastAssistant?.completion?.status==='needs_input'||lastAssistant?.actionIntent?.status==='needs_input'){
-  return isClarification(current)?{request:[linkedHumanRequest,current].join('\n'),kind:'clarification',...(actionId?{actionId}:{}),sourceTurn}:null;
+  return isClarification(current,true)?{request:[linkedHumanRequest,current].join('\n'),kind:'clarification',...(actionId?{actionId}:{}),sourceTurn}:null;
  }
  return null;
 }

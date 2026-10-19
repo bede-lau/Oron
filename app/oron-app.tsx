@@ -9,7 +9,7 @@ import { ConfirmProvider, useConfirm } from "./oron-ui";
 import { OronMark, OronAvatar } from "@/components/oron/marks";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Message as ChatMessage, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
-import { ActionLink } from "./oron-actions";
+import { ChatActionCard } from "./oron-chat-actions";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, AttachmentDescription } from "@/components/ui/attachment";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -34,7 +34,7 @@ import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENT
 import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
 import { privateContextEventsSince, privateContextGeneration, pruneStateAfterForget, type PrivateContextForgotten } from "./oron-private-context";
 import { contentHidden, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, type OutboxRecord } from "./oron-outbox";
-import { cancelRemoteTurn, fetchPrivacyRevision, fetchTurnStatus, isSendable, nextDispatchable, POLL_TURN_CODES, retryStillEligible, submitNativeTurn } from "./oron-turn-client";
+import { arrivalDecision, cancelRemoteTurn, deliveredResultDecision, fetchPrivacyRevision, fetchTurnStatus, isSendable, nextDispatchable, POLL_TURN_CODES, retryStillEligible, submitNativeTurn } from "./oron-turn-client";
 
 const Brief = lazy(() => import("./oron-brief-page"));
 const Memory = lazy(() => import("./oron-memory-page"));
@@ -497,6 +497,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
             onState={updateState}
             onError={setError}
             onNotice={setNotice}
+            onNavigate={navigate}
           />
         </div>}
         {visited.includes("sources") && <div className="workspace-view" hidden={page !== "sources"}>
@@ -1093,6 +1094,38 @@ function Chat({
       }
       if (!result) throw new Error("Your message was not sent.");
       if (!sendableOutgoing(item.localId)) return "done";
+      // Post-arrival authority for both transports, regardless of local forget events: a
+      // success held in transit can predate a forget in another session. Its receipt carries
+      // the privacy revision it was validated at; if the durable revision read now differs
+      // (or is absent), the exact canonical pair is reconciled before anything is shown.
+      const scopeAtArrival = outboxScopeRef.current;
+      const generationAtArrival = privateContextGeneration();
+      const revisionAtArrival = await fetchPrivacyRevision();
+      let delivery: "apply" | "drop" | "unverified" = "apply";
+      let confirmed: Awaited<ReturnType<typeof fetchTurnStatus>> = null;
+      if (arrivalDecision(result.privacyRevision, revisionAtArrival) === "reconcile") {
+        confirmed = await fetchTurnStatus(item.requestId, conversationId);
+        delivery = deliveredResultDecision(result.id, confirmed, await fetchPrivacyRevision());
+      }
+      if (!sendableOutgoing(item.localId) || outboxScopeRef.current !== scopeAtArrival) return "done";
+      if (delivery === "drop") {
+        releaseAttachments(item.files);
+        removeOutgoing(item.localId);
+        notify("That reply was removed with its private context in another session, so it was left out of this chat.");
+        reportRun({ ...workspaceRequest, status: "failed", finishedAt: Date.now() });
+        return "done";
+      }
+      if (delivery === "unverified" || privateContextGeneration() !== generationAtArrival) {
+        // Kept out of local state; same request key, never regenerated. "Check again" (or a
+        // reload) reconciles it through the recovery path.
+        updateOutgoing(item.localId, { status: "recovered", unverified: true, error: "Oron received a reply but could not confirm it is still available. Check again to show it." });
+        reportRun({ ...workspaceRequest, status: "failed", finishedAt: Date.now() });
+        return "done";
+      }
+      if (confirmed) {
+        const receipt = confirmed as ChatResult;
+        result = { ...result, reply: receipt.reply ?? result.reply, conversation: receipt.conversation ?? result.conversation, actionIds: receipt.actionIds ?? result.actionIds, privacyRevision: receipt.privacyRevision };
+      }
       let user: Message = { id: result.userId, role: "user", content: item.text, conversationId, attachments: result.attachments || [], createdAt: result.createdAt - 1 };
       let assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
       let savedConversation = result.conversation;
@@ -1501,7 +1534,7 @@ function Chat({
             </BubbleContent>
           </Bubble>
           {item.role !== "user" && reply && <>
-            {item.actionIds?.map(id => <ActionLink actionId={id} key={id} />)}
+            {item.actionIds?.map(id => <ChatActionCard actionId={id} key={id} />)}
             <ExactSources sources={reply.sources || []} />
             <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
               {effectiveSelectedAnswer?.messageId === item.id && <span className="agent-answer-target">Selected text</span>}

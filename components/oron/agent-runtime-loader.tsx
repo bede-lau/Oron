@@ -151,6 +151,7 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
         userId: receipt.userMessageId,
         conversation: receipt.conversation,
         createdAt: receipt.createdAt,
+        ...(typeof receipt.privacyRevision === "number" ? { privacyRevision: receipt.privacyRevision } : {}),
       };
     }
     if (finalState?.run.id === runId && finalState.run.status === "failed") {

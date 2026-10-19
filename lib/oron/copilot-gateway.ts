@@ -201,7 +201,7 @@ export async function handleCopilotGateway(request: Request, owner: string, path
         });
         if (outcome.kind === 'completed') {
           const result = outcome.result;
-          succeed({ messageId: result.id, userMessageId: result.userId, conversationId: props.conversationId, createdAt: result.createdAt, reply: result.reply, actionIds: result.actionIds, conversation: result.conversation });
+          succeed({ messageId: result.id, userMessageId: result.userId, conversationId: props.conversationId, createdAt: result.createdAt, reply: result.reply, actionIds: result.actionIds, conversation: result.conversation, privacyRevision: outcome.privacyRevision });
         } else if (outcome.kind === 'replayed') succeed(outcome.receipt);
         else if (outcome.kind === 'queued') fail('attempt_queued', 'An earlier message in this conversation is still running. This message is queued and will be retried.');
         else if (outcome.kind === 'pending') fail('attempt_pending', 'This request is still running. Check the conversation shortly.');

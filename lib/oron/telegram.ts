@@ -4,6 +4,9 @@ import {renderTelegramReply,splitTelegram} from './format';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
 import {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS,type TurnOutcome} from './turns';
+import {ownerActions} from './actions';
+import {actionHash} from './actions-store';
+import type {ActionPayload,ActionRecord} from './action-types';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;constructor(uncertain:boolean){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;}}
 class TelegramRequestError extends HttpError {telegramStatus:number;constructor(telegramStatus:number){super(502,'Telegram could not complete that request. Check the bot token and connection.');this.telegramStatus=telegramStatus;}}
 type NetworkErrorDetails={name?:unknown;code?:unknown;message?:unknown;cause?:unknown};
@@ -129,15 +132,139 @@ export async function sendPlainText(owner:string,text:string){
  if(!safe)throw new TypeError('Telegram message is empty.');
  let sent=0;for(const part of splitTelegram({text:safe,entities:[]})){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
 }
+type TelegramActionTarget=NonNullable<ActionRecord['target']>;
+type TelegramActionChallenge={kind:'confirm'|'reconcile';owner:string;actionId:string;revision:number;payloadHash:string;targetHash:string;chatId:string;userId:string;messageId:number;expiresAt:number};
+const challengePrefix='telegram-action-challenge:';
+const actionChallengeLifetimeMs=10*60*1000;
+const actionCallbackPattern=/^oa:([a-f0-9]{48})$/;
+function providerHost(provider:'gmail'|'calendar'|'tasks'|'notion',hostname:string){
+ if(provider==='gmail')return hostname==='mail.google.com';
+ if(provider==='calendar')return hostname==='calendar.google.com';
+ if(provider==='tasks')return hostname==='tasks.google.com';
+ return hostname==='notion.so'||hostname==='www.notion.so';
+}
+function safeProviderUrl(value:unknown,provider:'gmail'|'calendar'|'tasks'|'notion'){
+ if(typeof value!=='string'||value.length>2048)return '';
+ try{const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.port||!providerHost(provider,url.hostname))return '';return url.href;}catch{return '';}
+}
+function safeSiteReviewUrl(actionId:string){
+ const value=runtime().SITE_ORIGIN?.trim()||'';if(!value)return '';
+ try{const site=new URL(value);if(site.protocol!=='https:'||site.username||site.password||site.port||!(site.hostname==='chatgpt.site'||site.hostname.endsWith('.chatgpt.site')))return '';return `${site.origin}/?action=${encodeURIComponent(actionId)}#drafts`;}catch{return '';}
+}
+function actionPayloadSize(payload:ActionPayload){return JSON.stringify(payload).length;}
+function renderActionPayload(payload:ActionPayload){
+ if(payload.kind==='email')return `To: ${payload.to}\nSubject: ${payload.subject}\n\nMessage:\n${payload.body}`;
+ if(payload.kind==='calendar')return `Title: ${payload.title}\nCalendar ID: ${payload.calendarId}\nWhen: ${payload.allDay?`${payload.start} through ${payload.end} (exclusive end date)`:`${payload.start} – ${payload.end} (${payload.timeZone})`}${payload.location?`\nLocation: ${payload.location}`:''}${payload.description?`\n\nDescription:\n${payload.description}`:''}`;
+ if(payload.kind==='task')return `Task: ${payload.title}\nGoogle Tasks list ID: ${payload.taskListId}\nDue: ${payload.due||'No due date'}${payload.notes?`\n\nNotes:\n${payload.notes}`:''}`;
+ return `Notion page ID: ${payload.pageId}\n\nText to append:\n${payload.text}`;
+}
+function actionKindLabel(payload:ActionPayload){return payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='task'?'Google Task':'Notion update';}
+function actionTargetLine(target:TelegramActionTarget){
+ const provider=target.type==='page'?'notion':target.url.includes('calendar.google.com')?'calendar':target.url.includes('tasks.google.com')?'tasks':'gmail';
+ const url=safeProviderUrl(target.url,provider);
+ return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}\nID: ${target.id}${url?`\n${url}`:''}`;
+}
+async function makeActionChallenge(owner:string,action:ActionRecord,target:TelegramActionTarget,chatId:string,userId:string,messageId:number,kind:TelegramActionChallenge['kind']){
+ await db().prepare("DELETE FROM keys WHERE key LIKE ? AND json_valid(value) AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)<=?").bind(challengePrefix+'%',Date.now()).run();
+ const challengeId=Array.from(crypto.getRandomValues(new Uint8Array(24)),byte=>byte.toString(16).padStart(2,'0')).join('');
+ const challenge:TelegramActionChallenge={kind,owner,actionId:action.id,revision:action.revision,payloadHash:await actionHash(action.payload),targetHash:await actionHash(target),chatId,userId,messageId,expiresAt:Date.now()+actionChallengeLifetimeMs};
+ const value=JSON.stringify(challenge),stored=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(challengePrefix+challengeId,value,Date.now()).run();
+ if(!stored.meta.changes)throw new HttpError(503,'A Telegram review could not be prepared.');
+ return {callbackData:`oa:${challengeId}`,value};
+}
+async function sendActionText(token:string,chatId:string,text:string){
+ const parts=splitTelegram({text,entities:[]});let last:Data|null=null,sent=0;
+ for(const part of parts){try{last=await call(token,'sendMessage',{chat_id:chatId,text:part.text,entities:[],link_preview_options:{is_disabled:true}}) as Data;sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
+ if(!last||!Number.isSafeInteger(last.message_id))throw new TelegramDeliveryError(true);
+ return Number(last.message_id);
+}
+async function attachActionButton(token:string,chatId:string,messageId:number,callbackData:string,label:string){
+ await call(token,'editMessageReplyMarkup',{chat_id:chatId,message_id:messageId,reply_markup:{inline_keyboard:[[{text:label,callback_data:callbackData}]]}});
+}
+async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string){
+ let action:ActionRecord;
+ try{action=await ownerActions().get(owner,actionId);}catch{await sendActionText(token,chatId,'An action draft was prepared, but it is no longer available. Open Oron to review the current action.');return;}
+ const handoff=safeSiteReviewUrl(action.id);
+ if(actionPayloadSize(action.payload)>10000){await sendActionText(token,chatId,`This action is too long to review in Telegram. Open Oron to review it: ${handoff||'Open Oron and choose Action review.'}`);return;}
+ if(action.status!=='draft'){await sendActionText(token,chatId,`This ${actionKindLabel(action.payload)} is no longer a draft. Check its current status in Oron${handoff?`: ${handoff}`:'.'}`);return;}
+ try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't verify the destination for this ${actionKindLabel(action.payload).toLowerCase()}. Open Oron to review it${handoff?`: ${handoff}`:'.'}`);return;}
+ const target=action.target;
+ if(!target){await sendActionText(token,chatId,'The destination could not be verified. Open Oron to review this action.');return;}
+ const text=`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}\n\nThis changes the connected account or destination only after you choose Approve & run.`;
+ const messageId=await sendActionText(token,chatId,text);
+ const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
+ await attachActionButton(token,chatId,messageId,challenge.callbackData,'Approve & run');
+}
+function callbackUpdate(update:Data){
+ const query=update.callback_query;
+ if(!query||typeof query.id!=='string'||!Number.isSafeInteger(query.from?.id)||query.from?.is_bot||!Number.isSafeInteger(query.message?.message_id)||!Number.isSafeInteger(query.message?.chat?.id)||query.message?.chat?.type!=='private'||typeof query.data!=='string'||!actionCallbackPattern.test(query.data))return null;
+ return query as Data;
+}
+async function answerActionCallback(token:string,queryId:string,text:string){
+ try{await call(token,'answerCallbackQuery',{callback_query_id:queryId,text,show_alert:false});}catch{/* Callback acknowledgement does not authorize or repeat an action. */}
+}
+function targetFor(action:ActionRecord){return action.target||action.approval?.target||null;}
+function outcomeText(action:ActionRecord){
+ const receipt=action.receipt;
+ if(action.status==='succeeded'&&receipt?.verified){
+  const url=safeProviderUrl(receipt.url,receipt.provider);
+  const providerId=receipt.externalId.replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,300),detail=receipt.detail.replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,500);
+  return `Verified ${actionKindLabel(action.payload).toLowerCase()}\n${receipt.provider} ID: ${providerId}\n${detail}\nVerified at: ${new Date(action.updatedAt).toISOString()}${url?`\nResult: ${url}`:''}`;
+ }
+ if(action.status==='executing'||action.status==='unknown')return `${actionKindLabel(action.payload)} outcome is not verified yet. Check status; this action will not be sent again.`;
+ if(action.status==='failed')return `The provider rejected this ${actionKindLabel(action.payload).toLowerCase()}. Review the connection and prepare a fresh action if needed.`;
+ if(action.status==='cancelled')return 'This action was cancelled before it ran.';
+ if(action.status==='succeeded')return 'The provider result is not verified. Check the saved action in Oron before relying on it.';
+ return 'This review is no longer current. Ask Oron to prepare a fresh review.';
+}
+async function sendActionOutcome(owner:string,action:ActionRecord,chatId:string,userId:string,token:string){
+ const text=outcomeText(action),messageId=await sendActionText(token,chatId,text);
+ if(action.status!=='unknown'&&action.status!=='executing')return;
+ const target=targetFor(action);if(!target)return;
+ const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'reconcile');
+ await attachActionButton(token,chatId,messageId,challenge.callbackData,'Check status');
+}
+async function processActionCallback(owner:string,token:string,query:Data,claimId:string,updateId:number,onDeliveryStart:()=>void){
+ const settingsNow=await settings(owner),chatId=String(query.message.chat.id),userId=String(query.from.id),messageId=Number(query.message.message_id);
+ if(chatId!==settingsNow.telegramChatId||userId!==settingsNow.telegramUserId){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ const match=String(query.data).match(actionCallbackPattern);if(!match){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ const challengeKey=challengePrefix+match[1],raw=await keyGet(challengeKey);
+ if(!raw){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ let parsed:unknown;
+ try{parsed=JSON.parse(raw) as unknown;}catch{await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ if(typeof parsed!=='object'||parsed===null||Array.isArray(parsed)){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ const challenge=parsed as TelegramActionChallenge;
+ const invalid=!['confirm','reconcile'].includes(challenge.kind)||typeof challenge.actionId!=='string'||!challenge.actionId||challenge.owner!==owner||challenge.chatId!==chatId||challenge.userId!==userId||challenge.messageId!==messageId||!Number.isSafeInteger(challenge.revision)||!Number.isFinite(challenge.expiresAt)||challenge.expiresAt<=Date.now()||! /^[a-f0-9]{64}$/.test(challenge.payloadHash)||! /^[a-f0-9]{64}$/.test(challenge.targetHash);
+ if(invalid){await answerActionCallback(token,query.id,'This review expired or changed. Ask Oron to prepare a fresh one.');return 'done' as const;}
+ let action:ActionRecord;
+ try{action=await ownerActions().get(owner,challenge.actionId);}catch{await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ const target=targetFor(action),payloadMatches=action.revision===challenge.revision&&await actionHash(action.payload)===challenge.payloadHash,targetMatches=target?await actionHash(target)===challenge.targetHash:false,exact=payloadMatches&&targetMatches;
+ const stateMatches=challenge.kind==='confirm'?action.status==='draft':action.status==='unknown'||action.status==='executing';
+ if(!exact||!stateMatches){await answerActionCallback(token,query.id,'This review expired or changed. Ask Oron to prepare a fresh one.');return 'done' as const;}
+ const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(challengeKey,raw).run();
+ if(!consumed.meta.changes){await answerActionCallback(token,query.id,'This review was already used. Check the action status in Oron.');return 'done' as const;}
+ const started=await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(`action ${challenge.kind}: ${challenge.actionId}`,'sending',Date.now(),updateId,'processing',claimId).run();
+ if(!started.meta.changes){await answerActionCallback(token,query.id,'This review could not be started. Prepare a fresh review in Oron.');return 'done' as const;}
+ onDeliveryStart();
+ await answerActionCallback(token,query.id,challenge.kind==='confirm'?'Running once…':'Checking status…');
+ let updated:ActionRecord;
+ try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
+ catch{
+  try{updated=await ownerActions().get(owner,action.id);}catch{await sendActionText(token,chatId,'I could not confirm the saved result. Check the action in Oron before taking any further action.');return 'sending' as const;}
+  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){await sendActionText(token,chatId,'This review changed before it ran. Ask Oron to prepare a fresh review.');return 'sending' as const;}
+ }
+ await sendActionOutcome(owner,updated,chatId,userId,token);
+ return 'sending' as const;
+}
 export async function ensureDeliveryReady(owner:string){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');
  const token=await resolveToken(owner,s);await call(token,'getMe');return true;
 }
 type HandleUpdateOptions={waitUntil?:(promise:Promise<unknown>)=>void};
 class TelegramTurnState extends Error {busy:boolean;constructor(busy:boolean){super(busy?'Conversation busy.':'Turn outcome unavailable.');this.busy=busy;}}
-function telegramTurnReply(outcome:TurnOutcome<{reply:unknown}>){
- if(outcome.kind==='completed')return outcome.result.reply;
- if(outcome.kind==='replayed')return outcome.receipt.reply;
+function telegramTurnReply(outcome:TurnOutcome<{reply:unknown;actionIds?:string[];userId?:string}>):{reply:unknown;actionIds?:string[];userId?:string}{
+ if(outcome.kind==='completed')return {reply:outcome.result.reply,actionIds:outcome.result.actionIds,userId:outcome.result.userId};
+ if(outcome.kind==='replayed')return {reply:outcome.receipt.reply,actionIds:outcome.receipt.actionIds,userId:outcome.receipt.userMessageId};
  if(outcome.kind==='queued'||outcome.kind==='pending')throw new TelegramTurnState(true);
  // A cancelled (deleted chat) or expired queue position is terminal: never re-run or reorder it.
  if(outcome.kind==='failed')throw outcome.errorCode==='queue_expired'||outcome.errorCode==='conversation_deleted'?new TelegramTurnState(false):new HttpError(503,'The earlier attempt did not complete.');
@@ -147,8 +274,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  const receivedAt=monotonicNow();
  if(!isTelegramUpdate(update))return;
  const owner=await keyGet('owner');if(!owner)return;
- const message=update.message;
- if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
+ const message=update.message,callback=callbackUpdate(update);
+ if(!callback&&(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string'))return;
  let receiveMs=0,claimMs=0,askMs=0,sendMs=0,deliveredAt:number|undefined,deliveredReply=false;
  await enqueueUpdate(update);
  receiveMs=elapsedMs(receivedAt,monotonicNow());
@@ -156,11 +283,13 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  const claimStarted=monotonicNow();
  const claim=await db().prepare('UPDATE telegram_updates SET status=?,reply=?,attempts=attempts+1,updated_at=? WHERE id=? AND attempts<3 AND (status=? OR (status=? AND updated_at<?))').bind('processing',claimId,Date.now(),update.update_id,'pending','processing',Date.now()-180000).run();if(!claim.meta.changes)return;
  claimMs=elapsedMs(claimStarted,monotonicNow());
- let deliveryStarted=false;
+ let deliveryStarted=false,actionCallbackStarted=false,replyDelivered=false;
  const beginDelivery=async(reply:string)=>!!(await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(reply,'sending',Date.now(),update.update_id,'processing',claimId).run()).meta.changes;
  try{
   const s=await settings(owner);const token=await resolveToken(owner,s);
-  if(message.text.startsWith('/start ')){
+  if(callback){
+   await processActionCallback(owner,token,callback,claimId,update.update_id,()=>{deliveryStarted=true;actionCallbackStarted=true;});
+  }else if(message.text.startsWith('/start ')){
    const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;
   if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
     const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind('telegram-link',raw).run();
@@ -168,16 +297,18 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    if(message.text==='/start'||message.text==='/help'){if(!await beginDelivery('help response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ask anything, send /brief, or open Oron to edit memory and review drafts. Shopping is scouting only.'});}
-   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askOptions=options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{};const askStarted=monotonicNow();
+   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
+    // Completed and replayed outcomes both carry the original user-message ID, so
+    // deferred memory learning is released exactly once, after confirmed delivery.
     const conversation=await conversationStore(db()).defaultConversation(owner);
     const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions)));
-    const reply=telegramTurnReply(outcome);askMs=elapsedMs(askStarted,monotonicNow());
+    const {reply,actionIds=[],userId}=telegramTurnReply(outcome);askMs=elapsedMs(askStarted,monotonicNow());
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    const sendStarted=monotonicNow();await sendReply(owner,reply);sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}
+    const sendStarted=monotonicNow();await sendReply(owner,reply);replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token);sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){
@@ -191,7 +322,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    await db().prepare(`UPDATE telegram_updates SET status=?,attempts=${error.busy?'MAX(attempts-1,0)':'attempts'},updated_at=? WHERE id=? AND status=? AND reply=?`).bind(error.busy?'pending':'failed',Date.now(),update.update_id,'processing',claimId).run();
   }
   else if(deliveryStarted){
-   const uncertain=!(error instanceof TelegramDeliveryError)||error.uncertain;
+   const uncertain=actionCallbackStarted||replyDelivered||!(error instanceof TelegramDeliveryError)||error.uncertain;
    const current=await db().prepare('SELECT attempts FROM telegram_updates WHERE id=? AND status=?').bind(update.update_id,'sending').first<{attempts:number}>();
    const nextStatus=uncertain?'uncertain':(current?.attempts||0)>=3?'failed':'pending';
    await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=? AND status=?').bind(nextStatus,Date.now(),update.update_id,'sending').run();
@@ -208,7 +339,7 @@ export async function pollBot(owner:string){
  const leaseKey=`telegram-poll-lease:${owner}`;const now=Date.now();const prior=await keyGet(leaseKey);const lease=prior?JSON.parse(prior) as {until:number}:null;if(lease&&lease.until>now)return {processed:0,busy:true};
  const next=JSON.stringify({until:now+30000});const claim=prior?await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(next,now,leaseKey,prior).run():await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(leaseKey,next,now).run();if(!claim.meta.changes)return {processed:0,busy:true};
  try{
-  const offsetKey=`telegram-offset:${owner}`;const offset=Number(await keyGet(offsetKey)||'0');const updates=await call(token,'getUpdates',{offset,limit:20,timeout:0,allowed_updates:['message']}) as Data[];let accepted=0;
+  const offsetKey=`telegram-offset:${owner}`;const offset=Number(await keyGet(offsetKey)||'0');const updates=await call(token,'getUpdates',{offset,limit:20,timeout:0,allowed_updates:['message','callback_query']}) as Data[];let accepted=0;
   for(const update of updates){await enqueueUpdate(update);accepted++;}
   if(updates.length)await keySet(offsetKey,String(updates[updates.length-1].update_id+1));
   const drained=await drainTelegram();return {processed:drained.processed,received:updates.length,accepted};
@@ -219,7 +350,7 @@ export async function registerWebhook(owner:string){
  const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
  if(secret.length<16)throw new HttpError(503,'Instant Telegram replies need a stronger relay secret.');
  const token=await resolveToken(owner);
- await call(token,'setWebhook',{url:webhookUrl,secret_token:secret,allowed_updates:['message'],max_connections:1});
+ await call(token,'setWebhook',{url:webhookUrl,secret_token:secret,allowed_updates:['message','callback_query'],max_connections:1});
  const info=await call(token,'getWebhookInfo') as Data;
  const status=webhookSummary(info,webhookUrl);
  if(!status.active)throw new HttpError(502,'Telegram did not confirm the instant-reply relay.');
@@ -238,10 +369,16 @@ export async function webhookStatus(owner:string){
 
 export async function enqueueUpdate(update:unknown){
  if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
- const message=update.message;if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
+ const callback=callbackUpdate(update),message=update.message;
  const owner=await keyGet('owner');if(!owner)return;
- const cfg=await settings(owner);const linked=String(message.chat.id)===cfg.telegramChatId&&String(message.from.id)===cfg.telegramUserId;
- if(!linked){const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;if(!message.text.startsWith('/start ')||!link||link.expiresAt<=Date.now()||!constantTimeEqual(message.text.slice(7).trim(),link.code))return;}
+ const cfg=await settings(owner);
+ if(callback){
+  if(String(callback.message.chat.id)!==cfg.telegramChatId||String(callback.from.id)!==cfg.telegramUserId)return;
+  await db().prepare('INSERT OR IGNORE INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(update.update_id,'pending',JSON.stringify(update),Date.now()).run();return;
+ }
+ if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
+ const isLinked=String(message.chat.id)===cfg.telegramChatId&&String(message.from.id)===cfg.telegramUserId;
+ if(!isLinked){const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;if(!message.text.startsWith('/start ')||!link||link.expiresAt<=Date.now()||!constantTimeEqual(message.text.slice(7).trim(),link.code))return;}
  await db().prepare('INSERT OR IGNORE INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(update.update_id,'pending',JSON.stringify(update),Date.now()).run();
 }
 export async function drainTelegram(){
