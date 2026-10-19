@@ -176,12 +176,36 @@ function subjectRetry(query:string,anchor:string,question:string){
  return value;
 }
 
+function fallbackTerms(clause:string,excludeTerms:string[]){
+ return knowledgeQueryTerms(clause).filter(term=>!excludeTerms.includes(term)&&!FALLBACK_FILLER.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
+}
+
+function literalTopicQuery(question:string,excludeTerms:string[]=[]){
+ // Keep this optimization to two narrow newsletter questions whose full grammar
+ // is supported. Any extra clause (sender, subject, date, folder, exclusion,
+ // relative time, or otherwise) stays on the planner path with all its context.
+ const questionEnd=question.indexOf('?');
+ if(questionEnd<0)return null;
+ const factualQuestion=question.slice(0,questionEnd+1).trim();
+ if(/\b(?:not|without|exclude|excluding|except|other than)\b/i.test(factualQuestion))return null;
+ const format=/^\s*(?:under\s+\d{1,3}\s+words(?:;\s*include\s+the\s+exact\s+(?:email\s+)?source)?|keep\s+it\s+brief)\.?\s*$/i;
+ const trailing=question.slice(questionEnd+1);
+ if(trailing.trim()&&!format.test(trailing))return null;
+ const match=/^\s*in\s+my\s+(?:newest|latest)\s+([\p{L}\p{N}&'’-]+(?:\s+[\p{L}\p{N}&'’-]+)*)\s+digest,\s*(?:(?:who\s+authored\s+(?:the\s+)?story\s+about\s+([\p{L}\p{N}][\p{L}\p{N}\s&'’-]*?),\s+and\s+what\s+publication\s+is\s+shown\s+beneath\s+(?:their|his|her)\s+name)|(what\s+does\s+(?:the\s+)?email\s+say\s+about\s+([\p{L}\p{N}][\p{L}\p{N}\s&'’-]*?),\s+and\s+who\s+sent\s+it))\?\s*$/iu.exec(factualQuestion);
+ if(!match)return null;
+ const topic=match[2]||match[3]||'';
+ // Keep temporal and subject language inside the topic on the planner path too.
+ if(/\b(?:since|until|this|next|last|week|month|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|subject|january|february|march|april|may|june|july|august|september|october|november|december)\b/i.test(topic))return null;
+ const fastPathFiller=new Set([...FALLBACK_FILLER,'newest','latest','digest','say','says']);
+ const terms=knowledgeQueryTerms(`${match[1]} ${topic}`).filter(term=>!excludeTerms.includes(term)&&!fastPathFiller.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
+ if(terms.length<2)return null;
+ return validQuery([terms.join(' '),dateRange(question)].filter(Boolean).join(' '),question);
+}
+
 function fallbackQuery(question:string,excludeTerms:string[]=[]){
- // Keep the first sentence: later sentences usually specify response format,
- // rather than evidence to retrieve ("under 50 words", "cite the email").
- const evidenceClause=(question.split(/[.!?](?:\s|$)/,1)[0]||question)
+ const retrievalClause=(question.split(/[.!?](?:\s|$)/,1)[0]||question)
   .replace(/^\s*(?:are you able to|can you|could you)\s+(?:access|check)\s+(?:my\s+)?(?:(?:recent|connected)\s+)?(?:e-?mails?|gmail|inbox)\b/i,'');
- const terms=knowledgeQueryTerms(evidenceClause).filter(term=>!excludeTerms.includes(term)&&!FALLBACK_FILLER.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
+ const terms=fallbackTerms(retrievalClause,excludeTerms);
  if(!terms.length)return null;
  const scope=allowsSpamOrTrash(question)?'in:anywhere ':'';
  return validQuery([scope.trim(),terms.join(' '),dateRange(question)].filter(Boolean).join(' '),question);
@@ -278,10 +302,11 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  const explicitQuery=options.query!==undefined;
  const excluded=(options.excludeTerms||[]).filter(term=>typeof term==='string'&&/^[a-z0-9][a-z0-9-]{1,39}$/i.test(term)).slice(0,8).map(term=>term.toLowerCase());
  const subjectQuery=!exactRead&&!explicitQuery?literalSubjectQuery(question,excluded):null;
+ const topicQuery=!exactRead&&!explicitQuery&&!subjectQuery?literalTopicQuery(question,excluded):null;
  // Attach rejection handling immediately: token failure can return before the
  // overlapping planner finishes. The planner sees only the user's question.
  const plan=()=>measured('gmail_planner',()=>deadline(Promise.resolve().then(()=>(options.planner??modelQueries)(question)),SEARCH_TIMEOUT_MS-(now()-started))).catch(()=>[] as string[]);
- const pendingPlan=!exactRead&&!explicitQuery&&!subjectQuery?plan():null;
+ const pendingPlan=!exactRead&&!explicitQuery&&!subjectQuery&&!topicQuery?plan():null;
  let token:string;
  try{token=await measured('gmail_token',()=>deadline((options.getToken??googleToken)(owner),SEARCH_TIMEOUT_MS-(now()-started)));}catch(error){
   if(error instanceof HttpError&&(error.status===401||error.status===409))throw new HttpError(409,'Gmail access changed or was revoked. Reconnect Google and try again.');
@@ -291,7 +316,7 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  if(!afterToken||afterToken.provider!=='gmail'||!isSourceEligible(afterToken)||Number(afterToken.revision||0)!==Number(anchor.revision||0))throw new HttpError(409,'Gmail source changed or access was revoked. Ask again using the current sources.');
  const connection=await connectionState(owner);
  if(!connection.guard.value)return unavailable(sourceId,'Gmail is not connected. Reconnect Google and try again.');
- const planned=exactRead||subjectQuery?[]:options.query?[options.query]:await pendingPlan!;
+ const planned=exactRead||subjectQuery||topicQuery?[]:options.query?[options.query]:await pendingPlan!;
  if(now()-started>=SEARCH_TIMEOUT_MS)return unavailable(sourceId,'Gmail search timed out. Try again shortly.');
  const afterPlan=await get(owner,'source',sourceId);
  if(!afterPlan||afterPlan.provider!=='gmail'||!isSourceEligible(afterPlan)||Number(afterPlan.revision||0)!==Number(anchor.revision||0))throw new HttpError(409,'Gmail source changed or access was revoked. Ask again using the current sources.');
@@ -300,7 +325,7 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  const fallback=explicitQuery?null:fallbackQuery(question,excluded);
  // A planner result gets one precise attempt. If it misses, a deterministic
  // lexical/date query gets the only fallback attempt; neither widens a hit.
- const queries=subjectQuery?[subjectQuery.query]:[...new Set([preferred??fallback,...(!explicitQuery&&preferred&&fallback&&preferred!==fallback?[fallback]:[])].filter((query):query is string=>Boolean(query)))].slice(0,MAX_QUERIES).map(query=>excluded.length?query+' '+excluded.map(term=>'-'+term).join(' '):query);
+ const queries=(subjectQuery?[subjectQuery.query]:topicQuery?[topicQuery]:[...new Set([preferred??fallback,...(!explicitQuery&&preferred&&fallback&&preferred!==fallback?[fallback]:[])].filter((query):query is string=>Boolean(query)))].slice(0,MAX_QUERIES)).map(query=>excluded.length?query+' '+excluded.map(term=>'-'+term).join(' '):query);
  if(!exactRead&&!queries.length)return {status:'skipped',documents:[],sourceId,coverage:'Tell Oron a sender, subject, date, or topic to search your full Gmail history.'};
  const abort=new AbortController();
  const providerFetcher:typeof fetch=(async(input:RequestInfo|URL,init:RequestInit={})=>{

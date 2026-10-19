@@ -87,6 +87,82 @@ test('uses a topic-and-date fallback after an empty planner result or wrong vali
  assert.deepEqual(eventQueries,['flight confirmation']);
 });
 
+test('topic searches do not require newsletter labels or answer wording to match the message',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ const cases=[
+  {
+   question:'In my newest Medium digest, who authored the story about tabular foundation models, and what publication is shown beneath their name? Under 35 words; include the exact email source.',
+   query:'medium tabular foundation models',
+   message:gmail('1a1513e84c0cf3dd','Are Tabular Foundation Models Ready to Replace Gradient Boosting Models? | Hamza Boulahia in Towards AI','Hamza Boulahia\nTowards AI'),
+   from:'Medium Daily Digest <digest@medium.example>',
+  },
+  {
+   question:'In my latest Acme digest, what does the email say about Project Cedar, and who sent it? Keep it brief.',
+   query:'acme project cedar',
+   message:gmail('cedar','Project Cedar rollout notes','Alice sent the rollout notes.'),
+   from:'Acme Daily Digest <digest@acme.example>',
+  },
+ ];
+ for(const item of cases){
+  const queries:string[]=[];let plans=0;
+  item.message.metadata.from=item.from;
+  const result=await searchGmailHistory('owner',item.question,[source],{planner:async()=>{plans++;return [];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return query===item.query?[item.message]:[];}})});
+  assert.deepEqual(queries,[item.query],item.question);
+  assert.equal(plans,0,item.question);
+  const searchable=`${item.message.title} ${item.message.metadata.from} ${item.message.content}`.toLocaleLowerCase();
+  for(const term of item.query.split(' '))assert.match(searchable,new RegExp(`(?:^|[^\\p{L}\\p{N}])${term}(?=$|[^\\p{L}\\p{N}])`,'u'),`query term ${term} must match the fixture's subject, sender, or body`);
+  assert.deepEqual(result.documents.map(document=>document.id),[`gmail:${item.message.metadata.messageId}`],item.question);
+ }
+ const missQueries:string[]=[];let missPlans=0;
+ const miss=await searchGmailHistory('owner',cases[0].question,[source],{planner:async()=>{missPlans++;return ['from:invented@example.test tabular foundation models'];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{missQueries.push(query);return [];}})});
+ assert.deepEqual(missQueries,['medium tabular foundation models']);assert.equal(missPlans,0);assert.deepEqual(miss.documents,[],'a latest-digest request with no match must not invent a sender or source');
+});
+
+test('newsletter optimization leaves relative dates and subject conditions to the planner',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ const cases=[
+  ['In my newest Medium digest this week, who authored the story about tabular foundation models, and what publication is shown beneath their name? Under 35 words; include the exact email source.','medium tabular foundation models newer_than:7d'],
+  ['In my newest Medium digest, who authored the story about tabular foundation models since Monday, and what publication is shown beneath their name? Under 35 words; include the exact email source.','medium tabular foundation models after:2026/10/18'],
+  ['In my newest Medium digest, what subject mentions tabular foundation models, and who authored it? Under 35 words; include the exact email source.','subject:tabular foundation models medium'],
+ ] as const;
+ for(const [question,plannedQuery] of cases){
+  let plans=0;const queries:string[]=[];
+  const result=await searchGmailHistory('owner',question,[source],{planner:async()=>{plans++;return [plannedQuery];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return query===plannedQuery?[gmail('constrained','Matching subject','Evidence')]:[];}})});
+  assert.equal(plans,1,question);assert.deepEqual(queries,[plannedQuery],question);assert.equal(result.documents[0].id,'gmail:constrained',question);
+ }
+});
+
+test('newsletter optimization leaves negative terms in either topic or digest label to the planner',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ const cases=[
+  ['In my newest Medium digest, who authored the story about Project Cedar not Project Oak, and what publication is shown beneath their name? Under 35 words; include the exact email source.','medium project cedar -project oak'],
+  ['In my newest excluding Medium digest, who authored the story about Project Cedar, and what publication is shown beneath their name? Under 35 words; include the exact email source.','-medium project cedar'],
+ ] as const;
+ for(const [question,plannedQuery] of cases){
+  let plans=0;const queries:string[]=[];
+  const result=await searchGmailHistory('owner',question,[source],{planner:async()=>{plans++;return [plannedQuery];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return query===plannedQuery?[gmail('negative','Project Cedar','Evidence')]:[];}})});
+  assert.equal(plans,1,question);assert.deepEqual(queries,[plannedQuery],question);assert.equal(result.documents[0].id,'gmail:negative',question);
+ }
+});
+
+test('topic fast path yields to explicit Gmail constraints so the planner query is preserved',async t=>{
+ const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();
+ const cases=[
+  ['Find my email about Project Oak and who sent it from Alice','from:(alice@example.test) project oak'],
+  ['Find my email about Project Oak and what was the subject "Project Oak Launch"?','subject:"Project Oak Launch" project oak'],
+  ['Find my email about Project Oak and what was in my inbox?','in:inbox project oak'],
+  ['Find my email about Project Oak and who sent it last week?','newer_than:7d project oak'],
+  ['Find my email about Project Oak and what was in spam?','in:anywhere project oak'],
+  ['Find my email about Project Oak and what was not included?','project oak -excluded'],
+ ] as const;
+ for(const [question,plannedQuery] of cases){
+  const queries:string[]=[];let plans=0;
+  const result=await searchGmailHistory('owner',question,[source],{planner:async()=>{plans++;return [plannedQuery];},getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return query===plannedQuery?[gmail('constrained','Project Oak','Constrained result')]:[];}})});
+  assert.equal(plans,1,question);assert.deepEqual(queries,[plannedQuery],question);
+  assert.equal(result.documents[0].id,'gmail:constrained',question);
+ }
+});
+
 test('conversational event lookup falls back to the event topic without using its date as a mail date',async t=>{
  const {insert,configure}=fixture(t);insert(source.id,'source',source);configure();const queries:string[]=[];
  const result=await searchGmailHistory('owner','Are you able to access my recent email for the Real-Time Video Agents Hack on 17 October 2026?',[source],{planner:async()=>['subject:overly-specific'],getToken:async()=> 'token',createClient:()=>({listGmail:async(query:string)=>{queries.push(query);return query==='real time video agents hack'?[gmail('event-details','Real-Time Video Agents Hack (Oct 17) - Location & Details','Preparation requirements')]:[];}})});

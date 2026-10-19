@@ -33,6 +33,33 @@ const tailExcerpt = buildKnowledgeContext([tailRecord], "What is the decisive mi
 assert.ok(tailExcerpt.includes("Decisive blocker"));
 assert.ok(tailExcerpt.length <= 180);
 
+// Common terms at the beginning/end must not hide the complete middle topic.
+const clusteredNote = {
+  id: "clustered",
+  content: "General network background.\n".repeat(30)
+    + "Temporal convolutional network\n"
+    + "A detailed explanation of the method and its constraints.\n".repeat(35)
+    + "The four uses are queue draining, trace sampling, cache warming, and schema checks.\n"
+    + "General network examples and glossary notes.\n".repeat(500)
+    + "Temporal and convolutional network glossary.\n",
+};
+const clusteredExcerpt = buildKnowledgeContext([clusteredNote], "What four uses does my temporal convolutional network note list?", 6_000)[0].content;
+for (const fact of ["queue draining", "trace sampling", "cache warming", "schema checks"]) assert.ok(clusteredExcerpt.includes(fact), `the complete topic passage retains ${fact}`);
+assert.ok(clusteredExcerpt.length <= 6_000);
+
+const separated = { id: "separated", content: "Alpha deployment uses the blue region.\n" + "Unrelated context.\n".repeat(1_000) + "Omega rollback uses the violet region." };
+const separatedExcerpt = buildKnowledgeContext([separated], "Where are Alpha deployment and Omega rollback?", 600)[0].content;
+assert.ok(separatedExcerpt.includes("Alpha deployment uses the blue region"));
+assert.ok(separatedExcerpt.includes("Omega rollback uses the violet region"));
+assert.ok(separatedExcerpt.length <= 600);
+
+const scatteredTerms = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
+const scattered = { id: "scattered", content: scatteredTerms.map(term => `${term} checkpoint.\n${"unrelated filler ".repeat(90)}`).join("\n") };
+const scatteredExcerpt = buildKnowledgeContext([scattered], scatteredTerms.join(" "), 600)[0].content;
+assert.ok(scatteredExcerpt.includes("alpha checkpoint"));
+assert.ok(scatteredExcerpt.includes("hotel checkpoint"), "a dense primary passage must not remove late evidence from the remaining coverage");
+assert.ok(scatteredExcerpt.length <= 600);
+
 const sourceContext = buildKnowledgeContext(Array.from({ length: CHAT_CONTEXT_LIMITS.sources.maxRecords }, (_, index) => ({ id: `s-${index}`, content: "source evidence ".repeat(1_000) })), "source evidence", CHAT_CONTEXT_LIMITS.sources.maxCharsPerRecord);
 const memoryContext = buildKnowledgeContext(Array.from({ length: CHAT_CONTEXT_LIMITS.memories.maxRecords }, (_, index) => ({ id: `m-${index}`, content: "memory evidence ".repeat(1_000) })), "memory evidence", CHAT_CONTEXT_LIMITS.memories.maxCharsPerRecord);
 const wikiContext = buildKnowledgeContext(Array.from({ length: CHAT_CONTEXT_LIMITS.wiki.maxRecords }, (_, index) => ({ id: `w-${index}`, content: "wiki evidence ".repeat(1_000) })), "wiki evidence", CHAT_CONTEXT_LIMITS.wiki.maxCharsPerRecord);
