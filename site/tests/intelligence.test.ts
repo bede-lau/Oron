@@ -116,6 +116,25 @@ test('atomic wiki saves cannot resurrect sources revoked during compilation',asy
  assert.equal(await saveWikiProposals(database,'owner',[{...page,sourceRevisions:[{id:'s',revision:2}]}],[{id:'s',revision:2}]),true);
 });
 
+test('wiki save rechecks current and captured expiry in numeric and ISO forms',async t=>{
+ const {database,insert}=fixture(t);
+ const now=Date.now();
+ const expired=[now-60000,String(now-60000),new Date(now-60000).toISOString(),'invalid expiry'];
+ for(const [index,expiresAt] of expired.entries()){
+  const id=`expired-${index}`;insert(id,'source',{status:'ready',revision:1,expiresAt});
+  const page={id:`page-${index}`,title:'Expired proposal',content:'Captured claim',sourceIds:[id],reviewed:false};
+  assert.equal(await saveWikiProposals(database,'owner',[page],[{id,revision:1}]),false);
+ }
+ for(const [index,expiresAt] of [now+3600000,String(now+3600000),new Date(now+3600000).toISOString()].entries()){
+  const id=`future-${index}`;insert(id,'source',{status:'ready',revision:1,expiresAt});
+  const page={id:`future-page-${index}`,title:'Current proposal',content:'Captured claim',sourceIds:[id],reviewed:false};
+  assert.equal(await saveWikiProposals(database,'owner',[page],[{id,revision:1,expiresAt}]),true);
+  assert.equal(await saveWikiProposals(database,'owner',[{...page,id:`late-${index}`}],[{id,revision:1,expiresAt:new Date(now-60000).toISOString()}]),false,'An extended parent expiry cannot extend the original capture deadline');
+ }
+ insert('stale','source',{status:'stale',revision:1});
+ assert.equal(await saveWikiProposals(database,'owner',[{id:'stale-page',sourceIds:['stale']}],[{id:'stale',revision:1}]),false);
+});
+
 test('skill proposal and promotion cannot recreate derived records after concurrent forgetting',async t=>{
  const {database,insert,sqlite}=fixture(t);insert('s','source',{status:'ready',revision:1});const learning=learningStore(database);const outcome=await learning.recordOutcome('owner',{objective:'Draft',result:'corrected',observableResult:'Reviewed',sourceIds:['s']});
  let deletionKind='task-outcome';let armed=true;

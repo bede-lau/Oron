@@ -9,7 +9,7 @@ import { ConfirmProvider, useConfirm } from "./oron-ui";
 import { OronMark, OronAvatar } from "@/components/oron/marks";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Message as ChatMessage, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
-import { ActionLink } from "./oron-actions";
+import { ChatActionCard } from "./oron-chat-actions";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, AttachmentDescription } from "@/components/ui/attachment";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -454,6 +454,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
             onState={updateState}
             onError={setError}
             onNotice={setNotice}
+            onNavigate={navigate}
           />
         </div>}
         {visited.includes("sources") && <div className="workspace-view" hidden={page !== "sources"}>
@@ -1098,7 +1099,7 @@ function Chat({
             </BubbleContent>
           </Bubble>
           {item.role !== "user" && reply && <>
-            {item.actionIds?.map(id => <ActionLink actionId={id} key={id} />)}
+            {item.actionIds?.map(id => <ChatActionCard actionId={id} key={id} />)}
             <ExactSources sources={reply.sources || []} />
             <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
               {effectiveSelectedAnswer?.messageId === item.id && <span className="agent-answer-target">Selected text</span>}

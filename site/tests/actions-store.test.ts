@@ -40,6 +40,64 @@ function fixture(t: { after: (fn: () => void) => void }) {
 const email: ActionPayload = { kind: "email", to: "ada@example.test", subject: "Review", body: "Please review the proposal." };
 const receipt: ActionProviderReceipt = { provider: "gmail", externalId: "message-1", url: "https://mail.google.com/mail/u/0/#all/message-1", verified: true, detail: "Email sent and verified." };
 
+test('calendar lookup connection is checked atomically before keyed draft creation and reuse',async t=>{
+  const {database,sqlite,insert}=fixture(t);insert('calendar-chat','conversation',{title:'Calendar'});
+  const store=actionsStore(database,{connection:async()=>connection(),execute:async()=>receipt,reconcile:async()=>receipt});
+  const context={conversationId:'calendar-chat',idempotencyKey:'lookup-guard',lookupConnectionGuard:{field:'googleAccessToken' as const,value:'original-token'}};
+  await assert.rejects(store.create('owner',email,context),/Source context changed/);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+  sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(JSON.stringify({googleAccessToken:'original-token'}));
+  const created=await store.create('owner',email,context);
+  assert.ok(!JSON.stringify(created).includes('original-token'),'transient credentials must not be persisted');
+  sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(JSON.stringify({googleAccessToken:'different-account'}));
+  await assert.rejects(store.create('owner',email,context),/Source context changed/);
+});
+
+test('cancellation generation includes matching actions outside the capped recent-action list',async t=>{
+  const {database,insert}=fixture(t);insert('calendar-chat','conversation',{title:'Calendar'});
+  const store=actionsStore(database,{connection:async()=>connection(),execute:async()=>receipt,reconcile:async()=>receipt});
+  const first=await store.create('owner',email,{conversationId:'calendar-chat',idempotencyKey:'generation-0'});
+  await store.cancel('owner',first.id);
+  for(let i=0;i<105;i++)insert('other-'+i,'action',{payload:{...email,subject:'Other '+i},conversationId:'other-chat',status:'draft',revision:1},'owner',Date.now()+10000+i);
+  assert.equal((await store.list('owner')).some(action=>action.id===first.id),false);
+  assert.equal(await store.cancelledGeneration('owner','calendar-chat',email),1);
+  const unkeyed=await store.create('owner',email,{conversationId:'calendar-chat'});
+  await store.cancel('owner',unkeyed.id);
+  assert.equal(await store.cancelledGeneration('owner','calendar-chat',email),1,'an unrelated manual cancellation must not advance the keyed lineage');
+  const next=await store.create('owner',email,{conversationId:'calendar-chat',idempotencyKey:'generation-1'});
+  assert.notEqual(next.id,first.id);assert.equal(next.status,'draft');
+});
+
+test('cancellation generation remains bound to the initial payload after an edit',async t=>{
+  const {database,insert}=fixture(t);insert('calendar-chat','conversation',{title:'Calendar'});
+  const store=actionsStore(database,{connection:async()=>connection(),execute:async()=>receipt,reconcile:async()=>receipt});
+  const first=await store.create('owner',email,{conversationId:'calendar-chat',idempotencyKey:'generation-edit'});
+  const changedPayload={...email,subject:'Changed'};
+  const edited=await store.edit('owner',first.id,first.revision,changedPayload);
+  await store.cancel('owner',edited.id);
+
+  assert.equal(await store.cancelledGeneration('owner','calendar-chat',email),1);
+  assert.equal(await store.cancelledGeneration('owner','calendar-chat',changedPayload),0);
+});
+
+test('calendar lookup token guards block inspect and approval after the connected account changes',async t=>{
+  const {database,sqlite,insert}=fixture(t);insert('calendar-chat','conversation',{title:'Calendar'});
+  const calendarConnection=async()=>({...connection(),target:{id:'calendar-account',title:'Calendar account',url:'https://calendar.google.com/calendar/u/0/r',type:'account' as const}});
+  const store=actionsStore(database,{connection:calendarConnection,execute:async()=>receipt,reconcile:async()=>receipt});
+  const settings=(token:string)=>JSON.stringify({actionConnectionRevision:'1',googleAccessToken:token});
+  sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(settings('lookup-token-a'));
+  const guard={field:'googleAccessToken' as const,value:'lookup-token-a'};
+  const context={conversationId:'calendar-chat',lookupConnectionGuard:guard};
+  const inspectDraft=await store.create('owner',email,{...context,idempotencyKey:'inspect-account'});
+  const approveDraft=await store.create('owner',email,{...context,idempotencyKey:'approve-account'});
+  assert.equal(JSON.stringify(inspectDraft).includes('lookup-token-a'),false);
+
+  const inspected=await store.inspect('owner',approveDraft.id,approveDraft.revision);
+  sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(settings('lookup-token-b'));
+  await assert.rejects(store.inspect('owner',inspectDraft.id,inspectDraft.revision),error=>error instanceof ActionError&&error.status===409);
+  await assert.rejects(store.approve('owner',approveDraft.id,inspected.revision),error=>error instanceof ActionError&&error.status===409);
+});
+
 function connection(): ActionConnection {
   return { fingerprint: "owner-google-connection-v1", guards: [{ path: "$.actionConnectionRevision", value: "1" }] };
 }
@@ -73,6 +131,55 @@ test("actions require a current exact approval and enforce owner isolation", asy
   await assert.rejects(store.execute("owner", action.id, action.revision), /changed/);
   await assert.rejects(store.execute("other", action.id, approved.revision), /not found/);
   assert.equal(sends, 0);
+});
+
+test("concurrent keyed creates for the same conversation and payload reuse one draft", async t => {
+  const { database, sqlite } = fixture(t);
+  sqlite.prepare("INSERT INTO records VALUES (?,?,?,?,?,?)").run("conversation-1", "owner", "conversation", "{}", 1, 1);
+  const store = actionsStore(database, dependencies());
+  const context = { conversationId: "conversation-1", idempotencyKey: "a".repeat(64) };
+  const [first, retry] = await Promise.all([
+    store.create("owner", email, context),
+    store.create("owner", email, context),
+  ]);
+
+  assert.equal(first.id, retry.id);
+  assert.equal(first.status, "draft");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='action'").get()?.count, 1);
+  assert.equal((await store.list("owner")).length, 1);
+  assert.equal(first.id.includes(context.idempotencyKey), false);
+});
+
+test("different idempotency keys and unkeyed manual creates remain distinct", async t => {
+  const { database, sqlite } = fixture(t);
+  sqlite.prepare("INSERT INTO records VALUES (?,?,?,?,?,?)").run("conversation-1", "owner", "conversation", "{}", 1, 1);
+  const store = actionsStore(database, dependencies());
+  const first = await store.create("owner", email, { conversationId: "conversation-1", idempotencyKey: "key-one" });
+  const second = await store.create("owner", email, { conversationId: "conversation-1", idempotencyKey: "key-two" });
+  const manualOne = await store.create("owner", email, { conversationId: "conversation-1" });
+  const manualTwo = await store.create("owner", email, { conversationId: "conversation-1" });
+
+  assert.equal(new Set([first.id, second.id, manualOne.id, manualTwo.id]).size, 4);
+  assert.equal((await store.list("owner")).length, 4);
+  assert.equal("idempotencyKey" in manualOne, false);
+});
+
+test("keyed retries recheck provenance and never recreate a cancelled action", async t => {
+  const { database, insert, sqlite } = fixture(t);
+  sqlite.prepare("INSERT INTO records VALUES (?,?,?,?,?,?)").run("conversation-1", "owner", "conversation", "{}", 1, 1);
+  insert("source", "source", { status: "ready", accessStatus: "available", revision: 1 });
+  const store = actionsStore(database, dependencies());
+  const context = { conversationId: "conversation-1", idempotencyKey: "same-key", sourceRevisions: [{ id: "source", revision: 1 }] };
+  const draft = await store.create("owner", email, context);
+  sqlite.prepare("UPDATE records SET data=json_set(data, '$.status', 'revoked') WHERE kind='source' AND id='source'").run();
+
+  await assert.rejects(store.create("owner", email, context), /source context changed|fresh action draft/i);
+  await store.cancel("owner", draft.id);
+  // Even if the source is restored, a retry cannot turn the cancelled record
+  // back into an actionable draft.
+  sqlite.prepare("UPDATE records SET data=json_set(data, '$.status', 'ready', '$.accessStatus', 'available') WHERE kind='source' AND id='source'").run();
+  await assert.rejects(store.create("owner", email, context), /cancelled/i);
+  assert.equal((await store.get("owner", draft.id)).status, "cancelled");
 });
 
 test("editing or tampering with an approved action invalidates the approval", async t => {

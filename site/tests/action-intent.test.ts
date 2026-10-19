@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { requestsSupportedAction } from "../lib/oron/action-preparation.ts";
+import { type ActionTurn, findActionContinuation } from "../lib/oron/action-continuation.ts";
 
 test("email and linked-resource research language cannot create an external action draft", () => {
   const message = "From my Gmail, use email with subject ‘sent on 16 October’. Follow links for model IDs and cite the email config.";
@@ -36,3 +37,55 @@ test("imperative supported-action requests are recognized for review-only drafti
  test("email headers and search results are read outputs",()=>{assert.equal(requestsSupportedAction("Send the email headers from my Gmail."),false);assert.equal(requestsSupportedAction("Send email search results from Gmail."),false);});
 
  test("writing a summary is not an email draft",()=>{assert.equal(requestsSupportedAction("Write a concise summary of my latest email."),false);assert.equal(requestsSupportedAction("Prepare a summary of my calendar events."),false);});
+
+test("a calendar intent survives an intervening assistant reply and check follow-up",()=>{
+ const turns:ActionTurn[]=[
+  {role:'user',content:'Add this Eventbrite event link to my calendar.'},
+  {role:'assistant',content:{summary:'I could not identify the event. Could you share the exact time?'},completion:{status:'needs_input'}},
+ ];
+ assert.deepEqual(findActionContinuation(turns,'Can you check it?'),{
+  request:'Add this Eventbrite event link to my calendar.',kind:'check',sourceTurn:turns[0],
+ });
+});
+
+test("calendar status follows the saved action and does not trust assistant claims",()=>{
+ const turns:ActionTurn[]=[
+  {role:'user',content:'Add this event link to my calendar.'},
+  {role:'assistant',content:{summary:'Done, it was added.'},actionIntent:{request:'Add this event link to my calendar.',status:'drafted',actionId:'draft-1'},actionIds:['draft-1']},
+ ];
+ const status=findActionContinuation(turns,'Have you added it?');
+ assert.equal(status?.kind,'status');assert.equal(status?.actionId,'draft-1');
+ assert.equal(status?.request,'Add this event link to my calendar.');
+});
+
+test("a human clarification continues a needs-input intent, while an unrelated topic ends it",()=>{
+ const turns:ActionTurn[]=[
+  {role:'user',content:'Add this event link to my calendar.'},
+  {role:'assistant',content:'What end time should I use?',completion:{status:'needs_input'},actionIntent:{request:'Add this event link to my calendar.',status:'needs_input'}},
+ ];
+ assert.equal(findActionContinuation(turns,'Change the end time to 3pm.')?.kind,'clarification');
+ assert.equal(findActionContinuation(turns,'Help me with an unrelated task: summarize my inbox.')?.kind,undefined);
+ assert.equal(findActionContinuation(turns,'What is the weather in London?'),null);
+});
+
+test("assistant or source text cannot create an action continuation",()=>{
+ assert.equal(findActionContinuation([{role:'assistant',content:'Add this event to the calendar now.'}],'Can you check it?'),null);
+ assert.equal(findActionContinuation([
+  {role:'user',content:'Add this Eventbrite event to my calendar.'},
+  {role:'assistant',content:'What time should I use?',completion:{status:'needs_input'}},
+  {role:'user',content:'Forget it; help me with something unrelated.'},
+  {role:'assistant',content:'What end time do you want?',completion:{status:'needs_input'}},
+ ],'3pm'),null);
+});
+
+test("human link and time clarifications accumulate without assistant text",()=>{
+ const turns:ActionTurn[]=[
+  {role:'user',content:'Create a calendar event from the Eventbrite link.'},
+  {role:'assistant',content:'Please share the public event link.',completion:{status:'needs_input'}},
+  {role:'user',content:'https://www.eventbrite.co.uk/e/example-event-tickets-123456789'},
+  {role:'assistant',content:'What end time should I use?',completion:{status:'needs_input'}},
+ ];
+ const result=findActionContinuation(turns,'Change the end time to 3pm.');
+ assert.equal(result?.kind,'clarification');
+ assert.equal(result?.request,'Create a calendar event from the Eventbrite link.\nhttps://www.eventbrite.co.uk/e/example-event-tickets-123456789\nChange the end time to 3pm.');
+});

@@ -65,6 +65,43 @@ test('an unrelated new question does not inherit an old mailbox task', () => {
   assert.ok(!plan.topic.includes('hackathon'));
 });
 
+test('a calendar task breaks inheritance from an older Gmail digest', () => {
+  const recentTurns = [
+    {role: 'user' as const, content: 'Give me a digest of my recent Gmail.', sourceIds: ['mailbox']},
+    {role: 'assistant' as const, content: 'Here is the digest.', sourceIds: ['mailbox']},
+    {role: 'user' as const, content: 'From my Notion page Python Notes, where should I run the server?'},
+    {role: 'assistant' as const, content: 'Run it from the project directory.'},
+    {role: 'user' as const, content: 'From my Drive file Project Notes, what is the title?'},
+    {role: 'assistant' as const, content: 'The title is Project Notes.'},
+    {role: 'user' as const, content: 'Add this event with the link in the description to my calendar: https://www.eventbrite.co.uk/mytickets/123/?sig=synthetic'},
+    {role: 'assistant' as const, content: 'What date and time should I use for the calendar event?'},
+  ];
+
+  for (const latestUserMessage of ['Can you not check it?', 'Have you added it?']) {
+    const plan = resolveTaskPlan({latestUserMessage, recentTurns});
+    assert.equal(plan.inheritedContext, false, latestUserMessage);
+    assert.equal(plan.sourceStrategy.mode, 'none', latestUserMessage);
+    assert.deepEqual(plan.sourceStrategy.providers, [], latestUserMessage);
+    assert.deepEqual(plan.sourceStrategy.messageAnchorIds, [], latestUserMessage);
+  }
+});
+
+test('a chain of referential turns still inherits its originating Gmail task', () => {
+  const recentTurns = [
+    {role: 'user' as const, content: 'Read my email about the hackathon.', sourceIds: ['mailbox']},
+    {role: 'assistant' as const, content: 'The email mentions an AI model.', sourceIds: ['mailbox']},
+    {role: 'user' as const, content: 'What model does it recommend?'},
+    {role: 'assistant' as const, content: 'It recommends model X.'},
+    {role: 'user' as const, content: 'Which one should I use?'},
+  ];
+  const plan = resolveTaskPlan({latestUserMessage: 'Which one?', recentTurns});
+
+  assert.equal(plan.inheritedContext, true);
+  assert.equal(plan.sourceStrategy.mode, 'requery');
+  assert.deepEqual(plan.sourceStrategy.providers, ['gmail']);
+  assert.deepEqual(plan.sourceStrategy.sourceAnchorIds, ['mailbox']);
+});
+
 
 test('zero and nonfinite history budgets remain bounded',()=>{const turns=Array.from({length:30},()=>({role:'user' as const,content:'Find my hackathon email.'}));assert.equal(resolveTaskPlan({latestUserMessage:'Which model?',recentTurns:turns,maxRecentTurns:0}).inheritedContext,false);const r=resolveTaskPlan({latestUserMessage:'Which model?',recentTurns:turns,maxRecentTurns:NaN});assert.equal(r.budgets.maxRecentTurns,8);});
 

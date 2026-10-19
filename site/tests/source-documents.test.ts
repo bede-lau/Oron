@@ -13,7 +13,7 @@ registerHooks({resolve(specifier,context,next){
  return next(url,context);
 }});
 
-const {indexSourceDocuments,loadSourceDocuments,loadNamedSourceDocuments}=await import('../lib/oron/source-documents.ts');
+const {indexSourceDocuments,loadSourceDocuments,loadNamedSourceDocuments,loadWikiSourceDocuments}=await import('../lib/oron/source-documents.ts');
 const {forgetSource}=await import('../lib/oron/sources.ts');
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 function fixture(t:{after:(fn:()=>void)=>void}){
@@ -54,6 +54,24 @@ test('indexed documents retain their capture time and individual partial coverag
  sqlite.prepare("UPDATE records SET data=json_set(data,'$.capturedAt',?) WHERE kind='source-document' AND json_extract(data,'$.title')='Complete'").run('2026-01-02T03:04:05.000Z');
  const withString=await loadSourceDocuments('owner',[record('src')!],'needle');
  assert.equal(withString.find(item=>item.title==='Complete')?.capturedAt,'2026-01-02T03:04:05.000Z');
+});
+
+test('wiki evidence loading samples each current source parent and rejects changed indexes',async t=>{
+ const {sqlite,insert,record}=fixture(t);const sources=[];
+ for(const [sourceId,provider] of [['drive-a','drive'],['notion-b','notion']]){
+  insert(sourceId,'source',{provider,status:'ready',revision:1});const source=record(sourceId)!;
+  const documents=Array.from({length:10},(_,index)=>document(`${sourceId}-doc-${index}`,`${provider} doc ${index}`,`https://example.com/${sourceId}/${index}`,`${sourceId} body ${index}`.padEnd(6000,'x')));
+  await indexSourceDocuments({owner:'owner',source,documents,parentData:{...source,status:'ready',accessStatus:'available'},syncedAt:123});
+  sources.push(record(sourceId)!);
+ }
+ const result=await loadWikiSourceDocuments('owner',sources);
+ assert.equal(result.length,16,'eight current documents are available from each parent before later compiler limits');
+ assert.equal(result.filter(item=>item.sourceId==='drive-a').length,8);
+ assert.equal(result.filter(item=>item.sourceId==='notion-b').length,8);
+ assert.ok(result.every(item=>item.parentRevision===2&&item.capturedAt===123));
+ assert.ok(result.every(item=>item.content.length===4000&&item.partial===true),'D1 bounds compilation bodies before transferring them into Worker memory and retains the omission marker');
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='drive-a'").run();
+ await assert.rejects(loadWikiSourceDocuments('owner',sources),/index changed or expired/);
 });
 
 test('revision guards prevent foreign children, cleanup stale versions, and forgetting purges child evidence',async t=>{

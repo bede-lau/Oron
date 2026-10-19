@@ -27,7 +27,9 @@ registerHooks({
 });
 
 const {ask,draftForm}=await import('../lib/oron/agent.ts');
+const {requestsSupportedAction}=await import('../lib/oron/action-preparation.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
+const {ownerActions}=await import('../lib/oron/actions.ts');
 const {seal}=await import('../lib/oron/store.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
@@ -47,8 +49,27 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  // Synthetic indexed sources in these scenarios have a complete identity index.
  // Individual loader tests exercise incomplete and unknown index generations.
  const insert=(id:string,kind:string,data:unknown)=>{const item=data as Data;const value=kind==='source'&&item.docSyncToken&&item.indexTruncated===undefined?{...item,indexTruncated:false}:data;return sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run(id,'owner',kind,JSON.stringify(value));};
- const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
- return {sqlite,insert,objects};
+ const original=globalThis.fetch,fetchDescriptor=Object.getOwnPropertyDescriptor(globalThis,'fetch');let mock=original,classifierCalls=0;
+ Object.defineProperty(globalThis,'fetch',{configurable:true,enumerable:fetchDescriptor?.enumerable??true,get:()=>mock,set:(handler:typeof fetch)=>{mock=async(input,init)=>{
+  if(String(input)==='https://api.openai.com/v1/responses'&&init?.body){
+   const body=JSON.parse(String(init.body)) as Data;
+   if((body.tool_choice as Data|undefined)?.name==='classify_action_turn'){
+    classifierCalls++;
+    let current='';try{const content=((body.input as Data[])[0].content);const parsed=JSON.parse(String(content)) as Data;current=String(parsed.currentHumanTurn??'');}catch{/* malformed fixture input falls back to read-only */}
+    const lower=current.toLowerCase();let intent:'none'|'prepare'|'capabilities'|'status'|'cancel'='none';
+    if(/\b(?:in this chat|as an explanation|without sending)\b/i.test(current))intent='none';
+    else if(/^(?:please\s+)?(?:cancel|never mind|nevermind|forget it|stop)\b/i.test(current))intent='cancel';
+    else if(/\b(?:have you|did you|has it|was it|check (?:the )?status|did (?:it|that) get (?:added|created|scheduled|sent)|is it on my calendar)\b/i.test(current))intent='status';
+    else if(/\b(?:what can you do|what actions? can you|what are you able to do|changed settings|can you act now)\b/i.test(current))intent='capabilities';
+    else if(!/\bwithout sending\b|\bin this chat\b|\bas an explanation\b/i.test(current)&&requestsSupportedAction(current))intent='prepare';
+    const kind=current.match(/\b(?:google tasks?|tasks? list|to-?dos?)\b/i)?'task':current.match(/\b(?:calendar|event|meeting|appointment)\b/i)?'calendar':current.match(/\bnotion\b/i)?'notion':current.match(/\b(?:email|e-mail|message|recipient)\b/i)?'email':null;
+    return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent,kind})}]});
+   }
+  }
+  return handler(input,init);
+ };}});
+ t.after(()=>{if(fetchDescriptor)Object.defineProperty(globalThis,'fetch',fetchDescriptor);else globalThis.fetch=original;});
+ return {sqlite,insert,objects,classifierCount:()=>classifierCalls};
 }
 
 function model(value:unknown){return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:31,output_tokens:11}});}
@@ -406,26 +427,28 @@ for(const legacy of [false,true])test(legacy?'PA-13 an older successful explorat
 });
 
 test('PA-14 supported email prepares an exact unapproved action, persists chat handoff, and never sends',async t=>{
- const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const {insert,sqlite,classifierCount}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  insert('conversation','conversation',{title:'Action acceptance',preview:'',messageCount:0});
- const outbound:string[]=[];
+ const outbound:string[]=[];let draftCalls=0,synthesisCalls=0;
  const action={kind:'email',to:'ada@example.test',subject:'Oron approval test',body:'This is a reviewed test.'};
  globalThis.fetch=(async(url,init)=>{
   outbound.push(String(url));assert.equal(String(url),'https://api.openai.com/v1/responses');
   const body=JSON.parse(String(init?.body));
-  if(body.tool_choice?.name==='prepare_external_action'){
-   assert.equal(body.tools.length,1);assert.equal(body.tools[0].strict,true);
+  const isActionPlanner=Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action');
+  if(isActionPlanner){
+   draftCalls++;
+   assert.ok(body.tools.some((tool:Data)=>tool.name==='prepare_external_action'&&tool.strict===true));
    return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({...Object.fromEntries(['to','subject','body','calendarId','title','start','end','timeZone','description','location','pageId','text','clarification'].map(k=>[k,null])),...action})}]});
   }
+  synthesisCalls++;
   return model({...emptyReply,summary:'Sent. This model claim must never prove execution.'});
  }) as typeof fetch;
  const result=await ask('owner','Send an email to ada@example.test with subject Oron approval test and body This is a reviewed test.',false,[],'conversation');
- assert.equal(outbound.length,2);assert.equal(result.completion.status,'approval_required');assert.equal(result.actionIds.length,1);
+ assert.equal(classifierCount(),1,'one separate action-intent classification precedes action preparation');assert.equal(draftCalls,1,'the planner returns one draft tool call');assert.equal(synthesisCalls,1,'the synthesis call is tracked separately from action intent and draft planning');assert.equal(outbound.length,2);assert.equal(result.completion.status,'approval_required');assert.equal(result.actionIds.length,1);
  const row=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));
  assert.deepEqual(row.payload,action);assert.equal(row.status,'draft');assert.equal(row.approval,undefined);assert.equal(row.receipt,undefined);
  const message=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant'").get()?.data));
- assert.deepEqual(message.actionIds,result.actionIds);assert.match(result.reply.summary,/Nothing has been changed externally/);
- assert.match(result.reply.sources[0].url,/\?action=.*#drafts$/);
+ assert.deepEqual(message.actionIds,result.actionIds);assert.match(result.reply.summary,/Review the exact action and destination below/i);assert.match(result.reply.summary,/Approve & run/i);assert.doesNotMatch(result.reply.summary,/sent|scheduled|added/i);
 });
 
 test('PA-15 a verified receipt from another conversation re-fetches the configuration and never carries forward its old model value',async t=>{
@@ -527,10 +550,10 @@ test('PA-17 a read-only email/config question cannot enter external action prepa
 });
 
 test('PA-18 semantic read-only tool result preserves the answer rather than inventing an action clarification',async t=>{
- const {insert,sqlite}=fixture(t);insert('conversation','conversation',{title:'Ambiguous read',preview:'',messageCount:0});let calls=0;
+ const fixtureState=fixture(t),{insert,sqlite}=fixtureState;insert('conversation','conversation',{title:'Ambiguous read',preview:'',messageCount:0});let calls=0;
  globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));if(body.tool_choice?.name==='prepare_external_action')return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({requestedAction:false,kind:null,clarification:null})}]});return model({...emptyReply,summary:'Here is the requested explanation in this chat.'});}) as typeof fetch;
  const result=await ask('owner','Send the email to me in this chat as an explanation, without sending an external email.',false,[],'conversation');
- assert.equal(calls,2);assert.equal(result.reply.summary,'Here is the requested explanation in this chat.');assert.equal(result.reply.followUp,null);assert.deepEqual(result.actionIds,[]);assert.equal(result.completion.status,'incomplete');assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ assert.equal(calls+fixtureState.classifierCount(),2);assert.equal(result.reply.summary,'Here is the requested explanation in this chat.');assert.equal(result.reply.followUp,null);assert.deepEqual(result.actionIds,[]);assert.equal(result.completion.status,'incomplete');assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
 });
 
 test('PA-19 standalone Notion and Drive facts retain canonical citations without unrelated history',async t=>{
@@ -576,10 +599,10 @@ test('PA-22 explicit Notion and Drive names cannot borrow facts from another or 
 });
 
 test('PA-23 history and preference questions retain the regular context',async t=>{
- const {insert}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Cedar Notes',content:'Cedar checkpoint notes.',status:'ready',revision:1});insert('conversation','conversation',{title:'Context',messageCount:1});insert('earlier','message',{conversationId:'conversation',role:'user',content:'HISTORY_CONTEXT_MARKER Cedar checkpoint.',sourceIds:['notion-source']});insert('preference','memory',{title:'Cedar preferences',content:'PREFERENCE_CONTEXT_MARKER',sourceIds:['notion-source']});
+ const fixtureState=fixture(t),{insert}=fixtureState;insert('notion-source','source',{provider:'notion',title:'Cedar Notes',content:'Cedar checkpoint notes.',status:'ready',revision:1});insert('conversation','conversation',{title:'Context',messageCount:1});insert('earlier','message',{conversationId:'conversation',role:'user',content:'HISTORY_CONTEXT_MARKER Cedar checkpoint.',sourceIds:['notion-source']});insert('preference','memory',{title:'Cedar preferences',content:'PREFERENCE_CONTEXT_MARKER',sourceIds:['notion-source']});
  let calls=0;globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const payload=JSON.stringify(body.input);assert.match(payload,/HISTORY_CONTEXT_MARKER/);assert.match(payload,/PREFERENCE_CONTEXT_MARKER/);return model({...emptyReply,summary:'Context retained.'});}) as typeof fetch;
  await ask('owner','From my Notion page Cedar Notes, what would you recommend based on my preferences?',false,undefined,'conversation');
- await ask('owner','From my Notion page Cedar Notes, what did you say previously about the checkpoint?',false,undefined,'conversation');assert.equal(calls,2);
+ await ask('owner','From my Notion page Cedar Notes, what did you say previously about the checkpoint?',false,undefined,'conversation');assert.equal(calls,1,'the evidence-backed first turn retains its ordinary synthesis call');assert.equal(fixtureState.classifierCount(),2,'both human turns are classified separately from synthesis calls');
 });
 
 test('PA-24 escaped oversized evidence cannot retain citations for a source removed by input bounding',async t=>{
@@ -683,4 +706,165 @@ test('PA-33 an entirely omitted named document reports the input limit, never ab
  insert('conversation','conversation',{title:'Budget omission',messageCount:0});
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');assert.deepEqual(JSON.parse(body.input[0].content).sources,[]);return model({...emptyReply,summary:'The deadline is not specified.',sources:[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]});}) as typeof fetch;
  const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/exceeds.*input limit/);assert.doesNotMatch(result.reply.summary,/not specified/);assert.deepEqual(result.reply.sources,[]);
+});
+
+test('PA-34 linked Eventbrite follow-up creates one unapproved draft without any OpenAI request, and status reads that draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});
+ delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('acceptance-calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('gmail','source',{provider:'gmail',title:'Event invitation',status:'ready',accessStatus:'available',revision:1,content:'Event details'});
+ insert('conversation','conversation',{title:'Event digest',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00',eventStatus:'https://schema.org/EventScheduled',eventAttendanceMode:'https://schema.org/OfflineEventAttendanceMode',location:{name:'London'}})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`,sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}],gmailMessageIds:['mail-1']});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'The page has a scheduled event.'}),sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}],gmailMessageIds:['mail-1']});
+ const outbound:string[]=[];
+ globalThis.fetch=(async(url,init)=>{const target=new URL(String(url));outbound.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called for linked Eventbrite preparation or action status');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events')){assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer acceptance-calendar-token');return Response.json({items:[]});}throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const prepared=await ask('owner','Can you check it?',false,undefined,'conversation');
+ assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);assert.ok(outbound.includes(eventUrl));assert.ok(outbound.some(url=>url.includes('www.googleapis.com/calendar/v3/calendars/primary/events')));
+ assert.equal(prepared.completion.status,'approval_required');assert.match(prepared.reply.summary,/review this event below/i);assert.match(prepared.reply.summary,/approve & run/i);assert.doesNotMatch(prepared.reply.summary,/added to your calendar/i);
+ const actionRows=sqlite.prepare("SELECT data FROM records WHERE kind='action'").all() as {data:string}[];assert.equal(actionRows.length,1);
+ const action=JSON.parse(actionRows[0].data);assert.equal(action.status,'draft');assert.equal(action.payload.title,'Example Public Event');assert.equal(action.payload.description,eventUrl);
+ const repeatedCheck=await ask('owner','Can you not check it?',false,undefined,'conversation');assert.match(repeatedCheck.reply.summary,/already has a saved draft/i);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
+ const status=await ask('owner','Have you added it?',false,undefined,'conversation');
+ assert.equal(status.completion.status,'approval_required');assert.match(status.reply.summary,/ready for your review/i);assert.match(status.reply.summary,/Approve & run/i);assert.match(status.reply.summary,/No verified external completion exists yet/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1,'status follow-up must not create a second action');assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action' AND json_extract(data,'$.status')='succeeded'").get()?.count,0,'no success receipt exists');
+});
+
+test('PA-35 an exact existing calendar event with the ticket link is reported without a duplicate draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('existing-calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Existing event',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found this Eventbrite event.'})});
+ const calls:string[]=[];
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));calls.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[{id:'existing-event-1',summary:'Example Public Event',start:{dateTime:'2026-11-25T10:00:00Z'},end:{dateTime:'2026-11-25T14:30:00Z'},description:'Invitation\n'+eventUrl,htmlLink:'https://calendar.google.com/calendar/u/0/r/eventedit/existing-event-1'}]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const result=await ask('owner','Can you check it?',false,undefined,'conversation');
+ assert.match(result.reply.summary,/already has this event/i);assert.match(result.reply.summary,/Oron did not add/i);assert.equal(result.completion.status,'evidence_ready');assert.equal(result.completion.checks[0].id,'existing_calendar_event');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);assert.equal(calls.filter(url=>url.includes('api.openai.com')).length,0);
+});
+
+test('PA-37 an imported Gmail event without the requested link is reported honestly and not duplicated',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('gmail-import-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Imported event',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found the event.'})});
+ const calls:string[]=[];
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));calls.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[{id:'gmail-imported-event',eventType:'fromGmail',summary:'Example Public Event',start:{dateTime:'2026-11-25T10:00:00Z'},end:{dateTime:'2026-11-25T14:30:00Z'},description:'Imported from an invitation',htmlLink:'https://calendar.google.com/calendar/u/0/r/eventedit/gmail-imported-event'}]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const result=await ask('owner','Can you check it?',false,undefined,'conversation');
+ assert.match(result.reply.summary,/imported from Gmail/i);assert.match(result.reply.summary,/cannot be edited/i);assert.match(result.reply.summary,/retained here/i);
+ assert.equal(result.completion.status,'action_unavailable');assert.equal(result.completion.checks[0].id,'existing_calendar_event');assert.equal(result.completion.checks[0].status,'satisfied');assert.match(result.completion.limitations[0],/does not allow description edits/);
+ assert.equal(result.reply.sources[0].url,'https://calendar.google.com/calendar/u/0/r/eventedit/gmail-imported-event');assert.equal(result.reply.sources[1].url,eventUrl);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);assert.equal(calls.filter(url=>url.includes('api.openai.com')).length,0);
+});
+
+test('PA-38 calendar connection disconnect between read and append blocks the status reply',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('race-calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Connection race',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found the event.'})});
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[{id:'existing-event',summary:'Example Public Event',start:{dateTime:'2026-11-25T10:00:00Z'},end:{dateTime:'2026-11-25T14:30:00Z'},description:eventUrl,htmlLink:'https://calendar.google.com/calendar/u/0/r/eventedit/existing-event'}]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const database=environment.DB as {batch:(statements:Statement[])=>Promise<unknown[]>};const originalBatch=database.batch;
+ database.batch=async statements=>{sqlite.prepare("DELETE FROM keys WHERE key='settings:owner'").run();return originalBatch(statements);};
+ await assert.rejects(ask('owner','Have you added it?',false,undefined,'conversation'),/source context changed|Google connection changed/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2,'no status reply is saved against a disconnected account');
+});
+
+test('PA-39 disconnect after a negative event lookup also blocks the status reply',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('negative-race-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Negative lookup race',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found the event.'})});
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const database=environment.DB as {batch:(statements:Statement[])=>Promise<unknown[]>};const originalBatch=database.batch;
+ database.batch=async statements=>{sqlite.prepare("DELETE FROM keys WHERE key='settings:owner'").run();return originalBatch(statements);};
+ await assert.rejects(ask('owner','Have you added it?',false,undefined,'conversation'),/source context changed/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2,'no unverified negative status is saved after disconnect');
+});
+
+test('PA-40 forgetting memory context during a calendar status read blocks its reply',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('memory-race-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Memory race',messageCount:2});insert('anchored-memory','memory',{title:'Calendar preference',content:'Use the primary calendar.'});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`,memoryIds:['anchored-memory']});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found the event.'})});
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const database=environment.DB as {batch:(statements:Statement[])=>Promise<unknown[]>};const originalBatch=database.batch;
+ database.batch=async statements=>{sqlite.prepare("DELETE FROM records WHERE id='anchored-memory' AND kind='memory'").run();return originalBatch(statements);};
+ await assert.rejects(ask('owner','Have you added it?',false,undefined,'conversation'),/source context changed/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2,'the reply cannot use a memory that was removed during the read');
+});
+
+test('PA-41 a returned approved idempotent action is reported as approved, not as a draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('approved-idempotent-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Approved idempotent event',messageCount:0});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const request=`Add this event link to my calendar: ${eventUrl}`;
+ const first=await ask('owner',request,false,undefined,'conversation');assert.equal(first.completion.status,'approval_required');
+ const created=sqlite.prepare("SELECT id,data FROM records WHERE kind='action'").get() as {id:string;data:string};
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','approved') WHERE id=? AND kind='action'").run(created.id);
+ const repeated=await ask('owner',request,false,undefined,'conversation');
+ assert.match(repeated.reply.summary,/already has an approved action/i);assert.doesNotMatch(repeated.reply.summary,/drafted for review/i);assert.equal(repeated.completion.status,'approval_required');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
+});
+
+test('PA-42 an explicit new request after cancellation gets a fresh idempotency generation',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('cancelled-idempotent-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Cancelled event retry',messageCount:0});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const request=`Add this event link to my calendar: ${eventUrl}`;
+ const first=await ask('owner',request,false,undefined,'conversation');const oldAction=sqlite.prepare("SELECT id FROM records WHERE kind='action'").get() as {id:string};
+ assert.equal((await ownerActions().cancel('owner',oldAction.id)).status,'cancelled');
+ const retried=await ask('owner',request,false,undefined,'conversation');
+ assert.equal(retried.completion.status,'approval_required');assert.match(retried.reply.summary,/review this event below/i);assert.match(retried.reply.summary,/approve & run/i);
+ const actions=sqlite.prepare("SELECT id,data FROM records WHERE kind='action' ORDER BY created_at").all() as {id:string;data:string}[];
+ assert.equal(actions.length,2);assert.notEqual(actions[0].id,actions[1].id);assert.equal(JSON.parse(actions[0].data).status,'cancelled');assert.equal(JSON.parse(actions[1].data).status,'draft');
+ assert.equal(first.actionIds[0],actions[0].id);
+});
+
+test('PA-36 a human time clarification resumes deterministic preparation from needs-input without a model call',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('clarification-calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Event clarification',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',eventSchedule:{'@type':'Schedule',scheduleTimezone:'Europe/London'}})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this Eventbrite event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'Here is the event.',sources:[{title:'Event',url:eventUrl}]})});
+ const calls:string[]=[];
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));calls.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const needsInput=await ask('owner',`Create a calendar event from this Eventbrite link: ${eventUrl}`,false,undefined,'conversation');
+ assert.equal(needsInput.completion.status,'needs_input');assert.ok(needsInput.reply.followUp);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ const clarified=await ask('owner','Change the end time to 3pm.',false,undefined,'conversation');
+ assert.equal(clarified.completion.status,'approval_required');assert.ok(calls.filter(url=>url===eventUrl).length>=2,'the follow-up retries the linked public read');
+ const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));assert.equal(action.payload.end,'2026-11-25T15:00:00.000Z');assert.equal(action.status,'draft');
+ assert.equal(calls.filter(url=>url.includes('api.openai.com')).length,0);
 });

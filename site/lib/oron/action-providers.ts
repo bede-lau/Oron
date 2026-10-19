@@ -1,4 +1,4 @@
-import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, NotionAction } from "./action-types";
+import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, TaskAction, NotionAction } from "./action-types";
 
 const TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 1_048_576;
@@ -15,12 +15,12 @@ export class ActionProviderError extends Error {
   }
 }
 
-type Provider = "gmail" | "calendar" | "notion";
+type Provider = "gmail" | "calendar" | "tasks" | "notion";
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 
 function safeUrl(url: URL, provider: Provider): void {
-  const hosts = provider === "notion" ? ["api.notion.com"] : provider === "gmail" ? ["gmail.googleapis.com"] : ["www.googleapis.com"];
+  const hosts = provider === "notion" ? ["api.notion.com"] : provider === "gmail" ? ["gmail.googleapis.com"] : provider === "tasks" ? ["tasks.googleapis.com"] : ["www.googleapis.com"];
   if (url.protocol !== "https:" || !hosts.includes(url.hostname) || url.port || url.username || url.password) throw new ActionProviderError(0, "failed", "Provider request target is invalid.");
 }
 
@@ -246,13 +246,44 @@ async function calendar(action: CalendarAction, token: string, executionId: stri
   const id = `a${(await digest(executionId)).slice(0, 40)}`;
   const calendarId = encodeURIComponent(action.calendarId);
   const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events`);
-  const inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title, description: action.description || undefined, location: action.location || undefined, start: { dateTime: action.start, timeZone: action.timeZone }, end: { dateTime: action.end, timeZone: action.timeZone } }) }, true);
+  const allDay=action.allDay===true;
+  const inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title, description: action.description || undefined, location: action.location || undefined, start: allDay?{date:action.start}:{ dateTime: action.start, timeZone: action.timeZone }, end: allDay?{date:action.end}:{ dateTime: action.end, timeZone: action.timeZone } }) }, true);
   const eventId = typeof inserted.id === "string" ? inserted.id : id;
   if (eventId !== id || !/^[a-v0-9]{5,1024}$/.test(eventId)) throw new ActionProviderError(502, "unknown", "Calendar returned an event identifier that could not be verified.");
   const get = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`);
   const event = await uncertainReadback(request("calendar", get, token), "Calendar may have created the event, but its details could not be confirmed.");
-  if (event.id !== id || event.summary !== action.title || Date.parse(String(object(event.start).dateTime)) !== Date.parse(action.start) || object(event.start).timeZone !== action.timeZone || Date.parse(String(object(event.end).dateTime)) !== Date.parse(action.end) || object(event.end).timeZone !== action.timeZone || String(event.description ?? "") !== action.description || String(event.location ?? "") !== action.location) throw new ActionProviderError(502, "unknown", "Calendar created an event, but its details could not be verified.");
+  const eventStart=object(event.start),eventEnd=object(event.end);
+  const timeMatches=allDay?eventStart.date===action.start&&eventEnd.date===action.end:Date.parse(String(eventStart.dateTime))===Date.parse(action.start)&&eventStart.timeZone===action.timeZone&&Date.parse(String(eventEnd.dateTime))===Date.parse(action.end)&&eventEnd.timeZone===action.timeZone;
+  if (event.id !== id || event.summary !== action.title || !timeMatches || String(event.description ?? "") !== action.description || String(event.location ?? "") !== action.location) throw new ActionProviderError(502, "unknown", "Calendar created an event, but its details could not be verified.");
   return receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event created and verified.");
+}
+
+function taskDueMatches(value:unknown,due:string|null):boolean {
+  if(due===null)return value===undefined||value===null||value==="";
+  if(typeof value!=="string")return false;
+  const timestamp=Date.parse(value);
+  return Number.isFinite(timestamp)&&new Date(timestamp).toISOString().slice(0,10)===due;
+}
+function taskMatches(task:Json,action:TaskAction,notes:string):boolean {
+  return task.title===action.title&&String(task.notes??"")===notes&&taskDueMatches(task.due,action.due);
+}
+async function tasks(action:TaskAction,token:string,executionId:string):Promise<ActionProviderReceipt>{
+  const markerText=marker(executionId),notes=action.notes?`${action.notes}\n${markerText}`:markerText;
+  const base=`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(action.taskListId)}`;
+  const inserted=await request("tasks",new URL(`${base}/tasks`),token,{method:"POST",body:JSON.stringify({title:action.title,notes,...(action.due?{due:`${action.due}T00:00:00.000Z`}:{})})},true);
+  if(typeof inserted.id!=="string"||!/^[A-Za-z0-9_-]{1,1024}$/.test(inserted.id))throw new ActionProviderError(502,"unknown","Google Tasks may have created the task, but returned no verifiable task ID.");
+  const get=new URL(`${base}/tasks/${encodeURIComponent(inserted.id)}`);
+  const verified=await uncertainReadback(request("tasks",get,token),"Google Tasks may have created the task, but read-back verification could not be completed.");
+  if(verified.id!==inserted.id||!taskMatches(verified,action,notes))throw new ActionProviderError(502,"unknown","Google Tasks created a task, but its exact details could not be verified.");
+  const link=typeof verified.webViewLink==="string"?safeReceiptUrl(verified.webViewLink,"tasks.google.com","https://tasks.google.com/"):"https://tasks.google.com/";
+  return receipt("tasks",inserted.id,link,"Task created and verified in Google Tasks.");
+}
+
+export async function inspectGoogleTaskListTarget(listId:string,token:string):Promise<{id:string;title:string;url:string;type:"account"}>{
+  if(!listId||listId.length>1024||/[\r\n]/.test(listId))throw new ActionProviderError(400,"failed","The selected Google Tasks list ID is invalid.");
+  const list=await request("tasks",new URL(`https://tasks.googleapis.com/tasks/v1/users/@me/lists/${encodeURIComponent(listId)}`),token);
+  if(typeof list.id!=="string"||!list.id||list.id.length>1024||/[\r\n]/.test(list.id)||(list.id!==listId&&listId!=="@default")||typeof list.title!=="string"||!list.title.trim())throw new ActionProviderError(409,"failed","The selected Google Tasks list could not be verified.");
+  return {id:list.id,title:list.title,url:"https://tasks.google.com/",type:"account"};
 }
 
 async function notion(action: NotionAction, token: string, executionId: string): Promise<ActionProviderReceipt> {
@@ -283,9 +314,9 @@ export async function inspectNotionActionTarget(pageIdInput: string, token: stri
 }
 
 function tokenFor(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }): { provider: Provider; token: string } {
-  const provider: Provider = action.kind === "email" ? "gmail" : action.kind;
+  const provider: Provider = action.kind === "email" ? "gmail" : action.kind === "task" ? "tasks" : action.kind;
   const token = provider === "notion" ? credentials.notionToken : credentials.googleAccessToken;
-  if (!token) throw new ActionProviderError(401, "failed", `Connect ${provider === "gmail" || provider === "calendar" ? "Google" : "Notion"} before running this action.`);
+  if (!token) throw new ActionProviderError(401, "failed", `Connect ${provider === "notion" ? "Notion" : "Google"} before running this action.`);
   return { provider, token };
 }
 
@@ -294,6 +325,7 @@ export async function executeProviderAction(action: ActionPayload, credentials: 
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
   if (action.kind === "email") return gmail(action, token, executionId);
   if (action.kind === "calendar") return calendar(action, token, executionId);
+  if (action.kind === "task") return tasks(action, token, executionId);
   return notion(action, token, executionId);
 }
 
@@ -338,8 +370,25 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
     const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(action.calendarId)}/events/${encodeURIComponent(id)}`);
     try {
       const event = await request("calendar", url, token);
-      return event.id === id && event.summary === action.title && Date.parse(String(object(event.start).dateTime)) === Date.parse(action.start) && object(event.start).timeZone === action.timeZone && Date.parse(String(object(event.end).dateTime)) === Date.parse(action.end) && object(event.end).timeZone === action.timeZone && String(event.description ?? "") === action.description && String(event.location ?? "") === action.location ? receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event found and verified.") : null;
+      const start=object(event.start),end=object(event.end),timeMatches=action.allDay===true?start.date===action.start&&end.date===action.end:Date.parse(String(start.dateTime))===Date.parse(action.start)&&start.timeZone===action.timeZone&&Date.parse(String(end.dateTime))===Date.parse(action.end)&&end.timeZone===action.timeZone;
+      return event.id === id && event.summary === action.title && timeMatches && String(event.description ?? "") === action.description && String(event.location ?? "") === action.location ? receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event found and verified.") : null;
     } catch (error) { if (error instanceof ActionProviderError && error.status === 404) return null; throw error; }
+  }
+  if(action.kind==="task"){
+    if(options.manual)throw new ActionProviderError(400,"failed","Manual task reconciliation is not supported; use the stored task execution marker.");
+    const base=`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(action.taskListId)}/tasks`,markerText=marker(executionId),matches:Json[]=[];
+    let pageToken:string|undefined;
+    for(let page=0;page<5;page++){
+      const url=new URL(base);url.searchParams.set("maxResults","100");url.searchParams.set("showCompleted","true");url.searchParams.set("showHidden","true");if(pageToken)url.searchParams.set("pageToken",pageToken);
+      const result=await request("tasks",url,token);
+      for(const task of Array.isArray(result.items)?result.items as Json[]:[])if(String(task.notes??"").split("\n").includes(markerText)&&taskMatches(task,action,action.notes?`${action.notes}\n${markerText}`:markerText))matches.push(task);
+      if(!result.nextPageToken){pageToken=undefined;break;}
+      if(typeof result.nextPageToken!=="string"||!result.nextPageToken)throw new ActionProviderError(502,"unknown","Google Tasks returned an invalid continuation while checking the execution marker.");
+      pageToken=result.nextPageToken;
+    }
+    if(pageToken)throw new ActionProviderError(502,"unknown","Google Tasks reconciliation exceeded its safe read limit; the action will not be resent.");
+    if(matches.length!==1||typeof matches[0].id!=="string")return null;
+    return receipt("tasks",matches[0].id,"https://tasks.google.com/","Task found by execution marker and verified in Google Tasks.");
   }
   const pageId = action.pageId.replace(/-/g, "");
   if (!/^[0-9a-f]{32}$/i.test(pageId)) throw new ActionProviderError(400, "failed", "The selected Notion page ID is invalid.");

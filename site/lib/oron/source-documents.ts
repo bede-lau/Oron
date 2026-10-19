@@ -10,6 +10,7 @@ const MAX_DOCUMENT_CHARS=60_000;
 const MAX_INDEX_CHARS=6_000_000;
 const MATCH_LIMIT=120;
 const MATCH_BYTES=7_000_000;
+const WIKI_DOCUMENTS_PER_SOURCE=8;
 
 type IndexedDocument={
  id:string;
@@ -18,6 +19,7 @@ type IndexedDocument={
 
 export type LoadedSourceDocument={
  id:string;
+ documentId?:string;
  title:string;
  url:string;
  content:string;
@@ -94,7 +96,7 @@ function loadedDocument(row:DocumentRow):LoadedSourceDocument{
  const item=JSON.parse(row.data) as Data;const content=cleanContent(item.content);
  const clipped=String(item.content??'').length>content.length;
  const hasPartial=typeof item.partial==='boolean'||typeof item.contentTruncated==='boolean'||clipped;
- return {id:row.id,title:cleanTitle(item.title),url:cleanUrl(item.url),content,sourceId:String(item.sourceId),parentRevision:Number(item.parentRevision),updatedAt:row.updated_at,capturedAt:typeof item.capturedAt==='string'||typeof item.capturedAt==='number'?item.capturedAt:undefined,partial:hasPartial?item.partial===true||item.contentTruncated===true||clipped:undefined,provider:typeof item.provider==='string'?item.provider:undefined};
+ return {id:row.id,documentId:typeof item.documentId==='string'?item.documentId:undefined,title:cleanTitle(item.title),url:cleanUrl(item.url),content,sourceId:String(item.sourceId),parentRevision:Number(item.parentRevision),updatedAt:row.updated_at,capturedAt:typeof item.capturedAt==='string'||typeof item.capturedAt==='number'?item.capturedAt:undefined,partial:hasPartial?item.partial===true||item.contentTruncated===true||clipped:undefined,provider:typeof item.provider==='string'?item.provider:undefined};
 }
 
 /**
@@ -124,6 +126,42 @@ export async function loadSourceDocuments(owner:string,sources:RecordItem[],quer
   output.push(item);
  }
  return output;
+}
+
+/** Load a small current-revision sample from every eligible source for wiki compilation. */
+export async function loadWikiSourceDocuments(owner:string,sources:RecordItem[]):Promise<LoadedSourceDocument[]>{
+ const eligible=sources.filter(source=>isSourceEligible(source));
+ if(!eligible.length)return [];
+ const ids=[...new Set(eligible.map(source=>source.id))];
+ const reads:Promise<{results?:DocumentRow[]}>[]=[];
+ const countReads:Promise<{results?:{source_id:string;count:number}[]}>[]=[];
+ // Keep binding counts comfortably below D1's limit. The window gives each
+ // parent a bounded share before the caller applies its character budget.
+ for(let start=0;start<ids.length;start+=70){
+  const group=ids.slice(start,start+70),placeholders=group.map(()=>'?').join(',');
+  const sql=`WITH ranked AS (
+    SELECT document.id,CASE WHEN length(json_extract(document.data,'$.content'))>4000
+      THEN json_set(document.data,'$.content',substr(json_extract(document.data,'$.content'),1,4000),'$.contentTruncated',json('true'))
+      ELSE document.data END AS data,document.updated_at,
+      json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data,
+      ROW_NUMBER() OVER (PARTITION BY parent.id ORDER BY document.updated_at DESC,document.id) AS position
+    ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS}
+  ) SELECT id,data,updated_at,parent_data FROM ranked WHERE position<=? ORDER BY id`;
+  const countSql=`SELECT parent.id AS source_id,COUNT(*) AS count ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS} GROUP BY parent.id`;
+  reads.push(db().prepare(sql).bind(owner,...group,...expiryBindings(),WIKI_DOCUMENTS_PER_SOURCE).all<DocumentRow>());
+  countReads.push(db().prepare(countSql).bind(owner,...group,...expiryBindings()).all<{source_id:string;count:number}>());
+ }
+ const [rowGroups,countGroups]=await Promise.all([Promise.all(reads),Promise.all(countReads)]);
+ const rows=rowGroups.flatMap(result=>result.results??[]);
+ const counts=new Map(countGroups.flatMap(result=>result.results??[]).map(item=>[item.source_id,Number(item.count)]));
+ const expected=new Map(eligible.map(source=>[source.id,Number(source.indexedCount)||0]));
+ for(const [sourceId,count] of expected){
+  // A changed, expired or incomplete index is never replaced with a stale
+  // parent preview. The caller can retry after the source is refreshed.
+  if((counts.get(sourceId)??0)!==count)throw new HttpError(409,'A saved source index changed or expired during wiki compilation. Refresh sources and compile again.');
+ }
+ rows.sort((a,b)=>a.id.localeCompare(b.id));
+ return rows.filter(row=>!isExpired(row.parent_data)).map(loadedDocument);
 }
 
 /** Resolve identity across guarded metadata before loading any named artifact bodies. */

@@ -305,6 +305,7 @@ async function handle(request:Request){
    if(path[1]&&method==='POST'){
     const b=await jsonBody(request);
     if(path[2]==='inspect')return json(await actions.inspect(owner,path[1],b.revision));
+    if(path[2]==='confirm')return json(await actions.confirmAndExecute(owner,path[1],b.revision));
     if(path[2]==='approve')return json(await actions.approve(owner,path[1],b.revision));
     if(path[2]==='execute')return json(await actions.execute(owner,path[1],b.revision));
     if(path[2]==='reconcile')return json(await actions.reconcile(owner,path[1],b.externalId));
