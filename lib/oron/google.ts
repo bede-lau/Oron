@@ -3,7 +3,10 @@ import type {Data} from './store';
 import {HttpError} from './auth';
 import {GoogleClient} from './providers';
 const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
-async function client(owner:string){const s=await settings(owner);return {id:runtime().GOOGLE_CLIENT_ID||s.googleClientId,secret:runtime().GOOGLE_CLIENT_SECRET||await unseal(s.googleClientSecret,owner)};}
+async function client(owner:string,snapshot?:Data){const s=snapshot??await settings(owner);return {id:runtime().GOOGLE_CLIENT_ID||s.googleClientId,secret:runtime().GOOGLE_CLIENT_SECRET||await unseal(s.googleClientSecret,owner)};}
+const googleSettingsFields=['googleAccessToken','googleRefreshToken','googleExpires','googleConnectionId','googleClientId','googleClientSecret','googleScopes'];
+const googleSettingsGuard=googleSettingsFields.map(field=>`json_extract(value,'$.${field}') IS json_extract(?,'$.${field}')`).join(' AND ');
+const connectionChanged=()=>new HttpError(409,'Connection settings changed during token refresh. Try again with the current connection.','connection_settings_changed');
 /** OAuth credentials must stay on the fixed token endpoint, including when it redirects. */
 async function exchangeTokens(parameters:URLSearchParams,failure:string){
  let response:Response;
@@ -37,11 +40,17 @@ export async function googleToken(owner:string){
  const s=await settings(owner);if(!s.googleAccessToken)throw new HttpError(409,'Connect Google in Settings first.');
  if(s.googleExpires>Date.now()+60000)return unseal(s.googleAccessToken,owner);
  if(!s.googleRefreshToken)throw new HttpError(401,'Reconnect Google to refresh access.');
- const c=await client(owner);const {response:r,tokens}=await exchangeTokens(new URLSearchParams({client_id:c.id,client_secret:c.secret,refresh_token:await unseal(s.googleRefreshToken,owner),grant_type:'refresh_token'}),'Google token refresh is temporarily unavailable. Try again shortly.');
- if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token){if(tokens.error==='invalid_grant'||r.status===401||r.status===403)throw new HttpError(401,'Google access expired or was revoked. Reconnect in Settings.');throw new HttpError(502,'Google token refresh is temporarily unavailable. Try again shortly.');}
- const refreshed={...s,googleAccessToken:await seal(tokens.access_token,owner),googleExpires:Date.now()+(tokens.expires_in||3600)*1000,...(typeof tokens.scope==='string'?{googleScopes:tokens.scope.split(/\s+/).filter(Boolean)}:{})};
- const saved=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify(refreshed),Date.now(),'settings:'+owner,JSON.stringify(s)).run();
- if(!saved.meta.changes)throw new HttpError(409,'Connection settings changed during token refresh. Try again with the current connection.','connection_settings_changed');return tokens.access_token as string;
+ const snapshot=JSON.stringify(s),snapshotValues=googleSettingsFields.map(()=>snapshot);
+ const c=await client(owner,s);const {response:r,tokens}=await exchangeTokens(new URLSearchParams({client_id:c.id,client_secret:c.secret,refresh_token:await unseal(s.googleRefreshToken,owner),grant_type:'refresh_token'}),'Google token refresh is temporarily unavailable. Try again shortly.');
+ if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token){if(tokens.error==='invalid_grant'||r.status===401||r.status===403){const current=await db().prepare(`SELECT key FROM keys WHERE key=? AND ${googleSettingsGuard}`).bind('settings:'+owner,...snapshotValues).first();if(!current)throw connectionChanged();throw new HttpError(401,'Google access expired or was revoked. Reconnect in Settings.');}throw new HttpError(502,'Google token refresh is temporarily unavailable. Try again shortly.');}
+ const access=await seal(tokens.access_token,owner),expires=Date.now()+(tokens.expires_in||3600)*1000;
+ // Only Google connection changes invalidate this refresh. Merge into the
+ // current settings so unrelated concurrent preferences are not overwritten.
+ const hasScopes=typeof tokens.scope==='string';
+ const update=hasScopes?"json_set(value,'$.googleAccessToken',?,'$.googleExpires',?,'$.googleScopes',json(?))":"json_set(value,'$.googleAccessToken',?,'$.googleExpires',?)";
+ const values=hasScopes?[access,expires,JSON.stringify(tokens.scope.split(/\s+/).filter(Boolean))]:[access,expires];
+ const saved=await db().prepare(`UPDATE keys SET value=${update},updated_at=? WHERE key=? AND ${googleSettingsGuard}`).bind(...values,Date.now(),'settings:'+owner,...snapshotValues).run();
+ if(!saved.meta.changes)throw connectionChanged();return tokens.access_token as string;
 }
 
 export async function googleCalendarEvents(owner:string,days=7){
