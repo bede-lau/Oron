@@ -3,6 +3,12 @@ import type { ChatAttachment } from "./attachment-types";
 import { normalizePlainText } from "./format.ts";
 import {forgottenContextGuard} from "./private-context-guard.ts";
 import {sourceContextGuard} from "./source-context-guard.ts";
+import {TURN_KIND,contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFence} from "./turn-guard.ts";
+/** Validated lineage refs; malformed entries are dropped, never trusted. */
+export function readContextMessageRefs(value:unknown):ContextMessageRef[]{
+  if(!Array.isArray(value))return [];
+  return value.flatMap(item=>item&&typeof item==='object'&&typeof (item as ContextMessageRef).id==='string'&&typeof (item as ContextMessageRef).conversationId==='string'?[{id:(item as ContextMessageRef).id,conversationId:(item as ContextMessageRef).conversationId}]:[]);
+}
 export type Conversation = { id: string; title: string; preview: string; messageCount: number; createdAt: number; updatedAt: number };
 /** Transient connection comparison; never copied into message details. */
 export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string};
@@ -60,7 +66,13 @@ function searchContent(message: Message): string {
   return typeof message.content === "string" ? message.content : JSON.stringify(message.content);
 }
 
+/** Durable owner privacy revision: bumped in the same batch as every chat deletion
+ * or forget, so offline browser copies written before it can be detected. */
+export const PRIVACY_REVISION_KIND = "privacy-revision";
+export const privacyRevisionId = (owner: string) => `privacy-revision:${encodeURIComponent(owner)}`;
 export function conversationStore(database: D1Database) {
+  const bumpPrivacyRevision = (owner: string) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'${PRIVACY_REVISION_KIND}','{"revision":1}',?,?)
+    ON CONFLICT(id) DO UPDATE SET data=json_set(records.data,'$.revision',COALESCE(json_extract(records.data,'$.revision'),0)+1),updated_at=excluded.updated_at WHERE records.owner=excluded.owner`).bind(privacyRevisionId(owner), owner, Date.now(), Date.now());
   async function get(owner: string, id: string) {
     const row = await database.prepare("SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id).first<Row>();
     return row ? decode<Conversation>(row) : null;
@@ -116,7 +128,8 @@ export function conversationStore(database: D1Database) {
     const oldest = visible.at(-1);
     return { conversation, messages: visible.reverse().map(row => decode<Message>(row)), olderCursor: rows.length > count && oldest ? encodeCursor(oldest.created_at, oldest.id) : null };
   }
-  async function append(owner: string, id: string, prompt: string, reply: unknown, details: Record<string, unknown> = {}, attachments: ChatAttachment[] = [], googleConnectionGuard?:GoogleConnectionGuard) {
+  async function append(owner: string, id: string, prompt: string, reply: unknown, details: Record<string, unknown> = {}, attachments: ChatAttachment[] = [], googleConnectionGuard?:GoogleConnectionGuard, turn?:TurnFence|null) {
+    if (turn && turn.conversationId !== id) return null; // A turn may only commit into its own conversation.
     const now = Date.now();
     const userId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
@@ -131,8 +144,15 @@ export function conversationStore(database: D1Database) {
     contextRefs.push(...(Array.isArray(details.memoryIds)?details.memoryIds:[]).filter((id):id is string=>typeof id==='string').map(id=>({kind:'memory',id})));
     contextRefs.push(...(Array.isArray(details.wikiIds)?details.wikiIds:[]).filter((id):id is string=>typeof id==='string').map(id=>({kind:'wiki-page',id})));
     if(typeof details.taskCaptureId==='string')contextRefs.push({kind:'task-capture',id:details.taskCaptureId});
+    // Recalled/history messages are lineage too: each must still exist in its own
+    // conversation at commit, and a forget tombstone on any of them blocks the write.
+    const contextMessageRefs=readContextMessageRefs(details.contextMessageRefs);
+    contextRefs.push(...contextMessageRefs.map(ref=>({kind:'message',id:ref.id})));
     const forgetGuard=forgottenContextGuard(owner,contextRefs);
+    const messageGuard=contextMessagesGuard(owner,contextMessageRefs);
     const sourceGuard=sourceContextGuard(owner,contextRefs,now);
+    // A turn-bound append also requires the caller to still hold the turn fence.
+    const fence=turnFenceGuard(owner,turn);
     // The same transaction that appends checks source existence, access, revision and expiry.
     const connectionClause=googleConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
     const provenanceGuard = `AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
@@ -143,8 +163,8 @@ export function conversationStore(database: D1Database) {
       OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
-      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}`;
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,wikiIds,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(googleConnectionGuard?[`settings:${owner}`,'$.'+googleConnectionGuard.field,googleConnectionGuard.value]:[])];
+      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}`;
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,wikiIds,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(googleConnectionGuard?[`settings:${owner}`,'$.'+googleConnectionGuard.field,googleConnectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings);
@@ -154,6 +174,11 @@ export function conversationStore(database: D1Database) {
         .bind(conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings),
       insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id }, 1),
       insert(assistantId, { ...details, sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0, role: "assistant", content: reply, conversationId: id }, 0),
+      // The turn receipt commits in the same transaction as the message pair, so
+      // a saved answer and its terminal request status can never diverge.
+      ...(turn?[database.prepare(`UPDATE records SET data=json_set(json_remove(data,'$.leaseUntil'),'$.status','succeeded','$.messageId',?,'$.userMessageId',?,'$.finishedAt',?),updated_at=?
+        WHERE owner=? AND kind='${TURN_KIND}' AND id=? AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.fence')=?
+        AND COALESCE(json_extract(data,'$.leaseUntil'),0)>? AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message' AND m.id=?)`).bind(assistantId,userId,now,now,owner,turn.id,id,turn.fence,now,owner,assistantId)]:[]),
     ]);
     if (!results[0].meta.changes) return null; // Deletion during a model call cannot recreate a chat.
     const [conversation, saved] = await Promise.all([
@@ -169,6 +194,14 @@ export function conversationStore(database: D1Database) {
     const statements = [
       database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id),
+      // Every request key of the chat becomes a content-free, non-retryable
+      // `cancelled` tombstone in the same batch: open turns lose their fence, and a
+      // later retry of an old key (e.g. a pending Telegram update re-admitted into
+      // the recreated default chat) can neither regenerate nor replay deleted work.
+      database.prepare(`UPDATE records SET data=json_set(json_remove(data,'$.leaseUntil','$.messageId','$.userMessageId'),'$.status','cancelled','$.errorCode','conversation_deleted','$.finishedAt',?),updated_at=? WHERE owner=? AND kind='${TURN_KIND}' AND json_extract(data,'$.conversationId')=?`).bind(now, now, owner, id),
+      // Unapproved drafts derived from this chat's recalled messages go with it.
+      database.prepare(`DELETE FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.status') IN ('draft','approved') AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.contextMessageRefs'),'[]')) ref WHERE json_extract(ref.value,'$.conversationId')=?)`).bind(owner, id),
+      bumpPrivacyRevision(owner),
     ];
     statements.unshift(database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(cleanupId, owner, "attachment-cleanup", JSON.stringify({ conversationId: id }), now, now));
     await database.batch(statements);
@@ -185,20 +218,21 @@ export function conversationStore(database: D1Database) {
     return found?{conversationId:message.conversationId,attachment:found}:null;
   }
   /** Searches the full persisted message bodies, including old cursor pages. */
-  async function search(owner: string, query: string, options: { selectedSourceIds?: string[]; excludeConversationId?: string; limit?: number } = {}) {
+  async function search(owner: string, query: string, options: { selectedSourceIds?: string[]; excludeConversationId?: string; limit?: number; adjacent?: boolean } = {}) {
     if (typeof query !== "string" || !query.trim() || query.length > 500) throw new TypeError("Search must contain 1 to 500 characters.");
     await ensureLegacy(owner);
     const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0, 12);
     if (!terms.length) return { matches: [] };
     const escape = (term: string) => term.replace(/[\\%_]/g, ch => "\\" + ch);
     const strict = options.selectedSourceIds !== undefined;
+    const strictSearchClause = `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND (earlier.data ->> '$.conversationId')=(m.data ->> '$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0)) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(json_array_length(json_extract(m.data,'$.attachments')),0)=0 AND COALESCE(json_array_length(json_extract(m.data,'$.attachmentIds')),0)=0 AND json_array_length(json_extract(m.data,'$.sourceIds'))>0 AND NOT EXISTS
+        (SELECT 1 FROM json_each(m.data,'$.sourceIds') ref WHERE ref.value NOT IN (SELECT value FROM json_each(?)))`;
     const rows = (await database.prepare(`SELECT m.* FROM records m
       WHERE m.owner=? AND m.kind='message'
       AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=m.data ->> '$.conversationId')
       AND (${terms.map(() => "lower(json_extract(m.data,'$.content')) LIKE ? ESCAPE '\\'").join(" OR ")})
       ${options.excludeConversationId ? "AND m.data ->> '$.conversationId'<>?" : ""}
-      ${strict ? `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND (earlier.data ->> '$.conversationId')=(m.data ->> '$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0)) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(json_array_length(json_extract(m.data,'$.attachments')),0)=0 AND COALESCE(json_array_length(json_extract(m.data,'$.attachmentIds')),0)=0 AND json_array_length(json_extract(m.data,'$.sourceIds'))>0 AND NOT EXISTS
-        (SELECT 1 FROM json_each(m.data,'$.sourceIds') ref WHERE ref.value NOT IN (SELECT value FROM json_each(?)))` : ""}
+      ${strict ? strictSearchClause : ""}
       ORDER BY created_at DESC,id DESC LIMIT 200`)
       .bind(owner, ...terms.map(term => "%" + escape(term) + "%"), ...(options.excludeConversationId ? [options.excludeConversationId] : []), ...(strict ? [JSON.stringify(options.selectedSourceIds)] : []))
       .all<Row>()).results || [];
@@ -208,13 +242,33 @@ export function conversationStore(database: D1Database) {
       const normalized = content.toLowerCase();
       return { message, content, score: terms.reduce((score, term) => score + (normalized.includes(term) ? 1 : 0), 0) + (normalized.includes(query.toLowerCase()) ? 3 : 0) };
     }).filter(item => item.score > 0).sort((a, b) => b.score - a.score || b.message.createdAt - a.message.createdAt).slice(0, Math.max(1, Math.min(options.limit || 12, 50)));
+    /** The immediately adjacent counterpart of an anchor (its prompt or its answer) in the
+     * same conversation, under the same strict-scope predicate as the anchor itself. */
+    const adjacentTurn = async (anchor: Message) => {
+      const before = anchor.role === "assistant";
+      if (!before && anchor.role !== "user") return null;
+      const row = await database.prepare(`SELECT m.id,m.created_at,m.updated_at,CASE WHEN json_type(m.data,'$.unscopedContext') IS NULL AND EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND (earlier.data ->> '$.conversationId')=(m.data ->> '$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0) THEN json_set(m.data,'$.unscopedContext',json('true')) ELSE m.data END AS data
+        FROM records m WHERE m.owner=? AND m.kind='message' AND m.data ->> '$.conversationId'=?
+        AND ${before ? "(m.created_at<? OR (m.created_at=? AND m.id<?))" : "(m.created_at>? OR (m.created_at=? AND m.id>?))"}
+        ORDER BY m.created_at ${before ? "DESC" : "ASC"},m.id ${before ? "DESC" : "ASC"} LIMIT 1`)
+        .bind(owner, anchor.conversationId, anchor.createdAt, anchor.createdAt, anchor.id).first<Row>();
+      if (!row) return null;
+      const message = decode<Message>(row);
+      if (message.role !== (before ? "user" : "assistant")) return null;
+      if (strict) {
+        const allowed = await database.prepare(`SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message' AND m.id=? ${strictSearchClause}`).bind(owner, message.id, JSON.stringify(options.selectedSourceIds)).first();
+        if (!allowed) return null;
+      }
+      return { message, content: searchContent(message).slice(0, 1200) };
+    };
     const matches = [];
     for (let start = 0; start < ranked.length; start += 8) {
       const batch = await Promise.all(ranked.slice(start, start + 8).map(async item => {
         const conversation = await get(owner, item.message.conversationId);
         if (!conversation) return null;
         const lower=item.content.toLowerCase();const phrase=lower.indexOf(query.toLowerCase());const hit=phrase>=0?phrase:Math.min(...terms.map(term=>lower.indexOf(term)).filter(index=>index>=0));const offset=Math.max(0,Number.isFinite(hit)?hit-120:0);
-        return { message: item.message, conversation, snippet: (offset?'…':'')+item.content.slice(offset,offset+1200) };
+        const adjacent = options.adjacent ? await adjacentTurn(item.message) : null;
+        return { message: item.message, conversation, snippet: (offset?'…':'')+item.content.slice(offset,offset+1200), ...(adjacent ? { adjacent } : {}) };
       }));
       matches.push(...batch.filter(item => item !== null));
     }
@@ -241,7 +295,8 @@ export function conversationStore(database: D1Database) {
       database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=?
         WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependent})`).bind(Date.now(),owner,owner,ids,ids,ids),
       database.prepare(`DELETE FROM records WHERE ${dependent}`).bind(owner,ids,ids,ids),
-      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs)
+      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs),
+      bumpPrivacyRevision(owner),
     ]);
     await flushAttachmentJobs(owner,cleanupJobs);
     return {deletedMessages:results[1].meta.changes};
@@ -269,7 +324,8 @@ export function conversationStore(database: D1Database) {
       database.prepare(`DELETE FROM records WHERE ${dependency}`).bind(owner,refs),
       database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),
       ...(receiptUpdate?[receiptUpdate]:[]),
-      ...cleanupStatements(owner,cleanupJobs)
+      ...cleanupStatements(owner,cleanupJobs),
+      bumpPrivacyRevision(owner),
     ]);
     let messageIds=erasedMessageIds,conversationIds=erasedConversationIds;
     if(operationId){

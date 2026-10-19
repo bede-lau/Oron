@@ -1,0 +1,104 @@
+/**
+ * Browser side of Oron's durable turn contract (no React). A request key is kept
+ * across every retry: only a structured server answer can say a turn is
+ * definitely uncommitted, and even then an explicit Retry re-uses the same key
+ * so the server replays a saved answer instead of generating a second one.
+ */
+import { OronRunError } from "@/components/oron/run-error";
+import type { ChatResult } from "@/components/oron/agent-runtime";
+import type { TurnStatusResponse } from "./oron-outbox";
+
+export type NativeTurnRequest = {
+  requestId: string; text: string; web: boolean; sourceIds?: string[];
+  files: Array<{ file: File; name: string }>; privacyRevision: number; retry?: boolean;
+};
+
+/** Error codes whose same-key resend is safe and expected. */
+export const POLL_TURN_CODES = new Set(["attempt_queued", "attempt_pending"]);
+
+export async function submitNativeTurn(request: NativeTurnRequest, conversationId: string, fetchImpl: typeof fetch = fetch): Promise<ChatResult> {
+  let body: FormData | string = JSON.stringify({ message: request.text, web: request.web, ...(request.sourceIds ? { sourceIds: request.sourceIds } : {}), conversationId, requestId: request.requestId, privacyRevision: request.privacyRevision, ...(request.retry ? { retry: true } : {}) });
+  if (request.files.length) {
+    body = new FormData();
+    body.set("message", request.text);
+    body.set("conversationId", conversationId);
+    body.set("web", String(request.web));
+    body.set("requestId", request.requestId);
+    body.set("privacyRevision", String(request.privacyRevision));
+    if (request.retry) body.set("retry", "true");
+    if (request.sourceIds) body.set("sourceIds", JSON.stringify(request.sourceIds));
+    for (const file of request.files) body.append("files", file.file, file.name);
+  }
+  let response: Response;
+  try {
+    response = await fetchImpl("/api/chat", { method: "POST", body, ...(request.files.length ? {} : { headers: { "Content-Type": "application/json" } }) });
+  } catch {
+    throw new OronRunError("Connection interrupted; Retry checks the saved result for this same message.", "connection_interrupted");
+  }
+  const data = await response.json().catch(() => ({})) as ChatResult & { status?: string; error?: string };
+  if (response.status === 202) throw new OronRunError(data.status === "running" ? "This message is still running." : "An earlier message in this conversation is still running. This message is queued.", data.status === "running" ? "attempt_pending" : "attempt_queued");
+  if (response.ok) return data;
+  const code = data.status === "unknown" ? "attempt_unknown"
+    : data.status === "failed" ? "attempt_failed"
+      : data.status === "privacy_changed" ? "privacy_changed"
+        : data.status === "unavailable" ? "attempt_unavailable"
+          // An unstructured 5xx/proxy error can follow a commit: never treat it as proof of no work.
+          : "attempt_unclassified";
+  throw new OronRunError(data.error || "That request could not be completed.", code);
+}
+
+export async function fetchTurnStatus(requestId: string, conversationId: string, fetchImpl: typeof fetch = fetch): Promise<TurnStatusResponse | null> {
+  try {
+    const response = await fetchImpl(`/api/turns/${encodeURIComponent(requestId)}?conversationId=${encodeURIComponent(conversationId)}`);
+    return response.ok ? await response.json() as TurnStatusResponse : null;
+  } catch { return null; }
+}
+
+/** Server-side cancellation (reserves the key even if the request was never admitted).
+ * `ok` only for an authoritative 2xx answer; `status` is the turn's resulting state. */
+export async function cancelRemoteTurn(requestId: string, conversationId: string, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; status?: string }> {
+  try {
+    const response = await fetchImpl(`/api/turns/${encodeURIComponent(requestId)}?conversationId=${encodeURIComponent(conversationId)}`, { method: "DELETE" });
+    if (!response.ok) return { ok: false };
+    const status = (await response.json().catch(() => ({})) as { status?: unknown }).status;
+    return typeof status === "string" ? { ok: true, status } : { ok: false };
+  } catch { return { ok: false }; }
+}
+
+export async function fetchPrivacyRevision(fetchImpl: typeof fetch = fetch): Promise<number | null> {
+  try {
+    const response = await fetchImpl("/api/privacy-revision");
+    if (!response.ok) return null;
+    const value = (await response.json() as { privacyRevision?: unknown }).privacyRevision;
+    return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+  } catch { return null; }
+}
+
+/** The minimal message state that decides whether an owner action may still proceed. */
+export type TurnActionState = { status: string; discarded?: boolean; retryToken?: string };
+
+/**
+ * A Retry may continue only while its exact attempt still owns the message: it is
+ * still `failed`, nobody discarded it, and no later Retry replaced its token.
+ * Discard sets `discarded` synchronously, so it always wins — even if its
+ * cancellation is still uncertain — and the message never becomes sendable again.
+ */
+export function retryStillEligible(item: TurnActionState | undefined, token: string) {
+  return !!item && item.status === "failed" && !item.discarded && item.retryToken === token;
+}
+
+/** Only an undiscarded message outside a pending discard may be transmitted or resumed. */
+export function isSendable(item: TurnActionState | undefined) {
+  return !!item && item.status !== "cancelling" && !item.discarded;
+}
+
+/**
+ * The next message the drain may transmit, or null. Only a sendable `waiting`
+ * message qualifies; a failed message blocks later ones (ordering), unless it was
+ * discarded. A discarded message is never selected, so a pending discard can
+ * never make the drain spin on an entry it would immediately skip.
+ */
+export function nextDispatchable<T extends TurnActionState>(items: readonly T[]): T | null {
+  if (items.some(item => item.status === "failed" && !item.discarded)) return null;
+  return items.find(item => item.status === "waiting" && isSendable(item)) ?? null;
+}

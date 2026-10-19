@@ -1,13 +1,9 @@
 import { ask } from './agent';
 import { HttpError, jsonBody } from './auth';
-import { db, get } from './store';
-import { normalizeAssistantReply } from './format';
-import { isSourceEligible } from './knowledge';
-import type { Conversation } from './conversations';
+import { admitTurn, continueTurn, requestFingerprint, turnAskOptions, TurnPrivacyChangedError, TurnUncertainError, type TurnReceipt } from './turns';
 import {
   ORON_AGENT_ID,
   isOronAgentStage,
-  type OronAgentReceipt,
   type OronAgentRun,
   type OronAgentStage,
   type OronAgentState,
@@ -24,21 +20,7 @@ type GatewayInput = {
 
 const encoder = new TextEncoder();
 const MAX_THREAD_ID = 200;
-const ATTEMPT_KIND = 'agent-run';
 const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-type AttemptStatus = 'pending' | 'succeeded' | 'failed';
-type AttemptRecord = {
-  conversationId: string;
-  requestHash: string;
-  status: AttemptStatus;
-  startedAt: number;
-  finishedAt?: number;
-  messageId?: string;
-  userMessageId?: string;
-  errorCode?: string;
-};
-type AttemptClaim = { kind: 'claimed' } | { kind: Exclude<AttemptStatus, 'pending'>; record: AttemptRecord } | { kind: 'pending'; record: AttemptRecord };
 
 function json(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
@@ -82,6 +64,8 @@ function forwardedProps(value: unknown): OronForwardedProps {
     throw new HttpError(400, 'Choose a conversation before running Oron.');
   }
   if (value.web !== undefined && typeof value.web !== 'boolean') throw new HttpError(400, 'Invalid public research setting.');
+  if (value.retryFailed !== undefined && typeof value.retryFailed !== 'boolean') throw new HttpError(400, 'Invalid retry setting.');
+  if (value.privacyRevision !== undefined && (typeof value.privacyRevision !== 'number' || !Number.isSafeInteger(value.privacyRevision) || value.privacyRevision < 0)) throw new HttpError(400, 'Invalid privacy revision.');
   if (value.sourceIds !== undefined && (!Array.isArray(value.sourceIds) || value.sourceIds.length > 200 || value.sourceIds.some(id => typeof id !== 'string' || !id || id.length > 200))) {
     throw new HttpError(400, 'Choose valid sources.');
   }
@@ -90,100 +74,18 @@ function forwardedProps(value: unknown): OronForwardedProps {
     attemptId: value.attemptId,
     ...(Array.isArray(value.sourceIds) ? { sourceIds: value.sourceIds as string[] } : {}),
     ...(typeof value.web === 'boolean' ? { web: value.web } : {}),
+    ...(value.retryFailed === true ? { retryFailed: true } : {}),
+    ...(typeof value.privacyRevision === 'number' ? { privacyRevision: value.privacyRevision } : {}),
   };
 }
 
-function attemptRecordId(owner: string, attemptId: string) {
-  return `agent-run:${encodeURIComponent(owner)}:${attemptId}`;
-}
-
-function readAttempt(value: unknown, conversationId: string, requestHash: string): AttemptRecord | null {
-  if (!record(value) || value.conversationId !== conversationId || value.requestHash !== requestHash || (value.status !== 'pending' && value.status !== 'succeeded' && value.status !== 'failed') || typeof value.startedAt !== 'number') return null;
-  if (value.status === 'succeeded' && (typeof value.messageId !== 'string' || typeof value.userMessageId !== 'string')) return null;
-  return value as AttemptRecord;
-}
-
-async function requestHash(owner: string, message: string, props: OronForwardedProps) {
-  const value = JSON.stringify({ owner, conversationId: props.conversationId, message, sourceIds: props.sourceIds ?? null, web: props.web === true });
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-async function claimAttempt(owner: string, conversationId: string, attemptId: string, fingerprint: string): Promise<AttemptClaim> {
-  const id = attemptRecordId(owner, attemptId);
-  const startedAt = Date.now();
-  const inserted = await db().prepare('INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)')
-    .bind(id, owner, ATTEMPT_KIND, JSON.stringify({ conversationId, requestHash: fingerprint, status: 'pending', startedAt }), startedAt, startedAt).run();
-  if (inserted.meta.changes) return { kind: 'claimed' };
-  const existing = readAttempt(await get(owner, ATTEMPT_KIND, id), conversationId, fingerprint);
-  if (!existing) throw new HttpError(409, 'This agent attempt cannot be resumed. Send the message again.');
-  return existing.status === 'pending' ? { kind: 'pending', record: existing } : { kind: existing.status, record: existing };
-}
-
-async function finishAttempt(owner: string, conversationId: string, attemptId: string, fingerprint: string, next: Omit<AttemptRecord, 'conversationId' | 'requestHash' | 'startedAt'>) {
-  const id = attemptRecordId(owner, attemptId);
-  const current = readAttempt(await get(owner, ATTEMPT_KIND, id), conversationId, fingerprint);
-  if (!current || current.status !== 'pending') return false;
-  const finishedAt = Date.now();
-  const updated: AttemptRecord = { ...current, ...next, finishedAt };
-  const result = await db().prepare("UPDATE records SET data=?,updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.status')='pending'")
-    .bind(JSON.stringify(updated), finishedAt, id, owner, ATTEMPT_KIND).run();
-  return Boolean(result.meta.changes);
-}
-
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-}
-
-function revisions(value: unknown): Array<{ id: string; revision?: number | string }> {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap(item => record(item) && typeof item.id === 'string' ? [{ id: item.id, ...(typeof item.revision === 'number' || typeof item.revision === 'string' ? { revision: item.revision } : {}) }] : []);
-}
-
-/** Reconstruct a terminal receipt from current owner-scoped records. This makes
- * replay subject to the same deletion and source-revocation boundaries as chat. */
-async function receiptFor(owner: string, attempt: AttemptRecord): Promise<OronAgentReceipt | null> {
-  if (!attempt.messageId || !attempt.userMessageId) return null;
-  const [conversation, user, assistant] = await Promise.all([
-    get(owner, 'conversation', attempt.conversationId),
-    get(owner, 'message', attempt.userMessageId),
-    get(owner, 'message', attempt.messageId),
-  ]);
-  if (!conversation || !user || !assistant || user.role !== 'user' || assistant.role !== 'assistant' || user.conversationId !== attempt.conversationId || assistant.conversationId !== attempt.conversationId) return null;
-
-  const sourceRevisions = revisions(assistant.sourceRevisions);
-  const sourceIds = [...new Set([...stringArray(assistant.sourceIds), ...sourceRevisions.map(ref => ref.id)])];
-  const [sources, memories, wiki] = await Promise.all([
-    Promise.all(sourceIds.map(id => get(owner, 'source', id))),
-    Promise.all(stringArray(assistant.memoryIds).map(id => get(owner, 'memory', id))),
-    Promise.all(stringArray(assistant.wikiIds).map(id => get(owner, 'wiki-page', id))),
-  ]);
-  if (sources.some((source, index) => !source || !isSourceEligible(source) || (() => {
-    const saved = sourceRevisions.find(ref => ref.id === sourceIds[index]);
-    return saved?.revision !== undefined && String(source.revision || source.syncedAt || source.updatedAt) !== String(saved.revision);
-  })()) || memories.some(item => !item) || wiki.some(item => !item)) return null;
-  try {
-    return {
-      messageId: attempt.messageId,
-      userMessageId: attempt.userMessageId,
-      conversationId: attempt.conversationId,
-      createdAt: assistant.createdAt,
-      reply: normalizeAssistantReply(assistant.content),
-      actionIds: stringArray(assistant.actionIds),
-      conversation: conversation as Conversation,
-    };
-  } catch {
-    return null;
-  }
+function requestHash(owner: string, message: string, props: OronForwardedProps) {
+  // Shared with native chat so one stable key can move between transports.
+  return requestFingerprint({ owner, conversationId: props.conversationId, message, sourceIds: props.sourceIds, web: props.web });
 }
 
 function sse(event: RecordValue) {
   return `data: ${JSON.stringify(event)}\n\n`;
-}
-
-function errorCode(error: unknown) {
-  if (error instanceof HttpError) return `http_${error.status}`;
-  return 'agent_failed';
 }
 
 function publicError(error: unknown) {
@@ -226,7 +128,16 @@ export async function handleCopilotGateway(request: Request, owner: string, path
   const message = lastUserText(input.messages);
   if (input.threadId !== props.conversationId) throw new HttpError(400, 'Agent thread and conversation must match.');
   const fingerprint = await requestHash(owner, message, props);
-  const attempt = await claimAttempt(owner, props.conversationId, props.attemptId, fingerprint);
+  // Admission (and a changed-payload conflict) is decided before streaming.
+  let turn: Awaited<ReturnType<typeof admitTurn>> | null = null;
+  let privacyChanged = false;
+  try {
+    turn = await admitTurn({ owner, conversationId: props.conversationId, key: props.attemptId, requestHash: fingerprint, channel: 'agent', retryFailed: props.retryFailed === true, privacyRevision: props.privacyRevision });
+  } catch (error) {
+    // Reported in-stream so the browser keeps this key and asks the owner to review it.
+    if (!(error instanceof TurnPrivacyChangedError)) throw error;
+    privacyChanged = true;
+  }
 
   const startedAt = Date.now();
   const run: OronAgentRun = { id: input.runId, conversationId: props.conversationId, status: 'running', stages: [], startedAt };
@@ -236,10 +147,6 @@ export async function handleCopilotGateway(request: Request, owner: string, path
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let activeStage: OronAgentStage | undefined;
-      // `ask` only returns after its atomic conversation append. From that
-      // point a failed attempt-marker write is an unknown outcome, never a
-      // reason to allow another model call under a fresh retry.
-      let persistenceMayHaveSucceeded = false;
       const emit = (event: RecordValue) => {
         if (disconnected) return false;
         try {
@@ -258,6 +165,7 @@ export async function handleCopilotGateway(request: Request, owner: string, path
         if (activeStage) emit({ type: 'STEP_FINISHED', stepName: activeStage, timestamp: Date.now() });
         activeStage = next;
         run.stage = next;
+        delete run.queuePosition;
         run.stages.push(next);
         emit({ type: 'STEP_STARTED', stepName: next, timestamp: Date.now() });
         emit({ type: 'STATE_SNAPSHOT', snapshot: { run } satisfies OronAgentState, timestamp: Date.now() });
@@ -270,79 +178,42 @@ export async function handleCopilotGateway(request: Request, owner: string, path
         emit({ type: 'STATE_SNAPSHOT', snapshot: { run } satisfies OronAgentState, timestamp: run.finishedAt });
         emit({ type: 'RUN_ERROR', message, code, timestamp: run.finishedAt });
       };
-      try {
-        emit({ type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId, timestamp: startedAt });
-        emit({ type: 'STATE_SNAPSHOT', snapshot: { run } satisfies OronAgentState, timestamp: startedAt });
-        if (attempt.kind === 'pending') {
-          fail('attempt_pending', 'This request is still running. Check the conversation shortly.');
-          return;
-        }
-        if (attempt.kind === 'failed') {
-          fail('attempt_failed', 'The earlier request did not complete. Send the message again.');
-          return;
-        }
-        if (attempt.kind === 'succeeded') {
-          const receipt = await receiptFor(owner, attempt.record);
-          if (!receipt) {
-            fail('attempt_unavailable', 'The saved result is no longer available. Send the message again.');
-            return;
-          }
-          run.status = 'succeeded';
-          run.finishedAt = Date.now();
-          emit({ type: 'STATE_SNAPSHOT', snapshot: { run, receipt } satisfies OronAgentState, timestamp: run.finishedAt });
-          emit({ type: 'RUN_FINISHED', threadId: input.threadId, runId: input.runId, result: { messageId: receipt.messageId }, outcome: { type: 'success' }, timestamp: run.finishedAt });
-          return;
-        }
-        const result = await ask(owner, message, props.sourceIds === undefined && props.web === true, props.sourceIds, props.conversationId, {
-          onStage: value => { if (isOronAgentStage(value)) stage(value); },
-        });
-        persistenceMayHaveSucceeded = true;
-        const receipt: OronAgentReceipt = {
-          messageId: result.id,
-          userMessageId: result.userId,
-          conversationId: props.conversationId,
-          createdAt: result.createdAt,
-          reply: result.reply,
-          actionIds: result.actionIds,
-          conversation: result.conversation,
-        };
-        if (!await finishAttempt(owner, props.conversationId, props.attemptId, fingerprint, { status: 'succeeded', messageId: receipt.messageId, userMessageId: receipt.userMessageId })) {
-          // The append has happened but its terminal marker is uncertain. Keep
-          // the durable key pending so a transport retry cannot start a second
-          // model run or append a duplicate answer.
-          fail('attempt_pending', 'This request is still running. Check the conversation shortly.');
-          return;
-        }
+      const succeed = (receipt: TurnReceipt) => {
         if (activeStage) emit({ type: 'STEP_FINISHED', stepName: activeStage, timestamp: Date.now() });
         run.status = 'succeeded';
         run.finishedAt = Date.now();
-        const state: OronAgentState = {
-          run,
-          receipt,
-        };
-        emit({ type: 'STATE_SNAPSHOT', snapshot: state, timestamp: run.finishedAt });
-        emit({ type: 'RUN_FINISHED', threadId: input.threadId, runId: input.runId, result: { messageId: result.id }, outcome: { type: 'success' }, timestamp: run.finishedAt });
-      } catch (error) {
-        const uncertain = attempt.kind === 'claimed' && (persistenceMayHaveSucceeded || !(error instanceof HttpError));
-        if (uncertain) {
-          if (!disconnected) fail('attempt_pending', 'This request is still running. Check the conversation shortly.');
+        emit({ type: 'STATE_SNAPSHOT', snapshot: { run, receipt } satisfies OronAgentState, timestamp: run.finishedAt });
+        emit({ type: 'RUN_FINISHED', threadId: input.threadId, runId: input.runId, result: { messageId: receipt.messageId }, outcome: { type: 'success' }, timestamp: run.finishedAt });
+      };
+      try {
+        emit({ type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId, timestamp: startedAt });
+        emit({ type: 'STATE_SNAPSHOT', snapshot: { run } satisfies OronAgentState, timestamp: startedAt });
+        if (privacyChanged || !turn) {
+          fail('privacy_changed', new TurnPrivacyChangedError().message);
           return;
         }
-        if (attempt.kind === 'claimed') {
-          try {
-            if (!await finishAttempt(owner, props.conversationId, props.attemptId, fingerprint, { status: 'failed', errorCode: errorCode(error) })) {
-              if (!disconnected) fail('attempt_pending', 'This request is still running. Check the conversation shortly.');
-              return;
-            }
-          } catch {
-            if (!disconnected) fail('attempt_pending', 'This request is still running. Check the conversation shortly.');
-            return;
-          }
-        }
+        const outcome = await continueTurn(turn, claimed => ask(owner, message, props.sourceIds === undefined && props.web === true, props.sourceIds, props.conversationId, turnAskOptions(owner, claimed, {
+          onStage: (value: OronAgentStage) => { if (isOronAgentStage(value)) stage(value); },
+        })), {
+          signal: request.signal,
+          // An honest queue snapshot: admitted durably, waiting for an earlier turn.
+          onWaiting: position => { run.queuePosition = position; emit({ type: 'STATE_SNAPSHOT', snapshot: { run } satisfies OronAgentState, timestamp: Date.now() }); },
+        });
+        if (outcome.kind === 'completed') {
+          const result = outcome.result;
+          succeed({ messageId: result.id, userMessageId: result.userId, conversationId: props.conversationId, createdAt: result.createdAt, reply: result.reply, actionIds: result.actionIds, conversation: result.conversation });
+        } else if (outcome.kind === 'replayed') succeed(outcome.receipt);
+        else if (outcome.kind === 'queued') fail('attempt_queued', 'An earlier message in this conversation is still running. This message is queued and will be retried.');
+        else if (outcome.kind === 'pending') fail('attempt_pending', 'This request is still running. Check the conversation shortly.');
+        else if (outcome.kind === 'failed') fail('attempt_failed', 'The earlier request did not complete. Send the message again.');
+        else if (outcome.kind === 'unknown') fail('attempt_unknown', new TurnUncertainError().message);
+        else fail('attempt_unavailable', 'The saved result is no longer available. Send the message again.');
+      } catch (error) {
         // The client can no longer distinguish an interrupted response from a
         // completed atomic append, so emit no invented terminal state.
         if (disconnected) return;
-        fail(errorCode(error), publicError(error));
+        if (error instanceof TurnUncertainError) fail('attempt_unknown', error.message);
+        else fail(error instanceof HttpError ? `http_${error.status}` : 'agent_failed', publicError(error));
       } finally {
         request.signal.removeEventListener('abort', markDisconnected);
         if (!disconnected) {

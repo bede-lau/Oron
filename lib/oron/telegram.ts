@@ -2,6 +2,8 @@ import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} fr
 import {ask} from './agent';
 import {renderTelegramReply,splitTelegram} from './format';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
+import {conversationStore} from './conversations';
+import {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS,type TurnOutcome} from './turns';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;constructor(uncertain:boolean){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;}}
 class TelegramRequestError extends HttpError {telegramStatus:number;constructor(telegramStatus:number){super(502,'Telegram could not complete that request. Check the bot token and connection.');this.telegramStatus=telegramStatus;}}
 type NetworkErrorDetails={name?:unknown;code?:unknown;message?:unknown;cause?:unknown};
@@ -132,6 +134,15 @@ export async function ensureDeliveryReady(owner:string){
  const token=await resolveToken(owner,s);await call(token,'getMe');return true;
 }
 type HandleUpdateOptions={waitUntil?:(promise:Promise<unknown>)=>void};
+class TelegramTurnState extends Error {busy:boolean;constructor(busy:boolean){super(busy?'Conversation busy.':'Turn outcome unavailable.');this.busy=busy;}}
+function telegramTurnReply(outcome:TurnOutcome<{reply:unknown}>){
+ if(outcome.kind==='completed')return outcome.result.reply;
+ if(outcome.kind==='replayed')return outcome.receipt.reply;
+ if(outcome.kind==='queued'||outcome.kind==='pending')throw new TelegramTurnState(true);
+ // A cancelled (deleted chat) or expired queue position is terminal: never re-run or reorder it.
+ if(outcome.kind==='failed')throw outcome.errorCode==='queue_expired'||outcome.errorCode==='conversation_deleted'?new TelegramTurnState(false):new HttpError(503,'The earlier attempt did not complete.');
+ throw new TelegramTurnState(false);
+}
 export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}){
  const receivedAt=monotonicNow();
  if(!isTelegramUpdate(update))return;
@@ -157,7 +168,12 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    if(message.text==='/start'||message.text==='/help'){if(!await beginDelivery('help response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ask anything, send /brief, or open Oron to edit memory and review drafts. Shopping is scouting only.'});}
-   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askOptions=options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{};const askStarted=monotonicNow();const {reply}=await ask(owner,prompt,false,undefined,undefined,askOptions);askMs=elapsedMs(askStarted,monotonicNow());
+   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askOptions=options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{};const askStarted=monotonicNow();
+    // One durable turn per bot update: a committed answer is replayed from its
+    // saved receipt (after a crash or a definite send rejection), never regenerated.
+    const conversation=await conversationStore(db()).defaultConversation(owner);
+    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions)));
+    const reply=telegramTurnReply(outcome);askMs=elapsedMs(askStarted,monotonicNow());
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
@@ -169,7 +185,12 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    reportTelegramPerformance({receiveMs,claimMs,askMs,sendMs,totalMs:elapsedMs(receivedAt,monotonicNow()),...(messageAge===undefined?{}:{messageAgeAtDeliveryMs:messageAge})});
   }
  }catch(error){
-  if(deliveryStarted){
+  if(!deliveryStarted&&error instanceof TelegramTurnState){
+   // Busy: another turn holds the conversation; retry later without spending an attempt.
+   // Terminal: the outcome is unconfirmed or no longer disclosable; never regenerate.
+   await db().prepare(`UPDATE telegram_updates SET status=?,attempts=${error.busy?'MAX(attempts-1,0)':'attempts'},updated_at=? WHERE id=? AND status=? AND reply=?`).bind(error.busy?'pending':'failed',Date.now(),update.update_id,'processing',claimId).run();
+  }
+  else if(deliveryStarted){
    const uncertain=!(error instanceof TelegramDeliveryError)||error.uncertain;
    const current=await db().prepare('SELECT attempts FROM telegram_updates WHERE id=? AND status=?').bind(update.update_id,'sending').first<{attempts:number}>();
    const nextStatus=uncertain?'uncertain':(current?.attempts||0)>=3?'failed':'pending';

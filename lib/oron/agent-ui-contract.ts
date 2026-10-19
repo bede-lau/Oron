@@ -25,6 +25,8 @@ export type OronAgentRun = {
   startedAt: number;
   finishedAt?: number;
   errorCode?: string;
+  /** Present only while this durably admitted turn waits for earlier turns in its conversation. */
+  queuePosition?: number;
 };
 
 /** Safe final receipt. It is built only after Oron's normal persistence gate. */
@@ -56,6 +58,10 @@ export type OronForwardedProps = {
   sourceIds?: string[];
   /** A request for public research; ignored for an explicit source selection. */
   web?: boolean;
+  /** Owner-pressed Retry of this same key after a definite failure (never a transport replay). */
+  retryFailed?: boolean;
+  /** Owner privacy revision this message was composed at; stale revisions are refused. */
+  privacyRevision?: number;
 };
 
 export function isOronAgentStage(value: unknown): value is OronAgentStage {

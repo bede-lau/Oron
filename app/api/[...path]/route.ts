@@ -1,9 +1,9 @@
-import {conversationStore} from '@/lib/oron/conversations';
+import {conversationStore,PRIVACY_REVISION_KIND,privacyRevisionId} from '@/lib/oron/conversations';
 import {loadWorkspaceState} from '@/lib/oron/workspace';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
 import {ownerUser,HttpError,jsonBody,constantTimeEqual} from '@/lib/oron/auth';
-import {list,put,remove,settings,saveSettings,seal,unseal,keyGet,keySet,runtime,db} from '@/lib/oron/store';
+import {list,get,put,remove,settings,saveSettings,seal,unseal,keyGet,keySet,runtime,db} from '@/lib/oron/store';
 import {ask,draftForm,compileWiki} from '@/lib/oron/agent';
 import {normalizeDraft} from '@/lib/oron/policy';
 import {createSource,syncSource,syncAllSources,forgetSource,invalidateProviderSources} from '@/lib/oron/sources';
@@ -27,6 +27,9 @@ import {sourceContextGuard} from '@/lib/oron/source-context-guard';
 import {aggregateMetrics} from '@/lib/oron/metrics';
 import {searchGmailHistory,assertGmailHistoryConnection} from '@/lib/oron/gmail-history';
 import {handleCopilotGateway} from '@/lib/oron/copilot-gateway';
+import {bytesFingerprint,cancelTurn,executeTurn,readTurn,requestFingerprint,turnAskOptions,turnFingerprint,turnReceipt,turnRecordId,TurnPrivacyChangedError,TurnUncertainError,type TurnOutcome} from '@/lib/oron/turns';
+async function currentPrivacyRevision(owner:string){const row=await get(owner,PRIVACY_REVISION_KIND,privacyRevisionId(owner));return Number(row?.revision)||0;}
+const REQUEST_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function sourceMetadata(source:Record<string,unknown>){const metadata={...source};delete metadata.content;delete metadata.captureKey;return metadata;}
 function json(data:unknown,status=200,serverTiming?:number){const headers=new Headers({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});if(serverTiming!==undefined)headers.set('Server-Timing',`state;dur=${serverTiming.toFixed(1)}`);return Response.json(data,{status,headers});}
 const MAX_CHAT_MULTIPART_BYTES=MAX_CHAT_ATTACHMENT_TOTAL_BYTES+256*1024;
@@ -151,6 +154,26 @@ async function handle(request:Request){
    if(method==='GET'&&path[1]){const thread=await chats.messages(owner,decodeURIComponent(path[1]),new URL(request.url).searchParams.get('before'));if(!thread)throw new HttpError(404,'Conversation not found.');return json(thread);}
    if(method==='DELETE'&&path[1]){if(!await chats.remove(owner,decodeURIComponent(path[1])))throw new HttpError(404,'Conversation not found.');return json({ok:true});}
   }
+  if(path[0]==='turns'&&method==='GET'&&path[1]&&!path[2]){
+   // Authoritative, owner-scoped status for browser recovery: a saved answer is
+   // returned only through the same replay guards as chat; nothing is executed.
+   const requestId=decodeURIComponent(path[1]);const conversationId=new URL(request.url).searchParams.get('conversationId');
+   if(!REQUEST_ID.test(requestId)||!conversationId||conversationId.length>200)throw new HttpError(400,'Choose a valid request.');
+   const [record,conversationExists,privacyRevision]=await Promise.all([readTurn(owner,turnRecordId(owner,requestId)),get(owner,'conversation',conversationId).then(Boolean),currentPrivacyRevision(owner)]);
+   if(!record||record.conversationId!==conversationId)return json({status:conversationExists?'not_found':'conversation_missing',privacyRevision});
+   if(record.status!=='succeeded')return json({status:record.status,...(record.errorCode?{errorCode:record.errorCode}:{}),privacyRevision});
+   const r=await turnReceipt(owner,record);
+   if(!r)return json({status:'unavailable',privacyRevision});
+   return json({status:'succeeded',privacyRevision,userContent:r.userContent,reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,attachments:(r.attachments||[]).map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}))});
+  }
+  if(path[0]==='turns'&&method==='DELETE'&&path[1]&&!path[2]){
+   // Owner discard/forget of an unsent or running browser message: cancel (and fence) it server-side.
+   const requestId=decodeURIComponent(path[1]);const conversationId=new URL(request.url).searchParams.get('conversationId');
+   if(!REQUEST_ID.test(requestId)||!conversationId||conversationId.length>200)throw new HttpError(400,'Choose a valid request.');
+   const record=await cancelTurn(owner,turnRecordId(owner,requestId),conversationId);
+   return json({status:record&&record.conversationId===conversationId?record.status:'not_found'});
+  }
+  if(path[0]==='privacy-revision'&&method==='GET')return json({privacyRevision:await currentPrivacyRevision(owner)});
   if(path[0]==='attachments'&&method==='GET'&&path[1]){
    const found=await conversationStore(db()).attachment(owner,decodeURIComponent(path[1]));
    if(!found)throw new HttpError(404,'Attachment not found.');
@@ -160,7 +183,7 @@ async function handle(request:Request){
    const multipart=request.headers.get('content-type')?.includes('multipart/form-data');
    const body:Record<string,unknown>={};let files:File[]=[];
    if(multipart){
-    const form=await multipartBody(request);body.message=form.get('message');body.conversationId=form.get('conversationId');body.web=form.get('web')==='true';
+    const form=await multipartBody(request);body.message=form.get('message');body.conversationId=form.get('conversationId');body.web=form.get('web')==='true';body.requestId=form.get('requestId')??undefined;body.retry=form.get('retry')==='true';body.privacyRevision=form.get('privacyRevision')??undefined;
     const rawSourceIds=form.get('sourceIds');if(typeof rawSourceIds==='string')try{body.sourceIds=JSON.parse(rawSourceIds);}catch{throw new HttpError(400,'Choose valid sources.');}
     files=form.getAll('files').filter((item):item is File=>item instanceof File);
    }else Object.assign(body,await jsonBody(request));
@@ -168,18 +191,61 @@ async function handle(request:Request){
    if(typeof conversationId!=='string'||!conversationId||conversationId.length>200)throw new HttpError(400,'Choose a conversation before sending.');
    if(body.sourceIds!==undefined&&(!Array.isArray(body.sourceIds)||body.sourceIds.some((id:unknown)=>typeof id!=='string')||body.sourceIds.length>200))throw new HttpError(400,'Choose valid source IDs.');
    const message=typeof body.message==='string'?body.message:'';
+   if(body.requestId!==undefined&&(typeof body.requestId!=='string'||!REQUEST_ID.test(body.requestId)))throw new HttpError(400,'Invalid request ID.');
+   // A browser keeps one request ID across retries/reconnects. Legacy callers
+   // without one still get D1 ordering, just no cross-retry deduplication.
+   const requestId=typeof body.requestId==='string'?body.requestId:crypto.randomUUID();
+   const rawRevision=typeof body.privacyRevision==='string'&&body.privacyRevision!==''?Number(body.privacyRevision):body.privacyRevision;
+   if(rawRevision!==undefined&&(typeof rawRevision!=='number'||!Number.isSafeInteger(rawRevision)||rawRevision<0))throw new HttpError(400,'Invalid privacy revision.');
+   const privacyRevision=rawRevision as number|undefined;
+   const fileFingerprints=await Promise.all(files.map(async file=>({name:file.name,type:file.type,size:file.size,sha256:await bytesFingerprint(await file.arrayBuffer())})));
+   // The same canonical fingerprint as the agent gateway, so a key can switch transports.
+   const requestHash=await requestFingerprint({owner,conversationId,message,sourceIds:body.sourceIds as string[]|undefined,web:body.web===true,files:fileFingerprints});
    let attachments:Awaited<ReturnType<typeof saveChatAttachments>>=[];
+   let outcome:TurnOutcome<Awaited<ReturnType<typeof ask>>>;
    try{
-    attachments=await saveChatAttachments(owner,conversationId,files);
-    const result=await ask(owner,message,body.web===true,body.sourceIds as string[]|undefined,conversationId,{},attachments);
-    return json({...result,attachments:attachments.map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}))});
+    // Only an explicit owner Retry may re-queue a definitely failed key (same key keeps action dedupe).
+    outcome=await executeTurn({owner,conversationId,key:requestId,requestHash,channel:'web',retryFailed:body.retry===true,privacyRevision,signal:request.signal},async turn=>{
+     // Attachments are stored only once this request owns its turn.
+     attachments=await saveChatAttachments(owner,conversationId,files);
+     return ask(owner,message,body.web===true,body.sourceIds as string[]|undefined,conversationId,turnAskOptions(owner,turn,{}),attachments);
+    });
    }catch(error){
+    // An uncertain outcome may belong to a saved message whose post-commit read
+    // failed: keep its uploads. They stay owned by the conversation prefix, so a
+    // later replay can serve them and conversation deletion still removes them.
+    if(error instanceof TurnUncertainError)return json({error:error.message,status:'unknown',requestId},409);
+    if(error instanceof TurnPrivacyChangedError)return json({error:error.message,status:'privacy_changed',requestId},409);
+    // Any other thrown outcome is a definite no-commit (a commit is replayed, never thrown).
     try{await deleteChatAttachments(owner,attachments,conversationId);}catch{try{await queueChatAttachmentCleanup(owner,conversationId,attachments.map(attachment=>attachment.id));}catch{console.error('Chat attachment cleanup failed');}}
     throw error;
    }
+   const publicAttachments=(items:Array<{id:string;name:string;mimeType:string;size:number;url:string}>)=>items.map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}));
+   if(outcome.kind==='completed')return json({...outcome.result,attachments:publicAttachments(attachments),requestId,status:'succeeded'});
+   if(outcome.kind==='replayed'){const r=outcome.receipt;return json({reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,attachments:publicAttachments(r.attachments||[]),requestId,status:'succeeded',replayed:true});}
+   if(outcome.kind==='queued')return json({status:'queued',requestId,position:outcome.position},202);
+   if(outcome.kind==='pending')return json({status:'running',requestId},202);
+   if(outcome.kind==='failed')return json({error:'The earlier request did not complete. Send the message again.',status:'failed',requestId},409);
+   if(outcome.kind==='unknown')return json({error:new TurnUncertainError().message,status:'unknown',requestId},409);
+   return json({error:'The saved result is no longer available. Send the message again.',status:'unavailable',requestId},410);
   }
   if(path[0]==='brief'&&path[1]==='settings'&&method==='POST')return json(await setBriefPreferences(owner,await jsonBody(request)));
-  if(path[0]==='brief'&&method==='POST'){const pending=await getPendingDecisions(owner);return json(await ask(owner,'Give me my morning brief from saved sources. Prioritize time-sensitive items, useful updates and decisions. Tell me which sources are missing or stale. Pending decisions: '+JSON.stringify(pending),false,undefined,undefined,{allowAutoWeb:false}));}
+  if(path[0]==='brief'&&method==='POST'){
+   const pending=await getPendingDecisions(owner);
+   const prompt='Give me my morning brief from saved sources. Prioritize time-sensitive items, useful updates and decisions. Tell me which sources are missing or stale. Pending decisions: '+JSON.stringify(pending);
+   // The brief appends to the shared default conversation, so it takes a turn there like Telegram does.
+   const conversation=await conversationStore(db()).defaultConversation(owner);
+   const briefKey=`brief:${crypto.randomUUID()}`;
+   const outcome=await executeTurn({owner,conversationId:conversation.id,key:briefKey,requestHash:await turnFingerprint({owner,channel:'brief',prompt}),channel:'brief',signal:request.signal},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,{allowAutoWeb:false})));
+   if(outcome.kind==='completed')return json(outcome.result);
+   if(outcome.kind==='queued'||outcome.kind==='pending'){
+    // Nobody can resume this one-off key, so it must not keep a place in the queue.
+    await cancelTurn(owner,turnRecordId(owner,briefKey),conversation.id);
+    return json({error:'Oron is still answering an earlier message in this conversation. Try the brief again shortly.',status:'queued'},409);
+   }
+   if(outcome.kind==='unavailable')return json({error:'The brief’s context changed while it was being prepared. Generate it again.',status:'unavailable'},410);
+   return json({error:new TurnUncertainError().message,status:'unknown'},409);
+  }
   if(path[0]==='followups'){
    if(method==='GET')return json({followups:await listFollowups(owner)});
    if(method==='POST'&&!path[1])return json(await createFollowup(owner,await jsonBody(request)),201);

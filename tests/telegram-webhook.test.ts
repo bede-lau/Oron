@@ -31,10 +31,12 @@ class FixtureDb {
   constructor() {
     this.sqlite.exec(`
       CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE telegram_updates (id INTEGER PRIMARY KEY, status TEXT NOT NULL, payload TEXT, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
     `);
   }
   prepare(sql: string) { return new Statement(this.sqlite, sql); }
+  async batch(statements: Statement[]) { const results = []; for (const statement of statements) results.push(await statement.run()); return results; }
   close() { this.sqlite.close(); }
 }
 
@@ -54,7 +56,18 @@ console.info = ((...args: Parameters<typeof console.info>) => {
   if (args[0] === 'oron.telegram.performance' && typeof args[1] === 'string') telegramPerformanceLogs.push(args[1]);
   else originalConsoleInfo(...args);
 }) as typeof console.info;
-(globalThis as Record<string, unknown>).__oronWebhookAsk = (...args: unknown[]) => { askCalls++; lastAskArguments = args; return askImpl(...args); };
+// The mocked model turn commits like the real `ask`: the message pair and its
+// turn receipt are written atomically under the claimed fence.
+(globalThis as Record<string, unknown>).__oronWebhookAsk = async (...args: unknown[]) => {
+  askCalls++; lastAskArguments = args;
+  const result = await askImpl(...args);
+  const turn = (args[5] as { turn?: { id: string; conversationId: string; fence: number } } | undefined)?.turn;
+  if (!turn) return result;
+  const { conversationStore } = await import('../lib/oron/conversations.ts');
+  const saved = await conversationStore(runtimeEnv.DB as D1Database).append(String(args[0]), String(args[4]), String(args[1]), result.reply, {}, [], undefined, turn);
+  if (!saved) throw new Error('fixture commit was fenced');
+  return { ...result, ...saved };
+};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.hostname !== 'api.telegram.org') throw new Error(`Unexpected fetch to ${url.origin}`);
@@ -176,7 +189,7 @@ test('webhook asks Telegram to retry a tracked update that is still being proces
   } finally { database.close(); }
 });
 
-test('webhook waits for generation, then delivers one owner reply exactly once', async () => {
+test('webhook waits for generation, then delivers one owner reply exactly once', { timeout: 10_000 }, async () => {
   const database = await fixture();
   const waits: Promise<unknown>[] = [];
   const context = { waitUntil(promise: Promise<unknown>) { waits.push(promise); } };

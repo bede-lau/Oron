@@ -189,3 +189,7 @@
 }
 
 .dark .chat-window { --chat-quiet: color-mix(in srgb, var(--workspace-secondary) 82%, var(--workspace-card)); --chat-surface: color-mix(in srgb, var(--workspace-card) 94%, var(--workspace-muted)); --chat-inset: color-mix(in srgb, var(--workspace-muted) 76%, var(--workspace-card)); }
+
+.chat-turn-status { display: block; margin-top: 4px; color: var(--chat-quiet); font-size: 11px; }
+.chat-turn-status[data-status="failed"] { color: var(--destructive, currentColor); }
+.chat-turn-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }

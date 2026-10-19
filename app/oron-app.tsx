@@ -15,7 +15,7 @@ import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, Attach
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverTrigger, PopoverPopup } from "@/components/ui/popover";
 import { Command, CommandInput, CommandList, CommandEmpty, CommandItem } from "@/components/ui/command";
-import { OronRuntimeProvider, useOronRuntime, type ChatResult, type OronWorkspaceRequest } from "@/components/oron/agent-runtime";
+import { OronRunError, OronRuntimeProvider, useOronRuntime, type ChatResult, type OronWorkspaceRequest } from "@/components/oron/agent-runtime";
 import { OronCopilotComposer } from "@/components/oron/copilot-composer";
 import { ORON_SKILLS } from "@/components/oron/agent-skills";
 import { ExactSidebar } from "@/components/oron/exact-chat-shell";
@@ -31,8 +31,10 @@ import {
 } from "@/components/oron/beautiful-chat";
 import type { Conversation } from "@/lib/oron/conversations";
 import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, chatAttachmentMimeType, isChatImage, validateChatAttachments, type ChatAttachment } from "@/lib/oron/attachment-types";
-import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, createOptimisticMessage, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
+import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
 import { privateContextEventsSince, privateContextGeneration, pruneStateAfterForget, type PrivateContextForgotten } from "./oron-private-context";
+import { contentHidden, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, type OutboxRecord } from "./oron-outbox";
+import { cancelRemoteTurn, fetchPrivacyRevision, fetchTurnStatus, isSendable, nextDispatchable, POLL_TURN_CODES, retryStillEligible, submitNativeTurn } from "./oron-turn-client";
 
 const Brief = lazy(() => import("./oron-brief-page"));
 const Memory = lazy(() => import("./oron-memory-page"));
@@ -42,6 +44,47 @@ const Settings = lazy(() => import("./oron-settings-page"));
 const Agents = lazy(() => import("./oron-agents-page"));
 
 type TaskScope = { sourceIds: string[] | null; web: boolean } | null;
+/** A message the owner has sent from this tab. `waiting` and `held` exist only in
+ * this tab (and its durable journal); `queued` means the server durably admitted
+ * it behind an earlier turn. The request key never changes except by an explicit,
+ * durably stored owner action (Retry after a privacy change or removed receipt). */
+type OutgoingTurn = {
+  localId: string; requestId: string; conversationId: string | null; text: string; files: PendingAttachment[];
+  web: boolean; sourceIds?: string[]; draftKey: string;
+  status: "waiting" | "queued" | "running" | "failed" | "held" | "recovered" | "cancelling"; error?: string;
+  /** The next send is an explicit owner retry of this same key after a definite failure. */
+  retry?: boolean;
+  failureCode?: string;
+  privateContextAtSubmit: number; conversationMessageIds: Set<string>; createdAt: number;
+  /** Server privacy revision this message was accepted at; admission and writes require it current. */
+  privacyRevision: number;
+  /** Conversation recorded in the durable journal; sending requires it to equal `conversationId`. */
+  durableConversationId: string | null;
+  /** A restored message whose earlier outcome could not be confirmed: discard only, never resend. */
+  unconfirmed?: boolean;
+  /** A restored message the server could not be asked about yet: check again or discard. */
+  unverified?: boolean;
+  /** Set synchronously by Discard; a discarded message is never sent or resumed again. */
+  discarded?: boolean;
+  /** The in-progress Retry attempt that currently owns this message. */
+  retryToken?: string;
+};
+function outboxRecord(item: OutgoingTurn, scope: string): OutboxRecord {
+  // A confirmed discard intent is stored content-free: only the identity needed to cancel it.
+  if (item.status === "cancelling") return { scope, localId: item.localId, requestId: item.requestId, conversationId: item.conversationId, text: "", web: item.web, draftKey: item.draftKey, createdAt: item.createdAt, privacyRevision: item.privacyRevision, cancelRequested: true, files: [] };
+  return { scope, localId: item.localId, requestId: item.requestId, conversationId: item.conversationId, text: item.text, web: item.web, ...(item.sourceIds ? { sourceIds: item.sourceIds } : {}), draftKey: item.draftKey, createdAt: item.createdAt, privacyRevision: item.privacyRevision, files: item.files.map(file => ({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size, blob: file.file })) };
+}
+const MAX_OUTGOING_TURNS = OUTBOX_LIMIT;
+const MAX_TURN_POLLS = 40;
+const outgoingLabel: Record<OutgoingTurn["status"], string> = {
+  waiting: "Waiting to send",
+  queued: "Queued behind an earlier message",
+  running: "Sending",
+  failed: "Not sent",
+  held: "Waiting for the message above",
+  recovered: "Restored after the page closed; not sent yet",
+  cancelling: "Discarding; Oron will not send this message",
+};
 type ChatCommands = { newChat: () => void; select: (id: string) => void; prompt: (text: string) => void; focusComposer: () => void; handoff: (text: string, conversationId?: string, scope?: TaskScope) => Promise<boolean> };
 
 const nav: { id: Page; label: string; short: string; icon: typeof MessageCircle }[] = [
@@ -526,6 +569,27 @@ function Chat({
   const [web, setWeb] = useState(false);
   const [strictSources, setStrictSources] = useState(false);
   const [sending, setSending] = useState(false);
+  const outgoingRef = useRef<OutgoingTurn[]>([]);
+  const [outgoing, setOutgoing] = useState<OutgoingTurn[]>([]);
+  const drainingRef = useRef(false);
+  // Restored messages wait for an explicit owner choice and do not lock navigation.
+  const turnsOutstanding = sending || outgoing.some(item => item.status !== "recovered" && item.status !== "cancelling");
+  const [outboxStorage] = useState(indexedDbOutbox);
+  const outboxScope = state.user.outboxScope;
+  const outboxScopeRef = useRef(outboxScope);
+  useLayoutEffect(() => { outboxScopeRef.current = outboxScope; });
+  /** Which composer is visible: a chat ID or the landing composer. */
+  const activeComposerRef = useRef(state.activeConversationId || "landing");
+  useLayoutEffect(() => { activeComposerRef.current = state.activeConversationId || "landing"; });
+  const burstConversationRef = useRef<Promise<string> | null>(null);
+  const acceptingRef = useRef<Array<{ text: string; files: PendingAttachment[]; composerKey: string }>>([]);
+  const acceptChainRef = useRef<Promise<void>>(Promise.resolve());
+  const messageRef = useRef(message);
+  useLayoutEffect(() => { messageRef.current = message; });
+  /** Last known server privacy revision; null while it must be re-read (after a forget). */
+  const privacyRevisionRef = useRef<number | null>(state.user.privacyRevision ?? null);
+  const latestRef = useRef({ agentRuntime, onRequestRun, onError, onNotice, onState });
+  useLayoutEffect(() => { latestRef.current = { agentRuntime, onRequestRun, onError, onNotice, onState }; });
   const [historyMatches, setHistoryMatches] = useState<ConversationSearchMatch[]>([]);
   const [historySearchBusy, setHistorySearchBusy] = useState(false);
   const [historySearchError, setHistorySearchError] = useState("");
@@ -616,6 +680,22 @@ function Chat({
           drafts.current.delete(id);
         }
       }
+      // Unsent messages bound to forgotten context are discarded; the in-flight one is checked on completion.
+      const discarded = outgoingRef.current.filter(item => item.status !== "running" && (!detail.receipt || (item.conversationId ? detail.receipt.conversationIds.includes(item.conversationId) : removedActiveConversation)));
+      if (discarded.length) {
+        releaseAttachments(discarded.flatMap(item => item.files));
+        outgoingRef.current = outgoingRef.current.filter(item => !discarded.includes(item));
+        setOutgoing([...outgoingRef.current]);
+        void outboxStorage.remove(discarded.map(item => item.localId)).catch(() => undefined);
+        // Cancel server-side too (reserving keys never admitted), so a poll loop or a
+        // slower request can never execute a discarded message later.
+        for (const item of discarded) if (item.conversationId) void cancelRemoteTurn(item.requestId, item.conversationId);
+      }
+      // The durable privacy revision moved. Only NEW messages adopt the fresh value;
+      // messages accepted earlier keep theirs, so the server refuses them until the
+      // owner explicitly retries (which confirms them against the current context).
+      privacyRevisionRef.current = null;
+      void fetchPrivacyRevision().then(revision => { if (privacyRevisionRef.current === null) privacyRevisionRef.current = revision; });
       if (!detail.receipt || (selectedAnswer && (detail.receipt.messageIds.includes(selectedAnswer.messageId) || detail.receipt.conversationIds.includes(state.activeConversationId || "")))) setSelectedAnswer(null);
       setHistoryMatches([]);
       setHistorySearchError("");
@@ -623,9 +703,9 @@ function Chat({
     };
     window.addEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
     return () => window.removeEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
-  }, [onState, selectedAnswer, state.activeConversationId]);
+  }, [onState, outboxStorage, selectedAnswer, state.activeConversationId]);
   const addAttachments = (files: File[]) => {
-    if (sending || conversationBusy || olderBusy) return;
+    if (conversationBusy || olderBusy) return;
     const current = pendingAttachmentsRef.current;
     const known = new Set(current.map(item => item.file));
     const added = files.filter(file => {
@@ -648,7 +728,6 @@ function Chat({
     }
   };
   const removeAttachment = (id: string) => {
-    if (sending) return;
     const current = pendingAttachmentsRef.current;
     releaseAttachments(current.filter(item => item.id === id));
     updateAttachments(current.filter(item => item.id !== id));
@@ -661,7 +740,7 @@ function Chat({
     }
     if (!files.length) return;
     event.preventDefault();
-    if (sending || conversationBusy || olderBusy) return;
+    if (conversationBusy || olderBusy) return;
     addAttachments(files);
     const pastedText = event.clipboardData.getData("text/plain");
     if (pastedText && !/^file:\/\//i.test(pastedText)) {
@@ -769,7 +848,7 @@ function Chat({
     updateAttachments(draft?.attachments || []);
   };
   const selectConversation = async (id: string) => {
-    if (sending || conversationBusy || olderBusy) return false;
+    if (turnsOutstanding || conversationBusy || olderBusy) return false;
     const contextGeneration = privateContextGeneration();
     rememberDraft();
     setConversationBusy(true);
@@ -790,7 +869,7 @@ function Chat({
     finally { setConversationBusy(false); }
   };
   const newConversation = async () => {
-    if (sending || conversationBusy || olderBusy) return;
+    if (turnsOutstanding || conversationBusy || olderBusy) return;
     rememberDraft();
     setConversationBusy(true);
     try {
@@ -809,10 +888,11 @@ function Chat({
     finally { setConversationBusy(false); }
   };
   const deleteConversation = async (chat: Conversation) => {
-    if (sending || conversationBusy || olderBusy || !(await confirm(`Delete “${chat.title}” and its messages? Saved memory and sources are kept.`))) return;
+    if (turnsOutstanding || conversationBusy || olderBusy || !(await confirm(`Delete “${chat.title}” and its messages? Saved memory and sources are kept.`))) return;
     setConversationBusy(true);
     try {
       await request(`/api/conversations/${encodeURIComponent(chat.id)}`, { method: "DELETE" });
+      for (const item of outgoingRef.current.filter(entry => entry.conversationId === chat.id)) { releaseAttachments(item.files); removeOutgoing(item.localId); }
       releaseAttachments(drafts.current.get(chat.id)?.attachments || []);
       drafts.current.delete(chat.id);
       const remaining = state.conversations.filter(item => item.id !== chat.id);
@@ -853,7 +933,7 @@ function Chat({
     finally { setConversationBusy(false); }
   };
   const loadMessages = async () => {
-    if (!state.activeConversationId || !state.olderCursor || olderBusy || sending || conversationBusy) return;
+    if (!state.activeConversationId || !state.olderCursor || olderBusy || turnsOutstanding || conversationBusy) return;
     const contextGeneration = privateContextGeneration();
     setOlderBusy(true);
     try {
@@ -868,53 +948,155 @@ function Chat({
     } catch (e) { onError(e instanceof Error ? e.message : "Earlier messages could not be loaded."); }
     finally { setOlderBusy(false); }
   };
-  const send = async (submittedText: string) => {
-    const value = submittedText.trim();
-    const files = pendingAttachmentsRef.current;
-    const draftKey = state.activeConversationId || "landing";
-    if ((!value && !files.length) || sending || conversationBusy || olderBusy) return;
-    const privateContextAtSendStart = privateContextGeneration();
-    const conversationMessageIdsAtSendStart = new Set(state.messages.filter((item) => item.conversationId === state.activeConversationId).map((item) => item.id));
-    onError("");
-    followBottom.current = true;
-    setAtBottom(true);
-    setMessage("");
-    updateAttachments([]);
-    setAttachmentMenuOpen(false);
-    setSending(true);
-    let optimistic: Message | null = null;
-    let conversationId = state.activeConversationId;
+  const publishOutgoing = () => setOutgoing([...outgoingRef.current]);
+  const updateOutgoing = (localId: string, patch: Partial<OutgoingTurn>) => {
+    outgoingRef.current = outgoingRef.current.map(item => item.localId === localId ? { ...item, ...patch } : item);
+    publishOutgoing();
+  };
+  const findOutgoing = (localId: string) => outgoingRef.current.find(item => item.localId === localId);
+  /** Still owned by this tab and not being discarded: the only state allowed to transmit or write results. */
+  const sendableOutgoing = (localId: string) => { const item = findOutgoing(localId); return isSendable(item) ? item : undefined; };
+  /** Removes a message locally and from the journal (only once nothing can still run it). */
+  const removeOutgoing = (localId: string) => {
+    outgoingRef.current = outgoingRef.current.filter(entry => entry.localId !== localId);
+    publishOutgoing();
+    void outboxStorage.remove([localId]).catch(() => undefined);
+  };
+  /**
+   * Discard with a durable cancel intent. The journal copy is first replaced by a
+   * content-free, never-resumable intent; only then is content hidden and the server
+   * asked to cancel (which reserves the key even if the request was never admitted).
+   * The intent stays until the server confirms cancellation or a committed outcome.
+   * If neither the intent can be stored nor the server reached, the original message
+   * stays visible but blocked (never sent) with an accurate failure — no durable claim.
+   * `keepFiles`: the files moved to the composer (Edit), so their URLs stay alive.
+   */
+  const cancelOutgoing = async (localId: string, keepFiles = false) => {
+    const found = findOutgoing(localId);
+    if (!found) return;
+    // Discard wins synchronously over any in-flight Retry/Resume/drain, whatever happens next:
+    // the message leaves every sendable state before the first await.
+    updateOutgoing(localId, { discarded: true, retryToken: undefined, status: "cancelling", retry: false });
+    const item = findOutgoing(localId) ?? found;
+    const dropFiles = () => { if (!keepFiles) releaseAttachments(item.files); };
+    if (!item.conversationId) {
+      // Never bound, so never sent: only the stored copy must go. Hide it (and release
+      // its files) only once the copy is durably removed or replaced by a content-free
+      // intent; otherwise keep it visible, blocked and honestly reported.
+      const scope = outboxScopeRef.current;
+      const outcome = scope ? await discardUnbound(outboxStorage, outboxRecord({ ...item, status: "cancelling" }, scope)) : "removed";
+      if (!findOutgoing(localId)) return;
+      const view = unboundDiscardView(outcome);
+      // Every storage write failed: no reload-proof guarantee is possible, so say so plainly.
+      if (!view.hide) { updateOutgoing(localId, { error: view.error }); return; }
+      dropFiles();
+      removeOutgoing(localId);
+      return;
+    }
+    const scope = outboxScopeRef.current;
+    let intentStored = !scope;
+    if (scope) {
+      try { await outboxStorage.update([outboxRecord({ ...item, status: "cancelling" }, scope)]); intentStored = true; }
+      catch { intentStored = false; }
+    }
+    if (!findOutgoing(localId)) return;
+    if (intentStored) { dropFiles(); updateOutgoing(localId, { status: "cancelling", text: "", files: [], error: undefined, retry: false }); }
+    else updateOutgoing(localId, { status: "cancelling", retry: false, error: "Discarding: this browser could not save the discard, so the message stays here, blocked, until the server confirms it." });
+    const result = await cancelRemoteTurn(item.requestId, item.conversationId);
+    if (!findOutgoing(localId)) return;
+    if (!result.ok) {
+      updateOutgoing(localId, { error: intentStored
+        ? "The discard is not confirmed yet (offline or server error). This message will not be sent; retry the discard."
+        : "The discard could not be saved in this browser or confirmed by the server. The message is blocked and will not be sent; retry the discard." });
+      return;
+    }
+    if (!intentStored) dropFiles();
+    if (result.status === "succeeded") {
+      // It committed before the cancel arrived: show the saved answer in its own chat
+      // if it is still valid now (revision read after the status response).
+      const response = await fetchTurnStatus(item.requestId, item.conversationId);
+      const revisionAfter = await fetchPrivacyRevision();
+      if (findOutgoing(localId) && response?.status === "succeeded" && response.privacyRevision === revisionAfter) applyRecoveredReceipt({ ...item, files: [] }, response as unknown as ChatResult);
+      else removeOutgoing(localId);
+      latestRef.current.onNotice("That message had already been answered before it was discarded.");
+      return;
+    }
+    if (result.status === "unknown") latestRef.current.onNotice("A discarded message may already have been saved. Check the conversation.");
+    removeOutgoing(localId);
+  };
+  /** Stores identity changes (conversation binding, deliberate new key, revision) before
+   * they can be sent. Rejects on storage failure so the caller holds the message. */
+  const persistIdentity = async (localIds: string[]) => {
+    if (!outboxScope || !localIds.length) return;
+    // A discarded message's journal copy belongs to its cancel intent; never overwrite it.
+    const items = outgoingRef.current.filter(entry => localIds.includes(entry.localId) && !entry.discarded);
+    if (!items.length) return;
+    try { await outboxStorage.update(items.map(item => outboxRecord(item, outboxScope))); }
+    catch (error) { throw new OronRunError(`${error instanceof Error ? error.message : "Browser storage failed."} The message was held and not sent.`, "storage_failed"); }
+    outgoingRef.current = outgoingRef.current.map(entry => localIds.includes(entry.localId) ? { ...entry, durableConversationId: entry.conversationId } : entry);
+  };
+  /** A burst typed on the landing screen creates exactly one conversation, and every
+   * bound message's journal copy names it before any of them is sent. */
+  const resolveConversation = async (item: OutgoingTurn) => {
+    let conversationId = findOutgoing(item.localId)?.conversationId ?? item.conversationId;
+    if (!conversationId) {
+      if (!burstConversationRef.current) {
+        burstConversationRef.current = request<Conversation>("/api/conversations", { method: "POST", body: "{}" }).then(chat => {
+          drafts.current.delete("landing");
+          // Open the new chat only if the owner is still on the landing composer.
+          latestRef.current.onState(current => ({ ...current, conversations: [chat, ...current.conversations], ...(current.activeConversationId === null && activeComposerRef.current === "landing" ? { activeConversationId: chat.id } : {}) }));
+          return chat.id;
+        });
+      }
+      try { conversationId = await burstConversationRef.current; } catch (error) { burstConversationRef.current = null; throw error; }
+      const bound = conversationId;
+      outgoingRef.current = outgoingRef.current.map(entry => entry.conversationId === null ? { ...entry, conversationId: bound, draftKey: bound } : entry);
+      publishOutgoing();
+    }
+    await persistIdentity(outgoingRef.current.filter(entry => entry.conversationId && entry.conversationId !== entry.durableConversationId).map(entry => entry.localId));
+    return conversationId;
+  };
+  /** Sends one accepted message; returns "stop" when later messages must wait for the owner. */
+  const dispatchTurn = async (item: OutgoingTurn): Promise<"done" | "stop"> => {
+    const { agentRuntime: runtime, onRequestRun: reportRun, onError: reportError, onNotice: notify } = latestRef.current;
+    let conversationId: string | null = item.conversationId;
     let workspaceRequest: OronWorkspaceRequest | undefined;
     try {
-      if (!conversationId) {
-        const chat = await request<Conversation>("/api/conversations", { method: "POST", body: "{}" });
-        conversationId = chat.id;
-        drafts.current.delete("landing");
-        onState(current => ({ ...current, conversations: [chat, ...current.conversations], activeConversationId: chat.id }));
-      }
-      optimistic = { ...createOptimisticMessage(value, conversationId), attachments: files.map(({ file, ...attachment }) => { void file; return attachment; }) };
-      setLocalMessages(items => [...items, optimistic!]);
-      const scopedRequest = strictSources ? { sourceIds } : {};
-      let body: FormData | string = JSON.stringify({ message: value, web: strictSources ? false : web, ...scopedRequest, conversationId });
-      if (files.length) {
-        body = new FormData();
-        body.set("message", value);
-        body.set("conversationId", conversationId);
-        body.set("web", String(strictSources ? false : web));
-        if (strictSources) body.set("sourceIds", JSON.stringify(sourceIds));
-        for (const item of files) body.append("files", item.file, item.name);
-      }
-      const useAgent = !files.length && agentRuntime.ready;
-      workspaceRequest = { id: crypto.randomUUID(), conversationId, objective: value || files.map(item => item.name).join(", "), status: "running", startedAt: Date.now(), transport: useAgent ? "agent" : "native" };
-      onRequestRun(workspaceRequest);
+      conversationId = await resolveConversation(item);
+      if (!sendableOutgoing(item.localId)) return "done";
+      updateOutgoing(item.localId, { status: "running", conversationId, error: undefined });
+      const useAgent = !item.files.length && runtime.ready;
+      workspaceRequest = { id: crypto.randomUUID(), conversationId, objective: item.text || item.files.map(file => file.name).join(", "), status: "running", startedAt: Date.now(), transport: useAgent ? "agent" : "native" };
+      reportRun(workspaceRequest);
       setUsingAgentRuntime(useAgent);
-      const result: ChatResult = useAgent
-        ? await agentRuntime.run({ message: value, conversationId, web: strictSources ? false : web, ...scopedRequest })
-        : await request<ChatResult>("/api/chat", { method: "POST", body });
-      let user: Message = { ...optimistic, attachments: result.attachments || [], id: result.userId, createdAt: result.createdAt - 1 };
+      let result: ChatResult | null = null;
+      for (let attempt = 0; !result; attempt += 1) {
+        // Discarded or forgotten while waiting: never transmit again.
+        const live = sendableOutgoing(item.localId);
+        if (!live) return "done";
+        try {
+          result = useAgent
+            ? await runtime.run({ message: item.text, conversationId, web: item.web, ...(item.sourceIds ? { sourceIds: item.sourceIds } : {}), attemptId: live.requestId, privacyRevision: live.privacyRevision, ...(live.retry ? { retryFailed: true } : {}) })
+            : await submitNativeTurn({ requestId: live.requestId, text: item.text, web: item.web, ...(item.sourceIds ? { sourceIds: item.sourceIds } : {}), files: item.files, privacyRevision: live.privacyRevision, retry: live.retry }, conversationId);
+        } catch (error) {
+          // The server durably holds this request behind an earlier turn: poll with the same key.
+          if (error instanceof OronRunError && POLL_TURN_CODES.has(error.code || "") && attempt < MAX_TURN_POLLS) {
+            if (!sendableOutgoing(item.localId)) return "done";
+            updateOutgoing(item.localId, { status: "queued", retry: false });
+            await new Promise(resolve => setTimeout(resolve, 1500));
+            if (!sendableOutgoing(item.localId)) return "done";
+            updateOutgoing(item.localId, { status: "running" });
+            continue;
+          }
+          throw error;
+        }
+      }
+      if (!result) throw new Error("Your message was not sent.");
+      if (!sendableOutgoing(item.localId)) return "done";
+      let user: Message = { id: result.userId, role: "user", content: item.text, conversationId, attachments: result.attachments || [], createdAt: result.createdAt - 1 };
       let assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
       let savedConversation = result.conversation;
-      if (privateContextGeneration() !== privateContextAtSendStart) {
+      if (privateContextGeneration() !== item.privateContextAtSubmit) {
         let canonical: { conversation: Conversation; messages: Message[] } | null = null;
         for (let attempt = 0; attempt < 2 && !canonical; attempt += 1) {
           const generationAtCheck = privateContextGeneration();
@@ -923,7 +1105,7 @@ function Chat({
               `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(result.id)}?userId=${encodeURIComponent(result.userId)}`,
             );
             if (privateContextGeneration() !== generationAtCheck) continue;
-            if (snapshot.messages.length === 2 && snapshot.messages[0]?.id === result.userId && snapshot.messages[0]?.role === "user" && snapshot.messages[1]?.id === result.id && snapshot.messages[1]?.role === "assistant" && snapshot.messages.every((item) => item.conversationId === conversationId)) {
+            if (snapshot.messages.length === 2 && snapshot.messages[0]?.id === result.userId && snapshot.messages[0]?.role === "user" && snapshot.messages[1]?.id === result.id && snapshot.messages[1]?.role === "assistant" && snapshot.messages.every((entry) => entry.conversationId === conversationId)) {
               canonical = snapshot;
             }
           } catch {
@@ -932,62 +1114,283 @@ function Chat({
           }
         }
         if (!canonical) {
-          setLocalMessages((items) => items.filter((item) => item.id !== optimistic!.id && item.id !== result.userId && item.id !== result.id));
-          onState((current) => ({
-            ...current,
-            messages: current.messages.filter((item) => item.id !== result.userId && item.id !== result.id),
-          }));
-          drafts.current.delete(draftKey);
+          const removedIds = [result.userId, result.id];
+          setLocalMessages((items) => items.filter((entry) => !removedIds.includes(entry.id)));
+          latestRef.current.onState((current) => ({ ...current, messages: current.messages.filter((entry) => !removedIds.includes(entry.id)) }));
+          drafts.current.delete(item.draftKey);
           drafts.current.delete(conversationId);
-          releaseAttachments(files);
-          onNotice("That reply was removed with its private context. Oron could not verify it, so it was left out of this chat.");
-          onRequestRun({ ...workspaceRequest, status: "failed", finishedAt: result.createdAt });
-          return;
+          releaseAttachments(item.files);
+          removeOutgoing(item.localId);
+          notify("That reply was removed with its private context. Oron could not verify it, so it was left out of this chat.");
+          reportRun({ ...workspaceRequest, status: "failed", finishedAt: result.createdAt });
+          return "done";
         }
         [user, assistant] = canonical.messages as [Message, Message];
         savedConversation = canonical.conversation;
       }
-      setLocalMessages(items => [
-        ...items.filter(item => item.id !== optimistic!.id && item.id !== user.id && item.id !== assistant.id),
-        user,
-        assistant,
-      ]);
+      // Results belong to their own chat: never inject them into another active chat.
+      if (activeComposerRef.current === conversationId) setLocalMessages(items => [...items.filter(entry => entry.id !== user.id && entry.id !== assistant.id), user, assistant]);
       if (result.actionIds?.length) window.dispatchEvent(new Event("oron-action-created"));
-      onState(current => ({
+      latestRef.current.onState(current => ({
         ...current,
-        messages: [...current.messages.filter(item => item.id !== user.id && item.id !== assistant.id), user, assistant],
+        messages: current.activeConversationId === conversationId ? [...current.messages.filter(entry => entry.id !== user.id && entry.id !== assistant.id), user, assistant] : current.messages,
         conversations: [savedConversation, ...current.conversations.filter(chat => chat.id !== savedConversation.id)],
       }));
-      drafts.current.delete(draftKey);
+      drafts.current.delete(item.draftKey);
       drafts.current.delete(conversationId);
-      releaseAttachments(files);
-      onRequestRun({ ...workspaceRequest, status: "succeeded", finishedAt: Date.now(), messageId: result.id });
+      releaseAttachments(item.files);
+      removeOutgoing(item.localId);
+      reportRun({ ...workspaceRequest, status: "succeeded", finishedAt: Date.now(), messageId: result.id });
+      return "done";
     } catch (e) {
-      if (workspaceRequest) onRequestRun({ ...workspaceRequest, status: "failed", finishedAt: Date.now() });
+      if (workspaceRequest) reportRun({ ...workspaceRequest, status: "failed", finishedAt: Date.now() });
+      if (!sendableOutgoing(item.localId)) return "done";
       const reason = e instanceof Error ? e.message : "Your message was not sent.";
-      const forgets = privateContextGeneration() === privateContextAtSendStart
-        ? []
-        : privateContextEventsSince(privateContextAtSendStart);
-      const draftContextForgotten = forgets === null || Boolean(forgets?.some((detail) => {
+      const code = e instanceof OronRunError ? e.code : e instanceof TypeError ? "connection_interrupted" : undefined;
+      const forgets = privateContextGeneration() === item.privateContextAtSubmit ? [] : privateContextEventsSince(item.privateContextAtSubmit);
+      const contextForgotten = forgets === null || Boolean(forgets?.some((detail) => {
         if (!detail.receipt) return true;
-        const targetConversationId = conversationId || state.activeConversationId;
-        return Boolean(targetConversationId && detail.receipt.conversationIds.includes(targetConversationId)) ||
-          [...conversationMessageIdsAtSendStart].some((id) => detail.receipt!.messageIds.includes(id));
+        return Boolean(conversationId && detail.receipt.conversationIds.includes(conversationId)) ||
+          [...item.conversationMessageIds].some((id) => detail.receipt!.messageIds.includes(id));
       }));
-      if (optimistic) setLocalMessages(items => items.filter(item => item.id !== optimistic!.id));
-      if (draftContextForgotten) {
-        drafts.current.delete(draftKey);
+      if (contextForgotten) {
+        drafts.current.delete(item.draftKey);
         if (conversationId) drafts.current.delete(conversationId);
-        releaseAttachments(files);
-        onError(`${reason} The conversation’s private context was removed, so its draft and attachments were discarded.`);
-      } else {
-        const restoredAttachments = files.length ? files : drafts.current.get(draftKey)?.attachments || [];
-        setMessage(draft => draft || value);
-        updateAttachments(restoredAttachments);
-        onError(`${reason} Your draft${files.length ? " and files are" : " is"} restored.${reason.includes("Connection interrupted") ? " Refresh the conversation before sending again; the answer may have been saved." : " Press Send to try again."}`);
+        void cancelOutgoing(item.localId);
+        reportError(`${reason} The conversation’s private context was removed, so this message and its attachments were discarded.`);
+        return "done";
       }
-      if (!optimistic) setTimeout(() => composerRef.current?.focus(), 0);
-    } finally { setSending(false); }
+      // The key is kept: Retry re-sends this same key, so a saved answer is replayed, never regenerated.
+      updateOutgoing(item.localId, { status: "failed", error: reason, failureCode: code, retry: false });
+      outgoingRef.current = outgoingRef.current.map(entry => entry.status === "waiting" ? { ...entry, status: "held" } : entry);
+      publishOutgoing();
+      reportError(code === "storage_failed" ? reason : code === "privacy_changed" ? `${reason} Retry confirms it against the current context.` : `${reason} Retry uses this same message key, so a saved answer is replayed rather than generated again.`);
+      return "stop";
+    }
+  };
+  const drainOutgoing = async () => {
+    if (drainingRef.current) return;
+    drainingRef.current = true;
+    setSending(true);
+    try {
+      for (;;) {
+        const next = nextDispatchable(outgoingRef.current);
+        if (!next || await dispatchTurn(next) === "stop") break;
+      }
+    } finally {
+      drainingRef.current = false;
+      if (!outgoingRef.current.some(item => item.conversationId === null)) burstConversationRef.current = null;
+      setSending(false);
+    }
+  };
+  const resumeHeld = (includeRecovered = false) => {
+    outgoingRef.current = outgoingRef.current.map(item => !item.discarded && (item.status === "held" || (includeRecovered && item.status === "recovered" && !item.unconfirmed && !item.unverified)) ? { ...item, status: "waiting", error: undefined } : item);
+    publishOutgoing();
+    void drainOutgoing();
+  };
+  /** Explicit owner Retry. The same key is reused (a saved answer replays; a definitely
+   * failed turn re-queues with its action dedupe). Only a cancelled/privacy-changed key
+   * gets a new one, stored durably before it can be sent. */
+  const retryOutgoing = async (localId: string) => {
+    const start = findOutgoing(localId);
+    if (!start || start.status !== "failed" || start.discarded || start.retryToken) return;
+    // Claim the message for this attempt synchronously; after EVERY await the exact
+    // attempt must still own a failed, undiscarded message, or it stops silently.
+    const token = crypto.randomUUID();
+    updateOutgoing(localId, { retryToken: token });
+    const owned = () => { const item = findOutgoing(localId); return retryStillEligible(item, token) ? item : undefined; };
+    const revision = await fetchPrivacyRevision();
+    const item = owned();
+    if (!item) return;
+    if (revision === null) { updateOutgoing(localId, { retryToken: undefined }); onError("Oron could not check the current private context. Try again shortly."); return; }
+    const newKey = item.failureCode === "privacy_changed" || item.failureCode === "attempt_unavailable";
+    updateOutgoing(localId, { privacyRevision: revision, ...(newKey ? { requestId: crypto.randomUUID() } : {}), retry: !newKey, privateContextAtSubmit: privateContextGeneration() });
+    try { await persistIdentity([localId]); }
+    catch (error) {
+      if (owned()) { updateOutgoing(localId, { retryToken: undefined, error: error instanceof Error ? error.message : "Browser storage failed." }); onError(error instanceof Error ? error.message : "Browser storage failed."); }
+      return;
+    }
+    if (!owned()) return; // Discarded while storing: the discard's cancel intent governs.
+    updateOutgoing(localId, { status: "waiting", retryToken: undefined, error: undefined, failureCode: undefined });
+    onError("");
+    resumeHeld();
+  };
+  const discardOutgoing = (localId: string, restore = false) => {
+    const item = findOutgoing(localId);
+    if (!item) return;
+    if (item.status === "cancelling") { void cancelOutgoing(localId); return; } // Retry the pending discard.
+    if (restore) {
+      if (messageRef.current.trim() || pendingAttachmentsRef.current.length) { onError("Send or clear the current draft before editing this message."); return; }
+      // Move text/files into the composer first; the files' preview URLs stay alive there.
+      setMessage(item.text);
+      updateAttachments([...pendingAttachmentsRef.current, ...item.files]);
+      requestAnimationFrame(() => composerRef.current?.focus());
+    }
+    void cancelOutgoing(localId, restore);
+    onError("");
+    resumeHeld();
+  };
+  const applyRecoveredReceipt = (item: OutgoingTurn, result: ChatResult) => {
+    const conversationId = item.conversationId!;
+    // The canonical saved prompt (a content-free discard intent no longer holds the text).
+    const user: Message = { id: result.userId, role: "user", content: typeof (result as ChatResult & { userContent?: unknown }).userContent === "string" ? (result as ChatResult & { userContent: string }).userContent : item.text, conversationId, attachments: result.attachments || [], createdAt: result.createdAt - 1 };
+    const assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
+    latestRef.current.onState(current => ({
+      ...current,
+      conversations: [result.conversation, ...current.conversations.filter(chat => chat.id !== result.conversation.id)],
+      messages: current.activeConversationId === conversationId ? [...current.messages.filter(entry => entry.id !== user.id && entry.id !== assistant.id), user, assistant] : current.messages,
+    }));
+    releaseAttachments(item.files);
+    removeOutgoing(item.localId);
+    latestRef.current.onNotice("A reply saved before the page closed was restored.");
+  };
+  /** Reconcile restored messages with the server. The privacy revision is read AFTER
+   * each status response, and every application is fenced by account scope and local
+   * forget generation, so a forget elsewhere can never be undone by a late response.
+   * Content stays hidden (unverified) until this check permits disclosure. */
+  const reconcileRecovered = async (localIds: string[]) => {
+    const scope = outboxScopeRef.current;
+    for (const localId of localIds) {
+      const item = findOutgoing(localId);
+      if (!item || item.status !== "recovered") continue;
+      const generation = privateContextGeneration();
+      const response = item.conversationId ? await fetchTurnStatus(item.requestId, item.conversationId) : null;
+      const revisionAfter = await fetchPrivacyRevision();
+      if (outboxScopeRef.current !== scope || privateContextGeneration() !== generation) continue;
+      const current = findOutgoing(localId);
+      if (!current || current.status !== "recovered" || current.discarded) continue;
+      const decision = recoveryDecision(current, response, revisionAfter);
+      if (decision.kind === "apply") applyRecoveredReceipt(current, decision.receipt as unknown as ChatResult);
+      else if (decision.kind === "drop") { void cancelOutgoing(localId); latestRef.current.onNotice(decision.reason); }
+      else if (decision.kind === "unconfirmed") updateOutgoing(localId, { unconfirmed: true, unverified: false, error: decision.reason });
+      else if (decision.kind === "unverified") updateOutgoing(localId, { unverified: true, error: decision.reason });
+      else updateOutgoing(localId, { unverified: false, retry: decision.retry, error: undefined });
+    }
+  };
+  /** Resume restored messages of ONE chat (the one whose control was used), in their
+   * original order and with their original keys; other chats' entries are untouched. */
+  const resumeRecovered = async (conversationId: string | null) => {
+    const eligible = () => outgoingRef.current.filter(item => item.status === "recovered" && !item.discarded && item.conversationId === conversationId && !item.unconfirmed && !item.unverified).map(item => item.localId);
+    // Re-validate right before sending: context may have changed since the page loaded.
+    await reconcileRecovered(eligible());
+    const ids = eligible();
+    outgoingRef.current = outgoingRef.current.map(item => ids.includes(item.localId) ? { ...item, status: "waiting", error: undefined } : item);
+    publishOutgoing();
+    onError("");
+    void drainOutgoing();
+  };
+  const recoveredScope = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!outboxScope || recoveredScope.current === outboxScope) return;
+    if (recoveredScope.current !== undefined) {
+      // The account scope changed while Chat stayed mounted: drop every prior-scope
+      // message, file and pending acceptance locally. In-flight callbacks are fenced
+      // by the scope/liveness checks, so none of them can write into this session.
+      releaseAttachments(outgoingRef.current.flatMap(item => item.files));
+      outgoingRef.current = [];
+      acceptingRef.current = [];
+      burstConversationRef.current = null;
+      privacyRevisionRef.current = state.user.privacyRevision ?? null;
+      setOutgoing([]);
+    }
+    recoveredScope.current = outboxScope;
+    const scope = outboxScope;
+    void (async () => {
+      let records: OutboxRecord[];
+      try { records = await loadOutbox(outboxStorage, scope); } catch { latestRef.current.onError("Oron could not read this browser’s unsent-message store."); return; }
+      if (outboxScopeRef.current !== scope || !records.length) return;
+      const generation = privateContextGeneration();
+      const restored: OutgoingTurn[] = records.map(record => ({
+        localId: record.localId, requestId: record.requestId, conversationId: record.conversationId, durableConversationId: record.conversationId, text: record.text, web: record.web,
+        ...(record.sourceIds ? { sourceIds: record.sourceIds } : {}), draftKey: record.draftKey, createdAt: record.createdAt, privacyRevision: record.privacyRevision,
+        // Content stays hidden until the server check; a pending discard is never resumable.
+        status: restoredStatus(record), unverified: !record.cancelRequested, privateContextAtSubmit: generation, conversationMessageIds: new Set<string>(),
+        files: record.files.map(file => {
+          const blob = file.blob instanceof File ? file.blob : new File([file.blob], file.name, { type: file.mimeType });
+          const url = URL.createObjectURL(blob);
+          attachmentUrls.current.add(url);
+          return { id: file.id, name: file.name, mimeType: file.mimeType, size: file.size, file: blob, url };
+        }),
+      }));
+      outgoingRef.current = [...restored, ...outgoingRef.current];
+      setOutgoing([...outgoingRef.current]);
+      for (const item of restored.filter(entry => entry.status === "cancelling")) void cancelOutgoing(item.localId);
+      await reconcileRecovered(restored.filter(entry => entry.status === "recovered").map(item => item.localId));
+    })();
+    // Runs once per authenticated owner scope; helpers read live state through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outboxScope, outboxStorage]);
+  /** Accepts a message only after its journal copy is stored. Acceptance is serialized
+   * (submission order), the same composer contents cannot be accepted twice while
+   * pending, and only what was accepted is removed from a possibly newer composer. */
+  const send = (submittedText: string) => {
+    const value = submittedText.trim();
+    const files = [...pendingAttachmentsRef.current];
+    if ((!value && !files.length) || conversationBusy || olderBusy) return Promise.resolve();
+    // Duplicate Enter on the same composer contents while the first save is pending is one
+    // message; identical text from a different chat's composer is a different message.
+    const composerKey = state.activeConversationId || "landing";
+    if (acceptingRef.current.some(pending => pending.composerKey === composerKey && pending.text === value && pending.files.length === files.length && pending.files.every((file, index) => file === files[index]))) return Promise.resolve();
+    if (outgoingRef.current.length + acceptingRef.current.length >= MAX_OUTGOING_TURNS) { onError("Wait for Oron to catch up before sending more messages."); return Promise.resolve(); }
+    const snapshot = { text: value, files, composerKey };
+    acceptingRef.current = [...acceptingRef.current, snapshot];
+    const conversationId = state.activeConversationId;
+    const scopeAtSubmit = outboxScope;
+    const item: OutgoingTurn = {
+      localId: `local-${crypto.randomUUID()}`, requestId: crypto.randomUUID(), conversationId, durableConversationId: conversationId, text: value, files,
+      web: strictSources ? false : web, ...(strictSources ? { sourceIds: [...sourceIds] } : {}), draftKey: conversationId || "landing",
+      status: "waiting", privacyRevision: privacyRevisionRef.current ?? -1,
+      privateContextAtSubmit: privateContextGeneration(),
+      conversationMessageIds: new Set(state.messages.filter((entry) => entry.conversationId === conversationId).map((entry) => entry.id)),
+      createdAt: Date.now(),
+    };
+    const accept = async () => {
+      try {
+        const revision = privacyRevisionRef.current ?? await fetchPrivacyRevision();
+        if (revision === null) throw new Error("Oron could not confirm the current private context, so the message was not sent. Your draft is unchanged.");
+        privacyRevisionRef.current = revision;
+        item.privacyRevision = revision;
+        // The journal copy (with the owner-wide bound checked atomically) precedes acceptance.
+        if (outboxScope) await outboxStorage.add(outboxRecord(item, outboxScope), OUTBOX_LIMIT);
+      } catch (error) {
+        onError(error instanceof OutboxLimitError ? error.message : error instanceof Error && error.message.includes("private context") ? error.message : "This browser could not keep a recovery copy of your message (storage may be full or blocked), so it was not sent. Your draft is unchanged.");
+        return;
+      } finally {
+        acceptingRef.current = acceptingRef.current.filter(pending => pending !== snapshot);
+      }
+      // Re-check validity after the asynchronous write: an account change or a forget
+      // affecting this chat while storing must not resurrect an obsolete message.
+      const forgets = privateContextGeneration() === item.privateContextAtSubmit ? [] : privateContextEventsSince(item.privateContextAtSubmit);
+      const invalidated = outboxScopeRef.current !== scopeAtSubmit || forgets === null || Boolean(forgets?.some(detail => !detail.receipt || (conversationId ? detail.receipt.conversationIds.includes(conversationId) : activeComposerRef.current === "landing") || [...item.conversationMessageIds].some(id => detail.receipt!.messageIds.includes(id))));
+      if (invalidated) {
+        void outboxStorage.remove([item.localId]).catch(() => undefined);
+        releaseAttachments(files.filter(file => !pendingAttachmentsRef.current.includes(file)));
+        onError("The private context or account changed while this message was being saved, so it was not sent.");
+        return;
+      }
+      onError("");
+      followBottom.current = true;
+      setAtBottom(true);
+      // Remove only what this message took, and only from the composer it came from:
+      // another chat's identical text, newer typing and newly added files stay.
+      if (activeComposerRef.current === composerKey) {
+        if (messageRef.current.trim() === value) setMessage("");
+        updateAttachments(pendingAttachmentsRef.current.filter(file => !files.includes(file)));
+      } else {
+        const savedDraft = drafts.current.get(composerKey);
+        if (savedDraft) {
+          const remaining = { message: savedDraft.message.trim() === value ? "" : savedDraft.message, attachments: savedDraft.attachments.filter(file => !files.includes(file)) };
+          if (!remaining.message && !remaining.attachments.length) drafts.current.delete(composerKey); else drafts.current.set(composerKey, remaining);
+        }
+      }
+      setAttachmentMenuOpen(false);
+      item.status = outgoingRef.current.some(entry => entry.status === "failed" || entry.status === "held") ? "held" : "waiting";
+      outgoingRef.current = [...outgoingRef.current, item];
+      publishOutgoing();
+      void drainOutgoing();
+    };
+    acceptChainRef.current = acceptChainRef.current.then(accept, accept);
+    return acceptChainRef.current;
   };
 
   const applySuggestion = useCallback((text: string) => {
@@ -996,7 +1399,7 @@ function Chat({
   }, []);
 
   const handoffTask = async (text: string, conversationId?: string, scope?: TaskScope): Promise<boolean> => {
-    if (sending || conversationBusy || olderBusy) { onError("Wait for the current request before opening another task."); return false; }
+    if (turnsOutstanding || conversationBusy || olderBusy) { onError("Wait for the current request before opening another task."); return false; }
     const targetId = conversationId || state.activeConversationId;
     const targetDraft = targetId && targetId !== state.activeConversationId ? drafts.current.get(targetId) : { message, attachments: pendingAttachmentsRef.current };
     if (text && (targetDraft?.attachments.length || (targetDraft?.message.trim() && targetDraft.message.trim() !== text.trim()))) {
@@ -1128,7 +1531,7 @@ function Chat({
             {historySearchBusy && <p className="chat-search-status" role="status">Searching full message history…</p>}
             {historySearchError && <p className="chat-search-status chat-search-error" role="alert">{historySearchError}</p>}
             {!historySearchBusy && !historySearchError && historyMatches.map((match) => (
-              <Button key={`${match.conversation.id}-${match.message.id}`} variant="ghost" className="chat-search-result" disabled={conversationBusy || sending || olderBusy} onClick={() => void selectConversation(match.conversation.id)}>
+              <Button key={`${match.conversation.id}-${match.message.id}`} variant="ghost" className="chat-search-result" disabled={conversationBusy || turnsOutstanding || olderBusy} onClick={() => void selectConversation(match.conversation.id)}>
                 <strong>{match.conversation.title}</strong>
                 <span>{match.snippet}</span>
                 <small>{match.message.role === "assistant" ? "Oron" : "You"} · {formatClock(match.message.createdAt)}</small>
@@ -1143,7 +1546,7 @@ function Chat({
                 className="chat-conversation-select"
                 aria-current={chat.id === state.activeConversationId ? "page" : undefined}
                 title={chat.title}
-                disabled={conversationBusy || sending || olderBusy}
+                disabled={conversationBusy || turnsOutstanding || olderBusy}
                 onClick={() => void selectConversation(chat.id)}
               >
                 <span className="chat-list-avatar" data-tone={index % 6} aria-hidden="true">{chat.title.trim().slice(0, 1).toUpperCase() || "O"}</span>
@@ -1158,7 +1561,7 @@ function Chat({
                 className="chat-row-delete"
                 aria-label={`Delete chat ${chat.title}`}
                 title={`Delete ${chat.title}`}
-                disabled={conversationBusy || sending || olderBusy}
+                disabled={conversationBusy || turnsOutstanding || olderBusy}
                 onClick={() => void deleteConversation(chat)}
               ><Trash2 aria-hidden="true" /></Button>
             </div>
@@ -1168,7 +1571,7 @@ function Chat({
           </>}
         </div>
         <div className="chat-inbox-footer">
-          <Button variant="ghost" className="chat-new-button" onClick={() => void newConversation()} disabled={sending || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
+          <Button variant="ghost" className="chat-new-button" onClick={() => void newConversation()} disabled={turnsOutstanding || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
         </div>
       </aside>
       {historyOpen && <button className="chat-history-scrim" aria-label="Close conversation list" tabIndex={-1} onClick={dismissHistory} />}
@@ -1186,8 +1589,8 @@ function Chat({
             <PopoverTrigger render={<Button variant="ghost" size="icon-sm" className="chat-icon-button" aria-label="Chat actions" title="Chat actions" />}><MoreHorizontal aria-hidden="true" /></PopoverTrigger>
             <PopoverPopup align="end" className="chat-workspace-menu">
               <span className="chat-menu-label">Conversation</span>
-              <Button variant="ghost" disabled={sending || conversationBusy || olderBusy} onClick={() => void newConversation()}><Plus aria-hidden="true" /><span>New chat</span></Button>
-              {currentConversation && <Button variant="ghost" className="chat-menu-delete" disabled={sending || conversationBusy || olderBusy} onClick={() => void deleteConversation(currentConversation)}><Trash2 aria-hidden="true" /><span>Delete chat</span></Button>}
+              <Button variant="ghost" disabled={turnsOutstanding || conversationBusy || olderBusy} onClick={() => void newConversation()}><Plus aria-hidden="true" /><span>New chat</span></Button>
+              {currentConversation && <Button variant="ghost" className="chat-menu-delete" disabled={turnsOutstanding || conversationBusy || olderBusy} onClick={() => void deleteConversation(currentConversation)}><Trash2 aria-hidden="true" /><span>Delete chat</span></Button>}
             </PopoverPopup>
           </Popover>
         </div>
@@ -1210,7 +1613,7 @@ function Chat({
         >
           <div className={`conversation-inner chat-thread ${empty ? "is-empty" : ""}`}>
             {conversationBusy && <div className="chat-load-status" role="status"><Spinner /> Loading chats…</div>}
-            {state.olderCursor && <Button variant="outline" size="sm" className="chat-load-earlier" onClick={() => void loadMessages()} disabled={olderBusy || sending}>{olderBusy ? "Loading…" : "Load earlier messages"}</Button>}
+            {state.olderCursor && <Button variant="outline" size="sm" className="chat-load-earlier" onClick={() => void loadMessages()} disabled={olderBusy || turnsOutstanding}>{olderBusy ? "Loading…" : "Load earlier messages"}</Button>}
             {empty && !conversationBusy && (
               <div className="empty-chat">
                 <div className="empty-chat-heading"><OronAvatar /><h2>What’s the move{state.user.name ? `, ${state.user.name.split(" ")[0]}` : ""}?</h2></div>
@@ -1228,8 +1631,49 @@ function Chat({
               </div>
             )}
             {renderedMessages}
-            {sending && (
-              <ChatMessage><MessageAvatar><OronAvatar /></MessageAvatar><MessageContent><ExactThinking busy label={usingAgentRuntime ? agentRuntime.activity.at(-1)?.label || "Starting your request" : "Preparing your answer"} steps={usingAgentRuntime ? agentRuntime.activity : [{ id: "request", label: "Waiting for the answer", status: "pending" }]} /></MessageContent></ChatMessage>
+            {(() => {
+              // Messages of other chats (or of a not-yet-created landing chat) stay there; never shown here.
+              const elsewhere = outgoing.filter(item => item.conversationId !== state.activeConversationId);
+              if (!elsewhere.length) return null;
+              const target = elsewhere[0].conversationId;
+              return <div className="chat-load-status" role="status">{elsewhere.length} unsent {elsewhere.length === 1 ? "message belongs" : "messages belong"} to another chat. <Button variant="ghost" size="sm" onClick={() => void (target ? selectConversation(target) : newConversation())}>Open that chat</Button></div>;
+            })()}
+            {outgoing.filter(item => item.conversationId === state.activeConversationId).map(item => {
+              // Restored content stays undisclosed until the server privacy check permits it.
+              const hidden = contentHidden(item);
+              return (
+              <ChatMessage align="end" key={item.localId}>
+                <MessageAvatar><Avatar><AvatarFallback>{state.user.name.slice(0, 1).toUpperCase()}</AvatarFallback></Avatar></MessageAvatar>
+                <MessageContent>
+                  <Bubble variant="default" align="end">
+                    <BubbleContent>
+                      {!hidden && !!item.files.length && <div className="chat-upload-list">{item.files.map(file => <Attachment className="chat-upload-card" key={file.id}>
+                        <AttachmentMedia variant={isChatImage(file.mimeType) ? "image" : "icon"}>{isChatImage(file.mimeType) ? <img src={file.url} alt="" /> : <FileText aria-hidden="true" />}</AttachmentMedia>
+                        <AttachmentContent><AttachmentTitle title={file.name}>{file.name}</AttachmentTitle><AttachmentDescription>{fileSize(file.size)}</AttachmentDescription></AttachmentContent>
+                      </Attachment>)}</div>}
+                      {hidden ? <p className="chat-turn-placeholder">{item.status === "cancelling" ? "An unchecked unsent message is being discarded; its content stays hidden." : "An unsent message is being checked with Oron before it is shown."}</p> : item.text && <p>{item.text}</p>}
+                      <span className="chat-turn-status" data-status={item.status} role="status">{outgoingLabel[item.status]}{(item.status === "failed" || item.status === "recovered" || item.status === "cancelling") && item.error ? `: ${item.error}` : ""}</span>
+                      {item.status === "recovered" && <div className="chat-turn-actions">
+                        {!item.unconfirmed && !item.unverified && <Button variant="ghost" size="sm" onClick={() => void resumeRecovered(item.conversationId)}><RefreshCw size={14} aria-hidden="true" />Resume</Button>}
+                        {item.unverified && <Button variant="ghost" size="sm" onClick={() => void reconcileRecovered([item.localId])}><RefreshCw size={14} aria-hidden="true" />Check again</Button>}
+                        <Button variant="ghost" size="sm" onClick={() => discardOutgoing(item.localId)}><X size={14} aria-hidden="true" />Discard</Button>
+                      </div>}
+                      {item.status === "cancelling" && item.error && <div className="chat-turn-actions">
+                        <Button variant="ghost" size="sm" onClick={() => discardOutgoing(item.localId)}><X size={14} aria-hidden="true" />Retry discard</Button>
+                      </div>}
+                      {item.status === "failed" && !item.discarded && <div className="chat-turn-actions">
+                        <Button variant="ghost" size="sm" onClick={() => void retryOutgoing(item.localId)}><RefreshCw size={14} aria-hidden="true" />Retry</Button>
+                        {!outgoing.some(entry => entry.status === "held") && <Button variant="ghost" size="sm" onClick={() => discardOutgoing(item.localId, true)}><FilePenLine size={14} aria-hidden="true" />Edit</Button>}
+                        <Button variant="ghost" size="sm" onClick={() => discardOutgoing(item.localId)}><X size={14} aria-hidden="true" />Discard</Button>
+                      </div>}
+                    </BubbleContent>
+                  </Bubble>
+                </MessageContent>
+              </ChatMessage>
+              );
+            })}
+            {outgoing.some(item => item.status === "running" || item.status === "queued") && (
+              <ChatMessage><MessageAvatar><OronAvatar /></MessageAvatar><MessageContent><ExactThinking busy label={outgoing.some(item => item.status === "queued") ? outgoingLabel.queued : usingAgentRuntime ? agentRuntime.activity.at(-1)?.label || "Starting your request" : "Preparing your answer"} steps={usingAgentRuntime ? agentRuntime.activity : [{ id: "request", label: outgoing.some(item => item.status === "queued") ? outgoingLabel.queued : "Waiting for the answer", status: "pending" }]} /></MessageContent></ChatMessage>
             )}
             <div ref={bottomRef} />
           </div>
@@ -1246,15 +1690,15 @@ function Chat({
       </div>
 
       <div className="composer-wrap">
-        <input ref={imagePickerRef} type="file" multiple hidden accept={CHAT_ATTACHMENT_MIME_TYPES.filter(isChatImage).join(",")} disabled={sending || conversationBusy} onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; addAttachments(files); }} />
-        <input ref={filePickerRef} type="file" multiple hidden accept={CHAT_ATTACHMENT_ACCEPT} disabled={sending || conversationBusy} onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; addAttachments(files); }} />
+        <input ref={imagePickerRef} type="file" multiple hidden accept={CHAT_ATTACHMENT_MIME_TYPES.filter(isChatImage).join(",")} disabled={conversationBusy} onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; addAttachments(files); }} />
+        <input ref={filePickerRef} type="file" multiple hidden accept={CHAT_ATTACHMENT_ACCEPT} disabled={conversationBusy} onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ""; addAttachments(files); }} />
         <AgentComposerFrame
           attachments={pendingAttachments.length > 0 ? <>
             <div className="composer-attachment-list" aria-label="Files ready to send">
             {pendingAttachments.map(item => <Attachment key={item.id} className="composer-attachment" state="idle">
               <AttachmentMedia variant={isChatImage(item.mimeType) ? "image" : "icon"}>{isChatImage(item.mimeType) ? <img src={item.url} alt="" /> : <FileText aria-hidden="true" />}</AttachmentMedia>
               <AttachmentContent><AttachmentTitle title={item.name}>{item.name}</AttachmentTitle><AttachmentDescription>{fileSize(item.size)}</AttachmentDescription></AttachmentContent>
-              <Button variant="ghost" size="icon" type="button" className="composer-remove-attachment" aria-label={`Remove ${item.name}`} disabled={sending} onClick={() => removeAttachment(item.id)}><X aria-hidden="true" /></Button>
+              <Button variant="ghost" size="icon" type="button" className="composer-remove-attachment" aria-label={`Remove ${item.name}`} onClick={() => removeAttachment(item.id)}><X aria-hidden="true" /></Button>
             </Attachment>)}
             </div>
             <span className="visually-hidden" role="status">{pendingAttachments.length} {pendingAttachments.length === 1 ? "attachment" : "attachments"} ready to send.</span>
@@ -1263,13 +1707,13 @@ function Chat({
         >
         <OronCopilotComposer value={message} onChange={setMessage} onSend={send}
           onPaste={pasteAttachments} textareaRef={composerRef}
-          busy={sending || conversationBusy || olderBusy} hasAttachments={pendingAttachments.length > 0}
+          busy={conversationBusy || olderBusy || outgoing.length >= MAX_OUTGOING_TURNS} hasAttachments={pendingAttachments.length > 0}
           footerControl={<div className="composer-skill-controls">
             <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}><PopoverTrigger render={<Button variant="ghost" size="sm" />} className="composer-skills-control" aria-label="Choose a skill" disabled={sending || conversationBusy}>Skills <ChevronDown size={12} aria-hidden="true" /></PopoverTrigger><PopoverPopup side="top" align="start" className="composer-skills-popover"><Command items={ORON_SKILLS.map(skill => skill.title)}><CommandInput aria-label="Search skills" placeholder="Choose a skill…" /><CommandEmpty>No matching skills.</CommandEmpty><CommandList>{(title: string) => { const skill = ORON_SKILLS.find(item => item.title === title)!; const available = (!skill.requiresSources || state.sources.some(isSourceEligible)) && (!skill.requiresGmail || (state.settings.googleConnected && state.sources.some(source => source.provider === "gmail" && isSourceEligible(source)))) && (state.status.openai || !!skill.page); return <CommandItem key={title} value={title} disabled={!available} onClick={() => { if (skill.page) onNavigate(skill.page); else applySuggestion(skill.prompt || ""); setSkillPickerOpen(false); }}><skill.icon size={16} aria-hidden="true" /><span><strong>{title}</strong><small>{available ? skill.detail : skill.requiresGmail ? "Connect Gmail to use this skill." : skill.requiresSources ? "Add an available source first." : "Finish model setup first."}</small></span></CommandItem>; }}</CommandList></Command><Button variant="ghost" onClick={() => { setSkillPickerOpen(false); onNavigate("agents"); }}>All skills and activity <ArrowUpRight size={14} /></Button></PopoverPopup></Popover>
           </div>}
           addControl={
           <Popover open={attachmentMenuOpen} onOpenChange={setAttachmentMenuOpen}>
-            <PopoverTrigger render={<Button variant="ghost" size="icon" />} className="composer-source-control" title="Add files or choose context" aria-label={`Add files or choose context${strictSources ? "; strict source mode on" : ""}`} disabled={sending || conversationBusy || olderBusy}><Plus size={20} aria-hidden="true" /></PopoverTrigger>
+            <PopoverTrigger render={<Button variant="ghost" size="icon" />} className="composer-source-control" title="Add files or choose context" aria-label={`Add files or choose context${strictSources ? "; strict source mode on" : ""}`} disabled={conversationBusy || olderBusy}><Plus size={20} aria-hidden="true" /></PopoverTrigger>
             <PopoverPopup side="top" align="start" className="composer-add-menu source-popover">
               <div className="composer-add-actions">
                 <Button variant="ghost" type="button" disabled={pendingAttachments.length >= MAX_CHAT_ATTACHMENTS} onClick={() => { setAttachmentMenuOpen(false); imagePickerRef.current?.click(); }}><ImagePlus aria-hidden="true" />Add images</Button>
