@@ -506,39 +506,76 @@ export class NotionClient extends ReadOnlyProvider {
       throw error;
     }
     const title = cleanText(notionTitle(page), 500) || "Untitled Notion page";
-    const pieces: string[] = [];
-    let requestCount = 0, blockCount = 0, chars = 0, partial = false;
-    const visited = new Set<string>();
-    const visit = async (id: string, depth: number): Promise<void> => {
-      if (visited.has(id)) return;
-      if (depth > this.maxDepth || requestCount >= this.maxPages || chars >= this.maxContentChars) { partial = true; return; }
-      visited.add(id);
-      let cursor: string | undefined;
-      const cursors = new Set<string>();
-      do {
-        if (requestCount >= this.maxPages || chars >= this.maxContentChars) { partial = true; break; }
-        const url = new URL(`https://api.notion.com/v1/blocks/${normalizeNotionId(id)}/children`);
-        url.searchParams.set("page_size", "100");
-        if (cursor) url.searchParams.set("start_cursor", cursor);
-        requestCount++;
-        const result = await this.requestJson(url, this.token);
-        for (const value of Array.isArray(result.results) ? result.results : []) {
-          if (chars >= this.maxContentChars) { partial = true; break; }
-          const block = plainObject(value); blockCount++;
-          const text = notionBlockText(block);
-          if (text) { pieces.push(text); chars += text.length + 1; }
-          if (block.has_children) {
-            if (typeof block.id === "string" && NOTION_ID_RE.test(block.id)) await visit(block.id, depth + 1);
-            else partial = true;
-          }
-          if (["unsupported", "image", "file", "pdf", "video", "audio", "embed", "bookmark"].includes(block.type)) partial = true;
-        }
-        if (!result.has_more) break;
-        if (typeof result.next_cursor !== "string" || cursors.has(result.next_cursor)) { partial = true; break; }
-        cursor = result.next_cursor; cursors.add(cursor);
-      } while (cursor);
+    type BlockTree = { blocks: Data[] };
+    type PageJob = { id: string; tree: BlockTree; cursor?: string; cursors: Set<string> };
+    const trees = new Map<string, BlockTree>([[pageId, { blocks: [] }]]);
+    const visited = new Set<string>([pageId]);
+    const jobsByDepth = new Map<number, PageJob[]>();
+    const enqueue = (depth: number, job: PageJob): void => {
+      const jobs = jobsByDepth.get(depth) ?? [];
+      jobs.push(job);
+      jobsByDepth.set(depth, jobs);
     };
-    await visit(pageId, 0);
+    enqueue(0, { id: pageId, tree: trees.get(pageId)!, cursors: new Set() });
+    let requestCount = 0, blockCount = 0, fetchedChars = 0, partial = false;
+    while (jobsByDepth.size) {
+      const depth = Math.min(...jobsByDepth.keys());
+      const jobs = jobsByDepth.get(depth)!;
+      const job = jobs.shift()!;
+      if (!jobs.length) jobsByDepth.delete(depth);
+      if (requestCount >= this.maxPages) { partial = true; break; }
+      const url = new URL(`https://api.notion.com/v1/blocks/${normalizeNotionId(job.id)}/children`);
+      url.searchParams.set("page_size", "100");
+      if (job.cursor) url.searchParams.set("start_cursor", job.cursor);
+      requestCount++;
+      const result = await this.requestJson(url, this.token);
+      for (const value of Array.isArray(result.results) ? result.results : []) {
+        const block = plainObject(value); blockCount++;
+        job.tree.blocks.push(block);
+        const text = notionBlockText(block);
+        if (text) fetchedChars += text.length + 1;
+        if (["unsupported", "image", "file", "pdf", "video", "audio", "embed", "bookmark"].includes(String(block.type))) partial = true;
+        if (!block.has_children) continue;
+        if (typeof block.id !== "string" || !NOTION_ID_RE.test(block.id)) { partial = true; continue; }
+        const childDepth = depth + 1;
+        if (childDepth > this.maxDepth) { partial = true; continue; }
+        if (visited.has(block.id)) continue;
+        visited.add(block.id);
+        const tree = { blocks: [] };
+        trees.set(block.id, tree);
+        enqueue(childDepth, { id: block.id, tree, cursors: new Set() });
+      }
+      if (result.has_more) {
+        if (typeof result.next_cursor !== "string" || job.cursors.has(result.next_cursor)) partial = true;
+        else {
+          job.cursor = result.next_cursor;
+          job.cursors.add(job.cursor);
+          enqueue(depth, job);
+        }
+      }
+      if (fetchedChars >= this.maxContentChars && jobsByDepth.size) { partial = true; break; }
+    }
+    if (jobsByDepth.size) partial = true;
+
+    // Fetching is breadth-first for coverage; emit is still depth-first so child
+    // content stays adjacent to its parent, as it did in the source page.
+    const pieces: string[] = [];
+    const rendered = new Set<string>();
+    let chars = 0;
+    const render = (id: string): void => {
+      if (rendered.has(id) || chars >= this.maxContentChars) return;
+      rendered.add(id);
+      const tree = trees.get(id);
+      if (!tree) return;
+      for (const block of tree.blocks) {
+        if (chars >= this.maxContentChars) { partial = true; return; }
+        const text = notionBlockText(block);
+        if (text) { pieces.push(text); chars += text.length + 1; }
+        if (block.has_children && typeof block.id === "string") render(block.id);
+      }
+    };
+    render(pageId);
+    if (chars >= this.maxContentChars && jobsByDepth.size) partial = true;
     const content = cleanText(pieces.join("\n"), this.maxContentChars);
     partial ||= content.endsWith("…[truncated]");
     return {

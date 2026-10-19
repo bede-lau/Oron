@@ -162,6 +162,8 @@ function excerpt(
   const normalized = content.toLocaleLowerCase();
   queryMatcher.expression.lastIndex = 0;
   const positionsByTerm = new Map<string, { first: number; last: number }>();
+  const hits: Array<{ position: number; term: string }> = [];
+  const frequencies = new Map<string, number>();
   for (
     let match = queryMatcher.expression.exec(normalized);
     match;
@@ -170,6 +172,8 @@ function excerpt(
     const term = match[1],
       position = match.index + match[0].length - term.length,
       previous = positionsByTerm.get(term);
+    hits.push({ position, term });
+    frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
     positionsByTerm.set(
       term,
       previous
@@ -181,6 +185,48 @@ function excerpt(
     .flatMap(({ first, last }) => (last === first ? [first] : [first, last]))
     .sort((a, b) => a - b);
   if (!positions.length) return content.slice(0, maxChars);
+  // Keep one substantial passage around the strongest cluster of query terms.
+  // First/last-only snippets can omit a decisive middle section, particularly
+  // when a broad word such as "network" occurs throughout a long notebook.
+  if (maxChars >= 120 && hits.length >= 2) {
+    const span = Math.floor(maxChars * 0.65) - 2;
+    const weights = new Map([...frequencies].map(([term, count]) => [term, 1 + Math.log(1 + hits.length / count)]));
+    const counts = new Map<string, number>();
+    let left = 0, right = 0, score = 0, best = -1, bestStart = 0;
+    for (const hit of hits) {
+      const start = Math.max(0, Math.min(content.length - span, hit.position - Math.min(400, Math.floor(span * 0.1))));
+      const end = start + span;
+      while (right < hits.length && hits[right].position < end) {
+        const term = hits[right++].term, count = counts.get(term) ?? 0;
+        if (!count) score += weights.get(term)!;
+        counts.set(term, count + 1);
+      }
+      while (left < right && hits[left].position < start) {
+        const term = hits[left++].term, count = counts.get(term)! - 1;
+        if (!count) score -= weights.get(term)!;
+        counts.set(term, count);
+      }
+      if (score > best + 0.000001) { best = score; bestStart = start; }
+    }
+    const windows = [{ start: bestStart, end: bestStart + span }];
+    const outside = positions.filter(position => position < bestStart || position >= bestStart + span);
+    const uniqueOutside = outside.filter((position, index) => !index || position !== outside[index - 1]);
+    const selected = uniqueOutside.length <= 6 ? uniqueOutside : Array.from({ length: 6 }, (_, index) => uniqueOutside[Math.round(index * (uniqueOutside.length - 1) / 5)]);
+    const separator = "\n…\n";
+    const secondarySpan = selected.length ? Math.floor((maxChars - span - 2 - selected.length * (separator.length + 2)) / selected.length) : 0;
+    if (secondarySpan > 0) for (const position of selected) {
+      const start = Math.max(0, Math.min(content.length - secondarySpan, position - Math.floor(secondarySpan * 0.4)));
+      windows.push({ start, end: start + secondarySpan });
+    }
+    windows.sort((a, b) => a.start - b.start);
+    const merged: typeof windows = [];
+    for (const window of windows) {
+      const last = merged.at(-1);
+      if (last && window.start <= last.end) last.end = Math.max(last.end, window.end);
+      else merged.push({ ...window });
+    }
+    return merged.map(({ start, end }) => `${start ? "…" : ""}${content.slice(start, end)}${end < content.length ? "…" : ""}`).join(separator).slice(0, maxChars);
+  }
   const unique = positions.filter(
     (position, index) => index === 0 || position !== positions[index - 1],
   );

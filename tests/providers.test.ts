@@ -86,6 +86,65 @@ async function testNotionRejectsInvalidPageIdBeforeNetwork(): Promise<void> {
   assert.equal(calls, 0);
 }
 
+async function testNotionFetchesRootPaginationBeforeChildrenAndRendersTreeOrder(): Promise<void> {
+  const pageId = "12345678-1234-5678-1234-567812345678";
+  const childId = "22345678-1234-5678-1234-567812345678";
+  const { fetcher, calls } = mockFetcher((url) => {
+    if (url.pathname === `/v1/pages/${pageId}`) return json({ id: pageId, title: "Tree" });
+    if (url.pathname === `/v1/blocks/${pageId}/children`) {
+      if (!url.searchParams.has("start_cursor")) return json({ results: [
+        { id: childId, type: "paragraph", paragraph: { rich_text: [{ plain_text: "parent" }] }, has_children: true },
+        { type: "paragraph", paragraph: { rich_text: [{ plain_text: "root after child" }] } },
+      ], has_more: true, next_cursor: "root-next" });
+      return json({ results: [{ type: "table_row", table_row: { cells: [[{ plain_text: "later root page" }]] } }], has_more: false });
+    }
+    if (url.pathname === `/v1/blocks/${childId}/children`) return json({ results: [
+      { type: "paragraph", paragraph: { rich_text: [{ plain_text: "child text" }] } },
+    ], has_more: false });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const document = await new NotionClient("token", { fetcher, maxPages: 3 }).readPage(pageId);
+  assert.equal(calls[1].url.searchParams.get("start_cursor"), null);
+  assert.equal(calls[2].url.searchParams.get("start_cursor"), "root-next", "the later root page gets a request before child traversal");
+  assert.equal(document.content, "parent\nchild text\nroot after child\nlater root page", "rendering keeps each child beside its parent and tables keep their row text");
+  assert.equal(document.metadata.partial, false);
+}
+
+async function testNotionReadPageDepthCursorAndCharacterCaps(): Promise<void> {
+  const pageId = "12345678-1234-5678-1234-567812345678";
+  const childId = "22345678-1234-5678-1234-567812345678";
+  const grandchildId = "32345678-1234-5678-1234-567812345678";
+  const depthFixture = mockFetcher((url) => {
+    if (url.pathname === `/v1/pages/${pageId}`) return json({ id: pageId, title: "Depth" });
+    if (url.pathname === `/v1/blocks/${pageId}/children`) return json({ results: [{ id: childId, type: "paragraph", paragraph: { rich_text: [{ plain_text: "one" }] }, has_children: true }] });
+    if (url.pathname === `/v1/blocks/${childId}/children`) return json({ results: [{ id: grandchildId, type: "paragraph", paragraph: { rich_text: [{ plain_text: "two" }] }, has_children: true }] });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const depthLimited = await new NotionClient("token", { fetcher: depthFixture.fetcher, maxDepth: 1 }).readPage(pageId);
+  assert.equal(depthLimited.content, "one\ntwo");
+  assert.equal(depthLimited.metadata.partial, true, "children beyond maxDepth are disclosed");
+  assert.equal(depthFixture.calls.length, 3, "the over-depth child is not requested");
+
+  const cursorFixture = mockFetcher((url) => {
+    if (url.pathname === `/v1/pages/${pageId}`) return json({ id: pageId, title: "Cursor" });
+    if (url.pathname === `/v1/blocks/${pageId}/children`) return json({ results: [], has_more: true, next_cursor: "repeat" });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const cursorLimited = await new NotionClient("token", { fetcher: cursorFixture.fetcher }).readPage(pageId);
+  assert.equal(cursorLimited.metadata.partial, true, "a repeated pagination cursor is disclosed");
+  assert.equal(cursorFixture.calls.length, 3, "the repeated cursor is never requested twice");
+
+  const charFixture = mockFetcher((url) => {
+    if (url.pathname === `/v1/pages/${pageId}`) return json({ id: pageId, title: "Chars" });
+    if (url.pathname === `/v1/blocks/${pageId}/children`) return json({ results: [{ type: "paragraph", paragraph: { rich_text: [{ plain_text: "long text" }] } }], has_more: true, next_cursor: "more" });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const charLimited = await new NotionClient("token", { fetcher: charFixture.fetcher, maxContentChars: 4 }).readPage(pageId);
+  assert.equal(charLimited.content, "long\n…[truncated]");
+  assert.equal(charLimited.metadata.partial, true, "content truncation and skipped pagination are disclosed");
+  assert.equal(charFixture.calls.length, 2, "the character cap stops additional pagination requests");
+}
+
 async function testConnectionChecksUseMetadataEndpointsOnly(): Promise<void> {
   const notion = new NotionClient("notion-secret", {
     fetcher: (async (input, init) => {
@@ -401,6 +460,8 @@ function databaseRow(id: string, name: string, amount: string) {
 
 await testNotionSearchAndBoundedBlockRead();
 await testNotionRejectsInvalidPageIdBeforeNetwork();
+await testNotionFetchesRootPaginationBeforeChildrenAndRendersTreeOrder();
+await testNotionReadPageDepthCursorAndCharacterCaps();
 await testConnectionChecksUseMetadataEndpointsOnly();
 await testGmailInboxMetadataAndBase64UrlBody();
 await testGmailDetailReadsAreBoundedOrderedAndStopAfterFailure();
