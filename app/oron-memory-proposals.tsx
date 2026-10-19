@@ -285,6 +285,7 @@ export default function MemoryProposals({
     if (!selectedOutcome || missingTarget || lostTarget || loading || !canSubmit || !title.trim() || !content.trim() || saving || mutationBusy) return;
     const submitted = { outcomeId: selectedOutcome.id, memoryId, title, content };
     await runMutation(async () => {
+      onError("");
       invalidateLoads();
       setSaving(true);
       try {
@@ -315,6 +316,7 @@ export default function MemoryProposals({
   async function review(proposal: MemoryProposal, action: "approve" | "reject") {
     if (proposal.status !== "pending" || busyProposalId || mutationBusy) return;
     await runMutation(async () => {
+      onError("");
       invalidateLoads();
       let refreshAfterReview = false;
       setBusyProposalId(proposal.id);
