@@ -284,7 +284,8 @@ test('recall brings the adjacent prompt of a matched answer, with its provenance
   const { insert, messages } = fixture(t);
   insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
   insert('old', 'conversation', { title: 'Earlier', preview: '', messageCount: 2 }, 5);
-  insert('memory-1', 'memory', { title: 'Preference', content: 'Prefers trains' });
+  // Deliberately unrelated to the query, so it is not in the query-ranked memory prompt.
+  insert('memory-1', 'memory', { title: 'Seat preference', content: 'Prefers aisle seats on trains' });
   insert('old-user', 'message', { conversationId: 'old', role: 'user', content: 'Which city did we pick for the retreat?', sourceIds: [], memoryIds: ['memory-1'], wikiIds: [] }, 3);
   insert('old-assistant', 'message', { conversationId: 'old', role: 'assistant', content: { summary: 'We picked Porto for the zephyr retreat.', sections: [], sources: [], followUp: null }, sourceIds: [], memoryIds: [], wikiIds: [] }, 4);
   const bodies: string[] = [];
@@ -297,8 +298,9 @@ test('recall brings the adjacent prompt of a matched answer, with its provenance
   assert.ok(session, 'the matched answer is recalled');
   assert.equal(session.adjacentTurn?.messageId, 'old-user');
   assert.match(session.adjacentTurn?.content, /Which city/);
+  assert.equal((reference.memories as Data[]).some(item => /aisle seats/.test(String(item.content))), false, 'query ranking did not select the referenced memory');
   const saved = messages('current').find(item => item.role === 'assistant')!;
-  assert.ok((saved.memoryIds as string[]).includes('memory-1'), 'the adjacent turn provenance is committed under the existing guards');
+  assert.ok((saved.memoryIds as string[]).includes('memory-1'), 'the adjacent turn stays valid through its own referenced memory, committed under the existing guards');
 
   const scoped = await conversationStore(db()).search('owner', 'zephyr retreat', { selectedSourceIds: ['s1'], adjacent: true });
   assert.equal(scoped.matches.length, 0, 'strict scope admits neither the anchor nor its neighbour without matching sources');
@@ -1076,7 +1078,7 @@ for (const evidence of ['chat message', 'parent source'] as const) test(`an appr
   const memory = evidence === 'chat message' ? await learnedMemoryFixture(t, insert) : await sourceLearnedMemoryFixture(insert);
   insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
   let executed = 0;
-  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { executed++; return { provider: 'gmail', externalId: 'x', url: 'https://mail.google.com/', verified: true }; }, reconcile: async () => null });
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { executed++; return { provider: 'gmail', externalId: 'x', url: 'https://mail.google.com/', verified: true, detail: 'Synthetic receipt; must never be produced.' }; }, reconcile: async () => null });
   const draft = await store.create('owner', { kind: 'email', to: 'ada@example.test', subject: 'Plan', body: 'Uses learned preference.' }, { conversationId: 'current', memoryRevisions: [{ id: memory.id, updatedAt: 5 }], autoMemoryGuards: await autoMemorySnapshots('owner', [memory]) });
   const approved = await store.approve('owner', draft.id, 1);
   assert.equal(approved.status, 'approved', 'valid evidence permits approval');
@@ -1085,4 +1087,85 @@ for (const evidence of ['chat message', 'parent source'] as const) test(`an appr
   await assert.rejects(store.execute('owner', draft.id, approved.revision), ActionError);
   assert.equal(executed, 0, 'the provider is never called');
   assert.equal((sqlite.prepare("SELECT json_extract(data,'$.status') AS status FROM records WHERE id=?").get(draft.id) as { status: string }).status, 'approved', 'no execution was claimed');
+});
+
+for (const variant of ['valid', 'revised during generation'] as const) test(`current history referencing a valid memory is kept without knowledge retrieval (${variant})`, async t => {
+  const { insert, sqlite, messages } = fixture(t);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 2 }, 10);
+  insert('memory-2', 'memory', { title: 'Name', content: 'Goes by Sam' }, 1);
+  insert('prior-user', 'message', { conversationId: 'current', role: 'user', content: 'Call me Sam from now on.', sourceIds: [], memoryIds: ['memory-2'], wikiIds: [] }, 11);
+  insert('prior-assistant', 'message', { conversationId: 'current', role: 'assistant', content: { summary: 'Understood, Sam.', sections: [], sources: [], followUp: null }, sourceIds: [], memoryIds: ['memory-2'], wikiIds: [] }, 12);
+  const bodies: string[] = [];
+  withFetch(t, (async (_input, init) => {
+    bodies.push(String(init?.body || ''));
+    if (variant === 'revised during generation') sqlite.prepare("UPDATE records SET updated_at=99,data=json_set(data,'$.content','Goes by Samuel') WHERE id='memory-2'").run();
+    return answer('You are welcome, Sam.');
+  }) as typeof fetch);
+  // A pure acknowledgement skips knowledge retrieval entirely.
+  const done = await frames(await handleCopilotGateway(runRequest('current', uuid(98), 'thanks'), 'owner', runPath));
+  assert.ok(bodies.some(body => body.includes('Call me Sam')), 'the referenced-memory history reached the model');
+  if (variant === 'revised during generation') {
+    assert.equal(done.at(-1)?.code, 'http_409', 'a revision race on the referenced memory still blocks the write');
+    assert.equal(messages('current').length, 2);
+    return;
+  }
+  assert.equal(done.at(-1)?.type, 'RUN_FINISHED');
+  const saved = messages('current').find(item => item.role === 'assistant' && item.id !== 'prior-assistant')!;
+  assert.deepEqual(saved.memoryRevisions, [{ id: 'memory-2', updatedAt: 1 }], 'committed at its original revision');
+});
+
+test('history that recorded an older memory revision is not sent to the model once that memory changed', async t => {
+  const { insert } = fixture(t);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 2 }, 10);
+  insert('memory-3', 'memory', { title: 'Name', content: 'Goes by Samuel' }, 2);
+  insert('stale-user', 'message', { conversationId: 'current', role: 'user', content: 'Call me Sam from now on.', sourceIds: [], memoryIds: [], wikiIds: [] }, 11);
+  insert('stale-assistant', 'message', { conversationId: 'current', role: 'assistant', content: { summary: 'STALE_REVISION_CANARY: understood, Sam.', sections: [], sources: [], followUp: null }, sourceIds: [], memoryIds: ['memory-3'], memoryRevisions: [{ id: 'memory-3', updatedAt: 1 }], wikiIds: [] }, 12);
+  const bodies: string[] = [];
+  withFetch(t, (async (_input, init) => { bodies.push(String(init?.body || '')); return answer('You are welcome.'); }) as typeof fetch);
+  const done = await frames(await handleCopilotGateway(runRequest('current', uuid(99), 'thanks'), 'owner', runPath));
+  assert.equal(done.at(-1)?.type, 'RUN_FINISHED');
+  assert.ok(bodies.length > 0);
+  assert.equal(bodies.some(body => body.includes('STALE_REVISION_CANARY')), false, 'the answer recorded at revision 1 is excluded now that the memory is at revision 2');
+});
+
+for (const variant of ['eligible', 'revoked', 'stale'] as const) test(`source-backed history is scoped by its own validated sources without retrieval (${variant} source)`, async t => {
+  const { insert, messages } = fixture(t);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 2 }, 10);
+  insert('src-h', 'source', { title: 'Travel policy', provider: 'notion', url: 'https://www.notion.so/policy', status: 'ready', accessStatus: variant === 'revoked' ? 'revoked' : 'available', revision: variant === 'stale' ? 4 : 3 }, 1);
+  insert('mem-h', 'memory', { title: 'Policy', content: 'Economy class for short trips', sourceIds: ['src-h'], sourceRevisions: [{ id: 'src-h', revision: 3 }] }, 2);
+  insert('prior-user', 'message', { conversationId: 'current', role: 'user', content: 'What does the travel policy say?', sourceIds: ['src-h'], sourceRevisions: [{ id: 'src-h', revision: 3 }], memoryIds: [], wikiIds: [] }, 11);
+  insert('prior-assistant', 'message', { conversationId: 'current', role: 'assistant', content: { summary: 'SOURCE_HISTORY_CANARY: economy for short trips.', sections: [], sources: [], followUp: null }, sourceIds: ['src-h'], sourceRevisions: [{ id: 'src-h', revision: 3 }], memoryIds: ['mem-h'], memoryRevisions: [{ id: 'mem-h', updatedAt: 2 }], wikiIds: [] }, 12);
+  const bodies: string[] = [];
+  withFetch(t, (async (_input, init) => { bodies.push(String(init?.body || '')); return answer('You are welcome.'); }) as typeof fetch);
+  // A pure acknowledgement skips knowledge retrieval (no ranked sources are loaded).
+  const done = await frames(await handleCopilotGateway(runRequest('current', uuid(100), 'thanks'), 'owner', runPath));
+  assert.equal(done.at(-1)?.type, 'RUN_FINISHED');
+  const reached = bodies.some(body => body.includes('SOURCE_HISTORY_CANARY'));
+  const saved = messages('current').find(item => item.role === 'assistant' && item.id !== 'prior-assistant')!;
+  if (variant !== 'eligible') {
+    assert.equal(reached, false, `history citing a ${variant} source is excluded`);
+    assert.equal((saved.sourceIds as string[]).includes('src-h'), false);
+    return;
+  }
+  assert.equal(reached, true, 'the prior source-backed answer reaches the model');
+  assert.deepEqual((saved.sourceRevisions as Data[]).find(ref => ref.id === 'src-h')?.revision, 3, 'committed under the validated source revision');
+  assert.ok((saved.memoryIds as string[]).includes('mem-h'));
+});
+
+test('with retrieval running, valid history citing a source outside the loaded/ranked set is still admitted and committed', async t => {
+  const { insert, messages } = fixture(t);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 2 }, 10);
+  // An old history source (updated long ago), pushed out of the retrieval metadata page by
+  // 200 newer, unrelated sources; one of those matches the new query.
+  insert('src-h', 'source', { title: 'Travel policy', provider: 'notion', url: 'https://www.notion.so/policy', status: 'ready', accessStatus: 'available', revision: 3 }, 1);
+  for (let index = 0; index < 200; index++) insert(`src-u-${index}`, 'source', { title: index === 0 ? 'Garden tools guide' : `Unrelated note ${index}`, content: index === 0 ? 'Buy a spade and secateurs for the garden.' : 'Nothing relevant.', provider: 'notion', url: `https://www.notion.so/u${index}`, status: 'ready', accessStatus: 'available', revision: 1 }, 100 + index);
+  insert('prior-user', 'message', { conversationId: 'current', role: 'user', content: 'What does the travel policy say?', sourceIds: ['src-h'], sourceRevisions: [{ id: 'src-h', revision: 3 }], memoryIds: [], wikiIds: [] }, 11);
+  insert('prior-assistant', 'message', { conversationId: 'current', role: 'assistant', content: { summary: 'RANKED_GAP_CANARY: economy for short trips.', sections: [], sources: [], followUp: null }, sourceIds: ['src-h'], sourceRevisions: [{ id: 'src-h', revision: 3 }], memoryIds: [], wikiIds: [] }, 12);
+  const bodies: string[] = [];
+  withFetch(t, (async (_input, init) => { bodies.push(String(init?.body || '')); return answer('A spade and secateurs.'); }) as typeof fetch);
+  const done = await frames(await handleCopilotGateway(runRequest('current', uuid(101), 'Which garden tools should I buy?'), 'owner', runPath));
+  assert.equal(done.at(-1)?.type, 'RUN_FINISHED');
+  assert.ok(bodies.some(body => body.includes('RANKED_GAP_CANARY')), 'the valid history answer reaches the model although its source was not ranked');
+  const saved = messages('current').find(item => item.role === 'assistant' && item.id !== 'prior-assistant')!;
+  assert.equal((saved.sourceRevisions as Data[]).find(ref => ref.id === 'src-h')?.revision, 3, 'committed under its validated history source revision');
 });

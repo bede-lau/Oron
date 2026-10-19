@@ -20,6 +20,12 @@ Forgetting creates a content-free fence before traversing dependent records, fen
 
 Memory and Wiki DELETE responses include `forgotten: {records: [{kind,id}], messageIds, conversationIds}`. These owner-scoped identifiers contain no deleted text. Conversation cleanup atomically unions receipt identifiers with the saved operation metadata, so overlapping retries cannot lose IDs already erased by another retry. The UI applies the receipt immediately, even if its follow-up reads fail. A shared context generation rejects older Chat, polling, proposal, anchor, Wiki and conflict responses. Markdown exports cancel if they cross a context change. Missing receipts use conservative cache clearing until current data can be loaded.
 
+## Source compilation
+
+**Compile sources** is an explicit action that creates unreviewed Wiki notes; it never creates or approves profile memories. Compilation reads current, owner-authorized source-document records at their matching source revision and sync token. It samples across providers and source parents, supplies at most 48 document excerpts and 64,000 content characters, and limits each excerpt to 4,000 characters. Notes record the evidence IDs, exact source-document URLs, capture revisions and dates, partial/excerpt markers, and omitted-scope counts. Title-only Notion search results are not treated as page content. Owner-authored saved notes without an indexed document corpus remain eligible.
+
+Compilation requires review before a note is accepted. Repeating compilation with the same model and evidence reuses an existing unreviewed result instead of creating duplicates. Source revision, access, expiry and forgetting checks still apply when notes are saved and recalled. An explicit compile after all prior notes were deleted may create a fresh proposal.
+
 ## API contract
 
 All routes use the existing pinned-owner and same-origin write checks and return `Cache-Control: no-store`.

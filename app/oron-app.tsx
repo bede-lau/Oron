@@ -1123,7 +1123,7 @@ function Chat({
         return "done";
       }
       if (confirmed) {
-        const receipt = confirmed as ChatResult;
+        const receipt = confirmed as unknown as Partial<ChatResult>;
         result = { ...result, reply: receipt.reply ?? result.reply, conversation: receipt.conversation ?? result.conversation, actionIds: receipt.actionIds ?? result.actionIds, privacyRevision: receipt.privacyRevision };
       }
       let user: Message = { id: result.userId, role: "user", content: item.text, conversationId, attachments: result.attachments || [], createdAt: result.createdAt - 1 };

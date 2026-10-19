@@ -227,8 +227,35 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
  }
  const allMemories=await filterEligibleAutoMemories(owner,memoryCandidates);
- const scoped=scopeKnowledgeContext({sources,memories:allMemories,wiki:allWiki,history:[...(thread?.messages||[]),...prior.matches.flatMap(x=>x.adjacent?[x.message,x.adjacent.message]:[x.message])],sourceIds});
- const eligibleMemoryIds=new Set(allMemories.map(memory=>memory.id));scoped.history=scoped.history.filter(turn=>(turn.memoryIds||[]).every(id=>eligibleMemoryIds.has(id)));
+ const rawHistory=[...(thread?.messages||[]),...prior.matches.flatMap(x=>x.adjacent?[x.message,x.adjacent.message]:[x.message])];
+ // History validity is independent of query ranking (and of retrieveKnowledge): the exact
+ // memories referenced by candidate turns are loaded, scoped and validated on their own
+ // (eligibility + exact evidence/access). Their original revisions and evidence snapshots
+ // join the commit-time guards below, so forget/revision/evidence races still block writes.
+ const referencedMemoryIds=[...new Set(rawHistory.flatMap(turn=>[...(turn.memoryIds||[]),...(Array.isArray((turn as Data).memoryRevisions)?((turn as Data).memoryRevisions as Data[]).flatMap(ref=>typeof ref?.id==='string'?[ref.id as string]:[]):[])]))];
+ const referencedRows=(await Promise.all(referencedMemoryIds.map(id=>get(owner,'memory',id)))).filter((row):row is NonNullable<typeof row>=>!!row);
+ // History is scoped against its own validated source set, independent of retrieval: the
+ // current metadata of every source cited by history or its memories is merged in, even when
+ // retrieval ran but did not load/rank those sources. `sources` stays the retrieval set.
+ const historySourceIds=[...new Set([...referencedRows,...rawHistory].flatMap(row=>provenanceIds(row)))];
+ const loadedSourceIds=new Set(sources.map(source=>source.id));
+ const historyOnlySources=(await Promise.all(historySourceIds.filter(id=>!loadedSourceIds.has(id)).map(id=>get(owner,'source',id)))).filter((source):source is NonNullable<typeof source>=>!!source);
+ const referenceSources=[...sources,...historyOnlySources];
+ const referencedMemories=await filterEligibleAutoMemories(owner,scopeKnowledgeContext({sources:referenceSources,memories:referencedRows,wiki:[],history:[],sourceIds}).memories);
+ const scoped=scopeKnowledgeContext({sources,memories:allMemories,wiki:allWiki,history:[] as typeof rawHistory,sourceIds});
+ scoped.history=scopeKnowledgeContext({sources:referenceSources,memories:[],wiki:[],history:rawHistory,sourceIds}).history;
+ const validHistoryMemoryIds=new Set(referencedMemories.map(memory=>memory.id));
+ const currentMemoryRevision=new Map(referencedMemories.map(memory=>[memory.id,memory.updatedAt]));
+ // A turn that recorded the revision it was answered with is admitted only while that
+ // memory is still at that exact revision; legacy turns without one rely on the checks above.
+ const recordedRevisionsCurrent=(turn:Data)=>(Array.isArray(turn.memoryRevisions)?turn.memoryRevisions as unknown[]:[]).every(ref=>{
+  if(!ref||typeof ref!=='object'||typeof (ref as Data).id!=='string')return true;
+  const {id,updatedAt}=ref as {id:string;updatedAt?:unknown};
+  return updatedAt===undefined||currentMemoryRevision.get(id)===updatedAt;
+ });
+ scoped.history=scoped.history.filter(turn=>(turn.memoryIds||[]).every(id=>validHistoryMemoryIds.has(id))&&recordedRevisionsCurrent(turn as Data));
+ // Every memory this answer may rely on (ranked prompt memories and history references), at its original revision.
+ const validatedMemories=[...new Map([...allMemories,...referencedMemories].map(memory=>[memory.id,memory])).values()];
  const eligibleTurnIds=new Set(scoped.history.map(m=>m.id));
  const taskPlan=resolveTaskPlan({latestUserMessage:message,recentTurns:(retrieveKnowledge&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)&&eligibleTurnIds.has(m.id)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds,gmailMessageIds:m.gmailMessageIds}))});
  const retrievalQuestion=sourceIds===undefined&&taskPlan.sourceStrategy.mode==='requery'&&taskPlan.inheritedContext?'Search my Gmail for this active topic: '+taskPlan.sourceStrategy.queryTerms.join(' ')+'. Current request: '+message:message;
@@ -273,9 +300,12 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Message-level lineage: every saved turn this answer may draw on, checked again at each dependent write.
  const contextMessageRefs=contextHistory.map(item=>({id:item.id,conversationId:item.conversationId}));
  const contextSourceIds=[...new Set([...ranked.map(x=>x.sourceId),...(gmailSearch.sourceId?[gmailSearch.sourceId]:[]),...rankedMemories.flatMap(provenanceIds),...rankedWiki.flatMap(provenanceIds),...contextHistory.flatMap(provenanceIds)])];
- const sourceRevisions=contextSourceIds.map(id=>{const source=sources.find(x=>x.id===id)!;return {id,revision:source.revision||source.syncedAt||source.updatedAt,capturedAt:source.syncedAt||source.updatedAt,expiresAt:source.expiresAt||null};});
+ // Ranked and history-validated sources together; an unvalidated reference is refused, never dereferenced.
+ const sourceById=new Map([...referenceSources,...sources].map(source=>[source.id,source]));
+ if(contextSourceIds.some(id=>!sourceById.has(id)))throw new HttpError(409,'A source changed or access was revoked while answering. Ask again using the current sources.');
+ const sourceRevisions=contextSourceIds.map(id=>{const source=sourceById.get(id)!;return {id,revision:source.revision||source.syncedAt||source.updatedAt,capturedAt:source.syncedAt||source.updatedAt,expiresAt:source.expiresAt||null};});
  const memoryIds=[...new Set([...rankedMemories.map(m=>m.id),...contextHistory.flatMap(m=>m.memoryIds||[])])];
- const autoMemoryGuards=await autoMemorySnapshots(owner,allMemories.filter(memory=>memoryIds.includes(memory.id)));
+ const autoMemoryGuards=await autoMemorySnapshots(owner,validatedMemories.filter(memory=>memoryIds.includes(memory.id)));
  const wikiIds=[...new Set([...rankedWiki.map(p=>p.id),...contextHistory.flatMap(m=>m.wikiIds||[])])];
  const historicalAttachments:ModelAttachment[]=[];let historicalBytes=0;
  const attachmentStart=performance.now();
@@ -403,7 +433,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Revalidate access after asynchronous model work, so deletion/revocation cannot race a late answer.
  reportStage(options.onStage,enteredStages,'validate_and_persist');
  const [latest,latestMemories,latestWiki]=await latency.measure('validation',()=>Promise.all([Promise.all(contextSourceIds.map(id=>get(owner,'source',id))),Promise.all(memoryIds.map(id=>get(owner,'memory',id))),Promise.all(wikiIds.map(id=>get(owner,'wiki-page',id))),assertGmailHistoryConnection(owner,gmailSearch),liveDrive.status==='resolved'?assertLiveDriveConnection(owner,liveDrive):Promise.resolve()]));
- if(latestMemories.some((m,i)=>!m||(memories.find(x=>x.id===memoryIds[i])&&m.updatedAt!==memories.find(x=>x.id===memoryIds[i])!.updatedAt))||latestWiki.some((p,i)=>!p||(wiki.find(x=>x.id===wikiIds[i])&&p.updatedAt!==wiki.find(x=>x.id===wikiIds[i])!.updatedAt)))throw new HttpError(409,'A memory or wiki note changed while answering. Ask again using the current context.');
+ if(latestMemories.some((m,i)=>{const original=validatedMemories.find(x=>x.id===memoryIds[i]);return !m||!original||m.updatedAt!==original.updatedAt;})||latestWiki.some((p,i)=>!p||(wiki.find(x=>x.id===wikiIds[i])&&p.updatedAt!==wiki.find(x=>x.id===wikiIds[i])!.updatedAt)))throw new HttpError(409,'A memory or wiki note changed while answering. Ask again using the current context.');
  if(Date.now()>=captureExpiresAt||latest.some((source,i)=>!source||!isSourceEligible(source)||(source.revision||source.syncedAt||source.updatedAt)!==sourceRevisions[i].revision))throw new HttpError(409,'A source changed or access was revoked while answering. Ask again using the current sources.');
  let actionIds:string[]=[];
  let preparedAction:ActionRecord|undefined;
