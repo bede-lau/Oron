@@ -66,6 +66,9 @@ export async function indexSourceDocuments(input:{owner:string;source:RecordItem
    documentId:String(document.id).slice(0,512),title:cleanTitle(document.title),url:cleanUrl(document.url),content,
    capturedAt:syncedAt,providerUpdatedAt:document.updatedAt??null,provider:source.provider,contentTruncated:raw.length>content.length,
    partial:document.metadata?.partial===true||document.metadata?.truncated===true,
+   ownerAuthored:source.provider==='gmail'&&Array.isArray(document.metadata?.labels)&&document.metadata.labels.includes('SENT')&&document.metadata.bodyCoverage==='plaintext',
+   learningBody:source.provider==='gmail'?String(document.metadata?.learningBody??'').slice(0,MAX_DOCUMENT_CHARS):content,
+   bodyCoverage:source.provider==='gmail'?document.metadata?.bodyCoverage:null,
   }});
   if(total>=MAX_INDEX_CHARS){truncated=true;break;}
  }
