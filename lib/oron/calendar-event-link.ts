@@ -187,7 +187,7 @@ function applyTimeOverrides(request: string, start: string, end: string | null, 
     result[field] = new Date(timestamp).toISOString();
   }
   if (!result.end || Date.parse(result.end) <= Date.parse(result.start)) return null;
-  return result;
+  return {start:result.start,end:result.end};
 }
 
 function eventLocation(value: unknown): string {

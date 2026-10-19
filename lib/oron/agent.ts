@@ -95,7 +95,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   };
   if(activeContinuation?.kind==='status'){
    const actions=await ownerActions().list(owner);
-   const relevant=actions.filter(item=>item.conversationId===conversation.id&&item.payload.kind==='calendar'&&item.createdAt>=(continuation.sourceTurn.createdAt||0));
+   const relevant=actions.filter(item=>item.conversationId===conversation.id&&item.payload.kind==='calendar'&&item.createdAt>=(activeContinuation.sourceTurn.createdAt||0));
    const action=activeContinuation.actionId?relevant.find(item=>item.id===activeContinuation.actionId):relevant[0];
    if(action?.status==='succeeded'&&action.receipt?.verified)return await saveDirect(makeReply(`Yes. The calendar provider verified the event was added. Receipt: ${action.receipt.url}`),'status',[action.id],'evidence_ready');
    if(action&&['draft','approved'].includes(action.status))return await saveDirect(makeReply(`No. The event is only a ${action.status==='draft'?'draft':'approved action'} and still needs execution in Action review. Nothing has been added to your calendar.`),'status',[action.id],'approval_required');
@@ -144,10 +144,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
      }
     }
     const normalizedPayload=normalizeAction(prepared.payload);
-    const samePayloadActions=(await ownerActions().list(owner)).filter(item=>item.conversationId===conversation.id&&JSON.stringify(item.payload)===JSON.stringify(normalizedPayload));
-    const cancelledGeneration=samePayloadActions.filter(item=>item.status==='cancelled').length;
+    const cancelledGeneration=await ownerActions().cancelledGeneration(owner,conversation.id,normalizedPayload);
     const idempotencyKey='linked-calendar:'+await actionHash(normalizedPayload)+':'+cancelledGeneration;
-    const action=await ownerActions().create(owner,prepared.payload,{conversationId:conversation.id,sourceRevisions:validRefs,memoryRevisions,wikiRevisions,idempotencyKey});
+    const action=await ownerActions().create(owner,prepared.payload,{conversationId:conversation.id,sourceRevisions:validRefs,memoryRevisions,wikiRevisions,idempotencyKey,lookupConnectionGuard:directConnectionGuard});
     const link= new URL('/?action='+encodeURIComponent(action.id)+'#drafts',runtime().SITE_ORIGIN).href;
     if(action.status==='draft')return await saveDirect(makeReply('The event is drafted for review. No change has been made to your calendar.',null,[{title:'Review calendar draft',url:link}]),'drafted',[action.id],'approval_required');
     if(action.status==='approved')return await saveDirect(makeReply('This event already has an approved action in Action review, but no execution receipt confirms that it was added. I did not create another draft or execute it.',null,[{title:'Review approved action',url:link}]),'status',[action.id],'approval_required');

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { requestsSupportedAction } from "../lib/oron/action-preparation.ts";
-import { findActionContinuation } from "../lib/oron/action-continuation.ts";
+import { type ActionTurn, findActionContinuation } from "../lib/oron/action-continuation.ts";
 
 test("email and linked-resource research language cannot create an external action draft", () => {
   const message = "From my Gmail, use email with subject ‘sent on 16 October’. Follow links for model IDs and cite the email config.";
@@ -39,7 +39,7 @@ test("imperative supported-action requests are recognized for review-only drafti
  test("writing a summary is not an email draft",()=>{assert.equal(requestsSupportedAction("Write a concise summary of my latest email."),false);assert.equal(requestsSupportedAction("Prepare a summary of my calendar events."),false);});
 
 test("a calendar intent survives an intervening assistant reply and check follow-up",()=>{
- const turns=[
+ const turns:ActionTurn[]=[
   {role:'user',content:'Add this Eventbrite event link to my calendar.'},
   {role:'assistant',content:{summary:'I could not identify the event. Could you share the exact time?'},completion:{status:'needs_input'}},
  ];
@@ -49,7 +49,7 @@ test("a calendar intent survives an intervening assistant reply and check follow
 });
 
 test("calendar status follows the saved action and does not trust assistant claims",()=>{
- const turns=[
+ const turns:ActionTurn[]=[
   {role:'user',content:'Add this event link to my calendar.'},
   {role:'assistant',content:{summary:'Done, it was added.'},actionIntent:{request:'Add this event link to my calendar.',status:'drafted',actionId:'draft-1'},actionIds:['draft-1']},
  ];
@@ -59,7 +59,7 @@ test("calendar status follows the saved action and does not trust assistant clai
 });
 
 test("a human clarification continues a needs-input intent, while an unrelated topic ends it",()=>{
- const turns=[
+ const turns:ActionTurn[]=[
   {role:'user',content:'Add this event link to my calendar.'},
   {role:'assistant',content:'What end time should I use?',completion:{status:'needs_input'},actionIntent:{request:'Add this event link to my calendar.',status:'needs_input'}},
  ];
@@ -79,7 +79,7 @@ test("assistant or source text cannot create an action continuation",()=>{
 });
 
 test("human link and time clarifications accumulate without assistant text",()=>{
- const turns=[
+ const turns:ActionTurn[]=[
   {role:'user',content:'Create a calendar event from the Eventbrite link.'},
   {role:'assistant',content:'Please share the public event link.',completion:{status:'needs_input'}},
   {role:'user',content:'https://www.eventbrite.co.uk/e/example-event-tickets-123456789'},
