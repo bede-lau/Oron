@@ -41,7 +41,7 @@ export async function googleToken(owner:string){
  if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token){if(tokens.error==='invalid_grant'||r.status===401||r.status===403)throw new HttpError(401,'Google access expired or was revoked. Reconnect in Settings.');throw new HttpError(502,'Google token refresh is temporarily unavailable. Try again shortly.');}
  const refreshed={...s,googleAccessToken:await seal(tokens.access_token,owner),googleExpires:Date.now()+(tokens.expires_in||3600)*1000,...(typeof tokens.scope==='string'?{googleScopes:tokens.scope.split(/\s+/).filter(Boolean)}:{})};
  const saved=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify(refreshed),Date.now(),'settings:'+owner,JSON.stringify(s)).run();
- if(!saved.meta.changes)throw new HttpError(409,'Connection settings changed during token refresh. Try again with the current connection.');return tokens.access_token as string;
+ if(!saved.meta.changes)throw new HttpError(409,'Connection settings changed during token refresh. Try again with the current connection.','connection_settings_changed');return tokens.access_token as string;
 }
 
 export async function googleCalendarEvents(owner:string,days=7){

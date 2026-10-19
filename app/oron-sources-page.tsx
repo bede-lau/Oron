@@ -396,7 +396,7 @@ export default function Sources({
                   </small>
                   {(source.coverage || source.documentCount !== undefined || source.partial) && <small className="source-coverage">{source.documentCount !== undefined ? `${source.documentCount} saved items${source.coverage ? " · " : ""}` : ""}{source.coverage || ""}{source.partial ? " · Partial coverage" : ""}</small>}
                   {source.provider === "gmail" && <small className="source-coverage">Chat can search older and archived Gmail on demand. Selected-source mode uses this saved capture only.</small>}
-                  {source.syncError && <small className="source-warning">Saved copy kept. Latest refresh failed: {source.syncError}</small>}
+                  {source.syncError && <small className="source-warning">{source.status === "stale" ? "Saved copy kept. " : ""}Latest refresh failed: {source.syncError}</small>}
                 </div>
                 <div className="row-actions">
                   <Button variant="outline" size="default"
