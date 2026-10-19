@@ -21,6 +21,7 @@ import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
+import {memoryLearningStatus,setMemoryLearning,refreshAutoMemory,resolveMemoryConflict} from '@/lib/oron/auto-memory';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {forgottenContextGuard} from '@/lib/oron/private-context-guard';
 import {sourceContextGuard} from '@/lib/oron/source-context-guard';
@@ -47,6 +48,7 @@ async function handle(request:Request){
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
    if(path[1]==='tick')return json(await serviceTick(owner));
+   if(path[1]==='memory-learn'){const text=await request.text();let body:Record<string,unknown>={};if(text){try{body=JSON.parse(text);}catch{throw new HttpError(400,'The request could not be read.');}}if(body.limit!==undefined&&(typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');return json(await refreshAutoMemory(owner,{limit:body.limit as number|undefined}));}
    if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
    if(path[1]==='telegram-status')return json(await webhookStatus(owner));
    if(path[1]==='gmail-search'){
@@ -179,7 +181,7 @@ async function handle(request:Request){
    }
   }
   if(path[0]==='brief'&&path[1]==='settings'&&method==='POST')return json(await setBriefPreferences(owner,await jsonBody(request)));
-  if(path[0]==='brief'&&method==='POST'){const pending=await getPendingDecisions(owner);return json(await ask(owner,'Give me my morning brief from saved sources. Prioritize time-sensitive items, useful updates and decisions. Tell me which sources are missing or stale. Pending decisions: '+JSON.stringify(pending),false,undefined,undefined,{allowAutoWeb:false}));}
+  if(path[0]==='brief'&&method==='POST'){const pending=await getPendingDecisions(owner);return json(await ask(owner,'Give me my morning brief from saved sources. Prioritize time-sensitive items, useful updates and decisions. Tell me which sources are missing or stale. Pending decisions: '+JSON.stringify(pending),false,undefined,undefined,{allowAutoWeb:false,generatedPrompt:true}));}
   if(path[0]==='followups'){
    if(method==='GET')return json({followups:await listFollowups(owner)});
    if(method==='POST'&&!path[1])return json(await createFollowup(owner,await jsonBody(request)),201);
@@ -232,6 +234,10 @@ async function handle(request:Request){
    }
   }
   if(path[0]==='memory'){
+   if(path[1]==='learning'&&method==='GET')return json(await memoryLearningStatus(owner));
+   if(path[1]==='learning'&&method==='POST'){const b=await jsonBody(request);if(typeof b.enabled!=='boolean')throw new HttpError(400,'Choose whether learning is enabled.');const status=await setMemoryLearning(owner,b.enabled,user.fullName);if(b.enabled){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}return json(status);}
+   if(path[1]==='learn'&&method==='POST'){const b=await jsonBody(request);if(b.limit!==undefined&&(typeof b.limit!=='number'||!Number.isInteger(b.limit)||b.limit<1||b.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');if(!(await memoryLearningStatus(owner)).enabled)throw new HttpError(409,'Memory learning is disabled.');return json(await refreshAutoMemory(owner,{limit:b.limit}));}
+   if(path[1]==='conflicts'&&path[2]&&path[3]==='resolve'&&method==='POST'){const b=await jsonBody(request);if(b.decision!=='keep'&&b.decision!=='accept')throw new HttpError(400,'Choose keep or accept.');return json(await resolveMemoryConflict(owner,path[2],b.decision));}
    if(method==='POST'){
     const b=await jsonBody(request);if(typeof b.title!=='string'||!b.title.trim()||typeof b.content!=='string'||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');
     if(!b.id)return json(await put(owner,'memory',{title:b.title.slice(0,160),content:b.content,origin:'user',reviewed:true,version:1}));

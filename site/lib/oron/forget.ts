@@ -14,6 +14,7 @@ export async function forgetPrivateRecord(owner:string,kind:'memory'|'wiki-page'
    AND json_extract(data,'$.targetKind')=? AND json_extract(data,'$.targetId')=? ORDER BY created_at LIMIT 1`).bind(owner,kind,id).first<{id:string;data:string}>();
  const root=await get(owner,kind,id);
  if(!root&&!rootFence)throw new HttpError(404,'That private note was not found.');
+ if(kind==='memory'&&typeof root?.learned?.factKey==='string'){const {suppressAutoMemory}=await import('./auto-memory');const quotes=Array.isArray(root.learned.evidence)?root.learned.evidence.map((e:Data)=>e?.quote).filter((q:unknown):q is string=>typeof q==='string'):[];await suppressAutoMemory(owner,root.learned.factKey,{title:typeof root.title==='string'?root.title:undefined,content:typeof root.content==='string'?root.content:undefined,quotes});}
 
  // Reuse an interrupted operation when possible. A fence intentionally stores
  // only identifiers and operation metadata, so retry never needs deleted text.

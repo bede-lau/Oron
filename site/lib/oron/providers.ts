@@ -763,7 +763,7 @@ export class GoogleClient extends ReadOnlyProvider {
       content,
       updatedAt: timestampFromMessage(message.internalDate),
       metadata: {
-        messageId, partial, bodyCoverage, truncated: content.endsWith("…[truncated]"),
+        messageId, partial, bodyCoverage, learningBody: bodyCoverage==='plaintext'?bodyText:'', truncated: content.endsWith("…[truncated]"),
         threadId: typeof message.threadId === "string" ? message.threadId : null,
         from: header("From"),
         to: header("To"),
@@ -857,7 +857,7 @@ export class GoogleClient extends ReadOnlyProvider {
     validateDriveId(fileId);
     if (mimeType !== "text/plain") throw new TypeError("Google Docs export currently supports text/plain only.");
     const metaUrl = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`);
-    metaUrl.searchParams.set("fields", "id,name,mimeType,webViewLink,modifiedTime,description,size");
+    metaUrl.searchParams.set("fields", "id,name,mimeType,webViewLink,modifiedTime,description,size,ownedByMe");
     const file = await this.requestJson(metaUrl, this.accessToken);
     if (!SUPPORTED_DRIVE_TYPES.includes(file.mimeType)) throw new ProviderApiError("Google", "This Drive file type cannot be imported as text.", 415);
     const isDoc = file.mimeType === "application/vnd.google-apps.document";
@@ -875,7 +875,7 @@ export class GoogleClient extends ReadOnlyProvider {
       content: cleanText(exported.text, this.maxContentChars),
       updatedAt: typeof file.modifiedTime === "string" ? file.modifiedTime : null,
       metadata: {
-        fileId,
+        fileId, ownedByMe: file.ownedByMe === true,
         mimeType: file.mimeType, truncated: exported.text.length > this.maxContentChars,
         description: typeof file.description === "string" ? cleanText(file.description, 1000) : "",
         retrievedAt: new Date().toISOString(),

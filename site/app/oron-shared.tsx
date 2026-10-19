@@ -56,7 +56,58 @@ export type ConversationSearchMatch = {
   snippet: string;
 };
 export type IntegrationCheck = { provider: string; status: "connected" | "not_connected" | "needs_attention"; detail: string };
-export type Memory = { id: string; title: string; content: string; origin?: string; sourceIds?: string[] };
+export type MemoryEvidence = {
+  kind: "gmail" | "notion" | "drive" | "chat";
+  quote: string;
+  url: string;
+  sourceId?: string;
+  documentId?: string;
+  sourceRevision?: number;
+  messageId?: string;
+  conversationId?: string;
+  contentHash: string;
+  observedAt: number;
+};
+export type LearnedMemory = {
+  factKey: string;
+  category: "preference" | "profile" | "work" | "relationship" | "routine" | "other";
+  status: "active" | "conflict";
+  confidence: number;
+  version: number;
+  observedAt: number;
+  evidence: MemoryEvidence[];
+};
+export type Memory = { id: string; title: string; content: string; origin?: string; sourceIds?: string[]; reviewed?: boolean; learned?: LearnedMemory };
+export type MemoryConflict = {
+  id: string;
+  memoryId: string;
+  title: string;
+  current: string;
+  candidate: string;
+  candidateEvidence: MemoryEvidence[];
+  createdAt: number;
+};
+export type MemoryLearningStatus = {
+  enabled: boolean;
+  updatedAt: number | null;
+  model: string;
+  queue: { queued: number; running: number; done: number; skipped: number; failed: number };
+  backfill: { complete: boolean; remaining: number };
+  lastRunAt: number | null;
+  counts: { active: number; conflicts: number };
+  conflicts: MemoryConflict[];
+};
+export type MemoryLearnRun = {
+  enqueued: number;
+  processed: number;
+  saved: number;
+  updated: number;
+  conflicts: number;
+  rejected: number;
+  remaining: number;
+  hasMore: boolean;
+  status: MemoryLearningStatus;
+};
 export type DraftField = { label: string; value: string };
 export type Draft = {
   id: string;
