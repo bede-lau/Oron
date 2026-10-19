@@ -33,7 +33,6 @@
 .exact-ui .chat-main-panel {
   width: calc(100% - var(--sidebar-width));
   min-height: 100dvh;
-  height: 100dvh;
   margin-left: var(--sidebar-width);
   border: 0;
   border-radius: 0;
@@ -41,6 +40,7 @@
   box-shadow: none;
   backdrop-filter: none;
 }
+.exact-ui .chat-main-panel { height: 100dvh; }
 .exact-sidebar {
   position: fixed;
   inset: 0 auto 0 0;
@@ -163,9 +163,10 @@
 @keyframes exact-history-scrim-in { from { opacity: 0; } to { opacity: 1; } }
 
 @media (max-width: 760px) {
-  .oron-shell.exact-ui { padding-bottom: 72px; }
-  .exact-ui .main-panel,.exact-ui .chat-main-panel { width: 100%; min-height: calc(100dvh - 72px); height: calc(100dvh - 72px); margin-left: 0; }
-  .exact-sidebar { top: auto; display: block; width: 100%; min-height: 72px; height: calc(72px + env(safe-area-inset-bottom)); padding: 5px 4px calc(5px + env(safe-area-inset-bottom)); border-top: 1px solid var(--exact-line); border-right: 0; }
+  .oron-shell.exact-ui { --exact-nav-height: calc(72px + env(safe-area-inset-bottom, 0px)); padding-bottom: var(--exact-nav-height); }
+  .exact-ui .main-panel,.exact-ui .chat-main-panel { width: 100%; min-height: calc(100dvh - var(--exact-nav-height)); margin-left: 0; }
+  .exact-ui .chat-main-panel { height: calc(100dvh - var(--exact-nav-height)); }
+  .exact-sidebar { top: auto; display: block; width: 100%; min-height: 72px; height: var(--exact-nav-height); padding: 5px 4px calc(5px + env(safe-area-inset-bottom)); border-top: 1px solid var(--exact-line); border-right: 0; }
   .exact-sidebar__workspace,.exact-sidebar__history,.exact-sidebar__footer { display: none; }
   .exact-sidebar__primary { display: flex; height: 44px; gap: 0; overflow-x: auto; scrollbar-width: none; }
   .exact-sidebar__primary::-webkit-scrollbar { display: none; }
@@ -175,7 +176,7 @@
   .exact-sidebar__nav-label { font-size: 0 !important; }
   .exact-sidebar__nav-label::after { content: attr(data-short); font-size: 9px; }
   .exact-sidebar__badge { position: absolute; top: 1px; right: 4px; min-width: 14px; height: 14px; padding: 0 3px; font-size: 9px !important; }
-  .exact-ui .chat-window.is-history-open .chat-inbox { position: fixed; z-index: 80; inset: 0 0 72px; width: 100%; border-right: 0; }
+  .exact-ui .chat-window.is-history-open .chat-inbox { position: fixed; z-index: 80; inset: 0 0 var(--exact-nav-height); width: 100%; border-right: 0; }
   .exact-ui .chat-window.is-history-open .chat-history-scrim { display: none; }
   .exact-ui .chat-head { min-height: 58px; padding: 8px 16px; }
   .exact-ui .chat-head-avatar { display: none; }

@@ -17,8 +17,13 @@ export class MemoryProposalConflict extends TypeError {
   readonly status = 409;
 }
 
+// Keep SQLite/D1's original JSON text: json_set can serialize 2.0 where JS emits 2.
+const rowSnapshots = new WeakMap<object, string>();
 function asRecord(row: Row | null): (Data & { id: string; createdAt: number; updatedAt: number }) | null {
-  return row ? { ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at } : null;
+  if (!row) return null;
+  const record = { ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at };
+  rowSnapshots.set(record, row.data);
+  return record;
 }
 function boundedText(value: unknown, max: number, label: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new TypeError(`${label} must be nonempty and at most ${max} characters.`);
@@ -37,7 +42,11 @@ function strings(...values: unknown[]): string[] {
   return [...new Set(result)];
 }
 function refs(items: Array<{ kind: string; value: Data }>): MemoryProposalReference[] {
-  return items.map(({ kind, value }) => { const data = { ...value }; delete data.id; delete data.createdAt; delete data.updatedAt; return { kind, id: String(value.id), data: JSON.stringify(data) }; });
+  return items.map(({ kind, value }) => {
+    const snapshot = rowSnapshots.get(value);
+    if (snapshot === undefined) throw new TypeError('A provenance row snapshot is unavailable.');
+    return { kind, id: String(value.id), data: snapshot };
+  });
 }
 function revisions(sources: Data[]): { id: string; revision: string | number; expiresAt?: number | null }[] {
   return sources.map(source => ({ id: String(source.id), revision: source.revision ?? source.syncedAt ?? source.updatedAt, ...(source.expiresAt == null ? {} : { expiresAt: source.expiresAt }) }));

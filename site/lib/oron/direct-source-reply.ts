@@ -20,6 +20,13 @@ export function stripDirectAnswerFormat(message:string){
 /** Only standalone, read-only questions with an explicit single-provider prefix qualify. */
 export function directSourceRequest(message:string):{provider:DirectSourceProvider;artifactName:string|null}|null{
  if(typeof message!=='string'||message.length>1000||/[\r\n\u0000-\u001f]/.test(message))return null;
+ // A closed, standalone named-document question can use the same compact
+ // evidence path. Only qualification is rewritten; synthesis sees the original.
+ const possessive=/^In ([\p{L}\p{N}][\p{L}\p{N} -]{0,99})['’]s ([\p{L}\p{N}][\p{L}\p{N} -]{0,99}), (.+\?) Under (\d{1,3}) words; cite the exact Drive document\.$/iu.exec(message.trim());
+ if(possessive){
+  if(/\b(?:this|that|previous|prior|earlier|same|my|our|gmail|notion|drive|calendar|wiki|github|web)\b/i.test(possessive[1]+' '+possessive[2]))return null;
+  return directSourceRequest(`From my Drive file ${possessive[1]}, ${possessive[3].slice(0,-1)} in ${possessive[2]}? Under ${possessive[4]} words with the exact document source.`);
+ }
  const match=/^\s*from my (gmail|notion|(?:google\s+)?drive)(?:\s+(page|file)\s+([^,;:]{1,150}))?\s*[,;:]\s*(.+)$/i.exec(message);
  if(!match)return null;
  const value=match[1].toLowerCase();

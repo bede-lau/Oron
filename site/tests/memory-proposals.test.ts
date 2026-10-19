@@ -22,7 +22,8 @@ const { memoryProposalStore } = await import('../lib/oron/memory-proposals.ts');
 const { scopeKnowledgeContext } = await import('../lib/oron/knowledge.ts');
 const { forgetPrivateRecord } = await import('../lib/oron/forget.ts');
 type Statement = { bind: (...values: SQLInputValue[]) => Statement; first: <T = Data>() => Promise<T | null>; all: <T = Data>() => Promise<{ results: T[] }>; run: () => Promise<{ success: true; meta: { changes: number } }> };
-function fixture(t: { after: (fn: () => void) => void }) {
+type FixtureOptions = { beforeProposalInsert?: (sqlite: DatabaseSync) => void };
+function fixture(t: { after: (fn: () => void) => void }, options: FixtureOptions = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)');
@@ -30,7 +31,12 @@ function fixture(t: { after: (fn: () => void) => void }) {
     bind: (...bound: SQLInputValue[]) => prepare(sql, bound),
     first: async <T>() => (sqlite.prepare(sql).get(...values) as T | undefined) ?? null,
     all: async <T>() => ({ results: sqlite.prepare(sql).all(...values) as T[] }),
-    run: async () => ({ success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
+    run: async () => {
+      if (options.beforeProposalInsert && sql.includes("INSERT INTO records (id,owner,kind,data,created_at,updated_at)") && sql.includes("'memory-proposal'")) {
+        options.beforeProposalInsert(sqlite);
+      }
+      return { success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } };
+    },
   });
   const database = { prepare, batch: async (statements: Statement[]) => {
     sqlite.exec('BEGIN');
@@ -118,6 +124,35 @@ test('reviewed update preserves the memory id and stores the complete new lineag
   assert.equal(approved.memory.id, 'target'); assert.equal(approved.memory.version, 5); assert.equal(approved.memory.reviewed, true);
   const version = JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='memory-version'").get()?.data));
   assert.equal(version.memoryId, 'target'); assert.equal(version.version, 4); assert.equal(version.content, 'Old content');
+});
+
+test('a reviewed target with equivalent noncanonical JSON remains eligible for another correction', async t => {
+  let raceTargetOnInsert = false;
+  const { database, seed, insert, sqlite } = fixture(t, { beforeProposalInsert(sqlite) {
+    if (!raceTargetOnInsert) return;
+    raceTargetOnInsert = false;
+    sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','Concurrent edit'),updated_at=updated_at+1 WHERE id='target'").run();
+  } });
+  seed(); insert('target', 'memory', { title: 'Old title', content: 'Old content', version: 1, sourceIds: [], sourceRevisions: [], memoryIds: [], wikiIds: [] });
+  const store = memoryProposalStore(database);
+  const first = await store.create('owner', { ...input, memoryId: 'target' });
+  const firstApproval = await store.approve('owner', first.id);
+  assert.equal(firstApproval.memory.version, 2);
+
+  const raw = String(sqlite.prepare("SELECT data FROM records WHERE id='target'").get()?.data);
+  assert.match(raw, /"version":2\.0/);
+  const equivalentRaw = ` ${raw.replace('"version":2.0', '"snapshotOnly":"RAW_SNAPSHOT_SECRET","version":2.0').replaceAll(',', ', ')} `;
+  assert.equal(JSON.parse(equivalentRaw).version, 2);
+  sqlite.prepare("UPDATE records SET data=? WHERE id='target'").run(equivalentRaw);
+
+  const next = await store.create('owner', { ...input, content: 'Another correction.', memoryId: 'target' });
+  assert.equal(JSON.stringify(next).includes('"version":2.0'), false);
+  assert.equal(JSON.stringify(next).includes('RAW_SNAPSHOT_SECRET'), false);
+  const nextApproval = await store.approve('owner', next.id);
+  assert.equal(nextApproval.memory.version, 3);
+
+  raceTargetOnInsert = true;
+  await assert.rejects(store.create('owner', { ...input, content: 'Reject a concurrent edit.', memoryId: 'target' }), /Provenance changed or was forgotten/);
 });
 
 test('owner-created memories without lineage arrays remain eligible correction targets', async t => {
