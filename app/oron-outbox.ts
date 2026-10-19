@@ -96,10 +96,13 @@ export function indexedDbOutbox(factory: IDBFactory | undefined = typeof indexed
 /** Every stored owner record in submission order (never truncated). Other scopes
  * (account change) and expired records are erased. */
 export async function loadOutbox(storage: OutboxStorage, scope: string, now = Date.now()) {
-  const records = await storage.all();
-  const stale = records.filter(record => record.scope !== scope || now - record.createdAt > OUTBOX_MAX_AGE_MS);
-  if (stale.length) await storage.remove(stale.map(record => record.localId));
-  return records.filter(record => !stale.includes(record)).sort((a, b) => a.createdAt - b.createdAt);
+  // Only this scope's records are visible, and only this scope's expired records are pruned.
+  // Another account's (or tab's) records are hidden but kept intact, keys and files included,
+  // so switching accounts never erases their accepted messages.
+  const records = (await storage.all()).filter(record => record.scope === scope);
+  const expired = records.filter(record => now - record.createdAt > OUTBOX_MAX_AGE_MS);
+  if (expired.length) await storage.remove(expired.map(record => record.localId));
+  return records.filter(record => !expired.includes(record)).sort((a, b) => a.createdAt - b.createdAt);
 }
 
 export type TurnStatusResponse =

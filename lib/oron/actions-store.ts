@@ -111,16 +111,20 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const rows=(await database.prepare("SELECT id,data,updated_at FROM records WHERE owner=? AND kind='memory' AND id IN (SELECT value FROM json_each(?))").bind(owner,JSON.stringify(revisions.map(ref=>ref.id))).all<{id:string;data:string;updated_at:number}>()).results||[];
   const memories=rows.map(row=>({...JSON.parse(row.data),id:row.id,updatedAt:row.updated_at}));
   if(memories.length!==revisions.length||(await filterEligibleAutoMemories(owner,memories)).length!==memories.length)throw changed();
-  let snapshots:EvidenceSnapshot[];try{snapshots=await autoMemorySnapshots(owner,memories);}catch{throw changed();}
+  // autoMemorySnapshots reports changed/unavailable evidence as a 409; any other failure is an
+  // operational read error and must stay one (never misclassified as definite invalidity).
+  let snapshots:EvidenceSnapshot[];try{snapshots=await autoMemorySnapshots(owner,memories);}catch(error){if((error as {status?:unknown})?.status===409)throw changed();throw error;}
   const refs=evidenceRefsOf(memories);
   const stored=(a as ActionRecord&{memoryEvidenceRefs?:unknown}).memoryEvidenceRefs;
   if(Array.isArray(stored)&&JSON.stringify(stored)!==JSON.stringify(refs))throw changed();
   return {snapshots,refs};
  }
- /** True while an unattempted draft's learned-memory evidence chain is intact. */
- async function evidenceIntact(owner:string,a:ActionRecord){
-  if(!['draft','approved'].includes(a.status)||!(a.memoryRevisions||[]).length)return true;
-  try{await memoryEvidenceChain(owner,a);return true;}catch{return false;}
+ /** An unattempted draft's evidence state: definite invalidity (ActionError from the chain
+  * check) is distinguished from operational uncertainty (a failed read), which must never
+  * trigger destructive cleanup. */
+ async function evidenceState(owner:string,a:ActionRecord):Promise<'intact'|'invalid'|'unknown'>{
+  if(!['draft','approved'].includes(a.status)||!(a.memoryRevisions||[]).length)return 'intact';
+  try{await memoryEvidenceChain(owner,a);return 'intact';}catch(error){return error instanceof ActionError?'invalid':'unknown';}
  }
  async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true,turn?:TurnFence|null){
   const a=record(old),updated=now(),refs=contextReferences(a),forgetGuard=checkProvenance?forgottenContextGuard(owner,refs):{sql:'',bindings:[]},sourceGuard=checkProvenance?sourceContextGuard(owner,refs,updated):{sql:'',bindings:[]};
@@ -177,12 +181,22 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const r=await row(owner,id),a=record(r),lineage=lineageOf(a);
   if(!['draft','approved'].includes(a.status))return a;
   const guard=contextMessagesGuard(owner,lineage);
+  // A failed lineage read throws (no cleanup); only a definite answer is acted on.
   const lineageOk=!lineage.length||!!await database.prepare(`SELECT 1 AS ok WHERE 1=1${guard.sql}`).bind(...guard.bindings).first();
-  if(lineageOk&&await evidenceIntact(owner,a))return a;
-  await database.prepare("DELETE FROM records WHERE owner=? AND kind='action' AND id=? AND json_extract(data,'$.status') IN ('draft','approved')").bind(owner,id).run();
+  const evidence=lineageOk?await evidenceState(owner,a):'invalid';
+  if(evidence==='intact')return a;
+  // Unknown: fail closed — the draft is not shown, and nothing is deleted.
+  if(evidence==='unknown')throw new ActionError(503,'This action could not be verified right now. Try again shortly.');
+  // Definitely invalid: remove only the exact row that was checked (same data and revision),
+  // and for lineage loss only while that lineage is still missing. A concurrent edit,
+  // approval or execution changes the row, so a stale check can never delete it.
+  const stillMissing=lineageOk?'':` AND NOT (1=1${guard.sql})`;
+  const removed=await database.prepare(`DELETE FROM records WHERE owner=? AND kind='action' AND id=? AND data=? AND updated_at=? AND json_extract(data,'$.status') IN ('draft','approved')${stillMissing}`).bind(owner,id,r.data,r.updated_at,...(lineageOk?[]:guard.bindings)).run();
+  if(removed.meta.changes)throw new ActionError(404,'Action not found.');
   const remaining=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
   if(remaining&&!['draft','approved'].includes(record(remaining).status))return record(remaining); // Attempted meanwhile: history is kept.
-  throw new ActionError(404,'Action not found.');
+  // Changed concurrently: never expose the stale (invalid) payload; the caller re-reads.
+  throw new ActionError(remaining?409:404,remaining?'This action changed. Reload it before reviewing.':'Action not found.');
  }
  /** Drafts derived from a recalled chat message that no longer exists are not offered;
   * attempted actions keep their receipt history regardless. */
@@ -191,8 +205,9 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    ORDER BY a.updated_at DESC LIMIT 100`).bind(owner).all<Row>();
   // Unattempted drafts whose learned-memory evidence chain broke are not offered either.
   const actions=(r.results||[]).map(record);
-  const intact=await Promise.all(actions.map(action=>evidenceIntact(owner,action)));
-  return actions.filter((_,index)=>intact[index]);}
+  // Only drafts whose evidence is confirmed intact are offered; unknown is hidden, never deleted.
+  const states=await Promise.all(actions.map(action=>evidenceState(owner,action)));
+  return actions.filter((_,index)=>states[index]==='intact');}
  async function cancelledGeneration(owner:string,conversationId:string,payload:unknown){
   const normalized=normalizeAction(payload);
   const result=await database.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.status')='cancelled' AND json_extract(data,'$.keyedCreate')=1 AND (json_extract(data,'$.initialPayloadHash')=? OR (json_extract(data,'$.initialPayloadHash') IS NULL AND json_extract(data,'$.payload')=json(?)))").bind(owner,conversationId,await actionHash(normalized),JSON.stringify(normalized)).first<{count:number}>();

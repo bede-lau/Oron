@@ -1169,3 +1169,86 @@ test('with retrieval running, valid history citing a source outside the loaded/r
   const saved = messages('current').find(item => item.role === 'assistant' && item.id !== 'prior-assistant')!;
   assert.equal((saved.sourceRevisions as Data[]).find(ref => ref.id === 'src-h')?.revision, 3, 'committed under its validated history source revision');
 });
+
+test('a one-off evidence lookup failure never deletes a draft; a stale cleanup never deletes a concurrently changed row', async t => {
+  const { insert, sqlite, failOnce, onceBeforeRun } = fixture(t);
+  ownerSession(t, sqlite);
+  const memory = await learnedMemoryFixture(t, insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { throw new Error('must not execute'); }, reconcile: async () => null });
+  const email = { kind: 'email' as const, to: 'ada@example.test', subject: 'Trip', body: 'TRANSIENT_CANARY' };
+  const context = { conversationId: 'current', memoryRevisions: [{ id: 'mem', updatedAt: 5 }] };
+  const draft = await store.create('owner', email, { ...context, autoMemoryGuards: await autoMemorySnapshots('owner', [memory]) });
+  const exists = (id: string) => Number((sqlite.prepare('SELECT COUNT(*) AS n FROM records WHERE id=?').get(id) as { n: number }).n) === 1;
+  // Operational uncertainty: the evidence anchor read fails once.
+  failOnce(sql => sql.startsWith('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?'));
+  const uncertain = await ROUTE_GET(new Request(`https://oron.test/api/actions/${draft.id}`));
+  assert.equal(uncertain.status, 503, 'fails closed');
+  assert.doesNotMatch(await uncertain.text(), /TRANSIENT_CANARY/);
+  assert.ok(exists(draft.id), 'the draft is preserved');
+  assert.equal((await store.get('owner', draft.id)).id, draft.id, 'readable again once the lookup succeeds');
+  // Definite invalidity, but the row is edited/approved concurrently before the cleanup runs.
+  sqlite.prepare("DELETE FROM records WHERE id='ev-msg'").run();
+  onceBeforeRun(sql => sql.startsWith("DELETE FROM records WHERE owner=? AND kind='action' AND id=? AND data=?"), () => {
+    sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','approved','$.revision',2),updated_at=updated_at+1 WHERE id=?").run(draft.id);
+  });
+  await assert.rejects(store.get('owner', draft.id), (error: unknown) => error instanceof ActionError && error.status === 409, 'the stale payload is not exposed');
+  assert.ok(exists(draft.id), 'the concurrently changed row survives the stale cleanup');
+  // A fresh read of the (still invalid) current row removes exactly that row and exposes nothing.
+  const gone = await ROUTE_GET(new Request(`https://oron.test/api/actions/${draft.id}`));
+  assert.equal(gone.status, 404);
+  assert.doesNotMatch(await gone.text(), /TRANSIENT_CANARY/);
+  assert.equal(exists(draft.id), false, 'true forget/revoke still removes the draft');
+});
+
+for (const change of ['source refreshed', 'cited memory updated', 'unaffected'] as const) test(`a held first success is re-validated by its canonical receipt after release (${change})`, async t => {
+  const { insert, sqlite, messages } = fixture(t);
+  ownerSession(t, sqlite);
+  const { arrivalDecision, deliveredResultDecision, fetchPrivacyRevision, fetchTurnStatus } = await import('../app/oron-turn-client.ts');
+  const server = (async (url: RequestInfo | URL, init?: RequestInit) => ROUTE_GET(new Request(new URL(String(url), 'https://oron.test'), init))) as typeof fetch;
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  insert('cited-src', 'source', { title: 'Policy', provider: 'notion', url: 'https://www.notion.so/policy', status: 'ready', accessStatus: 'available', revision: 3 }, 1);
+  insert('cited-mem', 'memory', { title: 'Preference', content: 'Aisle seats' }, 5);
+  const requestId = uuid(102);
+  // The server commits and validates the first success, then the response is held in transit.
+  const outcome = await executeTurn({ owner: 'owner', conversationId: 'current', key: requestId, requestHash: 'h', channel: 'web' }, async fence => {
+    const saved = await conversationStore(db()).append('owner', 'current', 'Which seat?', savedReply, { sourceIds: ['cited-src'], sourceRevisions: [{ id: 'cited-src', revision: 3 }], memoryIds: ['cited-mem'], memoryRevisions: [{ id: 'cited-mem', updatedAt: 5 }] }, [], undefined, fence);
+    assert.ok(saved);
+    return { ...saved, reply: savedReply };
+  });
+  assert.equal(outcome.kind, 'completed');
+  const held = outcome.kind === 'completed' ? outcome : null;
+  if (change === 'source refreshed') sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',4) WHERE id='cited-src'").run();
+  if (change === 'cited memory updated') sqlite.prepare("UPDATE records SET updated_at=6,data=json_set(data,'$.content','Window seats') WHERE id='cited-mem'").run();
+  // Neither change moves the privacy revision, so a revision-only shortcut would wrongly apply it.
+  const revision = await fetchPrivacyRevision(server);
+  assert.equal(arrivalDecision(held!.privacyRevision, revision), 'apply');
+  // Release: the client always re-reads the canonical receipt for the SAME request key.
+  const confirmed = await fetchTurnStatus(requestId, 'current', server);
+  const decision = deliveredResultDecision(String((held!.result as Data).id), confirmed, await fetchPrivacyRevision(server));
+  assert.equal(decision, change === 'unaffected' ? 'apply' : 'drop');
+  if (change === 'unaffected') assert.equal((confirmed as Data).id, (held!.result as Data).id, 'same canonical identity');
+  assert.equal(messages('current').length, 2, 'nothing was regenerated');
+  assert.equal((await readTurn('owner', `agent-run:owner:${requestId}`))?.messageId, (held!.result as Data).id, 'same request key and receipt');
+});
+
+test('an operational failure on the second evidence-anchor read is uncertainty, not invalidity: the draft survives', async t => {
+  const { insert, sqlite, failOnce } = fixture(t);
+  ownerSession(t, sqlite);
+  const memory = await learnedMemoryFixture(t, insert);
+  insert('current', 'conversation', { title: 'Now', preview: '', messageCount: 0 }, 10);
+  const store = actionsStore(db(), { connection: async () => ({ fingerprint: 'f', guards: [] }), execute: async () => { throw new Error('must not execute'); }, reconcile: async () => null });
+  const draft = await store.create('owner', { kind: 'email', to: 'ada@example.test', subject: 'Trip', body: 'SECOND_READ_CANARY' }, { conversationId: 'current', memoryRevisions: [{ id: 'mem', updatedAt: 5 }], autoMemoryGuards: await autoMemorySnapshots('owner', [memory]) });
+  const row = () => sqlite.prepare('SELECT data,updated_at FROM records WHERE id=?').get(draft.id) as { data: string; updated_at: number } | undefined;
+  const before = row();
+  // The eligibility read succeeds; the snapshot read (second anchor lookup) fails once.
+  let anchorReads = 0;
+  failOnce(sql => sql.startsWith('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?') && ++anchorReads === 2);
+  const uncertain = await ROUTE_GET(new Request(`https://oron.test/api/actions/${draft.id}`));
+  assert.equal(uncertain.status, 503);
+  assert.doesNotMatch(await uncertain.text(), /SECOND_READ_CANARY/);
+  assert.deepEqual(row(), before, 'the exact draft row survives');
+  const next = await ROUTE_GET(new Request(`https://oron.test/api/actions/${draft.id}`));
+  assert.equal(next.status, 200, 'the next read succeeds');
+  assert.equal((await next.json() as Data).id, draft.id);
+});

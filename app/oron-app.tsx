@@ -34,7 +34,7 @@ import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENT
 import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
 import { privateContextEventsSince, privateContextGeneration, pruneStateAfterForget, type PrivateContextForgotten } from "./oron-private-context";
 import { contentHidden, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, type OutboxRecord } from "./oron-outbox";
-import { arrivalDecision, cancelRemoteTurn, deliveredResultDecision, fetchPrivacyRevision, fetchTurnStatus, isSendable, nextDispatchable, POLL_TURN_CODES, retryStillEligible, submitNativeTurn } from "./oron-turn-client";
+import { cancelRemoteTurn, deliveredResultDecision, fetchPrivacyRevision, fetchTurnStatus, isSendable, nextDispatchable, POLL_TURN_CODES, retryStillEligible, submitNativeTurn } from "./oron-turn-client";
 
 const Brief = lazy(() => import("./oron-brief-page"));
 const Memory = lazy(() => import("./oron-memory-page"));
@@ -1094,24 +1094,20 @@ function Chat({
       }
       if (!result) throw new Error("Your message was not sent.");
       if (!sendableOutgoing(item.localId)) return "done";
-      // Post-arrival authority for both transports, regardless of local forget events: a
-      // success held in transit can predate a forget in another session. Its receipt carries
-      // the privacy revision it was validated at; if the durable revision read now differs
-      // (or is absent), the exact canonical pair is reconciled before anything is shown.
+      // Post-arrival authority for both transports, ALWAYS: a success held in transit can be
+      // invalidated without any privacy-revision change (a source refresh, a cited memory
+      // update) or by a forget in another session. The canonical receipt is re-read for the
+      // same request key — its full source/memory/evidence validation runs server-side — and
+      // the privacy revision is read after it; nothing is regenerated.
       const scopeAtArrival = outboxScopeRef.current;
       const generationAtArrival = privateContextGeneration();
-      const revisionAtArrival = await fetchPrivacyRevision();
-      let delivery: "apply" | "drop" | "unverified" = "apply";
-      let confirmed: Awaited<ReturnType<typeof fetchTurnStatus>> = null;
-      if (arrivalDecision(result.privacyRevision, revisionAtArrival) === "reconcile") {
-        confirmed = await fetchTurnStatus(item.requestId, conversationId);
-        delivery = deliveredResultDecision(result.id, confirmed, await fetchPrivacyRevision());
-      }
+      const confirmed = await fetchTurnStatus(item.requestId, conversationId);
+      const delivery = deliveredResultDecision(result.id, confirmed, await fetchPrivacyRevision());
       if (!sendableOutgoing(item.localId) || outboxScopeRef.current !== scopeAtArrival) return "done";
       if (delivery === "drop") {
         releaseAttachments(item.files);
         removeOutgoing(item.localId);
-        notify("That reply was removed with its private context in another session, so it was left out of this chat.");
+        notify("That reply’s sources or memories changed or were removed before it could be shown, so it was left out of this chat.");
         reportRun({ ...workspaceRequest, status: "failed", finishedAt: Date.now() });
         return "done";
       }
@@ -1122,10 +1118,8 @@ function Chat({
         reportRun({ ...workspaceRequest, status: "failed", finishedAt: Date.now() });
         return "done";
       }
-      if (confirmed) {
-        const receipt = confirmed as unknown as Partial<ChatResult>;
-        result = { ...result, reply: receipt.reply ?? result.reply, conversation: receipt.conversation ?? result.conversation, actionIds: receipt.actionIds ?? result.actionIds, privacyRevision: receipt.privacyRevision };
-      }
+      const receipt = confirmed as unknown as Partial<ChatResult>;
+      result = { ...result, reply: receipt.reply ?? result.reply, conversation: receipt.conversation ?? result.conversation, actionIds: receipt.actionIds ?? result.actionIds, privacyRevision: receipt.privacyRevision };
       let user: Message = { id: result.userId, role: "user", content: item.text, conversationId, attachments: result.attachments || [], createdAt: result.createdAt - 1 };
       let assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
       let savedConversation = result.conversation;

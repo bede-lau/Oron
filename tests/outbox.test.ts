@@ -112,7 +112,7 @@ test('identity updates are all-or-nothing and refuse records removed in another 
   assert.equal(committed.get('1')?.conversationId, 'new-chat', 'a failed burst binding leaves no partial write');
 });
 
-test('recovery erases other accounts and expired copies, keeps files and keys unchanged, and never truncates', async () => {
+test('recovery hides other accounts, prunes only its own expired copies, keeps files and keys unchanged, and never truncates', async () => {
   const { factory } = fakeIndexedDb();
   const storage = indexedDbOutbox(factory);
   const now = Date.now();
@@ -125,7 +125,32 @@ test('recovery erases other accounts and expired copies, keeps files and keys un
   assert.deepEqual(loaded.map(item => item.localId), ['1', '2']);
   assert.equal(loaded[0].files[0].blob, file, 'the original File is kept, so the request fingerprint is unchanged');
   assert.deepEqual(loaded[0].sourceIds, ['source-1']);
-  assert.deepEqual((await storage.all()).map(item => item.localId).sort(), ['1', '2']);
+  assert.deepEqual((await storage.all()).map(item => item.localId).sort(), ['1', '2', '3'], 'another account’s record is hidden, not deleted');
+});
+
+test('account switches A → B → A never erase either account’s accepted messages or files', async () => {
+  const { factory } = fakeIndexedDb();
+  const now = Date.now();
+  const fileA = new File(['a'], 'a.txt', { type: 'text/plain' }), fileB = new File(['b'], 'b.txt', { type: 'text/plain' });
+  const tab = indexedDbOutbox(factory);
+  await tab.add(record('A1', 'scope-a', now - 100, { files: [{ id: 'fa', name: 'a.txt', mimeType: 'text/plain', size: fileA.size, blob: fileA }] }), OUTBOX_LIMIT);
+  assert.deepEqual((await loadOutbox(tab, 'scope-a', now)).map(item => item.localId), ['A1']);
+  // Switch to B in the same tab: A is hidden, not deleted.
+  await tab.add(record('B1', 'scope-b', now - 50, { files: [{ id: 'fb', name: 'b.txt', mimeType: 'text/plain', size: fileB.size, blob: fileB }] }), OUTBOX_LIMIT);
+  assert.deepEqual((await loadOutbox(tab, 'scope-b', now)).map(item => item.localId), ['B1']);
+  // Back to A: its message, key and file are intact.
+  const [restored] = await loadOutbox(tab, 'scope-a', now);
+  assert.equal(restored.localId, 'A1');
+  assert.equal(restored.requestId, record('A1', 'scope-a', 0).requestId);
+  assert.equal(restored.files[0].blob, fileA);
+  // A separate connection (another tab) signed in as B still sees B’s message and file.
+  const otherTab = indexedDbOutbox(factory);
+  const [fromOtherTab] = await loadOutbox(otherTab, 'scope-b', now);
+  assert.equal(fromOtherTab.localId, 'B1');
+  assert.equal(fromOtherTab.files[0].blob, fileB);
+  // Expiry is pruned per scope only.
+  assert.deepEqual(await loadOutbox(otherTab, 'scope-a', now + OUTBOX_MAX_AGE_MS + 1), [], 'A’s own expired copy is pruned when A loads');
+  assert.deepEqual((await otherTab.all()).map(item => item.localId), ['B1'], 'B’s record survived A’s pruning');
 });
 
 test('reconciliation applies a saved reply only if no forget happened after the server built it', () => {
