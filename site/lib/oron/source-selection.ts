@@ -40,7 +40,8 @@ export function normalizeNotionReference(value:unknown):string {
 }
 /** Classify access loss separately from safe temporary snapshot use. */
 export function sourceFailureKind(error:unknown):'revoked'|'transient'|'invalid' {
- const value=error as {status?:number;retryAfterSeconds?:number;message?:string};
+ const value=error as {status?:number;retryAfterSeconds?:number;message?:string;code?:string};
+ if(value?.status===409&&value.code==='connection_settings_changed')return 'transient';
  if(value?.status===429||value?.status===0||Number(value?.status)>=500)return 'transient';
  if(value?.status===403&&(value.retryAfterSeconds!==undefined||/rate limit/i.test(value.message??'')))return 'transient';
  if([401,403,404,409].includes(value?.status??0))return 'revoked';

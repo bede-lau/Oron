@@ -395,7 +395,7 @@ test('a refresh racing disconnect cannot restore removed Google credentials',asy
    await saveSettings(owner,{});
    return Response.json({access_token:'replacement-access',expires_in:3600});
   }) as typeof fetch;
-  await assert.rejects(googleToken(owner),/Connection settings changed during token refresh/);
+  await assert.rejects(googleToken(owner),(error:unknown)=>error instanceof Error&&error.message.includes('Connection settings changed during token refresh')&&(error as {status?:number;code?:string}).status===409&&(error as {code?:string}).code==='connection_settings_changed');
   const saved=JSON.parse((await keyGet('settings:'+owner))||'{}');
   assert.equal(saved.googleAccessToken,undefined);
   assert.equal(saved.googleRefreshToken,undefined);

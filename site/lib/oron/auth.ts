@@ -1,6 +1,6 @@
 import { getChatGPTUser, type ChatGPTUser } from '@/app/chatgpt-auth';
 import {db,keyGet,runtime} from './store';
-export class HttpError extends Error {status:number;constructor(status:number,message:string){super(message);this.status=status;}}
+export class HttpError extends Error {status:number;code?:string;constructor(status:number,message:string,code?:string){super(message);this.status=status;this.code=code;}}
 /** Enforces the single pinned owner for both API handlers and server rendering. */
 export async function ownerForUser(user: ChatGPTUser){
  let owner=await keyGet('owner');
