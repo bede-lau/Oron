@@ -88,7 +88,15 @@ test('a stale loaded selection cannot widen or redirect a named lookup',async()=
 
 test('partial provider enumeration and multiple canonical file IDs cannot resolve',async()=>{
   const partial=deps({partial:true});
-  assert.equal((await searchLiveDrive('owner','Chrono-Organism',[partial.source as never],partial.injected)).status,'unavailable');
+  const diagnostics:unknown[][]=[];
+  const original=console.info;
+  console.info=((...args:unknown[])=>{diagnostics.push(args);}) as typeof console.info;
+  let partialResult;
+  try { partialResult=await searchLiveDrive('owner','Chrono-Organism',[partial.source as never],partial.injected); }
+  finally { console.info=original; }
+  assert.equal(partialResult?.status,'unavailable');
+  assert.deepEqual(diagnostics[0],['[oron.live_drive]',{event:'unavailable',phase:'search',reason:'partial_listing'}]);
+  assert.doesNotMatch(JSON.stringify(diagnostics),/private-token|Chrono|folder_123|file_123|https:|Spatial Warping/);
   const ambiguous=deps({hits:['file_123','file_456']});
   assert.equal((await searchLiveDrive('owner','Chrono-Organism',[ambiguous.source as never],ambiguous.injected)).status,'ambiguous');
 });
@@ -155,5 +163,12 @@ test('provider authentication and deletion failures do not become document evide
     searchDriveByName:async()=>{throw new ProviderApiError('Google','private provider detail',403);},
     readDrive:async()=>{throw new Error('not reached');},
   });
-  await assert.rejects(searchLiveDrive('owner','Chrono-Organism',[fixture.source as never],fixture.injected),(error:unknown)=>error instanceof HttpError&&error.status===409&&!error.message.includes('private provider detail'));
+  const diagnostics:unknown[][]=[];
+  const original=console.info;
+  console.info=((...args:unknown[])=>{diagnostics.push(args);}) as typeof console.info;
+  try {
+    await assert.rejects(searchLiveDrive('owner','Chrono-Organism',[fixture.source as never],fixture.injected),(error:unknown)=>error instanceof HttpError&&error.status===409&&!error.message.includes('private provider detail'));
+  } finally { console.info=original; }
+  assert.deepEqual(diagnostics[0],['[oron.live_drive]',{event:'unavailable',phase:'search',reason:'provider_error',status:403}]);
+  assert.doesNotMatch(JSON.stringify(diagnostics),/private-token|private provider detail|Chrono|folder_123|https:/);
 });

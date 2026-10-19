@@ -63,7 +63,7 @@ export async function searchLiveDrive(owner: string, name: string, sources: Reco
   const deps = dependencies(injected);
   const anchors = sources.filter(source => source.provider === 'drive' && isSourceEligible(source) && source.connectionMode !== 'sites');
   if (!anchors.length) return empty('skipped');
-  if (anchors.length > 200) return empty('unavailable');
+  if (anchors.length > 200) { diagnostic('search', 'anchor_limit'); return empty('unavailable'); }
   const initialSources = await currentSources(owner, anchors, deps);
   const availableCredentials = await deps.getSettings(owner);
   if (!availableCredentials.googleAccessToken && !availableCredentials.googleRefreshToken) return empty('skipped');
@@ -78,8 +78,8 @@ export async function searchLiveDrive(owner: string, name: string, sources: Reco
       const scopeKey = JSON.stringify([selection.folderId ?? null, [...(selection.mimeTypes ?? [])].sort()]);
       if (!scopes.has(scopeKey)) scopes.set(scopeKey, {source, selection});
     }
-  } catch { return empty('unavailable'); }
-  if (scopes.size > MAX_ANCHORS) return empty('unavailable');
+  } catch { diagnostic('search', 'invalid_scope'); return empty('unavailable'); }
+  if (scopes.size > MAX_ANCHORS) { diagnostic('search', 'anchor_limit'); return empty('unavailable'); }
 
   const candidates = new Map<string, {document: SourceDocument; sourceId: string}>();
   await assertSnapshot(owner, initialSources, initialConnection.fingerprint, deps);
@@ -89,14 +89,16 @@ export async function searchLiveDrive(owner: string, name: string, sources: Reco
     } catch (error) { return {source, error}; }
   }));
   for (const search of searches) {
-    if ('error' in search) return providerFailure(search.error);
+    if ('error' in search) return providerFailure(search.error, 'search');
     const {source, result} = search;
-    if (result.partial) return empty('unavailable');
+    if (result.partial) { diagnostic('search', 'partial_listing'); return empty('unavailable'); }
     for (const document of result.documents) {
       if (!titleContainsAlias(document.title, titleKey) || typeof document.metadata.fileId !== 'string') continue;
       const id = document.metadata.fileId;
       const prior = candidates.get(id);
-      if (prior && (prior.document.title !== document.title || prior.document.updatedAt !== document.updatedAt)) return empty('unavailable');
+      if (prior && (prior.document.title !== document.title || prior.document.updatedAt !== document.updatedAt)) {
+        diagnostic('search', 'conflicting_metadata'); return empty('unavailable');
+      }
       if (!prior) candidates.set(id, {document, sourceId: source.id});
     }
   }
@@ -104,15 +106,18 @@ export async function searchLiveDrive(owner: string, name: string, sources: Reco
   if (!candidates.size) return empty('missing');
   if (candidates.size !== 1) return empty('ambiguous');
   const [fileId, match] = [...candidates.entries()][0];
-  if (!match.document.updatedAt) return empty('unavailable');
+  if (!match.document.updatedAt) { diagnostic('search', 'missing_modified_time'); return empty('unavailable'); }
   let read: SourceDocument;
   try { read = await client.readDrive(fileId); }
-  catch (error) { return providerFailure(error); }
+  catch (error) { return providerFailure(error, 'read'); }
   await assertSnapshot(owner, initialSources, initialConnection.fingerprint, deps);
   if (read.id !== 'drive:' + fileId || read.title !== match.document.title || !titleContainsAlias(read.title, titleKey) || !read.updatedAt || read.updatedAt !== match.document.updatedAt) {
+    diagnostic('read', 'conflicting_metadata');
     throw new HttpError(409, 'The Drive document changed during lookup. Retry with current source access.');
   }
-  if (read.metadata.partial === true || read.metadata.truncated === true || read.content.length > MAX_LIVE_CONTENT || read.content.includes('…[truncated]')) return empty('unavailable');
+  if (read.metadata.partial === true || read.metadata.truncated === true || read.content.length > MAX_LIVE_CONTENT || read.content.includes('…[truncated]')) {
+    diagnostic('read', 'body_truncated'); return empty('unavailable');
+  }
   const parent = initialSources.find(source => source.sourceId === match.sourceId)!;
   const document: LiveDriveDocument = {
     id: read.id, sourceId: match.sourceId, title: read.title, url: read.url, content: read.content,
@@ -215,7 +220,13 @@ function titleContainsAlias(title: string, aliasKey: string): boolean {
   const titleKey = directSourceTitleKey(title);
   return (' ' + titleKey + ' ').includes(' ' + aliasKey + ' ');
 }
-function providerFailure(error: unknown): LiveDriveResult {
+type DiagnosticPhase = 'search' | 'read';
+type DiagnosticReason = 'anchor_limit' | 'invalid_scope' | 'partial_listing' | 'conflicting_metadata' | 'missing_modified_time' | 'body_truncated' | 'provider_error';
+function diagnostic(phase: DiagnosticPhase, reason: DiagnosticReason, status?: number) {
+  console.info('[oron.live_drive]', {event:'unavailable',phase,reason,...(typeof status === 'number' ? {status} : {})});
+}
+function providerFailure(error: unknown, phase: DiagnosticPhase): LiveDriveResult {
+  diagnostic(phase, 'provider_error', error instanceof ProviderApiError ? error.status : 0);
   if (error instanceof ProviderApiError && [401, 403, 404].includes(error.status)) {
     throw new HttpError(409, 'Google Drive access or the selected document changed during lookup.');
   }
