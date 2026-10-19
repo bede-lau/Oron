@@ -66,6 +66,15 @@ function requestReference(init: RequestInit | undefined) {
   return { body, reference: JSON.parse(body.input[0].content) as Data, question: body.input.at(-1).content as string };
 }
 
+function readOnlyClassification(init: RequestInit | undefined) {
+  const body=JSON.parse(String(init?.body));
+  if(body.tool_choice?.name!=='classify_action_turn')return null;
+  const input=JSON.parse(body.input[0].content);
+  assert.deepEqual(Object.keys(input).sort(),['currentHumanTurn','recentHumanTurns']);
+  assert.doesNotMatch(JSON.stringify(input),/FOREIGN_SOURCE_SECRET/);
+  return Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'fixture-classification',arguments:JSON.stringify({intent:'none',kind:null})}]});
+}
+
 function shouldAbstainFromReceivedContext(question: string, reference: Data) {
   const asksForPrivateFact = /\b(?:what|which|who|when|where|how|give|tell|exact)\b/i.test(question)
     && /\b(?:my|private|personal|unpublished)\b/i.test(question);
@@ -88,8 +97,11 @@ test('actual ask preserves pending corrections, then retrieves only the approved
   putConversation('correction-approved');
   insert('digest-memory', 'memory', { title: 'Digest frequency', content: 'Send a morning digest.', origin: 'user', version: 1, reviewed: true, sourceIds: [], sourceRevisions: [], memoryIds: [], wikiIds: [], outcomeIds: [] });
   const received: Data[] = [];
+  let classifications=0;
   globalThis.fetch = (async (url, init) => {
     assert.equal(new URL(String(url)).origin, 'https://api.openai.com', 'all provider fetches are intercepted locally');
+    const classification=readOnlyClassification(init);
+    if(classification){classifications++;return classification;}
     const { reference } = requestReference(init);
     received.push(reference);
     const memoryText = reference.memories.map((memory: Data) => memory.content).join('\n');
@@ -116,6 +128,8 @@ test('actual ask preserves pending corrections, then retrieves only the approved
   assert.match(JSON.stringify(received[2]!.memories), /Send a weekly digest/);
   assert.doesNotMatch(JSON.stringify(received[2]!.memories), /Send a morning digest/);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory-version'").get()?.count, 1);
+  assert.equal(classifications,3,'Each nontrivial preference question is separately classified without adding its request to synthesis evidence assertions');
+  assert.equal(received.length,3,'Only the three actual synthesis payloads are compared');
 });
 
 test('actual ask payloads are evaluated for source scope, same-family held-out retrieval, OOD abstention, and wrong candidates', async (t) => {
@@ -148,6 +162,8 @@ test('actual ask payloads are evaluated for source scope, same-family held-out r
     sqlite.prepare("DELETE FROM records WHERE kind='message'").run();
     globalThis.fetch = (async (url, init) => {
       assert.equal(new URL(String(url)).origin, 'https://api.openai.com', 'all provider fetches are intercepted; no external requests are allowed');
+      const classification=readOnlyClassification(init);
+      if(classification)return classification;
       const { reference } = requestReference(init);
       receivedByCase.set(questionKey, reference);
       if (item.question.includes('approved project budget')) {

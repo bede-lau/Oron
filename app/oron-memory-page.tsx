@@ -5,13 +5,16 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
-import { Archive, BookOpen, FilePenLine, Inbox, Plus, Trash2, X } from "lucide-react";
+import { Archive, BookOpen, Database, FilePenLine, Inbox, Plus, Trash2, X } from "lucide-react";
 import { FormEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Wiki from "./oron-wiki";
 import MemoryProposals from "./oron-memory-proposals";
 import { PageIllustration, useConfirm } from "./oron-ui";
-import { type StateUpdater, type Memory as MemoryRecord, type State, request, Spinner, Empty } from "./oron-shared";
+import { type StateUpdater, type Navigate, type Memory as MemoryRecord, type State, request, Spinner, Empty } from "./oron-shared";
 import { forgottenRecordIds, privateContextGeneration, publishPrivateContextForgotten, pruneStateAfterForget, type PrivateContextForgotten } from "./oron-private-context";
+import { isSourceEligible } from "@/lib/oron/knowledge";
+import MemoryKnowledge from "./oron-memory-knowledge";
+import "./oron-memory-knowledge.css";
 
 type CorrectionAnchor = { outcomeId?: string; messageId?: string };
 type MemoryMutation = <T,>(action: () => Promise<T>) => Promise<T | undefined>;
@@ -23,11 +26,13 @@ export default function Memory({
   onState,
   onError,
   onNotice,
+  onNavigate,
 }: {
   state: State;
   onState: StateUpdater;
   onError: (e: string) => void;
   onNotice: (s: string) => void;
+  onNavigate: Navigate;
 }) {
   const confirm = useConfirm();
   const [adding, setAdding] = useState(false);
@@ -35,7 +40,7 @@ export default function Memory({
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
-  const [view, setView] = useState<"profile" | "wiki" | "proposals">("profile");
+  const [view, setView] = useState<"overview" | "profile" | "wiki" | "proposals">("overview");
   const [pendingProposalCount, setPendingProposalCount] = useState(0);
   const [correctionAnchor, setCorrectionAnchor] = useState<CorrectionAnchor | null>(null);
   const [wikiContextRevision, setWikiContextRevision] = useState(0);
@@ -214,7 +219,6 @@ export default function Memory({
     <section className="page memory-page">
       <header className="page-header">
         <div>
-          <p className="eyebrow">Reviewed context</p>
           <h1>Memory</h1>
           <p>Your preferences and knowledge, ready for the next conversation.</p>
         </div>
@@ -222,7 +226,8 @@ export default function Memory({
           <Plus size={16} aria-hidden="true" /> Add memory
         </Button>}
       <PageIllustration page="memory" /></header>
-      <Suspense fallback={<div className="h-9" aria-hidden="true" />}><RubberSegment aria-label="Memory view" className="memory-rubber" items={[{value:"profile",label:"Profile memory",icon:<BookOpen size={15} aria-hidden="true" />},{value:"wiki",label:"Knowledge wiki",icon:<Archive size={15} aria-hidden="true" />},{value:"proposals",label:`Proposals${pendingProposalCount ? ` (${pendingProposalCount} pending)` : ""}`,icon:<Inbox size={15} aria-hidden="true" />}]} value={view} onChange={value => setView(value as "profile" | "wiki" | "proposals")} trackColor="var(--muted)" thumbColor="var(--card)" textColor="var(--muted-foreground)" activeTextColor="var(--foreground)" size="md" radius={10} inset={3} equalSlots stretch={35} squash={2} speed={2} glide={25} draggable /></Suspense>
+      <div className="memory-view-switcher"><Suspense fallback={<div className="h-9" aria-hidden="true" />}><RubberSegment aria-label="Memory view" className="memory-rubber" items={[{value:"overview",label:"Overview",icon:<Database size={15} aria-hidden="true" />},{value:"profile",label:`Personal (${state.memories.length})`,icon:<BookOpen size={15} aria-hidden="true" />},{value:"wiki",label:"Knowledge wiki",icon:<Archive size={15} aria-hidden="true" />},{value:"proposals",label:`Proposals${pendingProposalCount ? ` (${pendingProposalCount})` : ""}`,icon:<Inbox size={15} aria-hidden="true" />}]} value={view} onChange={value => setView(value as "overview" | "profile" | "wiki" | "proposals")} trackColor="var(--muted)" thumbColor="var(--card)" textColor="var(--muted-foreground)" activeTextColor="var(--foreground)" size="md" radius={10} inset={3} equalSlots stretch={35} squash={2} speed={2} glide={25} draggable /></Suspense></div>
+      <div hidden={view !== "overview"}><MemoryKnowledge sources={state.sources} onBrowseWiki={() => setView("wiki")} onNavigate={onNavigate} /></div>
       <div className="memory-profile" hidden={view !== "profile"}>
       <div className="memory-notes">
       {adding && (
@@ -272,11 +277,16 @@ export default function Memory({
           <Empty
             icon={BookOpen}
             title="A little context goes a long way"
-            text="Your preferred writing style, travel preferences, or what you’re working on. Save it once and Oron can use it in future chats."
+            text="Sources and reviewed wiki notes are separate from personal memory. Add details Oron should remember, or browse connected knowledge."
             action={
-              <Button variant="default" size="default" className="primary-button" onClick={openNew} disabled={memoryMutationBusy}>
-                <Plus size={16} aria-hidden="true" /> Add memory
-              </Button>
+              <div className="memory-knowledge-empty-actions">
+                <Button variant="default" size="default" className="primary-button" onClick={openNew} disabled={memoryMutationBusy}>
+                  <Plus size={16} aria-hidden="true" /> Add personal memory
+                </Button>
+                <Button variant="outline" size="default" className="secondary-button" onClick={() => setView("overview")}>
+                  Browse connected knowledge
+                </Button>
+              </div>
             }
           />
         ) : (
@@ -284,6 +294,7 @@ export default function Memory({
             <Card render={<article />} className="memory-card" key={memory.id}>
               <div>
                 <h2>{memory.title}</h2>
+                {memory.origin === "user" && <small className="memory-origin">From your instructions</small>}
                 <p>{memory.content}</p>
               </div>
               <div className="row-actions">
@@ -315,7 +326,7 @@ export default function Memory({
       </div>
       </div>
       </div>
-      <div hidden={view !== "wiki"}><Wiki sourceCount={state.sources.filter((source) => source.status === "ready" || source.status === "stale").length} mutationBusy={memoryMutationBusy} contextRevision={wikiContextRevision} onForget={(id, label) => removePrivateContext("wiki-page", id, label)} withMemoryMutation={withMemoryMutation} /></div>
+      <div hidden={view !== "wiki"}><Wiki sourceCount={state.sources.filter((source) => isSourceEligible(source)).length} mutationBusy={memoryMutationBusy} contextRevision={wikiContextRevision} onForget={(id, label) => removePrivateContext("wiki-page", id, label)} withMemoryMutation={withMemoryMutation} /></div>
       <div hidden={view !== "proposals"}>
         <MemoryProposals memories={state.memories} active={view === "proposals"} onState={onState} onError={onError} onNotice={onNotice} initialAnchor={correctionAnchor} onPendingCountChange={setPendingProposalCount} mutationBusy={memoryMutationBusy} withMemoryMutation={withMemoryMutation} />
       </div>

@@ -208,7 +208,7 @@ export function renderAssistantReply(input: unknown): RenderedReply {
   return { text, entities: entities.filter(e => e.length > 0) };
 }
 
-/** Telegram uses the same verified, structured source links as the web reply. */
+/** Telegram retains the verified original sources requested by the owner. */
 export function renderTelegramReply(input: unknown): RenderedReply {
   return renderAssistantReply(input);
 }

@@ -16,7 +16,15 @@ Oron is deployed as a private ChatGPT Site. Its Next.js/React application runs o
 
 The current read-only source integrations include GitHub, Notion, Gmail, Google Drive, and Google Calendar. Access is limited to the connected account's permissions and the scopes/ranges selected in Oron. Shopping is research only: there are no purchase or payment tools. Form submission is limited to the configured internal pilot; unsupported external forms require manual handoff. Generated wiki notes and action drafts require owner review.
 
-Evidence and source records remain available in the web app. Telegram replies and scheduled briefs retain verified structured source links; follow-up/watch notifications omit appended source URLs. Telegram requires a configured bot token and owner pairing. Immediate incoming chat requires a secret-validated webhook relay or an authorized poller. Briefs and follow-ups also need an active trigger and a paired Telegram account; enabling Telegram alone does not schedule delivery.
+Evidence and source records remain available in the web app. Telegram replies and scheduled briefs retain verified structured source links; follow-up/watch notifications omit appended source URLs. Action receipts also provide direct verified result links. Telegram requires a configured bot token and owner pairing. Immediate incoming chat requires a secret-validated webhook relay or an authorized poller. Briefs and follow-ups also need an active trigger and a paired Telegram account; enabling Telegram alone does not schedule delivery.
+
+## Complete an action in chat
+
+Ask for an email, a timed or all-day Calendar event, a Google Task, or a text append to a shared Notion page. For example, “Put Renew Gemini on my calendar on 18 October 2027, all day” prepares a date-only Calendar event. Explicit Google Tasks requests use the separate Tasks provider.
+
+Oron reads current connection capabilities, prepares one exact action, and shows its complete contents and verified destination. Choose **Approve & run** to authorize that revision once. The card then shows the provider record ID, verification time, and result link. Telegram offers the same review through a short-lived button bound to the linked owner and exact review message. Conversational “yes” is not an execution approval.
+
+Google Tasks requires its additional Google OAuth permission; reconnect from Action review if it is not granted. Existing Calendar permission continues to support all-day events. Ambiguous execution results stay **unknown** and offer **Check status**, which reads the provider without resending. Multiple external writes require separate reviewed actions. See [the action contract and derived personal-agent risks](docs/PERSONAL-AGENT-COMPLETION.md).
 
 ## Development
 

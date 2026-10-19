@@ -18,6 +18,7 @@ export type Source = {
   id: string;
   provider: string;
   title: string;
+  reference?: string;
   url?: string;
   status: string;
   expiresAt?: number | string | null;
@@ -26,6 +27,8 @@ export type Source = {
   syncError?: string;
   coverage?: string;
   documentCount?: number;
+  indexedCount?: number;
+  indexTruncated?: boolean;
   partial?: boolean;
   accessStatus?: string;
 };
@@ -53,7 +56,7 @@ export type ConversationSearchMatch = {
   snippet: string;
 };
 export type IntegrationCheck = { provider: string; status: "connected" | "not_connected" | "needs_attention"; detail: string };
-export type Memory = { id: string; title: string; content: string };
+export type Memory = { id: string; title: string; content: string; origin?: string; sourceIds?: string[] };
 export type DraftField = { label: string; value: string };
 export type Draft = {
   id: string;

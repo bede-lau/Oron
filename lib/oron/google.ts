@@ -20,7 +20,7 @@ export async function googleStart(owner:string,origin:string,purpose?:string){
  const state=random();const verifier=random()+random();const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));const challenge=btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
  const canonical=runtime().SITE_ORIGIN;if(!canonical||new URL(canonical).protocol!=='https:')throw new HttpError(503,'The Google callback needs the published Site address.');const redirect=new URL('/api/google/callback',canonical).href;
  await keySet('google-oauth:'+owner,JSON.stringify({state,verifier,redirect,expiresAt:Date.now()+10*60*1000}));
- const scope='https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/calendar.events.readonly'+(purpose==='actions'?' https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events':'');
+ const scope='https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/calendar.events.readonly'+(purpose==='actions'?' https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks':'');
  const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');url.search=new URLSearchParams({client_id:c.id,redirect_uri:redirect,response_type:'code',scope,include_granted_scopes:'true',access_type:'offline',prompt:'consent',state,code_challenge:challenge,code_challenge_method:'S256'}).toString();return {url:url.href};
 }
 export async function googleCallback(owner:string,url:URL){

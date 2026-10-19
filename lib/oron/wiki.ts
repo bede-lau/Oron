@@ -247,7 +247,10 @@ function unique(values: string[]): string[] {
 }
 
 /** Atomic provenance check prevents a late model compilation from resurrecting forgotten evidence. */
-export async function saveWikiProposals(database:D1Database,owner:string,pages:Data[],sourceRevisions:{id:string;revision:string|number}[]){
+function wikiExpiryMillis(expression:string){
+ return `CASE WHEN typeof(${expression}) IN ('integer','real') OR (typeof(${expression})='text' AND length(trim(${expression}))>0 AND trim(${expression}) NOT GLOB '*[^0-9.]*') THEN CAST(${expression} AS REAL) ELSE COALESCE((julianday(${expression})-2440587.5)*86400000,0) END`;
+}
+export async function saveWikiProposals(database:D1Database,owner:string,pages:Data[],sourceRevisions:{id:string;revision:string|number;expiresAt?:string|number|null}[]){
  if(!sourceRevisions.length||pages.some(p=>!Array.isArray(p.sourceIds)||!p.sourceIds.length))throw new TypeError('Wiki proposals require bound source evidence.');
  const now=Date.now(),refs=JSON.stringify(sourceRevisions);
  const statements=pages.map(page=>{
@@ -255,11 +258,12 @@ export async function saveWikiProposals(database:D1Database,owner:string,pages:D
   return database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
     SELECT ?,?,'wiki-page',?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
-      WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
+      WHERE s.id IS NULL OR COALESCE(json_extract(s.data,'$.status'),'')<>'ready'
       OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
-      OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
+      OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND ${wikiExpiryMillis("json_extract(s.data,'$.expiresAt')")}<=?)
+      OR (json_extract(ref.value,'$.expiresAt') IS NOT NULL AND ${wikiExpiryMillis("json_extract(ref.value,'$.expiresAt')")}<=?)
       OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))`)
-   .bind(page.id,owner,JSON.stringify(data),now,now,refs,owner,now);
+   .bind(page.id,owner,JSON.stringify(data),now,now,refs,owner,now,now);
  });
  const results=await database.batch(statements);return results.every(result=>result.meta.changes===1);
 }
