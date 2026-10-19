@@ -23,6 +23,44 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 }
 const reply={summary:'Fixture answer',sections:[],sources:[],followUp:null};
 const modelResponse=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:200,output_tokens:40}});
+test('actual named Drive question reads a unique older live file beyond its saved import and binds its exact citation',async t=>{
+ const {insert,sqlite}=fixture(t);environment.TOKEN_ENCRYPTION_KEY=btoa('0'.repeat(32));
+ const access=await seal('fixture-drive-access','owner'),refresh=await seal('fixture-drive-refresh','owner');
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:access,googleRefreshToken:refresh,googleExpires:Date.now()+3600000,googleScopes:['https://www.googleapis.com/auth/drive.readonly']}));
+ insert('drive','source',{provider:'drive',title:'Drive documents',content:'Latest saved import',status:'ready',revision:2,docSyncToken:'drive-sync',indexTruncated:false,selection:{limit:100,mimeTypes:['application/vnd.google-apps.document']}});
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ const question='In Polaris-Atlas’s daisy-chain pipeline, which engine handles Spatial Warping, and what inputs does it take? Under 35 words; cite the exact Drive document.';
+ let modelCalls=0,driveCalls=0,revokeAtModel=false;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));
+  if(target.hostname==='api.openai.com'){
+   modelCalls++;const body=JSON.parse(String(init?.body)),reference=JSON.parse(body.input[0].content);
+   assert.equal(body.text.format.name,'oron_direct_source_reply');assert.equal(body.input.at(-1).content,question);
+   assert.equal(reference.provider,'drive');assert.equal(reference.sources.length,1);assert.equal(reference.sources[0].freshness,'retrieved live from Google Drive');
+   assert.match(reference.sources[0].content,/Entanglement Shader/);assert.equal(reference.sources[0].title,'PRD - Polaris-Atlas (Build 2026)');
+   if(revokeAtModel)sqlite.prepare("DELETE FROM keys WHERE key='settings:owner'").run();
+   return modelResponse({summary:'Entanglement Shader; inputs are the Mutated Diffusion Map and 3D Mesh Geometry.',sections:[],sourceRefs:['S1'],followUp:null});
+  }
+  driveCalls++;assert.equal(target.hostname,'www.googleapis.com');assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer fixture-drive-access');
+  if(target.pathname==='/drive/v3/files'){
+   assert.match(target.searchParams.get('q')!,/fullText contains '"Polaris-Atlas"'/);assert.match(target.searchParams.get('q')!,/mimeType = 'application\/vnd.google-apps.document'/);
+   return Response.json({files:[{id:'fixture-polaris',name:'PRD - Polaris-Atlas (Build 2026)',mimeType:'application/vnd.google-apps.document',modifiedTime:'2026-09-01T10:00:00Z',webViewLink:'https://docs.google.com/document/d/fixture-polaris/edit'}]});
+  }
+  if(target.pathname.endsWith('/export'))return new Response('Spatial Warping: Entanglement Shader. Inputs: Mutated Diffusion Map + 3D Mesh Geometry.');
+  return Response.json({id:'fixture-polaris',name:'PRD - Polaris-Atlas (Build 2026)',mimeType:'application/vnd.google-apps.document',modifiedTime:'2026-09-01T10:00:00Z',webViewLink:'https://docs.google.com/document/d/fixture-polaris/edit'});
+ }) as typeof fetch;
+ const result=await ask('owner',question,false,undefined,'current');
+ assert.equal(modelCalls,1);assert.equal(driveCalls,3);assert.equal(result.reply.sources[0].url,'https://docs.google.com/document/d/fixture-polaris/edit');
+ const saved=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(result.id)?.data));assert.deepEqual(saved.sourceIds,['drive']);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='source-document'").get()?.count,0,'Live read never silently imports files');
+ revokeAtModel=true;await assert.rejects(ask('owner',question,false,undefined,'current'),/Google|Drive|changed|access/);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2,'Revocation during synthesis prevents a second persisted answer');
+});
+
+test('explicit Drive source selection never widens into a live lookup beyond its capture',async t=>{
+ const {insert}=fixture(t);insert('drive','source',{provider:'drive',title:'Polaris notes',content:'Saved fact only.',status:'ready',revision:1});insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ let calls=0;globalThis.fetch=(async(url)=>{calls++;assert.equal(String(url),'https://api.openai.com/v1/responses');return modelResponse(reply);}) as typeof fetch;
+ await ask('owner','From my Drive file Polaris, what is the engine?',false,['drive'],'current');assert.equal(calls,1);
+});
 test('actual ask searches older archived Gmail beyond saved import bounds and cites the exact live message',async t=>{
  const {insert,sqlite}=fixture(t);environment.TOKEN_ENCRYPTION_KEY=btoa('0'.repeat(32));
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('fixture-google-only','owner'),googleRefreshToken:await seal('fixture-refresh','owner'),googleExpires:Date.now()+3600000}));
