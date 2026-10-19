@@ -32,6 +32,7 @@ import {
 import type { Conversation } from "@/lib/oron/conversations";
 import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, chatAttachmentMimeType, isChatImage, validateChatAttachments, type ChatAttachment } from "@/lib/oron/attachment-types";
 import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, createOptimisticMessage, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
+import { privateContextEventsSince, privateContextGeneration, pruneStateAfterForget, type PrivateContextForgotten } from "./oron-private-context";
 
 const Brief = lazy(() => import("./oron-brief-page"));
 const Memory = lazy(() => import("./oron-memory-page"));
@@ -189,6 +190,15 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
     setState((current) => current ? (typeof update === "function" ? update(current) : update) : current);
   }, []);
 
+  useEffect(() => {
+    const onPrivateContextForgotten = (event: Event) => {
+      const detail = (event as CustomEvent<PrivateContextForgotten>).detail;
+      if (detail) setState((current) => current ? pruneStateAfterForget(current, detail) : current);
+    };
+    window.addEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
+    return () => window.removeEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
+  }, []);
+
   const navigate = useCallback<Navigate>((next, section) => {
     if (next !== "chat") {
       setChatHistoryOpen(false);
@@ -240,7 +250,13 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
   const refresh = async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      setState(await request<State>("/api/state"));
+      let refreshed: State | undefined;
+      for (let attempt = 0; attempt < 2 && !refreshed; attempt += 1) {
+        const generation = privateContextGeneration();
+        const candidate = await request<State>("/api/state");
+        if (generation === privateContextGeneration()) refreshed = candidate;
+      }
+      if (refreshed) setState(refreshed);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to load Oron.");
@@ -251,18 +267,24 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
   useEffect(() => {
     if (initialState || initialError) return;
     let current = true;
-    request<State>("/api/state")
-      .then((nextState) => {
-        if (!current) return;
-        setState(nextState);
-        setError(null);
-      })
-      .catch((e: unknown) => {
+    (async () => {
+      try {
+        let nextState: State | undefined;
+        for (let attempt = 0; attempt < 2 && !nextState; attempt += 1) {
+          const generation = privateContextGeneration();
+          const candidate = await request<State>("/api/state");
+          if (generation === privateContextGeneration()) nextState = candidate;
+        }
+        if (current && nextState) {
+          setState(nextState);
+          setError(null);
+        }
+      } catch (e: unknown) {
         if (current) setError(e instanceof Error ? e.message : "Unable to load Oron.");
-      })
-      .finally(() => {
+      } finally {
         if (current) setLoading(false);
-      });
+      }
+    })();
     return () => { current = false; };
   }, [initialState, initialError]);
   const telegramLinked = state?.settings.telegramLinked;
@@ -279,12 +301,13 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
     const poll = async () => {
       if (disposed || inFlight || document.visibilityState !== "visible") return;
       inFlight = true;
+      const privateContextAtPollStart = privateContextGeneration();
       try {
         const result = await request<{ processed?: number }>("/api/telegram/poll", { method: "POST", body: "{}" });
         nextDelay = 5_000;
-        if (result.processed && result.processed > 0) {
+        if (result.processed && result.processed > 0 && privateContextGeneration() === privateContextAtPollStart) {
           const refreshed = await request<State>("/api/state");
-          if (!disposed) setState(current => current ? {
+          if (!disposed && privateContextGeneration() === privateContextAtPollStart) setState(current => current ? {
             ...current,
             conversations: refreshed.conversations,
             settings: refreshed.settings,
@@ -525,7 +548,34 @@ function Chat({
     state.sources.filter((source) => isSourceEligible(source)).map((s) => s.id),
   );
   const previousReadySources = useRef(sourceIds);
-  const [localMessages, setLocalMessages] = useState<Message[]>(state.messages);
+  const [messageCache, setMessageCache] = useState(() => ({
+    sourceMessages: state.messages,
+    sourceConversationId: state.activeConversationId,
+    localMessages: state.messages,
+  }));
+  let localMessages = messageCache.localMessages;
+  if (messageCache.sourceMessages !== state.messages || messageCache.sourceConversationId !== state.activeConversationId) {
+    const pendingMessages = messageCache.localMessages.filter((item) =>
+        item.conversationId === state.activeConversationId &&
+        item.id.startsWith("local-") &&
+        !state.messages.some((message) => message.id === item.id),
+    );
+    localMessages = [...state.messages, ...pendingMessages];
+    setMessageCache({
+      sourceMessages: state.messages,
+      sourceConversationId: state.activeConversationId,
+      localMessages,
+    });
+  }
+  const setLocalMessages = (next: Message[] | ((current: Message[]) => Message[])) => {
+    setMessageCache((current) => ({
+      ...current,
+      localMessages: typeof next === "function" ? next(current.localMessages) : next,
+    }));
+  };
+  const effectiveSelectedAnswer = selectedAnswer && localMessages.some((item) => item.id === selectedAnswer.messageId)
+    ? selectedAnswer
+    : null;
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -546,6 +596,34 @@ function Chat({
       attachmentUrls.current.delete(item.url);
     }
   };
+  useEffect(() => {
+    const onPrivateContextForgotten = (event: Event) => {
+      const detail = (event as CustomEvent<PrivateContextForgotten>).detail;
+      if (!detail) return;
+      setLocalMessages((current) => detail.receipt
+        ? current.filter((item) => !detail.receipt!.messageIds.includes(item.id) && !detail.receipt!.conversationIds.includes(item.conversationId || ""))
+        : []);
+      onState((current) => pruneStateAfterForget(current, detail));
+      const removedActiveConversation = !detail.receipt || Boolean(state.activeConversationId && detail.receipt.conversationIds.includes(state.activeConversationId));
+      if (removedActiveConversation) {
+        drafts.current.clear();
+        releaseAttachments(pendingAttachmentsRef.current);
+        setMessage("");
+        updateAttachments([]);
+      } else {
+        for (const id of detail.receipt?.conversationIds || []) {
+          releaseAttachments(drafts.current.get(id)?.attachments || []);
+          drafts.current.delete(id);
+        }
+      }
+      if (!detail.receipt || (selectedAnswer && (detail.receipt.messageIds.includes(selectedAnswer.messageId) || detail.receipt.conversationIds.includes(state.activeConversationId || "")))) setSelectedAnswer(null);
+      setHistoryMatches([]);
+      setHistorySearchError("");
+      setHistorySearchBusy(false);
+    };
+    window.addEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
+    return () => window.removeEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
+  }, [onState, selectedAnswer, state.activeConversationId]);
   const addAttachments = (files: File[]) => {
     if (sending || conversationBusy || olderBusy) return;
     const current = pendingAttachmentsRef.current;
@@ -649,12 +727,13 @@ function Chat({
     const query = historyQuery.trim();
     if (!active || !historySearchOpen || !query) return;
     let requestCurrent = true;
+    const contextGeneration = privateContextGeneration();
     const timer = window.setTimeout(() => {
       setHistorySearchBusy(true);
       setHistorySearchError("");
       void request<{ matches: ConversationSearchMatch[] }>(`/api/conversations/search?q=${encodeURIComponent(query)}`)
-        .then((data) => { if (requestCurrent) setHistoryMatches(data.matches || []); })
-        .catch((error) => { if (requestCurrent) setHistorySearchError(error instanceof Error ? error.message : "Message search failed."); })
+        .then((data) => { if (requestCurrent && contextGeneration === privateContextGeneration()) setHistoryMatches(data.matches || []); })
+        .catch((error) => { if (requestCurrent && contextGeneration === privateContextGeneration()) setHistorySearchError(error instanceof Error ? error.message : "Message search failed."); })
         .finally(() => { if (requestCurrent) setHistorySearchBusy(false); });
     }, 220);
     return () => { requestCurrent = false; window.clearTimeout(timer); };
@@ -691,10 +770,12 @@ function Chat({
   };
   const selectConversation = async (id: string) => {
     if (sending || conversationBusy || olderBusy) return false;
+    const contextGeneration = privateContextGeneration();
     rememberDraft();
     setConversationBusy(true);
     try {
       const thread = await request<{ conversation: Conversation; messages: Message[]; olderCursor: string | null }>(`/api/conversations/${encodeURIComponent(id)}`);
+      if (contextGeneration !== privateContextGeneration()) return false;
       followBottom.current = true;
       setAtBottom(true);
       setLocalMessages(thread.messages);
@@ -747,7 +828,9 @@ function Chat({
         onNotice("Chat deleted.");
         if (next) {
           try {
+            const contextGeneration = privateContextGeneration();
             const thread = await request<{ messages: Message[]; olderCursor: string | null }>(`/api/conversations/${encodeURIComponent(next.id)}`);
+            if (contextGeneration !== privateContextGeneration()) return;
             setLocalMessages(thread.messages);
             restoreDraft(next.id);
             onState(current => ({ ...current, activeConversationId: next.id, messages: thread.messages, olderCursor: thread.olderCursor }));
@@ -760,18 +843,22 @@ function Chat({
   };
   const loadChats = async () => {
     if (!state.conversationCursor || conversationBusy) return;
+    const contextGeneration = privateContextGeneration();
     setConversationBusy(true);
     try {
       const page = await request<{ conversations: Conversation[]; nextCursor: string | null }>(`/api/conversations?cursor=${encodeURIComponent(state.conversationCursor)}`);
+      if (contextGeneration !== privateContextGeneration()) return;
       onState(current => ({ ...current, conversations: [...current.conversations, ...page.conversations.filter(chat => !current.conversations.some(item => item.id === chat.id))], conversationCursor: page.nextCursor }));
     } catch (e) { onError(e instanceof Error ? e.message : "Older chats could not be loaded."); }
     finally { setConversationBusy(false); }
   };
   const loadMessages = async () => {
     if (!state.activeConversationId || !state.olderCursor || olderBusy || sending || conversationBusy) return;
+    const contextGeneration = privateContextGeneration();
     setOlderBusy(true);
     try {
       const thread = await request<{ messages: Message[]; olderCursor: string | null }>(`/api/conversations/${encodeURIComponent(state.activeConversationId)}?before=${encodeURIComponent(state.olderCursor)}`);
+      if (contextGeneration !== privateContextGeneration()) return;
       const el = scrollRef.current;
       if (el) scrollBefore.current = { height: el.scrollHeight, top: el.scrollTop };
       followBottom.current = false;
@@ -786,6 +873,8 @@ function Chat({
     const files = pendingAttachmentsRef.current;
     const draftKey = state.activeConversationId || "landing";
     if ((!value && !files.length) || sending || conversationBusy || olderBusy) return;
+    const privateContextAtSendStart = privateContextGeneration();
+    const conversationMessageIdsAtSendStart = new Set(state.messages.filter((item) => item.conversationId === state.activeConversationId).map((item) => item.id));
     onError("");
     followBottom.current = true;
     setAtBottom(true);
@@ -822,11 +911,53 @@ function Chat({
       const result: ChatResult = useAgent
         ? await agentRuntime.run({ message: value, conversationId, web: strictSources ? false : web, ...scopedRequest })
         : await request<ChatResult>("/api/chat", { method: "POST", body });
-      const user = { ...optimistic, attachments: result.attachments || [], id: result.userId, createdAt: result.createdAt - 1 };
-      const assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
-      setLocalMessages(items => [...items.filter(item => item.id !== optimistic!.id), user, assistant]);
+      let user: Message = { ...optimistic, attachments: result.attachments || [], id: result.userId, createdAt: result.createdAt - 1 };
+      let assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
+      let savedConversation = result.conversation;
+      if (privateContextGeneration() !== privateContextAtSendStart) {
+        let canonical: { conversation: Conversation; messages: Message[] } | null = null;
+        for (let attempt = 0; attempt < 2 && !canonical; attempt += 1) {
+          const generationAtCheck = privateContextGeneration();
+          try {
+            const snapshot = await request<{ conversation: Conversation; messages: Message[] }>(
+              `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(result.id)}?userId=${encodeURIComponent(result.userId)}`,
+            );
+            if (privateContextGeneration() !== generationAtCheck) continue;
+            if (snapshot.messages.length === 2 && snapshot.messages[0]?.id === result.userId && snapshot.messages[0]?.role === "user" && snapshot.messages[1]?.id === result.id && snapshot.messages[1]?.role === "assistant" && snapshot.messages.every((item) => item.conversationId === conversationId)) {
+              canonical = snapshot;
+            }
+          } catch {
+            if (privateContextGeneration() !== generationAtCheck) continue;
+            break;
+          }
+        }
+        if (!canonical) {
+          setLocalMessages((items) => items.filter((item) => item.id !== optimistic!.id && item.id !== result.userId && item.id !== result.id));
+          onState((current) => ({
+            ...current,
+            messages: current.messages.filter((item) => item.id !== result.userId && item.id !== result.id),
+          }));
+          drafts.current.delete(draftKey);
+          drafts.current.delete(conversationId);
+          releaseAttachments(files);
+          onNotice("That reply was removed with its private context. Oron could not verify it, so it was left out of this chat.");
+          onRequestRun({ ...workspaceRequest, status: "failed", finishedAt: result.createdAt });
+          return;
+        }
+        [user, assistant] = canonical.messages as [Message, Message];
+        savedConversation = canonical.conversation;
+      }
+      setLocalMessages(items => [
+        ...items.filter(item => item.id !== optimistic!.id && item.id !== user.id && item.id !== assistant.id),
+        user,
+        assistant,
+      ]);
       if (result.actionIds?.length) window.dispatchEvent(new Event("oron-action-created"));
-      onState(current => ({ ...current, messages: [...current.messages, user, assistant], conversations: [result.conversation, ...current.conversations.filter(chat => chat.id !== result.conversation.id)] }));
+      onState(current => ({
+        ...current,
+        messages: [...current.messages.filter(item => item.id !== user.id && item.id !== assistant.id), user, assistant],
+        conversations: [savedConversation, ...current.conversations.filter(chat => chat.id !== savedConversation.id)],
+      }));
       drafts.current.delete(draftKey);
       drafts.current.delete(conversationId);
       releaseAttachments(files);
@@ -834,11 +965,27 @@ function Chat({
     } catch (e) {
       if (workspaceRequest) onRequestRun({ ...workspaceRequest, status: "failed", finishedAt: Date.now() });
       const reason = e instanceof Error ? e.message : "Your message was not sent.";
-      onError(`${reason} Your draft${files.length ? " and files are" : " is"} restored.${reason.includes("Connection interrupted") ? " Refresh the conversation before sending again; the answer may have been saved." : " Press Send to try again."}`);
+      const forgets = privateContextGeneration() === privateContextAtSendStart
+        ? []
+        : privateContextEventsSince(privateContextAtSendStart);
+      const draftContextForgotten = forgets === null || Boolean(forgets?.some((detail) => {
+        if (!detail.receipt) return true;
+        const targetConversationId = conversationId || state.activeConversationId;
+        return Boolean(targetConversationId && detail.receipt.conversationIds.includes(targetConversationId)) ||
+          [...conversationMessageIdsAtSendStart].some((id) => detail.receipt!.messageIds.includes(id));
+      }));
       if (optimistic) setLocalMessages(items => items.filter(item => item.id !== optimistic!.id));
-      const restoredAttachments = files.length ? files : drafts.current.get(draftKey)?.attachments || [];
-      setMessage(draft => draft || value);
-      updateAttachments(restoredAttachments);
+      if (draftContextForgotten) {
+        drafts.current.delete(draftKey);
+        if (conversationId) drafts.current.delete(conversationId);
+        releaseAttachments(files);
+        onError(`${reason} The conversation’s private context was removed, so its draft and attachments were discarded.`);
+      } else {
+        const restoredAttachments = files.length ? files : drafts.current.get(draftKey)?.attachments || [];
+        setMessage(draft => draft || value);
+        updateAttachments(restoredAttachments);
+        onError(`${reason} Your draft${files.length ? " and files are" : " is"} restored.${reason.includes("Connection interrupted") ? " Refresh the conversation before sending again; the answer may have been saved." : " Press Send to try again."}`);
+      }
       if (!optimistic) setTimeout(() => composerRef.current?.focus(), 0);
     } finally { setSending(false); }
   };
@@ -898,7 +1045,7 @@ function Chat({
     return () => document.removeEventListener("selectionchange", captureAnswerSelection);
   }, [captureAnswerSelection]);
 
-  const answerTarget = useCallback((messageId: string, reply: Reply) => selectedAnswer?.messageId === messageId ? selectedAnswer.text : replyText(reply), [selectedAnswer]);
+  const answerTarget = useCallback((messageId: string, reply: Reply) => effectiveSelectedAnswer?.messageId === messageId ? effectiveSelectedAnswer.text : replyText(reply), [effectiveSelectedAnswer]);
 
   const prepareAnswerFollowUp = useCallback((messageId: string, reply: Reply, intent: "refine" | "shorten") => {
     setMessage(`${intent === "shorten" ? "Make this more concise" : "Refine this"}:\n\n${answerTarget(messageId, reply)}`);
@@ -906,15 +1053,27 @@ function Chat({
   }, [answerTarget]);
 
   const copyAnswer = useCallback(async (messageId: string, reply: Reply) => {
-    const selected = selectedAnswer?.messageId === messageId;
-    const text = selected ? selectedAnswer.text : replyText(reply, true);
+    const selected = effectiveSelectedAnswer?.messageId === messageId;
+    const text = selected ? effectiveSelectedAnswer.text : replyText(reply, true);
     try {
       await navigator.clipboard.writeText(text);
       onNotice(selected ? "Selected text copied." : "Answer and sources copied.");
     } catch {
       onError("Could not copy the answer. Select and copy the text instead.");
     }
-  }, [onError, onNotice, selectedAnswer]);
+  }, [effectiveSelectedAnswer, onError, onNotice]);
+
+  const correctAnswerMemory = useCallback((messageId: string) => {
+    const detail = {messageId};
+    try {
+      sessionStorage.setItem("oron:memory-correction", JSON.stringify(detail));
+    } catch {
+      onError("The correction could not be opened. Choose Memory, then Proposals to select this answer.");
+      return;
+    }
+    window.dispatchEvent(new CustomEvent("oron:memory-correction", {detail}));
+    onNavigate("memory", "proposals");
+  }, [onError, onNavigate]);
 
   const lastAssistantId = localMessages.findLast(message => message.role !== "user")?.id;
   const renderedMessages = useMemo(() => localMessages.map((item) => {
@@ -942,14 +1101,14 @@ function Chat({
             {item.actionIds?.map(id => <ActionLink actionId={id} key={id} />)}
             <ExactSources sources={reply.sources || []} />
             <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
-              {selectedAnswer?.messageId === item.id && <span className="agent-answer-target">Selected text</span>}
-              <AgentAnswerActions onRefine={() => prepareAnswerFollowUp(item.id, reply, "refine")} onShorten={() => prepareAnswerFollowUp(item.id, reply, "shorten")} onCopy={() => void copyAnswer(item.id, reply)} />
+              {effectiveSelectedAnswer?.messageId === item.id && <span className="agent-answer-target">Selected text</span>}
+              <AgentAnswerActions onRefine={() => prepareAnswerFollowUp(item.id, reply, "refine")} onShorten={() => prepareAnswerFollowUp(item.id, reply, "shorten")} onCopy={() => void copyAnswer(item.id, reply)} onCorrectMemory={item.id.startsWith("local-") ? undefined : () => correctAnswerMemory(item.id)} />
             </div>
           </>}
         </MessageContent>
       </ChatMessage>
     );
-  }), [applySuggestion, copyAnswer, lastAssistantId, localMessages, prepareAnswerFollowUp, selectedAnswer, sending, state.user.name]);
+  }), [applySuggestion, copyAnswer, correctAnswerMemory, effectiveSelectedAnswer, lastAssistantId, localMessages, prepareAnswerFollowUp, sending, state.user.name]);
 
   const empty = localMessages.length === 0;
   const chatTitle = currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron";

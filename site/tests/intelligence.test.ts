@@ -39,7 +39,7 @@ test('uncertain execution remains consumed and recovery never resubmits',async t
  assert.equal((await forms.reconcile('owner','d')).status,'unknown');await assert.rejects(forms.execute('owner','d',origin),/already used/);
 });
 test('vault import preserves newer app edits and source provenance while imports require review',async t=>{
- const {database,insert,sqlite}=fixture(t);const vault=vaultStore(database);insert('wiki','wiki-page',{title:'Note',content:'Original',sourceIds:['s'],links:[],reviewed:true,version:1});
+ const {database,insert,sqlite}=fixture(t);const vault=vaultStore(database);insert('s','source',{status:'ready',revision:1});insert('wiki','wiki-page',{title:'Note',content:'Original',sourceIds:['s'],links:[],reviewed:true,version:1});
  const exported=await vault.export('owner');const edited={...exported.files[0],content:exported.files[0].content.replace('Original','Obsidian edit')};
  assert.deepEqual((await vault.import('owner',[edited])).imported,['wiki']);const saved=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='wiki'").get()?.data));assert.equal(saved.content,'Obsidian edit');assert.equal(saved.reviewed,false);
  const conflict=await vault.import('owner',[{...edited,content:edited.content.replace('Obsidian edit','Competing edit')}]);assert.equal(conflict.conflicts.length,1);assert.equal(conflict.conflicts[0].incoming.content,'Competing edit');assert.equal(JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='wiki'").get()?.data)).content,'Obsidian edit');
@@ -93,6 +93,18 @@ test('vault conflict copy keeps source provenance and requires a fresh current h
  const {database,insert,sqlite}=fixture(t);const vault=vaultStore(database);insert('s','source',{status:'ready',revision:1});insert('note','wiki-page',{title:'Note',content:'Original',sourceIds:['s'],links:[],version:1,reviewed:true});const file=(await vault.export('owner')).files[0];
  sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','App changed','$.version',2) WHERE id='note'").run();const result=await vault.import('owner',[{...file,content:file.content.replace('Original','Vault changed')}]);const resolved=await vault.resolve('owner',result.conflicts[0].id,'copy');
  const copy=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(resolved.pageId)?.data));assert.equal(copy.content,'Vault changed');assert.deepEqual(copy.sourceIds,['s']);assert.equal(copy.reviewed,false);assert.equal((await vault.conflicts('owner')).length,0);await assert.rejects(vault.resolve('owner',result.conflicts[0].id,'copy'),/already resolved/);
+});
+
+test('vault imports reject revoked direct and transitive source context without keeping conflicts',async t=>{
+ for(const lineage of ['direct','transitive'] as const){
+  const {database,insert,sqlite}=fixture(t);insert('source','source',{status:'ready',revision:1});
+  if(lineage==='transitive')insert('memory','memory',{content:'Private parent',sourceIds:['source']});
+  insert('note','wiki-page',{title:'Private note',content:'Original',sourceIds:lineage==='direct'?['source']:[],memoryIds:lineage==='transitive'?['memory']:[],version:1});
+  const vault=vaultStore(database),file=(await vault.export('owner')).files[0],edited={...file,content:file.content.replace('Original','Incoming private text')};
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','revoked') WHERE id='source'").run();
+  await assert.rejects(vault.import('owner',[edited]),/private context was forgotten/i,lineage);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='vault-conflict'").get()?.count,0,lineage);
+ }
 });
 
 

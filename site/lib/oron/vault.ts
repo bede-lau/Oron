@@ -1,6 +1,8 @@
 import type {Data} from './store';
 import {sanitizeMarkdown} from './wiki.ts';
 import {validateRepo} from './github.ts';
+import {forgottenContextGuard} from './private-context-guard.ts';
+import {sourceContextGuard} from './source-context-guard.ts';
 type Row={id:string;data:string;created_at:number;updated_at:number};
 type Page=Data;
 export type VaultFile={path:string;content:string;baseHash?:string};
@@ -27,17 +29,26 @@ export function vaultStore(database:D1Database){
   for(const file of files){
    const incoming=parseVaultFile(file);const row=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='wiki-page' AND id=?").bind(owner,incoming.id).first<Row>();
    if(!row){conflicts.push({path:file.path,reason:'Note no longer exists. Restore it explicitly as a new note.'});continue;}
+   const context=[{kind:'wiki-page',id:incoming.id}],forgotten=forgottenContextGuard(owner,context);
    const current=JSON.parse(row.data);const currentHash=await vaultHash(current);
    let reason:string|null=null;
    if(incoming.baseHash!==currentHash||incoming.version!==(current.version||1))reason='The app note changed since this export.';
    // External edits cannot forge provenance or silently grant reviewed status.
    if(JSON.stringify(incoming.sourceIds)!==JSON.stringify(current.sourceIds||[])||JSON.stringify(incoming.links)!==JSON.stringify(current.links||[]))reason='Provenance changed. Review sources in the app before importing.';
    if(!reason){const next={...current,title:incoming.title,content:incoming.content,reviewed:false,version:(current.version||1)+1,vaultImportedAt:Date.now(),sourceIds:current.sourceIds||[]};
-    const result=await database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='wiki-page' AND id=? AND data=?").bind(JSON.stringify(next),Date.now(),owner,incoming.id,row.data).run();
+    const sources=sourceContextGuard(owner,context,Date.now());
+    const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='wiki-page' AND id=? AND data=? ${forgotten.sql} ${sources.sql}`).bind(JSON.stringify(next),Date.now(),owner,incoming.id,row.data,...forgotten.bindings,...sources.bindings).run();
     if(result.meta.changes){imported.push(incoming.id);continue;}reason='The app note changed during import.';
    }
    const id=crypto.randomUUID(),now=Date.now();const conflict={pageId:incoming.id,path:file.path,reason,incoming:{title:incoming.title,content:incoming.content},currentHash,baseHash:incoming.baseHash,status:'open',sourceIds:current.sourceIds||[]};
-   await database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'vault-conflict',?,?,?)").bind(id,owner,JSON.stringify(conflict),now,now).run();conflicts.push({...conflict,id});
+   // Conflicts contain edited private text. Recheck the context in this write
+   // so a Forget after the read cannot recreate it as an orphan.
+   const sources=sourceContextGuard(owner,context,Date.now());
+   const inserted=await database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
+    SELECT ?,?,'vault-conflict',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='wiki-page' AND id=?) ${forgotten.sql} ${sources.sql}`)
+    .bind(id,owner,JSON.stringify(conflict),now,now,owner,incoming.id,...forgotten.bindings,...sources.bindings).run();
+   if(!inserted.meta.changes)throw new TypeError('The note or its private context was forgotten during import.');
+   conflicts.push({...conflict,id});
   }
   return {imported,conflicts};
  }
@@ -49,14 +60,22 @@ export function vaultStore(database:D1Database){
   const pageRow=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='wiki-page' AND id=?").bind(owner,conflict.pageId).first<Row>();
   if(!pageRow)throw new TypeError('The original note no longer exists.');const page=JSON.parse(pageRow.data);
   if(await vaultHash(page)!==conflict.currentHash)throw new TypeError('The current note changed again. Export and review a fresh conflict.');
+  const context=[{kind:'wiki-page',id:conflict.pageId}],forgotten=forgottenContextGuard(owner,context);
   // Claim once before resolution; failed writes restore the open state for review.
   const claim=await database.prepare("UPDATE records SET data=json_set(data,'$.status','resolving') WHERE owner=? AND kind='vault-conflict' AND id=? AND data=?").bind(owner,id,row.data).run();if(!claim.meta.changes)throw new TypeError('Conflict resolution already in progress.');
   let pageId=conflict.pageId;
   try{
    if(decision!=='keep-current'){
     const next={...page,title:conflict.incoming.title,content:conflict.incoming.content,reviewed:false,sourceIds:page.sourceIds||[],version:decision==='copy'?1:(page.version||1)+1};
-    if(decision==='copy'){pageId=crypto.randomUUID();const now=Date.now();const inserted=await database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'wiki-page',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='wiki-page' AND id=? AND data=?) AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records s WHERE s.owner=? AND s.kind='source' AND s.id=ref.value AND json_extract(s.data,'$.status') IN ('ready','stale') AND COALESCE(json_extract(s.data,'$.accessStatus'),'') NOT IN ('revoked','denied','disconnected','forgotten')))").bind(pageId,owner,JSON.stringify({...next,title:next.title+' (vault copy)'}),now,now,owner,conflict.pageId,pageRow.data,JSON.stringify([...new Set([...(page.sourceIds||[]),...(page.contextSourceIds||[])])]),owner).run();if(!inserted.meta.changes)throw new TypeError('The note or its source was forgotten during resolution.');}
-    else{const result=await database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='wiki-page' AND id=? AND data=?").bind(JSON.stringify(next),Date.now(),owner,pageId,pageRow.data).run();if(!result.meta.changes)throw new TypeError('The note changed during resolution.');}
+    if(decision==='copy'){pageId=crypto.randomUUID();const now=Date.now();
+     // Keep an explicit parent edge so later Forget snapshots include this copy.
+     const copy={...next,title:next.title+' (vault copy)',wikiIds:[...new Set([...(page.wikiIds||[]),conflict.pageId])]};
+     const sources=sourceContextGuard(owner,context,Date.now());
+     const inserted=await database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
+      SELECT ?,?,'wiki-page',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='wiki-page' AND id=? AND data=?) ${forgotten.sql} ${sources.sql}`)
+      .bind(pageId,owner,JSON.stringify(copy),now,now,owner,conflict.pageId,pageRow.data,...forgotten.bindings,...sources.bindings).run();
+     if(!inserted.meta.changes)throw new TypeError('The note or its private context was forgotten during resolution.');}
+    else{const sources=sourceContextGuard(owner,context,Date.now());const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='wiki-page' AND id=? AND data=? ${forgotten.sql} ${sources.sql}`).bind(JSON.stringify(next),Date.now(),owner,pageId,pageRow.data,...forgotten.bindings,...sources.bindings).run();if(!result.meta.changes)throw new TypeError('The note or its private context changed during resolution.');}
    }
    await database.prepare("UPDATE records SET data=json_set(data,'$.status','resolved','$.decision',?,'$.resolvedPageId',?,'$.resolvedAt',?),updated_at=? WHERE owner=? AND kind='vault-conflict' AND id=?").bind(decision,pageId,Date.now(),Date.now(),owner,id).run();
   }catch(error){await database.prepare("UPDATE records SET data=json_set(data,'$.status','open') WHERE owner=? AND kind='vault-conflict' AND id=?").bind(owner,id).run();throw error;}

@@ -1,6 +1,8 @@
 /** Owner-scoped conversation storage. Existing single-stream messages are retained. */
 import type { ChatAttachment } from "./attachment-types";
 import { normalizePlainText } from "./format.ts";
+import {forgottenContextGuard} from "./private-context-guard.ts";
+import {sourceContextGuard} from "./source-context-guard.ts";
 export type Conversation = { id: string; title: string; preview: string; messageCount: number; createdAt: number; updatedAt: number };
 /** Transient connection comparison; never copied into message details. */
 export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string};
@@ -121,6 +123,16 @@ export function conversationStore(database: D1Database) {
     const preview = typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
     const sourceRevisions = JSON.stringify(details.sourceRevisions || []);
     const memoryIds = JSON.stringify(details.memoryIds || []), wikiIds = JSON.stringify(details.wikiIds || []);
+    const contextRefs=[
+      ...(Array.isArray(details.sourceIds)?details.sourceIds:[]),
+      ...(Array.isArray(details.contextSourceIds)?details.contextSourceIds:[]),
+      ...(Array.isArray(details.sourceRevisions)?details.sourceRevisions.map((ref)=>ref&&typeof ref==='object'?(ref as {id?:unknown}).id:null):[]),
+    ].filter((ref):ref is string=>typeof ref==='string').map(id=>({kind:'source',id}));
+    contextRefs.push(...(Array.isArray(details.memoryIds)?details.memoryIds:[]).filter((id):id is string=>typeof id==='string').map(id=>({kind:'memory',id})));
+    contextRefs.push(...(Array.isArray(details.wikiIds)?details.wikiIds:[]).filter((id):id is string=>typeof id==='string').map(id=>({kind:'wiki-page',id})));
+    if(typeof details.taskCaptureId==='string')contextRefs.push({kind:'task-capture',id:details.taskCaptureId});
+    const forgetGuard=forgottenContextGuard(owner,contextRefs);
+    const sourceGuard=sourceContextGuard(owner,contextRefs,now);
     // The same transaction that appends checks source existence, access, revision and expiry.
     const connectionClause=googleConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
     const provenanceGuard = `AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
@@ -130,8 +142,9 @@ export function conversationStore(database: D1Database) {
       OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?)
       OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))${connectionClause}`;
-    const provenanceBindings=[sourceRevisions,owner,Date.now(),memoryIds,owner,wikiIds,owner,...(googleConnectionGuard?[`settings:${owner}`,'$.'+googleConnectionGuard.field,googleConnectionGuard.value]:[])];
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
+      ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}`;
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,wikiIds,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(googleConnectionGuard?[`settings:${owner}`,'$.'+googleConnectionGuard.field,googleConnectionGuard.value]:[])];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings);
@@ -233,19 +246,42 @@ export function conversationStore(database: D1Database) {
     await flushAttachmentJobs(owner,cleanupJobs);
     return {deletedMessages:results[1].meta.changes};
   }
-  async function forgetDerived(owner:string,ids:string[],field:'memoryIds'|'wikiIds') {
-    if(!ids.length)return {deletedMessages:0};
+  async function forgetDerived(owner:string,ids:string[],field:'memoryIds'|'wikiIds',operationId?:string) {
+    if(!ids.length)return {deletedMessages:0,messageIds:[] as string[],conversationIds:[] as string[]};
     const refs=JSON.stringify(ids);
     const dependency=`owner=? AND kind='message' AND (json_type(data,'$.${field}') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.${field}') ref WHERE ref.value IN (SELECT value FROM json_each(?))))`;
     const erasedRows=(await database.prepare(`SELECT * FROM records WHERE ${dependency}`).bind(owner,refs).all<Row>()).results||[];
     const cleanupJobs=attachmentCleanupJobs(erasedRows);
+    const erasedMessageIds=[...new Set(erasedRows.map(row=>row.id))].sort();
+    const erasedConversationIds=[...new Set(erasedRows.map(row=>(JSON.parse(row.data) as Message).conversationId).filter((id):id is string=>typeof id==='string'))].sort();
+    const receiptUpdate=operationId?database.prepare(`UPDATE records AS fence SET data=json_set(fence.data,
+      '$.messageIds',json((SELECT json_group_array(value) FROM (
+        SELECT value FROM json_each(COALESCE(json_extract(fence.data,'$.messageIds'),'[]'))
+        UNION SELECT value FROM json_each(?) ORDER BY value
+      ))),
+      '$.conversationIds',json((SELECT json_group_array(value) FROM (
+        SELECT value FROM json_each(COALESCE(json_extract(fence.data,'$.conversationIds'),'[]'))
+        UNION SELECT value FROM json_each(?) ORDER BY value
+      )))) WHERE fence.owner=? AND fence.kind='forget-tombstone' AND json_extract(fence.data,'$.operationId')=?`)
+      .bind(JSON.stringify(erasedMessageIds),JSON.stringify(erasedConversationIds),owner,operationId):null;
     const result=await database.batch([
       database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependency})`).bind(Date.now(),owner,owner,refs),
       database.prepare(`DELETE FROM records WHERE ${dependency}`).bind(owner,refs),
-      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs)
-    ]);await flushAttachmentJobs(owner,cleanupJobs);return {deletedMessages:result[1].meta.changes};
+      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),
+      ...(receiptUpdate?[receiptUpdate]:[]),
+      ...cleanupStatements(owner,cleanupJobs)
+    ]);
+    let messageIds=erasedMessageIds,conversationIds=erasedConversationIds;
+    if(operationId){
+      const receipt=await database.prepare(`SELECT
+        (SELECT json_group_array(value) FROM (SELECT DISTINCT item.value AS value FROM records f,json_each(f.data,'$.messageIds') item WHERE f.owner=? AND f.kind='forget-tombstone' AND json_extract(f.data,'$.operationId')=? ORDER BY item.value)) AS messageIds,
+        (SELECT json_group_array(value) FROM (SELECT DISTINCT item.value AS value FROM records f,json_each(f.data,'$.conversationIds') item WHERE f.owner=? AND f.kind='forget-tombstone' AND json_extract(f.data,'$.operationId')=? ORDER BY item.value)) AS conversationIds`).bind(owner,operationId,owner,operationId).first<{messageIds:string|null;conversationIds:string|null}>();
+      messageIds=receipt?.messageIds?JSON.parse(receipt.messageIds) as string[]:[];
+      conversationIds=receipt?.conversationIds?JSON.parse(receipt.conversationIds) as string[]:[];
+    }
+    await flushAttachmentJobs(owner,cleanupJobs);return {deletedMessages:result[1].meta.changes,messageIds,conversationIds};
   }
-  const forgetMemories=(owner:string,ids:string[])=>forgetDerived(owner,ids,'memoryIds');
-  const forgetWiki=(owner:string,ids:string[])=>forgetDerived(owner,ids,'wikiIds');
+  const forgetMemories=(owner:string,ids:string[],operationId?:string)=>forgetDerived(owner,ids,'memoryIds',operationId);
+  const forgetWiki=(owner:string,ids:string[],operationId?:string)=>forgetDerived(owner,ids,'wikiIds',operationId);
   return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove, search, forgetSources, forgetMemories, forgetWiki, attachment };
 }

@@ -3,7 +3,7 @@ import {loadWorkspaceState} from '@/lib/oron/workspace';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
 import {ownerUser,HttpError,jsonBody,constantTimeEqual} from '@/lib/oron/auth';
-import {list,get,put,remove,settings,saveSettings,seal,unseal,keyGet,keySet,runtime,db} from '@/lib/oron/store';
+import {list,put,remove,settings,saveSettings,seal,unseal,keyGet,keySet,runtime,db} from '@/lib/oron/store';
 import {ask,draftForm,compileWiki} from '@/lib/oron/agent';
 import {normalizeDraft} from '@/lib/oron/policy';
 import {createSource,syncSource,syncAllSources,forgetSource,invalidateProviderSources} from '@/lib/oron/sources';
@@ -18,9 +18,12 @@ import {ownerActions,actionCapabilities,ActionError} from '@/lib/oron/actions';
 import {formsStore,FormError} from '@/lib/oron/forms';
 import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
+import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
+import {forgottenContextGuard} from '@/lib/oron/private-context-guard';
+import {sourceContextGuard} from '@/lib/oron/source-context-guard';
 import {aggregateMetrics} from '@/lib/oron/metrics';
 import {searchGmailHistory,assertGmailHistoryConnection} from '@/lib/oron/gmail-history';
 import {handleCopilotGateway} from '@/lib/oron/copilot-gateway';
@@ -108,12 +111,40 @@ async function handle(request:Request){
    }
    if(path[1]==='export'&&method==='GET'){const [memories,sources,pages]=await Promise.all([list(owner,'memory'),list(owner,'source'),list(owner,'wiki-page')]);return json({files:exportObsidian({memories:memories.map(m=>({id:m.id,title:m.title,content:m.content})),sources:sources.map(s=>({id:s.id,title:s.title,url:s.url||'',content:s.content||'',updatedAt:new Date(s.updatedAt).toISOString()})),pages:pages.map(p=>({id:p.id,title:p.title,content:p.content,sourceIds:p.sourceIds||[],links:p.links||[],reviewed:p.reviewed===true}))})});}
    if(path[1]==='compile'&&method==='POST')return json(await compileWiki(owner));
-   if(path[1]&&method==='DELETE')await forgetPrivateRecord(owner,'wiki-page',path[1]);
-   if(path[1]&&method==='POST'){const old=await get(owner,'wiki-page',path[1]);if(!old)throw new HttpError(404,'Note not found.');const b=await jsonBody(request);if(typeof b.title!=='string'||typeof b.content!=='string'||!b.title.trim()||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');await put(owner,'wiki-page',{...old,title:b.title.slice(0,160),content:b.content,reviewed:true,version:(old.version||1)+1},old.id);}
+   if(path[1]&&method==='DELETE'){const forgotten=await forgetPrivateRecord(owner,'wiki-page',path[1]);return json({...forgotten,pages:await list(owner,'wiki-page')});}
+   if(path[1]&&method==='POST'){
+    const b=await jsonBody(request);if(typeof b.title!=='string'||typeof b.content!=='string'||!b.title.trim()||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');
+    const old=await db().prepare("SELECT data,created_at,updated_at FROM records WHERE owner=? AND kind='wiki-page' AND id=?").bind(owner,path[1]).first<{data:string;created_at:number;updated_at:number}>();if(!old)throw new HttpError(404,'Note not found.');
+    const oldData=JSON.parse(old.data) as Record<string,unknown>,oldVersion=Number.isInteger(oldData.version)&&Number(oldData.version)>0?Number(oldData.version):1;
+    const now=Date.now(),next={...oldData,title:b.title.slice(0,160),content:b.content,reviewed:true,version:oldVersion+1};
+    delete (next as Record<string,unknown>).id;delete (next as Record<string,unknown>).createdAt;delete (next as Record<string,unknown>).updatedAt;
+    const refs=[{kind:'wiki-page',id:path[1]},...(Array.isArray(oldData.memoryIds)?oldData.memoryIds:[]).map(id=>({kind:'memory',id:String(id)})),...(Array.isArray(oldData.wikiIds)?oldData.wikiIds:[]).map(id=>({kind:'wiki-page',id:String(id)})),...(Array.isArray(oldData.outcomeIds)?oldData.outcomeIds:[]).map(id=>({kind:'task-outcome',id:String(id)}))],forgotten=forgottenContextGuard(owner,refs),sources=sourceContextGuard(owner,refs,now);
+    const update=db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='wiki-page' AND id=? AND updated_at=? AND data=?
+      AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='wiki-page' AND m.id=? AND m.updated_at=? AND m.data=? ${sources.sql} ${forgotten.sql})`)
+     .bind(JSON.stringify(next),now,owner,path[1],old.updated_at,old.data,owner,path[1],old.updated_at,old.data,...sources.bindings,...forgotten.bindings);
+    const [write]=await db().batch([update]);if(!write?.meta.changes)throw new HttpError(409,'This note changed or was forgotten while you were editing it. Reload before saving.');
+   }
    return json({pages:await list(owner,'wiki-page')});
   }
   if(path[0]==='conversations'){
    const chats=conversationStore(db());
+   if(path[2]==='messages'){
+    if(method!=='GET'||path.length!==4)throw new HttpError(404,'That conversation receipt was not found.');
+    const userId=new URL(request.url).searchParams.get('userId');if(!userId||userId.length>200)throw new HttpError(400,'A valid user message ID is required.');
+    const conversationId=decodeURIComponent(path[1]),assistantId=decodeURIComponent(path[3]);
+    const receipt=await db().prepare(`SELECT c.data AS conversation_data,c.id AS conversation_id,c.created_at AS conversation_created_at,c.updated_at AS conversation_updated_at,
+      u.data AS user_data,u.id AS user_id,u.created_at AS user_created_at,u.updated_at AS user_updated_at,
+      a.data AS assistant_data,a.id AS assistant_id,a.created_at AS assistant_created_at,a.updated_at AS assistant_updated_at
+      FROM records c JOIN records u ON u.owner=c.owner AND u.kind='message' AND u.id=?
+      JOIN records a ON a.owner=c.owner AND a.kind='message' AND a.id=?
+      WHERE c.owner=? AND c.kind='conversation' AND c.id=?
+        AND json_extract(u.data,'$.role')='user' AND json_extract(u.data,'$.conversationId')=c.id
+        AND json_extract(a.data,'$.role')='assistant' AND json_extract(a.data,'$.conversationId')=c.id LIMIT 1`)
+      .bind(userId,assistantId,owner,conversationId).first<Record<string,unknown>>();
+    if(!receipt)throw new HttpError(404,'That conversation receipt was not found.');
+    const canonical=(prefix:'user'|'assistant')=>({...JSON.parse(String(receipt[`${prefix}_data`])),id:receipt[`${prefix}_id`],createdAt:receipt[`${prefix}_created_at`],updatedAt:receipt[`${prefix}_updated_at`]});
+    return json({conversation:{...JSON.parse(String(receipt.conversation_data)),id:receipt.conversation_id,createdAt:receipt.conversation_created_at,updatedAt:receipt.conversation_updated_at},messages:[canonical('user'),canonical('assistant')]});
+   }
    if(method==='GET'&&path[1]==='search')return json(await chats.search(owner,new URL(request.url).searchParams.get('q')||''));
    if(method==='GET'&&!path[1])return json(await chats.list(owner,new URL(request.url).searchParams.get('cursor')));
    if(method==='POST'&&!path[1])return json(await chats.create(owner),201);
@@ -159,6 +190,29 @@ async function handle(request:Request){
    if(method==='POST'&&path[2]==='stop')return json(await stopFollowup(owner,path[1]));
   }
   if(path[0]==='learning'){
+   if(path[1]==='memory-proposals'){
+    if(method==='GET'&&path[2]==='anchor'&&!path[3]){
+     const messageId=new URL(request.url).searchParams.get('messageId');
+     if(!messageId||messageId.length>200)throw new HttpError(400,'Choose the answer to correct.');
+     const row=await db().prepare(`SELECT o.id,o.data FROM records o
+       WHERE o.owner=? AND o.kind='task-outcome' AND json_extract(o.data,'$.observableResult.messageId')=?
+       AND EXISTS (SELECT 1 FROM records m JOIN records c ON c.owner=m.owner AND c.kind='conversation' AND c.id=json_extract(m.data,'$.conversationId')
+         WHERE m.owner=o.owner AND m.kind='message' AND m.id=? AND json_extract(m.data,'$.role')='assistant'
+         AND json_extract(m.data,'$.conversationId')=json_extract(o.data,'$.conversationId'))
+       ORDER BY o.updated_at DESC LIMIT 1`).bind(owner,messageId,messageId).first<{id:string;data:string}>();
+     if(!row)throw new HttpError(404,'This answer has no available task record. Choose another answer to correct.');
+     const outcome=JSON.parse(row.data);
+     return json({outcome:{id:row.id,objective:outcome.objective,result:outcome.result,conversationId:outcome.conversationId,observableResult:{messageId}}});
+    }
+    const proposals=memoryProposalStore(db());
+    if(method==='GET'&&!path[2])return json({proposals:await proposals.list(owner)});
+    if(method==='POST'&&!path[2])return json(await proposals.create(owner,await jsonBody(request)),201);
+    if(method==='POST'&&path[2]&&!path[4]){
+     if(path[3]==='approve')return json(await proposals.approve(owner,decodeURIComponent(path[2])));
+     if(path[3]==='reject')return json(await proposals.reject(owner,decodeURIComponent(path[2])));
+    }
+    throw new HttpError(404,'That memory proposal action was not found.');
+   }
    const learning=learningStore(db());
    if(method==='GET'&&path[1]==='outcomes'&&path[2]&&!path[3]){
     const detail=await taskDetail(owner,decodeURIComponent(path[2]));if(!detail)throw new HttpError(404,'Task outcome not found.');return json(detail);
@@ -180,10 +234,27 @@ async function handle(request:Request){
   if(path[0]==='memory'){
    if(method==='POST'){
     const b=await jsonBody(request);if(typeof b.title!=='string'||!b.title.trim()||typeof b.content!=='string'||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');
-    if(b.id&&!await get(owner,'memory',b.id))throw new HttpError(404,'Memory not found.');
-    const previous=b.id?await get(owner,'memory',b.id):null;
-    if(previous)await put(owner,'memory-version',{memoryId:b.id,title:previous.title,content:previous.content,sourceIds:previous.sourceIds||[],sourceRevisions:previous.sourceRevisions||[],contextSourceIds:previous.contextSourceIds||[]});
-    return json(await put(owner,'memory',{...(previous||{}),title:b.title.slice(0,160),content:b.content,origin:previous?.origin||'user',reviewed:true},b.id));
+    if(!b.id)return json(await put(owner,'memory',{title:b.title.slice(0,160),content:b.content,origin:'user',reviewed:true,version:1}));
+    const previous=await db().prepare('SELECT data,created_at,updated_at FROM records WHERE owner=? AND kind=\'memory\' AND id=?').bind(owner,b.id).first<{data:string;created_at:number;updated_at:number}>();
+    if(!previous)throw new HttpError(404,'Memory not found.');
+    const previousData=JSON.parse(previous.data) as Record<string,unknown>;
+    const previousVersion=Number.isInteger(previousData.version)&&Number(previousData.version)>0?Number(previousData.version):1;
+    const now=Date.now(),versionId=crypto.randomUUID(),versionRow={...previousData,memoryId:b.id,version:previousVersion};
+    delete (versionRow as Record<string,unknown>).id;delete (versionRow as Record<string,unknown>).createdAt;delete (versionRow as Record<string,unknown>).updatedAt;
+    const next={...previousData,title:b.title.slice(0,160),content:b.content,origin:previousData.origin||'user',reviewed:true,version:previousVersion+1};
+    delete (next as Record<string,unknown>).id;delete (next as Record<string,unknown>).createdAt;delete (next as Record<string,unknown>).updatedAt;
+    const refs=[{kind:'memory',id:b.id},...(Array.isArray(previousData.memoryIds)?previousData.memoryIds:[]).map(id=>({kind:'memory',id:String(id)})),...(Array.isArray(previousData.wikiIds)?previousData.wikiIds:[]).map(id=>({kind:'wiki-page',id:String(id)})),...(Array.isArray(previousData.outcomeIds)?previousData.outcomeIds:[]).map(id=>({kind:'task-outcome',id:String(id)}))];
+    const forgotten=forgottenContextGuard(owner,refs),sources=sourceContextGuard(owner,refs,now);
+    const snapshot=db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-version',?,?,?
+      WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND m.data=? ${sources.sql} ${forgotten.sql})`)
+      .bind(versionId,owner,JSON.stringify(versionRow),now,now,owner,b.id,previous.updated_at,previous.data,...sources.bindings,...forgotten.bindings);
+    const update=db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='memory' AND id=? AND updated_at=? AND data=?
+      AND EXISTS (SELECT 1 FROM records v WHERE v.owner=? AND v.kind='memory-version' AND v.id=? AND v.created_at=?)
+      AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND m.data=? ${sources.sql} ${forgotten.sql})`)
+      .bind(JSON.stringify(next),now,owner,b.id,previous.updated_at,previous.data,owner,versionId,now,owner,b.id,previous.updated_at,previous.data,...sources.bindings,...forgotten.bindings);
+    const writes=await db().batch([snapshot,update]);
+    if(writes.some(write=>!write.meta.changes))throw new HttpError(409,'This memory changed or was forgotten while you were editing it. Reload before saving.');
+    return json({...next,id:b.id,createdAt:previous.created_at,updatedAt:now});
    }
    if(method==='DELETE'&&path[1])return json(await forgetPrivateRecord(owner,'memory',path[1]));
   }
@@ -273,7 +344,7 @@ async function handle(request:Request){
   if(path[0]==='history'&&method==='DELETE'){throw new HttpError(400,'Choose a conversation from History to delete it.');}
   throw new HttpError(404,'That page was not found.');
  }catch(error){
-  if(error instanceof HttpError||error instanceof FormError||error instanceof ActionError||error instanceof ActionProviderError)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
+  if(error instanceof HttpError||error instanceof FormError||error instanceof ActionError||error instanceof ActionProviderError||error instanceof MemoryProposalConflict)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
   if(error instanceof TypeError||error instanceof RangeError)return json({error:error.message},400);
   console.error('Oron request failed',error instanceof Error?error.name:'unknown');return json({error:'Something went wrong. Please try again.'},500);
  }

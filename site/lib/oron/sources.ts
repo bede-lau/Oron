@@ -47,16 +47,25 @@ export async function readSelectedSource(provider:string,selection:SourceSelecti
  if(provider==='drive'){
   const client=new GoogleClient(token);const files=await client.listDrive(selection.limit,selection);const documents:SourceDocument[]=[];
   let skipped=0;
-  for(const file of files){
-   try{
-    const doc=await client.readDrive(String(file.metadata.fileId));doc.metadata.partial=!!file.metadata.partial||!!doc.metadata.truncated;documents.push(doc);
-   }catch(error){
-    // A listing can become stale between list and read. Only the known per-file
-    // representation limits are safe to omit; authorization loss still revokes
-    // the complete Google connection through syncSource's normal lifecycle path.
-    if(isSkippableDriveDocumentError(error)){skipped++;continue;}
-    throw error;
-   }
+  // Read a small wave at a time so a large selection doesn't spend one provider
+  // round-trip per file in sequence. Promise.allSettled preserves the listing
+  // order and lets the whole active wave finish before a fatal error is raised.
+  for(let offset=0;offset<files.length;offset+=DRIVE_READ_CONCURRENCY){
+   const batch=files.slice(offset,offset+DRIVE_READ_CONCURRENCY);
+   const results=await Promise.allSettled(batch.map(async file=>{
+    try{
+     const doc=await client.readDrive(String(file.metadata.fileId));doc.metadata.partial=!!file.metadata.partial||!!doc.metadata.truncated;return doc;
+    }catch(error){
+     // A listing can become stale between list and read. Only the known per-file
+     // representation limits are safe to omit; authorization loss still revokes
+     // the complete Google connection through syncSource's normal lifecycle path.
+     if(isSkippableDriveDocumentError(error)){skipped++;return null;}
+     throw error;
+    }
+   }));
+   const fatal=results.filter((result):result is PromiseRejectedResult=>result.status==='rejected').sort((left,right)=>driveFatalPriority(right.reason)-driveFatalPriority(left.reason))[0];
+   if(fatal)throw fatal.reason;
+   for(const result of results)if(result.status==='fulfilled'&&result.value)documents.push(result.value);
   }
   if(!documents.length)throw new ProviderApiError('Google','No readable Drive files could be imported from the selected scope.',415);
   if(skipped)for(const document of documents)document.metadata.partial=true;
@@ -96,6 +105,14 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
 
 function isSkippableDriveDocumentError(error:unknown):boolean {
  return error instanceof ProviderApiError&&error.provider==='Google'&&(error.status===415||/response exceeded the configured size limit\.$/i.test(error.message));
+}
+const DRIVE_READ_CONCURRENCY=4;
+function driveFatalPriority(error:unknown):number {
+ if(error instanceof ProviderApiError&&error.status===401)return 3;
+ const kind=sourceFailureKind(error);
+ if(kind==='revoked')return 2;
+ if(kind==='invalid')return 1;
+ return 0;
 }
 export async function syncSource(owner:string,id:string){
  const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');if(source.provider==='note')return source;
