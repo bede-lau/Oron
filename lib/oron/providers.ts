@@ -793,6 +793,49 @@ export class GoogleClient extends ReadOnlyProvider {
       });
   }
 
+  /** Searches one exact, user-supplied Drive name in a bounded selected scope. */
+  async searchDriveByName(name: string, selection: DriveSelection = {}): Promise<{documents: SourceDocument[]; partial: boolean}> {
+    if (typeof name !== "string" || !name.trim() || name.length > 200 || /[\r\n\0]/.test(name)) {
+      throw new TypeError("Drive file name must be between 1 and 200 characters.");
+    }
+    const exactName = name.normalize("NFKC").trim();
+    if (!exactName || exactName.length > 200 || exactName.includes('"')) throw new TypeError("Drive file name must be between 1 and 200 characters.");
+    const url = new URL("https://www.googleapis.com/drive/v3/files");
+    const clauses = ["trashed = false", "fullText contains '\"" + escapeDriveQueryString(exactName) + "\"'"];
+    if (selection.folderId) { validateDriveId(selection.folderId); clauses.push(`'${selection.folderId}' in parents`); }
+    if (selection.mimeTypes?.length) {
+      if (selection.mimeTypes.some(type => !SUPPORTED_DRIVE_TYPES.includes(type))) throw new TypeError("Unsupported Drive file type.");
+      clauses.push(`(${selection.mimeTypes.map(type => `mimeType = '${type}'`).join(" or ")})`);
+    }
+    url.searchParams.set("q", clauses.join(" and "));
+    url.searchParams.set("orderBy", "modifiedTime desc");
+    url.searchParams.set("pageSize", "5");
+    url.searchParams.set("fields", "nextPageToken,incompleteSearch,files(id,name,mimeType,webViewLink,modifiedTime,description,size)");
+    const result = await this.requestJson(url, this.accessToken);
+    const files = Array.isArray(result.files) ? result.files.slice(0, 5) : [];
+    const partial = Boolean(result.incompleteSearch || result.nextPageToken || (Array.isArray(result.files) && result.files.length > 5));
+    const documents = files
+      .filter((file: Data) => typeof file?.id === "string" && DRIVE_ID_RE.test(file.id))
+      .map((file: Data) => {
+        const fileId = file.id as string;
+        return {
+          id: `drive:${fileId}`,
+          title: cleanText(typeof file.name === "string" ? file.name : "Untitled Drive file", 500),
+          url: this.driveUrl(file.webViewLink, fileId),
+          content: "",
+          updatedAt: typeof file.modifiedTime === "string" ? file.modifiedTime : null,
+          metadata: {
+            fileId,
+            mimeType: typeof file.mimeType === "string" ? file.mimeType : null,
+            description: typeof file.description === "string" ? cleanText(file.description, 1000) : "",
+            size: typeof file.size === "string" ? file.size : null,
+            partial,
+          },
+        };
+      });
+    return {documents, partial};
+  }
+
   async readDrive(fileId: string, mimeType = "text/plain"): Promise<SourceDocument> {
     validateDriveId(fileId);
     if (mimeType !== "text/plain") throw new TypeError("Google Docs export currently supports text/plain only.");
@@ -890,6 +933,10 @@ function normalizeNotionId(input: string): string {
 
 function validateDriveId(input: string): void {
   if (typeof input !== "string" || !DRIVE_ID_RE.test(input)) throw new TypeError("Invalid Google Drive file ID.");
+}
+
+function escapeDriveQueryString(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
 function timestampFromMessage(value: unknown): string | null {

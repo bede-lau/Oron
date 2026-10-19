@@ -76,3 +76,17 @@ test('accepts preposition-led standalone facts without allowing actions or linke
  for(const prefix of ['in which','from what','at which','on what','for which'])assert.equal(directSourceProvider(`From my Notion page Python Notes, ${prefix} directory is the project configured?`),'notion',prefix);
  for(const question of ['in which directory is the project and then update the page?','from which linked website is the project described?','in which directory did you previously say to run it?'])assert.equal(directSourceProvider(`From my Notion page Python Notes, ${question}`),null,question);
 });
+
+test('closed possessive Drive questions preserve the complete original question in compact synthesis',()=>{
+ const message='In Polaris-Atlas’s daisy-chain pipeline, which engine handles Spatial Warping, and what inputs does it take? Under 35 words; cite the exact Drive document.';
+ assert.deepEqual(directSourceRequest(message),{provider:'drive',artifactName:'Polaris-Atlas'});
+ const built=buildDirectSourceReply(message,context,options);assert.ok(built);assert.equal(built.input.at(-1)?.content,message);
+ for(const question of [
+  message+' Then update the document.',
+  message.replace('which engine handles Spatial Warping, and what inputs does it take','which engine handles Spatial Warping, and send the answer'),
+  message.replace('Polaris-Atlas','the previous document'),
+  message.replace('daisy-chain pipeline','Notion workflow'),
+  message.replace('which engine handles Spatial Warping, and what inputs does it take','which linked website describes the engine'),
+  message.replace('Polaris-Atlas','https://private.test/'),
+ ])assert.equal(directSourceRequest(question),null,question);
+});

@@ -196,8 +196,10 @@ function literalTopicQuery(question:string,excludeTerms:string[]=[]){
  const topic=match[2]||match[3]||'';
  // Keep temporal and subject language inside the topic on the planner path too.
  if(/\b(?:since|until|this|next|last|week|month|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|subject|january|february|march|april|may|june|july|august|september|october|november|december)\b/i.test(topic))return null;
- const fastPathFiller=new Set([...FALLBACK_FILLER,'newest','latest','digest','say','says']);
- const terms=knowledgeQueryTerms(`${match[1]} ${topic}`).filter(term=>!excludeTerms.includes(term)&&!fastPathFiller.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
+ const fastPathFiller=new Set([...FALLBACK_FILLER,'newest','latest','say','says']);
+ // The user asked for the newest digest, so topic terms must not hide a newer
+ // issue that lacks the story. The answer stage can abstain from that message.
+ const terms=knowledgeQueryTerms(`${match[1]} digest`).filter(term=>!excludeTerms.includes(term)&&!fastPathFiller.has(term)&&!['spam','trash','bin','deleted'].includes(term)&&!Object.hasOwn(MONTHS,term)&&!/^\d{1,4}$/.test(term)).slice(0,8);
  if(terms.length<2)return null;
  return validQuery([terms.join(' '),dateRange(question)].filter(Boolean).join(' '),question);
 }
@@ -366,7 +368,7 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
   const remaining=SEARCH_TIMEOUT_MS-(now()-started);
   if(remaining<=0)return unavailable(sourceId,'Gmail search timed out. Try again shortly.');
   let matches:SourceDocument[];
-  try{matches=await measured('gmail_search',()=>deadline(client.listGmail(query,MAX_MESSAGES,{}),remaining,abort));}catch(error){
+  try{matches=await measured('gmail_search',()=>deadline(client.listGmail(query,topicQuery?1:MAX_MESSAGES,{}),remaining,abort));}catch(error){
    abort.abort();
    if(error instanceof ProviderApiError&&(error.status===401||error.status===403))throw new HttpError(409,'Gmail access changed or was revoked. Reconnect Google and try again.');
    return unavailable(sourceId,error instanceof Error&&error.message==='deadline'?'Gmail search timed out. Try again shortly.':'Gmail search is temporarily unavailable. Try again shortly.');
@@ -397,7 +399,7 @@ export async function searchGmailHistory(owner:string,question:string,sources:Re
  abort.abort();
  const latest=await get(owner,'source',sourceId);
  if(!latest||latest.provider!=='gmail'||!isSourceEligible(latest)||Number(latest.revision||0)!==Number(anchor.revision||0))throw new HttpError(409,'Gmail source changed or access was revoked. Ask again using the current sources.');
- const result:GmailHistorySearch={status:'searched',documents,query:usedQuery,sourceId,anchor:{sourceId,revision:anchor.revision||anchor.syncedAt||anchor.updatedAt,connectionFingerprint:connection.fingerprint},coverage:exactRead?'Re-read the exact cited Gmail messages live and held them only for this answer.':documents.length?'Up to 8 matching messages from the connected Gmail history; searched live and held only for this answer.':'No matching Gmail messages were found in the connected mailbox.'};
+ const result:GmailHistorySearch={status:'searched',documents,query:usedQuery,sourceId,anchor:{sourceId,revision:anchor.revision||anchor.syncedAt||anchor.updatedAt,connectionFingerprint:connection.fingerprint},coverage:exactRead?'Re-read the exact cited Gmail messages live and held them only for this answer.':documents.length?(topicQuery?'The newest email matching the requested digest terms; retrieved live as one bounded result, not a complete mailbox review.':'Up to 8 matching messages from the connected Gmail history; searched live and held only for this answer.'):'No matching Gmail messages were found in the connected mailbox.'};
  connectionGuards.set(result,connection.guard);
  return result;
 }
