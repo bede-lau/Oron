@@ -10,7 +10,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { forgottenRecordIds, privateContextGeneration, publishPrivateContextForgotten, type PrivateContextForgotten } from "./oron-private-context";
 import {
   BookOpen,
   Check,
@@ -44,11 +45,12 @@ type DirectoryPicker = (options: {
   mode: string;
 }) => Promise<FileSystemDirectoryHandle>;
 
-async function api(path: string, method = "GET", body?: unknown) {
+async function api(path: string, method = "GET", body?: unknown, signal?: AbortSignal) {
   const response = await fetch("/api/wiki" + path, {
     method,
     headers: { "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
+    signal,
   });
   const data = (await response.json()) as {
     error?: string;
@@ -56,6 +58,7 @@ async function api(path: string, method = "GET", body?: unknown) {
     files?: { path: string; content: string; baseHash?: string }[];
     imported?: string[];
     conflicts?: VaultConflict[];
+    forgotten?: unknown;
   };
   if (!response.ok)
     throw new Error(data.error || "The wiki could not be updated.");
@@ -99,7 +102,21 @@ function vaultSelectionError(files: File[]) {
   return "";
 }
 
-export default function Wiki({ sourceCount }: { sourceCount?: number }) {
+type MemoryMutation = <T,>(action: () => Promise<T>) => Promise<T | undefined>;
+
+export default function Wiki({
+  sourceCount,
+  mutationBusy = false,
+  contextRevision = 0,
+  onForget,
+  withMemoryMutation,
+}: {
+  sourceCount?: number;
+  mutationBusy?: boolean;
+  contextRevision?: number;
+  onForget?: (id: string, label: string) => Promise<boolean>;
+  withMemoryMutation?: MemoryMutation;
+}) {
   const confirm = useConfirm();
   const [pages, setPages] = useState<Page[]>([]);
   const [busyAction, setBusyAction] = useState<BusyAction>("load");
@@ -122,7 +139,20 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
   const importReturnFocusRef = useRef<"button" | "picker" | null>(null);
   const editorWasOpen = useRef(false);
   const wikiSectionRef = useRef<HTMLElement>(null);
-  const wikiBusy = busyAction !== null || importingVault || resolvingConflict !== null;
+  const pageLoadSequence = useRef(0);
+  const activePageRead = useRef<AbortController | null>(null);
+  const activeConflictRead = useRef<AbortController | null>(null);
+  const wikiBusy = busyAction !== null || importingVault || resolvingConflict !== null || mutationBusy;
+  const runMemoryMutation: MemoryMutation = withMemoryMutation ?? (async <T,>(action: () => Promise<T>) => action());
+
+  const beginPageMutation = () => {
+    pageLoadSequence.current += 1;
+    activePageRead.current?.abort();
+    activePageRead.current = null;
+    activeConflictRead.current?.abort();
+    activeConflictRead.current = null;
+    return pageLoadSequence.current;
+  };
 
   const selectedPage = selected
     ? pages.find((page) => page.id === selected.id)
@@ -134,41 +164,93 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
         selected.content !== selectedPage.content),
   );
 
-  async function loadPages() {
-    setBusyAction("load");
-    setInitialLoading(true);
-    setLoadError("");
+  const loadVaultConflicts = useCallback(async (expectedSequence = pageLoadSequence.current) => {
+    activeConflictRead.current?.abort();
+    const controller = new AbortController();
+    activeConflictRead.current = controller;
     try {
-      const data = await api("");
-      setPages(data.pages || []);
-      await loadVaultConflicts();
-    } catch (loadFailure) {
-      setLoadError(
-        loadFailure instanceof Error
-          ? loadFailure.message
-          : "The wiki could not be loaded.",
-      );
-    } finally {
-      setInitialLoading(false);
-      setBusyAction(null);
-    }
-  }
-
-  async function loadVaultConflicts() {
-    try {
-      const data = await api("/conflicts");
+      const data = await api("/conflicts", "GET", undefined, controller.signal);
+      if (expectedSequence !== pageLoadSequence.current) return false;
       setVaultConflicts(data.conflicts || []);
       setConflictLoadError("");
       return true;
     } catch (failure) {
+      if (controller.signal.aborted || expectedSequence !== pageLoadSequence.current) return false;
       setConflictLoadError(
         failure instanceof Error
           ? failure.message
           : "Vault conflicts could not be loaded.",
       );
       return false;
+    } finally {
+      if (activeConflictRead.current === controller) activeConflictRead.current = null;
     }
-  }
+  }, []);
+
+  const loadPages = useCallback(async () => {
+    const sequence = ++pageLoadSequence.current;
+    activePageRead.current?.abort();
+    const controller = new AbortController();
+    activePageRead.current = controller;
+    setBusyAction("load");
+    setInitialLoading(true);
+    setLoadError("");
+    try {
+      const data = await api("", "GET", undefined, controller.signal);
+      if (sequence !== pageLoadSequence.current) return false;
+      const nextPages = data.pages || [];
+      setPages(nextPages);
+      setSelected((current) => current && !nextPages.some((page) => page.id === current.id) ? null : current);
+      await loadVaultConflicts(sequence);
+      if (sequence !== pageLoadSequence.current) return false;
+      return true;
+    } catch (loadFailure) {
+      if (controller.signal.aborted || sequence !== pageLoadSequence.current) return false;
+      setLoadError(
+        loadFailure instanceof Error
+          ? loadFailure.message
+          : "The wiki could not be loaded.",
+      );
+      return false;
+    } finally {
+      if (sequence === pageLoadSequence.current) {
+        setInitialLoading(false);
+        setBusyAction(null);
+        activePageRead.current = null;
+      }
+    }
+  }, [loadVaultConflicts]);
+
+  useEffect(() => {
+    const onPrivateContextForgotten = (event: Event) => {
+      const detail = (event as CustomEvent<PrivateContextForgotten>).detail;
+      if (!detail) return;
+      pageLoadSequence.current += 1;
+      activePageRead.current?.abort();
+      activePageRead.current = null;
+      activeConflictRead.current?.abort();
+      activeConflictRead.current = null;
+      setBusyAction(null);
+      setInitialLoading(false);
+      const deletedPages = detail.receipt ? forgottenRecordIds(detail, "wiki-page") : new Set<string>();
+      setPages((current) => detail.receipt ? current.filter((page) => !deletedPages.has(page.id)) : []);
+      setVaultConflicts([]);
+      setConflictLoadError("");
+      setSelected((current) => !detail.receipt || !current || !deletedPages.has(current.id) ? current : null);
+      if (!detail.receipt) {
+        setSelected(null);
+        setLoadError("Private notes were removed. Reload the wiki to check the remaining notes.");
+      }
+    };
+    window.addEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
+    return () => window.removeEventListener("oron:private-context-forgotten", onPrivateContextForgotten);
+  }, []);
+
+  useEffect(() => {
+    if (contextRevision === 0) return;
+    const timer = window.setTimeout(() => void loadPages(), 0);
+    return () => window.clearTimeout(timer);
+  }, [contextRevision, loadPages]);
 
   async function importVaultFiles(files: File[]) {
     if (!files.length || importingVault || busyAction || resolvingConflict) return;
@@ -177,33 +259,37 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
       setError(invalidSelection);
       return;
     }
-    importReturnFocusRef.current = document.activeElement === importButtonRef.current
-      ? "button"
-      : null;
-    setImportingVault(true);
-    setError("");
-    setProgress("Checking note revisions and preserving conflicts…");
-    try {
-      const payload = await Promise.all(files.map(async (file) => {
-        const name = vaultFilename(file);
-        return { path: `pages/${name}`, content: await file.text() };
-      }));
-      const result = await api("/import", "POST", { files: payload });
-      setSelectedVaultFiles([]);
-      if (vaultInputRef.current) vaultInputRef.current.value = "";
-      if (importReturnFocusRef.current) importReturnFocusRef.current = "picker";
-      await loadPages();
-      setNotice(`${(result.imported || []).length} note${result.imported?.length === 1 ? "" : "s"} imported for review. ${result.conflicts?.length || 0} conflict${result.conflicts?.length === 1 ? " was" : "s were"} preserved.`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Vault notes could not be imported.");
-    } finally {
-      setProgress("");
-      setImportingVault(false);
-    }
+    await runMemoryMutation(async () => {
+      const sequence = beginPageMutation();
+      importReturnFocusRef.current = document.activeElement === importButtonRef.current ? "button" : null;
+      setImportingVault(true);
+      setError("");
+      setProgress("Checking note revisions and preserving conflicts…");
+      try {
+        const payload = await Promise.all(files.map(async (file) => {
+          const name = vaultFilename(file);
+          return { path: `pages/${name}`, content: await file.text() };
+        }));
+        const result = await api("/import", "POST", { files: payload });
+        if (sequence !== pageLoadSequence.current) return;
+        setSelectedVaultFiles([]);
+        if (vaultInputRef.current) vaultInputRef.current.value = "";
+        if (importReturnFocusRef.current) importReturnFocusRef.current = "picker";
+        await loadPages();
+        setNotice(`${(result.imported || []).length} note${result.imported?.length === 1 ? "" : "s"} imported for review. ${result.conflicts?.length || 0} conflict${result.conflicts?.length === 1 ? " was" : "s were"} preserved.`);
+      } catch (e) {
+        if (sequence === pageLoadSequence.current) setError(e instanceof Error ? e.message : "Vault notes could not be imported.");
+      } finally {
+        setProgress("");
+        setImportingVault(false);
+      }
+    });
   }
 
   async function resolveVaultConflict(conflict: VaultConflict, decision: "keep-current" | "import-unreviewed" | "copy") {
     if (resolvingConflict || busyAction || importingVault || !conflict.pageId) return;
+    await runMemoryMutation(async () => {
+    const sequence = beginPageMutation();
     setResolvingConflict({ id: conflict.id, decision });
     setError("");
     const action = decision === "keep-current"
@@ -214,41 +300,30 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
     setProgress(action);
     try {
       await api(`/conflicts/${encodeURIComponent(conflict.id)}/resolve`, "POST", { decision });
+      if (sequence !== pageLoadSequence.current) return;
       if (decision !== "keep-current") await loadPages();
       else await loadVaultConflicts();
       setNotice(decision === "keep-current" ? "Kept the current app note." : decision === "copy" ? "External text kept as a separate unreviewed note." : "External edit imported for review.");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "The vault conflict could not be resolved.");
+      if (sequence === pageLoadSequence.current) setError(e instanceof Error ? e.message : "The vault conflict could not be resolved.");
     } finally {
       setResolvingConflict(null);
       setProgress("");
     }
+    });
   }
 
   useEffect(() => {
-    let current = true;
-    async function bootstrap() {
-      try {
-        const data = await api("");
-        if (!current) return;
-        setPages(data.pages || []);
-        await loadVaultConflicts();
-      } catch (loadFailure) {
-        if (current) setLoadError(
-          loadFailure instanceof Error
-            ? loadFailure.message
-            : "The wiki could not be loaded.",
-        );
-      } finally {
-        if (current) {
-          setInitialLoading(false);
-          setBusyAction(null);
-        }
-      }
-    }
-    void bootstrap();
-    return () => { current = false; };
-  }, []);
+    const timer = window.setTimeout(() => void loadPages(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      pageLoadSequence.current += 1;
+      activePageRead.current?.abort();
+      activePageRead.current = null;
+      activeConflictRead.current?.abort();
+      activeConflictRead.current = null;
+    };
+  }, [loadPages]);
 
   useEffect(() => {
     if (!notice) return;
@@ -283,60 +358,96 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
 
   async function compile() {
     if (wikiBusy || sourceCount === 0) return;
-    setBusyAction("compile");
-    setError("");
-    setProgress("Compiling connected sources into reviewable notes…");
-    try {
-      const d = await api("/compile", "POST", {});
-      setPages(d.pages || []);
-      setNotice("New notes are ready for review.");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setProgress("");
-      setBusyAction(null);
-    }
+    await runMemoryMutation(async () => {
+      const sequence = beginPageMutation();
+      setBusyAction("compile");
+      setError("");
+      setProgress("Compiling connected sources into reviewable notes…");
+      try {
+        const d = await api("/compile", "POST", {});
+        if (sequence !== pageLoadSequence.current) return;
+        setPages(d.pages || []);
+        setNotice("New notes are ready for review.");
+      } catch (e) {
+        if (sequence === pageLoadSequence.current) setError((e as Error).message);
+      } finally {
+        setProgress("");
+        if (sequence === pageLoadSequence.current) setBusyAction(null);
+      }
+    });
   }
 
   async function review() {
     if (!selected || wikiBusy) return;
-    setBusyAction("review");
-    setError("");
-    setProgress("Saving your reviewed note…");
-    try {
-      const d = await api("/" + selected.id, "POST", {
-        ...selected,
-        reviewed: true,
-      });
-      setPages(d.pages || []);
-      editorReturnFocusId.current = selected.id;
-      setSelected(null);
-      setNotice("Note accepted. Oron can now use it.");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setProgress("");
-      setBusyAction(null);
-    }
+    const submitted = selected;
+    await runMemoryMutation(async () => {
+      const sequence = beginPageMutation();
+      setBusyAction("review");
+      setError("");
+      setProgress("Saving your reviewed note…");
+      try {
+        const d = await api("/" + submitted.id, "POST", { ...submitted, reviewed: true });
+        if (sequence !== pageLoadSequence.current) return;
+        setPages(d.pages || []);
+        setSelected((current) => current?.id === submitted.id && current.title === submitted.title && current.content === submitted.content ? null : current);
+        if (selected?.id === submitted.id) editorReturnFocusId.current = submitted.id;
+        setNotice("Note accepted. Oron can now use it.");
+      } catch (e) {
+        if (sequence === pageLoadSequence.current) setError((e as Error).message);
+      } finally {
+        setProgress("");
+        if (sequence === pageLoadSequence.current) setBusyAction(null);
+      }
+    });
   }
 
-  async function remove(id: string) {
+  async function remove(id: string, label: string) {
     if (wikiBusy) return;
-    if (!(await confirm("Delete this compiled note?"))) return;
     setBusyAction("delete");
     setError("");
     setProgress("Deleting note…");
+    const originalIndex = pages.findIndex((page) => page.id === id);
     try {
-      const d = await api("/" + id, "DELETE");
-      setPages(d.pages || []);
-      const removedIndex = pages.findIndex((page) => page.id === id);
-      const remainingPages = d.pages || [];
-      const nextPage = remainingPages.length
-        ? remainingPages[Math.min(Math.max(removedIndex, 0), remainingPages.length - 1)]
-        : undefined;
-      editorReturnFocusId.current = nextPage?.id || null;
-      setSelected(null);
-      setNotice("Compiled note deleted.");
+      if (onForget) {
+        const removed = await onForget(id, label);
+        if (!removed) return;
+        setPages((current) => current.filter((page) => page.id !== id));
+        setSelected((current) => current?.id === id ? null : current);
+        setNotice("Compiled note deleted.");
+        await runMemoryMutation(async () => {
+          const sequence = beginPageMutation();
+          try {
+            const refreshed = await api("");
+            if (sequence !== pageLoadSequence.current) return;
+            const nextPages = refreshed.pages || [];
+            setPages(nextPages);
+            setSelected((current) => current && !nextPages.some((page) => page.id === current.id) ? null : current);
+            const nextPage = nextPages.length ? nextPages[Math.min(Math.max(originalIndex, 0), nextPages.length - 1)] : undefined;
+            editorReturnFocusId.current = nextPage?.id || null;
+            await loadVaultConflicts(sequence);
+          } catch {
+            if (sequence !== pageLoadSequence.current) return;
+            setPages((current) => current.filter((page) => page.id !== id));
+            setSelected((current) => current?.id === id ? null : current);
+            setLoadError("The note was deleted, but the remaining notes could not be refreshed.");
+          }
+        });
+        return;
+      }
+      if (!(await confirm("Delete this compiled note?"))) return;
+      await runMemoryMutation(async () => {
+        const sequence = beginPageMutation();
+        const d = await api("/" + id, "DELETE");
+        const forgotten = publishPrivateContextForgotten("wiki-page", id, d);
+        if (sequence !== pageLoadSequence.current) return;
+        const deletedPageIds = forgotten.receipt ? forgottenRecordIds(forgotten, "wiki-page") : new Set([id]);
+        const remainingPages = (d.pages || []).filter((page) => !deletedPageIds.has(page.id));
+        setPages(remainingPages);
+        setSelected((current) => current?.id === id ? null : current);
+        const nextPage = remainingPages.length ? remainingPages[Math.min(Math.max(originalIndex, 0), remainingPages.length - 1)] : undefined;
+        editorReturnFocusId.current = nextPage?.id || null;
+        setNotice("Compiled note deleted.");
+      });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -347,6 +458,11 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
 
   async function exportFolder() {
     if (wikiBusy) return;
+    const contextGeneration = privateContextGeneration();
+    const assertContextCurrent = () => {
+      if (contextGeneration !== privateContextGeneration()) throw new Error("Export canceled because private context changed. Start a new export to use current notes.");
+    };
+    let cleanupStaleExport: (() => Promise<void>) | null = null;
     setBusyAction("export-folder");
     setError("");
     setProgress("Choose a folder to save your linked Markdown notes…");
@@ -360,29 +476,53 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
         return;
       }
       const handle = await picker({ mode: "readwrite" });
+      assertContextCurrent();
       setProgress("Saving linked Markdown notes to your folder…");
       const d = await api("/vault");
+      assertContextCurrent();
+      const folderName = "Oron-" + new Date().toISOString().replace(/[:.]/g, "-") + "-" + crypto.randomUUID().slice(0, 8);
       const folder = await handle.getDirectoryHandle(
-        "Oron-" + new Date().toISOString().replace(/[:.]/g, "-"),
+        folderName,
         { create: true },
       );
+      let activeWritable: FileSystemWritableFileStream | null = null;
+      cleanupStaleExport = async () => {
+        try { await activeWritable?.abort(); } catch { /* A closed or failed writer needs no further cleanup. */ }
+        try { await handle.removeEntry(folderName, { recursive: true }); } catch { /* The browser may not support removing the newly created folder. */ }
+      };
+      assertContextCurrent();
       for (const file of d.files || []) {
+        assertContextCurrent();
         const parts = file.path.split("/");
         let directory = folder;
-        for (const part of parts.slice(0, -1))
+        for (const part of parts.slice(0, -1)) {
           directory = await directory.getDirectoryHandle(part, { create: true });
+          assertContextCurrent();
+        }
         const entry = await directory.getFileHandle(parts[parts.length - 1], {
           create: true,
         });
-        const writable = await entry.createWritable();
-        await writable.write(file.content);
-        await writable.close();
+        assertContextCurrent();
+        activeWritable = await entry.createWritable();
+        try {
+          assertContextCurrent();
+          await activeWritable.write(file.content);
+          await activeWritable.close();
+          activeWritable = null;
+          assertContextCurrent();
+        } catch (failure) {
+          throw failure;
+        }
       }
+      assertContextCurrent();
       setNotice(
         "Linked Markdown notes saved in a new Oron folder. Existing notes were preserved.",
       );
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setError((e as Error).message);
+      if (contextGeneration !== privateContextGeneration()) {
+        await cleanupStaleExport?.();
+        setError("Export canceled because private context changed. Start a new export to use current notes.");
+      } else if ((e as Error).name !== "AbortError") setError((e as Error).message);
     } finally {
       setProgress("");
       setBusyAction(null);
@@ -391,11 +531,13 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
 
   async function download() {
     if (wikiBusy) return;
+    const contextGeneration = privateContextGeneration();
     setBusyAction("download");
     setError("");
     setProgress("Preparing your Markdown download…");
     try {
       const d = await api("/vault");
+      if (contextGeneration !== privateContextGeneration()) throw new Error("Download canceled because private context changed. Start a new download to use current notes.");
       const md = (d.files || [])
         .map((f) => `<!-- ${f.path} -->\n${f.content}`)
         .join("\n\n---\n\n");
@@ -728,7 +870,7 @@ export default function Wiki({ sourceCount }: { sourceCount?: number }) {
             <Button variant="ghost" size="default"
               className="danger-button"
               aria-label="Delete wiki note"
-              onClick={() => remove(selected.id)}
+              onClick={() => remove(selected.id, selected.title)}
               disabled={wikiBusy}
             >
               {busyAction === "delete" ? <Spinner className="spin" size={15} aria-hidden="true" /> : <Trash2 size={15} aria-hidden="true" />} {busyAction === "delete" ? "Deleting…" : "Delete"}

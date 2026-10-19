@@ -256,6 +256,23 @@ test("a draft cannot be created from source or memory context already revoked be
   );
 });
 
+test("approval and execution recheck inherited source context before mutation", async t => {
+  const { database, sqlite, insert } = fixture(t);
+  insert("source", "source", { status: "ready", revision: 1 });
+  insert("memory", "memory", { sourceIds: ["source"], content: "Copied private fact" });
+  let sends = 0;
+  const store = actionsStore(database, dependencies({ execute: async () => { sends++; return receipt; } }));
+  const context = { memoryRevisions: [{ id: "memory", updatedAt: 1 }] };
+  const draft = await store.create("owner", email, context);
+  const existing = await store.create("owner", email, context);
+  const approved = await store.approve("owner", existing.id, existing.revision);
+
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','revoked','$.content','') WHERE owner='owner' AND kind='source' AND id='source'").run();
+  await assert.rejects(store.approve("owner", draft.id, draft.revision), /changed/);
+  await assert.rejects(store.execute("owner", approved.id, approved.revision), /changed/);
+  assert.equal(sends, 0);
+});
+
 test("execution sends the canonical bytes whose hash was approved", async t => {
   const { database, sqlite } = fixture(t);
   let sent: ActionPayload | undefined;

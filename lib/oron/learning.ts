@@ -1,5 +1,7 @@
 import type {Data} from './store';
 import {isSourceEligible} from './knowledge.ts';
+import {forgottenContextGuard} from './private-context-guard.ts';
+import {sourceContextGuard} from './source-context-guard.ts';
 type Row={id:string;data:string;created_at:number;updated_at:number};
 export type SkillDefinition={title:string;template:string;maxOutputChars:number;capabilities:['draft_reply'];fixtures:{id:string;input:string;expectedOutput:string;heldOut:boolean}[]};
 /** The initial skill engine is deliberately deterministic and has no tools or external side effects. */
@@ -18,7 +20,9 @@ export function learningStore(database:D1Database){
  async function guardedSave(owner:string,kind:string,value:Data,id:string,dependencies:{kind:string;record:Data}[]){
   const snapshot=(record:Data)=>{const data={...record};delete data.id;return JSON.stringify(data);};
   const refs=dependencies.map(dep=>({id:dep.record.id,kind:dep.kind,data:snapshot(dep.record)}));
+  const forgetGuard=forgottenContextGuard(owner,refs);
   const now=Date.now(),data={...value};delete data.id;
+  const sourceGuard=sourceContextGuard(owner,dependencies.map(dep=>({id:dep.record.id,kind:dep.kind})),now);
   const result=await database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
     SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS
       (SELECT 1 FROM records r WHERE r.owner=? AND r.kind=json_extract(ref.value,'$.kind') AND r.id=json_extract(ref.value,'$.id') AND r.data=json_extract(ref.value,'$.data')
@@ -29,8 +33,9 @@ export function learningStore(database:D1Database){
     AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))
+    ${forgetGuard.sql} ${sourceGuard.sql}
     ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind`)
-   .bind(id,owner,kind,JSON.stringify(data),now,now,JSON.stringify(refs),owner,now,now,JSON.stringify(value.sourceRevisions||[]),owner).run();
+   .bind(id,owner,kind,JSON.stringify(data),now,now,JSON.stringify(refs),owner,now,now,JSON.stringify(value.sourceRevisions||[]),owner,...forgetGuard.bindings,...sourceGuard.bindings).run();
   if(!result.meta.changes)throw new TypeError('Provenance changed or was forgotten during the operation.');return {...data,id} as Data&{id:string};
  }
  async function dependencies(owner:string,record:Data){

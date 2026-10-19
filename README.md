@@ -10,7 +10,7 @@ Oron is deployed as a private ChatGPT Site. Its Next.js/React application runs o
 - **Agents:** built-in skills, task and action activity, and reviewable proposed actions.
 - **Brief:** timezone-aware brief preferences, quiet hours, source watches, and follow-up controls.
 - **Drafts:** editable form answer drafts and review of proposed actions before approval or execution.
-- **Memory:** owner-managed profile facts and reviewed wiki notes, with provenance and forgetting controls.
+- **Memory:** owner-managed profile facts, reviewed wiki notes, and correction proposals linked to saved answers, with provenance and forgetting controls.
 - **Sources:** connected-source status, bounded source browsing, and saved evidence.
 - **Settings:** integrations, Telegram pairing, brief delivery, model routing, metrics, and appearance.
 
@@ -37,6 +37,7 @@ The local preview uses the Sites development authentication mock. Use it to work
 | `npm run start` | Start the built app in local Wrangler mode. |
 | `npm run lint` | Run ESLint. |
 | `npm run test:backend` | Run backend tests. |
+| `npm run test:evaluations` | Run local paired task-quality evaluations and real answer-path fixtures with intercepted provider calls. |
 | `npm run db:generate` | Generate database artifacts with Drizzle Kit. |
 
 The app checkout is the source for the private Sites deployment. Publish through the native Sites source/build/package workflow and keep the Sites source checkout aligned with the outer repository snapshot. Preserve the private Site audience and `SITE_OWNER_PRIVATE=true`. The local preview does not reproduce all production Sites dispatch and identity boundaries.
@@ -91,6 +92,12 @@ An authorized sync accepts a fresh private Sites service token through hidden st
 - `scripts/`: local development, installation, and vault tools; `tests/`: backend coverage.
 
 Keep changes focused, update the relevant documentation, and keep source selection, owner authorization, and review-before-action boundaries intact. `npx tsc --noEmit` checks TypeScript. Run the relevant backend tests when verifying behavior; do not use real provider credentials or send live Telegram messages as part of routine automated checks.
+
+## Learning from corrections
+
+Choose **Correct memory** beside a saved answer, or open **Memory → Proposals**. Select the answer, choose an existing memory or a new one, and write the corrected details. Submitting creates a proposal; **Approve** applies the reviewed change and **Reject** leaves active memory unchanged. The proposal shows the previous and proposed text. Changed or unavailable evidence requires a fresh correction. Older answers are resolved directly rather than being limited to the recent activity list.
+
+The local task-evaluation runner compares actual executor outputs against explicit facts, exact identifiers, source provenance, abstention and action-claim checks. Its workflow fixtures exercise Oron's answer path and the memory proposal lifecycle without outbound model calls. These checks do not establish general semantic correctness or measured live-model improvement. See [learning behavior and evaluation contracts](docs/LEARNING.md).
 
 ## Project notes
 

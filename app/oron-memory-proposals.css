@@ -1,0 +1,228 @@
+.memory-proposals {
+  display: grid;
+  gap: var(--s-6);
+  max-width: 920px;
+}
+
+.memory-proposals-heading,
+.memory-proposal-topline,
+.memory-proposal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+}
+
+.memory-proposals-heading h2,
+.memory-proposal-compose h3,
+.memory-proposal-card h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-18);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.memory-proposals-heading p,
+.memory-proposal-compose p,
+.memory-proposal-source {
+  margin: var(--s-2) 0 0;
+  max-width: var(--measure);
+  color: var(--text-3);
+  font-size: var(--fs-13);
+  line-height: var(--lh-normal);
+}
+
+.memory-proposal-form {
+  display: grid;
+  gap: var(--s-5);
+}
+
+.memory-proposal-compose[data-slot="card"],
+.memory-proposal-card[data-slot="card"] {
+  padding: var(--s-7);
+}
+
+.memory-proposal-select {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 var(--s-4);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.memory-proposal-select:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.memory-proposal-help {
+  margin: var(--s-2) 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-12);
+}
+
+.memory-proposal-list {
+  display: grid;
+  gap: var(--s-4);
+}
+
+.memory-proposal-card {
+  display: grid;
+  gap: var(--s-5);
+  min-width: 0;
+}
+
+.memory-proposal-topline {
+  align-items: flex-start;
+}
+
+.memory-proposal-source {
+  overflow-wrap: anywhere;
+}
+
+.memory-proposal-status-tag {
+  flex: none;
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-full);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  font-weight: var(--fw-medium);
+  text-transform: capitalize;
+}
+
+.memory-proposal-status-tag.is-pending {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.memory-proposal-status-tag.is-approved {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.memory-proposal-status-tag.is-rejected,
+.memory-proposal-status-tag.is-stale {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.memory-proposal-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4);
+}
+
+.memory-proposal-diff > div {
+  min-width: 0;
+  padding: var(--s-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.memory-proposal-diff.is-new {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.memory-proposal-diff h4 {
+  margin: 0 0 var(--s-3);
+  color: var(--text-3);
+  font-size: var(--fs-12);
+  font-weight: var(--fw-semibold);
+}
+
+.memory-proposal-diff p {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-13);
+  line-height: var(--lh-normal);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.memory-proposal-diff strong {
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.memory-proposal-actions {
+  justify-content: flex-end;
+}
+
+.memory-proposal-stale,
+.memory-proposal-item-error,
+.memory-proposals-error {
+  color: var(--danger);
+  font-size: var(--fs-13);
+  line-height: var(--lh-normal);
+}
+
+.memory-proposals-error {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  color: var(--danger);
+}
+
+.memory-proposals-error span {
+  flex: 1;
+}
+
+.memory-proposal-item-error {
+  margin: 0;
+}
+
+.memory-proposal-status,
+.memory-proposals-empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-2);
+  color: var(--text-3);
+  font-size: var(--fs-13);
+}
+
+.memory-proposal-status {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.memory-proposals-empty p {
+  margin: 0;
+  color: var(--text-2);
+  font-weight: var(--fw-medium);
+}
+
+.memory-proposals-empty span {
+  max-width: var(--measure);
+  line-height: var(--lh-normal);
+}
+
+@media (max-width: 600px) {
+  .memory-proposals-heading,
+  .memory-proposal-topline {
+    align-items: flex-start;
+  }
+
+  .memory-proposal-diff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .memory-proposal-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 480px) {
+  .memory-proposal-compose[data-slot="card"],
+  .memory-proposal-card[data-slot="card"] {
+    padding: var(--s-5);
+  }
+}

@@ -61,6 +61,41 @@ test('conversation history and reply context never include another chat or owner
   assert.equal((await chats.messages('owner', a.id))?.messages.length, 2);
 });
 
+test('conversation append validates source rows without mistaking provider page IDs for wiki ancestry', async t => {
+  const {sqlite, chats} = fixture(t);
+  const sources = [
+    {id: 'notion-source', provider: 'notion', pageId: 'external-notion-page'},
+    {id: 'github-source', provider: 'github', repo: 'org/private-repo', externalPageId: 'external-github-page'},
+    {id: 'drive-source', provider: 'google-drive', externalPageId: 'external-drive-file'},
+  ];
+  for (const source of sources) {
+    sqlite.prepare("INSERT INTO records VALUES (?,?,'source',?,1,1)").run(source.id, 'owner', JSON.stringify({...source, status: 'ready', revision: 1}));
+    const chat = await chats.create('owner');
+    const appended = await chats.append('owner', chat.id, 'Use current source evidence', {summary: 'Validated'}, {
+      sourceIds: [source.id], sourceRevisions: [{id: source.id, revision: 1}],
+    });
+    assert.ok(appended, `${source.provider} source should remain eligible`);
+  }
+
+  sqlite.prepare("INSERT INTO records VALUES ('revoked-source','owner','source',?,1,1)").run(JSON.stringify({provider: 'notion', pageId: 'external-page', status: 'revoked', revision: 2}));
+  const revokedChat = await chats.create('owner');
+  assert.equal(await chats.append('owner', revokedChat.id, 'Use revoked source', {summary: 'Must be rejected'}, {
+    sourceIds: ['revoked-source'], sourceRevisions: [{id: 'revoked-source', revision: 2}],
+  }), null);
+});
+
+test('conversation append follows a wiki page internal pageId and respects its forget fence', async t => {
+  const {sqlite, chats} = fixture(t);
+  sqlite.prepare("INSERT INTO records VALUES ('wiki-parent','owner','wiki-page',?,1,1)").run(JSON.stringify({title: 'Parent', content: 'Private wiki fact'}));
+  sqlite.prepare("INSERT INTO records VALUES ('wiki-child','owner','wiki-page',?,1,1)").run(JSON.stringify({title: 'Child', content: 'Derived wiki fact', pageId: 'wiki-parent'}));
+  const firstChat = await chats.create('owner');
+  assert.ok(await chats.append('owner', firstChat.id, 'Use wiki context', {summary: 'Allowed while current'}, {wikiIds: ['wiki-child']}));
+
+  sqlite.prepare("INSERT INTO records VALUES ('wiki-fence','owner','forget-tombstone',?,2,2)").run(JSON.stringify({targetKind: 'wiki-page', targetId: 'wiki-parent'}));
+  const secondChat = await chats.create('owner');
+  assert.equal(await chats.append('owner', secondChat.id, 'Reuse forgotten wiki context', {summary: 'Must be rejected'}, {wikiIds: ['wiki-child']}), null);
+});
+
 test('first prompt names the chat once and appends keep stable chronological order', async t => {
   const { chats } = fixture(t);
   const chat = await chats.create('owner');

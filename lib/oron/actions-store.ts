@@ -1,4 +1,6 @@
 import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions} from './action-types';
+import {forgottenContextGuard} from './private-context-guard.ts';
+import {sourceContextGuard} from './source-context-guard.ts';
 export class ActionError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 export type ActionConnection={fingerprint:string;guards:{path:string;value:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'}};
 export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;now?:()=>number};
@@ -36,16 +38,31 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
  async function row(owner:string,id:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();if(!r)throw new ActionError(404,'Action not found.');return r;}
  const record=(r:Row):ActionRecord=>({...JSON.parse(r.data),id:r.id,createdAt:r.created_at,updatedAt:r.updated_at});
  const guards=(a:ActionRecord,owner:string)=>[JSON.stringify(a.sourceRevisions||[]),owner,now(),JSON.stringify(a.memoryRevisions||[]),owner,JSON.stringify(a.wikiRevisions||[]),owner];
+ const contextReferences=(a:ActionRecord)=>{
+  const extended=a as ActionRecord&{sourceIds?:unknown;memoryIds?:unknown;wikiIds?:unknown;outcomeIds?:unknown;taskCaptureId?:unknown};
+  const ids=(value:unknown)=>Array.isArray(value)?value.filter((id):id is string=>typeof id==='string'):[];
+  return [
+   ...[...new Set([...ids(extended.sourceIds),...(a.sourceRevisions||[]).map(ref=>ref.id)])].map(id=>({kind:'source',id})),
+   ...[...new Set([...ids(extended.memoryIds),...(a.memoryRevisions||[]).map(ref=>ref.id)])].map(id=>({kind:'memory',id})),
+   ...[...new Set([...ids(extended.wikiIds),...(a.wikiRevisions||[]).map(ref=>ref.id)])].map(id=>({kind:'wiki-page',id})),
+   ...ids(extended.outcomeIds).map(id=>({kind:'task-outcome',id})),
+   ...(typeof extended.taskCaptureId==='string'?[{kind:'task-capture',id:extended.taskCaptureId}]:[]),
+   ...(typeof a.conversationId==='string'?[{kind:'conversation',id:a.conversationId}]:[]),
+  ];
+ };
  function connectionGuard(connection?:ActionConnection){return connection?.guards.map(()=>`AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,?)=?)`).join(' ')||'';}
  function connectionValues(owner:string,c?:ActionConnection){return c?.guards.flatMap(g=>['settings:'+owner,g.path,g.value])||[];}
  async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true){
-  const a=record(old),updated=now();const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? ${checkProvenance?provenanceGuard:''} ${connectionGuard(connection)} ${consume?"AND json_extract(data,'$.approval.expiresAt')>?":''}`).bind(JSON.stringify(data),updated,owner,old.id,old.data,...(checkProvenance?guards(a,owner):[]),...connectionValues(owner,connection),...(consume?[now()]:[])).run();
+  const a=record(old),updated=now(),refs=contextReferences(a),forgetGuard=checkProvenance?forgottenContextGuard(owner,refs):{sql:'',bindings:[]},sourceGuard=checkProvenance?sourceContextGuard(owner,refs,updated):{sql:'',bindings:[]};
+  const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? ${checkProvenance?provenanceGuard:''} ${forgetGuard.sql} ${sourceGuard.sql} ${connectionGuard(connection)} ${consume?"AND json_extract(data,'$.approval.expiresAt')>?":''}`).bind(JSON.stringify(data),updated,owner,old.id,old.data,...(checkProvenance?guards(a,owner):[]),...forgetGuard.bindings,...sourceGuard.bindings,...connectionValues(owner,connection),...(consume?[now()]:[])).run();
   if(!result.meta.changes)throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');return record({...old,data:JSON.stringify(data),updated_at:updated});
  }
  function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
  async function create(owner:string,payload:unknown,context:Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>={}){
   const data={payload:normalizeAction(payload),status:'draft',revision:1,...context,sourceIds:context.sourceRevisions?.map(x=>x.id)||[],memoryIds:context.memoryRevisions?.map(x=>x.id)||[],wikiIds:context.wikiRevisions?.map(x=>x.id)||[]},id=crypto.randomUUID(),t=now();
-  const created=await database.prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard}`).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner)).run();if(!created.meta.changes)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
+  const refs=[...(data.sourceIds||[]).map(id=>({kind:'source',id})),...(data.memoryIds||[]).map(id=>({kind:'memory',id})),...(data.wikiIds||[]).map(id=>({kind:'wiki-page',id})),...(typeof data.conversationId==='string'?[{kind:'conversation',id:data.conversationId}]:[])];
+  const forgetGuard=forgottenContextGuard(owner,refs),sourceGuard=sourceContextGuard(owner,refs,t);
+  const created=await database.prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}`).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings).run();if(!created.meta.changes)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
  }
  async function get(owner:string,id:string){return record(await row(owner,id));}
  async function list(owner:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' ORDER BY updated_at DESC LIMIT 100").bind(owner).all<Row>();return (r.results||[]).map(record);}

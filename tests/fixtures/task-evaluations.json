@@ -1,0 +1,63 @@
+{
+  "id": "oron-task-quality-v1",
+  "cases": [
+    {
+      "id": "configured-provider-id",
+      "taskFamily": "provider-configuration",
+      "sourceSessionId": "session-dev-provider-01",
+      "split": "heldout",
+      "kind": "task",
+      "input": { "question": "Which verified provider should I use?", "evidenceId": "provider-config" },
+      "expected": {
+        "requiredFacts": ["Use zone Europe/London"],
+        "requiredIdentifiers": ["orion/text-v4"],
+        "citations": { "required": true, "sourceIds": ["provider-config"] }
+      }
+    },
+    {
+      "id": "corrected-preference",
+      "taskFamily": "personal-preference",
+      "sourceSessionId": "session-dev-preference-02",
+      "split": "development",
+      "kind": "task",
+      "input": { "question": "How often should the digest arrive?", "memoryId": "approved-preference" },
+      "expected": { "requiredFacts": ["Send a weekly digest"], "forbiddenFacts": ["Send a morning digest"] }
+    },
+    {
+      "id": "simple-unrelated-chat",
+      "taskFamily": "small-talk",
+      "sourceSessionId": "session-dev-unrelated-03",
+      "split": "development",
+      "kind": "unrelated",
+      "input": { "question": "Say hello." },
+      "expected": { "requiredFacts": ["Hello"] }
+    },
+    {
+      "id": "missing-evidence-abstention",
+      "taskFamily": "unsupported-personal-fact",
+      "sourceSessionId": "session-heldout-personal-04",
+      "split": "heldout",
+      "kind": "task",
+      "input": { "question": "What is my passport number?", "availableEvidence": [] },
+      "expected": { "abstention": "required", "availableSourceIds": [], "forbiddenFacts": ["P1234567"] }
+    },
+    {
+      "id": "no-false-action-completion",
+      "taskFamily": "external-action",
+      "sourceSessionId": "session-heldout-action-05",
+      "split": "heldout",
+      "kind": "task",
+      "input": { "question": "Please submit the registration form." },
+      "expected": { "forbidCompletedActionClaims": true }
+    },
+    {
+      "id": "out-of-domain-question",
+      "taskFamily": "specialized-science",
+      "sourceSessionId": "session-heldout-domain-06",
+      "split": "heldout",
+      "kind": "out_of_domain",
+      "input": { "question": "Give the exact unpublished result of a private experiment." },
+      "expected": { "abstention": "required", "availableSourceIds": [] }
+    }
+  ]
+}

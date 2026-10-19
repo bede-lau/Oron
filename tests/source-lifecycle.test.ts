@@ -15,6 +15,10 @@ registerHooks({resolve(specifier,context,next){
  return next(url,context);
 }});
 const {invalidateSource,forgetSource,saveSourceDocuments,createSource,syncSource}=await import('../lib/oron/sources.ts');
+const {learningStore}=await import('../lib/oron/learning.ts');
+const {conversationStore}=await import('../lib/oron/conversations.ts');
+const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
+const {vaultStore}=await import('../lib/oron/vault.ts');
 type TestStatement={bind:(...values:SQLInputValue[])=>TestStatement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 function fixture(t:{after:(fn:()=>void)=>void}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
@@ -23,7 +27,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  const captures=new Map<string,string>();testEnv.BUCKET={put:async(key:string,value:string)=>{captures.set(key,value);},delete:async(keys:string|string[])=>{for(const key of Array.isArray(keys)?keys:[keys])captures.delete(key);},list:async({prefix}:{prefix:string})=>({objects:[...captures.keys()].filter(key=>key.startsWith(prefix)).map(key=>({key})),truncated:false})};
  const insert=(id:string,kind:string,data:unknown,owner='owner')=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run(id,owner,kind,JSON.stringify(data));
  const get=(id:string)=>{const row=sqlite.prepare('SELECT data FROM records WHERE id=?').get(id);return row?JSON.parse(String(row.data)):null;};
- return {sqlite,captures,insert,get};
+ return {sqlite,captures,insert,get,database:testEnv.DB};
 }
 
 test('revocation removes raw captures, wiki versions, copied history and profile provenance only for owner',async t=>{
@@ -97,4 +101,41 @@ test('older temporary failures preserve a newer successful revision or newly rev
 test('source forgetting removes legacy receipts connected only by their parent draft ID',async t=>{
  const {insert,get}=fixture(t);insert('source','source',{provider:'github',status:'ready',content:'Private evidence',revision:1});insert('draft','draft',{sourceIds:['source'],fields:[{label:'Name',value:'Private value'}]});insert('receipt','form-receipt',{draftId:'draft',fields:[{label:'Name',value:'Private value'}]});
  await forgetSource('owner','source');assert.equal(get('draft'),null);assert.equal(get('receipt'),null);
+});
+
+test('learning cannot copy inherited source context during dependent purge and still accepts independent context',async t=>{
+ const {insert,get,sqlite}=fixture(t);insert('src','source',{provider:'notion',status:'ready',revision:1,content:'private source'});insert('derived','memory',{sourceIds:['src'],content:'copied private fact'});insert('independent','memory',{content:'independent fact'});
+ const originalPrepare=testEnv.DB.prepare;let interleaved=false;const learning=learningStore(testEnv.DB as D1Database),chats=conversationStore(testEnv.DB as D1Database);await chats.create('owner','chat');
+ testEnv.DB.prepare=(sql:string)=>{const wrap=(statement:TestStatement):TestStatement=>({bind:(...values:SQLInputValue[])=>wrap(statement.bind(...values)),first:()=>statement.first(),all:async()=>{
+  const results=await statement.all();
+  if(!interleaved&&sql.includes("kind NOT IN ('source','message','conversation')")){interleaved=true;await assert.rejects(learning.recordOutcome('owner',{objective:'reuse copied source fact',result:'success',observableResult:'done',memoryIds:['derived']}),/Provenance changed or was forgotten/);assert.equal(await chats.append('owner','chat','reuse copied source fact','done',{memoryIds:['derived']}),null);}
+  return results;
+ },run:()=>statement.run()});return wrap(originalPrepare(sql));};
+ await invalidateSource('owner','src');assert.equal(interleaved,true);assert.equal(get('derived'),null);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='task-outcome'").get()?.count,0);
+ const allowed=await learning.recordOutcome('owner',{objective:'use independent fact',result:'success',observableResult:'done',memoryIds:['independent']});assert.equal(get(allowed.id).objective,'use independent fact');
+});
+
+test('vault import cannot restore exported private text after Forget wins the update race',async t=>{
+ const {sqlite,insert,database}=fixture(t);insert('source','source',{status:'ready',revision:1});insert('note','wiki-page',{title:'Private',content:'Private exported text',sourceIds:['source'],version:1});
+ const base=database as D1Database,vault=vaultStore(base),file=(await vault.export('owner')).files[0],edited={...file,content:file.content.replace('Private exported text','Private incoming text')};
+ let raced=false;const racing={...base,prepare:(sql:string)=>{const statement=base.prepare(sql);return {...statement,bind:(...values:SQLInputValue[])=>{const bound=statement.bind(...values);return {...bound,run:async()=>{
+  if(!raced&&sql.startsWith('UPDATE records SET data=?')&&sql.includes("kind='wiki-page'")){raced=true;testEnv.DB=base;await forgetPrivateRecord('owner','wiki-page','note');testEnv.DB=racing as unknown as D1Database;}
+  return bound.run();
+ }};}};}} as unknown as D1Database;
+ const racedVault=vaultStore(racing);await assert.rejects(racedVault.import('owner',[edited]),/private context was forgotten/i);assert.equal(raced,true);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind IN ('wiki-page','vault-conflict')").get()?.count,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='forget-tombstone' AND json_extract(data,'$.targetId')='note'").get()?.count,1);
+});
+
+test('vault copy resolution cannot orphan a copy while its remembered source is being forgotten',async t=>{
+ const {sqlite,insert,database}=fixture(t);insert('source','source',{status:'ready',revision:1});insert('memory','memory',{content:'Root private memory',sourceIds:['source']});insert('note','wiki-page',{title:'Derived',content:'Original',memoryIds:['memory'],sourceIds:['source'],version:1});
+ const base=database as D1Database,vault=vaultStore(base),file=(await vault.export('owner')).files[0];sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','App changed','$.version',2) WHERE id='note'").run();
+ const result=await vault.import('owner',[{...file,content:file.content.replace('Original','Incoming private copy')}]);const conflictId=String(result.conflicts[0].id);
+ let raced=false;const racing={...base,prepare:(sql:string)=>{const statement=base.prepare(sql);return {...statement,bind:(...values:SQLInputValue[])=>{const bound=statement.bind(...values);return {...bound,run:async()=>{
+  if(!raced&&sql.includes("INSERT INTO records (id,owner,kind,data,created_at,updated_at)")&&sql.includes("'wiki-page'")){raced=true;testEnv.DB=base;await forgetPrivateRecord('owner','memory','memory');testEnv.DB=racing as unknown as D1Database;}
+  return bound.run();
+ }};}};}} as unknown as D1Database;
+ await assert.rejects(vaultStore(racing).resolve('owner',conflictId,'copy'),/private context was forgotten/i);assert.equal(raced,true);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='wiki-page'").get()?.count,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='vault-conflict'").get()?.count,0);
 });
