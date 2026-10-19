@@ -127,6 +127,20 @@ test('provider query is escaped, bounded to one page, and keeps folder/type rest
   await assert.rejects(client.searchDriveByName('name " OR trashed = true'),TypeError);
 });
 
+test('Drive search calls an injected fetcher without the GoogleClient receiver',async()=>{
+  let called=false;
+  const fetcher=function(this:unknown,_input:RequestInfo|URL,_init?:RequestInit):Promise<Response>{
+    void _input;void _init;
+    assert.equal(this,undefined);
+    called=true;
+    return Promise.resolve(Response.json({files:[]}));
+  };
+  const client=new GoogleClient('private-token',{fetcher:fetcher as typeof fetch});
+  const result=await client.searchDriveByName('Chrono-Organism',{mimeTypes:['application/vnd.google-apps.document']});
+  assert.equal(called,true);
+  assert.equal(result.partial,false);
+});
+
 test('a revoked or expired selected source is skipped before any provider request',async()=>{
   const revoked=deps();revoked.source.accessStatus='revoked';
   assert.equal((await searchLiveDrive('owner','Chrono-Organism',[revoked.source as never],revoked.injected)).status,'skipped');
@@ -169,6 +183,24 @@ test('provider authentication and deletion failures do not become document evide
   try {
     await assert.rejects(searchLiveDrive('owner','Chrono-Organism',[fixture.source as never],fixture.injected),(error:unknown)=>error instanceof HttpError&&error.status===409&&!error.message.includes('private provider detail'));
   } finally { console.info=original; }
-  assert.deepEqual(diagnostics[0],['[oron.live_drive]',{event:'unavailable',phase:'search',reason:'provider_error',status:403}]);
+  assert.deepEqual(diagnostics[0],['[oron.live_drive]',{event:'unavailable',phase:'search',reason:'provider_error',status:403,kind:'provider_api_error'}]);
   assert.doesNotMatch(JSON.stringify(diagnostics),/private-token|private provider detail|Chrono|folder_123|https:/);
+});
+
+test('provider network diagnostics use safe enums and omit the raw fetch error',async()=>{
+  const fixture=deps();
+  fixture.injected.createClient=(() => new GoogleClient('private-token',{fetcher:(async()=>{
+    throw new TypeError('Illegal invocation: private sentinel');
+  }) as typeof fetch})) as unknown as typeof fixture.injected.createClient;
+  const diagnostics:unknown[][]=[];
+  const original=console.info;
+  console.info=((...args:unknown[])=>{diagnostics.push(args);}) as typeof console.info;
+  let result;
+  try { result=await searchLiveDrive('owner','Chrono-Organism',[fixture.source],fixture.injected); }
+  finally { console.info=original; }
+  assert.equal(result?.status,'unavailable');
+  assert.deepEqual(diagnostics[0],['[oron.live_drive]',{
+    event:'unavailable',phase:'search',reason:'provider_error',status:0,kind:'provider_api_error',code:'illegal_invocation',
+  }]);
+  assert.doesNotMatch(JSON.stringify(diagnostics),/private-token|private sentinel|Chrono|folder_123|https:/);
 });

@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {directSourceTitleKey} from './direct-source-identity';
 import {isSourceEligible} from './knowledge';
-import {GoogleClient, ProviderApiError, type SourceDocument} from './providers';
+import {GoogleClient, ProviderApiError, type ProviderFailureCode, type SourceDocument} from './providers';
 import {googleToken} from './google';
 import {get, keyGet, runtime, settings, type Data, type RecordItem} from './store';
 import {normalizeSourceSelection} from './source-selection';
@@ -222,11 +222,22 @@ function titleContainsAlias(title: string, aliasKey: string): boolean {
 }
 type DiagnosticPhase = 'search' | 'read';
 type DiagnosticReason = 'anchor_limit' | 'invalid_scope' | 'partial_listing' | 'conflicting_metadata' | 'missing_modified_time' | 'body_truncated' | 'provider_error';
-function diagnostic(phase: DiagnosticPhase, reason: DiagnosticReason, status?: number) {
-  console.info('[oron.live_drive]', {event:'unavailable',phase,reason,...(typeof status === 'number' ? {status} : {})});
+type DiagnosticKind = 'provider_api_error' | 'type_error' | 'other';
+function diagnostic(phase: DiagnosticPhase, reason: DiagnosticReason, status?: number, kind?: DiagnosticKind, code?: ProviderFailureCode) {
+  console.info('[oron.live_drive]', {
+    event:'unavailable',phase,reason,
+    ...(typeof status === 'number' ? {status} : {}),
+    ...(kind ? {kind} : {}),
+    ...(code ? {code} : {}),
+  });
 }
 function providerFailure(error: unknown, phase: DiagnosticPhase): LiveDriveResult {
-  diagnostic(phase, 'provider_error', error instanceof ProviderApiError ? error.status : 0);
+  const providerError = error instanceof ProviderApiError;
+  diagnostic(
+    phase, 'provider_error', providerError ? error.status : 0,
+    providerError ? 'provider_api_error' : error instanceof TypeError ? 'type_error' : 'other',
+    providerError ? error.safeCode : undefined,
+  );
   if (error instanceof ProviderApiError && [401, 403, 404].includes(error.status)) {
     throw new HttpError(409, 'Google Drive access or the selected document changed during lookup.');
   }

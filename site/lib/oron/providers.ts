@@ -17,22 +17,27 @@ export interface ProviderClientOptions {
   maxDepth?: number;
 }
 
+export type ProviderFailureCode = 'illegal_invocation' | 'request_context' | 'connection_lost' | 'timeout' | 'subrequest_limit' | 'network' | 'unknown';
+
 export class ProviderApiError extends Error {
   readonly provider: "Notion" | "Google";
   readonly status: number;
   readonly retryAfterSeconds?: number;
+  readonly safeCode?: ProviderFailureCode;
 
   constructor(
     provider: "Notion" | "Google",
     message: string,
     status = 0,
     retryAfterSeconds?: number,
+    safeCode?: ProviderFailureCode,
   ) {
     super(message);
     this.name = "ProviderApiError";
     this.provider = provider;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.safeCode = safeCode;
   }
 }
 
@@ -349,6 +354,17 @@ async function boundedText(response: Response, provider: "Notion" | "Google", li
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 }
 
+function providerFailureCode(error: unknown): ProviderFailureCode {
+  const detail = error instanceof Error ? (error.name + ' ' + error.message).toLowerCase() : '';
+  if (/illegal invocation|incorrect this reference|incompatible receiver/.test(detail)) return 'illegal_invocation';
+  if (/request context|context.*(?:closed|destroyed|unavailable)/.test(detail)) return 'request_context';
+  if (/connection (?:lost|closed|reset)|socket.*closed/.test(detail)) return 'connection_lost';
+  if (/timed? ?out|timeout|aborterror|aborted|deadline exceeded/.test(detail)) return 'timeout';
+  if (/subrequest limit|too many subrequests|exceeded.*subrequest/.test(detail)) return 'subrequest_limit';
+  if (/fetch failed|network error|networkerror|dns|enotfound|econn|socket|unreachable|connection refused|connection reset/.test(detail)) return 'network';
+  return 'unknown';
+}
+
 abstract class ReadOnlyProvider {
   protected readonly fetcher: typeof fetch;
   protected readonly maxResponseBytes: number;
@@ -398,15 +414,16 @@ abstract class ReadOnlyProvider {
 
     let response: Response;
     try {
-      response = await this.fetcher(url.toString(), {
+      const fetcher = this.fetcher;
+      response = await fetcher(url.toString(), {
         method: options.method ?? "GET",
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         redirect: "manual",
         signal: AbortSignal.timeout(this.timeoutMs),
       });
-    } catch {
-      throw new ProviderApiError(this.provider, `${this.provider} could not be reached. Try again shortly.`);
+    } catch (error) {
+      throw new ProviderApiError(this.provider, `${this.provider} could not be reached. Try again shortly.`, 0, undefined, providerFailureCode(error));
     }
     if (response.status >= 300 && response.status < 400) {
       throw new ProviderApiError(this.provider, `${this.provider} redirected the request; redirects are disabled.`, response.status);
