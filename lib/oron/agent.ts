@@ -22,7 +22,11 @@ import {selectResearchLinks,selectPriorResearchLinks,readResearchResourceUrls,le
 import {assessTaskCompletion,bindVerifiedConfigurationCitation,requestsUnavailableAction} from './task-completion';
 import {lookupResearchReceiptLinks} from './research-receipts';
 import {ownerActions} from './actions';
+import {actionHash,normalizeAction} from './actions-store';
 import {prepareActionProposal,requestsSupportedAction} from './action-preparation';
+import {prepareLinkedCalendarEvent} from './calendar-event-link';
+import {findExistingCalendarEvent} from './calendar-existing';
+import {actionIntentFor,findActionContinuation} from './action-continuation';
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
 import {resolveDirectSourceEvidence} from './direct-source-identity';
 import {configurationEvidence,selectAssociatedRepositories} from './evidence-adequacy';
@@ -46,10 +50,119 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  if(typeof message!=='string'||(!message.trim()&&!attachments.length)||message.length>12000)throw new HttpError(400,'Write a message of up to 12,000 characters.');
  validateChatAttachments(attachments.map(a=>({name:a.name,type:a.mimeType,size:a.size})));
  for(const attachment of attachments){if(attachment.bytes.byteLength!==attachment.size)throw new HttpError(400,'Attachment size did not match its content.');validateChatAttachmentBytes(attachment.mimeType,attachment.bytes);}
- if(!runtime().OPENAI_API_KEY)throw new HttpError(503,'The OpenAI connection needs an API key.');
  const chats=conversationStore(db());
  const conversation=await latency.measure('conversation',()=>conversationId?chats.get(owner,conversationId):chats.defaultConversation(owner));
  if(!conversation)throw new HttpError(404,'Conversation not found.');
+ const earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,16));
+ const priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
+ const continuation=findActionContinuation(priorTurns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt})),message);
+ const humanAction= requestsSupportedAction(message);
+ const activeContinuation=humanAction?null:continuation;
+ const actionAnchor=humanAction?message:activeContinuation?.request;
+ const isCalendarFlow=!!actionAnchor&&/\b(?:calendar|event|meeting|appointment)\b/i.test(actionAnchor);
+ const linkedRequest=actionAnchor?`${actionAnchor}${actionAnchor.includes(message.trim())?'':'\n'+message}`.slice(0,12000):'';
+ const deterministicCalendar=(sourceIds===undefined&&attachments.length===0&&isCalendarFlow&&(humanAction||continuation?.kind==='check'||continuation?.kind==='clarification'||continuation?.kind==='status'));
+ if(deterministicCalendar){
+  const route={...selectRoute(message,false),model:'deterministic'};
+  reportStage(options.onStage,enteredStages,'gather_context');
+  const sourceRefs=[...new Map((activeContinuation?.sourceTurn.sourceRevisions||[]).map(ref=>[ref.id,ref])).values()];
+  const [sourceRows,memoryRows,wikiRows]=await Promise.all([Promise.all(sourceRefs.map(ref=>get(owner,'source',ref.id))),Promise.all((activeContinuation?.sourceTurn.memoryIds||[]).map(id=>get(owner,'memory',id))),Promise.all((activeContinuation?.sourceTurn.wikiIds||[]).map(id=>get(owner,'wiki-page',id)))]);
+  if(sourceRows.some((source,index)=>!source||!isSourceEligible(source)||(source.revision||source.syncedAt||source.updatedAt)!==sourceRefs[index].revision))throw new HttpError(409,'The source linked to this action changed or access was revoked. Ask again using the current source.');
+  if(memoryRows.some(row=>!row)||wikiRows.some(row=>!row))throw new HttpError(409,'Memory or wiki context linked to this action was removed. Ask again using current context.');
+  const validRefs=sourceRows.flatMap((source,index)=>source&&isSourceEligible(source)&&(source.revision||source.syncedAt||source.updatedAt)===sourceRefs[index].revision?[{id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}]:[]);
+  const memoryIds=memoryRows.flatMap((row,index)=>row?[activeContinuation!.sourceTurn.memoryIds![index]]:[]);
+  const wikiIds=wikiRows.flatMap((row,index)=>row?[activeContinuation!.sourceTurn.wikiIds![index]]:[]);
+  const attachmentIds=[...new Set(activeContinuation?.sourceTurn.attachmentIds||[])];
+  const memoryRevisions=memoryRows.flatMap(row=>row?[{id:row.id,updatedAt:row.updatedAt}]:[]);
+  const wikiRevisions=wikiRows.flatMap(row=>row?[{id:row.id,updatedAt:row.updatedAt}]:[]);
+  const captureExpiresAt=Date.now()+15*60*1000;
+  const taskCapture=await put(owner,'task-capture',{conversationId:conversation.id,sourceIds:validRefs.map(ref=>ref.id),sourceRevisions:validRefs,memoryIds,wikiIds,attachmentIds,unscopedContext:activeContinuation?.sourceTurn.unscopedContext===true,expiresAt:captureExpiresAt,selectedSourceIds:null});
+  let directConnectionGuard:import('./conversations').GoogleConnectionGuard|undefined;
+  const makeReply=(summary:string,followUp:string|null=null,sources:AssistantReply['sources']=[]):AssistantReply=>({summary,sections:[],sources,followUp});
+  const complete=(status:'approval_required'|'needs_input'|'evidence_ready'|'incomplete',detail:string,checkId='external_action_receipt')=>({status,checks:[{id:checkId,status:status==='evidence_ready'?'satisfied' as const:'missing' as const,detail}],limitations:status==='evidence_ready'?[]:[detail]});
+  const saveDirect=async(reply:AssistantReply,intentStatus:'needs_input'|'drafted'|'status'|'checked',actionIds:string[]=[],completionStatus:'approval_required'|'needs_input'|'evidence_ready'|'incomplete'='needs_input',checkId='external_action_receipt')=>{
+   const intent=actionIntentFor(actionAnchor!,intentStatus,actionIds[0],activeContinuation?.sourceTurn.id);
+   const detail=completionStatus==='approval_required'?'A draft exists and needs owner approval. No external change has occurred.':completionStatus==='evidence_ready'?'The calendar was checked and a matching event is already present.':'The linked event has not been prepared or executed.';
+   const completion=complete(completionStatus,detail,checkId);
+   const saved=await chats.append(owner,conversation.id,message,reply,{actionIds,actionIntent:intent,model:route.model,web:false,sourceIds:validRefs.map(ref=>ref.id),sourceRevisions:validRefs,memoryIds,wikiIds,memoryRevisions,wikiRevisions,attachmentIds,unscopedContext:activeContinuation?.sourceTurn.unscopedContext===true,taskCaptureId:taskCapture.id,completion},[],directConnectionGuard);
+   if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
+   const outcome=learningStore(db()).recordSystemOutcome(owner,{objective:actionAnchor!.slice(0,500),conversationId:conversation.id,sourceIds:validRefs.map(ref=>ref.id),memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:validRefs,result:'answered',completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:null,inputChars:actionAnchor!.length+message.length,attachmentBytes:0,attachmentIds,droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}).catch(()=>undefined);
+   if(options.waitUntil){try{options.waitUntil(outcome);}catch{await outcome;}}else await outcome;
+   completed=true;
+   return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:0,documentCount:0,documentChars:0}};
+  };
+  if(activeContinuation?.kind==='status'){
+   const actions=await ownerActions().list(owner);
+   const relevant=actions.filter(item=>item.conversationId===conversation.id&&item.payload.kind==='calendar'&&item.createdAt>=(continuation.sourceTurn.createdAt||0));
+   const action=activeContinuation.actionId?relevant.find(item=>item.id===activeContinuation.actionId):relevant[0];
+   if(action?.status==='succeeded'&&action.receipt?.verified)return await saveDirect(makeReply(`Yes. The calendar provider verified the event was added. Receipt: ${action.receipt.url}`),'status',[action.id],'evidence_ready');
+   if(action&&['draft','approved'].includes(action.status))return await saveDirect(makeReply(`No. The event is only a ${action.status==='draft'?'draft':'approved action'} and still needs execution in Action review. Nothing has been added to your calendar.`),'status',[action.id],'approval_required');
+   if(action&&['executing','unknown'].includes(action.status))return await saveDirect(makeReply('I can’t confirm the outcome yet. The action is awaiting a verified provider receipt; it will not be sent again automatically.'),'status',[action.id],'needs_input');
+   if(action)return await saveDirect(makeReply(`No. The saved action status is ${action.status}; there is no verified success receipt.`),'status',[action.id],'needs_input');
+   let prepared:Awaited<ReturnType<typeof prepareLinkedCalendarEvent>>;
+   try{prepared=await prepareLinkedCalendarEvent(linkedRequest);}catch{prepared=null;}
+   if(prepared?.payload?.kind==='calendar'){
+    try{
+     const existing=await findExistingCalendarEvent(owner,prepared.payload,{onConnectionGuard:guard=>{directConnectionGuard=guard;}});
+     if(existing){
+      const linkPresent=!!prepared.payload.description&&existing.description.includes(prepared.payload.description);
+      const summary=linkPresent?'Google Calendar already has this event, and its description contains the requested Eventbrite link. No Oron action was recorded.':existing.eventType==='fromGmail'?'Google Calendar already has this event imported from Gmail. Its description cannot be edited through Google Calendar. The Eventbrite link remains in this conversation, and no duplicate action was created.':'Google Calendar already has this event, but its description does not contain the requested Eventbrite link. No duplicate action was created.';
+      const reply=makeReply(summary,null,[{title:'Existing calendar event',url:existing.url}]);if(!linkPresent)reply.sources.push({title:'Requested Eventbrite event',url:prepared.payload.description});
+      return await saveDirect(reply,'status',[],linkPresent?'evidence_ready':existing.eventType==='fromGmail'?'incomplete':'needs_input','existing_calendar_event');
+     }
+     return await saveDirect(makeReply('There is no saved Oron action or matching event in Google Calendar. Oron has not added the event.'),'status',[],'needs_input','existing_calendar_event');
+    }catch{return await saveDirect(makeReply('I could not verify the calendar status, so I cannot say whether the event is present. No action was sent.'),'status',[],'needs_input','existing_calendar_event');}
+   }
+   return await saveDirect(makeReply('There is no saved calendar action or verified execution receipt in this conversation. Oron has not added the event.',prepared?.clarification||'Please share the public Eventbrite link so I can check the calendar.'),'status',[],'needs_input');
+  }
+  if(activeContinuation?.kind==='check'&&activeContinuation.actionId){
+   const existingAction=await ownerActions().get(owner,activeContinuation.actionId);
+   if(existingAction.conversationId===conversation.id&&existingAction.payload.kind==='calendar'){
+    if(['draft','approved'].includes(existingAction.status))return await saveDirect(makeReply(`This event already has a saved ${existingAction.status==='draft'?'draft':'approved action'} in Action review. I did not create another draft or execute it.`),'checked',[existingAction.id],'approval_required');
+    if(existingAction.status==='succeeded'&&existingAction.receipt?.verified)return await saveDirect(makeReply(`The calendar provider receipt verifies this event was added: ${existingAction.receipt.url}`),'checked',[existingAction.id],'evidence_ready');
+    if(['executing','unknown'].includes(existingAction.status))return await saveDirect(makeReply('The event action has no verified result yet. I did not send it again.'),'checked',[existingAction.id],'needs_input');
+    return await saveDirect(makeReply(`The saved calendar action is ${existingAction.status}; no verified success receipt exists.`),'checked',[existingAction.id],'needs_input');
+   }
+  }
+  const prepared=await prepareLinkedCalendarEvent(linkedRequest);
+  if(prepared){
+   if(prepared.payload){
+    if(prepared.payload.kind==='calendar'){
+     let existing:Awaited<ReturnType<typeof findExistingCalendarEvent>>;
+     try{existing=await findExistingCalendarEvent(owner,prepared.payload,{onConnectionGuard:guard=>{directConnectionGuard=guard;}});}catch{
+      const detail='I could not verify whether this exact event is already on your calendar, so I did not create a duplicate draft.';
+      return await saveDirect(makeReply(detail),'needs_input',[],'needs_input','existing_calendar_event');
+     }
+     if(existing){
+      const linkPresent=!!prepared.payload.description&&existing.description.includes(prepared.payload.description);
+      const summary=linkPresent?'Google Calendar already has this event, and its description contains the requested Eventbrite link. Oron did not add the event.':existing.eventType==='fromGmail'?'Google Calendar already has this event imported from Gmail. Its description cannot be edited through Google Calendar, so I did not create a duplicate or claim the link was added. The Eventbrite link is retained here.':'Google Calendar already has this event, but its description does not contain the requested Eventbrite link. I did not create a duplicate.';
+      const reply=makeReply(summary,null,[{title:'Existing calendar event',url:existing.url}]);
+      if(!linkPresent)reply.sources.push({title:'Requested Eventbrite event',url:prepared.payload.description});
+      return await saveDirect(reply,'checked',[],linkPresent?'evidence_ready':existing.eventType==='fromGmail'?'incomplete':'needs_input','existing_calendar_event');
+     }
+    }
+    const normalizedPayload=normalizeAction(prepared.payload);
+    const samePayloadActions=(await ownerActions().list(owner)).filter(item=>item.conversationId===conversation.id&&JSON.stringify(item.payload)===JSON.stringify(normalizedPayload));
+    const cancelledGeneration=samePayloadActions.filter(item=>item.status==='cancelled').length;
+    const idempotencyKey='linked-calendar:'+await actionHash(normalizedPayload)+':'+cancelledGeneration;
+    const action=await ownerActions().create(owner,prepared.payload,{conversationId:conversation.id,sourceRevisions:validRefs,memoryRevisions,wikiRevisions,idempotencyKey});
+    const link= new URL('/?action='+encodeURIComponent(action.id)+'#drafts',runtime().SITE_ORIGIN).href;
+    if(action.status==='draft')return await saveDirect(makeReply('The event is drafted for review. No change has been made to your calendar.',null,[{title:'Review calendar draft',url:link}]),'drafted',[action.id],'approval_required');
+    if(action.status==='approved')return await saveDirect(makeReply('This event already has an approved action in Action review, but no execution receipt confirms that it was added. I did not create another draft or execute it.',null,[{title:'Review approved action',url:link}]),'status',[action.id],'approval_required');
+    if(action.status==='executing'||action.status==='unknown')return await saveDirect(makeReply('This event action has no verified result yet. I did not send it again.',null,[{title:'Review action status',url:link}]),'status',[action.id],'needs_input');
+    if(action.status==='succeeded'&&action.receipt?.verified)return await saveDirect(makeReply(`The calendar provider receipt verifies this event was added: ${action.receipt.url}`,null,[{title:'Verified calendar event',url:action.receipt.url}]),'status',[action.id],'evidence_ready');
+    return await saveDirect(makeReply(`The existing event action is ${action.status}; no verified success receipt exists. I did not create a second action.`,null,[{title:'Review action status',url:link}]),'status',[action.id],'needs_input');
+   }
+   const detail=prepared.clarification||'I could not verify enough event details from the linked page.';
+   const reply=makeReply('I need one detail before I can prepare this calendar draft. Nothing has been added.',detail);
+   return await saveDirect(reply,'needs_input',[], 'needs_input');
+  }
+  if(activeContinuation){
+   const detail='I could not find an Eventbrite link in this conversation, so no calendar draft exists and nothing was added.';
+   return await saveDirect(makeReply(detail,'Please share the public Eventbrite event link.'),'needs_input',[],'needs_input');
+  }
+ }
+ if(!runtime().OPENAI_API_KEY)throw new HttpError(503,'The OpenAI connection needs an API key.');
  const retrieveKnowledge=shouldRetrieveKnowledge(message,{sourceIds,hasAttachments:attachments.length>0});
  const directRequest=sourceIds===undefined&&!attachments.length?directSourceRequest(message):null;
  reportStage(options.onStage,enteredStages,'gather_context');
@@ -217,9 +330,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  let actionIds:string[]=[];
  let actionClarification:string|null=null;
  let readOnlyActionCandidate=false;
- if(requestsSupportedAction(message)){
+ const effectiveActionRequest=humanAction?message:activeContinuation?.kind==='clarification'?`Original human request: ${activeContinuation.request}\nCurrent human clarification: ${message}`:null;
+ if(effectiveActionRequest){
   try{
-   const proposal=await prepareActionProposal(message,{sources:context,notionTargets:sources.filter(s=>s.provider==='notion'&&isSourceEligible(s)).map(s=>({title:s.title,pageId:s.pageId})),memories:memoryContext.map(x=>({title:x.record.title,content:x.content})),wiki:wikiContext.map(x=>({title:x.record.title,content:x.content}))},history.map(x=>({role:x.role,content:x.content})),route.model);
+   const proposal=await prepareActionProposal(effectiveActionRequest,{sources:context,notionTargets:sources.filter(s=>s.provider==='notion'&&isSourceEligible(s)).map(s=>({title:s.title,pageId:s.pageId})),memories:memoryContext.map(x=>({title:x.record.title,content:x.content})),wiki:wikiContext.map(x=>({title:x.record.title,content:x.content}))},history.map(x=>({role:x.role,content:x.content})),route.model);
    if(proposal.payload){
     const action=await ownerActions().create(owner,proposal.payload,{conversationId:conversation.id,sourceRevisions,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),wikiRevisions:latestWiki.filter(Boolean).map(p=>({id:p!.id,updatedAt:p!.updatedAt}))});
     actionIds=[action.id];
@@ -233,7 +347,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const citedMessageIds=citedGmailMessageIds(reply);
  const gmailMessageIds=gmailSearch.documents.filter(d=>!citedMessageIds.length||citedMessageIds.includes(d.id.replace(/^gmail:/,''))).map(d=>d.id.replace(/^gmail:/,'')).slice(0,8);
  const researchResourceUrls=readResearchResourceUrls(linkedEvidence?.pages||[]);
- const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{actionIds,model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,wikiIds,attachmentIds,unscopedContext,taskCaptureId:taskCapture.id,completion,usage:result.usage||null},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)));
+ const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{actionIds,...(actionIds.length?{actionIntent:actionIntentFor(actionAnchor||message,'drafted',actionIds[0])}:actionClarification?{actionIntent:actionIntentFor(actionAnchor||message,'needs_input')}:{}),model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,wikiIds,attachmentIds,unscopedContext,taskCaptureId:taskCapture.id,completion,usage:result.usage||null},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)));
  if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
  const outcome=latency.measure('outcome',()=>outcomes.recordSystemOutcome(owner,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds:contextSourceIds,memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:sourceIds??null,sourceRevisions,result:'answered',completion,exploration,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:result.usage||null,inputChars:bounded.inputChars,attachmentBytes,attachmentIds,droppedContext:bounded.dropped,latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}).catch(()=>undefined)); // Forgotten context cannot recreate an outcome after a successful append.
  // Only diagnostics/learning run in the Worker lifetime extension. The answer,

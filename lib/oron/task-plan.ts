@@ -93,6 +93,23 @@ function isReferentialFollowup(message: string): boolean {
   return reference && !hasNewSourceScope;
 }
 
+function hasMailboxScope(message: string): boolean {
+  return /\b(?:email|emails|mail|gmail|inbox|message)\b/i.test(message);
+}
+
+function findInheritedMailboxTurn(priorUserTurns: readonly TaskTurn[]): TaskTurn | undefined {
+  // Walk the active user-task chain backwards. A self-contained request starts
+  // a new task, while a referential follow-up can continue toward its source.
+  // In particular, an unrelated calendar/Notion/Drive request must prevent an
+  // older mailbox task from being selected just because it mentioned email.
+  for (const turn of [...priorUserTurns].reverse()) {
+    const content = clean(turn.content);
+    if (hasMailboxScope(content)) return turn;
+    if (!isReferentialFollowup(content)) return undefined;
+  }
+  return undefined;
+}
+
 function extractTerms(text: string): string[] {
   return unique(text.toLowerCase().match(/[a-z0-9][a-z0-9'-]*/g) ?? [])
     .filter((term) => term.length > 1 && !STOP_WORDS.has(term));
@@ -137,14 +154,15 @@ export function resolveTaskPlan(input: TaskPlanInput): TaskPlan {
   const correctedLatest = stripContradictedLabels(latest, corrections);
   const sourceSwitch = hasExplicitSourceSwitch(latest, corrections);
   const referential = isReferentialFollowup(latest) || (corrections.length > 0 && /\bthe\s+[\w-]+(?:\s+[\w-]+){0,3}\s+one\b/i.test(latest));
-  // A follow-up belongs to the closest preceding user task that explicitly
-  // established a mailbox scope. Do not pool old unrelated chat topics.
+  // A follow-up belongs to the mailbox task at the end of the active user-task
+  // chain. Stop at a self-contained intervening request instead of reaching
+  // across an unrelated topic boundary.
   const inheritedTurn = !sourceSwitch && referential
-    ? [...priorUserTurns].reverse().find((turn) => /\b(?:email|emails|mail|gmail|inbox|message)\b/i.test(turn.content))
+    ? findInheritedMailboxTurn(priorUserTurns)
     : undefined;
   const inheritedText = inheritedTurn ? clean(inheritedTurn.content) : '';
   const combinedText = `${inheritedText} ${correctedLatest}`.trim();
-  const hasGmailScope = /\b(?:email|emails|mail|gmail|inbox|message)\b/i.test(combinedText);
+  const hasGmailScope = hasMailboxScope(combinedText);
   const inheritedGmailScope = Boolean(inheritedTurn) && hasGmailScope;
   const explicitOtherScope = /^\s*from\s+my\s+(?:notion|(?:google\s+)?drive)\b/i.test(latest);
   const explicitGmailScope = explicitOtherScope

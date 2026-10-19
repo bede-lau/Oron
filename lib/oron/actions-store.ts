@@ -58,11 +58,26 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!result.meta.changes)throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');return record({...old,data:JSON.stringify(data),updated_at:updated});
  }
  function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
- async function create(owner:string,payload:unknown,context:Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>={}){
-  const data={payload:normalizeAction(payload),status:'draft',revision:1,...context,sourceIds:context.sourceRevisions?.map(x=>x.id)||[],memoryIds:context.memoryRevisions?.map(x=>x.id)||[],wikiIds:context.wikiRevisions?.map(x=>x.id)||[]},id=crypto.randomUUID(),t=now();
+ async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string})={}){
+  const {idempotencyKey,...recordContext}=context;
+  const key=idempotencyKey===undefined?undefined:text(idempotencyKey,'an action idempotency key',200);
+  if(key!==undefined&&!recordContext.conversationId)throw new ActionError(400,'A conversation ID is required for keyed action creation.');
+  const normalized=normalizeAction(payload),data={payload:normalized,status:'draft',revision:1,...recordContext,sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
   const refs=[...(data.sourceIds||[]).map(id=>({kind:'source',id})),...(data.memoryIds||[]).map(id=>({kind:'memory',id})),...(data.wikiIds||[]).map(id=>({kind:'wiki-page',id})),...(typeof data.conversationId==='string'?[{kind:'conversation',id:data.conversationId}]:[])];
   const forgetGuard=forgottenContextGuard(owner,refs),sourceGuard=sourceContextGuard(owner,refs,t);
-  const created=await database.prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}`).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings).run();if(!created.meta.changes)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
+  const insertSql=`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}${key===undefined?'':' ON CONFLICT(id) DO NOTHING'}`;
+  const created=await database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings).run();
+  if(created.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
+  if(key===undefined)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
+  const existing=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
+  if(!existing)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
+  const saved=record(existing);
+  if(saved.conversationId!==recordContext.conversationId||JSON.stringify(saved.payload)!==JSON.stringify(normalized)||JSON.stringify(saved.sourceRevisions||[])!==JSON.stringify(recordContext.sourceRevisions||[])||JSON.stringify(saved.memoryRevisions||[])!==JSON.stringify(recordContext.memoryRevisions||[])||JSON.stringify(saved.wikiRevisions||[])!==JSON.stringify(recordContext.wikiRevisions||[]))throw new ActionError(409,'This deduplicated action key belongs to a different request.');
+  if(saved.status==='cancelled')throw new ActionError(409,'This action was cancelled. Prepare a new action draft.');
+  const existingRefs=contextReferences(saved),existingForgetGuard=forgottenContextGuard(owner,existingRefs),existingSourceGuard=sourceContextGuard(owner,existingRefs,now());
+  const validated=await database.prepare(`SELECT * FROM records WHERE owner=? AND kind='action' AND id=? ${provenanceGuard} ${existingForgetGuard.sql} ${existingSourceGuard.sql}`).bind(owner,id,...guards(saved,owner),...existingForgetGuard.bindings,...existingSourceGuard.bindings).first<Row>();
+  if(!validated)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
+  return record(validated);
  }
  async function get(owner:string,id:string){return record(await row(owner,id));}
  async function list(owner:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' ORDER BY updated_at DESC LIMIT 100").bind(owner).all<Row>();return (r.results||[]).map(record);}

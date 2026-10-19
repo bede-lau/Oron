@@ -75,6 +75,55 @@ test("actions require a current exact approval and enforce owner isolation", asy
   assert.equal(sends, 0);
 });
 
+test("concurrent keyed creates for the same conversation and payload reuse one draft", async t => {
+  const { database, sqlite } = fixture(t);
+  sqlite.prepare("INSERT INTO records VALUES (?,?,?,?,?,?)").run("conversation-1", "owner", "conversation", "{}", 1, 1);
+  const store = actionsStore(database, dependencies());
+  const context = { conversationId: "conversation-1", idempotencyKey: "a".repeat(64) };
+  const [first, retry] = await Promise.all([
+    store.create("owner", email, context),
+    store.create("owner", email, context),
+  ]);
+
+  assert.equal(first.id, retry.id);
+  assert.equal(first.status, "draft");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='action'").get().count, 1);
+  assert.equal((await store.list("owner")).length, 1);
+  assert.equal(first.id.includes(context.idempotencyKey), false);
+});
+
+test("different idempotency keys and unkeyed manual creates remain distinct", async t => {
+  const { database, sqlite } = fixture(t);
+  sqlite.prepare("INSERT INTO records VALUES (?,?,?,?,?,?)").run("conversation-1", "owner", "conversation", "{}", 1, 1);
+  const store = actionsStore(database, dependencies());
+  const first = await store.create("owner", email, { conversationId: "conversation-1", idempotencyKey: "key-one" });
+  const second = await store.create("owner", email, { conversationId: "conversation-1", idempotencyKey: "key-two" });
+  const manualOne = await store.create("owner", email, { conversationId: "conversation-1" });
+  const manualTwo = await store.create("owner", email, { conversationId: "conversation-1" });
+
+  assert.equal(new Set([first.id, second.id, manualOne.id, manualTwo.id]).size, 4);
+  assert.equal((await store.list("owner")).length, 4);
+  assert.equal("idempotencyKey" in manualOne, false);
+});
+
+test("keyed retries recheck provenance and never recreate a cancelled action", async t => {
+  const { database, insert, sqlite } = fixture(t);
+  sqlite.prepare("INSERT INTO records VALUES (?,?,?,?,?,?)").run("conversation-1", "owner", "conversation", "{}", 1, 1);
+  insert("source", "source", { status: "ready", accessStatus: "available", revision: 1 });
+  const store = actionsStore(database, dependencies());
+  const context = { conversationId: "conversation-1", idempotencyKey: "same-key", sourceRevisions: [{ id: "source", revision: 1 }] };
+  const draft = await store.create("owner", email, context);
+  sqlite.prepare("UPDATE records SET data=json_set(data, '$.status', 'revoked') WHERE kind='source' AND id='source'").run();
+
+  await assert.rejects(store.create("owner", email, context), /source context changed|fresh action draft/i);
+  await store.cancel("owner", draft.id);
+  // Even if the source is restored, a retry cannot turn the cancelled record
+  // back into an actionable draft.
+  sqlite.prepare("UPDATE records SET data=json_set(data, '$.status', 'ready', '$.accessStatus', 'available') WHERE kind='source' AND id='source'").run();
+  await assert.rejects(store.create("owner", email, context), /cancelled/i);
+  assert.equal((await store.get("owner", draft.id)).status, "cancelled");
+});
+
 test("editing or tampering with an approved action invalidates the approval", async t => {
   const { database, sqlite } = fixture(t);
   let sends = 0;

@@ -28,6 +28,7 @@ registerHooks({
 
 const {ask,draftForm}=await import('../lib/oron/agent.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
+const {ownerActions}=await import('../lib/oron/actions.ts');
 const {seal}=await import('../lib/oron/store.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
@@ -683,4 +684,165 @@ test('PA-33 an entirely omitted named document reports the input limit, never ab
  insert('conversation','conversation',{title:'Budget omission',messageCount:0});
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');assert.deepEqual(JSON.parse(body.input[0].content).sources,[]);return model({...emptyReply,summary:'The deadline is not specified.',sources:[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]});}) as typeof fetch;
  const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/exceeds.*input limit/);assert.doesNotMatch(result.reply.summary,/not specified/);assert.deepEqual(result.reply.sources,[]);
+});
+
+test('PA-34 linked Eventbrite follow-up creates one unapproved draft without any OpenAI request, and status reads that draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});
+ delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('acceptance-calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('gmail','source',{provider:'gmail',title:'Event invitation',status:'ready',accessStatus:'available',revision:1,content:'Event details'});
+ insert('conversation','conversation',{title:'Event digest',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00',eventStatus:'https://schema.org/EventScheduled',eventAttendanceMode:'https://schema.org/OfflineEventAttendanceMode',location:{name:'London'}})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`,sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}],gmailMessageIds:['mail-1']});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'The page has a scheduled event.'}),sourceIds:['gmail'],sourceRevisions:[{id:'gmail',revision:1}],gmailMessageIds:['mail-1']});
+ const outbound:string[]=[];
+ globalThis.fetch=(async(url,init)=>{const target=new URL(String(url));outbound.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called for linked Eventbrite preparation or action status');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events')){assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer acceptance-calendar-token');return Response.json({items:[]});}throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const prepared=await ask('owner','Can you check it?',false,undefined,'conversation');
+ assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);assert.ok(outbound.includes(eventUrl));assert.ok(outbound.some(url=>url.includes('www.googleapis.com/calendar/v3/calendars/primary/events')));
+ assert.equal(prepared.completion.status,'approval_required');assert.match(prepared.reply.summary,/drafted for review/i);assert.doesNotMatch(prepared.reply.summary,/added to your calendar/i);
+ const actionRows=sqlite.prepare("SELECT data FROM records WHERE kind='action'").all() as {data:string}[];assert.equal(actionRows.length,1);
+ const action=JSON.parse(actionRows[0].data);assert.equal(action.status,'draft');assert.equal(action.payload.title,'Example Public Event');assert.equal(action.payload.description,eventUrl);
+ const repeatedCheck=await ask('owner','Can you not check it?',false,undefined,'conversation');assert.match(repeatedCheck.reply.summary,/already has a saved draft/i);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
+ const status=await ask('owner','Have you added it?',false,undefined,'conversation');
+ assert.equal(status.completion.status,'approval_required');assert.match(status.reply.summary,/only a draft/i);assert.match(status.reply.summary,/Nothing has been added/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1,'status follow-up must not create a second action');assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action' AND json_extract(data,'$.status')='succeeded'").get()?.count,0,'no success receipt exists');
+});
+
+test('PA-35 an exact existing calendar event with the ticket link is reported without a duplicate draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('existing-calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Existing event',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found this Eventbrite event.'})});
+ const calls:string[]=[];
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));calls.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[{id:'existing-event-1',summary:'Example Public Event',start:{dateTime:'2026-11-25T10:00:00Z'},end:{dateTime:'2026-11-25T14:30:00Z'},description:'Invitation\n'+eventUrl,htmlLink:'https://calendar.google.com/calendar/u/0/r/eventedit/existing-event-1'}]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const result=await ask('owner','Can you check it?',false,undefined,'conversation');
+ assert.match(result.reply.summary,/already has this event/i);assert.match(result.reply.summary,/Oron did not add/i);assert.equal(result.completion.status,'evidence_ready');assert.equal(result.completion.checks[0].id,'existing_calendar_event');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);assert.equal(calls.filter(url=>url.includes('api.openai.com')).length,0);
+});
+
+test('PA-37 an imported Gmail event without the requested link is reported honestly and not duplicated',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('gmail-import-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Imported event',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found the event.'})});
+ const calls:string[]=[];
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));calls.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[{id:'gmail-imported-event',eventType:'fromGmail',summary:'Example Public Event',start:{dateTime:'2026-11-25T10:00:00Z'},end:{dateTime:'2026-11-25T14:30:00Z'},description:'Imported from an invitation',htmlLink:'https://calendar.google.com/calendar/u/0/r/eventedit/gmail-imported-event'}]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const result=await ask('owner','Can you check it?',false,undefined,'conversation');
+ assert.match(result.reply.summary,/imported from Gmail/i);assert.match(result.reply.summary,/cannot be edited/i);assert.match(result.reply.summary,/retained here/i);
+ assert.equal(result.completion.status,'incomplete');assert.equal(result.completion.checks[0].id,'existing_calendar_event');
+ assert.equal(result.reply.sources[0].url,'https://calendar.google.com/calendar/u/0/r/eventedit/gmail-imported-event');assert.equal(result.reply.sources[1].url,eventUrl);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);assert.equal(calls.filter(url=>url.includes('api.openai.com')).length,0);
+});
+
+test('PA-38 calendar connection disconnect between read and append blocks the status reply',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('race-calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Connection race',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found the event.'})});
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[{id:'existing-event',summary:'Example Public Event',start:{dateTime:'2026-11-25T10:00:00Z'},end:{dateTime:'2026-11-25T14:30:00Z'},description:eventUrl,htmlLink:'https://calendar.google.com/calendar/u/0/r/eventedit/existing-event'}]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const database=environment.DB as {batch:(statements:Statement[])=>Promise<unknown[]>};const originalBatch=database.batch;
+ database.batch=async statements=>{sqlite.prepare("DELETE FROM keys WHERE key='settings:owner'").run();return originalBatch(statements);};
+ await assert.rejects(ask('owner','Have you added it?',false,undefined,'conversation'),/source context changed|Google connection changed/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2,'no status reply is saved against a disconnected account');
+});
+
+test('PA-39 disconnect after a negative event lookup also blocks the status reply',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('negative-race-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Negative lookup race',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found the event.'})});
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const database=environment.DB as {batch:(statements:Statement[])=>Promise<unknown[]>};const originalBatch=database.batch;
+ database.batch=async statements=>{sqlite.prepare("DELETE FROM keys WHERE key='settings:owner'").run();return originalBatch(statements);};
+ await assert.rejects(ask('owner','Have you added it?',false,undefined,'conversation'),/source context changed/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2,'no unverified negative status is saved after disconnect');
+});
+
+test('PA-40 forgetting memory context during a calendar status read blocks its reply',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('memory-race-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Memory race',messageCount:2});insert('anchored-memory','memory',{title:'Calendar preference',content:'Use the primary calendar.'});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this event link to my calendar: ${eventUrl}`,memoryIds:['anchored-memory']});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'I found the event.'})});
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const database=environment.DB as {batch:(statements:Statement[])=>Promise<unknown[]>};const originalBatch=database.batch;
+ database.batch=async statements=>{sqlite.prepare("DELETE FROM records WHERE id='anchored-memory' AND kind='memory'").run();return originalBatch(statements);};
+ await assert.rejects(ask('owner','Have you added it?',false,undefined,'conversation'),/source context changed/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2,'the reply cannot use a memory that was removed during the read');
+});
+
+test('PA-41 a returned approved idempotent action is reported as approved, not as a draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('approved-idempotent-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Approved idempotent event',messageCount:0});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const request=`Add this event link to my calendar: ${eventUrl}`;
+ const first=await ask('owner',request,false,undefined,'conversation');assert.equal(first.completion.status,'approval_required');
+ const created=sqlite.prepare("SELECT id,data FROM records WHERE kind='action'").get() as {id:string;data:string};
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','approved') WHERE id=? AND kind='action'").run(created.id);
+ const repeated=await ask('owner',request,false,undefined,'conversation');
+ assert.match(repeated.reply.summary,/already has an approved action/i);assert.doesNotMatch(repeated.reply.summary,/drafted for review/i);assert.equal(repeated.completion.status,'approval_required');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
+});
+
+test('PA-42 an explicit new request after cancellation gets a fresh idempotency generation',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('cancelled-idempotent-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Cancelled event retry',messageCount:0});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',endDate:'2026-11-25T14:30:00+00:00'})+'</script>';
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const request=`Add this event link to my calendar: ${eventUrl}`;
+ const first=await ask('owner',request,false,undefined,'conversation');const oldAction=sqlite.prepare("SELECT id FROM records WHERE kind='action'").get() as {id:string};
+ assert.equal((await ownerActions().cancel('owner',oldAction.id)).status,'cancelled');
+ const retried=await ask('owner',request,false,undefined,'conversation');
+ assert.equal(retried.completion.status,'approval_required');assert.match(retried.reply.summary,/drafted for review/i);
+ const actions=sqlite.prepare("SELECT id,data FROM records WHERE kind='action' ORDER BY created_at").all() as {id:string;data:string}[];
+ assert.equal(actions.length,2);assert.notEqual(actions[0].id,actions[1].id);assert.equal(JSON.parse(actions[0].data).status,'cancelled');assert.equal(JSON.parse(actions[1].data).status,'draft');
+ assert.equal(first.actionIds[0],actions[0].id);
+});
+
+test('PA-36 a human time clarification resumes deterministic preparation from needs-input without a model call',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ const priorApiKey=environment.OPENAI_API_KEY;t.after(()=>{environment.OPENAI_API_KEY=priorApiKey;});delete environment.OPENAI_API_KEY;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('clarification-calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Event clarification',messageCount:2});
+ const eventUrl='https://www.eventbrite.co.uk/e/example-event-tickets-123456789';
+ const eventHtml='<script type="application/ld+json">'+JSON.stringify({'@context':'https://schema.org','@type':'Event',name:'Example Public Event',startDate:'2026-11-25T10:00:00+00:00',eventSchedule:{'@type':'Schedule',scheduleTimezone:'Europe/London'}})+'</script>';
+ insert('old-user','message',{conversationId:'conversation',role:'user',content:`Add this Eventbrite event link to my calendar: ${eventUrl}`});
+ insert('old-assistant','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'Here is the event.',sources:[{title:'Event',url:eventUrl}]})});
+ const calls:string[]=[];
+ globalThis.fetch=(async(url)=>{const target=new URL(String(url));calls.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events'))return Response.json({items:[]});throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const needsInput=await ask('owner',`Create a calendar event from this Eventbrite link: ${eventUrl}`,false,undefined,'conversation');
+ assert.equal(needsInput.completion.status,'needs_input');assert.ok(needsInput.reply.followUp);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ const clarified=await ask('owner','Change the end time to 3pm.',false,undefined,'conversation');
+ assert.equal(clarified.completion.status,'approval_required');assert.ok(calls.filter(url=>url===eventUrl).length>=2,'the follow-up retries the linked public read');
+ const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));assert.equal(action.payload.end,'2026-11-25T15:00:00.000Z');assert.equal(action.status,'draft');
+ assert.equal(calls.filter(url=>url.includes('api.openai.com')).length,0);
 });
