@@ -68,6 +68,7 @@ export function normalizeAction(value:unknown):ActionPayload{
 }
 export async function actionHash(value:unknown){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');}
 const provenanceGuard=`AND NOT EXISTS(SELECT 1 FROM json_each(?) ref LEFT JOIN records s ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id') WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale') OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten') OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?) OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision')) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt'))) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))`;
+const INSPECTION_WINDOW_MS=10*60_000;
 export function actionsStore(database:D1Database,deps:ActionDependencies){
  const now=deps.now||Date.now;
  async function row(owner:string,id:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();if(!r)throw new ActionError(404,'Action not found.');return r;}
@@ -215,7 +216,27 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   return Number(result?.count)||0;
  }
  async function edit(owner:string,id:string,v:unknown,payload:unknown){const old=await row(owner,id),a=record(old);revision(a,v);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action has already been attempted or cancelled.');const data=JSON.parse(old.data);delete data.approval;delete data.target;delete data.targetConnectionHash;delete data.targetInspectedAt;delete data.targetPayloadHash;return update(owner,old,{...data,payload:normalizeAction(payload),status:'draft',revision:a.revision+1});}
- async function inspect(owner:string,id:string,v:unknown){const old=await row(owner,id),a=record(old);revision(a,v);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'Verify an unattempted action draft.');const c=await bindLookupConnection(owner,a,await deps.connection(owner,a.payload));if(!c.target)throw new ActionError(409,'The destination could not be verified.');const data=JSON.parse(old.data);delete data.approval;return update(owner,old,{...data,status:'draft',target:c.target,targetConnectionHash:c.fingerprint,targetInspectedAt:now(),targetPayloadHash:await actionHash(a.payload),revision:a.revision+1},c);}
+ /**
+  * Verify the destination for review. Passive re-inspection of an unchanged draft
+  * (same payload hash, exact target, connection fingerprint, inspection still fresh)
+  * is a no-op that keeps revision, status, a still-current exact approval and the
+  * original inspection timestamp, while every CAS/lineage/source/privacy guard is
+  * still applied in the write. Anything changed, expired or missing re-verifies and
+  * invalidates as before.
+  */
+ async function inspect(owner:string,id:string,v:unknown){
+  const old=await row(owner,id),a=record(old);revision(a,v);
+  if(!['draft','approved'].includes(a.status))throw new ActionError(409,'Verify an unattempted action draft.');
+  const c=await bindLookupConnection(owner,a,await deps.connection(owner,a.payload));if(!c.target)throw new ActionError(409,'The destination could not be verified.');
+  const data=JSON.parse(old.data) as Record<string,unknown>,payloadHash=await actionHash(a.payload),at=now();
+  const sameTarget=!!a.target&&JSON.stringify(a.target)===JSON.stringify(c.target);
+  const fresh=typeof data.targetInspectedAt==='number'&&at-data.targetInspectedAt<=INSPECTION_WINDOW_MS;
+  const unchanged=sameTarget&&data.targetConnectionHash===c.fingerprint&&data.targetPayloadHash===payloadHash&&fresh;
+  const approvalCurrent=a.status==='approved'&&!!a.approval&&a.approval.expiresAt>at&&a.approval.hash===payloadHash&&a.approval.connectionHash===c.fingerprint&&(a.approval.accountId===undefined||a.approval.accountId===c.accountId)&&JSON.stringify(a.approval.target)===JSON.stringify(c.target);
+  if(unchanged&&(a.status==='draft'||approvalCurrent))return update(owner,old,data,c);
+  delete data.approval;
+  return update(owner,old,{...data,status:'draft',target:c.target,targetConnectionHash:c.fingerprint,targetInspectedAt:at,targetPayloadHash:payloadHash,revision:a.revision+1},c);
+ }
  async function approve(owner:string,id:string,v:unknown){const old=await row(owner,id),a=record(old);revision(a,v);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action can no longer be approved.');const payload=normalizeAction(a.payload),connection=await bindLookupConnection(owner,a,await deps.connection(owner,payload));if(connection.target&&(!a.target||JSON.stringify(a.target)!==JSON.stringify(connection.target)))throw new ActionError(409,'Verify and review the exact destination before approving.');return update(owner,old,{...JSON.parse(old.data),payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash:await actionHash(payload),connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);}
  async function execute(owner:string,id:string,v:unknown){
   const old=await row(owner,id),a=record(old),payload=normalizeAction(a.payload);revision(a,v);
@@ -245,7 +266,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   revision(a,v);
   if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action has already been attempted. Check its saved receipt or reconcile the outcome.');
   const payload=normalizeAction(a.payload),data=JSON.parse(old.data) as Record<string,unknown>;
-  if(!a.target||typeof data.targetInspectedAt!=='number'||now()-data.targetInspectedAt>10*60_000||data.targetPayloadHash!==await actionHash(payload))throw new ActionError(409,'Inspect this exact action again before confirming it.');
+  if(!a.target||typeof data.targetInspectedAt!=='number'||now()-data.targetInspectedAt>INSPECTION_WINDOW_MS||data.targetPayloadHash!==await actionHash(payload))throw new ActionError(409,'Inspect this exact action again before confirming it.');
   const connection=await bindLookupConnection(owner,a,await deps.connection(owner,payload));
   if(!connection.target||JSON.stringify(connection.target)!==JSON.stringify(a.target)||data.targetConnectionHash!==connection.fingerprint)throw new ActionError(409,'The verified destination or connected account changed. Review this action again.');
   let approved:ActionRecord;
