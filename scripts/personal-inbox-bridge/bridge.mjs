@@ -1,0 +1,156 @@
+#!/usr/bin/env node
+import { createInterface } from 'node:readline/promises';
+import { stdin, stdout } from 'node:process';
+import path from 'node:path';
+import { chmod, mkdir, readdir, lstat } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { LocalSpool, bindInstallationAccount, loadInstallationState, serviceRequest, validatePrivateJid, validateSiteOrigin, unwrapMessage, MAX_IMAGE_BYTES } from './core.mjs';
+import { BridgeRuntime } from './runtime.mjs';
+import { createConnectionLifecycle } from './connection.mjs';
+
+const defaultData = path.join(process.env.HOME || '.', '.oron', 'personal-inbox-whatsapp');
+
+async function secretToken() {
+  if (process.env.ORON_SERVICE_TOKEN?.trim()) return process.env.ORON_SERVICE_TOKEN.trim();
+  if (!stdin.isTTY || !stdout.isTTY) throw new Error('Set ORON_SERVICE_TOKEN or run in a terminal to enter it privately');
+  stdout.write('ORON service token (input hidden): ');
+  const rl = createInterface({ input: stdin, output: stdout, terminal: true });
+  const old = stdout.write;
+  stdout.write = function (chunk, ...args) { if (String(chunk).includes('\n')) return old.call(this, '\n', ...args); return true; };
+  try { const token = await rl.question(''); return token.trim(); }
+  finally { stdout.write = old; rl.close(); }
+}
+
+async function setupCheck() {
+  const origin = validateSiteOrigin(process.env.ORON_SITE_ORIGIN || '');
+  const token = await secretToken();
+  const dir = path.resolve(process.env.ORON_WA_DATA_DIR || defaultData);
+  await ensurePrivateDirectory(dir);
+  for (const n of await readdir(dir)) { const e = await lstat(path.join(dir, n)); if (e.isSymbolicLink()) throw new Error('Data directory contains a symlink'); }
+  return { origin, token, dir };
+}
+
+export async function ensurePrivateDirectory(directory) {
+  const absolute = path.resolve(directory);
+  const parsed = path.parse(absolute);
+  let current = parsed.root;
+  for (const part of absolute.slice(parsed.root.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    try { await mkdir(current, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const info = await lstat(current);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('State path must contain only real directories');
+  }
+  await chmod(absolute, 0o700);
+}
+
+async function secureTree(directory) {
+  const s = await lstat(directory);
+  if (s.isSymbolicLink()) throw new Error('State directory must not contain symlinks');
+  if (s.isDirectory()) {
+    await chmod(directory, 0o700);
+    for (const name of await readdir(directory)) await secureTree(path.join(directory, name));
+  } else if (s.isFile()) await chmod(directory, 0o600);
+  else throw new Error('Unsupported file in state directory');
+}
+
+async function readBoundedStream(stream, limit) {
+  const chunks = []; let size = 0;
+  try {
+    for await (const chunk of stream) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += bytes.length;
+      if (size > limit) { stream.destroy?.(); return null; }
+      chunks.push(bytes);
+    }
+  } catch { return null; }
+  return Buffer.concat(chunks, size);
+}
+
+async function run() {
+  const config = await setupCheck();
+  const spool = new LocalSpool(path.join(config.dir, 'spool'));
+  await spool.acquireLock();
+  const installation = await loadInstallationState(config.dir);
+  await ensurePrivateDirectory(path.join(config.dir, 'auth'));
+  const authStat = await lstat(path.join(config.dir, 'auth')); if (!authStat.isDirectory() || authStat.isSymbolicLink()) throw new Error('Auth path must be a real directory');
+  await secureTree(path.join(config.dir, 'auth'));
+  process.umask(0o077);
+  const [baileys, qr] = await Promise.all([
+    import('@whiskeysockets/baileys'), import('qrcode-terminal'),
+  ]);
+  const { default: makeWASocket, DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion } = baileys;
+  const qrTerminal = qr.default ?? qr;
+  const { default: pino } = await import('pino');
+  const logger = pino({ level: 'silent' });
+  const auth = await baileys.useMultiFileAuthState(path.join(config.dir, 'auth'));
+  let sock;
+  let closing = false;
+  let lifecycle;
+  const req = (endpoint, body) => serviceRequest({ origin: config.origin, token: config.token, endpoint, body });
+  const runtime = new BridgeRuntime({ spool, request: req, sendMessage: (...args) => sock.sendMessage(...args), sessionId: installation.sessionId });
+  const imageFor = async (m) => {
+    let image;
+    const message = unwrapMessage(m.message).imageMessage;
+    if (message && ['image/jpeg', 'image/png', 'image/webp'].includes(String(message.mimetype).toLowerCase()) && Number(message.fileLength) <= MAX_IMAGE_BYTES) {
+      try {
+        const stream = await downloadMediaMessage(m, 'stream', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+        const data = await readBoundedStream(stream, MAX_IMAGE_BYTES);
+        if (data) image = { mimeType: message.mimetype, data };
+      } catch { /* Keep the message text/caption when media cannot be safely fetched. */ }
+    }
+    return image;
+  };
+  runtime.imageFor = imageFor;
+  const connectSocket = (version) => {
+    console.log('WhatsApp web revision resolved.');
+    sock = makeWASocket({ version, auth: { creds: auth.state.creds, keys: auth.state.keys }, logger, browser: ['Oron', 'Chrome', '1.0.0'] });
+    sock.ev.on('creds.update', auth.saveCreds);
+    sock.ev.on('connection.update', ({ connection, qr: qrData, lastDisconnect }) => {
+      void handleConnectionUpdate({ connection, qr: qrData, lastDisconnect }).catch(() => {});
+    });
+    sock.ev.on('messages.upsert', ({ type, messages }) => runtime.onUpsert(type, messages).catch(() => {}));
+    sock.ev.on('messages.update', (updates) => runtime.onMessageUpdates(updates).catch(() => {}));
+  };
+  const handleConnectionUpdate = async ({ connection, qr: qrData, lastDisconnect }) => {
+      if (qrData) qrTerminal.generate(qrData, { small: true });
+      if (connection === 'close') { lifecycle.stopPolling(); const code = lastDisconnect?.error?.output?.statusCode; console.log(`WhatsApp connection closed (${Number.isSafeInteger(code) ? code : 'unavailable'}).`); }
+      if (connection === 'open') {
+        console.log('WhatsApp linked-device connection established.');
+        const own = sock.user?.id;
+        const ownLid = sock.user?.lid;
+        if (!validatePrivateJid(own?.replace(/:\d+@/, '@'))) { console.error('WhatsApp linked account has an unsupported identity'); await sock.logout(); return; }
+        try { await bindInstallationAccount(config.dir, installation, own); }
+          catch { console.error('WhatsApp account does not match this data directory; choose a new directory for this account.'); closing = true; lifecycle.stop(); sock?.end(undefined); await spool.releaseLock(); return; }
+        runtime.setIdentity(own, [ownLid]);
+        try { await runtime.connected(); }
+        catch (error) {
+          if (error?.status === 409) console.error('This Oron account is linked to another bridge session; disconnect that session in Oron before retrying.');
+          else console.error('Could not connect bridge to Oron service; queued messages will retry.');
+        }
+        lifecycle.startPolling();
+      }
+      if (connection === 'close' && !closing && lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut) lifecycle.reconnect();
+      if (connection === 'close' && lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut) console.error('WhatsApp session was logged out; remove the private auth folder and run again to relink.');
+  };
+  lifecycle = createConnectionLifecycle({
+    fetchVersion: ({ signal }) => fetchLatestWaWebVersion({ signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }),
+    connect: connectSocket,
+    poll: () => { if (!closing) return runtime.generation === null ? runtime.connected() : runtime.pump(); },
+    onUnavailable: () => console.error('Could not validate the current WhatsApp web revision; retrying shortly.'),
+  });
+  const stop = async () => { closing = true; lifecycle.stop(); await runtime.serial; try { sock?.end(undefined); } catch {} await spool.releaseLock(); };
+  process.once('SIGINT', () => stop().finally(() => process.exit(0)));
+  process.once('SIGTERM', () => stop().finally(() => process.exit(0)));
+  await lifecycle.start();
+  console.log('WhatsApp personal bridge started. Scan the QR code with your WhatsApp linked devices.');
+}
+
+async function main() {
+  try {
+    if (process.argv.includes('--check')) { const c = await setupCheck(); console.log(`Setup valid for ${c.origin}; account data directory is ready.`); }
+    else if (process.argv.includes('--run')) await run();
+    else console.log('Personal WhatsApp linked-device bridge\nUse --check to validate setup or --run to start and display a QR code.');
+  } catch { console.error('Bridge setup or runtime failed; check local configuration and service availability.'); process.exitCode = 1; }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) await main();

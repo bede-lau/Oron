@@ -1,0 +1,47 @@
+export type InboxProvider = 'whatsapp' | 'telegram';
+export type InboxEvent = {
+  provider: InboxProvider;
+  accountId: string;
+  chatId: string;
+  senderId: string;
+  messageId: string;
+  receivedAt: number;
+  chatType: 'private';
+  incoming: true;
+  isBot: false;
+  text: string;
+  senderName?: string;
+  image?: { mimeType: string; data: string; name: string };
+};
+export type InboxHistoryEntry = { role: 'contact' | 'owner'; text: string };
+export type InboxEvidence = { kind: string; id: string; updatedAt: number; hash: string };
+export type GeneratedInboxDraft = {
+  text: string;
+  needsInput: string | null;
+  citations: { title: string; url: string }[];
+  evidence: InboxEvidence[];
+  connectionGuards: { field: string; hash: string }[];
+  expiresAt: number;
+  calendarCheck?: { timeMin: string; timeMax: string; calendarIds: string[]; fingerprint: string };
+};
+export type InboxDraftStatus = 'queued' | 'generating' | 'draft' | 'approved' | 'sending' | 'sent' | 'failed' | 'unknown' | 'rejected' | 'superseded';
+export type InboxDraft = Omit<GeneratedInboxDraft, 'text'> & {
+  id: string;
+  event: InboxEvent;
+  text: string;
+  revision: number;
+  status: InboxDraftStatus;
+  privacyRevision: number;
+  accountGeneration: string;
+  createdAt: number;
+  updatedAt: number;
+  lease?: { token: string; until: number };
+  delivery?: { token: string; startedAt: number; providerMessageId?: string };
+  review?: { chatId: string; userId: string; messageId: number; nonce: string; expiresAt: number };
+  notification?: 'sending' | 'sent' | 'unknown';
+  imageKey?: string;
+  eventHash: string;
+  attempts: number;
+  ownerEdited?: boolean;
+  detail?: string;
+};

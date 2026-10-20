@@ -53,6 +53,17 @@ async function resolveToken(owner:string,currentSettings?:Data){
  if(!token)throw new HttpError(409,'Add a Telegram bot token first.');
  return token;
 }
+/** Owner-only transport shared by personal inbox review and Business Bot delivery. */
+export async function telegramApi(owner:string,method:string,payload:Data={}){return call(await resolveToken(owner),method,payload);}
+/** Bounded image download. Neither the token nor the media URL leaves this module. */
+export async function telegramFile(owner:string,path:string,limit:number){
+ if(!/^[A-Za-z0-9_/.-]+$/.test(path)||path.includes('..'))throw new HttpError(400,'Invalid Telegram image path.');
+ let response:Response;try{response=await fetch(`https://api.telegram.org/file/bot${await resolveToken(owner)}/${path}`,{redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{throw new HttpError(502,'The Telegram image could not be downloaded.');}
+ if(!response.ok||!response.body||Number(response.headers.get('content-length'))>limit)throw new HttpError(502,'The Telegram image could not be read.');
+ const reader=response.body.getReader(),chunks:Uint8Array[]=[];let length=0;
+ try{for(;;){const {value,done}=await reader.read();if(done)break;length+=value.byteLength;if(length>limit)throw new HttpError(413,'Use an image under 4 MB.');chunks.push(value);}}catch(error){await reader.cancel().catch(()=>undefined);throw error;}
+ const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
+}
 async function deleteWebhookForToken(token:string){
  const info=await call(token,'getWebhookInfo') as Data;
  if(typeof info.url==='string'&&info.url)return call(token,'deleteWebhook',{drop_pending_updates:false});
@@ -281,6 +292,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  const receivedAt=monotonicNow();
  if(!isTelegramUpdate(update))return;
  const owner=await keyGet('owner');if(!owner)return;
+ if(await (await import('./inbox-telegram')).handleInboxTelegramUpdate(owner,update))return;
  const message=update.message,callback=callbackUpdate(update);
  if(!callback&&(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string'))return;
  let receiveMs=0,claimMs=0,askMs=0,sendMs=0,deliveredAt:number|undefined,deliveredReply=false;
@@ -347,8 +359,8 @@ export async function pollBot(owner:string){
  const leaseKey=`telegram-poll-lease:${owner}`;const now=Date.now();const prior=await keyGet(leaseKey);const lease=prior?JSON.parse(prior) as {until:number}:null;if(lease&&lease.until>now)return {processed:0,busy:true};
  const next=JSON.stringify({until:now+30000});const claim=prior?await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(next,now,leaseKey,prior).run():await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(leaseKey,next,now).run();if(!claim.meta.changes)return {processed:0,busy:true};
  try{
-  const offsetKey=`telegram-offset:${owner}`;const offset=Number(await keyGet(offsetKey)||'0');const updates=await call(token,'getUpdates',{offset,limit:20,timeout:0,allowed_updates:['message','callback_query']}) as Data[];let accepted=0;
-  for(const update of updates){await enqueueUpdate(update);accepted++;}
+  const offsetKey=`telegram-offset:${owner}`;const offset=Number(await keyGet(offsetKey)||'0');const updates=await call(token,'getUpdates',{offset,limit:20,timeout:0,allowed_updates:['message','callback_query','business_connection','business_message','edited_business_message','deleted_business_messages']}) as Data[];let accepted=0;
+  for(const update of updates){if(await (await import('./inbox-telegram')).handleInboxTelegramUpdate(owner,update)){accepted++;continue;}await enqueueUpdate(update);accepted++;}
   if(updates.length)await keySet(offsetKey,String(updates[updates.length-1].update_id+1));
   const drained=await drainTelegram();return {processed:drained.processed,received:updates.length,accepted};
  }finally{await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(leaseKey,next).run();}
@@ -358,7 +370,7 @@ export async function registerWebhook(owner:string){
  const secret=runtime().TELEGRAM_WEBHOOK_SECRET||'';
  if(secret.length<16)throw new HttpError(503,'Instant Telegram replies need a stronger relay secret.');
  const token=await resolveToken(owner);
- await call(token,'setWebhook',{url:webhookUrl,secret_token:secret,allowed_updates:['message','callback_query'],max_connections:1});
+ await call(token,'setWebhook',{url:webhookUrl,secret_token:secret,allowed_updates:['message','callback_query','business_connection','business_message','edited_business_message','deleted_business_messages'],max_connections:1});
  const info=await call(token,'getWebhookInfo') as Data;
  const status=webhookSummary(info,webhookUrl);
  if(!status.active)throw new HttpError(502,'Telegram did not confirm the instant-reply relay.');
