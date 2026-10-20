@@ -75,7 +75,7 @@ function fixture(t:Context){
  const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
  return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount};
 }
-const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet';
+const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
 const expectedDraft={kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London',description:'',location:''};
 
 test('Thu busy → Fri free → "book that slot" yields one Fri 19:00–20:30 draft with blank optional fields, no guests and zero model requests',async t=>{
@@ -99,7 +99,8 @@ test('Thu busy → Fri free → "book that slot" yields one Fri 19:00–20:30 dr
  assert.equal(action.conversationId,thursday.conversation.id);
  assert.deepEqual((action as unknown as Data).contextMessageRefs,[{id:friday.id,conversationId:thursday.conversation.id}],'the checked availability turn is lineage');
  assert.equal(booked.completion.status,'approval_required');
- assert.equal(booked.reply.summary,'Drafted “Bede <> Kassandra” for Fri 23 Oct 7 pm–8:30 pm London time on your primary Google Calendar, no guests, location and notes left blank. Still free as of just now. Hit Approve & run and it’s in.');
+ assert.equal(booked.reply.summary,'Drafted “Bede <> Kassandra” for Fri 23 Oct 7 pm–8:30 pm London time on your primary Google Calendar, no guests, location and notes left blank. Still free as of just now. Review it and hit Approve & run to add it. I’ll confirm once verified.');
+ assert.deepEqual((await get('owner','message',booked.id))!.booking.omitted,['location','description']);
  assert.doesNotMatch(booked.reply.summary,/exact destination|Nothing has been changed externally|one detail/i);
  const rendered=renderTelegramReply(booked.reply);
  assert.doesNotMatch(rendered.text,/\bSources\b/);
@@ -203,9 +204,53 @@ test('approval executes exactly once with the approved payload and verified read
  assert.equal(done.status,'succeeded');assert.equal(done.receipt?.verified,true);assert.match(String(done.receipt?.externalId),/^a[a-v0-9]{40}$/);
  assert.equal(f.inserted.length,1);
  const sent=f.inserted[0] as Data;
- assert.equal(sent.summary,'Bede <> Kassandra');assert.deepEqual(sent.start,{dateTime:'2026-10-23T19:00:00+01:00',timeZone:'Europe/London'});assert.deepEqual(sent.end,{dateTime:'2026-10-23T20:30:00+01:00',timeZone:'Europe/London'});
+ assert.equal(sent.summary,'Bede <> Kassandra');assert.deepEqual(sent.start,{dateTime:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London'});assert.deepEqual(sent.end,{dateTime:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London'});
  assert.ok(!sent.attendees,'no guests');assert.ok(!sent.location,'blank location');assert.ok(!sent.description,'blank description');
  await assert.rejects(actions.execute('owner',draft.id,approved.revision));
  await assert.rejects(actions.approve('owner',draft.id,approved.revision));
  assert.equal(f.inserted.length,1,'a repeated approval or execution never inserts again');
+ const readbacks=f.requests.filter(item=>item.method==='GET'&&/\/calendars\/primary\/events\/a[a-v0-9]{40}$/.test(item.url.pathname));
+ assert.equal(readbacks.length,1,'exactly one provider read-back of the created event');
+ assert.equal(readbacks[0].url.pathname.split('/').pop(),sent.id);
+});
+
+test('write-time guard: an overlap that appears before Approve & run fails the attempt with zero inserts; cancellation inserts nothing; the guard follows an edited interval',async t=>{
+ const f=fixture(t);await f.connect();
+ const actions=ownerActions();
+ const friday=await ask('owner','Am I free for dinner Friday at 7pm?');
+ const booked=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
+ const draft=await actions.get('owner',booked.actionIds[0]);
+ assert.deepEqual((draft as unknown as Data).availabilityCheck,{calendars:['primary'],start:Date.parse(FRI_7PM),end:Date.parse(FRI_7PM)+90*60_000,checkedAt:NOW});
+ f.busy.push({start:'2026-10-23T18:30:00.000Z',end:'2026-10-23T19:00:00.000Z'});
+ const inspected=await actions.inspect('owner',draft.id,draft.revision);
+ const approved=await actions.approve('owner',draft.id,inspected.revision);
+ const outcome=await actions.execute('owner',draft.id,approved.revision);
+ assert.equal(outcome.status,'failed');assert.match(String(outcome.error),/^Fri 2026-10-23 19:00–20:30 \(Europe\/London\) is no longer free on your calendar, so this event was not added\./);
+ assert.equal(f.inserted.length,0,'zero Calendar inserts for a conflicting interval');
+ await assert.rejects(actions.execute('owner',draft.id,outcome.revision));
+ assert.equal(f.inserted.length,0);
+
+ // A second draft (new turn after the failure) can be cancelled; cancellation never inserts.
+ f.busy.length=0;
+ const again=await ask('owner','Book Friday at 7pm as "Bede <> Kassandra", no location, no notes',false,undefined,friday.conversation.id);
+ assert.equal(f.actionCount(),2);
+ const second=await actions.get('owner',again.actionIds[0]);
+ assert.notEqual(second.id,draft.id);
+ const cancelled=await actions.cancel('owner',second.id);
+ assert.equal(cancelled.status,'cancelled');
+ await assert.rejects(actions.execute('owner',second.id,cancelled.revision));
+ assert.equal(f.inserted.length,0,'cancellation inserts nothing');
+
+ // Editing a draft moves the guard to the edited interval: free there means the write proceeds even if the old interval is now busy.
+ const third=await ask('owner','Book Friday at 7pm as "Bede <> Kassandra", no location, no notes',false,undefined,friday.conversation.id);
+ const record=await actions.get('owner',third.actionIds[0]);
+ const edited=await actions.edit('owner',record.id,record.revision,{...record.payload,start:'2026-10-23T20:00:00.000Z',end:'2026-10-23T21:30:00.000Z'});
+ f.busy.push({start:'2026-10-23T18:30:00.000Z',end:'2026-10-23T19:00:00.000Z'});
+ const inspectedEdit=await actions.inspect('owner',edited.id,edited.revision);
+ const approvedEdit=await actions.approve('owner',edited.id,inspectedEdit.revision);
+ const done=await actions.execute('owner',edited.id,approvedEdit.revision);
+ assert.equal(done.status,'succeeded');assert.equal(f.inserted.length,1);
+ assert.deepEqual((f.inserted[0] as Data).start,{dateTime:'2026-10-23T20:00:00.000Z',timeZone:'Europe/London'});
+ const guardReads=f.requests.filter(item=>item.method==='GET'&&item.url.pathname.endsWith('/calendars/primary/events')&&item.url.searchParams.get('timeMin')==='2026-10-23T20:00:00.000Z');
+ assert.ok(guardReads.length>=1,'the write-time read covers the edited interval, not the draft-time one');
 });

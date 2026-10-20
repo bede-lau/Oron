@@ -2,7 +2,9 @@ import {db,settings,unseal} from './store';
 import {googleToken} from './google';
 import {actionsStore,actionHash,ActionError,type ActionConnection} from './actions-store';
 import {executeProviderAction,reconcileProviderAction,inspectNotionActionTarget,inspectGoogleTaskListTarget,ActionProviderError} from './action-providers';
-import type {ActionCapabilities,ActionPayload} from './action-types';
+import type {ActionCapabilities,ActionPayload,AvailabilityCheck} from './action-types';
+import {readCalendarBusy} from './calendar-availability';
+import {localDateTime} from './schedule-time';
 export {ActionError};
 const sendScope='https://www.googleapis.com/auth/gmail.send',calendarScope='https://www.googleapis.com/auth/calendar.events',tasksScope='https://www.googleapis.com/auth/tasks';
 export async function actionCapabilities(owner:string):Promise<ActionCapabilities>{
@@ -50,4 +52,14 @@ async function credentials(owner:string,payload:ActionPayload,approved:ActionCon
  return {googleAccessToken:actualGoogleToken,notionToken:payload.kind==='notion'?await unseal(s.notionToken,owner):undefined};
 }
 
-export function ownerActions(){return actionsStore(db(),{connection,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c,options)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id,options)});}
+/** Write-time guard for availability-backed bookings only: the current exact interval must still be free. */
+async function recheckAvailability(owner:string,payload:ActionPayload,check:AvailabilityCheck){
+ if(payload.kind!=='calendar'||payload.allDay===true)return {status:'free' as const};
+ const start=Date.parse(payload.start),end=Date.parse(payload.end);
+ if(!Number.isFinite(start)||!Number.isFinite(end))return {status:'unavailable' as const,detail:'The event times could not be re-checked, so nothing was added.'};
+ const read=await readCalendarBusy(owner,[...new Set([payload.calendarId,...check.calendars])],start,end,payload.timeZone);
+ if(read.status!=='complete')return {status:'unavailable' as const,detail:`The calendar could not be re-checked before adding this event (${read.reason}). Nothing was added; try again.`};
+ const local=localDateTime(start,payload.timeZone),until=localDateTime(end,payload.timeZone);
+ return read.busy.some(item=>item.end>start&&item.start<end)?{status:'busy' as const,detail:`${local.weekday} ${local.date} ${local.time}–${until.time} (${payload.timeZone}) is no longer free on your calendar, so this event was not added. Ask for a new time to get a fresh draft.`}:{status:'free' as const};
+}
+export function ownerActions(){return actionsStore(db(),{connection,recheckAvailability,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c,options)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id,options)});}

@@ -163,7 +163,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(bookingPlan.kind==='clarify')return await saveBooking(plain(bookingPlan.question),'needs_input','One detail is needed before a calendar draft can be prepared; nothing has been drafted.',{booking:bookingPlan.pending});
   if(bookingPlan.kind==='ack'){
    const drafted=recentActions.find(action=>action.id===bookingPlan.actionId);
-   if(!drafted||drafted.payload.kind!=='calendar'||!['draft','approved'].includes(drafted.status)||bookingPlan.fields.some(field=>drafted.payload.kind==='calendar'&&drafted.payload[field]))return await saveControlReply(drafted?actionStatusReply(drafted):{summary:'There’s no open calendar draft here to update. Want me to check a time and set one up?',sections:[],sources:[],followUp:null},drafted?[drafted]:[]);
+   if(!drafted||drafted.payload.kind!=='calendar'||!['draft','approved'].includes(drafted.status))return await saveControlReply(drafted?actionStatusReply(drafted):{summary:'There’s no open calendar draft here to update. Want me to check a time and set one up?',sections:[],sources:[],followUp:null},drafted?[drafted]:[]);
+   // Never claim a field is blank when the saved draft still carries a value; the card is the truth.
+   const filled=bookingPlan.fields.filter(field=>drafted.payload.kind==='calendar'&&drafted.payload[field]);
+   if(filled.length)return await saveControlReply({summary:`The saved draft still has ${filled.map(field=>`${field==='description'?'notes':field} “${drafted.payload.kind==='calendar'?drafted.payload[filled[0]]:''}”`).join(' and ')}. I can’t change a reviewed draft from chat; edit it on the card or cancel it and I’ll draft again without ${filled.length===1?'it':'them'}.`,sections:[],sources:[],followUp:null},[drafted]);
    const names=bookingPlan.fields.map(field=>field==='description'?'notes':field);
    return await saveBooking(plain(`Got it, ${names.join(' and ')} stay${names.length===1?'s':''} blank. The draft’s ready whenever you want to hit Approve & run.`),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:{pending:false,actionId:drafted.id,omitted:bookingPlan.fields}},[drafted.id],undefined,'drafted');
   }
@@ -193,7 +196,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const payloadHash=await actionHash(normalized);
   const failures=(await Promise.all(recentActions.filter(action=>action.status==='failed').map(async action=>await actionHash(normalizeAction(action.payload))===payloadHash))).filter(Boolean).length;
   const idempotencyKey=options.turn?await turnActionKey(options.turn):'chat-action:'+payloadHash+':'+generation+':'+failures;
-  const action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs});
+  const action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now}});
   const bookingRecord={pending:false,actionId:action.id,slot:{start:slot.start,end:slot.end,timeZone:slot.timeZone,calendarId:slot.calendarId},omitted:bookingPlan.omitted,availabilityMessageId:lineageId};
   if(action.status==='draft')return await saveBooking(plain(describeBookingDraft(bookingPlan,calendarsLabel(read.calendars))),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
   return await saveBooking(actionStatusReply(action),action.status==='approved'?'approval_required':'incomplete',`Saved action status: ${action.status}.`,{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
