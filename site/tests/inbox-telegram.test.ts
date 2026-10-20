@@ -68,6 +68,7 @@ let reviewSendGate: { started: () => void; wait: Promise<void> } | null = null;
 let mediaBytes = JPEG;
 let mediaPath = 'photos/contact.jpg';
 let reportedMediaSize = JPEG.byteLength;
+let generatedReply: { text: string; needsInput: string | null } = { text: 'Thanks, I will follow up.', needsInput: null };
 
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -108,7 +109,7 @@ const fakeAgentAsk = async () => ({ reply: { summary: 'Stubbed assistant respons
   const sourceRaw = JSON.stringify({ content: 'A private source', status: 'ready', accessStatus: 'available', revision: 1 });
   const source = await database.prepare("SELECT updated_at FROM records WHERE owner=? AND kind='source' AND id='source-1'").bind(owner).first<{ updated_at: number }>();
   const evidence = source ? [{ kind: 'source', id: 'source-1', updatedAt: source.updated_at, hash: await inboxHash(sourceRaw) }] : [];
-  return { text: 'Thanks, I will follow up.', needsInput: null, citations: [], evidence, connectionGuards: [], expiresAt: Date.now() + 60_000 };
+  return { ...generatedReply, citations: [], evidence, connectionGuards: [], expiresAt: Date.now() + 60_000 };
 };
 
 beforeEach(async () => {
@@ -121,6 +122,7 @@ beforeEach(async () => {
     get: async (key: string) => { const value = bucket.get(key); return value ? { arrayBuffer: async () => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) } : null; },
   };
   apiCalls = []; mediaRequests = []; apiMessageId = 100; generated = []; bucket = new Map(); businessEnabled = true; reviewSendGate = null;
+  generatedReply = { text: 'Thanks, I will follow up.', needsInput: null };
   mediaBytes = JPEG; mediaPath = 'photos/contact.jpg'; reportedMediaSize = JPEG.byteLength;
   await keySet('owner', OWNER);
   await saveSettings(OWNER, { telegramToken: await seal(TOKEN, OWNER), telegramChatId: OWNER_CHAT, telegramUserId: OWNER_USER });
@@ -172,7 +174,10 @@ async function seedSource() {
 test('Business Bot inbound text and image generate a sourced draft, Telegram review gates exact one-shot send, and callback retry cannot resend', async () => {
   await seedSource();
   await connectBusiness();
-  const update = incoming({ photo: [
+  const update = incoming({
+    from: { id: Number(CONTACT_CHAT), is_bot: false, first_name: 'Ada\nLovelace' },
+    text: 'Can you send the updated\nnotes?',
+    photo: [
     { file_id: 'small-photo', file_size: 10 },
     { file_id: 'large-photo', file_size: JPEG.byteLength },
     { file_id: 'oversized-photo', file_size: 4 * 1024 * 1024 + 1 },
@@ -180,7 +185,7 @@ test('Business Bot inbound text and image generate a sourced draft, Telegram rev
   assert.equal(await handleInboxTelegramUpdate(OWNER, update), true);
   const draft = await latestDraft(OWNER, '501');
   assert.equal(draft.status, 'draft');
-  assert.equal(draft.event.text, 'Can you send the updated notes?');
+  assert.equal(draft.event.text, 'Can you send the updated\nnotes?');
   assert.equal(draft.event.image?.data, '', 'image bytes stay in the private bucket, not the draft record');
   assert.deepEqual(draft.evidence.map(item => [item.kind, item.id]), [['source', 'source-1']]);
   assert.equal(generated.length, 1);
@@ -192,6 +197,18 @@ test('Business Bot inbound text and image generate a sourced draft, Telegram rev
   assert.equal(beforeApproval.length, 1, 'the owner receives a review card before any contact send');
   assert.equal('business_connection_id' in beforeApproval[0].payload, false);
   assert.equal(apiCalls.some(call => call.method === 'sendMessage' && call.payload.chat_id === CONTACT_CHAT), false);
+  const card = String(beforeApproval[0].payload.text);
+  assert.match(card, /^Ada Lovelace · Telegram Business\n“Can you send the updated notes\?”\nImage attached\n\nThanks, I will follow up\.$/);
+  assert.equal(card.includes(CONTACT_CHAT), false);
+  assert.doesNotMatch(card, /Chat ID:|Incoming:|Draft:|Revision|expires|Approval sends/);
+  assert.deepEqual(
+    (apiCalls.find(call => call.method === 'editMessageReplyMarkup')!.payload.reply_markup as Payload).inline_keyboard,
+    [[
+      { text: 'Approve & send', callback_data: `oi:${draft.review!.nonce}:a` },
+      { text: 'Edit reply', callback_data: `oi:${draft.review!.nonce}:e` },
+      { text: 'Reject', callback_data: `oi:${draft.review!.nonce}:r` },
+    ]],
+  );
   assert.equal(apiCalls.some(call => call.method === 'editMessageReplyMarkup'), true);
 
   const approval = callback(draft, 'a');
@@ -204,6 +221,58 @@ test('Business Bot inbound text and image generate a sourced draft, Telegram rev
   assert.equal((await store.get(OWNER, draft.id)).delivery?.providerMessageId, '102');
   await handleInboxTelegramUpdate(OWNER, approval);
   assert.equal(apiCalls.filter(call => call.method === 'sendMessage' && call.payload.business_connection_id === BUSINESS_ID).length, 1);
+  await handleInboxTelegramUpdate(OWNER, incoming({ message_id: 509, text: undefined, photo: [{ file_id: 'image-only', file_size: JPEG.byteLength }] }));
+  const imageOnlyCard = apiCalls.filter(call => call.method === 'sendMessage' && !call.payload.business_connection_id).at(-1)!;
+  assert.equal(imageOnlyCard.payload.text, 'Ada · Telegram Business\nImage attached\n\nThanks, I will follow up.');
+});
+
+test('WhatsApp review cards use a friendly LID fallback and retain an exact maximum-length draft', async () => {
+  const accountId = '447700900001@s.whatsapp.net', lid = '1234567890@lid';
+  await connectBusiness();
+  await store.connect(OWNER, 'whatsapp', accountId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  const event = (messageId: string, chatId = lid) => ({
+    provider: 'whatsapp', accountId, chatId, senderId: chatId, messageId,
+    receivedAt: Date.now(), chatType: 'private', incoming: true, isBot: false,
+    senderName: '', text: 'Please review this updated note before I send it. '.repeat(5),
+  });
+  const short = await store.ingest(OWNER, event('wa-lid-1')); assert.ok(short);
+  await store.process(OWNER, short!.id);
+  const firstCard = String(apiCalls.find(call => call.method === 'sendMessage' && !call.payload.business_connection_id)!.payload.text);
+  assert.match(firstCard, /^WhatsApp contact \(7890\) · WhatsApp\n“.*”\n\nThanks, I will follow up\.$/);
+  const preview = firstCard.split('\n')[1];
+  assert.ok(preview.length <= 100);
+  assert.ok(preview.endsWith('”'));
+  assert.ok(preview.includes('…'));
+  assert.equal(firstCard.includes(lid), false);
+  assert.equal(firstCard.includes('@lid'), false);
+
+  const exact = 'x'.repeat(3000);
+  generatedReply = { text: exact, needsInput: null };
+  const longDraft = await store.ingest(OWNER, event('wa-lid-2')); assert.ok(longDraft);
+  await store.process(OWNER, longDraft!.id);
+  const cards = apiCalls.filter(call => call.method === 'sendMessage' && !call.payload.business_connection_id);
+  const maxDraftCard = String(cards[1].payload.text);
+  assert.ok(maxDraftCard.endsWith(exact), 'the complete maximum-length outgoing draft remains exact');
+  assert.ok(maxDraftCard.length <= 4096);
+
+  generatedReply = { text: 'Thanks, I will follow up.', needsInput: null };
+  const phoneChat = '15551234567@s.whatsapp.net';
+  const phoneDraft = await store.ingest(OWNER, event('wa-phone-3', phoneChat)); assert.ok(phoneDraft);
+  await store.process(OWNER, phoneDraft!.id);
+  const phoneCard = String(apiCalls.filter(call => call.method === 'sendMessage' && !call.payload.business_connection_id)[2].payload.text);
+  assert.match(phoneCard, /^\+15551234567 · WhatsApp\n/);
+  assert.equal(phoneCard.includes(phoneChat), false);
+
+  generatedReply = { text: '', needsInput: 'Which date should I use?\nPlease clarify.' };
+  await handleInboxTelegramUpdate(OWNER, incoming({ message_id: 503, text: 'Need one detail?' }));
+  const needsInputCard = String(apiCalls.filter(call => call.method === 'sendMessage' && !call.payload.business_connection_id)[3].payload.text);
+  assert.equal(needsInputCard, 'Ada · Telegram Business\n“Need one detail?”\n\nFor you: Which date should I use? Please clarify.');
+  assert.doesNotMatch(needsInputCard, /Draft:|Waiting for your input|Reply draft|Revision|expires/);
+  const needsInputDraft = await latestDraft(OWNER, '503');
+  const needsInputButtons = (apiCalls.findLast(call => call.method === 'editMessageReplyMarkup')!.payload.reply_markup as Payload).inline_keyboard as { callback_data: string }[][];
+  assert.deepEqual(needsInputButtons.flat().map(button => button.callback_data), [
+    `oi:${needsInputDraft.review!.nonce}:e`, `oi:${needsInputDraft.review!.nonce}:r`,
+  ], 'a question-only draft has edit and reject controls without an approval button');
 });
 
 test('Telegram edit callback creates a force reply, owner text creates a new revision, and rejection never sends', async () => {

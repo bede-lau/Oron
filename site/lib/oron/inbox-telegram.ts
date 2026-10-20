@@ -5,7 +5,62 @@ import type { InboxDraft, InboxEvent } from './inbox-types';
 import { telegramApi, TelegramDeliveryError } from './telegram';
 
 const CALLBACK = /^oi:([a-f0-9]{32}):([are])$/;
-const clean = (value: string, limit: number) => value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').slice(0, limit);
+const TELEGRAM_TEXT_LIMIT = 4096;
+function oneLine(value: unknown) {
+  return (typeof value === 'string' ? value : '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function wordSafe(value: string, limit: number) {
+  if (limit <= 0) return '';
+  if (value.length <= limit) return value;
+  if (limit === 1) return '…';
+  const end = limit - 1;
+  const candidate = value.slice(0, end + 1);
+  const boundary = candidate.lastIndexOf(' ');
+  const wholeWords = boundary >= 0 ? candidate.slice(0, boundary).trimEnd() : '';
+  return wholeWords ? `${wholeWords}…` : '…';
+}
+function fallbackContact(provider: InboxEvent['provider'], chatId: string) {
+  if (provider !== 'whatsapp') return 'Telegram contact';
+  const phone = chatId.match(/^(\d{3,30})(?::\d{1,5})?@s\.whatsapp\.net$/);
+  if (phone) return `+${phone[1]}`;
+  const lid = chatId.match(/^(\d{3,30})@lid$/);
+  if (lid) return `WhatsApp contact (${lid[1].slice(-4)})`;
+  return 'WhatsApp contact';
+}
+function reviewCard(draft: InboxDraft) {
+  const exactDraft = typeof draft.text === 'string' ? draft.text : '';
+  const questionSource = oneLine(draft.needsInput);
+  const senderCandidate = oneLine(draft.event.senderName);
+  const sender = senderCandidate && senderCandidate !== draft.event.chatId && !/@(?:lid|s\.whatsapp\.net)\b/i.test(senderCandidate)
+    ? senderCandidate : fallbackContact(draft.event.provider, draft.event.chatId);
+  const channel = draft.event.provider === 'whatsapp' ? 'WhatsApp' : 'Telegram Business';
+  const inbound = oneLine(draft.event.text);
+  const quoteSource = [inbound ? `“${wordSafe(inbound, 98)}”` : '', draft.event.image ? 'Image attached' : ''].filter(Boolean).join('\n');
+  if (!exactDraft) {
+    const heading = `${wordSafe(sender, 100)} · ${channel}`;
+    const question = wordSafe(questionSource || 'What would you like me to reply?', 180);
+    return `${heading}${quoteSource ? `\n${quoteSource}` : ''}\n\nFor you: ${question}`;
+  }
+  if (exactDraft.length >= TELEGRAM_TEXT_LIMIT) return exactDraft;
+
+  const build = (name: string, quote: string, question: string) => {
+    const heading = name ? `${name} · ${channel}` : channel;
+    const help = question ? `\n\nFor you: ${question}` : '';
+    return `${heading}${quote ? `\n${quote}` : ''}\n\n${exactDraft}${help}`;
+  };
+
+  let name = wordSafe(sender, 100), quote = quoteSource, question = wordSafe(questionSource, 180);
+  let body = build(name, quote, question);
+  while (body.length > TELEGRAM_TEXT_LIMIT) {
+    const overflow = body.length - TELEGRAM_TEXT_LIMIT + 1;
+    if (question) question = wordSafe(question, Math.max(0, question.length - overflow));
+    else if (quote) { const clipped = wordSafe(inbound, Math.max(0, quote.length - overflow - 2)); quote = clipped ? `“${clipped}”` : ''; }
+    else if (name) name = wordSafe(name, Math.max(0, name.length - overflow));
+    else return exactDraft;
+    body = build(name, quote, question);
+  }
+  return body;
+}
 async function linked(owner: string) {
   const s = await settings(owner);
   if (!s.telegramChatId || !s.telegramUserId) throw new HttpError(409, 'Link your Telegram account to review personal replies.');
@@ -13,9 +68,7 @@ async function linked(owner: string) {
 }
 export async function sendInboxReview(owner: string, draft: InboxDraft): Promise<NonNullable<InboxDraft['review']>> {
   const target = await linked(owner), nonce = crypto.randomUUID().replaceAll('-', ''), expiresAt = Math.min(draft.expiresAt, Date.now() + 10 * 60_000);
-  const prefix = `Reply draft · ${draft.event.provider}\nTo: ${clean(draft.event.senderName || draft.event.chatId, 160)}\nChat ID: ${draft.event.chatId}\n\nIncoming: `;
-  const suffix = `${draft.event.image ? '\n[Image attached]' : ''}\n\nDraft:\n${draft.text || '(Waiting for your input)'}${draft.needsInput ? `\n\nYour input: ${clean(draft.needsInput, 250)}` : ''}\n\nRevision ${draft.revision}. Approval sends this exact text to this chat.`;
-  const body = prefix + clean(draft.event.text, Math.max(0, 4096 - prefix.length - suffix.length)) + suffix;
+  const body = reviewCard(draft);
   // Keep the complete outgoing draft together; source evidence is available in the web review.
   const result = await telegramApi(owner, 'sendMessage', { chat_id: target.chatId, text: body, link_preview_options: { is_disabled: true } }) as Data;
   if (!Number.isSafeInteger(result.message_id)) throw new TelegramDeliveryError(true);

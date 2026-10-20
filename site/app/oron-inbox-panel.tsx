@@ -165,8 +165,8 @@ export default function OronInboxPanel({ telegramLinked }: { telegramLinked: boo
         const editable = snapshot.config.enabled && telegramLinked && draft.status === "draft" && draft.expiresAt > clock;
         const expiredReview = draft.status === "draft" && draft.expiresAt <= clock;
         const canRefresh = ["draft", "failed", "superseded"].includes(draft.status) && draft.createdAt > clock - 24 * 60 * 60_000;
-        const sourceName = draft.event.provider === "telegram" ? "Telegram Business" : "WhatsApp (unofficial linked-device connection)";
-        const recipient = draft.event.senderName ? `${draft.event.senderName} (${draft.event.senderId})` : draft.event.senderId;
+        const sourceName = draft.event.provider === "telegram" ? "Telegram" : "WhatsApp";
+        const recipient = draft.event.senderName?.trim() || (draft.event.provider === "whatsapp" && /^\d+@s\.whatsapp\.net$/.test(draft.event.senderId) ? `+${draft.event.senderId.split("@")[0]}` : `${sourceName} contact`);
         const labelId = `inbox-reply-${draft.id}`;
         const status = expiredReview ? "Review expired" : STATUS_LABEL[draft.status];
         return <article key={draft.id} aria-labelledby={`${labelId}-heading`} className="inbox-draft">
@@ -183,7 +183,7 @@ export default function OronInboxPanel({ telegramLinked }: { telegramLinked: boo
           </section>
           {/* Direct owner-auth fetch avoids public optimizer caching for private message images. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          {draft.imageKey && <img className="inbox-draft-image" src={`/api/inbox/${encodeURIComponent(draft.id)}/image`} alt={`Incoming image from ${recipient}`} loading="lazy" />}
+          {draft.imageKey && ["queued", "generating", "draft", "approved"].includes(draft.status) && draft.createdAt > clock - 24 * 60 * 60_000 && <img className="inbox-draft-image" src={`/api/inbox/${encodeURIComponent(draft.id)}/image`} alt={`Incoming image from ${recipient}`} loading="lazy" />}
           {draft.needsInput && <p className="inbox-needs-input" role="status"><strong>Needs your input</strong><span>{draft.needsInput}</span></p>}
           {editable ? <Field>
             <FieldLabel htmlFor={labelId}>Suggested reply</FieldLabel>
