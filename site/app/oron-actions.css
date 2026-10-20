@@ -32,3 +32,5 @@
 @keyframes chat-action-rotate{to{transform:rotate(360deg)}}
 @media(max-width:520px){.chat-action-card{gap:10px;padding:12px}.chat-action-payload>div{grid-template-columns:1fr;gap:1px}.chat-action-controls{display:grid;grid-template-columns:1fr}.chat-action-controls button{width:100%}}
 @media(prefers-reduced-motion:reduce){.chat-action-spin{animation:none}}
+
+.action-update-summary{display:grid;gap:8px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--muted);font-size:11px}.action-update-summary dl{display:grid;gap:7px;margin:0}.action-update-summary dl>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px}.action-update-summary dt{color:var(--muted-foreground)}.action-update-summary dd{margin:0;overflow-wrap:anywhere}

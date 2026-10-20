@@ -545,7 +545,7 @@ test('PA-17 a read-only email/config question cannot enter external action prepa
  let modelCalls=0;
  globalThis.fetch=(async(url,init)=>{assert.equal(String(url),'https://api.openai.com/v1/responses');const body=JSON.parse(String(init?.body));assert.notEqual(body.tool_choice?.name,'prepare_external_action');modelCalls++;return model({...emptyReply,summary:'The selected source scope contains no event evidence.'});}) as typeof fetch;
  const result=await ask('owner',prompt,false,[],'conversation');
- assert.equal(modelCalls,1);assert.deepEqual(result.actionIds,[]);assert.equal(result.reply.summary,'The selected source scope contains no event evidence.');
+ assert.equal(modelCalls,1);assert.deepEqual(result.actionIds,[]);assert.equal(result.reply.summary,'The selected source scope contains no event evidence');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
  assert.notEqual(result.completion.status,'approval_required');
 });
@@ -554,7 +554,7 @@ test('PA-18 semantic read-only tool result preserves the answer rather than inve
  const fixtureState=fixture(t),{insert,sqlite}=fixtureState;insert('conversation','conversation',{title:'Ambiguous read',preview:'',messageCount:0});let calls=0;
  globalThis.fetch=(async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));if(body.tool_choice?.name==='prepare_external_action')return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({requestedAction:false,kind:null,clarification:null})}]});return model({...emptyReply,summary:'Here is the requested explanation in this chat.'});}) as typeof fetch;
  const result=await ask('owner','Send the email to me in this chat as an explanation, without sending an external email.',false,[],'conversation');
- assert.equal(calls+fixtureState.classifierCount(),2);assert.equal(result.reply.summary,'Here is the requested explanation in this chat.');assert.equal(result.reply.followUp,null);assert.deepEqual(result.actionIds,[]);assert.equal(result.completion.status,'incomplete');assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ assert.equal(calls+fixtureState.classifierCount(),2);assert.equal(result.reply.summary,'Here is the requested explanation in this chat');assert.equal(result.reply.followUp,null);assert.deepEqual(result.actionIds,[]);assert.equal(result.completion.status,'incomplete');assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
 });
 
 test('PA-19 standalone Notion and Drive facts retain canonical citations without unrelated history',async t=>{
@@ -806,7 +806,7 @@ test('PA-34 linked Eventbrite follow-up creates one unapproved draft without any
  const action=JSON.parse(actionRows[0].data);assert.equal(action.status,'draft');assert.equal(action.payload.title,'Example Public Event');assert.equal(action.payload.description,eventUrl);
  const repeatedCheck=await ask('owner','Can you not check it?',false,undefined,'conversation');assert.match(repeatedCheck.reply.summary,/draft’s already there/i);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
  const status=await ask('owner','Have you added it?',false,undefined,'conversation');
- assert.equal(status.completion.status,'approval_required');assert.equal(status.reply.summary,'Draft’s ready. Have a look when you’re free.');
+ assert.equal(status.completion.status,'approval_required');assert.equal(status.reply.summary,'Draft’s ready. Have a look when you’re free');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1,'status follow-up must not create a second action');assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action' AND json_extract(data,'$.status')='succeeded'").get()?.count,0,'no success receipt exists');
 });
@@ -908,6 +908,21 @@ test('PA-41 a returned approved idempotent action is reported as approved, not a
  const repeated=await ask('owner',request,false,undefined,'conversation');
  assert.match(repeated.reply.summary,/approved but hasn’t been booked/i);assert.doesNotMatch(repeated.reply.summary,/drafted for review/i);assert.equal(repeated.completion.status,'approval_required');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
+});
+
+test('PA-36b named calendar edit prepares one concise review draft without a Calendar mutation',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-update-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Calendar edit',messageCount:0});
+ const event={id:'event-kassandra',summary:'Bede <> Kassandra',status:'confirmed',etag:'"v1"',updated:'2026-10-20T10:00:00Z',start:{dateTime:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London'},end:{dateTime:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London'},location:''};
+ const calls:{url:URL;init:RequestInit|undefined}[]=[];
+ globalThis.fetch=(async(url,init)=>{const target=new URL(String(url));calls.push({url:target,init});if(target.hostname==='api.openai.com')return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent:'prepare',kind:'calendar'})}]});if(target.hostname==='www.googleapis.com'&&target.pathname==='/calendar/v3/calendars/primary/events')return Response.json({items:[event],timeZone:'Europe/London'});if(target.hostname==='www.googleapis.com'&&target.pathname.endsWith('/events/event-kassandra'))return Response.json(event);throw new Error('unexpected request '+target.href);}) as typeof fetch;
+ const result=await ask('owner','Can you change my dinner time with Kassandra to 5:30pm, then edit its location to Yakiniku',false,undefined,'conversation');
+ assert.equal(result.completion.status,'approval_required');assert.equal(result.reply.summary.endsWith('.'),false);
+ const actions=sqlite.prepare("SELECT data FROM records WHERE kind='action'").all() as {data:string}[];assert.equal(actions.length,1);
+ const action=JSON.parse(actions[0].data);assert.equal(action.status,'draft');assert.equal(action.payload.kind,'calendar-update');assert.equal(action.payload.start,'2026-10-23T16:30:00.000Z');assert.equal(action.payload.end,'2026-10-23T18:00:00.000Z');assert.equal(action.payload.location,'Yakiniku');
+ assert.equal(calls.filter(call=>call.url.hostname==='www.googleapis.com'&&call.init?.method==='PATCH').length,0,'preparation must not change Calendar');
+ assert.equal(calls.filter(call=>call.url.hostname==='www.googleapis.com'&&call.url.pathname==='/calendar/v3/calendars/primary/events').length,1);assert.equal(calls.filter(call=>call.url.pathname.endsWith('/events/event-kassandra')).length,1);
 });
 
 test('PA-42 an explicit new request after cancellation gets a fresh idempotency generation',async t=>{

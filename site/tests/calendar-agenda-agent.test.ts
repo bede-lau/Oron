@@ -44,7 +44,7 @@ test('Telegram-style agenda question reads exact event details and source, with 
  mock(url=>url.hostname==='www.googleapis.com'&&url.pathname.endsWith('/events')?page([event]):Response.json({output:[]}));
  const result=await ask('owner',"What's on my calendar Fri 23 Oct? include the exact source.");
  assert.equal(result.model,'deterministic');assert.equal(result.route.reason,'calendar_agenda');
- assert.equal(result.reply.summary,'ok, Fri 23 Oct: Bede <> Kassandra · 7–8:30 pm.');
+ assert.equal(result.reply.summary,'ok, Fri 23 Oct: Bede <> Kassandra · 7–8:30 pm');
  assert.deepEqual(result.reply.sources,[{title:'Bede <> Kassandra',url:event.htmlLink}]);
  assert.equal(result.completion.checks[0].id,'calendar_events_read');assert.equal(result.completion.status,'evidence_ready');
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no LLM call is needed');
@@ -55,7 +55,7 @@ test('Telegram-style agenda question reads exact event details and source, with 
  assert.equal(result.actionIds.length,0);assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()?.n,0);
 
  const followUp=await ask('owner','and what time does it start?',false,undefined,result.conversation.id);
- assert.equal(followUp.model,'deterministic');assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm.');
+ assert.equal(followUp.model,'deterministic');assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm');
  assert.equal(requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events')).length,2,'follow-up rechecks the exact date');
 });
 
@@ -67,7 +67,7 @@ test('a time follow-up returns only the single timed event and its exact source'
  const agenda=await ask('owner',"What's on my calendar Fri 23 Oct?");
  assert.match(agenda.reply.summary,/Encode London Hackathon/);
  const followUp=await ask('owner','and what time does the dinner start?',false,undefined,agenda.conversation.id);
- assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm.');
+ assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm');
  assert.deepEqual(followUp.reply.sources,[{title:'Bede <> Kassandra',url:event.htmlLink}]);
 });
 
@@ -83,6 +83,6 @@ test('a missing date asks one short clarification and the answer completes it; d
  mock(()=>new Response(null,{status:403}));
  const failed=await ask('owner',"What's on my calendar Fri 23 Oct?");
  assert.equal(failed.completion.status,'incomplete');assert.deepEqual(failed.reply.sources,[]);
- assert.equal(failed.reply.summary,'I can’t read Google Calendar yet. Reconnect it in Settings and I’ll try again.');
+ assert.equal(failed.reply.summary,'I can’t read Google Calendar yet. Reconnect it in Settings and I’ll try again');
  assert.ok(!failed.reply.summary.includes('receipt'));
 });

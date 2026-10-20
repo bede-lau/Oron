@@ -1,6 +1,7 @@
 import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
 import {normalizeAssistantReply,ASSISTANT_REPLY_LIMITS as replyLimits,type AssistantReply} from './format';
+import {withoutRenderedTerminalPeriod} from './final-text';
 import {HttpError} from './auth';
 import {buildKnowledgeContext,CHAT_CONTEXT_LIMITS,rankKnowledgeRecords,scopeKnowledgeContext,provenanceIds,isSourceEligible} from './knowledge';
 import {planRoute} from './router';
@@ -29,6 +30,7 @@ import {actionHash,normalizeAction} from './actions-store';
 import {prepareActionProposal,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
+import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
 import {KIND_DEFAULTS,answerAvailability,calendarsLabel,clockLabel,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability,readCalendarBusy,shortDate} from './calendar-availability';
 import {looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,type CalendarAgendaRequest} from './calendar-agenda-intent';
 import {readCalendarAgenda} from './calendar-agenda';
@@ -121,6 +123,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   recentActions=(await ownerActions().list(owner)).filter(action=>action.conversationId===conversation.id&&(!sourceIds||!(action.sourceRevisions||[]).some(ref=>!sourceIds.includes(ref.id))));
  }
  const saveControlReply=async(reply:AssistantReply,actions:ActionRecord[]=[])=>{
+  reply=withoutRenderedTerminalPeriod(reply);
   const actionIds=actions.map(action=>action.id);
   const verified=actions.length>0&&actions.every(action=>action.status==='succeeded'&&action.receipt?.verified);
   const pending=actions.some(action=>action.status==='draft'||action.status==='approved');
@@ -131,9 +134,37 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   completed=true;
   return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
  };
+ // Existing-event edits are resolved from a fresh, bounded primary-calendar read.
+ // This path only stores an approval-gated draft; it never performs the PATCH.
+ if(sourceIds===undefined&&attachments.length===0&&isCalendarUpdateRequest(message)){
+  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_update_review',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
+  let guard:GoogleConnectionGuard|undefined;
+  let prepared:Awaited<ReturnType<typeof prepareCalendarUpdate>>;
+  try{prepared=await latency.measure('document_retrieval',()=>prepareCalendarUpdate(owner,message,{onConnectionGuard:value=>{guard=value;}}));}
+  catch{prepared={payload:null,clarification:'I couldn’t verify that calendar event just now. Nothing was changed, try again in a bit'};}
+  const reply:AssistantReply={summary:'',sections:[],sources:[],followUp:null};
+  let actionIds:string[]=[];let completion:{status:'approval_required'|'needs_input'|'incomplete';checks:{id:string;status:'missing';detail:string}[];limitations:string[]};
+  if(!prepared.payload){
+   reply.summary=prepared.clarification||'Which calendar event should I change?';
+   completion={status:'needs_input',checks:[{id:'calendar_update_target',status:'missing',detail:'No unique current calendar event was selected.'}],limitations:[reply.summary]};
+  }else{
+   const payload=normalizeAction(prepared.payload),actions=await ownerActions().list(owner),generation=await ownerActions().cancelledGeneration(owner,conversation.id,payload),hash=await actionHash(payload),failures=(await Promise.all(actions.filter(action=>action.status==='failed').map(async action=>await actionHash(normalizeAction(action.payload))===hash))).filter(Boolean).length;
+   const key=options.turn?await turnActionKey(options.turn):`calendar-update:${hash}:${generation}:${failures}`;
+   const action=await ownerActions().create(owner,payload,{conversationId:conversation.id,sourceRevisions:[],memoryRevisions:[],wikiRevisions:[],idempotencyKey:key,lookupConnectionGuard:guard,turn:options.turn});
+   actionIds=[action.id];
+   reply.summary=action.status==='draft'?'Draft’s ready, have a look then tap Approve & run when you’re good':actionStatusReply(action).summary;
+   reply.sources=[{title:'Calendar event to update',url:`https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(prepared.payload.eventId)}`}];
+   completion={status:action.status==='draft'||action.status==='approved'?'approval_required':'incomplete',checks:[{id:'external_action_receipt',status:'missing',detail:'The calendar update is a draft; no external change has occurred.'}],limitations:['Review and explicitly approve the exact calendar update before it can run']};
+  }
+  const finalReply=withoutRenderedTerminalPeriod(reply);
+  const saved=await chats.append(owner,conversation.id,message,finalReply,{actionIds,...(actionIds.length?{actionIntent:actionIntentFor(message,'drafted',actionIds[0])}:{}),model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],guard,options.turn);
+  if(!saved)throw new HttpError(409,'The conversation or Google connection changed while Oron was preparing this update. Ask again.');
+  completed=true;
+  return {reply:finalReply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+ }
  if(availabilityClarification&&intent.intent==='none'){
   // One stated detail is unusable (impossible date, am/pm): ask, with no calendar or model call.
-  const reply:AssistantReply={summary:availabilityClarification.clarification,sections:[],sources:[],followUp:null};
+  const reply=withoutRenderedTerminalPeriod({summary:availabilityClarification.clarification,sections:[],sources:[],followUp:null});
   const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_availability_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const completion={status:'needs_input' as const,checks:[{id:'calendar_availability_read',status:'missing' as const,detail:'The requested date or time needs clarification before the calendar is read.'}],limitations:[availabilityClarification.clarification]};
   // The pending parameters and original request are saved so a one-word answer completes them.
@@ -159,14 +190,15 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
   const priorIntentTurn=availability.followUp?[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&(turn as Data).availability):undefined;
   const contextMessageRefs=priorIntentTurn?[{id:priorIntentTurn.id,conversationId:conversation.id}]:[];
-  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,answer.reply,{availability:answer.availability,model:route.model,web:false,sourceIds:calendarSourceRevisions.map(ref=>ref.id),sourceRevisions:calendarSourceRevisions,memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs,completion:answer.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],connectionGuard,options.turn));
+  const reply=withoutRenderedTerminalPeriod(answer.reply);
+  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{availability:answer.availability,model:route.model,web:false,sourceIds:calendarSourceRevisions.map(ref=>ref.id),sourceRevisions:calendarSourceRevisions,memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs,completion:answer.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],connectionGuard,options.turn));
   if(!saved)throw new HttpError(409,'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
   completed=true;
-  return {reply:answer.reply,...saved,actionIds:[],model:route.model,route,completion:answer.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+  return {reply,...saved,actionIds:[],model:route.model,route,completion:answer.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
  }
 
  if(calendarAgendaClarification&&intent.intent==='none'){
-  const reply:AssistantReply={summary:calendarAgendaClarification.clarification,sections:[],sources:[],followUp:null};
+  const reply=withoutRenderedTerminalPeriod({summary:calendarAgendaClarification.clarification,sections:[],sources:[],followUp:null});
   const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_agenda_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const completion={status:'needs_input' as const,checks:[{id:'calendar_events_read',status:'missing' as const,detail:'A specific date is needed before reading the calendar.'}],limitations:[calendarAgendaClarification.clarification]};
   const saved=await chats.append(owner,conversation.id,message,reply,{calendarAgenda:calendarAgendaClarification.pending,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
@@ -204,7 +236,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
     summary=`ok, ${label}: ${lines.join('; ')}.`;
    }
   }
-  const reply:AssistantReply={summary:summary.slice(0,replyLimits.summary),sections:[],sources,followUp:null};
+  const reply=withoutRenderedTerminalPeriod({summary:summary.slice(0,replyLimits.summary),sections:[],sources,followUp:null});
   const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
   const complete=read.status==='complete';
   const completion={status:complete?'evidence_ready' as const:'incomplete' as const,checks:[{id:'calendar_events_read',status:complete?'satisfied' as const:'missing' as const,detail:complete?`Read ${read.events.length} calendar event${read.events.length===1?'':'s'} for ${label}.`:read.reason}],limitations:complete?[]:['The calendar read did not complete; no agenda was inferred.']};
@@ -226,6 +258,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const contextMessageRefs=lineageId&&priorTurns.some(turn=>turn.id===lineageId)?[{id:lineageId,conversationId:conversation.id}]:[];
   const plain=(summary:string):AssistantReply=>({summary,sections:[],sources:[],followUp:null});
   const saveBooking=async(reply:AssistantReply,status:'approval_required'|'needs_input'|'incomplete',detail:string,extra:Data,actionIds:string[]=[],guard?:GoogleConnectionGuard,intentStatus:'needs_input'|'drafted'='needs_input',sourceRevisions:{id:string;revision:number|string}[]=[])=>{
+   reply=withoutRenderedTerminalPeriod(reply);
    const completion={status,checks:[{id:'external_action_receipt',status:'missing' as const,detail}],limitations:[detail]};
    const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{...extra,actionIds,actionIntent:actionIntentFor(bookingAnchor,intentStatus,actionIds[0],lineageId||undefined),model:route.model,web:false,sourceIds:sourceRevisions.map(ref=>ref.id),sourceRevisions,memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs,completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],guard,options.turn));
    if(!saved)throw new HttpError(409,'The conversation or Google connection changed while Oron was preparing this event. Ask again.');
@@ -316,6 +349,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const makeReply=(summary:string,followUp:string|null=null,sources:AssistantReply['sources']=[]):AssistantReply=>({summary,sections:[],sources,followUp});
   const complete=(status:'approval_required'|'needs_input'|'evidence_ready'|'incomplete'|'action_unavailable',detail:string,checkId='external_action_receipt')=>({status,checks:status==='action_unavailable'?[{id:checkId,status:'satisfied' as const,detail:'The exact event was verified in Google Calendar.'},{id:'external_action_receipt',status:'missing' as const,detail}]:[{id:checkId,status:status==='evidence_ready'?'satisfied' as const:'missing' as const,detail}],limitations:status==='evidence_ready'?[]:[detail]});
   const saveDirect=async(reply:AssistantReply,intentStatus:'needs_input'|'drafted'|'status'|'checked',actionIds:string[]=[],completionStatus:'approval_required'|'needs_input'|'evidence_ready'|'incomplete'|'action_unavailable'='needs_input',checkId='external_action_receipt')=>{
+   reply=withoutRenderedTerminalPeriod(reply);
    const intent=actionIntentFor(actionAnchor!,intentStatus,actionIds[0],activeContinuation?.sourceTurn.id);
    const detail=completionStatus==='action_unavailable'?'Google does not allow description edits on events imported from Gmail. The event was verified; the ticket link remains in the conversation.':completionStatus==='approval_required'?'A draft exists and needs owner approval. No external change has occurred.':completionStatus==='evidence_ready'?'The calendar was checked and a matching event is already present.':'The linked event has not been prepared or executed.';
    const completion=complete(completionStatus,detail,checkId);
@@ -661,6 +695,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    }else if(proposal.clarification){actionClarification=proposal.clarification;reply={summary:actionClarification,sections:[],sources:[],followUp:null};}else{readOnlyActionCandidate=true;}
   }catch{actionClarification='Open Drafts → Action review to add the exact details.';reply={summary:'I couldn’t make that draft just now. Add the details in Drafts and try again.',sections:[],sources:[],followUp:actionClarification};}
  }
+ reply=withoutRenderedTerminalPeriod(reply);
  const completion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\b(?:model|config(?:uration)?)\b/i.test(taskPlan.topic.join(' ')+' '+message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:!readOnlyActionCandidate&&requestsUnavailableAction(message)});
  if(preparedAction){
   const verified=preparedAction.status==='succeeded'&&preparedAction.receipt?.verified;

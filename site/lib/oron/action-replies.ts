@@ -13,7 +13,7 @@ export function liveCapabilityReply(capabilities:ActionCapabilities):AssistantRe
 export function actionStatusReply(action:ActionRecord):AssistantReply{
  const receipt=action.receipt;
  if(action.status==='succeeded'&&receipt?.verified){
-  const completed:Record<ActionRecord['payload']['kind'],string>={email:'Ok sent',calendar:'Ok booked',task:'Ok added',notion:'Ok saved'};
+  const completed:Record<ActionRecord['payload']['kind'],string>={email:'Ok sent',calendar:'Ok booked','calendar-update':'Ok updated',task:'Ok added',notion:'Ok saved'};
   return {summary:completed[action.payload.kind],sections:[],sources:[],followUp:null};
  }
  if(action.status==='succeeded')return {summary:'I can’t confirm it yet. Check the action in Oron.',sections:[],sources:[],followUp:null};

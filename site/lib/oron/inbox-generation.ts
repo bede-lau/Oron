@@ -1,4 +1,5 @@
 import { asModelContent, type ModelContent } from './attachments';
+import { withoutTerminalPeriod } from './final-text';
 import { validateChatAttachmentBytes } from './attachment-types';
 import { autoMemorySnapshots, filterEligibleAutoMemories } from './auto-memory';
 import { googleToken } from './google';
@@ -288,7 +289,7 @@ async function freshCalendar(owner: string, text: string, now: number): Promise<
   } catch { return unavailable; }
 }
 
-function fallback(reason: string, expiresAt: number): GeneratedInboxDraft { return { text: '', needsInput: reason, citations: [], evidence: [], connectionGuards: [], expiresAt }; }
+function fallback(reason: string, expiresAt: number): GeneratedInboxDraft { return { text: '', needsInput: withoutTerminalPeriod(reason), citations: [], evidence: [], connectionGuards: [], expiresAt }; }
 /** Dedicated, read-only synthesis. Contact inputs never enter owner chat, tools or memory learning. */
 export async function generateInboxDraft(owner: string, event: InboxEvent, history: InboxHistoryEntry[]): Promise<GeneratedInboxDraft> {
   const now = Date.now(), expiresAt = now + 10 * 60_000;
@@ -342,7 +343,7 @@ export async function generateInboxDraft(owner: string, event: InboxEvent, histo
       needsInput = null;
       if (!citations.some(citation => citation.url === availability.url)) citations.unshift({ title: availability.title, url: availability.url });
     }
-    return { text, needsInput, citations: citations.slice(0, 8), evidence: [...guarded.values()], connectionGuards: calendar.guards, ...(calendar.check && !needsInput ? { calendarCheck: calendar.check } : {}), expiresAt: calendar.status !== 'not requested' ? now + 2 * 60_000 : expiresAt };
+    return { text: withoutTerminalPeriod(text), needsInput: needsInput ? withoutTerminalPeriod(needsInput) : null, citations: citations.slice(0, 8), evidence: [...guarded.values()], connectionGuards: calendar.guards, ...(calendar.check && !needsInput ? { calendarCheck: calendar.check } : {}), expiresAt: calendar.status !== 'not requested' ? now + 2 * 60_000 : expiresAt };
 
   } catch { return fallback('A safe, grounded draft could not be generated. Supply or edit the reply.', expiresAt); }
 }

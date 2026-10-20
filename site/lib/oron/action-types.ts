@@ -2,10 +2,13 @@ export type EmailAction={kind:'email';to:string;subject:string;body:string};
 /** A booking drafted from a checked free interval: its current interval is re-read right before the write. */
 export type AvailabilityCheck={calendars:string[];start:number;end:number;checkedAt:number};
 export type CalendarAction={kind:'calendar';calendarId:string;title:string;start:string;end:string;timeZone:string;description:string;location:string;allDay?:boolean};
+/** A reviewed, conditional edit of one already-read timed Calendar event. */
+export type CalendarUpdateAction={kind:'calendar-update';calendarId:string;eventId:string;title:string;timeZone:string;start:string;end:string;location:string;previous:{start:string;end:string;location:string;etag:string;updated:string}};
 export type TaskAction={kind:'task';taskListId:string;title:string;notes:string;due:string|null};
 export type NotionAction={kind:'notion';pageId:string;text:string};
-export type ActionPayload=EmailAction|CalendarAction|TaskAction|NotionAction;
+export type ActionPayload=EmailAction|CalendarAction|CalendarUpdateAction|TaskAction|NotionAction;
 export type ActionProviderReceipt={provider:'gmail'|'calendar'|'tasks'|'notion';externalId:string;url:string;verified:boolean;detail:string};
 export type ActionReconcileOptions={receipt?:ActionProviderReceipt;notBefore?:number;manual?:boolean};
 export type ActionRecord={executionStartedAt?:number;availabilityCheck?:AvailabilityCheck;target?:{id:string;title:string;url:string;type:'page'|'account'};id:string;revision:number;payload:ActionPayload;status:'draft'|'approved'|'executing'|'succeeded'|'failed'|'unknown'|'cancelled';createdAt:number;updatedAt:number;approval?:{id:string;hash:string;expiresAt:number;connectionHash:string;accountId?:string;target?:{id:string;title:string;url:string;type:'page'|'account'}};receipt?:ActionProviderReceipt;error?:string;executionId?:string;conversationId?:string;sourceRevisions?:{id:string;revision:number}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[]};
-export type ActionCapabilities=Record<ActionPayload['kind'],{available:boolean;reason?:string}>;
+/** Calendar updates use the same Google Calendar permission as calendar creation. */
+export type ActionCapabilities=Record<'email'|'calendar'|'task'|'notion',{available:boolean;reason?:string}>;

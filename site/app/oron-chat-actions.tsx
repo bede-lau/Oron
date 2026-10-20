@@ -17,8 +17,8 @@ async function actionRequest<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 const actionUrl = (id: string) => `/api/actions/${encodeURIComponent(id)}`;
-const actionName = (payload: ActionPayload) => payload.kind === "email" ? "Email" : payload.kind === "calendar" ? "Calendar event" : payload.kind === "task" ? "Google Task" : "Notion update";
-const actionTitle = (payload: ActionPayload) => payload.kind === "email" ? payload.subject : payload.kind === "calendar" || payload.kind === "task" ? payload.title : "Add to Notion";
+const actionName = (payload: ActionPayload) => payload.kind === "email" ? "Email" : payload.kind === "calendar" ? "Calendar event" : payload.kind === "calendar-update" ? "Calendar event update" : payload.kind === "task" ? "Google Task" : "Notion update";
+const actionTitle = (payload: ActionPayload) => payload.kind === "email" ? payload.subject : payload.kind === "calendar" || payload.kind === "calendar-update" || payload.kind === "task" ? payload.title : "Add to Notion";
 const dateLabel = (value: string, timeZone?: string) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone }).format(date);
@@ -32,12 +32,13 @@ const allDayLabel = (start: string, end: string) => {
 
 function Icon({ kind }: { kind: ActionPayload["kind"] }) {
   const props = { size: 16, "aria-hidden": true as const };
-  return kind === "email" ? <Mail {...props} /> : kind === "calendar" ? <CalendarDays {...props} /> : kind === "task" ? <ListTodo {...props} /> : <FileText {...props} />;
+  return kind === "email" ? <Mail {...props} /> : kind === "calendar" || kind === "calendar-update" ? <CalendarDays {...props} /> : kind === "task" ? <ListTodo {...props} /> : <FileText {...props} />;
 }
 
 function PayloadReview({ payload }: { payload: ActionPayload }) {
   if (payload.kind === "email") return <dl className="chat-action-payload"><div><dt>To</dt><dd>{payload.to}</dd></div><div><dt>Subject</dt><dd>{payload.subject}</dd></div><div className="chat-action-body"><dt>Message</dt><dd>{payload.body}</dd></div></dl>;
   if (payload.kind === "calendar") return <dl className="chat-action-payload"><div><dt>When</dt><dd>{payload.allDay ? allDayLabel(payload.start,payload.end) : `${dateLabel(payload.start,payload.timeZone)} – ${dateLabel(payload.end,payload.timeZone)} · ${payload.timeZone}`}</dd></div><div><dt>Calendar</dt><dd>{payload.calendarId}</dd></div>{payload.location && <div><dt>Location</dt><dd>{payload.location}</dd></div>}{payload.description && <div className="chat-action-body"><dt>Description</dt><dd>{payload.description}</dd></div>}</dl>;
+  if (payload.kind === "calendar-update") return <dl className="chat-action-payload"><div><dt>Before</dt><dd>{`${dateLabel(payload.previous.start,payload.timeZone)} – ${dateLabel(payload.previous.end,payload.timeZone)}`}</dd></div><div><dt>After</dt><dd>{`${dateLabel(payload.start,payload.timeZone)} – ${dateLabel(payload.end,payload.timeZone)}`}</dd></div><div><dt>Time zone</dt><dd>{payload.timeZone}</dd></div><div><dt>Location</dt><dd>{`${payload.previous.location || "None"} → ${payload.location || "None"}`}</dd></div><div><dt>Calendar</dt><dd>{payload.calendarId}</dd></div></dl>;
   if (payload.kind === "task") return <dl className="chat-action-payload"><div><dt>List</dt><dd>{payload.taskListId}</dd></div><div><dt>Due</dt><dd>{payload.due || "No due date"}</dd></div>{payload.notes && <div className="chat-action-body"><dt>Notes</dt><dd>{payload.notes}</dd></div>}</dl>;
   return <dl className="chat-action-payload"><div><dt>Page ID</dt><dd>{payload.pageId}</dd></div><div className="chat-action-body"><dt>Text to append</dt><dd>{payload.text}</dd></div></dl>;
 }
@@ -68,7 +69,7 @@ export function ChatActionCard({ actionId }: { actionId: string }) {
   useEffect(() => {
     let live = true;
     const refresh = () => { if (document.visibilityState === "visible" && live) void load(); };
-    void load();
+    queueMicrotask(() => { if (live) void load(); });
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => { live = false; window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };

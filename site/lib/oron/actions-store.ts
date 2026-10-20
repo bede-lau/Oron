@@ -52,6 +52,18 @@ export function normalizeAction(value:unknown):ActionPayload{
   if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
   return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location};
  }
+ if(x.kind==='calendar-update'){
+  only(x,['kind','calendarId','eventId','title','timeZone','start','end','location','previous']);
+  const calendarId=text(x.calendarId,'a calendar ID',254),eventId=text(x.eventId,'a calendar event ID',1024),title=text(x.title,'an event title',200),timeZone=text(x.timeZone,'an IANA time zone',80),start=text(x.start,'an ISO start date with offset',40),end=text(x.end,'an ISO end date with offset',40),location=text(x.location??'','a location',500,true);
+  const previous=x.previous&&typeof x.previous==='object'&&!Array.isArray(x.previous)?x.previous as Record<string,unknown>:null;
+  if(!previous)throw new ActionError(400,'A fresh calendar event snapshot is required.');
+  const priorStart=text(previous.start,'the prior ISO start date with offset',40),priorEnd=text(previous.end,'the prior ISO end date with offset',40),priorLocation=text(previous.location??'','the prior location',500,true),etag=text(previous.etag,'the calendar event version',500),updated=text(previous.updated,'the calendar event update time',80);
+  const explicit=/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
+  if(!/^[A-Za-z0-9_-]{1,1024}$/.test(eventId)||/[\r\n]/.test(calendarId)||!explicit.test(start)||!explicit.test(end)||!explicit.test(priorStart)||!explicit.test(priorEnd)||![start,end,priorStart,priorEnd].every(value=>Number.isFinite(Date.parse(value)))||Date.parse(end)<=Date.parse(start)||Date.parse(priorEnd)<=Date.parse(priorStart)||Date.parse(end)-Date.parse(start)>31*86400000)throw new ActionError(400,'Use one current timed calendar event with valid explicit offsets.');
+  try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
+  if((start===new Date(priorStart).toISOString()&&end===new Date(priorEnd).toISOString()&&location===priorLocation)||/[\r\n]/.test(etag)||/[\r\n]/.test(updated))throw new ActionError(400,'Choose at least one calendar event change.');
+  return {kind:'calendar-update',calendarId,eventId,title,timeZone,start:new Date(start).toISOString(),end:new Date(end).toISOString(),location,previous:{start:new Date(priorStart).toISOString(),end:new Date(priorEnd).toISOString(),location:priorLocation,etag,updated}};
+ }
  if(x.kind==='task'){
   only(x,['kind','taskListId','title','notes','due']);const taskListId=text(x.taskListId,'a Google Tasks list ID',1024),title=text(x.title,'a task title',200),notes=text(x.notes??'','task notes',8000,true),due=x.due===null?null:text(x.due,'a due date',10);
   if(/[\r\n]/.test(taskListId))throw new ActionError(400,'Choose a valid Google Tasks list.');

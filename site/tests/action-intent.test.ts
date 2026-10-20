@@ -29,6 +29,7 @@ test("imperative supported-action requests are recognized for review-only drafti
     "Draft an email to Ada, but do not send it.",
     "Append these notes to Notion.",
     "Can you update the Notion project page?",
+    "Can you change my dinner time with Kassandra to 5:30pm, then edit its location to Yakiniku?",
   ]) assert.equal(requestsSupportedAction(message), true, message);
 });
 
@@ -66,6 +67,10 @@ test("a human clarification continues a needs-input intent, while an unrelated t
  assert.equal(findActionContinuation(turns,'Change the end time to 3pm.')?.kind,'clarification');
  assert.equal(findActionContinuation(turns,'Help me with an unrelated task: summarize my inbox.')?.kind,undefined);
  assert.equal(findActionContinuation(turns,'What is the weather in London?'),null);
+});
+
+test("a bare calendar-time continuation is not intercepted as an existing-event update",()=>{
+ assert.equal(requestsSupportedAction('Change the end time to 3pm.'),false);
 });
 
 test("assistant or source text cannot create an action continuation",()=>{

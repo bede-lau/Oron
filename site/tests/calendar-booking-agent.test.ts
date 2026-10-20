@@ -92,7 +92,7 @@ test('Thu busy → Fri free → "book that slot" yields one Fri 19:00–20:30 dr
  const thursday=await ask('owner','Am I free for dinner Thursday at 7pm?');
  assert.match(thursday.reply.summary,/^Thu 22 Oct 7 pm–8:30 pm is taken\./);
  const friday=await ask('owner','How about friday',false,undefined,thursday.conversation.id);
- assert.match(friday.reply.summary,/^Yep, Fri 23 Oct 7 pm–8:30 pm is free \(London time\)\./);
+ assert.match(friday.reply.summary,/^Yep, Fri 23 Oct 7 pm–8:30 pm is free \(London time\)$/);
  const fridayMessage=await get('owner','message',friday.id);
  assert.deepEqual(fridayMessage!.availability.offered,[{start:Date.parse(FRI_7PM),end:Date.parse(FRI_7PM)+90*60_000}]);
 
@@ -107,7 +107,7 @@ test('Thu busy → Fri free → "book that slot" yields one Fri 19:00–20:30 dr
  assert.equal(action.conversationId,thursday.conversation.id);
  assert.deepEqual((action as unknown as Data).contextMessageRefs,[{id:friday.id,conversationId:thursday.conversation.id}],'the checked availability turn is lineage');
  assert.equal(booked.completion.status,'approval_required');
- assert.equal(booked.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good.');
+ assert.equal(booked.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good');
  assert.deepEqual((await get('owner','message',booked.id))!.booking.omitted,['location','description']);
  assert.doesNotMatch(booked.reply.summary,/exact destination|Nothing has been changed externally|one detail/i);
  const rendered=renderTelegramReply(booked.reply);
@@ -153,7 +153,7 @@ test('an overlap that appears after the check stops the draft truthfully and off
  f.busy.push({start:'2026-10-23T18:30:00.000Z',end:'2026-10-23T19:00:00.000Z'});
  const blocked=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
  assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0,'no draft for an interval that is no longer free');
- assert.equal(blocked.reply.summary,'That time’s taken. Fri 23 Oct 6 pm–7:30 pm or Fri 23 Oct 8 pm–10 pm works instead.');
+ assert.equal(blocked.reply.summary,'That time’s taken. Fri 23 Oct 6 pm–7:30 pm or Fri 23 Oct 8 pm–10 pm works instead');
  assert.equal(blocked.completion.status,'needs_input');
  const chosen=await ask('owner','the second one',false,undefined,friday.conversation.id);
  assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);
@@ -164,7 +164,7 @@ test('an overlap that appears after the check stops the draft truthfully and off
 test('several offered slots ask one targeted choice; ordinal and weekday answers select exactly one',async t=>{
  const f=fixture(t);await f.connect();
  const week=await ask('owner','What\'s a free time I can slot a dinner this week');
- assert.match(week.reply.summary,/^Tue 20 Oct 6 pm–7:30 pm works for dinner \(London time\)\. Wed 21 Oct 6 pm–7:30 pm or Thu 22 Oct 6 pm–7:30 pm also works\./);
+ assert.match(week.reply.summary,/^Tue 20 Oct 6 pm–7:30 pm works for dinner \(London time\)\. Wed 21 Oct 6 pm–7:30 pm or Thu 22 Oct 6 pm–7:30 pm also works$/);
  const asked=await ask('owner','Book that slot as "Team dinner"',false,undefined,week.conversation.id);
  assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
  assert.equal(asked.reply.summary,'Which one: Tue 20 Oct 6 pm–10 pm, or Wed 21 Oct 6 pm–10 pm, or Thu 22 Oct 6 pm–10 pm?');
@@ -181,7 +181,7 @@ test('without availability context a clear "book dinner Friday 7" drafts with th
  assert.equal(drafted.route.reason,'calendar_booking_handoff');assert.equal(f.modelCalls(),0);
  const action=await ownerActions().get('owner',drafted.actionIds[0]);
  assert.deepEqual(action.payload,{...expectedDraft,title:'Dinner'});
- assert.equal(drafted.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good.');
+ assert.equal(drafted.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good');
  const vague=await ask('owner','Book a dinner',false,undefined,drafted.conversation.id);
  assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);
  assert.equal(vague.reply.summary,'Which day and time for the dinner?');
@@ -292,7 +292,7 @@ test('Telegram review path: message → draft with Approve & run → one tap run
  const {handleUpdate}=await import('../lib/oron/telegram.ts');
  const message=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
  await handleUpdate(message(1,'Am I free for dinner Friday at 7pm?'));
- assert.equal(f.telegram.sent.at(-1)!.text,'Yep, Fri 23 Oct 7 pm–8:30 pm is free (London time).');
+ assert.equal(f.telegram.sent.at(-1)!.text,'Yep, Fri 23 Oct 7 pm–8:30 pm is free (London time)');
  assert.doesNotMatch(f.telegram.sent.at(-1)!.text,/\bSources\b/);
  await handleUpdate(message(2,BOOK_IT));
  assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0,'nothing is written before the tap');

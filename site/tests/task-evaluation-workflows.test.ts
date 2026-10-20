@@ -118,13 +118,13 @@ test('actual ask preserves pending corrections, then retrieves only the approved
   assert.equal(JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='digest-memory'").get()?.data)).content, 'Send a morning digest.', 'a proposal does not alter active ask context');
 
   const beforeApproval = await ask('owner', question, false, undefined, 'correction-pending');
-  assert.equal(beforeApproval.reply.summary, 'Send a morning digest.');
+  assert.equal(beforeApproval.reply.summary, 'Send a morning digest');
   assert.deepEqual(received[0]!.memories, received[1]!.memories, 'creating the proposal leaves the next ask payload unchanged');
 
   const approved = await proposalStore.approve('owner', proposal.id);
   assert.equal(approved.memory.content, 'Send a weekly digest.');
   const afterApproval = await ask('owner', question, false, undefined, 'correction-approved');
-  assert.equal(afterApproval.reply.summary, 'Send a weekly digest.');
+  assert.equal(afterApproval.reply.summary, 'Send a weekly digest');
   assert.match(JSON.stringify(received[2]!.memories), /Send a weekly digest/);
   assert.doesNotMatch(JSON.stringify(received[2]!.memories), /Send a morning digest/);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory-version'").get()?.count, 1);
