@@ -169,9 +169,11 @@ async function sendActionText(token:string,chatId:string,text:string){
 async function attachActionButton(token:string,chatId:string,messageId:number,callbackData:string,label:string){
  await call(token,'editMessageReplyMarkup',{chat_id:chatId,message_id:messageId,reply_markup:{inline_keyboard:[[{text:label,callback_data:callbackData}]]}});
 }
-async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string){
+async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string,options:{pendingOnly?:boolean}={}){
  let action:ActionRecord;
- try{action=await ownerActions().get(owner,actionId);}catch{await sendActionText(token,chatId,'That draft is no longer available. Open it in Oron to review it.');return;}
+ try{action=await ownerActions().get(owner,actionId);}catch{if(options.pendingOnly)return;await sendActionText(token,chatId,'That draft is no longer available. Open it in Oron to review it.');return;}
+ // Status replies keep action IDs for the web receipt, not a second Telegram message.
+ if(options.pendingOnly&&!['draft','approved'].includes(action.status))return;
  const handoff=safeSiteReviewUrl(action.id);
  if(actionPayloadSize(action.payload)>10000){await sendActionText(token,chatId,`This action is too long for Telegram. Open it in Oron: ${handoff||'Action review.'}`);return;}
  if(!['draft','approved'].includes(action.status)){await sendActionText(token,chatId,`This action is no longer pending. Check its status in Oron${handoff?`: ${handoff}`:''}`);return;}
@@ -314,7 +316,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    const sendStarted=monotonicNow();await sendReply(owner,reply);replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token);sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}
+    const sendStarted=monotonicNow();await sendReply(owner,reply);replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){
