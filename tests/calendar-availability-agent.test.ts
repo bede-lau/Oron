@@ -93,7 +93,7 @@ test('a denied or failed calendar read is reported honestly through a durable tu
  assert.equal(outcome.kind,'completed');
  if(outcome.kind!=='completed')return;
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no model fallback');
- assert.equal(outcome.result.reply.summary,'I couldn’t check your calendar just now, so I can’t confirm a time yet.');
+ assert.equal(outcome.result.reply.summary,'I couldn’t check your calendar just now, so I can’t confirm a time yet');
  assert.equal(outcome.result.completion.status,'incomplete');
  const turn=sqlite.prepare("SELECT data FROM records WHERE kind='agent-run'").all() as {data:string}[];
  assert.ok(turn.some(row=>JSON.parse(row.data).status==='succeeded'),'turn receipt committed with the honest answer');
@@ -161,7 +161,7 @@ test('an ambiguous "at 7" asks am/pm and "pm" completes it as an exact evening c
  assert.equal(requests.length,0);
  const answer=await ask('owner','pm',false,undefined,asked.conversation.id);
  assert.equal(answer.route.reason,'calendar_availability');
- assert.match(answer.reply.summary,/^Yep, Fri \d{1,2} \w{3}(?: \d{4})? 7 pm–8 pm is free \(London time\)\./);
+ assert.match(answer.reply.summary,/^Yep, Fri \d{1,2} \w{3}(?: \d{4})? 7 pm–8 pm is free \(London time\)$/);
  assert.equal((await get('owner','message',answer.id))!.availability.fixedStart,'19:00');
  assert.ok(!requests.some(url=>url.includes('api.openai.com')));
 });

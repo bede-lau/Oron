@@ -158,10 +158,11 @@ function actionPayloadSize(payload:ActionPayload){return JSON.stringify(payload)
 function renderActionPayload(payload:ActionPayload){
  if(payload.kind==='email')return `To: ${payload.to}\nSubject: ${payload.subject}\n\nMessage:\n${payload.body}`;
  if(payload.kind==='calendar')return `Title: ${payload.title}\nCalendar ID: ${payload.calendarId}\nWhen: ${payload.allDay?`${payload.start} through ${payload.end} (exclusive end date)`:`${payload.start} – ${payload.end} (${payload.timeZone})`}${payload.location?`\nLocation: ${payload.location}`:''}${payload.description?`\n\nDescription:\n${payload.description}`:''}`;
+ if(payload.kind==='calendar-update'){const date=(value:string)=>new Intl.DateTimeFormat('en-GB',{timeZone:payload.timeZone,dateStyle:'medium',timeStyle:'short'}).format(new Date(value));return `Title: ${payload.title}\nBefore: ${date(payload.previous.start)} – ${date(payload.previous.end)}\nAfter: ${date(payload.start)} – ${date(payload.end)}\nTime zone: ${payload.timeZone}${payload.previous.location!==payload.location?`\nLocation: ${payload.previous.location||'None'} → ${payload.location||'None'}`:''}`;}
  if(payload.kind==='task')return `Task: ${payload.title}\nGoogle Tasks list ID: ${payload.taskListId}\nDue: ${payload.due||'No due date'}${payload.notes?`\n\nNotes:\n${payload.notes}`:''}`;
  return `Notion page ID: ${payload.pageId}\n\nText to append:\n${payload.text}`;
 }
-function actionKindLabel(payload:ActionPayload){return payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='task'?'Google Task':'Notion update';}
+function actionKindLabel(payload:ActionPayload){return payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='calendar-update'?'Calendar event update':payload.kind==='task'?'Google Task':'Notion update';}
 function actionTargetLine(target:TelegramActionTarget){
  return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}${target.id!==target.title?`\nID: ${target.id}`:''}`;
 }

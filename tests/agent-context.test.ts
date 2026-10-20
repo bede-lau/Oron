@@ -11,6 +11,7 @@ const {conversationStore}=await import('../lib/oron/conversations.ts');
 const {saveChatAttachments,drainChatAttachmentCleanups}=await import('../lib/oron/attachments.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
 const {seal}=await import('../lib/oron/store.ts');
+const {renderAssistantReply}=await import('../lib/oron/format.ts');
 type TestStatement={bind:(...values:SQLInputValue[])=>TestStatement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 function fixture(t:{after:(fn:()=>void)=>void}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
@@ -221,4 +222,20 @@ test('a trivial acknowledgement does not inherit a prior Gmail investigation int
  insert('prior-user','message',{conversationId:'current',role:'user',content:'From my Gmail, investigate the hackathon resources.',sourceIds:['mail'],sourceRevisions:[{id:'mail',revision:1}]});
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');const reference=JSON.parse(body.input[0].content);assert.equal(reference.taskPlan.inheritedContext,false);assert.equal(reference.gmailSearch.status,'skipped');return modelResponse({...reply,summary:'You are welcome.'});}) as typeof fetch;
  const result=await ask('owner','Thanks!',false,undefined,'current');assert.equal(result.performance.retrievalSkipped,true);
+});
+
+test('ordinary model chat replies omit one terminal sentence period',async t=>{
+ const {insert}=fixture(t);insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');return modelResponse({summary:'Sounds good.',sections:[],sources:[],followUp:null});}) as typeof fetch;
+ const result=await ask('owner','Hello there',false,undefined,'current');assert.equal(result.reply.summary,'Sounds good');
+});
+
+test('ordinary model replies keep earlier segments and trim the rendered follow-up',async t=>{
+ const {insert}=fixture(t);insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');return modelResponse({summary:'The answer is ready.',sections:[{title:'Details',items:['First point.','Last point.']}],sources:[],followUp:'What should we do next.'});}) as typeof fetch;
+ const result=await ask('owner','What should I do?',false,undefined,'current');
+ assert.equal(result.reply.summary,'The answer is ready.');
+ assert.deepEqual(result.reply.sections[0].items,['First point.','Last point.']);
+ assert.equal(result.reply.followUp,'What should we do next');
+ assert.equal(renderAssistantReply(result.reply).text,'The answer is ready.\n\nDetails\n\n• First point.\n\n• Last point.\n\nWhat should we do next');
 });

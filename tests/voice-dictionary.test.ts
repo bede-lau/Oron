@@ -8,6 +8,7 @@ import { ORON_SHORTFORM_GUIDE, ORON_VOICE_DICTIONARY } from '../lib/oron/voice-d
 const payloads: ActionPayload[] = [
   { kind: 'email', to: 'bede@example.test', subject: 'Dinner', body: 'See you soon.' },
   { kind: 'calendar', calendarId: 'primary', title: 'Dinner', start: '2026-10-23T19:00:00+01:00', end: '2026-10-23T20:30:00+01:00', timeZone: 'Europe/London', description: '', location: '' },
+  { kind: 'calendar-update', calendarId: 'primary', eventId: 'event-1', title: 'Dinner', timeZone: 'Europe/London', start: '2026-10-23T17:30:00+01:00', end: '2026-10-23T19:00:00+01:00', location: 'Yakiniku', previous: { start: '2026-10-23T19:00:00+01:00', end: '2026-10-23T20:30:00+01:00', location: '', etag: '"one"', updated: '2026-10-20T10:00:00Z' } },
   { kind: 'task', taskListId: 'default', title: 'Book dinner', notes: '', due: null },
   { kind: 'notion', pageId: 'page-1', text: 'Dinner notes' },
 ];
@@ -15,7 +16,7 @@ const payloads: ActionPayload[] = [
 function action(payload: ActionPayload, status: ActionRecord['status'], verified = false): ActionRecord {
   return {
     id: 'fixture-action', revision: 1, payload, status, createdAt: 1, updatedAt: 1,
-    ...(status === 'succeeded' ? { receipt: { provider: payload.kind === 'email' ? 'gmail' : payload.kind === 'calendar' ? 'calendar' : payload.kind === 'task' ? 'tasks' : 'notion', externalId: 'fixture', url: 'https://example.test', verified, detail: 'fixture' } } : {}),
+    ...(status === 'succeeded' ? { receipt: { provider: payload.kind === 'email' ? 'gmail' : payload.kind === 'calendar' || payload.kind === 'calendar-update' ? 'calendar' : payload.kind === 'task' ? 'tasks' : 'notion', externalId: 'fixture', url: 'https://example.test', verified, detail: 'fixture' } } : {}),
   } as ActionRecord;
 }
 
@@ -48,7 +49,7 @@ test('action acknowledgements, drafts, errors, cancellations and receipts stay s
   for (const payload of payloads) {
     const verified = actionStatusReply(action(payload, 'succeeded', true));
     const unverified = actionStatusReply(action(payload, 'succeeded', false));
-    assert.equal(verified.summary, ({ email: 'Ok sent', calendar: 'Ok booked', task: 'Ok added', notion: 'Ok saved' } as const)[payload.kind]);
+    assert.equal(verified.summary, ({ email: 'Ok sent', calendar: 'Ok booked', 'calendar-update': 'Ok updated', task: 'Ok added', notion: 'Ok saved' } as const)[payload.kind]);
     assert.match(unverified.summary, /can’t confirm it yet/i);
     assert.equal(actionStatusReply(action(payload, 'draft')).summary, 'Draft’s ready. Have a look when you’re free.');
     assert.equal(actionStatusReply(action(payload, 'approved')).summary, 'Draft’s ready. Have a look when you’re free.');

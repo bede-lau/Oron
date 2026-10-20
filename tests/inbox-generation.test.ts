@@ -117,7 +117,15 @@ test('history is bounded and contact statements are never copied into owner memo
 test('calendar outage does not invent availability even when the model tries to commit', async t => {
   fixture(t); model(t, input => { assert.match(input.calendar.status, /unavailable/); return answer('Yes, I’m free today and can meet at 7pm.'); });
   const result = await generateInboxDraft('owner', event('Are you free today at 7pm?'), []);
-  assert.equal(result.text, 'Let me check and get back to you.'); assert.match(result.needsInput!, /fresh calendar check was unavailable/); assert.ok(result.expiresAt <= Date.now() + 120_000);
+  assert.equal(result.text, 'Let me check and get back to you'); assert.equal(result.needsInput, 'Confirm the relevant plans, place or availability; a fresh calendar check was unavailable'); assert.ok(result.expiresAt <= Date.now() + 120_000);
+});
+
+test('model failure needs-input omits one terminal period', async t => {
+  fixture(t); const previous = globalThis.fetch; t.after(() => { globalThis.fetch = previous; });
+  globalThis.fetch = async () => new Response('', { status: 503 });
+  const result = await generateInboxDraft('owner', event('Thanks'), []);
+  assert.equal(result.text, '');
+  assert.equal(result.needsInput, 'A safe, grounded draft could not be generated. Supply or edit the reply');
 });
 
 test('fresh calendar reads only a bounded requested day, hashes connection identity and abstains from commitments', async t => {
@@ -131,7 +139,7 @@ test('fresh calendar reads only a bounded requested day, hashes connection ident
     const request = JSON.parse(String(init?.body)); assert.equal(request.tools, undefined); return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(answer('Sure, I’m free.')) }] }] });
   };
   const result = await generateInboxDraft('owner', event('Are you free 2026-10-24 at 7pm?'), []);
-  assert.equal(calendarCalls, 1); assert.equal(result.text, 'Let me check and get back to you.'); assert.ok(result.needsInput); assert.equal(result.connectionGuards.find(item => item.field === 'googleConnectionId')?.hash, await digest(JSON.stringify('connection'))); assert.doesNotMatch(JSON.stringify(result), /test-access|googleAccessToken/);
+  assert.equal(calendarCalls, 1); assert.equal(result.text, 'Let me check and get back to you'); assert.ok(result.needsInput); assert.equal(result.connectionGuards.find(item => item.field === 'googleConnectionId')?.hash, await digest(JSON.stringify('connection'))); assert.doesNotMatch(JSON.stringify(result), /test-access|googleAccessToken/);
 });
 
 test('auto memory contributes its exact original message and conversation evidence anchors', async t => {
@@ -176,7 +184,7 @@ test('explicit ISO interval availability honors busy events while incomplete pag
   };
   const message = event('Is 2026-10-23T19:00+01:00–2026-10-23T20:30+01:00 good?');
   const result = await generateInboxDraft('owner', message, []); assert.equal(result.needsInput, null); assert.match(result.text, /I’m busy then/);
-  partial = true; const incomplete = await generateInboxDraft('owner', message, []); assert.match(incomplete.needsInput!, /incomplete/); assert.equal(incomplete.text, 'Let me check and get back to you.');
+  partial = true; const incomplete = await generateInboxDraft('owner', message, []); assert.match(incomplete.needsInput!, /incomplete/); assert.equal(incomplete.text, 'Let me check and get back to you');
 });
 
 test('current calendar location can ground a plans answer without inventing an availability request', async t => {
@@ -185,7 +193,7 @@ test('current calendar location can ground a plans answer without inventing an a
     if (String(url).startsWith('https://www.googleapis.com/calendar/')) return Response.json({ items: [{ summary: 'Dinner with Sam', location: 'The Public Cafe', htmlLink: 'https://calendar.google.com/calendar/event?eid=known', start: { dateTime: '2026-10-23T19:00:00+01:00' }, end: { dateTime: '2026-10-23T20:30:00+01:00' } }] });
     const request = JSON.parse(String(init?.body)), input = JSON.parse(request.input[0].content[0].text); assert.match(input.references[0].content, /The Public Cafe/); return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(answer('We’re meeting at The Public Cafe.', ['calendar:0'])) }] }] });
   };
-  const result = await generateInboxDraft('owner', event('Where are we meeting Friday?'), []); assert.equal(result.needsInput, null); assert.equal(result.text, 'We’re meeting at The Public Cafe.');
+  const result = await generateInboxDraft('owner', event('Where are we meeting Friday?'), []); assert.equal(result.needsInput, null); assert.equal(result.text, 'We’re meeting at The Public Cafe');
 });
 
 test('sensitive requests and configured output budget failures abstain without calling the model', async t => {
@@ -294,4 +302,10 @@ test('configured explicit timezone and compact natural weekday retain strict sup
 test('incoming text up to the ingress 12k limit remains eligible within the synthesis budget', async t => {
   fixture(t); const requests = model(t, () => answer('Thanks!'));
   const result = await generateInboxDraft('owner', event('x'.repeat(12_000)), []); assert.equal(result.text, 'Thanks!'); assert.equal(requests.length, 1);
+});
+
+test('WhatsApp personal-message drafts omit one terminal sentence period', async t => {
+  fixture(t); model(t, () => answer('Sounds good.'));
+  const result = await generateInboxDraft('owner', event('Does that work?'), []);
+  assert.equal(result.text, 'Sounds good');
 });

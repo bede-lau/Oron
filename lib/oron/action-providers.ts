@@ -1,4 +1,4 @@
-import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, TaskAction, NotionAction } from "./action-types";
+import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
 
 const TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 1_048_576;
@@ -258,6 +258,33 @@ async function calendar(action: CalendarAction, token: string, executionId: stri
   return receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event created and verified.");
 }
 
+function calendarEventSnapshot(event: Json): { start: string; end: string; location: string; etag: string; updated: string } | null {
+  const start=object(event.start),end=object(event.end);
+  const values=[start.dateTime,end.dateTime,event.etag,event.updated];
+  if(values.some(value=>typeof value!=="string")||!Number.isFinite(Date.parse(String(start.dateTime)))||!Number.isFinite(Date.parse(String(end.dateTime))))return null;
+  return {start:new Date(String(start.dateTime)).toISOString(),end:new Date(String(end.dateTime)).toISOString(),location:typeof event.location==="string"?event.location:"",etag:String(event.etag),updated:String(event.updated)};
+}
+function calendarUpdateMatches(event: Json, action: CalendarUpdateAction): boolean {
+  const snapshot=calendarEventSnapshot(event);
+  return event.id===action.eventId&&event.status!=="cancelled"&&event.summary===action.title&&snapshot!==null&&snapshot.start===action.start&&snapshot.end===action.end&&snapshot.location===action.location;
+}
+/** Performs one conditional, minimally scoped PATCH after exact event preflight. */
+async function calendarUpdate(action: CalendarUpdateAction, token: string): Promise<ActionProviderReceipt> {
+  const base=`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(action.calendarId)}/events/${encodeURIComponent(action.eventId)}`;
+  const current=await request("calendar",new URL(base),token);
+  const snapshot=calendarEventSnapshot(current);
+  if(!snapshot||current.id!==action.eventId||current.status==="cancelled"||snapshot.etag!==action.previous.etag||snapshot.updated!==action.previous.updated||snapshot.start!==action.previous.start||snapshot.end!==action.previous.end||snapshot.location!==action.previous.location)throw new ActionProviderError(409,"failed","This calendar event changed after the draft was prepared. Review a fresh update before trying again.");
+  const patch:Json={};
+  if(action.start!==action.previous.start)patch.start={dateTime:action.start,timeZone:action.timeZone};
+  if(action.end!==action.previous.end)patch.end={dateTime:action.end,timeZone:action.timeZone};
+  if(action.location!==action.previous.location)patch.location=action.location;
+  if(!Object.keys(patch).length)throw new ActionProviderError(409,"failed","This calendar update no longer has any changes to apply.");
+  await request("calendar",new URL(base),token,{method:"PATCH",headers:{"If-Match":action.previous.etag},body:JSON.stringify(patch)},true);
+  const verified=await uncertainReadback(request("calendar",new URL(base),token),"Calendar may have updated the event, but its details could not be confirmed.");
+  if(!calendarUpdateMatches(verified,action))throw new ActionProviderError(502,"unknown","Calendar may have updated the event, but the requested fields could not be verified.");
+  return receipt("calendar",action.eventId,safeReceiptUrl(verified.htmlLink,"calendar.google.com",`https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(action.eventId)}`),"Calendar event updated and verified.");
+}
+
 function taskDueMatches(value:unknown,due:string|null):boolean {
   if(due===null)return value===undefined||value===null||value==="";
   if(typeof value!=="string")return false;
@@ -314,24 +341,25 @@ export async function inspectNotionActionTarget(pageIdInput: string, token: stri
 }
 
 function tokenFor(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }): { provider: Provider; token: string } {
-  const provider: Provider = action.kind === "email" ? "gmail" : action.kind === "task" ? "tasks" : action.kind;
+  const provider: Provider = action.kind === "email" ? "gmail" : action.kind === "task" ? "tasks" : action.kind === "calendar-update" ? "calendar" : action.kind;
   const token = provider === "notion" ? credentials.notionToken : credentials.googleAccessToken;
   if (!token) throw new ActionProviderError(401, "failed", `Connect ${provider === "notion" ? "Notion" : "Google"} before running this action.`);
   return { provider, token };
 }
 
 export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string): Promise<ActionProviderReceipt> {
-  const { provider, token } = tokenFor(action, credentials);
+  const { token } = tokenFor(action, credentials);
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
   if (action.kind === "email") return gmail(action, token, executionId);
   if (action.kind === "calendar") return calendar(action, token, executionId);
+  if (action.kind === "calendar-update") return calendarUpdate(action, token);
   if (action.kind === "task") return tasks(action, token, executionId);
   return notion(action, token, executionId);
 }
 
 export type ReconcileProviderOptions = { receipt?: ActionProviderReceipt; notBefore?: number; manual?: boolean };
 export async function reconcileProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string, options: ReconcileProviderOptions = {}): Promise<ActionProviderReceipt | null> {
-  const { provider, token } = tokenFor(action, credentials);
+  const { token } = tokenFor(action, credentials);
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
   if (action.kind === "email") {
     const profile = await request("gmail", new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"), token);
@@ -373,6 +401,11 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
       const start=object(event.start),end=object(event.end),timeMatches=action.allDay===true?start.date===action.start&&end.date===action.end:Date.parse(String(start.dateTime))===Date.parse(action.start)&&start.timeZone===action.timeZone&&Date.parse(String(end.dateTime))===Date.parse(action.end)&&end.timeZone===action.timeZone;
       return event.id === id && event.summary === action.title && timeMatches && String(event.description ?? "") === action.description && String(event.location ?? "") === action.location ? receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event found and verified.") : null;
     } catch (error) { if (error instanceof ActionProviderError && error.status === 404) return null; throw error; }
+  }
+  if (action.kind === "calendar-update") {
+    if(options.manual)throw new ActionProviderError(400,"failed","Manual calendar reconciliation is not supported.");
+    const url=new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(action.calendarId)}/events/${encodeURIComponent(action.eventId)}`);
+    try {const event=await request("calendar",url,token);return calendarUpdateMatches(event,action)?receipt("calendar",action.eventId,safeReceiptUrl(event.htmlLink,"calendar.google.com",`https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(action.eventId)}`),"Calendar event update found and verified."):null;}catch(error){if(error instanceof ActionProviderError&&error.status===404)return null;throw error;}
   }
   if(action.kind==="task"){
     if(options.manual)throw new ActionProviderError(400,"failed","Manual task reconciliation is not supported; use the stored task execution marker.");

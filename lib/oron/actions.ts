@@ -29,7 +29,7 @@ async function connection(owner:string,payload:ActionPayload):Promise<ActionConn
   if(!s.notionToken)throw new ActionError(409,'Connect Notion and share the target page first.');
   return {target:await inspectNotionActionTarget(payload.pageId,await unseal(s.notionToken,owner)),fingerprint:await actionHash(s.notionToken),guards:[{path:'$.notionToken',value:s.notionToken}]};
  }
- const required=payload.kind==='email'?sendScope:payload.kind==='calendar'?calendarScope:tasksScope;
+ const required=payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'?calendarScope:tasksScope;
  if(!s.googleAccessToken||!Array.isArray(s.googleScopes)||!s.googleScopes.includes(required))throw new ActionError(409,'Enable Google action permissions from Action review before approving.');
  const token=await googleToken(owner);s=await settings(owner);
  const profileResponse=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile',{headers:{Authorization:`Bearer ${token}`},redirect:'manual',signal:AbortSignal.timeout(10000)});

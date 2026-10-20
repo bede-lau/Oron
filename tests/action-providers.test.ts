@@ -65,6 +65,33 @@ test("Calendar uses deterministic safe ID and verifies event fields", async () =
   });
 });
 
+test("Calendar update preflights its exact version, PATCHes only requested fields, and never retries", async () => {
+  const action: ActionPayload = { kind: "calendar-update", calendarId: "primary", eventId: "event-1", title: "Dinner", timeZone: "Europe/London", start: "2026-10-23T16:30:00.000Z", end: "2026-10-23T18:00:00.000Z", location: "Yakiniku", previous: { start: "2026-10-23T18:00:00.000Z", end: "2026-10-23T19:30:00.000Z", location: "", etag: '"v1"', updated: "2026-10-20T10:00:00Z" } };
+  let patched = false;
+  const event = (updated = false) => ({ id: action.eventId, summary: action.title, status: "confirmed", etag: updated ? '"v2"' : action.previous.etag, updated: updated ? "2026-10-20T10:01:00Z" : action.previous.updated, start: { dateTime: updated ? action.start : action.previous.start, timeZone: action.timeZone }, end: { dateTime: updated ? action.end : action.previous.end, timeZone: action.timeZone }, location: updated ? action.location : action.previous.location, htmlLink: "https://calendar.google.com/calendar/event" });
+  await withFetch((_url, init) => {
+    if (init.method === "PATCH") {
+      patched = true; assert.equal(new Headers(init.headers).get("if-match"), action.previous.etag);
+      assert.deepEqual(JSON.parse(String(init.body)), { start: { dateTime: action.start, timeZone: action.timeZone }, end: { dateTime: action.end, timeZone: action.timeZone }, location: action.location });
+      return json(event(true));
+    }
+    return json(event(patched));
+  }, async calls => {
+    const result = await executeProviderAction(action, { googleAccessToken: "token" }, "update-1");
+    assert.equal(result.verified, true); assert.equal(calls.filter(call => call.init.method === "PATCH").length, 1);
+    const reconciled = await reconcileProviderAction(action, { googleAccessToken: "token" }, "update-1");
+    assert.equal(reconciled?.verified, true); assert.equal(calls.filter(call => call.init.method === "PATCH").length, 1);
+  });
+});
+
+test("Calendar update rejects a stale event before PATCH", async () => {
+  const action: ActionPayload = { kind: "calendar-update", calendarId: "primary", eventId: "event-1", title: "Dinner", timeZone: "Europe/London", start: "2026-10-23T16:30:00.000Z", end: "2026-10-23T18:00:00.000Z", location: "Yakiniku", previous: { start: "2026-10-23T18:00:00.000Z", end: "2026-10-23T19:30:00.000Z", location: "", etag: '"v1"', updated: "2026-10-20T10:00:00Z" } };
+  await withFetch(() => json({ id: action.eventId, summary: action.title, status: "confirmed", etag: '"other"', updated: action.previous.updated, start: { dateTime: action.previous.start }, end: { dateTime: action.previous.end } }), async calls => {
+    await assert.rejects(executeProviderAction(action, { googleAccessToken: "token" }, "update-2"), (error: unknown) => error instanceof ActionProviderError && error.status === 409 && error.outcome === "failed");
+    assert.equal(calls.filter(call => call.init.method === "PATCH").length, 0);
+  });
+});
+
 test("Notion append preserves existing page and reconcile checks marker plus text", async () => {
   const action: ActionPayload = { kind: "notion", pageId: "12345678-1234-5678-1234-567812345678", text: "Append this note 🌱" };
   const blockId = "87654321-4321-8765-4321-876543218765";
