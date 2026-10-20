@@ -139,7 +139,7 @@ export async function prepareActionProposal(message:string,context:unknown,histo
  }catch{
   return {payload:null,clarification:forceProposal?'Action drafting is temporarily unavailable. Please try again shortly.':null,trace:{steps,tools:toolsUsed}};
  }
- return {payload:null,clarification:forceProposal?'Please provide the exact destination and complete action details so I can prepare this for review.':null,trace:{steps,tools:toolsUsed}};
+ return {payload:null,clarification:forceProposal?'Which exact destination and details should I use?':null,trace:{steps,tools:toolsUsed}};
 }
 
 function boundPlannerValue(value:unknown,depth=0):unknown{
@@ -151,9 +151,9 @@ function boundPlannerValue(value:unknown,depth=0):unknown{
 }
 
 function normalizeProposal(raw:string,steps:number,tools:string[],request:string,forceProposal:boolean):ActionPreparationResult{
- let x:PreparedInput;try{x=JSON.parse(raw) as PreparedInput;}catch{return {payload:null,clarification:'Please provide the exact destination and complete action details so I can prepare it for review.',trace:{steps,tools}};}
- if(x.requestedAction===false)return {payload:null,clarification:forceProposal?'I could not prepare that action yet. Please provide its exact destination and details.':null,trace:{steps,tools}};
- if(!x.kind)return {payload:null,clarification:typeof x.clarification==='string'?x.clarification.slice(0,240):'What exact action and destination should I prepare?',trace:{steps,tools}};
+ let x:PreparedInput;try{x=JSON.parse(raw) as PreparedInput;}catch{return {payload:null,clarification:'Which exact destination and details should I use?',trace:{steps,tools}};}
+ if(x.requestedAction===false)return {payload:null,clarification:forceProposal?'I couldn’t pin that down yet. What exactly should it say, and where should it go?':null,trace:{steps,tools}};
+ if(!x.kind)return {payload:null,clarification:typeof x.clarification==='string'?x.clarification.slice(0,240):'What should I prepare, and where should it go?',trace:{steps,tools}};
  const keys:(keyof PreparedInput)[]=x.kind==='email'?['kind','to','subject','body']:x.kind==='calendar'?['kind','calendarId','title','start','end','timeZone','description','location','allDay']:x.kind==='task'?['kind','taskListId','title','notes','due']:['kind','pageId','text'];
  const value:Record<string,unknown>=Object.fromEntries(keys.map(k=>[k,x[k]]));
  if(x.kind==='calendar'&&typeof x.start==='string'&&/^\d{4}-\d\d-\d\d(?:T.*)?$/.test(x.start)){
@@ -173,5 +173,5 @@ function normalizeProposal(raw:string,steps:number,tools:string[],request:string
   if(x.taskListId===null){if(/\bgoogle tasks?\b/i.test(request))value.taskListId='@default';else return {payload:null,clarification:'Which Google Tasks list should I use? Name Google Tasks to use its verified default list.',trace:{steps,tools}};}
   if(x.notes===null)value.notes='';
  }
- try{return {payload:normalizeAction(value),clarification:null,trace:{steps,tools}};}catch{return {payload:null,clarification:'Please provide the exact destination and complete action details so I can prepare it for review.',trace:{steps,tools}};}
+ try{return {payload:normalizeAction(value),clarification:null,trace:{steps,tools}};}catch{return {payload:null,clarification:'Which exact destination and details should I use?',trace:{steps,tools}};}
 }

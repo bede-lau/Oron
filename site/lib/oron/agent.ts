@@ -29,8 +29,9 @@ import {actionHash,normalizeAction} from './actions-store';
 import {prepareActionProposal,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
-import {answerAvailability,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability} from './calendar-availability';
-import {validTimeZone} from './schedule-time';
+import {KIND_DEFAULTS,answerAvailability,calendarsLabel,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability,readCalendarBusy,shortDate} from './calendar-availability';
+import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
+import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
 import {actionIntentFor,findActionContinuation,isActionDetailAnswer} from './action-continuation';
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
@@ -79,16 +80,24 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const availabilityParse=availabilityCandidate?parseAvailabilityRequest(message,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
  const availabilityClarification=isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  const availability=availabilityParse&&!isAvailabilityClarification(availabilityParse)?availabilityParse:null;
+ // "Book that slot" after a successful availability answer is a typed handoff: the
+ // exact interval comes from saved metadata (offered slots or a legacy fixedStart
+ // check), a fresh busy read guards the draft, and the Approve & run gate still
+ // applies. Check/status continuations and explicit source scopes keep their paths.
+ const bookingCandidate=sourceIds===undefined&&attachments.length===0&&!availabilityParse&&continuation?.kind!=='check'&&continuation?.kind!=='status'&&(looksLikeBookingRequest(message)||hasBookingFollowUp(priorTurns));
+ const bookingSettings=bookingCandidate&&!ownerSettings?await settings(owner):ownerSettings;
+ const bookingZone=validTimeZone(bookingSettings?.timeZone)?bookingSettings!.timeZone as string:'Europe/London';
+ const bookingPlan=bookingCandidate?parseBookingRequest(message,{now:Date.now(),timeZone:bookingZone,priorTurns:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}))}):null;
  const actionModel=runtime().OPENAI_MODEL_FAST||'gpt-6-luna';
  const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(message.trim());
  const knownReadOnly=!continuation&&!requestsSupportedAction(message)&&(pureAcknowledgement||directSourceRequest(message)!==null||availabilityParse!==null);
- const intent=knownReadOnly?{intent:'none' as const,kind:null}:await latency.measure('action_intent',()=>classifyActionTurn(message,priorTurns,actionModel));
+ const intent=knownReadOnly||bookingPlan?{intent:'none' as const,kind:null}:await latency.measure('action_intent',()=>classifyActionTurn(message,priorTurns,actionModel));
  const humanAction=intent.intent==='prepare'&&!(continuation?.kind==='clarification'&&isActionDetailAnswer(message))&&(requestsSupportedAction(message)||continuation?.kind!=='clarification');
  const activeContinuation=humanAction?null:continuation;
  const actionAnchor=humanAction?message:activeContinuation?.request;
  const liveActionCapabilities=intent.intent==='prepare'||intent.intent==='capabilities'||activeContinuation?.kind==='clarification'?await actionCapabilities(owner):undefined;
  let recentActions:ActionRecord[]=[];
- if(intent.intent!=='none'||activeContinuation){
+ if(intent.intent!=='none'||activeContinuation||bookingPlan){
   recentActions=(await ownerActions().list(owner)).filter(action=>action.conversationId===conversation.id&&(!sourceIds||!(action.sourceRevisions||[]).some(ref=>!sourceIds.includes(ref.id))));
  }
  const saveControlReply=async(reply:AssistantReply,actions:ActionRecord[]=[])=>{
@@ -134,6 +143,60 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(!saved)throw new HttpError(409,'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
   completed=true;
   return {reply:answer.reply,...saved,actionIds:[],model:route.model,route,completion:answer.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+ }
+
+ if(bookingPlan){
+  reportStage(options.onStage,enteredStages,'gather_context');
+  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_booking_handoff',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
+  const bookingAnchor=bookingPlan.kind==='draft'?bookingPlan.request:bookingPlan.kind==='clarify'?bookingPlan.pending.request:message;
+  const lineageId=bookingPlan.kind==='draft'?bookingPlan.availabilityMessageId:bookingPlan.kind==='clarify'?bookingPlan.pending.availabilityMessageId:null;
+  // The availability answer this booking relies on is lineage: forgetting it blocks the draft and the reply.
+  const contextMessageRefs=lineageId&&priorTurns.some(turn=>turn.id===lineageId)?[{id:lineageId,conversationId:conversation.id}]:[];
+  const plain=(summary:string):AssistantReply=>({summary,sections:[],sources:[],followUp:null});
+  const saveBooking=async(reply:AssistantReply,status:'approval_required'|'needs_input'|'incomplete',detail:string,extra:Data,actionIds:string[]=[],guard?:GoogleConnectionGuard,intentStatus:'needs_input'|'drafted'='needs_input',sourceRevisions:{id:string;revision:number|string}[]=[])=>{
+   const completion={status,checks:[{id:'external_action_receipt',status:'missing' as const,detail}],limitations:[detail]};
+   const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{...extra,actionIds,actionIntent:actionIntentFor(bookingAnchor,intentStatus,actionIds[0],lineageId||undefined),model:route.model,web:false,sourceIds:sourceRevisions.map(ref=>ref.id),sourceRevisions,memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs,completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],guard,options.turn));
+   if(!saved)throw new HttpError(409,'The conversation or Google connection changed while Oron was preparing this event. Ask again.');
+   completed=true;
+   return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+  };
+  if(bookingPlan.kind==='clarify')return await saveBooking(plain(bookingPlan.question),'needs_input','One detail is needed before a calendar draft can be prepared; nothing has been drafted.',{booking:bookingPlan.pending});
+  if(bookingPlan.kind==='ack'){
+   const drafted=recentActions.find(action=>action.id===bookingPlan.actionId);
+   if(!drafted||drafted.payload.kind!=='calendar'||!['draft','approved'].includes(drafted.status)||bookingPlan.fields.some(field=>drafted.payload.kind==='calendar'&&drafted.payload[field]))return await saveControlReply(drafted?actionStatusReply(drafted):{summary:'There’s no open calendar draft here to update. Want me to check a time and set one up?',sections:[],sources:[],followUp:null},drafted?[drafted]:[]);
+   const names=bookingPlan.fields.map(field=>field==='description'?'notes':field);
+   return await saveBooking(plain(`Got it, ${names.join(' and ')} stay${names.length===1?'s':''} blank. The draft’s ready whenever you want to hit Approve & run.`),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:{pending:false,actionId:drafted.id,omitted:bookingPlan.fields}},[drafted.id],undefined,'drafted');
+  }
+  const slot=bookingPlan.slot;
+  const pendingAgain=(missing:'choice'|'time',options:BookingSlot[])=>({pending:true,request:bookingPlan.request,slot:null,options,title:bookingPlan.payload.title,location:bookingPlan.payload.location||null,description:bookingPlan.payload.description||null,omitted:bookingPlan.omitted,missing,availabilityMessageId:lineageId});
+  // Fresh read of the whole day on primary plus explicitly connected calendars (no
+  // calendarList): the exact interval must still be free right before a draft exists.
+  const calendarSources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
+  const calendarIds=[...new Set([slot.calendarId,'primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')])];
+  const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
+  const slotDate=localDateTime(slot.start,slot.timeZone).date;
+  const dayStart=zonedTimeToUtc(slotDate,'00:00',slot.timeZone),dayEnd=Math.max(zonedTimeToUtc(addLocalDays(slotDate,1),'00:00',slot.timeZone),slot.end);
+  let bookingGuard:GoogleConnectionGuard|undefined;
+  const now=Date.now();
+  const read=await latency.measure('document_retrieval',()=>readCalendarBusy(owner,calendarIds,dayStart,dayEnd,slot.timeZone,{onConnectionGuard:guard=>{bookingGuard=guard;}}));
+  if(read.status!=='complete')return await saveBooking(plain(describeBookingUnavailable(slot,read.reason)),'incomplete','The fresh calendar re-check failed, so no draft was prepared.',{booking:pendingAgain('choice',[slot])},[],undefined,'needs_input',calendarSourceRevisions);
+  if(read.busy.some(item=>item.end>slot.start&&item.start<slot.end)){
+   const durationMinutes=Math.round((slot.end-slot.start)/60_000),defaults=KIND_DEFAULTS[slot.kind];
+   const scope={label:'on '+shortDate(slotDate),startDate:slotDate,endDate:slotDate};
+   const alternatives=freeSlots({durationMinutes,dayStart:defaults.dayStart,dayEnd:defaults.dayEnd,scope,timeZone:slot.timeZone},read.busy,now).slice(0,3);
+   const options=alternatives.map(item=>({start:item.start,end:item.end,timeZone:slot.timeZone,calendarId:slot.calendarId,kind:slot.kind,from:'offered' as const,durationMinutes}));
+   const availabilityIntent={kind:slot.kind,durationMinutes,dayStart:defaults.dayStart,dayEnd:defaults.dayEnd,scope,calendars:read.calendars,fixedStart:null,timeZone:slot.timeZone,checkedAt:now,offered:options.map(item=>({start:item.start,end:item.end}))};
+   return await saveBooking(plain(describeBookingConflict(slot,alternatives)),'needs_input','The selected interval is no longer free, so no draft was prepared.',{availability:availabilityIntent,booking:pendingAgain(options.length?'choice':'time',options)},[],bookingGuard,'needs_input',calendarSourceRevisions);
+  }
+  const normalized=normalizeAction(bookingPlan.payload);
+  const generation=await ownerActions().cancelledGeneration(owner,conversation.id,normalized);
+  const payloadHash=await actionHash(normalized);
+  const failures=(await Promise.all(recentActions.filter(action=>action.status==='failed').map(async action=>await actionHash(normalizeAction(action.payload))===payloadHash))).filter(Boolean).length;
+  const idempotencyKey=options.turn?await turnActionKey(options.turn):'chat-action:'+payloadHash+':'+generation+':'+failures;
+  const action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs});
+  const bookingRecord={pending:false,actionId:action.id,slot:{start:slot.start,end:slot.end,timeZone:slot.timeZone,calendarId:slot.calendarId},omitted:bookingPlan.omitted,availabilityMessageId:lineageId};
+  if(action.status==='draft')return await saveBooking(plain(describeBookingDraft(bookingPlan,calendarsLabel(read.calendars))),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
+  return await saveBooking(actionStatusReply(action),action.status==='approved'?'approval_required':'incomplete',`Saved action status: ${action.status}.`,{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
  }
  if(intent.intent==='capabilities'&&liveActionCapabilities)return await saveControlReply(liveCapabilityReply(liveActionCapabilities));
  if(intent.intent==='status'||intent.intent==='cancel'){
@@ -250,7 +313,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
     return await saveDirect(makeReply(`The existing event action is ${action.status}; no verified success receipt exists. I did not create a second action.`,null,[{title:'Review action status',url:link}]),'status',[action.id],'needs_input');
    }
    const detail=prepared.clarification||'I could not verify enough event details from the linked page.';
-   const reply=makeReply('I need one detail before I can prepare this calendar draft. Nothing has been added.',detail);
+   const reply=makeReply('One detail short of a calendar draft; nothing has been added yet.',detail);
    return await saveDirect(reply,'needs_input',[], 'needs_input');
   }
   if(activeContinuation){
@@ -503,9 +566,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
     const action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),wikiRevisions:latestWiki.filter(Boolean).map(p=>({id:p!.id,updatedAt:p!.updatedAt})),idempotencyKey,turn:options.turn,contextMessageRefs,autoMemoryGuards});
     actionIds=[action.id];
     preparedAction=action;
-    reply=action.status==='draft'?{summary:'Review the exact action and destination below, then choose Approve & run. I will carry it out once and show the provider’s verified result.',sections:[],sources:[],followUp:null}:actionStatusReply(action);
-   }else if(proposal.clarification){actionClarification=proposal.clarification;reply={summary:'I need one detail before preparing this action. Nothing has been changed externally.',sections:[],sources:[],followUp:actionClarification};}else{readOnlyActionCandidate=true;}
-  }catch{actionClarification='Please open Drafts → Action review to enter the exact action details.';reply={summary:'The action could not be prepared. Nothing has been changed externally.',sections:[],sources:[],followUp:actionClarification};}
+    reply=action.status==='draft'?{summary:'Here’s the draft. Check it over and hit Approve & run; I’ll do it once and show you the verified result.',sections:[],sources:[],followUp:null}:actionStatusReply(action);
+   }else if(proposal.clarification){actionClarification=proposal.clarification;reply={summary:'One quick thing and I’ll draft it.',sections:[],sources:[],followUp:actionClarification};}else{readOnlyActionCandidate=true;}
+  }catch{actionClarification='Please open Drafts → Action review to enter the exact action details.';reply={summary:'I couldn’t put that draft together just now; nothing has been sent or changed.',sections:[],sources:[],followUp:actionClarification};}
  }
  const completion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\b(?:model|config(?:uration)?)\b/i.test(taskPlan.topic.join(' ')+' '+message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:!readOnlyActionCandidate&&requestsUnavailableAction(message)});
  if(preparedAction){
