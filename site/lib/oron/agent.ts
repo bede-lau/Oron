@@ -39,7 +39,7 @@ import {actionIntentFor,findActionContinuation,isActionDetailAnswer} from './act
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
 import {resolveDirectSourceEvidence} from './direct-source-identity';
 import {searchLiveDrive,assertLiveDriveConnection,liveDriveConnectionGuard,type LiveDriveResult} from './live-drive';
-import {readLiveNotionPage,assertLiveNotionConnection,liveNotionConnectionGuard,type LiveNotionResult} from './live-notion';
+import {readLiveNotionPage,assertLiveNotionConnection,liveNotionConnectionGuard,requestedNotionSectionTitle,type LiveNotionResult} from './live-notion';
 import {configurationEvidence,selectAssociatedRepositories} from './evidence-adequacy';
 import {putUnderTurn,turnActionKey} from './turns';
 import type {TurnFence} from './turn-guard';
@@ -463,8 +463,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const parent=scoped.sources.find(source=>source.id===document.sourceId);
   return document.partial===true||parent?.partial===true||parent?.indexTruncated===true;
  }).map(document=>document.sourceId))].slice(0,3);
- const explicitNotionNeedsLive=directRequest?.provider==='notion'&&!!directRequest.artifactName&&(namedStatus!=='resolved'||partialNotionSourceIds.length>0);
- const liveNotionRequest=explicitNotionNeedsLive?{artifactName:directRequest!.artifactName!}:partialNotionSourceIds.length?{sourceIds:partialNotionSourceIds}:null;
+ const notionSectionTitle=directRequest?.provider==='notion'?requestedNotionSectionTitle(message):null;
+ const explicitNotionNeedsLive=directRequest?.provider==='notion'&&!!directRequest.artifactName&&(!!notionSectionTitle||namedStatus!=='resolved'||partialNotionSourceIds.length>0);
+ const liveNotionRequest=explicitNotionNeedsLive?{artifactName:directRequest!.artifactName!,...(notionSectionTitle?{sectionTitle:notionSectionTitle}:{})}:notionSectionTitle&&partialNotionSourceIds.length===1?{sourceIds:partialNotionSourceIds,sectionTitle:notionSectionTitle}:partialNotionSourceIds.length?{sourceIds:partialNotionSourceIds}:null;
  const liveNotion:LiveNotionResult=liveNotionRequest
   ?await latency.measure('document_retrieval',()=>readLiveNotionPage(owner,liveNotionRequest,scoped.sources))
   :{status:'skipped',documents:[]};

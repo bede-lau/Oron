@@ -24,7 +24,7 @@ type LiveNotionDependencies = {
   getSettings?:(owner:string)=>Promise<Data>;
   getSource?:(owner:string,id:string)=>Promise<RecordItem|null>;
   unsealToken?:(sealed:string,owner:string)=>Promise<string>;
-  createClient?:(token:string)=>Pick<NotionClient,'readPage'>;
+  createClient?:(token:string)=>Pick<NotionClient,'readPage'>&Partial<Pick<NotionClient,'readPageSection'>>;
   now?:()=>number;
 };
 type SourceSnapshot = {sourceId:string;pageId:string;revision:number;expiresAt:string|number|null};
@@ -33,11 +33,11 @@ const connectionGuards = new WeakMap<LiveNotionResult,{fingerprint:string;guard:
 /** Rereads only one page already present in the caller's eligible Notion scope. */
 export async function readLiveNotionPage(
   owner:string,
-  request:{artifactName?:string|null;sourceIds?:readonly string[]},
+  request:{artifactName?:string|null;sourceIds?:readonly string[];sectionTitle?:string|null},
   sources:RecordItem[],
   injected:LiveNotionDependencies={},
 ):Promise<LiveNotionResult>{
-  if((!request.artifactName&&!request.sourceIds?.length)||request.artifactName&&(!request.artifactName.trim()||request.artifactName.length>160||/[\r\n\0]/.test(request.artifactName)))return empty('skipped');
+  if((!request.artifactName&&!request.sourceIds?.length)||request.artifactName&&(!request.artifactName.trim()||request.artifactName.length>160||/[\r\n\0]/.test(request.artifactName))||request.sectionTitle&&(!request.sectionTitle.trim()||request.sectionTitle.length>160||/[\r\n\0]/.test(request.sectionTitle)))return empty('skipped');
   const deps=dependencies(injected);
   const anchors=sources.filter(source=>source.provider==='notion'&&source.connectionMode!=='sites'&&isSourceEligible(source));
   if(anchors.length>200)return empty('unavailable');
@@ -67,11 +67,17 @@ export async function readLiveNotionPage(
   await assertSnapshot(owner,initial,initialConnection.fingerprint,deps);
 
   let document:SourceDocument;
-  try{document=await deps.createClient(token).readPage(initial.pageId);}
+  try{
+    const client=deps.createClient(token);
+    if(request.sectionTitle){
+      if(!client.readPageSection)return empty('unavailable');
+      document=await client.readPageSection(initial.pageId,request.sectionTitle);
+    }else document=await client.readPage(initial.pageId);
+  }
   catch(error){return providerFailure(error);}
   await assertSnapshot(owner,initial,initialConnection.fingerprint,deps);
 
-  if(!isSamePage(document,initial.pageId)||!document.title.trim()||!canonicalNotionUrl(document.url,initial.pageId))return empty('unavailable');
+  if(!isSamePage(document,initial.pageId)||!document.title.trim()||!canonicalNotionUrl(document.url,initial.pageId)||request.sectionTitle&&directSourceTitleKey(String(document.metadata.sectionTitle??''))!==directSourceTitleKey(request.sectionTitle))return empty('unavailable');
   if(document.metadata.partial===true||document.metadata.truncated===true||document.content.length>MAX_LIVE_CONTENT||document.content.includes('…[truncated]')){
     diagnostic('read','partial_page');return empty('unavailable');
   }
@@ -109,6 +115,18 @@ export async function assertLiveNotionConnection(owner:string,result:LiveNotionR
 
 /** Supplies a transient credential comparison to the atomic conversation append. */
 export function liveNotionConnectionGuard(result:LiveNotionResult):NotionConnectionGuard|undefined{return connectionGuards.get(result)?.guard;}
+
+/** Returns only a short title immediately before an explicit “section” mention. */
+export function requestedNotionSectionTitle(message:string):string|null{
+  if(typeof message!=='string'||! /\bsection\b/i.test(message))return null;
+  const marker=message.search(/\bsection\b/i);
+  const words=message.slice(0,marker).match(/[\p{L}\p{N}][\p{L}\p{N}&’'-]*/gu)??[];
+  const ignored=new Set(['a','an','and','are','based','called','can','case','cases','check','contains','could','cover','covered','does','do','eight','five','four','from','in','include','is','listed','list','me','my','name','named','nine','notion','of','on','one','page','please','seven','show','six','tell','ten','the','this','three','to','two','use','uses','used','what','which','within','under','you']);
+  const tail=words.slice(-8);
+  while(tail.length&&ignored.has(tail[0].toLocaleLowerCase('en')))tail.shift();
+  const title=tail.join(' ').trim();
+  return title&&title.length<=160?title:null;
+}
 
 function sourceTitles(source:RecordItem):string[]{
   const values=[source.title,...(Array.isArray(source.documents)?source.documents.map((document:Data)=>document?.title):[])];
