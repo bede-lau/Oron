@@ -198,7 +198,7 @@ test('Business Bot inbound text and image generate a sourced draft, Telegram rev
   assert.equal('business_connection_id' in beforeApproval[0].payload, false);
   assert.equal(apiCalls.some(call => call.method === 'sendMessage' && call.payload.chat_id === CONTACT_CHAT), false);
   const card = String(beforeApproval[0].payload.text);
-  assert.match(card, /^Ada Lovelace · Telegram Business\n“Can you send the updated notes\?”\n\nThanks, I will follow up\.$/);
+  assert.match(card, /^Ada Lovelace · Telegram Business\n“Can you send the updated notes\?”\nImage attached\n\nThanks, I will follow up\.$/);
   assert.equal(card.includes(CONTACT_CHAT), false);
   assert.doesNotMatch(card, /Chat ID:|Incoming:|Draft:|Revision|expires|Approval sends/);
   assert.deepEqual(
@@ -221,6 +221,9 @@ test('Business Bot inbound text and image generate a sourced draft, Telegram rev
   assert.equal((await store.get(OWNER, draft.id)).delivery?.providerMessageId, '102');
   await handleInboxTelegramUpdate(OWNER, approval);
   assert.equal(apiCalls.filter(call => call.method === 'sendMessage' && call.payload.business_connection_id === BUSINESS_ID).length, 1);
+  await handleInboxTelegramUpdate(OWNER, incoming({ message_id: 509, text: undefined, photo: [{ file_id: 'image-only', file_size: JPEG.byteLength }] }));
+  const imageOnlyCard = apiCalls.filter(call => call.method === 'sendMessage' && !call.payload.business_connection_id).at(-1)!;
+  assert.equal(imageOnlyCard.payload.text, 'Ada · Telegram Business\nImage attached\n\nThanks, I will follow up.');
 });
 
 test('WhatsApp review cards use a friendly LID fallback and retain an exact maximum-length draft', async () => {

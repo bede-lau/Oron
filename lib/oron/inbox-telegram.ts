@@ -35,7 +35,7 @@ function reviewCard(draft: InboxDraft) {
     ? senderCandidate : fallbackContact(draft.event.provider, draft.event.chatId);
   const channel = draft.event.provider === 'whatsapp' ? 'WhatsApp' : 'Telegram Business';
   const inbound = oneLine(draft.event.text);
-  const quoteSource = inbound ? `“${wordSafe(inbound, 98)}”` : '';
+  const quoteSource = [inbound ? `“${wordSafe(inbound, 98)}”` : '', draft.event.image ? 'Image attached' : ''].filter(Boolean).join('\n');
   if (!exactDraft) {
     const heading = `${wordSafe(sender, 100)} · ${channel}`;
     const question = wordSafe(questionSource || 'What would you like me to reply?', 180);
