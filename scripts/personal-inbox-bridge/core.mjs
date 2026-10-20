@@ -141,11 +141,12 @@ export class LocalSpool {
   async quarantine(record) { await this.write(`quarantine-${Date.now().toString().padStart(13, '0')}-${randomUUID()}.json`, record); }
 }
 
-export async function serviceRequest({ origin, token, endpoint, body, fetchImpl = fetch }) {
+export async function serviceRequest({ origin, token, endpoint, body, fetchImpl = fetch, timeoutSignal = (milliseconds) => AbortSignal.timeout(milliseconds) }) {
   const base = validateSiteOrigin(origin);
   if (typeof token !== 'string' || !token.trim()) throw new Error('ORON_SERVICE_TOKEN is required');
+  const signal = timeoutSignal(45_000);
   const response = await fetchImpl(`${base}/api/service/inbox/${endpoint}`, {
-    method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'OAI-Sites-Authorization': `Bearer ${token}` }, body: JSON.stringify(body),
+    method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', 'OAI-Sites-Authorization': `Bearer ${token}` }, body: JSON.stringify(body),
   });
   if (!response.ok) { const error = new Error(`Service request failed (${response.status})`); error.status = response.status; throw error; }
   return response.status === 204 ? {} : response.json();
