@@ -56,7 +56,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
    if((body.tool_choice as Data|undefined)?.name==='classify_action_turn'){
     classifierCalls++;
     let current='';try{const content=((body.input as Data[])[0].content);const parsed=JSON.parse(String(content)) as Data;current=String(parsed.currentHumanTurn??'');}catch{/* malformed fixture input falls back to read-only */}
-    const lower=current.toLowerCase();let intent:'none'|'prepare'|'capabilities'|'status'|'cancel'='none';
+    let intent:'none'|'prepare'|'capabilities'|'status'|'cancel'='none';
     if(/\b(?:in this chat|as an explanation|without sending)\b/i.test(current))intent='none';
     else if(/^(?:please\s+)?(?:cancel|never mind|nevermind|forget it|stop)\b/i.test(current))intent='cancel';
     else if(/\b(?:have you|did you|has it|was it|check (?:the )?status|did (?:it|that) get (?:added|created|scheduled|sent)|is it on my calendar)\b/i.test(current))intent='status';
@@ -584,6 +584,82 @@ test('PA-21 compact citation output cannot survive source revocation during synt
  const {insert,sqlite}=fixture(t);insert('notion-source','source',{provider:'notion',title:'Cedar Notes',status:'ready',revision:1,docSyncToken:'nonce'});insert('cedar-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Cedar checkpoint: violet-482.'});insert('conversation','conversation',{title:'Revocation',messageCount:0});
  globalThis.fetch=(async(_url,init)=>{assert.equal(JSON.parse(String(init?.body)).text.format.name,'oron_direct_source_reply');sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='notion-source'").run();return model({summary:'The checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null});}) as typeof fetch;
  await assert.rejects(ask('owner','From my Notion page Cedar Notes, what is the Cedar checkpoint? Cite the exact source.',false,undefined,'conversation'),/revoked/);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,0);
+});
+
+test('PA-21a a partial selected Notion capture is reread live and cited by its exact page URL',async t=>{
+ const {insert,sqlite}=fixture(t);
+ const pageId='282ee538-94e2-8056-97de-e5f26f7e96a1',pageCompact=pageId.replaceAll('-','');
+ const sectionId='11111111-2222-3333-4444-555555555555';
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({notionToken:await seal('acceptance-notion-token','owner')}));
+ insert('notion-source','source',{provider:'notion',pageId:pageCompact,title:'Deep Learning',status:'ready',accessStatus:'available',revision:4,docSyncToken:'notion-sync-4',indexTruncated:true,partial:true,documents:[{title:'Deep Learning'}]});
+ insert('partial-capture','source-document',{sourceId:'notion-source',parentRevision:4,syncToken:'notion-sync-4',provider:'notion',title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`,content:'Deep Learning\nTemporal Convolutional Networks',partial:true,contentTruncated:false});
+ insert('conversation','conversation',{title:'Notion live read',messageCount:0});
+ const requests:string[]=[];
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));requests.push(target.href);
+  if(target.hostname==='api.notion.com'){
+   assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer acceptance-notion-token');
+   if(target.pathname===`/v1/pages/${pageId}`)return Response.json({object:'page',id:pageId,title:'Deep Learning',last_edited_time:'2026-10-18T11:00:00.000Z'});
+   if(target.pathname===`/v1/blocks/${pageId}/children`)return Response.json({results:[{object:'block',id:sectionId,type:'heading_2',has_children:true,heading_2:{rich_text:[{plain_text:'Temporal Convolutional Network'}]}}],has_more:false});
+   if(target.pathname===`/v1/blocks/${sectionId}/children`)return Response.json({results:[
+    {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Forecasting'}]}},
+    {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Action recognition'}]}},
+    {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Physical machine health monitoring'}]}},
+    {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Speech processing'}]}},
+   ],has_more:false});
+   throw new Error('Unexpected Notion request: '+target.pathname);
+  }
+  assert.equal(target.hostname,'api.openai.com');
+  const body=JSON.parse(String(init?.body));
+  assert.equal(body.text.format.name,'oron_direct_source_reply');
+  const evidence=JSON.parse(body.input[0].content).sources;
+  assert.equal(evidence.length,1);assert.equal(evidence[0].title,'Deep Learning');assert.equal(evidence[0].partial,false);assert.match(evidence[0].freshness,/retrieved live from Notion/);
+  for(const fact of ['Forecasting','Action recognition','Physical machine health monitoring','Speech processing'])assert.ok(evidence[0].content.includes(fact),`missing live Notion fact: ${fact}`);
+  return model({summary:'The four are forecasting, action recognition, physical machine health monitoring, and speech processing.',sections:[],sourceRefs:['S1'],followUp:null});
+ }) as typeof fetch;
+ const result=await ask('owner','From my Notion page Deep Learning, what four use cases are listed in the Temporal Convolutional Network section? Under 30 words with the exact page source.',false,undefined,'conversation');
+ assert.deepEqual(result.reply.sources,[{title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`}]);
+ assert.match(result.reply.summary,/forecasting.*action recognition.*physical machine health monitoring.*speech processing/i);
+ assert.ok(requests.some(url=>url===`https://api.notion.com/v1/pages/${pageId}`));
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2);
+});
+
+test('PA-21b a natural Notion section question replaces partial indexed evidence with a live read',async t=>{
+ const {insert,sqlite}=fixture(t);
+ const pageId='282ee538-94e2-8056-97de-e5f26f7e96a1',pageCompact=pageId.replaceAll('-','');
+ const sectionId='11111111-2222-3333-4444-555555555555';
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({notionToken:await seal('acceptance-notion-token','owner')}));
+ insert('notion-source','source',{provider:'notion',pageId:pageCompact,title:'Deep Learning',status:'ready',accessStatus:'available',revision:4,docSyncToken:'notion-sync-4',indexTruncated:true,partial:true,documents:[{title:'Deep Learning'}]});
+ insert('partial-capture','source-document',{sourceId:'notion-source',parentRevision:4,syncToken:'notion-sync-4',provider:'notion',title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`,content:'Deep Learning\nTemporal Convolutional Networks',partial:true,contentTruncated:false});
+ insert('conversation','conversation',{title:'Notion section',messageCount:0});
+ const requests:string[]=[];
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));requests.push(target.href);
+  if(target.hostname==='api.notion.com'){
+   assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer acceptance-notion-token');
+   if(target.pathname===`/v1/pages/${pageId}`)return Response.json({object:'page',id:pageId,title:'Deep Learning',last_edited_time:'2026-10-18T11:00:00.000Z'});
+   if(target.pathname===`/v1/blocks/${pageId}/children`)return Response.json({results:[{object:'block',id:sectionId,type:'heading_2',has_children:true,heading_2:{rich_text:[{plain_text:'Temporal Convolutional Network'}]}}],has_more:false});
+   if(target.pathname===`/v1/blocks/${sectionId}/children`)return Response.json({results:[
+    {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Forecasting'}]}},
+    {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Action recognition'}]}},
+    {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Physical machine health monitoring'}]}},
+    {object:'block',type:'bulleted_list_item',bulleted_list_item:{rich_text:[{plain_text:'Speech processing'}]}},
+   ],has_more:false});
+   throw new Error('Unexpected Notion request: '+target.pathname);
+  }
+  assert.equal(target.hostname,'api.openai.com');
+  const body=JSON.parse(String(init?.body));
+  if((body.tool_choice as Data|undefined)?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'classify',arguments:JSON.stringify({intent:'none',kind:null})}]});
+  assert.equal(body.text.format.name,'oron_reply');
+  const reference=JSON.parse(body.input[0].content);assert.equal(reference.sources.length,1);assert.equal(reference.sources[0].title,'Deep Learning');assert.equal(reference.sources[0].partial,false);assert.match(reference.sources[0].freshness,/retrieved live from Notion/);
+  for(const fact of ['Forecasting','Action recognition','Physical machine health monitoring','Speech processing'])assert.ok(reference.sources[0].content.includes(fact),`missing live Notion fact: ${fact}`);
+  return model({summary:'The four are forecasting, action recognition, physical machine health monitoring, and speech processing.',sections:[],sources:[{title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`}],followUp:null});
+ }) as typeof fetch;
+ const result=await ask('owner','What four use cases are listed in my Temporal Convolutional Network section? Include the exact Notion page source.',false,undefined,'conversation');
+ assert.deepEqual(result.reply.sources,[{title:'Deep Learning',url:`https://www.notion.so/${pageCompact}`}]);
+ assert.match(result.reply.summary,/forecasting.*action recognition.*physical machine health monitoring.*speech processing/i);
+ assert.ok(requests.includes(`https://api.notion.com/v1/pages/${pageId}`));
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='message'").get()?.count,2);
 });
 
 test('PA-22 explicit Notion and Drive names cannot borrow facts from another or ambiguous document',async t=>{

@@ -13,6 +13,8 @@ export function readContextMessageRefs(value:unknown):ContextMessageRef[]{
 export type Conversation = { id: string; title: string; preview: string; messageCount: number; createdAt: number; updatedAt: number };
 /** Transient connection comparison; never copied into message details. */
 export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string};
+export type NotionConnectionGuard = {field:'notionToken';value:string};
+export type ConnectionCredentialGuard = GoogleConnectionGuard|NotionConnectionGuard;
 export type Message = { attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[];researchResourceUrls?:string[];taskCaptureId?:string;completion?:{checks?:{id:string;status:string}[]}; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 type Cursor = { time: number; id: string };
@@ -129,7 +131,7 @@ export function conversationStore(database: D1Database) {
     const oldest = visible.at(-1);
     return { conversation, messages: visible.reverse().map(row => decode<Message>(row)), olderCursor: rows.length > count && oldest ? encodeCursor(oldest.created_at, oldest.id) : null };
   }
-  async function append(owner: string, id: string, prompt: string, reply: unknown, details: Record<string, unknown> = {}, attachments: ChatAttachment[] = [], googleConnectionGuard?:GoogleConnectionGuard, turn?:TurnFence|null) {
+  async function append(owner: string, id: string, prompt: string, reply: unknown, details: Record<string, unknown> = {}, attachments: ChatAttachment[] = [], connectionGuard?:ConnectionCredentialGuard, turn?:TurnFence|null) {
     if (turn && turn.conversationId !== id) return null; // A turn may only commit into its own conversation.
     const now = Date.now();
     const userId = crypto.randomUUID();
@@ -156,7 +158,7 @@ export function conversationStore(database: D1Database) {
     // A turn-bound append also requires the caller to still hold the turn fence.
     const fence=turnFenceGuard(owner,turn);
     // The same transaction that appends checks source existence, access, revision and expiry.
-    const connectionClause=googleConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
+    const connectionClause=connectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? ${connectionGuard.field!=='notionToken'?`AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>''`:''} AND json_extract(value,?)=?)`:'';
     const provenanceGuard = `AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
@@ -170,7 +172,7 @@ export function conversationStore(database: D1Database) {
       ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(googleConnectionGuard?[`settings:${owner}`,'$.'+googleConnectionGuard.field,googleConnectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings);
