@@ -50,6 +50,7 @@ async function handle(request:Request){
   const path=new URL(request.url).pathname.replace(/^\/api\//,'').split('/');const method=request.method;
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
+   if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));
    if(path[1]==='tick')return json(await serviceTick(owner));
    if(path[1]==='memory-learn'){const text=await request.text();let body:Record<string,unknown>={};if(text){try{body=JSON.parse(text);}catch{throw new HttpError(400,'The request could not be read.');}}if(body.limit!==undefined&&(typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');return json(await refreshAutoMemory(owner,{limit:body.limit as number|undefined}));}
    if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
@@ -92,6 +93,7 @@ async function handle(request:Request){
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
   if(path[0]==='copilotkit')return handleCopilotGateway(request,owner,path.slice(1));
+  if(path[0]==='inbox'){const result=await (await import('@/lib/oron/inbox-api')).inboxOwnerRequest(owner,request,path);return result instanceof Response?result:json(result);}
   if(path[0]==='metrics'&&method==='GET')return json(aggregateMetrics(await list(owner,'task-outcome',100)));
   if(path[0]==='google'){
    if(path[1]==='start'&&method==='POST')return json(await googleStart(owner,new URL(request.url).origin,(await jsonBody(request)).purpose));

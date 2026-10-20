@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
+import OronInboxPanel from "./oron-inbox-panel";
 import { ArrowDownToLine, Bell, Cpu, KeyRound, Link2, MessageCircle, Monitor, Moon, Palette, RefreshCw, ShieldCheck, Sun } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { GoogleConnection } from "./oron-connections";
@@ -414,6 +415,7 @@ export default function Settings({
               {telegramBusy ? <Spinner /> : <MessageCircle size={15} aria-hidden="true" />} {state.settings.telegramMode === "webhook" ? "Refresh instant replies" : "Enable instant replies"}
             </Button>}
           </Card>
+          <OronInboxPanel telegramLinked={state.settings.telegramLinked} />
         </div>
 
         <div className="settings-group settings-connections-group">
