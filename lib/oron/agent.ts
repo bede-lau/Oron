@@ -163,7 +163,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(bookingPlan.kind==='clarify')return await saveBooking(plain(bookingPlan.question),'needs_input','One detail is needed before a calendar draft can be prepared; nothing has been drafted.',{booking:bookingPlan.pending});
   if(bookingPlan.kind==='ack'){
    const drafted=recentActions.find(action=>action.id===bookingPlan.actionId);
-   if(!drafted||drafted.payload.kind!=='calendar'||!['draft','approved'].includes(drafted.status))return await saveControlReply(drafted?actionStatusReply(drafted):{summary:'There’s no open calendar draft here to update. Want me to check a time and set one up?',sections:[],sources:[],followUp:null},drafted?[drafted]:[]);
+  if(!drafted||drafted.payload.kind!=='calendar'||!['draft','approved'].includes(drafted.status))return await saveControlReply(drafted?actionStatusReply(drafted):{summary:'There’s no open calendar draft to update. Want me to check a time and make one?',sections:[],sources:[],followUp:null},drafted?[drafted]:[]);
    // Never claim a field is blank when the saved draft still carries a value; the card is the truth.
    const filled=bookingPlan.fields.filter(field=>drafted.payload.kind==='calendar'&&drafted.payload[field]);
    if(filled.length)return await saveControlReply({summary:`The saved draft still has ${filled.map(field=>`${field==='description'?'notes':field} “${drafted.payload.kind==='calendar'?drafted.payload[filled[0]]:''}”`).join(' and ')}. I can’t change a reviewed draft from chat; edit it on the card or cancel it and I’ll draft again without ${filled.length===1?'it':'them'}.`,sections:[],sources:[],followUp:null},[drafted]);
@@ -523,7 +523,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const text=output.filter(x=>x.type==='message').flatMap(x=>x.content||[]).filter(x=>x.type==='output_text').map(x=>x.text).join('');
  let reply:AssistantReply;
  try{reply=directReply?directReply.normalize(text):normalizeAssistantReply(text);}catch{await recordFailure('invalid_reply_schema');throw new HttpError(502,'Oron could not format that answer. Please try again.');}
- if(requestsUnavailableAction(message)&&/^(?:sent|submitted|registered|booked|purchased|paid|saved|deleted|archived|done)\b/i.test(reply.summary))reply={summary:'I can help prepare it, but I can’t carry out that action here yet.',sections:[],sources:[],followUp:null};
+ if(requestsUnavailableAction(message)&&/^(?:sent|submitted|registered|booked|purchased|paid|saved|deleted|archived|done)\b/i.test(reply.summary))reply={summary:'I can help draft it, but I can’t do that here just yet.',sections:[],sources:[],followUp:null};
  // Restrict citations to known source or search result URLs, never arbitrary model links.
  const dispatchedReference=JSON.parse(bounded.input[0].content);
  const dispatchedUrls=directReply?directEvidence!.sources.map(source=>source.url):(Array.isArray(dispatchedReference.sources)?dispatchedReference.sources.map((source:Data)=>source.url):[]);
@@ -531,11 +531,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const known=new Set([...dispatchedUrls.filter(Boolean),...memoryUrls,...(webEvidence?.urls||[])]);
  reply.sources=reply.sources.filter(s=>known.has(s.url)||known.has(s.url.replace(/\/$/,'')));
  if(!directReply)reply=bindMemoryEvidenceCitations(reply,Array.isArray(dispatchedReference.memories)?dispatchedReference.memories:[],known,replyLimits.sources);
- if(namedRequest&&directEvidence?.status==='resolved'&&!dispatchedReference.sources?.length)reply={summary:'That document is too long to read in one go. Which section do you need?',sections:[],sources:[],followUp:null};
- else if(liveDrive.status==='unavailable')reply={summary:'I couldn’t read that Drive file just now. Try again or send me its link.',sections:[],sources:[],followUp:null};
- else if(liveDrive.status==='ambiguous')reply={summary:`More than one Drive file matches “${namedRequest!.artifactName}”, so I have not chosen between them.`,sections:[],sources:[],followUp:'Please give the complete document title or exact source link.'};
- else if(namedStatus==='bounded')reply={summary:'The saved source index is incomplete or exceeds the lookup limit, so I could not verify one matching document. Refresh the source or provide its exact page link.',sections:[],sources:[],followUp:null};
- else if(directRequest?.artifactName&&directEvidence?.status!=='resolved')reply={summary:`I couldn't identify one saved ${directRequest.provider==='notion'?'page':'file'} matching “${directRequest.artifactName}”.`,sections:[],sources:[],followUp:'Please give its exact title or source link.'};
+ if(namedRequest&&directEvidence?.status==='resolved'&&!dispatchedReference.sources?.length)reply={summary:'That file’s too long to read all at once. Which section should I check?',sections:[],sources:[],followUp:null};
+ else if(liveDrive.status==='unavailable')reply={summary:'I couldn’t open that Drive file just now. Try again or send me the link.',sections:[],sources:[],followUp:null};
+ else if(liveDrive.status==='ambiguous')reply={summary:`I found a few Drive files called “${namedRequest!.artifactName}”.`,sections:[],sources:[],followUp:'Which one should I use? Send the full title or link.'};
+ else if(namedStatus==='bounded')reply={summary:'I can’t verify one matching document from the saved sources right now. Try refreshing them or send the exact page link.',sections:[],sources:[],followUp:null};
+ else if(directRequest?.artifactName&&directEvidence?.status!=='resolved')reply={summary:`I couldn't find a saved ${directRequest.provider==='notion'?'page':'file'} called “${directRequest.artifactName}”.`,sections:[],sources:[],followUp:'Can you send the exact title or link?'};
  if(linkedResearchRequested){
   const configs=(linkedEvidence?.pages||[]).flatMap(page=>{const verified=configurationEvidence(taskPlan.topic.join(' ')+' '+message,[page]);return verified.urls.includes(page.url)&&known.has(page.url)?[{url:page.url,identifiers:verified.identifiers,title:'Event configuration'}]:[];});
   reply=bindVerifiedConfigurationCitation(reply,configs,replyLimits.sources);
@@ -569,9 +569,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
     const action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),wikiRevisions:latestWiki.filter(Boolean).map(p=>({id:p!.id,updatedAt:p!.updatedAt})),idempotencyKey,turn:options.turn,contextMessageRefs,autoMemoryGuards});
     actionIds=[action.id];
     preparedAction=action;
-    reply=action.status==='draft'?{summary:'Draft’s ready—have a look, then tap Approve & run.',sections:[],sources:[],followUp:null}:actionStatusReply(action);
+    reply=action.status==='draft'?{summary:'Draft’s ready. Have a look, then tap Approve & run when you’re good.',sections:[],sources:[],followUp:null}:actionStatusReply(action);
    }else if(proposal.clarification){actionClarification=proposal.clarification;reply={summary:actionClarification,sections:[],sources:[],followUp:null};}else{readOnlyActionCandidate=true;}
-  }catch{actionClarification='Please open Drafts → Action review to enter the exact action details.';reply={summary:'I couldn’t make the draft just now. You can enter the details in Drafts.',sections:[],sources:[],followUp:actionClarification};}
+  }catch{actionClarification='Open Drafts → Action review to add the exact details.';reply={summary:'I couldn’t make that draft just now. Add the details in Drafts and try again.',sections:[],sources:[],followUp:actionClarification};}
  }
  const completion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\b(?:model|config(?:uration)?)\b/i.test(taskPlan.topic.join(' ')+' '+message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:!readOnlyActionCandidate&&requestsUnavailableAction(message)});
  if(preparedAction){

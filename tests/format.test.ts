@@ -32,6 +32,13 @@ test('Telegram keeps the answer conversational without showing its source list',
   assert.notDeepEqual(rendered, renderAssistantReply(valid));
 });
 
+test('Telegram adds exact linked sources only when the caller explicitly asks', () => {
+  const rendered = renderTelegramReply(valid, { includeSources: true });
+  assert.match(rendered.text, /Sources/);
+  assert.match(rendered.text, /Official guidance/);
+  assert.ok(rendered.entities.some(entity => entity.type === 'text_link' && entity.url === valid.sources[0].url));
+});
+
 test('renders a follow-up only when it differs from the summary', () => {
   const input = {
     ...valid,

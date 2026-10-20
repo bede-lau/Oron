@@ -218,12 +218,12 @@ function buildDraft(offered:BookingSlot,title:string,optional:Optional,assumed:s
 /** One short question for an unresolved selection; the pending state keeps every detail already given. */
 function selectionQuestion(selection:Exclude<Selection,{slot:BookingSlot}|null>,base:Omit<PendingBooking,'missing'>,kind:AvailabilityKind,hadOptions:boolean):BookingClarification{
  if('ambiguous' in selection)return {kind:'clarify',question:choiceQuestion(selection.ambiguous),pending:{...base,options:selection.ambiguous,missing:'choice'}};
- if('past' in selection)return {kind:'clarify',question:`${slotLabel(selection.past)} has already passed. Which day and time should I book instead?`,pending:{...base,missing:'time'}};
+ if('past' in selection)return {kind:'clarify',question:`${slotLabel(selection.past)} has already passed. What day and time should I check instead?`,pending:{...base,missing:'time'}};
  if(selection.clarify==='time')return {kind:'clarify',question:`What time on ${shortDate(selection.date)}?`,pending:{...base,missing:'time'}};
- if(selection.clarify==='meridiem')return {kind:'clarify',question:`Is ${selection.token} in the morning or the evening (am or pm)?`,pending:{...base,missing:'time',token:selection.token}};
+ if(selection.clarify==='meridiem')return {kind:'clarify',question:`Did you mean ${selection.token}am or ${selection.token}pm?`,pending:{...base,missing:'time',token:selection.token}};
  if(selection.clarify==='invalidDate')return {kind:'clarify',question:`“${selection.token}” isn’t a real date. Which date should I book?`,pending:{...base,missing:'time',token:selection.token}};
  if(selection.clarify==='invalidClock')return {kind:'clarify',question:`“${selection.token}” isn’t a valid time. What time should I book (for example 7pm or 19:30)?`,pending:{...base,missing:'time',token:selection.token}};
- if(hadOptions&&!base.options.length)return {kind:'clarify',question:'That time has already passed. Which day and time should I book instead?',pending:{...base,missing:'time'}};
+ if(hadOptions&&!base.options.length)return {kind:'clarify',question:'That time’s already passed. What day and time should I check instead?',pending:{...base,missing:'time'}};
  return {kind:'clarify',question:`Which day and time${kind==='general'?'':` for the ${kind}`}?`,pending:{...base,missing:'time'}};
 }
 
@@ -266,7 +266,7 @@ export function parseBookingRequest(message:string,options:BookingParseOptions):
  if(!('slot' in selection))return selectionQuestion(selection,base,kind,!!recent?.slots.length);
  const slot=withDuration(selection.slot,explicitDuration);
  if(slot.from==='explicit'&&!explicitDuration&&inheritedDuration===null)assumed.push(`${durationMinutes} min`);
- if(stale&&slot.from!=='explicit')return {kind:'clarify',question:`That free-time check was ${new Date(recent!.checkedAt!).toISOString().slice(0,10)}; shall I re-check ${slotLabel(bookedInterval(slot))} and book it?`,pending:{...base,slot,missing:'choice',options:[slot]}};
+ if(stale&&slot.from!=='explicit')return {kind:'clarify',question:`I checked ${slotLabel(bookedInterval(slot))} on ${new Date(recent!.checkedAt!).toISOString().slice(0,10)}. Want me to check again and draft it if it’s still free?`,pending:{...base,slot,missing:'choice',options:[slot]}};
  if(!title)return {kind:'clarify',question:`What should I call it? (${slotLabel(bookedInterval(slot))})`,pending:{...base,slot,missing:'title'}};
  return buildDraft(slot,title,optional,assumed,recent?.messageId||null,text);
 }
@@ -315,12 +315,12 @@ function replaceToken(request:string,token:string,replacement:string):string|nul
 
 /** Short, friendly draft readback; exact payload is reviewed on the action card. */
 export function describeBookingDraft(_draft:BookingDraft,_calendarLabel:string):string{
- return `Ready for your review. Approve it on the card and I’ll add it.`;
+ return `Draft’s ready. Have a look, then tap Approve & run when you’re good.`;
 }
 export function describeBookingConflict(_slot:BookingSlot,_alternatives:{start:number;end:number}[]):string{
  const alternatives=_alternatives.slice(0,2).map(item=>slotLabel({..._slot,start:item.start,end:item.end}));
- return alternatives.length?`That time’s taken. ${alternatives.join(' or ')} works instead.`:'That time’s taken, and I couldn’t find another free slot in the checked times.';
+ return alternatives.length?`That time’s taken. ${alternatives.join(' or ')} works instead.`:'That time’s taken, and I couldn’t find another free slot in the times I checked.';
 }
 export function describeBookingUnavailable(_slot:BookingSlot,_reason:string):string{
- return `I couldn’t re-check that time just now, so I haven’t drafted anything. Try again in a moment?`;
+ return `I couldn’t recheck that time, so I haven’t made a draft. Try again in a bit?`;
 }

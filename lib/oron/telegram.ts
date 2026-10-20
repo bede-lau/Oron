@@ -6,6 +6,7 @@ import {conversationStore} from './conversations';
 import {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS,type TurnOutcome} from './turns';
 import {ownerActions} from './actions';
 import {actionHash} from './actions-store';
+import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;constructor(uncertain:boolean){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;}}
 class TelegramRequestError extends HttpError {telegramStatus:number;constructor(telegramStatus:number){super(502,'Telegram could not complete that request. Check the bot token and connection.');this.telegramStatus=telegramStatus;}}
@@ -133,9 +134,9 @@ export async function linkBot(owner:string){
  const code=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
  const expiresAt=Date.now()+10*60*1000;await keySet('telegram-link',JSON.stringify({owner,code,expiresAt}));return {code,username:s.telegramUsername||bot.username,expiresAt};
 }
-export async function sendReply(owner:string,reply:unknown){
+export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean}={}){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
- let sent=0;for(const part of splitTelegram(renderTelegramReply(reply))){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
+ let sent=0;for(const part of splitTelegram(renderTelegramReply(reply,options))){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
 }
 export async function sendPlainText(owner:string,text:string){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
@@ -143,6 +144,7 @@ export async function sendPlainText(owner:string,text:string){
  if(!safe)throw new TypeError('Telegram message is empty.');
  let sent=0;for(const part of splitTelegram({text:safe,entities:[]})){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
 }
+function asksForSourceLinks(text:string){return /\b(?:sources?|citations?|cite|links?)\b/i.test(text);}
 type TelegramActionTarget=NonNullable<ActionRecord['target']>;
 type TelegramActionChallenge={kind:'confirm'|'reconcile';owner:string;actionId:string;revision:number;payloadHash:string;targetHash:string;chatId:string;userId:string;messageId:number;expiresAt:number};
 const challengePrefix='telegram-action-challenge:';
@@ -182,15 +184,15 @@ async function attachActionButton(token:string,chatId:string,messageId:number,ca
 }
 async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string,options:{pendingOnly?:boolean}={}){
  let action:ActionRecord;
- try{action=await ownerActions().get(owner,actionId);}catch{if(options.pendingOnly)return;await sendActionText(token,chatId,'That draft is no longer available. Open it in Oron to review it.');return;}
+ try{action=await ownerActions().get(owner,actionId);}catch{if(options.pendingOnly)return;await sendActionText(token,chatId,'That draft’s gone. Open Oron to check it.');return;}
  // Status replies keep action IDs for the web receipt, not a second Telegram message.
  if(options.pendingOnly&&!['draft','approved'].includes(action.status))return;
  const handoff=safeSiteReviewUrl(action.id);
- if(actionPayloadSize(action.payload)>10000){await sendActionText(token,chatId,`This action is too long for Telegram. Open it in Oron: ${handoff||'Action review.'}`);return;}
- if(!['draft','approved'].includes(action.status)){await sendActionText(token,chatId,`This action is no longer pending. Check its status in Oron${handoff?`: ${handoff}`:''}`);return;}
- try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't verify the destination. Review this action in Oron${handoff?`: ${handoff}`:''}`);return;}
+ if(actionPayloadSize(action.payload)>10000){await sendActionText(token,chatId,`That action’s too long to show here. Open it in Oron: ${handoff||'Action review.'}`);return;}
+ if(!['draft','approved'].includes(action.status)){await sendActionText(token,chatId,`That draft’s no longer waiting for approval. Check its status in Oron${handoff?`: ${handoff}`:''}`);return;}
+ try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't confirm where this goes. Check the action in Oron${handoff?`: ${handoff}`:''}`);return;}
  const target=action.target;
- if(!target){await sendActionText(token,chatId,"I couldn't verify the destination. Review this action in Oron.");return;}
+ if(!target){await sendActionText(token,chatId,"I couldn't confirm where this goes. Check the action in Oron.");return;}
  const text=`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
@@ -206,10 +208,10 @@ async function reviewPendingAction(owner:string,token:string,chatId:string,userI
  const requested=reviewCommand.exec(text.trim())?.[1];
  const pending=(await ownerActions().list(owner)).filter(action=>action.status==='draft'||action.status==='approved');
  const chosen=requested?pending.filter(action=>action.id===requested):pending;
- if(!chosen.length){await sendActionText(token,chatId,requested?'That draft is no longer pending. Send /review to see current drafts.':'Nothing is waiting for review.');return;}
+ if(!chosen.length){await sendActionText(token,chatId,requested?'That draft’s no longer waiting. Send /review to see the current drafts.':'Nothing’s waiting for review.');return;}
  if(chosen.length>1){
   const lines=chosen.slice(0,5).map(action=>`• ${actionKindLabel(action.payload)}: ${actionTitle(action.payload)}\n/review ${action.id}`);
-  await sendActionText(token,chatId,`Which draft should I bring back?\n\n${lines.join('\n\n')}${chosen.length>5?`\n\n…and ${chosen.length-5} more in Oron.`:''}`);return;
+  await sendActionText(token,chatId,`Which draft should I reopen?\n\n${lines.join('\n\n')}${chosen.length>5?`\n\n…and ${chosen.length-5} more in Oron.`:''}`);return;
  }
  await sendActionReview(owner,chosen[0].id,chatId,userId,token);
 }
@@ -223,17 +225,7 @@ async function answerActionCallback(token:string,queryId:string,text:string){
  try{await call(token,'answerCallbackQuery',{callback_query_id:queryId,text,show_alert:false});}catch{/* Callback acknowledgement does not authorize or repeat an action. */}
 }
 function targetFor(action:ActionRecord){return action.target||action.approval?.target||null;}
-function outcomeText(action:ActionRecord){
- const receipt=action.receipt;
- if(action.status==='succeeded'&&receipt?.verified){
-  return action.payload.kind==='calendar'?'Ok booked':action.payload.kind==='email'?'Ok sent':action.payload.kind==='task'?'Ok added':'Ok saved';
- }
- if(action.status==='executing'||action.status==='unknown')return 'Not verified yet. Check status; I won’t send it again.';
- if(action.status==='failed')return 'It didn’t go through. Review the connection before trying again.';
- if(action.status==='cancelled')return 'Cancelled before it ran.';
- if(action.status==='succeeded')return 'I can’t verify the result yet. Check it in Oron.';
- return 'This review is out of date. Send /review for a fresh card.';
-}
+function outcomeText(action:ActionRecord){return actionStatusReply(action).summary;}
 async function sendActionOutcome(owner:string,action:ActionRecord,chatId:string,userId:string,token:string){
  const text=outcomeText(action),messageId=await sendActionText(token,chatId,text);
  if(action.status!=='unknown'&&action.status!=='executing')return;
@@ -243,33 +235,33 @@ async function sendActionOutcome(owner:string,action:ActionRecord,chatId:string,
 }
 async function processActionCallback(owner:string,token:string,query:Data,claimId:string,updateId:number,onDeliveryStart:()=>void){
  const settingsNow=await settings(owner),chatId=String(query.message.chat.id),userId=String(query.from.id),messageId=Number(query.message.message_id);
- if(chatId!==settingsNow.telegramChatId||userId!==settingsNow.telegramUserId){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
- const match=String(query.data).match(actionCallbackPattern);if(!match){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ if(chatId!==settingsNow.telegramChatId||userId!==settingsNow.telegramUserId){await answerActionCallback(token,query.id,'That review’s no longer available.');return 'done' as const;}
+ const match=String(query.data).match(actionCallbackPattern);if(!match){await answerActionCallback(token,query.id,'That review’s no longer available.');return 'done' as const;}
  const challengeKey=challengePrefix+match[1],raw=await keyGet(challengeKey);
- if(!raw){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ if(!raw){await answerActionCallback(token,query.id,'That review’s no longer available.');return 'done' as const;}
  let parsed:unknown;
- try{parsed=JSON.parse(raw) as unknown;}catch{await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
- if(typeof parsed!=='object'||parsed===null||Array.isArray(parsed)){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ try{parsed=JSON.parse(raw) as unknown;}catch{await answerActionCallback(token,query.id,'That review’s no longer available.');return 'done' as const;}
+ if(typeof parsed!=='object'||parsed===null||Array.isArray(parsed)){await answerActionCallback(token,query.id,'That review’s no longer available.');return 'done' as const;}
  const challenge=parsed as TelegramActionChallenge;
  const invalid=!['confirm','reconcile'].includes(challenge.kind)||typeof challenge.actionId!=='string'||!challenge.actionId||challenge.owner!==owner||challenge.chatId!==chatId||challenge.userId!==userId||challenge.messageId!==messageId||!Number.isSafeInteger(challenge.revision)||!Number.isFinite(challenge.expiresAt)||challenge.expiresAt<=Date.now()||! /^[a-f0-9]{64}$/.test(challenge.payloadHash)||! /^[a-f0-9]{64}$/.test(challenge.targetHash);
- if(invalid){await answerActionCallback(token,query.id,'Review expired or changed. Send /review for a fresh card.');return 'done' as const;}
+ if(invalid){await answerActionCallback(token,query.id,'That review expired or changed. Send /review for a fresh one.');return 'done' as const;}
  let action:ActionRecord;
- try{action=await ownerActions().get(owner,challenge.actionId);}catch{await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
+ try{action=await ownerActions().get(owner,challenge.actionId);}catch{await answerActionCallback(token,query.id,'That review’s no longer available.');return 'done' as const;}
  const target=targetFor(action),payloadMatches=action.revision===challenge.revision&&await actionHash(action.payload)===challenge.payloadHash,targetMatches=target?await actionHash(target)===challenge.targetHash:false,exact=payloadMatches&&targetMatches;
  // A still-current exact approval is a reviewable state too (inspection no longer clears it); execution re-validates it.
  const stateMatches=challenge.kind==='confirm'?action.status==='draft'||action.status==='approved':action.status==='unknown'||action.status==='executing';
- if(!exact||!stateMatches){await answerActionCallback(token,query.id,'Review expired or changed. Send /review for a fresh card.');return 'done' as const;}
+ if(!exact||!stateMatches){await answerActionCallback(token,query.id,'That review expired or changed. Send /review for a fresh one.');return 'done' as const;}
  const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(challengeKey,raw).run();
- if(!consumed.meta.changes){await answerActionCallback(token,query.id,'Already used. Check the action in Oron.');return 'done' as const;}
+ if(!consumed.meta.changes){await answerActionCallback(token,query.id,'That review was already used. Check the action in Oron.');return 'done' as const;}
  const started=await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(`action ${challenge.kind}: ${challenge.actionId}`,'sending',Date.now(),updateId,'processing',claimId).run();
- if(!started.meta.changes){await answerActionCallback(token,query.id,"Couldn't start that review. Send /review for a fresh card.");return 'done' as const;}
+ if(!started.meta.changes){await answerActionCallback(token,query.id,"Couldn't start that review. Send /review for a fresh one.");return 'done' as const;}
  onDeliveryStart();
  await answerActionCallback(token,query.id,challenge.kind==='confirm'?'Running once…':'Checking status…');
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
  catch{
-  try{updated=await ownerActions().get(owner,action.id);}catch{await sendActionText(token,chatId,'I couldn’t verify the result. Check the action in Oron.');return 'sending' as const;}
-  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){await sendActionText(token,chatId,'That review changed. Send /review for a fresh card.');return 'sending' as const;}
+  try{updated=await ownerActions().get(owner,action.id);}catch{await sendActionText(token,chatId,'I couldn’t confirm the result. Check the action in Oron.');return 'sending' as const;}
+  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){await sendActionText(token,chatId,'That review changed. Send /review for a fresh one.');return 'sending' as const;}
  }
  await sendActionOutcome(owner,updated,chatId,userId,token);
  return 'sending' as const;
@@ -312,11 +304,11 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;
   if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
     const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind('telegram-link',raw).run();
-    if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Oron is linked. Ask a question, scout an item, or send /brief.'});}
+    if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    if(reviewCommand.test(message.text.trim())){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
-   else if(message.text==='/start'||message.text==='/help'){if(!await beginDelivery('help response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ask anything, send /brief, or open Oron to edit memory and review drafts. Shopping is scouting only.'});}
+   else if(message.text==='/start'||message.text==='/help'){if(!await beginDelivery('help response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Send me a question or /brief. Open Oron to edit memory or review drafts. Shopping is scouting only.'});}
    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
@@ -328,7 +320,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    const sendStarted=monotonicNow();await sendReply(owner,reply);replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}
+    const sendStarted=monotonicNow();await sendReply(owner,reply,{includeSources:asksForSourceLinks(message.text)});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){

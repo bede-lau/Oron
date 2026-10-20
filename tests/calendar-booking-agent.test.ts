@@ -107,7 +107,7 @@ test('Thu busy → Fri free → "book that slot" yields one Fri 19:00–20:30 dr
  assert.equal(action.conversationId,thursday.conversation.id);
  assert.deepEqual((action as unknown as Data).contextMessageRefs,[{id:friday.id,conversationId:thursday.conversation.id}],'the checked availability turn is lineage');
  assert.equal(booked.completion.status,'approval_required');
- assert.equal(booked.reply.summary,'Ready for your review. Approve it on the card and I’ll add it.');
+ assert.equal(booked.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good.');
  assert.deepEqual((await get('owner','message',booked.id))!.booking.omitted,['location','description']);
  assert.doesNotMatch(booked.reply.summary,/exact destination|Nothing has been changed externally|one detail/i);
  const rendered=renderTelegramReply(booked.reply);
@@ -181,7 +181,7 @@ test('without availability context a clear "book dinner Friday 7" drafts with th
  assert.equal(drafted.route.reason,'calendar_booking_handoff');assert.equal(f.modelCalls(),0);
  const action=await ownerActions().get('owner',drafted.actionIds[0]);
  assert.deepEqual(action.payload,{...expectedDraft,title:'Dinner'});
- assert.equal(drafted.reply.summary,'Ready for your review. Approve it on the card and I’ll add it.');
+ assert.equal(drafted.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good.');
  const vague=await ask('owner','Book a dinner',false,undefined,drafted.conversation.id);
  assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);
  assert.equal(vague.reply.summary,'Which day and time for the dinner?');
@@ -194,7 +194,7 @@ test('a failed re-read never becomes availability: no draft, honest reply, zero 
  globalThis.fetch=async(input,init)=>{const url=new URL(String(input));if(url.hostname==='www.googleapis.com'&&(init?.method||'GET')==='GET')return new Response('{}',{status:500});return original(input,init);};
  const blocked=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
  assert.equal(f.actionCount(),0);assert.equal(f.modelCalls(),0);
- assert.equal(blocked.reply.summary,'I couldn’t re-check that time just now, so I haven’t drafted anything. Try again in a moment?');
+ assert.equal(blocked.reply.summary,'I couldn’t recheck that time, so I haven’t made a draft. Try again in a bit?');
  assert.equal(blocked.completion.status,'incomplete');
 });
 
@@ -296,7 +296,7 @@ test('Telegram review path: message → draft with Approve & run → one tap run
  assert.doesNotMatch(f.telegram.sent.at(-1)!.text,/\bSources\b/);
  await handleUpdate(message(2,BOOK_IT));
  assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0,'nothing is written before the tap');
- const reply=f.telegram.sent.find(item=>item.text.startsWith('Ready for your review.'));
+ const reply=f.telegram.sent.find(item=>item.text.startsWith('Draft’s ready.'));
  assert.ok(reply);assert.doesNotMatch(reply.text,/\bSources\b/);
  const review=f.telegram.sent.find(item=>item.text.startsWith('Review Calendar event'));
  assert.ok(review,'the exact payload is shown for review in Telegram');
