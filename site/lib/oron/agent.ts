@@ -37,7 +37,7 @@ import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedul
 import type {GoogleConnectionGuard} from './conversations';
 import {actionIntentFor,findActionContinuation,isActionDetailAnswer} from './action-continuation';
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
-import {resolveDirectSourceEvidence} from './direct-source-identity';
+import {directSourceTitleKey,resolveDirectSourceEvidence} from './direct-source-identity';
 import {searchLiveDrive,assertLiveDriveConnection,liveDriveConnectionGuard,type LiveDriveResult} from './live-drive';
 import {readLiveNotionPage,assertLiveNotionConnection,liveNotionConnectionGuard,requestedNotionSectionTitle,type LiveNotionResult} from './live-notion';
 import {configurationEvidence,selectAssociatedRepositories} from './evidence-adequacy';
@@ -52,6 +52,13 @@ export function selectRoute(text:string,web:boolean,escalate=false,multiStep=fal
  return planRoute(text,web,{multiStep,fast:env.OPENAI_MODEL_FAST,standard:env.OPENAI_MODEL_DEFAULT,reasoning:env.OPENAI_MODEL_REASONING,reasoningEnabled:env.OPENAI_REASONING_ENABLED==='true',maxCostUsd:env.OPENAI_MAX_OUTPUT_COST_USD?Number(env.OPENAI_MAX_OUTPUT_COST_USD):undefined,outputUsdPerMillion},escalate);
 }
 function allowedTurnRole(role:string){return role==='user'||role==='assistant';}
+function notionSectionTextMatches(content:string,title:string):boolean{
+ const words=directSourceTitleKey(title).split(' ').filter(Boolean);if(!words.length)return false;
+ const escape=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const last=words.pop()!;const lastPattern=escape(last)+(last.endsWith('s')?'':'s?');
+ const pattern=`(?:^| )${[...words.map(escape),lastPattern].join(' ')}(?: |$)`;
+ return new RegExp(pattern,'u').test(directSourceTitleKey(content));
+}
 type AskOptions={escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
  /** A claimed durable turn. Every write below re-checks its fence; the final append commits its receipt. */
  turn?:TurnFence};
@@ -464,8 +471,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   return document.partial===true||parent?.partial===true||parent?.indexTruncated===true;
  }).map(document=>document.sourceId))].slice(0,3);
  const notionSectionTitle=directRequest?.provider==='notion'?requestedNotionSectionTitle(message):null;
+ const notionSectionSourceIds=notionSectionTitle?[...new Set(candidates.filter(document=>document.provider==='notion'&&notionSectionTextMatches(`${document.title||''}\n${document.content||''}`,notionSectionTitle)).map(document=>document.sourceId))]:[];
  const explicitNotionNeedsLive=directRequest?.provider==='notion'&&!!directRequest.artifactName&&(!!notionSectionTitle||namedStatus!=='resolved'||partialNotionSourceIds.length>0);
- const liveNotionRequest=explicitNotionNeedsLive?{artifactName:directRequest!.artifactName!,...(notionSectionTitle?{sectionTitle:notionSectionTitle}:{})}:notionSectionTitle&&partialNotionSourceIds.length===1?{sourceIds:partialNotionSourceIds,sectionTitle:notionSectionTitle}:partialNotionSourceIds.length?{sourceIds:partialNotionSourceIds}:null;
+ const liveNotionRequest=explicitNotionNeedsLive?{artifactName:directRequest!.artifactName!,...(notionSectionTitle?{sectionTitle:notionSectionTitle}:{})}:notionSectionTitle&&notionSectionSourceIds.length?{sourceIds:notionSectionSourceIds,sectionTitle:notionSectionTitle}:notionSectionTitle&&partialNotionSourceIds.length===1?{sourceIds:partialNotionSourceIds,sectionTitle:notionSectionTitle}:partialNotionSourceIds.length?{sourceIds:partialNotionSourceIds}:null;
  const liveNotion:LiveNotionResult=liveNotionRequest
   ?await latency.measure('document_retrieval',()=>readLiveNotionPage(owner,liveNotionRequest,scoped.sources))
   :{status:'skipped',documents:[]};
