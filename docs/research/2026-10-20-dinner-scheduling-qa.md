@@ -24,8 +24,14 @@ The first independent parser probe reproduced six failures in the WIP. Rechecks 
 
 Tests exercise the actual chat handler and Telegram `handleUpdate` path, including draft creation without writes, a human-style approval callback, exact provider insert/readback, replay, cancellation, a new overlap before execution, edited intervals and a guarded draft changed to all-day. The latter fails closed; unguarded all-day actions retain existing behavior. No live approval or Calendar write was simulated as owner consent.
 
-The production build passed. The exact source was committed and pushed as native Sites source `d4611a9f1d8c2b94ee0dbcd7220423055670823e`; saved version **89** contains that source and its matching build archive. Owner-private audience and existing runtime credentials/settings were preserved. Deployment completion and live verification are recorded below after the corresponding checks.
+The production build passed. The exact source was committed and pushed as native Sites source `d4611a9f1d8c2b94ee0dbcd7220423055670823e`; saved version **89** contains that source and its matching build archive. Owner-private audience and existing runtime credentials/settings were preserved. Deployment `appgdep_6ad7bf5aac088191ace146894bf72d20` succeeded for version 89. Native source and outer GitHub snapshot source trees match.
 
 The live test uses the owner's confirmed Friday interval and title; exact private details and screenshots stay in the ignored `outputs/dinner-flow-2026-10-20/` evidence directory. The owner will approve the real event personally in Telegram.
+
+### Live verification
+
+At 20:23 London time, a fresh Telegram question confirmed the selected Friday 90-minute interval using a current primary Calendar read. The subsequent “book that slot” request produced the exact requested title and interval, explicitly left location and notes blank, and added no guests. It reached the real Telegram approval card without repeating the earlier optional-detail question. The live web app displayed the same saved draft and local timezone correctly. An independent primary Calendar availability read immediately after drafting still returned no busy interval: no event was created before approval.
+
+Final owner approval and provider creation/readback are pending. The saved web draft screenshot is the current proof; a separate native Telegram screenshot captured an older viewport and is labelled as stale, not used as proof of the new result.
 
 Related primary-source research, including its independent corrections, is in [Agent conversation patterns](2026-10-20-agent-conversation-patterns.md). Existing approval, receipt verification and durable turn fencing are retained rather than replaced by another framework.
