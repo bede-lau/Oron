@@ -33,7 +33,7 @@ import type { Conversation } from "@/lib/oron/conversations";
 import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, chatAttachmentMimeType, isChatImage, validateChatAttachments, type ChatAttachment } from "@/lib/oron/attachment-types";
 import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
 import { privateContextEventsSince, privateContextGeneration, pruneStateAfterForget, type PrivateContextForgotten } from "./oron-private-context";
-import { contentHidden, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, type OutboxRecord } from "./oron-outbox";
+import { contentHidden, discardMode, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, type OutboxRecord } from "./oron-outbox";
 import { cancelRemoteTurn, deliveredResultDecision, fetchPrivacyRevision, fetchTurnStatus, isSendable, nextDispatchable, POLL_TURN_CODES, retryStillEligible, submitNativeTurn } from "./oron-turn-client";
 
 const Brief = lazy(() => import("./oron-brief-page"));
@@ -869,6 +869,22 @@ function Chat({
     } catch (e) { onError(e instanceof Error ? e.message : "This chat could not be opened."); return false; }
     finally { setConversationBusy(false); }
   };
+  /** Show the landing composer (no chat selected) so an unbound restored message can be
+   * resumed or discarded there. Nothing is sent, created or re-keyed: a journal entry whose
+   * conversation binding never persisted keeps conversationId null until persistIdentity succeeds. */
+  const openLandingComposer = () => {
+    if (conversationBusy || olderBusy) return;
+    rememberDraft();
+    followBottom.current = true;
+    setAtBottom(true);
+    setLocalMessages([]);
+    restoreDraft("landing");
+    setHistoryOpen(false);
+    setHistorySearchOpen(false);
+    setHistoryQuery("");
+    onState(current => ({ ...current, activeConversationId: null, messages: [], olderCursor: null }));
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
   const newConversation = async () => {
     if (turnsOutstanding || conversationBusy || olderBusy) return;
     rememberDraft();
@@ -980,20 +996,28 @@ function Chat({
     updateOutgoing(localId, { discarded: true, retryToken: undefined, status: "cancelling", retry: false });
     const item = findOutgoing(localId) ?? found;
     const dropFiles = () => { if (!keepFiles) releaseAttachments(item.files); };
-    if (!item.conversationId) {
-      // Never bound, so never sent: only the stored copy must go. Hide it (and release
-      // its files) only once the copy is durably removed or replaced by a content-free
-      // intent; otherwise keep it visible, blocked and honestly reported.
+    if (discardMode(item) === "unbound") {
+      // The journal never recorded a conversation for this message (a binding whose
+      // persistIdentity failed is still null on disk), so it was never sent: only the
+      // stored copy must go. Hide it (and release its files) only once that copy is
+      // durably removed or replaced by a content-free intent under its DURABLE identity;
+      // otherwise keep it visible, blocked and honestly reported. A server answer cannot
+      // stand in for that write: reload recovery of an unbound entry never asks the server.
       const scope = outboxScopeRef.current;
-      const outcome = scope ? await discardUnbound(outboxStorage, outboxRecord({ ...item, status: "cancelling" }, scope)) : "removed";
+      const outcome = scope ? await discardUnbound(outboxStorage, outboxRecord({ ...item, conversationId: item.durableConversationId, status: "cancelling" }, scope)) : "removed";
       if (!findOutgoing(localId)) return;
       const view = unboundDiscardView(outcome);
       // Every storage write failed: no reload-proof guarantee is possible, so say so plainly.
       if (!view.hide) { updateOutgoing(localId, { error: view.error }); return; }
       dropFiles();
       removeOutgoing(localId);
+      // Defensive only: reserve the key server-side if a chat was created in memory.
+      if (item.conversationId) void cancelRemoteTurn(item.requestId, item.conversationId);
       return;
     }
+    // Durably bound (the journal names this chat), so the request may have been sent:
+    // the server's cancellation outcome is authoritative for this key.
+    const boundConversationId = item.durableConversationId!;
     const scope = outboxScopeRef.current;
     let intentStored = !scope;
     if (scope) {
@@ -1003,7 +1027,7 @@ function Chat({
     if (!findOutgoing(localId)) return;
     if (intentStored) { dropFiles(); updateOutgoing(localId, { status: "cancelling", text: "", files: [], error: undefined, retry: false }); }
     else updateOutgoing(localId, { status: "cancelling", retry: false, error: "Discarding: this browser could not save the discard, so the message stays here, blocked, until the server confirms it." });
-    const result = await cancelRemoteTurn(item.requestId, item.conversationId);
+    const result = await cancelRemoteTurn(item.requestId, boundConversationId);
     if (!findOutgoing(localId)) return;
     if (!result.ok) {
       updateOutgoing(localId, { error: intentStored
@@ -1015,9 +1039,9 @@ function Chat({
     if (result.status === "succeeded") {
       // It committed before the cancel arrived: show the saved answer in its own chat
       // if it is still valid now (revision read after the status response).
-      const response = await fetchTurnStatus(item.requestId, item.conversationId);
+      const response = await fetchTurnStatus(item.requestId, boundConversationId);
       const revisionAfter = await fetchPrivacyRevision();
-      if (findOutgoing(localId) && response?.status === "succeeded" && response.privacyRevision === revisionAfter) applyRecoveredReceipt({ ...item, files: [] }, response as unknown as ChatResult);
+      if (findOutgoing(localId) && response?.status === "succeeded" && response.privacyRevision === revisionAfter) applyRecoveredReceipt({ ...item, conversationId: boundConversationId, files: [] }, response as unknown as ChatResult);
       else removeOutgoing(localId);
       latestRef.current.onNotice("That message had already been answered before it was discarded.");
       return;
@@ -1663,7 +1687,9 @@ function Chat({
               const elsewhere = outgoing.filter(item => item.conversationId !== state.activeConversationId);
               if (!elsewhere.length) return null;
               const target = elsewhere[0].conversationId;
-              return <div className="chat-load-status" role="status">{elsewhere.length} unsent {elsewhere.length === 1 ? "message belongs" : "messages belong"} to another chat. <Button variant="ghost" size="sm" onClick={() => void (target ? selectConversation(target) : newConversation())}>Open that chat</Button></div>;
+              // An unbound entry (its chat was never durably created) lives on the landing
+              // composer; opening a NEW chat would never show it.
+              return <div className="chat-load-status" role="status">{elsewhere.length} unsent {elsewhere.length === 1 ? "message belongs" : "messages belong"} to {target ? "another chat" : "the new-chat screen"}. <Button variant="ghost" size="sm" onClick={() => { if (target) void selectConversation(target); else openLandingComposer(); }}>{target ? "Open that chat" : "Open new-chat screen"}</Button></div>;
             })()}
             {outgoing.filter(item => item.conversationId === state.activeConversationId).map(item => {
               // Restored content stays undisclosed until the server privacy check permits it.

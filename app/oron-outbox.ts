@@ -145,6 +145,16 @@ export function restoredStatus(record: Pick<OutboxRecord, "cancelRequested">): "
 }
 
 /**
+ * Which discard path owns a message: only a conversation binding that reached the
+ * journal (`durableConversationId`) proves the request could have been sent, so only
+ * then may a server cancellation outcome decide anything. An in-memory binding whose
+ * persistence failed is still an unbound, never-sent entry on disk.
+ */
+export function discardMode(item: { durableConversationId: string | null }): "bound" | "unbound" {
+  return item.durableConversationId ? "bound" : "unbound";
+}
+
+/**
  * Durably discard a message that was never bound to a conversation (so never
  * sent). Success means the stored copy is gone (`removed`) or replaced by a
  * content-free, never-resumable intent (`intent`). `failed` means neither could be

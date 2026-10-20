@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { contentHidden, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, OUTBOX_MAX_AGE_MS, type OutboxRecord } from '../app/oron-outbox.ts';
+import { contentHidden, discardMode, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, UNSAVED_DISCARD_NOTICE, OutboxLimitError, OUTBOX_LIMIT, OUTBOX_MAX_AGE_MS, type OutboxRecord } from '../app/oron-outbox.ts';
 import { arrivalDecision, cancelRemoteTurn, deliveredResultDecision, fetchPrivacyRevision, isSendable, nextDispatchable, retryStillEligible, submitNativeTurn } from '../app/oron-turn-client.ts';
 
 /**
@@ -324,4 +324,24 @@ test('a success is applied directly only while its bound receipt revision is sti
   assert.equal(arrivalDecision(3, 4), 'reconcile', 'a forget in another session since the receipt was built');
   assert.equal(arrivalDecision(undefined, 3), 'reconcile', 'no bound revision: reconcile, never trust');
   assert.equal(arrivalDecision(3, null), 'reconcile', 'revision unreadable after arrival');
+});
+
+test('a binding that never reached the journal is discarded as unbound; only a durable binding uses the server cancel path', async () => {
+  assert.equal(discardMode({ durableConversationId: null }), 'unbound');
+  assert.equal(discardMode({ durableConversationId: 'chat-1' }), 'bound');
+  // Composed failure: persistIdentity failed (disk conversationId null), the cancel-intent
+  // write fails, the removal fails too. The outcome is `failed`: the UI must stay blocked
+  // and must not hide the message, whatever a server DELETE would have said.
+  const db = fakeIndexedDb({ failPuts: 1, failRemoves: 1 });
+  const storage = indexedDbOutbox(db.factory);
+  const record: OutboxRecord = { scope: 'owner', localId: 'l1', requestId: 'r1', conversationId: null, text: 'canary', files: [], web: false, draftKey: 'landing', createdAt: Date.now(), privacyRevision: 0 };
+  await storage.add(record, OUTBOX_LIMIT);
+  const first = await discardUnbound(storage, { ...record, text: '', cancelRequested: true });
+  assert.equal(first, 'failed');
+  assert.deepEqual(unboundDiscardView(first), { hide: false, error: UNSAVED_DISCARD_NOTICE });
+  assert.equal((await loadOutbox(storage, 'owner'))[0]?.text, 'canary', 'the original stays on disk and visible until a persisted outcome');
+  // Retry discard: the removal now persists, so nothing resumable survives a reload.
+  const second = await discardUnbound(storage, { ...record, text: '', cancelRequested: true });
+  assert.equal(second, 'removed');
+  assert.deepEqual(await loadOutbox(storage, 'owner'), []);
 });
