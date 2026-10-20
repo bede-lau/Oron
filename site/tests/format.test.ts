@@ -22,12 +22,14 @@ test('normalizes valid object and valid JSON input', () => {
   assert.deepEqual(normalizeAssistantReply(JSON.stringify(valid)), valid);
 });
 
-test('Telegram retains the exact structured source links and safe text-link entities', () => {
+test('Telegram keeps the answer conversational without showing its source list', () => {
   const rendered = renderTelegramReply(valid);
-  assert.match(rendered.text, /Sources/);
-  assert.match(rendered.text, /Official guidance/);
-  assert.deepEqual(rendered.entities.filter(entity => entity.type === 'text_link').map(entity => entity.url), [valid.sources[0].url]);
-  assert.deepEqual(rendered, renderAssistantReply(valid));
+  assert.match(rendered.text, /The answer is ready\./);
+  assert.match(rendered.text, /Next steps/);
+  assert.match(rendered.text, /• Review it/);
+  assert.doesNotMatch(rendered.text, /Sources|Official guidance|example\.com/);
+  assert.deepEqual(rendered.entities.filter(entity => entity.type === 'text_link'), []);
+  assert.notDeepEqual(rendered, renderAssistantReply(valid));
 });
 
 test('renders a follow-up only when it differs from the summary', () => {
