@@ -617,12 +617,13 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  reply.sources=reply.sources.filter(s=>known.has(s.url)||known.has(s.url.replace(/\/$/,'')));
  if(!directReply)reply=bindMemoryEvidenceCitations(reply,Array.isArray(dispatchedReference.memories)?dispatchedReference.memories:[],known,replyLimits.sources);
  if(namedRequest&&directEvidence?.status==='resolved'&&!dispatchedReference.sources?.length)reply={summary:'That file’s too long to read all at once. Which section should I check?',sections:[],sources:[],followUp:null};
- else if(liveDrive.status==='unavailable')reply={summary:'I couldn’t open that Drive file just now. Try again or send me the link.',sections:[],sources:[],followUp:null};
- else if(liveDrive.status==='ambiguous')reply={summary:`I found a few Drive files called “${namedRequest!.artifactName}”.`,sections:[],sources:[],followUp:'Which one should I use? Send the full title or link.'};
- else if(liveNotion.status==='unavailable')reply={summary:'I couldn’t open that Notion page just now. Try again or check its connection.',sections:[],sources:[],followUp:null};
- else if(liveNotion.status==='ambiguous')reply={summary:'I found a few matching Notion pages.',sections:[],sources:[],followUp:'Which one should I use? Send its exact title or link.'};
- else if(namedStatus==='bounded'&&liveNotion.status!=='resolved')reply={summary:'I can’t verify one matching document from the saved sources right now. Try refreshing them or send the exact page link.',sections:[],sources:[],followUp:null};
- else if(directRequest?.artifactName&&directEvidence?.status!=='resolved'&&liveNotion.status!=='resolved')reply={summary:`I couldn't find a saved ${directRequest.provider==='notion'?'page':'file'} called “${directRequest.artifactName}”.`,sections:[],sources:[],followUp:'Can you send the exact title or link?'};
+ else if(liveDrive.status==='unavailable')reply={summary:'ok, I can’t open that Drive file rn. Send the link and I’ll try again.',sections:[],sources:[],followUp:null};
+ else if(liveDrive.status==='ambiguous')reply={summary:`I found a couple Drive files called “${namedRequest!.artifactName}”.`,sections:[],sources:[],followUp:'Which one did you mean? A title or link works.'};
+ else if(liveNotion.status==='unavailable')reply={summary:'ok, I can’t open that Notion page rn. Try again in a bit.',sections:[],sources:[],followUp:null};
+ else if(directRequest?.artifactName&&(namedStatus==='ambiguous'||directEvidence?.status==='ambiguous'||liveNotion.status==='ambiguous'))reply={summary:`I found a couple ${directRequest.provider==='notion'?'Notion pages':'Drive files'} called “${directRequest.artifactName}”.`,sections:[],sources:[],followUp:'Which one did you mean? Send a link and I’ll check.'};
+ else if(liveNotion.status==='ambiguous')reply={summary:'I found a couple Notion pages with that name.',sections:[],sources:[],followUp:'Which one did you mean? A title or link works.'};
+ else if(namedStatus==='bounded'&&liveNotion.status!=='resolved')reply={summary:'I can’t verify the page from saved sources rn. Send the exact link and I’ll check.',sections:[],sources:[],followUp:null};
+ else if(directRequest?.artifactName&&directEvidence?.status!=='resolved'&&liveNotion.status!=='resolved')reply={summary:directRequest.provider==='notion'?`ok, I can’t find “${directRequest.artifactName}” in the Notion sources I can access.`:`ok, I can’t find “${directRequest.artifactName}” in the saved sources.`,sections:[],sources:[],followUp:'Send me its link and I’ll check.'};
  if(linkedResearchRequested){
   const configs=(linkedEvidence?.pages||[]).flatMap(page=>{const verified=configurationEvidence(taskPlan.topic.join(' ')+' '+message,[page]);return verified.urls.includes(page.url)&&known.has(page.url)?[{url:page.url,identifiers:verified.identifiers,title:'Event configuration'}]:[];});
   reply=bindVerifiedConfigurationCitation(reply,configs,replyLimits.sources);

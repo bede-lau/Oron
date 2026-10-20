@@ -670,8 +670,9 @@ test('PA-22 explicit Notion and Drive names cannot borrow facts from another or 
   if(scenario!=='missing')add('target','Cedar Notes','https://example.test/target');
   if(scenario==='ambiguous')add('duplicate','Cedar Notes','https://example.test/duplicate');
   globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));if(scenario==='exact'){assert.equal(body.text.format.name,'oron_direct_source_reply');const sources=JSON.parse(body.input[0].content).sources;assert.equal(sources.length,1);assert.equal(sources[0].title,'Cedar Notes');return model({summary:'The Cedar checkpoint is violet-482.',sections:[],sourceRefs:['S1'],followUp:null});}assert.equal(body.text.format.name,'oron_reply');return model({...emptyReply,summary:'Unrelated candidate says violet-482.',sources:[{title:'Other',url:'https://example.test/other'}]});}) as typeof fetch;
-  const prefix=provider==='notion'?'Notion page':'Drive file';const result=await ask('owner',`From my ${prefix} Cedar Notes, what is the Cedar checkpoint? Cite the exact source.`,false,undefined,'conversation');
+  const prefix=provider==='notion'?'Notion page':'Drive file';const missingName=provider==='notion'&&scenario==='missing';const result=await ask('owner',`From my ${prefix}${missingName?' named Cedar Notes':' Cedar Notes'}, what is the Cedar checkpoint? Cite the exact source.`,false,undefined,'conversation');
   if(scenario==='exact')assert.deepEqual(result.reply.sources,[{title:'Cedar Notes',url:'https://example.test/target'}]);else{assert.doesNotMatch(result.reply.summary,/violet-482/);assert.deepEqual(result.reply.sources,[]);assert.ok(result.reply.followUp);}
+  if(missingName){assert.match(result.reply.summary,/can’t find .* in the Notion sources I can access/i);assert.match(result.reply.followUp||'',/send me its link/i);}
  });
 });
 

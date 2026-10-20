@@ -21,6 +21,11 @@ export const ORON_VOICE_DICTIONARY = [
     use: 'Use in casual conversation when the date is obvious. Spell out the date and time for bookings, deadlines, or anything that could be ambiguous.',
   },
   {
+    word: 'rn',
+    meaning: 'Casual shorthand for “right now.”',
+    use: 'Use sparingly in low-stakes status updates; spell it out when timing affects a deadline, booking, or other decision.',
+  },
+  {
     word: 'yep',
     meaning: 'A friendly, concise “yes.”',
     use: 'Use naturally for a simple confirmation.',

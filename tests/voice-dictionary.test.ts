@@ -21,7 +21,7 @@ function action(payload: ActionPayload, status: ActionRecord['status'], verified
 
 test('the shortform dictionary covers the owner’s requested words and safeguards precise facts', () => {
   const words = new Set(ORON_VOICE_DICTIONARY.map(entry => entry.word));
-  for (const word of ['ok', 'lol', 'mayb', 'tmr'] as const) assert.ok(words.has(word), `missing ${word}`);
+  for (const word of ['ok', 'lol', 'mayb', 'tmr', 'rn'] as const) assert.ok(words.has(word), `missing ${word}`);
   for (const entry of ORON_VOICE_DICTIONARY) {
     assert.ok(ORON_SHORTFORM_GUIDE.includes(`“${entry.word}”`), `${entry.word} is in the runtime guide`);
     assert.ok(ORON_SHORTFORM_GUIDE.includes(entry.use), `${entry.word} guidance comes from the dictionary`);
