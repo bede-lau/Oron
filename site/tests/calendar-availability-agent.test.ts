@@ -61,7 +61,7 @@ test('the exact Telegram request is answered from a fresh calendar read with zer
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no model request');
  assert.equal(requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events')).length,1);
  assert.ok(!requests.some(url=>/calendarList|freeBusy/.test(url)));
- assert.match(result.reply.summary,/^(?:You have free 90-minute dinner time on \d+ days? this week \(assuming 90 min, 6–10 pm London time\)\. Checked your primary Google Calendar just now|No free 90-minute dinner slot this week|I couldn’t read your Google Calendar completely)/);
+ assert.match(result.reply.summary,/^(?:[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}(?: \d{4})? [\d:]+ [ap]m–[\d:]+ [ap]m is free for a 90-minute dinner this week\.(?: Backups: .*\.)? Assumed 90 min, 6–10 pm London time; checked your primary Google Calendar just now\.$|No free 90-minute dinner slot this week)/);
  assert.doesNotMatch(result.reply.summary,/can’t see your calendar|could work|tentative/i);
  assert.equal(result.completion.checks[0].id,'calendar_availability_read');
  const saved=await get('owner','message',result.id);
@@ -105,4 +105,40 @@ test('an explicit source scope or a create request leaves the deterministic path
  mock(url=>{if(url.hostname==='www.googleapis.com')return page([]);return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent:'none',kind:null})}]});});
  await ask('owner',exact,false,[]).catch(()=>undefined);
  assert.ok(!requests.some(url=>url.includes('/calendar/v3/')),'scoped request did not read the calendar deterministically');
+});
+
+test('a calendar source refreshed or revoked during the read fails the fenced append; a follow-up records its lineage',async t=>{
+ const {sqlite,requests,mock}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000}));
+ sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run('chat-2','owner','conversation',JSON.stringify({title:'New chat',preview:'',messageCount:0}));
+ sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run('cal-source','owner','source',JSON.stringify({provider:'calendar',title:'Team calendar',url:'https://calendar.google.com/',status:'ready',revision:7,selection:{calendarId:'team@group.calendar.google.com',limit:50}}));
+ let raceOnce=true;
+ mock(url=>{
+  if(url.hostname!=='www.googleapis.com')throw new Error('Unexpected request '+url.href);
+  if(url.pathname.includes('team%40group')&&raceOnce){raceOnce=false;sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',8) WHERE id='cal-source'").run();}
+  return page([]);
+ });
+ await assert.rejects(ask('owner',exact,false,undefined,'chat-2'),/changed while Oron was checking the calendar/);
+ assert.equal(requests.filter(url=>url.includes('/calendar/v3/')).length,2,'primary and the connected calendar were both read');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='message'").get()!.n,0,'nothing was appended under a stale source revision');
+ // Stable now: the answer records the exact calendar source revision it used.
+ const result=await ask('owner',exact,false,undefined,'chat-2');
+ const saved=await get('owner','message',result.id);
+ assert.deepEqual(saved!.sourceRevisions,[{id:'cal-source',revision:8}]);assert.deepEqual(saved!.sourceIds,['cal-source']);
+ assert.deepEqual(saved!.availability.calendars,['primary','team@group.calendar.google.com']);
+ const followUp=await ask('owner','What about next week?',false,undefined,'chat-2');
+ const followUpSaved=await get('owner','message',followUp.id);
+ assert.deepEqual(followUpSaved!.contextMessageRefs,[{id:result.id,conversationId:'chat-2'}]);
+ assert.ok(!requests.some(url=>url.includes('api.openai.com')));
+});
+
+test('an impossible date gets a clarification with no calendar or model request',async t=>{
+ const {sqlite,requests,mock}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000}));
+ mock(url=>{throw new Error('Unexpected request '+url.href);});
+ const result=await ask('owner','Any free dinner time on 31 February?');
+ assert.equal(result.route.reason,'calendar_availability_clarification');
+ assert.equal(result.reply.followUp,'“31 february” isn’t a real date. Which date should I check?');
+ assert.equal(result.completion.status,'needs_input');
+ assert.deepEqual(requests,[]);
 });

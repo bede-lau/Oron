@@ -29,7 +29,7 @@ import {actionHash,normalizeAction} from './actions-store';
 import {prepareActionProposal,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
-import {answerAvailability,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent} from './calendar-availability';
+import {answerAvailability,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent} from './calendar-availability';
 import {validTimeZone} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
 import {actionIntentFor,findActionContinuation,isActionDetailAnswer} from './action-continuation';
@@ -76,10 +76,12 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const availabilityCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(looksLikeAvailabilityRequest(message)||priorAvailabilityIntent(priorTurns)!==null);
  const ownerSettings=availabilityCandidate?await settings(owner):null;
  const ownerZone=validTimeZone(ownerSettings?.timeZone)?ownerSettings!.timeZone as string:'Europe/London';
- const availability=availabilityCandidate?parseAvailabilityRequest(message,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
+ const availabilityParse=availabilityCandidate?parseAvailabilityRequest(message,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
+ const availabilityClarification=isAvailabilityClarification(availabilityParse)?availabilityParse.clarification:null;
+ const availability=availabilityParse&&!isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  const actionModel=runtime().OPENAI_MODEL_FAST||'gpt-6-luna';
  const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(message.trim());
- const knownReadOnly=!continuation&&!requestsSupportedAction(message)&&(pureAcknowledgement||directSourceRequest(message)!==null||availability!==null);
+ const knownReadOnly=!continuation&&!requestsSupportedAction(message)&&(pureAcknowledgement||directSourceRequest(message)!==null||availabilityParse!==null);
  const intent=knownReadOnly?{intent:'none' as const,kind:null}:await latency.measure('action_intent',()=>classifyActionTurn(message,priorTurns,actionModel));
  const humanAction=intent.intent==='prepare'&&!(continuation?.kind==='clarification'&&isActionDetailAnswer(message))&&(requestsSupportedAction(message)||continuation?.kind!=='clarification');
  const activeContinuation=humanAction?null:continuation;
@@ -100,6 +102,16 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   completed=true;
   return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
  };
+ if(availabilityClarification&&intent.intent==='none'){
+  // One stated detail is unusable (impossible date, am/pm): ask, with no calendar or model call.
+  const reply:AssistantReply={summary:'I need one detail before checking your calendar. Nothing was read or changed.',sections:[],sources:[],followUp:availabilityClarification};
+  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_availability_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+  const completion={status:'needs_input' as const,checks:[{id:'calendar_availability_read',status:'missing' as const,detail:'The requested date or time needs clarification before the calendar is read.'}],limitations:[availabilityClarification]};
+  const saved=await chats.append(owner,conversation.id,message,reply,{model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
+  if(!saved)throw new HttpError(409,'This conversation changed. Reload it before continuing.');
+  completed=true;
+  return {reply,...saved,actionIds:[],model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+ }
  if(availability&&intent.intent==='none'){
   reportStage(options.onStage,enteredStages,'gather_context');
   // Only `primary` and explicitly connected calendar IDs are read: the granted scope
@@ -111,7 +123,13 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_availability',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
   // The fenced append re-checks the turn, forget tombstones and the same Google
   // connection identity the read used, in one statement.
-  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,answer.reply,{availability:answer.availability,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion:answer.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],connectionGuard,options.turn));
+  // Lineage: the calendar sources whose IDs were read (exact revisions, so a refresh or
+  // revocation during the read fails the append) and, for a follow-up, the answered turn
+  // whose saved intent it inherited.
+  const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
+  const priorIntentTurn=availability.followUp?[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&(turn as Data).availability):undefined;
+  const contextMessageRefs=priorIntentTurn?[{id:priorIntentTurn.id,conversationId:conversation.id}]:[];
+  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,answer.reply,{availability:answer.availability,model:route.model,web:false,sourceIds:calendarSourceRevisions.map(ref=>ref.id),sourceRevisions:calendarSourceRevisions,memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs,completion:answer.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],connectionGuard,options.turn));
   if(!saved)throw new HttpError(409,'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
   completed=true;
   return {reply:answer.reply,...saved,actionIds:[],model:route.model,route,completion:answer.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
