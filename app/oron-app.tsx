@@ -8,7 +8,8 @@ import { usePageMotion } from "./oron-motion";
 import { ConfirmProvider, useConfirm } from "./oron-ui";
 import { OronMark, OronAvatar } from "@/components/oron/marks";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Message as ChatMessage, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
+import { Message as ChatMessage, MessageAvatar, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { ChatActionCard } from "./oron-chat-actions";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Attachment, AttachmentMedia, AttachmentContent, AttachmentTitle, AttachmentDescription } from "@/components/ui/attachment";
@@ -1530,15 +1531,19 @@ function Chat({
   }, [onError, onNavigate]);
 
   const lastAssistantId = localMessages.findLast(message => message.role !== "user")?.id;
-  const renderedMessages = useMemo(() => localMessages.map((item) => {
+  const renderedMessages = useMemo(() => localMessages.map((item, index) => {
     const stamp = formatStamp(item.createdAt);
     const reply = readReply(item.content);
+    const sameRoleBefore = localMessages[index - 1]?.role === item.role;
+    const sameRoleAfter = localMessages[index + 1]?.role === item.role;
+    const turnGroup = sameRoleBefore ? (sameRoleAfter ? "middle" : "last") : (sameRoleAfter ? "first" : "single");
+    const showAvatar = !sameRoleAfter;
     return (
-      <ChatMessage align={item.role === "user" ? "end" : "start"} key={item.id}>
-        <MessageAvatar>{item.role === "user" ? <Avatar><AvatarFallback>{state.user.name.slice(0, 1).toUpperCase()}</AvatarFallback></Avatar> : <OronAvatar />}</MessageAvatar>
+      <ChatMessage align={item.role === "user" ? "end" : "start"} data-turn-group={turnGroup} key={item.id}>
+        <MessageAvatar aria-hidden={!showAvatar}>{showAvatar ? (item.role === "user" ? <Avatar><AvatarFallback>{state.user.name.slice(0, 1).toUpperCase()}</AvatarFallback></Avatar> : <OronAvatar />) : null}</MessageAvatar>
         <MessageContent>
-          <MessageHeader className="visually-hidden"><strong>{item.role === "user" ? state.user.name : "Oron"}</strong><time dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time></MessageHeader>
-          <Bubble variant={item.role === "user" ? "default" : "muted"} align={item.role === "user" ? "end" : "start"}>
+          <MessageHeader className="visually-hidden"><strong>{item.role === "user" ? state.user.name : "Oron"}</strong></MessageHeader>
+          <Bubble variant={item.role === "user" ? "tinted" : "ghost"} align={item.role === "user" ? "end" : "start"}>
             <BubbleContent data-answer-message-id={item.role !== "user" && reply ? item.id : undefined}>
               {!!item.attachments?.length && <div className="chat-upload-list">{item.attachments.map((file) => <Attachment className="chat-upload-card" key={file.id}>
                 <a href={file.url} download={isChatImage(file.mimeType) ? undefined : file.name} target={isChatImage(file.mimeType) ? "_blank" : undefined} rel="noreferrer" aria-label={`${isChatImage(file.mimeType) ? "Open" : "Download"} ${file.name}`}>
@@ -1548,17 +1553,19 @@ function Chat({
               </Attachment>)}</div>}
               {reply ? <ReplyCard reply={reply} showSources={false} showFollowUp={item.id !== lastAssistantId || !!item.questionDismissedAt} /> : plainText(item.content) ? <p>{plainText(item.content)}</p> : null}
               {reply?.followUp && !item.questionDismissedAt && item.id === lastAssistantId && <ExactQuestion key={item.id} question={reply.followUp} disabled={sending} onAnswer={value => { if (value) applySuggestion(value); else requestAnimationFrame(() => composerRef.current?.focus()); }} />}
-              <time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time>
             </BubbleContent>
           </Bubble>
           {item.role !== "user" && reply && <>
             {item.actionIds?.map(id => <ChatActionCard actionId={id} key={id} />)}
             <ExactSources sources={reply.sources || []} />
-            <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
+          </>}
+          <MessageFooter className="chat-message-footer">
+            <time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time>
+            {item.role !== "user" && reply && <div className="agent-answer-controls" onMouseDown={(event) => { if (window.getSelection()?.toString()) event.preventDefault(); }}>
               {effectiveSelectedAnswer?.messageId === item.id && <span className="agent-answer-target">Selected text</span>}
               <AgentAnswerActions onRefine={() => prepareAnswerFollowUp(item.id, reply, "refine")} onShorten={() => prepareAnswerFollowUp(item.id, reply, "shorten")} onCopy={() => void copyAnswer(item.id, reply)} onCorrectMemory={item.id.startsWith("local-") ? undefined : () => correctAnswerMemory(item.id)} />
-            </div>
-          </>}
+            </div>}
+          </MessageFooter>
         </MessageContent>
       </ChatMessage>
     );
@@ -1574,8 +1581,10 @@ function Chat({
           {historySearchOpen ? (
             <Input ref={historySearchRef} value={historyQuery} onChange={event => { const query = event.target.value; setHistoryQuery(query); setHistoryMatches([]); setHistorySearchError(""); setHistorySearchBusy(Boolean(query.trim())); }} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setHistorySearchOpen(false); setHistoryQuery(""); setHistoryMatches([]); setHistorySearchBusy(false); setHistorySearchError(""); historyCloseRef.current?.focus(); } }} aria-label="Search conversations" placeholder="Search messages…" />
           ) : <h2>Messages</h2>}
-          <Button variant="ghost" size="icon-sm" className="chat-inbox-search" aria-label={historySearchOpen ? "Close conversation search" : "Search conversations"} aria-expanded={historySearchOpen} onClick={() => { setHistorySearchOpen(!historySearchOpen); setHistoryQuery(""); setHistoryMatches([]); setHistorySearchBusy(false); setHistorySearchError(""); }}>{historySearchOpen ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}</Button>
-          <Button variant="ghost" size="icon-sm" ref={historyCloseRef} className="chat-inbox-close" aria-label="Close conversation list" onClick={dismissHistory}><X aria-hidden="true" /></Button>
+          <ButtonGroup className="chat-inbox-header__actions" aria-label="Conversation controls">
+            <Button variant="ghost" size="icon-sm" className="chat-inbox-search" aria-label={historySearchOpen ? "Close conversation search" : "Search conversations"} aria-expanded={historySearchOpen} onClick={() => { setHistorySearchOpen(!historySearchOpen); setHistoryQuery(""); setHistoryMatches([]); setHistorySearchBusy(false); setHistorySearchError(""); }}>{historySearchOpen ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}</Button>
+            <Button variant="ghost" size="icon-sm" ref={historyCloseRef} className="chat-inbox-close" aria-label="Close conversation list" onClick={dismissHistory}><X aria-hidden="true" /></Button>
+          </ButtonGroup>
         </div>
         <div className="chat-inbox-list" aria-label="Your conversations">
           {historySearchOpen && historyQuery.trim() ? <>
@@ -1622,7 +1631,7 @@ function Chat({
           </>}
         </div>
         <div className="chat-inbox-footer">
-          <Button variant="ghost" className="chat-new-button" onClick={() => void newConversation()} disabled={turnsOutstanding || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
+          <Button variant="outline" className="chat-new-button" onClick={() => void newConversation()} disabled={turnsOutstanding || conversationBusy || olderBusy}><Plus aria-hidden="true" /><span>New chat</span></Button>
         </div>
       </aside>
       {historyOpen && <button className="chat-history-scrim" aria-label="Close conversation list" tabIndex={-1} onClick={dismissHistory} />}

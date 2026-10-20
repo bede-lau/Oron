@@ -426,3 +426,9 @@ body { background: #53636b; }
   .chat-inbox { transition: none !important; }
   .chat-history-scrim { animation: none !important; }
 }
+
+/* The borderless source registry still needs a clear inset for its contents. */
+.sources-registry .source-row { box-sizing: border-box; padding-inline: 16px; }
+@media (max-width: 480px) {
+  .sources-registry .source-row { padding-inline: 12px; }
+}

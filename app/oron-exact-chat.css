@@ -192,3 +192,13 @@
 }
 
 .exact-ui .chat-window.is-history-open .chat-inbox-close[data-slot="button"] { display:inline-flex; align-items:center; justify-content:center; }
+
+/* Keep embedded review cards fully visible inside assistant turns. The base
+   BubbleContent clips its children, which cuts off the question-card outline. */
+.exact-ui .chat-thread [data-slot="message"][data-align="start"] [data-slot="bubble-content"] { overflow: visible; }
+.exact-ui .chat-thread .exact-question { box-sizing: border-box; border: 1px solid var(--exact-line); box-shadow: 0 2px 10px rgb(39 53 50 / 5%); }
+
+/* Consecutive messages read as one grouped turn, while turns stay distinct. */
+.exact-ui .chat-thread [data-slot="message"] { margin-bottom: 0; }
+.exact-ui .chat-thread [data-slot="message"][data-turn-group="first"],
+.exact-ui .chat-thread [data-slot="message"][data-turn-group="middle"] { margin-bottom: -10px; }
