@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {describeAvailability,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,readCalendarBusy,type AvailabilityRequest} from '../lib/oron/calendar-availability.ts';
+import {answerAvailability,describeAvailability,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,readCalendarBusy,type AvailabilityRequest} from '../lib/oron/calendar-availability.ts';
 const parsed=(message:string,options:Parameters<typeof parseAvailabilityRequest>[1])=>{const value=parseAvailabilityRequest(message,options);assert.ok(value&&!isAvailabilityClarification(value),message);return value as AvailabilityRequest;};
 const clarification=(message:string,options:Parameters<typeof parseAvailabilityRequest>[1])=>{const value=parseAvailabilityRequest(message,options);assert.ok(isAvailabilityClarification(value),message);return (value as {clarification:string}).clarification;};
 
@@ -122,7 +122,7 @@ test('reads every connected calendar completely with recurring expansion, bounde
   assert.deepEqual(answer.slots.map(slot=>slot.date),['2026-10-20','2026-10-21','2026-10-24','2026-10-25']);
   assert.equal(answer.completion.status,'evidence_ready');
   assert.deepEqual(answer.reply.sources,[{title:'Google Calendar (primary, team@group.calendar.google.com)',url:'https://calendar.google.com/calendar/u/0/r/week/2026/10/20'}]);
-  assert.deepEqual(answer.availability,{kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:request().scope,calendars:['primary','team@group.calendar.google.com']});
+  assert.deepEqual(answer.availability,{kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:request().scope,calendars:['primary','team@group.calendar.google.com'],fixedStart:null});
 });
 
 test('any error, truncation, unreadable event or connection change fails the whole read and the reply invents nothing',async()=>{
@@ -203,4 +203,25 @@ test('more connected calendars than one check can read fails closed instead of s
   assert.equal(read.status,'unavailable');if(read.status==='unavailable')assert.equal(read.reason,'more calendars are connected (7) than one check can read');
   assert.equal(calls,0);
   assert.equal(describeAvailability(request(),read,NOW).completion.status,'incomplete');
+});
+
+test('compound durations are summed, late exact starts are read through their end, follow-ups keep the exact start, invalid ranges ask',async()=>{
+  assert.equal(parsed('Do I have a free 1 hour 30 minutes dinner slot this week?',london).durationMinutes,90);
+  assert.equal(parsed('Any free half an hour for coffee tomorrow?',london).durationMinutes,30);
+  assert.equal(parsed('Free 2h 30m slot for dinner tomorrow?',london).durationMinutes,150);
+  assert.equal(parsed('Free hour and a half for dinner tomorrow?',london).durationMinutes,90);
+  assert.equal(clarification('Any free dinner time between 9pm and 7pm this week?',london),'“between 9pm and 7pm” isn’t a usable time range. Which start and end time should I check?');
+  assert.equal(clarification('Any free dinner time after 11pm this week?',london),'“after 11pm” isn’t a usable time range. Which start and end time should I check?');
+  // Exact 23:30 + 90 min ends 01:00 next day: the Google read must cover 00:30 busy time.
+  const late=parsed('Am I free for dinner Friday at 11:30pm?',london);
+  assert.equal(late.fixedStart,'23:30');
+  const urls:URL[]=[];
+  const answer=await answerAvailability('owner',late,{calendarIds:['primary'],token,fetcher:async(input)=>{urls.push(new URL(String(input)));return page([timed('after-midnight','2026-10-24T00:30:00+01:00','2026-10-24T01:30:00+01:00')]);}});
+  assert.equal(urls[0].searchParams.get('timeMax'),'2026-10-24T00:00:00.000Z');
+  assert.match(answer.reply.summary,/^No, Fri 23 Oct 11:30 pm–1 am overlaps something on your calendar\./);
+  assert.equal(answer.availability.fixedStart,'23:30');
+  const prior={role:'assistant',availability:{...answer.availability,fixedStart:'19:00'}};
+  const inherited=parsed('What about tomorrow?',{...london,priorTurns:[prior]});
+  assert.equal(inherited.fixedStart,'19:00');assert.deepEqual(inherited.scope,{label:'tomorrow',startDate:'2026-10-21',endDate:'2026-10-21'});
+  assert.equal(parsed('What about tomorrow evening instead?',{...london,priorTurns:[prior]}).fixedStart,null);
 });

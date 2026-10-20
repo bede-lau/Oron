@@ -37,7 +37,7 @@ export type AvailabilityRequest={
 export type AvailabilityClarification={clarification:string};
 export function isAvailabilityClarification(value:unknown):value is AvailabilityClarification{return isRecord(value)&&typeof value.clarification==='string';}
 /** Saved on the assistant turn so a short follow-up can inherit the request. */
-export type AvailabilityIntent={kind:AvailabilityKind;durationMinutes:number;dayStart:string;dayEnd:string;scope:AvailabilityScope;calendars:string[]};
+export type AvailabilityIntent={kind:AvailabilityKind;durationMinutes:number;dayStart:string;dayEnd:string;scope:AvailabilityScope;calendars:string[];fixedStart?:string|null};
 export type BusyInterval={start:number;end:number;calendarId:string;allDay:boolean};
 export type AvailabilityRead=
   |{status:'complete';busy:BusyInterval[];calendars:string[];events:number}
@@ -77,7 +77,7 @@ function readIntent(value:unknown):AvailabilityIntent|null{
   const {kind,durationMinutes,dayStart,dayEnd,scope,calendars}=value;
   if(typeof kind!=='string'||!(kind in KIND_DEFAULTS)||typeof durationMinutes!=='number'||!validClock(dayStart)||!validClock(dayEnd))return null;
   if(typeof scope.label!=='string'||!validDate(scope.startDate)||!validDate(scope.endDate))return null;
-  return {kind:kind as AvailabilityKind,durationMinutes,dayStart,dayEnd,scope:{label:scope.label,startDate:scope.startDate,endDate:scope.endDate},calendars:Array.isArray(calendars)?calendars.filter((id):id is string=>typeof id==='string'):[]};
+  return {kind:kind as AvailabilityKind,durationMinutes,dayStart,dayEnd,scope:{label:scope.label,startDate:scope.startDate,endDate:scope.endDate},calendars:Array.isArray(calendars)?calendars.filter((id):id is string=>typeof id==='string'):[],fixedStart:validClock(value.fixedStart)?value.fixedStart:null};
 }
 function weekdayIndex(date:string){return new Date(date+'T00:00:00Z').getUTCDay();}
 function daysBetween(a:string,b:string){return Math.round((Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/DAY_MS);}
@@ -125,17 +125,18 @@ function parseScope(text:string,today:string):ScopeParse{
 }
 
 function parseDuration(text:string):number|null{
-  const lower=text.toLowerCase();
-  if(/\bhalf\s+an?\s+hour\b|\b30\s*(?:min|mins|minutes)\b/.test(lower))return 30;
+  let lower=text.toLowerCase(),total=0;
+  // Whole phrases first, then the remaining hour and minute parts are summed.
+  if(/\b(?:an?\s+hour\s+and\s+a\s+half|one\s+and\s+a\s+half\s+hours?)\b/.test(lower)){total+=90;lower=lower.replace(/\b(?:an?\s+hour\s+and\s+a\s+half|one\s+and\s+a\s+half\s+hours?)\b/,' ');}
+  if(/\bhalf\s+an?\s+hour\b/.test(lower)){total+=30;lower=lower.replace(/\bhalf\s+an?\s+hour\b/,' ');}
   const hours=/\b(\d+(?:\.\d+)?|an?)\s*(?:-\s*)?(?:h|hr|hrs|hour|hours)\b/.exec(lower);
   const minutes=/\b(\d{1,3})\s*(?:-\s*)?(?:m|min|mins|minute|minutes)\b/.exec(lower);
-  let total=0;
   if(hours)total+=Math.round((hours[1]==='a'||hours[1]==='an'?1:Number(hours[1]))*60);
   if(minutes)total+=Number(minutes[1]);
   if(!total)return null;
   return Math.min(480,Math.max(15,total));
 }
-type WindowParse={dayStart:string;dayEnd:string;label:string}|{ambiguous:string}|null;
+type WindowParse={dayStart:string;dayEnd:string;label:string}|{ambiguous:string}|{invalidRange:string}|null;
 /** Clock words; an hour without am/pm is read as evening for dinner/evening questions, otherwise asked. */
 function clockValue(value:string,meridiem:string|undefined,evening:boolean):string|{ambiguous:string}|null{
   const [h,m='0']=value.split(/[:.]/);let hour=Number(h);
@@ -151,16 +152,18 @@ function parseWindow(text:string,evening:boolean):WindowParse{
     const endM=between[4]||between[2]||undefined;const startM=between[2]||endM;
     const start=clockValue(between[1],startM,evening),end=clockValue(between[3],endM,evening);
     if(start&&typeof start==='object')return start;if(end&&typeof end==='object')return end;
-    return start&&end&&start<end?{dayStart:start,dayEnd:end,label:`${start}–${end}`}:null;
+    if(!start||!end||start>=end)return {invalidRange:between[0].trim()};
+    return {dayStart:start,dayEnd:end,label:`${start}–${end}`};
   }
   const after=/\b(?:after|from)\s+(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\b/.exec(lower);
   const before=/\b(?:before|until|till)\s+(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\b/.exec(lower);
   if(after||before){
     const start=after?clockValue(after[1],after[2],evening):null,end=before?clockValue(before[1],before[2],evening):null;
     if(start&&typeof start==='object')return start;if(end&&typeof end==='object')return end;
-    if((after&&!start)||(before&&!end))return null;
+    if((after&&!start)||(before&&!end))return {invalidRange:(after??before)![0].trim()};
     const dayStart=start||(evening?'18:00':'09:00'),dayEnd=end||(evening?'23:00':'22:00');
-    return dayStart<dayEnd?{dayStart,dayEnd,label:`${dayStart}–${dayEnd}`}:null;
+    if(dayStart>=dayEnd)return {invalidRange:[after?.[0],before?.[0]].filter(Boolean).join(' ')};
+    return {dayStart,dayEnd,label:`${dayStart}–${dayEnd}`};
   }
   if(/\b(?:in\s+the\s+)?morning\b/.test(lower))return {dayStart:'08:00',dayEnd:'12:00',label:'8 am–12 pm'};
   if(/\b(?:in\s+the\s+)?afternoon\b/.test(lower))return {dayStart:'12:00',dayEnd:'17:00',label:'12–5 pm'};
@@ -217,10 +220,13 @@ export function parseAvailabilityRequest(message:string,options:ParseOptions):Av
   const duration=parseDuration(text);
   const parsedScope=parseScope(text,today);
   if(parsedScope&&'invalid' in parsedScope)return {clarification:`“${parsedScope.invalid}” isn’t a real date. Which date should I check?`};
-  const fixed=parseFixedStart(text,evening);
-  if(fixed&&typeof fixed==='object')return {clarification:`Is ${fixed.ambiguous} in the morning or the evening (am or pm)?`};
+  const ownFixed=parseFixedStart(text,evening);
+  if(ownFixed&&typeof ownFixed==='object')return {clarification:`Is ${ownFixed.ambiguous} in the morning or the evening (am or pm)?`};
+  // A follow-up that names no new time or window keeps the exact start it was asked about.
+  const fixed:string|null=ownFixed??(followUp&&prior!.kind===kind&&prior!.fixedStart&&!parseWindow(text,evening)?prior!.fixedStart:null);
   const window=fixed?null:parseWindow(text,evening);
   if(window&&'ambiguous' in window)return {clarification:`Is ${window.ambiguous} in the morning or the evening (am or pm)?`};
+  if(window&&'invalidRange' in window)return {clarification:`“${window.invalidRange}” isn’t a usable time range. Which start and end time should I check?`};
   const durationMinutes=duration??(followUp&&prior!.kind===kind?prior!.durationMinutes:defaults.durationMinutes);
   const dayStart=window?.dayStart??(followUp&&prior!.kind===kind?prior!.dayStart:defaults.dayStart);
   const dayEnd=window?.dayEnd??(followUp&&prior!.kind===kind?prior!.dayEnd:defaults.dayEnd);
@@ -343,7 +349,7 @@ function calendarsLabel(calendars:string[]){const others=calendars.filter(id=>id
 export type AvailabilityAnswer={reply:AssistantReply;completion:{status:'evidence_ready'|'incomplete';checks:{id:string;status:'satisfied'|'missing';detail:string}[];limitations:string[]};availability:AvailabilityIntent;slots:FreeSlot[]};
 /** Deterministic reply: exact slots from a complete read, or an honest refusal. */
 export function describeAvailability(request:AvailabilityRequest,read:AvailabilityRead,now:number):AvailabilityAnswer{
-  const availability:AvailabilityIntent={kind:request.kind,durationMinutes:request.durationMinutes,dayStart:request.dayStart,dayEnd:request.dayEnd,scope:request.scope,calendars:read.calendars};
+  const availability:AvailabilityIntent={kind:request.kind,durationMinutes:request.durationMinutes,dayStart:request.dayStart,dayEnd:request.dayEnd,scope:request.scope,calendars:read.calendars,fixedStart:request.fixedStart};
   const scopeText=request.scope.label;
   const assumed=request.assumed.length?` (assuming ${request.assumed.join(', ')})`:'';
   const companion=request.companion?` This reflects only your calendar, not ${request.companion}’s.`:'';
@@ -387,7 +393,10 @@ type AnswerOptions=ReadOptions&{calendarIds:string[]};
 export async function answerAvailability(owner:string,request:AvailabilityRequest,options:AnswerOptions):Promise<AvailabilityAnswer>{
   const now=options.now??Date.now();
   const timeMin=zonedTimeToUtc(request.scope.startDate,'00:00',request.timeZone);
-  const timeMax=zonedTimeToUtc(addLocalDays(request.scope.endDate,1),'00:00',request.timeZone);
+  const dayEnd=zonedTimeToUtc(addLocalDays(request.scope.endDate,1),'00:00',request.timeZone);
+  // An exact start may run past midnight: read through its end, not just the day.
+  const fixedEnd=request.fixedStart?zonedTimeToUtc(request.scope.startDate,request.fixedStart,request.timeZone)+request.durationMinutes*60_000:0;
+  const timeMax=Math.max(dayEnd,fixedEnd);
   const read=await readCalendarBusy(owner,options.calendarIds,timeMin,timeMax,request.timeZone,options);
   return describeAvailability(request,read,now);
 }
