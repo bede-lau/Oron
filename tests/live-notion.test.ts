@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {assertLiveNotionConnection,liveNotionConnectionGuard,readLiveNotionPage} from '../lib/oron/live-notion.ts';
+import {assertLiveNotionConnection,liveNotionConnectionGuard,readLiveNotionPage,requestedNotionSectionTitle} from '../lib/oron/live-notion.ts';
 import {HttpError} from '../lib/oron/auth.ts';
 import {ProviderApiError} from '../lib/oron/providers.ts';
 import type {Data,RecordItem} from '../lib/oron/store.ts';
@@ -23,7 +23,7 @@ function pageDocument(options:{partial?:boolean;pageId?:string;title?:string;onR
     metadata:{pageId,partial:options.partial??false},
   };
 }
-function fixture(options:{source?:RecordItem;onRead?:()=>void;mutateSettings?:()=>Data;document?:ReturnType<typeof pageDocument>;readError?:unknown}={}){
+function fixture(options:{source?:RecordItem;onRead?:()=>void;mutateSettings?:()=>Data;document?:ReturnType<typeof pageDocument>;readError?:unknown;sectionTitle?:string}={}){
   const source=options.source??pageSource();
   const currentSettings:Data={notionToken:'sealed-notion-token'};
   const calls:string[]=[];
@@ -33,7 +33,10 @@ function fixture(options:{source?:RecordItem;onRead?:()=>void;mutateSettings?:()
     unsealToken:async(value:string,owner:string)=>{assert.equal(value,'sealed-notion-token');assert.equal(owner,'owner');return 'private-notion-token';},
     createClient:(token:string)=>{
       assert.equal(token,'private-notion-token');
-      return {readPage:async(id:string)=>{calls.push(id);options.onRead?.();if(options.readError)throw options.readError;return options.document??pageDocument();}};
+      return {
+        readPage:async(id:string)=>{calls.push(id);options.onRead?.();if(options.readError)throw options.readError;return options.document??pageDocument();},
+        readPageSection:async(id:string,sectionTitle:string)=>{calls.push(`${id}:${sectionTitle}`);options.onRead?.();if(options.readError)throw options.readError;return {...pageDocument(),content:`${sectionTitle}\nForecasting\nAction recognition\nPhysical machine health monitoring\nSpeech processing`,metadata:{pageId:PAGE,partial:false,sectionTitle:options.sectionTitle??sectionTitle}};},
+      };
     },
     now:()=>Date.parse('2026-10-19T10:00:00.000Z'),
   };
@@ -62,6 +65,27 @@ test('a partial page and an explicit unselected page never become evidence',asyn
   assert.deepEqual(unselected.calls,[]);
   assert.equal((await readLiveNotionPage('owner',{sourceIds:['foreign-page']},[unselected.source],unselected.injected)).status,'missing');
   assert.deepEqual(unselected.calls,[]);
+});
+
+test('reads an exact section from only the selected page and validates its title before returning evidence',async()=>{
+  const f=fixture();
+  const result=await readLiveNotionPage('owner',{artifactName:'Deep Learning',sectionTitle:'Temporal Convolutional Network'},[f.source],f.injected);
+  assert.equal(result.status,'resolved');
+  assert.deepEqual(f.calls,[`${PAGE_COMPACT}:Temporal Convolutional Network`]);
+  assert.match(result.documents[0].content,/Speech processing/);
+  await assertLiveNotionConnection('owner',result,f.injected);
+
+  const bad=fixture({sectionTitle:'Different section'});
+  const badResult=await readLiveNotionPage('owner',{artifactName:'Deep Learning',sectionTitle:'Temporal Convolutional Network'},[bad.source],bad.injected);
+  assert.equal(badResult.status,'unavailable');
+});
+
+test('extracts only the concise title immediately before a section mention',()=>{
+  assert.equal(requestedNotionSectionTitle('What four uses does my Temporal Convolutional Network section list?'),'Temporal Convolutional Network');
+  assert.equal(requestedNotionSectionTitle('From my Notion page Deep Learning, what four uses does the Temporal Convolutional Network section list?'),'Temporal Convolutional Network');
+  assert.equal(requestedNotionSectionTitle('What four use cases are listed in my Temporal Convolutional Network section?'),'Temporal Convolutional Network');
+  assert.equal(requestedNotionSectionTitle('Can you check the TCN section?'),'TCN');
+  assert.equal(requestedNotionSectionTitle('Show me my Notion page'),null);
 });
 
 test('ambiguous title matches fail without reading any page',async()=>{

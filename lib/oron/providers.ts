@@ -117,6 +117,13 @@ function notionBlockText(block: Data): string {
   return "";
 }
 
+function notionSectionTitleKey(value:string):string{return value.normalize("NFKC").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}]+/gu," ").trim();}
+function notionHeadingLevel(value:string):number{
+  const match=/^heading_([1-3])$/.exec(value);
+  return match?Number(match[1]):0;
+}
+function isNotionSectionAnchor(block:Data):boolean{return notionHeadingLevel(String(block.type??""))>0||block.type==="toggle";}
+
 function decodeBase64Url(value: string): string {
   if (typeof value !== "string" || value.length > DEFAULT_MAX_RESPONSE_BYTES * 2 || !/^[A-Za-z0-9_-]*={0,2}$/.test(value) || value.replace(/=+$/, '').length % 4 === 1) {
     throw new TypeError("Malformed base64url data.");
@@ -603,6 +610,89 @@ export class NotionClient extends ReadOnlyProvider {
       updatedAt: typeof page.last_edited_time === "string" ? page.last_edited_time : null,
       metadata: { pageId, partial, blockCount, requestCount, maxDepth: this.maxDepth, retrievedAt: new Date().toISOString() },
     };
+  }
+
+  /** Reads one exact section from an already selected page; unrelated page blocks do not affect coverage. */
+  async readPageSection(pageIdInput:string,sectionTitleInput:string):Promise<SourceDocument>{
+    const pageId=normalizeNotionId(pageIdInput);
+    if(typeof sectionTitleInput!=="string"||sectionTitleInput.length>160||/[\r\n\0]/.test(sectionTitleInput))throw new TypeError("A short Notion section title is required.");
+    const sectionTitle=cleanText(sectionTitleInput,160);
+    const targetTitle=notionSectionTitleKey(sectionTitle);
+    if(!targetTitle)throw new TypeError("A short Notion section title is required.");
+    const page=await this.requestJson(new URL(`https://api.notion.com/v1/pages/${pageId}`),this.token);
+    const title=cleanText(notionTitle(page),500)||"Untitled Notion page";
+
+    // Read the selected page's complete top-level outline before accepting an exact
+    // title. This detects duplicate headings and lets a normal heading section end
+    // at the next heading of equal or greater rank.
+    const rootBlocks:Data[]=[];let requestCount=0,blockCount=0,cursor:string|undefined,rootComplete=false;
+    const rootCursors=new Set<string>();
+    while(requestCount<this.maxPages){
+      const url=new URL(`https://api.notion.com/v1/blocks/${pageId}/children`);url.searchParams.set("page_size","100");if(cursor)url.searchParams.set("start_cursor",cursor);
+      const result=await this.requestJson(url,this.token);requestCount++;
+      if(!Array.isArray(result.results))throw new ProviderApiError("Notion","The selected page returned an invalid block list.",502);
+      for(const value of result.results){rootBlocks.push(plainObject(value));blockCount++;}
+      if(!result.has_more){rootComplete=true;break;}
+      if(typeof result.next_cursor!=="string"||rootCursors.has(result.next_cursor))break;
+      cursor=result.next_cursor;rootCursors.add(cursor);
+    }
+    const matches=rootBlocks.filter(block=>isNotionSectionAnchor(block)&&notionSectionTitleKey(notionBlockText(block))===targetTitle);
+    if(!matches.length)throw new ProviderApiError("Notion","The requested section was not found on the selected page.",404);
+    if(matches.length!==1)throw new ProviderApiError("Notion","The requested section title is ambiguous on the selected page.",409);
+    const section=matches[0];
+    const sectionIndex=rootBlocks.indexOf(section);
+    const sectionType=String(section.type??"");
+    const sectionLevel=notionHeadingLevel(sectionType);
+    const usesNestedSection=section.has_children===true;
+    const selectedBlocks:Data[]=[section];
+    if(!usesNestedSection&&sectionLevel){
+      for(const sibling of rootBlocks.slice(sectionIndex+1)){
+        const level=notionHeadingLevel(String(sibling.type??""));
+        if(level&&level<=sectionLevel)break;
+        selectedBlocks.push(sibling);
+      }
+    }
+
+    const pieces=[sectionTitle];let chars=sectionTitle.length,partial=!rootComplete;
+    const visited=new Set<string>();
+    const readChildren=async(parentId:string,depth:number):Promise<void>=>{
+      if(depth>this.maxDepth){partial=true;return;}
+      let next:string|undefined;const seen=new Set<string>();
+      for(;;){
+        if(requestCount>=this.maxPages){partial=true;return;}
+        const url=new URL(`https://api.notion.com/v1/blocks/${normalizeNotionId(parentId)}/children`);url.searchParams.set("page_size","100");if(next)url.searchParams.set("start_cursor",next);
+        const result=await this.requestJson(url,this.token);requestCount++;
+        if(!Array.isArray(result.results)){partial=true;return;}
+        for(const value of result.results){
+          const block=plainObject(value);blockCount++;
+          const text=notionBlockText(block);
+          if(text){if(chars+text.length+1>this.maxContentChars){partial=true;return;}pieces.push(text);chars+=text.length+1;}
+          if(["unsupported","image","file","pdf","video","audio","embed","bookmark"].includes(String(block.type)))partial=true;
+          if(!block.has_children)continue;
+          if(typeof block.id!=="string"||!NOTION_ID_RE.test(block.id)||visited.has(block.id)){partial=true;continue;}
+          visited.add(block.id);await readChildren(block.id,depth+1);
+          if(chars>=this.maxContentChars)return;
+        }
+        if(!result.has_more)return;
+        if(typeof result.next_cursor!=="string"||seen.has(result.next_cursor)){partial=true;return;}
+        next=result.next_cursor;seen.add(next);
+      }
+    };
+
+    for(const block of selectedBlocks){
+      if(block!==section){
+        const text=notionBlockText(block);
+        if(text){if(chars+text.length+1>this.maxContentChars){partial=true;break;}pieces.push(text);chars+=text.length+1;}
+        if(["unsupported","image","file","pdf","video","audio","embed","bookmark"].includes(String(block.type)))partial=true;
+      }
+      if(!block.has_children)continue;
+      if(typeof block.id!=="string"||!NOTION_ID_RE.test(block.id)||visited.has(block.id)){partial=true;continue;}
+      visited.add(block.id);await readChildren(block.id,1);
+      if(chars>=this.maxContentChars)break;
+    }
+    const content=cleanText(pieces.join("\n"),this.maxContentChars);
+    if(content.length<=sectionTitle.length)partial=true;
+    return {id:`notion:${pageId}`,title,url:`https://www.notion.so/${pageId.replace(/-/g,"")}`,content,updatedAt:typeof page.last_edited_time==="string"?page.last_edited_time:null,metadata:{pageId,partial,sectionTitle,sectionType,blockCount,requestCount,maxRequests:this.maxPages,retrievedAt:new Date().toISOString()}};
   }
 
   /**
