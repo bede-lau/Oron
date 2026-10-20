@@ -869,6 +869,22 @@ function Chat({
     } catch (e) { onError(e instanceof Error ? e.message : "This chat could not be opened."); return false; }
     finally { setConversationBusy(false); }
   };
+  /** Show the landing composer (no chat selected) so an unbound restored message can be
+   * resumed or discarded there. Nothing is sent, created or re-keyed: a journal entry whose
+   * conversation binding never persisted keeps conversationId null until persistIdentity succeeds. */
+  const openLandingComposer = () => {
+    if (conversationBusy || olderBusy) return;
+    rememberDraft();
+    followBottom.current = true;
+    setAtBottom(true);
+    setLocalMessages([]);
+    restoreDraft("landing");
+    setHistoryOpen(false);
+    setHistorySearchOpen(false);
+    setHistoryQuery("");
+    onState(current => ({ ...current, activeConversationId: null, messages: [], olderCursor: null }));
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
   const newConversation = async () => {
     if (turnsOutstanding || conversationBusy || olderBusy) return;
     rememberDraft();
@@ -1663,7 +1679,9 @@ function Chat({
               const elsewhere = outgoing.filter(item => item.conversationId !== state.activeConversationId);
               if (!elsewhere.length) return null;
               const target = elsewhere[0].conversationId;
-              return <div className="chat-load-status" role="status">{elsewhere.length} unsent {elsewhere.length === 1 ? "message belongs" : "messages belong"} to another chat. <Button variant="ghost" size="sm" onClick={() => void (target ? selectConversation(target) : newConversation())}>Open that chat</Button></div>;
+              // An unbound entry (its chat was never durably created) lives on the landing
+              // composer; opening a NEW chat would never show it.
+              return <div className="chat-load-status" role="status">{elsewhere.length} unsent {elsewhere.length === 1 ? "message belongs" : "messages belong"} to {target ? "another chat" : "the new-chat screen"}. <Button variant="ghost" size="sm" onClick={() => { if (target) void selectConversation(target); else openLandingComposer(); }}>{target ? "Open that chat" : "Open new-chat screen"}</Button></div>;
             })()}
             {outgoing.filter(item => item.conversationId === state.activeConversationId).map(item => {
               // Restored content stays undisclosed until the server privacy check permits it.

@@ -77,6 +77,22 @@ export function OronCopilotComposer({ value, onChange, onSend, onPaste, textarea
 }) {
   const [SdkInput, setSdkInput] = useState<typeof import("@copilotkit/react-core/v2").CopilotChatInput | null>(null);
   const pendingFocus = useRef<{ start: number; end: number } | null>(null);
+  // The SDK clears its controlled value (onChange("")) right after onSubmitMessage,
+  // whatever the submit outcome. Only the owning parent may clear the draft, and it
+  // does so after durable acceptance, so that one synthetic clear is swallowed; any
+  // other change (typing, a real clear, IME) passes through untouched.
+  const swallowSdkClear = useRef(false);
+  const submitFromSdk = (text: string) => {
+    swallowSdkClear.current = true;
+    if (!busy) void onSend(text);
+  };
+  const changeFromSdk = (text: string) => {
+    if (swallowSdkClear.current) {
+      swallowSdkClear.current = false;
+      if (text === "") return;
+    }
+    onChange(text);
+  };
   useEffect(() => {
     let active = true;
     void loadCopilotUi().then(ui => {
@@ -109,7 +125,7 @@ export function OronCopilotComposer({ value, onChange, onSend, onPaste, textarea
   </Form>;
 
   return <BridgeContext.Provider value={{ value, busy, hasAttachments, textareaRef, onSend, onPaste }}>
-    {SdkInput ? <SdkInput value={value} onChange={onChange} onSubmitMessage={text => { if (!busy) void onSend(text); }}
+    {SdkInput ? <SdkInput value={value} onChange={changeFromSdk} onSubmitMessage={submitFromSdk}
       autoFocus={false} showDisclaimer={false} textArea={ComposerTextArea} sendButton={ComposerSendButton}>
       {({ textArea, sendButton }) => controls(textArea, sendButton, true)}
     </SdkInput> : controls(

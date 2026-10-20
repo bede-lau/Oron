@@ -1,0 +1,165 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {describeAvailability,freeSlots,looksLikeAvailabilityRequest,parseAvailabilityRequest,readCalendarBusy,type AvailabilityRequest} from '../lib/oron/calendar-availability.ts';
+
+// Telegram report: Tuesday 20 Oct 2026, 12:27 Europe/London (BST, UTC+1).
+const NOW=Date.parse('2026-10-20T11:27:00Z');
+const london={now:NOW,timeZone:'Europe/London'};
+const token=async()=>'synthetic-token';
+const exact='What\'s a free time I can slot a dinner this week';
+const page=(items:unknown[],nextPageToken?:string)=>Response.json(nextPageToken?{items,nextPageToken}:{items});
+const timed=(id:string,start:string,end:string,extra:Record<string,unknown>={})=>({id,status:'confirmed',start:{dateTime:start},end:{dateTime:end},...extra});
+function request(overrides:Partial<AvailabilityRequest>={}):AvailabilityRequest{
+  return {kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:{label:'this week',startDate:'2026-10-20',endDate:'2026-10-25'},timeZone:'Europe/London',assumed:[],companion:null,followUp:false,...overrides};
+}
+
+test('the exact Telegram request parses to a dinner search over the rest of this week with stated defaults',()=>{
+  assert.ok(looksLikeAvailabilityRequest(exact));
+  const parsed=parseAvailabilityRequest(exact,london);
+  assert.ok(parsed);
+  assert.equal(parsed.kind,'dinner');assert.equal(parsed.durationMinutes,90);assert.equal(parsed.dayStart,'18:00');assert.equal(parsed.dayEnd,'22:00');
+  assert.deepEqual(parsed.scope,{label:'this week',startDate:'2026-10-20',endDate:'2026-10-25'});
+  assert.deepEqual(parsed.assumed,['90 min','6–10 pm London time']);
+  assert.equal(parsed.companion,null);
+});
+
+test('supports today, tomorrow, next week, weekdays, explicit dates and explicit durations/windows',()=>{
+  const scope=(message:string)=>parseAvailabilityRequest(message,london)?.scope;
+  assert.deepEqual(scope('Am I free for a call today?'),{label:'today',startDate:'2026-10-20',endDate:'2026-10-20'});
+  assert.deepEqual(scope('Any free time tomorrow for lunch?'),{label:'tomorrow',startDate:'2026-10-21',endDate:'2026-10-21'});
+  assert.deepEqual(scope('When am I free for dinner next week?'),{label:'next week',startDate:'2026-10-26',endDate:'2026-11-01'});
+  assert.deepEqual(scope('Do I have time for coffee on Friday?'),{label:'on Fri 23 Oct',startDate:'2026-10-23',endDate:'2026-10-23'});
+  assert.deepEqual(scope('Free slots for a meeting next Thursday?'),{label:'next Thursday',startDate:'2026-10-29',endDate:'2026-10-29'});
+  assert.deepEqual(scope('When am I free for dinner on 3 November?'),{label:'on Tue 3 Nov',startDate:'2026-11-03',endDate:'2026-11-03'});
+  assert.deepEqual(scope('Any availability for dinner on Jan 5?'),{label:'on Tue 5 Jan 2027',startDate:'2027-01-05',endDate:'2027-01-05'});
+  assert.deepEqual(scope('Free evening on 2026-10-24 for dinner?'),{label:'on Sat 24 Oct',startDate:'2026-10-24',endDate:'2026-10-24'});
+  const explicit=parseAvailabilityRequest('Do I have a free 2 hour slot between 7pm and 11pm this week for dinner with Alex?',london);
+  assert.ok(explicit);assert.equal(explicit.durationMinutes,120);assert.equal(explicit.dayStart,'19:00');assert.equal(explicit.dayEnd,'23:00');assert.deepEqual(explicit.assumed,[]);assert.equal(explicit.companion,'Alex');
+  const general=parseAvailabilityRequest('When do I have free time this week?',london);
+  assert.ok(general);assert.equal(general.kind,'general');assert.equal(general.durationMinutes,60);assert.equal(general.dayStart,'09:00');
+});
+
+test('writes, invitations, other people\'s diaries and unrelated messages never take the deterministic path',()=>{
+  for(const message of ['Book a dinner on Thursday at 7pm','Add dinner with Sam to my calendar this week','Schedule a meeting tomorrow','Is Alex free for dinner this week?','When are we both free this week?','Invite Sam to dinner on Friday','Hi there','Is the free trial still available?','What is the capital of France?','Summarise my emails from this week'])
+    assert.equal(parseAvailabilityRequest(message,london),null,message);
+});
+
+test('a short follow-up inherits the previous availability request and only changes what it names',()=>{
+  const prior={role:'assistant',availability:{kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:{label:'this week',startDate:'2026-10-20',endDate:'2026-10-25'},calendars:['primary']}};
+  const followUp=parseAvailabilityRequest('What about next week?',{...london,priorTurns:[{role:'user'},prior]});
+  assert.ok(followUp);assert.equal(followUp.followUp,true);assert.equal(followUp.kind,'dinner');assert.equal(followUp.durationMinutes,90);assert.deepEqual(followUp.scope,{label:'next week',startDate:'2026-10-26',endDate:'2026-11-01'});
+  const shorter=parseAvailabilityRequest('and for just an hour?',{...london,priorTurns:[prior]});
+  assert.ok(shorter);assert.equal(shorter.durationMinutes,60);assert.deepEqual(shorter.scope,prior.availability.scope);
+  assert.equal(parseAvailabilityRequest('What about next week?',london),null,'no prior intent');
+  assert.equal(parseAvailabilityRequest('What about next week?',{...london,priorTurns:[{role:'assistant',availability:{kind:'dinner'}}]}),null,'malformed intent');
+  assert.equal(parseAvailabilityRequest('Thanks, that works',{...london,priorTurns:[prior]}),null);
+  assert.equal(parseAvailabilityRequest('Book Thursday then',{...london,priorTurns:[prior]}),null);
+});
+
+test('busy overlaps split evenings, past windows are skipped, and all-day busy blocks the day while transparent/cancelled/declined never do',()=>{
+  const busy=[
+    {start:Date.parse('2026-10-20T18:00:00+01:00'),end:Date.parse('2026-10-20T19:30:00+01:00'),calendarId:'primary',allDay:false}, // Tue: 7:30–10 pm remains
+    {start:Date.parse('2026-10-21T19:00:00+01:00'),end:Date.parse('2026-10-21T21:00:00+01:00'),calendarId:'primary',allDay:false}, // Wed: 6–7 and 9–10 too short
+    {start:Date.parse('2026-10-22T00:00:00+01:00'),end:Date.parse('2026-10-23T00:00:00+01:00'),calendarId:'primary',allDay:true}, // Thu all-day busy
+  ];
+  const slots=freeSlots(request(),busy,NOW);
+  assert.deepEqual(slots.map(slot=>[slot.date,new Date(slot.start).toISOString(),new Date(slot.end).toISOString()]),[
+    ['2026-10-20','2026-10-20T18:30:00.000Z','2026-10-20T21:00:00.000Z'],
+    ['2026-10-23','2026-10-23T17:00:00.000Z','2026-10-23T21:00:00.000Z'],
+    ['2026-10-24','2026-10-24T17:00:00.000Z','2026-10-24T21:00:00.000Z'],
+    ['2026-10-25','2026-10-25T18:00:00.000Z','2026-10-25T22:00:00.000Z'],
+  ]);
+  // Today's window never starts before now (12:27 is before 6 pm, so the evening is intact minus the block).
+  const late=freeSlots(request({scope:{label:'today',startDate:'2026-10-20',endDate:'2026-10-20'}}),[],Date.parse('2026-10-20T20:00:00+01:00'));
+  assert.deepEqual(late.map(slot=>new Date(slot.start).toISOString()),['2026-10-20T19:00:00.000Z']);
+  assert.equal(freeSlots(request({scope:{label:'today',startDate:'2026-10-20',endDate:'2026-10-20'}}),[],Date.parse('2026-10-20T21:00:00+01:00')).length,0);
+});
+
+test('the DST change inside the week is handled in the owner zone (BST on Saturday, GMT on Sunday)',async()=>{
+  const read=await readCalendarBusy('owner',['primary'],Date.parse('2026-10-23T23:00:00Z'),Date.parse('2026-10-26T00:00:00Z'),'Europe/London',{token,fetcher:async()=>page([
+    timed('sat','2026-10-24T18:00:00+01:00','2026-10-24T19:30:00+01:00'),
+    timed('sun','2026-10-25T19:00:00Z','2026-10-25T20:30:00Z'),
+  ])});
+  assert.equal(read.status,'complete');
+  const answer=describeAvailability(request({scope:{label:'this weekend',startDate:'2026-10-24',endDate:'2026-10-25'}}),read,NOW);
+  assert.deepEqual(answer.slots.map(slot=>[slot.date,new Date(slot.start).toISOString(),new Date(slot.end).toISOString()]),[
+    ['2026-10-24','2026-10-24T18:30:00.000Z','2026-10-24T21:00:00.000Z'],
+    ['2026-10-25','2026-10-25T20:30:00.000Z','2026-10-25T22:00:00.000Z'],
+  ]);
+  assert.deepEqual(answer.reply.sections[0].items,['Sat 24 Oct: 7:30 pm–10 pm','Sun 25 Oct: 8:30 pm–10 pm']);
+});
+
+test('another owner zone is respected end to end',()=>{
+  const busy=[{start:Date.parse('2026-10-21T23:00:00Z'),end:Date.parse('2026-10-22T00:00:00Z'),calendarId:'primary',allDay:false}];
+  const slots=freeSlots(request({timeZone:'America/New_York',scope:{label:'tomorrow',startDate:'2026-10-21',endDate:'2026-10-21'}}),busy,NOW);
+  assert.deepEqual(slots.map(slot=>[new Date(slot.start).toISOString(),new Date(slot.end).toISOString()]),[['2026-10-22T00:00:00.000Z','2026-10-22T02:00:00.000Z']]);
+});
+
+test('reads every connected calendar completely with recurring expansion, bounded pagination and no calendarList/freeBusy call',async()=>{
+  const urls:URL[]=[];
+  const read=await readCalendarBusy('owner',['primary','team@group.calendar.google.com','primary'],Date.parse('2026-10-20T00:00:00+01:00'),Date.parse('2026-10-26T00:00:00Z'),'Europe/London',{token,fetcher:async(input,init)=>{
+    const url=new URL(String(input));urls.push(url);
+    assert.equal(init?.redirect,'manual');assert.equal((init?.headers as Record<string,string>).Authorization,'Bearer synthetic-token');
+    if(url.pathname.includes('team%40group.calendar.google.com'))return page([timed('team','2026-10-23T18:00:00+01:00','2026-10-23T22:00:00+01:00')]);
+    if(!url.searchParams.get('pageToken'))return page([
+      timed('r1','2026-10-20T19:00:00+01:00','2026-10-20T20:00:00+01:00',{recurringEventId:'series'}),
+      timed('cancelled','2026-10-21T18:00:00+01:00','2026-10-21T22:00:00+01:00',{status:'cancelled'}),
+      timed('free','2026-10-22T18:00:00+01:00','2026-10-22T22:00:00+01:00',{transparency:'transparent'}),
+      timed('declined','2026-10-24T18:00:00+01:00','2026-10-24T22:00:00+01:00',{attendees:[{email:'other@example.test',responseStatus:'accepted'},{self:true,responseStatus:'declined'}]}),
+      {id:'free-day',status:'confirmed',start:{date:'2026-10-25'},end:{date:'2026-10-26'},transparency:'transparent'},
+    ],'page-2');
+    assert.equal(url.searchParams.get('pageToken'),'page-2');
+    return page([timed('r2','2026-10-21T19:00:00+01:00','2026-10-21T20:00:00+01:00',{recurringEventId:'series'}),{id:'busy-day',status:'confirmed',start:{date:'2026-10-22'},end:{date:'2026-10-23'}}]);
+  }});
+  assert.equal(read.status,'complete');
+  if(read.status!=='complete')return;
+  assert.deepEqual(read.calendars,['primary','team@group.calendar.google.com']);
+  assert.equal(read.events,8);
+  assert.deepEqual(read.busy.map(item=>item.calendarId+':'+new Date(item.start).toISOString()+(item.allDay?':all-day':'')),['primary:2026-10-20T18:00:00.000Z','primary:2026-10-21T18:00:00.000Z','primary:2026-10-21T23:00:00.000Z:all-day','team@group.calendar.google.com:2026-10-23T17:00:00.000Z']);
+  assert.equal(urls.length,3);
+  for(const url of urls){assert.equal(url.origin,'https://www.googleapis.com');assert.match(url.pathname,/^\/calendar\/v3\/calendars\/[^/]+\/events$/);assert.equal(url.searchParams.get('singleEvents'),'true');assert.equal(url.searchParams.get('maxResults'),'250');assert.ok(url.searchParams.get('timeMin'));assert.ok(url.searchParams.get('timeMax'));}
+  assert.ok(!urls.some(url=>/calendarList|freeBusy/i.test(url.href)));
+  const answer=describeAvailability(request({assumed:['90 min','6–10 pm London time']}),read,NOW);
+  assert.deepEqual(answer.reply.sections[0].items,['Tue 20 Oct: 8 pm–10 pm','Wed 21 Oct: 8 pm–10 pm','Sat 24 Oct: 6 pm–10 pm','Sun 25 Oct: 6 pm–10 pm']);
+  assert.match(answer.reply.summary,/^You have free 90-minute dinner time on 4 days this week \(assuming 90 min, 6–10 pm London time\)\. Checked your primary calendar and 1 other connected calendar just now, Tue 20 Oct–Sun 25 Oct, London time\.$/);
+  assert.equal(answer.completion.status,'evidence_ready');
+  assert.deepEqual(answer.reply.sources,[{title:'Google Calendar (primary, team@group.calendar.google.com)',url:'https://calendar.google.com/calendar/u/0/r/week/2026/10/20'}]);
+  assert.deepEqual(answer.availability,{kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:request().scope,calendars:['primary','team@group.calendar.google.com']});
+});
+
+test('any error, truncation, unreadable event or connection change fails the whole read and the reply invents nothing',async()=>{
+  const window=[Date.parse('2026-10-20T00:00:00+01:00'),Date.parse('2026-10-26T00:00:00Z')] as const;
+  const failures:Array<[string,typeof fetch,RegExp]>=[
+    ['denied',async()=>new Response(null,{status:403}),/denied read access/],
+    ['missing calendar',async()=>new Response(null,{status:404}),/not found/],
+    ['server error',async()=>new Response(null,{status:500}),/returned an error/],
+    ['redirect',async()=>new Response(null,{status:302,headers:{location:'http://evil.test'}}),/returned an error/],
+    ['network',async()=>{throw new TypeError('fetch failed');},/did not respond/],
+    ['invalid list',async()=>Response.json({items:null}),/invalid event list/],
+    ['oversized page',async()=>Response.json({items:[],padding:'x'.repeat(512_001)}),/could not be read completely/],
+    ['bad continuation',async()=>page([],'x'.repeat(2001)),/invalid continuation/],
+    ['unreadable time',async()=>page([{id:'x',start:{dateTime:'not a date'},end:{dateTime:'2026-10-21T19:00:00Z'}}]),/unreadable time/],
+    ['unreadable all-day',async()=>page([{id:'x',start:{date:'2026-13-01'},end:{date:'2026-13-02'}}]),/unreadable date/],
+    ['endless pages',async()=>page([],'more'),/more events than one check can read/],
+  ];
+  for(const [name,fetcher,reason] of failures){
+    const read=await readCalendarBusy('owner',['primary'],window[0],window[1],'Europe/London',{token,fetcher});
+    assert.equal(read.status,'unavailable',name);
+    if(read.status==='unavailable')assert.match(read.reason,reason,name);
+    const answer=describeAvailability(request(),read,NOW);
+    assert.equal(answer.completion.status,'incomplete',name);assert.equal(answer.slots.length,0,name);assert.deepEqual(answer.reply.sources,[],name);
+    assert.match(answer.reply.summary,/^I couldn’t read your Google Calendar completely just now \(.+\), so I can’t confirm a free dinner time this week\. I haven’t suggested or added anything\.$/,name);
+    assert.doesNotMatch(answer.reply.summary,/\b(?:could work|tentative)\b/i,name);
+  }
+  const expired=await readCalendarBusy('owner',['primary'],window[0],window[1],'Europe/London',{token:async()=>{throw new Error('Reconnect Google to refresh access.');},fetcher:async()=>page([])});
+  assert.equal(expired.status,'unavailable');if(expired.status==='unavailable')assert.equal(expired.reason,'Google access needs reconnecting');
+  assert.equal((await readCalendarBusy('owner',[],window[0],window[1],'Europe/London',{token,fetcher:async()=>page([])})).status,'unavailable');
+});
+
+test('a fully booked window says so plainly and a companion never gets implied availability',async()=>{
+  const read=await readCalendarBusy('owner',['primary'],Date.parse('2026-10-22T00:00:00+01:00'),Date.parse('2026-10-23T00:00:00+01:00'),'Europe/London',{token,fetcher:async()=>page([timed('late','2026-10-22T17:00:00+01:00','2026-10-22T23:00:00+01:00')])});
+  const answer=describeAvailability(request({scope:{label:'on Thu 22 Oct',startDate:'2026-10-22',endDate:'2026-10-22'},companion:'Sam'}),read,NOW);
+  assert.equal(answer.slots.length,0);
+  assert.equal(answer.reply.summary,'No free 90-minute dinner slot on Thu 22 Oct: every 6 pm–10 pm window is taken or already past. Checked your primary Google Calendar just now, Thu 22 Oct, London time. This reflects only your calendar, not Sam’s.');
+  assert.equal(answer.reply.followUp,null);
+});
