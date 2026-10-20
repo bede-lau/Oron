@@ -390,18 +390,17 @@ export function describeAvailability(request:AvailabilityRequest,read:Availabili
   // Offered slots are recorded only from a complete read, so a later booking can never pick a guessed interval.
   const offering=(slots:FreeSlot[]):AvailabilityIntent=>({...availability,checkedAt:now,offered:slots.slice(0,MAX_OFFERED).map(slot=>({start:slot.start,end:slot.end}))});
   const scopeText=request.scope.label;
-  const assumed=request.assumed.length?` (assuming ${request.assumed.join(', ')})`:'';
-  const companion=request.companion?` This reflects only your calendar, not ${request.companion}’s.`:'';
+  const companion=request.companion?` I’ve only checked your calendar, not ${request.companion}’s.`:'';
   const weekUrl=(()=>{const [y,m,d]=request.scope.startDate.split('-').map(Number);return `https://calendar.google.com/calendar/u/0/r/week/${y}/${m}/${d}`;})();
   const sources=read.status==='complete'?[{title:`Google Calendar (${read.calendars.join(', ')})`,url:weekUrl}]:[];
   if(read.status!=='complete'){
-    const summary=`I couldn’t fully read your Google Calendar just now (${read.reason}), so I can’t confirm a free ${kindLabel(request.kind)} time ${scopeText} yet. Nothing suggested or added.`;
+    const summary=`I couldn’t check your calendar just now, so I can’t confirm a time yet.`;
     return {reply:{summary,sections:[],sources,followUp:null},completion:{status:'incomplete',checks:[{id:'calendar_availability_read',status:'missing',detail:read.reason}],limitations:['The calendar read was incomplete; no availability was inferred.']},availability,slots:[]};
   }
-  const brief=`${request.assumed.length?`Assumed ${request.assumed.join(', ')}; checked`:'Checked'} ${calendarsLabel(read.calendars)} just now.`;
   const detail=`${read.events} event${read.events===1?'':'s'} read across ${read.calendars.length} calendar${read.calendars.length===1?'':'s'} with recurring events expanded.`;
   const completion={status:'evidence_ready' as const,checks:[{id:'calendar_availability_read',status:'satisfied' as const,detail}],limitations:[]};
-  const span=(slot:FreeSlot)=>`${shortDate(slot.date)} ${clockLabel(slot.start,request.timeZone)}–${clockLabel(slot.end,request.timeZone)}`;
+  const endOf=(slot:FreeSlot)=>Math.min(slot.end,slot.start+request.durationMinutes*60_000);
+  const span=(slot:FreeSlot)=>`${shortDate(slot.date)} ${clockLabel(slot.start,request.timeZone)}–${clockLabel(endOf(slot),request.timeZone)}`;
   if(request.fixedStart){
     // One exact time: yes/no for that start and duration, then the nearest fits that day.
     const start=zonedTimeToUtc(request.scope.startDate,request.fixedStart,request.timeZone),end=start+request.durationMinutes*60_000;
@@ -409,14 +408,14 @@ export function describeAvailability(request:AvailabilityRequest,read:Availabili
     const past=start<now;
     const asked=`${shortDate(request.scope.startDate)} ${clockLabel(start,request.timeZone)}–${clockLabel(end,request.timeZone)}`;
     const alternatives=freeSlots({...request,scope:{...request.scope,endDate:request.scope.startDate}},read.busy,now).filter(slot=>slot.start!==start).slice(0,2);
-    const verdict=past?`${asked} has already passed.`:clash?`No, ${asked} overlaps something on your calendar.`:`Yes, ${asked} is free on your calendar.`;
-    const backup=(past||clash)&&alternatives.length?` Free that day instead: ${alternatives.map(slot=>`${clockLabel(slot.start,request.timeZone)}–${clockLabel(slot.end,request.timeZone)}`).join(', ')}.`:'';
+    const verdict=past?`${asked} has already passed.`:clash?`${asked} is taken.`:`Yep, ${asked} is free (${zoneLabel(request.timeZone)}).`;
+    const backup=(past||clash)&&alternatives.length?` ${alternatives.map(slot=>`${clockLabel(slot.start,request.timeZone)}–${clockLabel(endOf(slot),request.timeZone)}`).join(' or ')} works instead.`:'';
     const fixedSlots=clash||past?alternatives:[{date:request.scope.startDate,start,end}];
-    return {reply:{summary:`${verdict}${backup} ${brief}${companion}`.slice(0,420),sections:[],sources,followUp:null},completion,availability:offering(fixedSlots),slots:fixedSlots};
+    return {reply:{summary:`${verdict}${backup}${companion}`.slice(0,420),sections:[],sources,followUp:null},completion,availability:offering(fixedSlots),slots:fixedSlots};
   }
   const slots=freeSlots(request,read.busy,now);
   if(!slots.length){
-    const summary=`No free ${durationLabel(request.durationMinutes)} ${kindLabel(request.kind)} slot ${scopeText}: every ${hourLabel(request.dayStart)}–${hourLabel(request.dayEnd)} window ${shortDate(request.scope.startDate)}${request.scope.endDate!==request.scope.startDate?`–${shortDate(request.scope.endDate)}`:''} is taken or already past. ${brief}${companion}`;
+    const summary=`I couldn’t find a free ${durationLabel(request.durationMinutes)} ${kindLabel(request.kind)} ${scopeText} between ${hourLabel(request.dayStart)} and ${hourLabel(request.dayEnd)} (${zoneLabel(request.timeZone)}).${companion}`;
     return {reply:{summary:summary.slice(0,420),sections:[],sources,followUp:null},completion,availability:offering([]),slots};
   }
   // Lead with one real fit, then at most two backups (other days first).
@@ -424,7 +423,7 @@ export function describeAvailability(request:AvailabilityRequest,read:Availabili
   const backups:FreeSlot[]=[];
   for(const slot of rest){if(backups.length>=2)break;if(slot.date!==first.date&&!backups.some(item=>item.date===slot.date))backups.push(slot);}
   for(const slot of rest){if(backups.length>=2)break;if(!backups.includes(slot))backups.push(slot);}
-  const summary=`${span(first)} is free for a ${durationLabel(request.durationMinutes)} ${kindLabel(request.kind)} ${scopeText}.${backups.length?` Backups: ${backups.map(span).join('; ')}.`:''} ${brief}${companion}`;
+  const summary=`${span(first)} works for ${kindLabel(request.kind)} (${zoneLabel(request.timeZone)}).${backups.length?` ${backups.map(span).join(' or ')} also works.`:''}${companion}`;
   return {reply:{summary:summary.slice(0,420),sections:[],sources,followUp:null},completion,availability:offering([first,...backups]),slots};
 }
 

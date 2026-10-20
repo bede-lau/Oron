@@ -46,7 +46,7 @@ test('the exact live request becomes one Friday 19:00–20:30 draft with blank o
  const draft=draftOf('Can you book that slot as "Bede <> Kassandra", no location yet',turns(assistant('a2',{availability:fridayIntent})));
  assert.deepEqual(draft.payload,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T19:00:00+01:00',end:'2026-10-23T20:30:00+01:00',timeZone:ZONE,description:'',location:''});
  assert.deepEqual(draft.omitted,['location']);assert.equal(draft.availabilityMessageId,'a2');assert.deepEqual(draft.assumed,[]);
- assert.equal(describeBookingDraft(draft,'your primary Google Calendar'),'Drafted “Bede <> Kassandra” for Fri 23 Oct 7 pm–8:30 pm London time on your primary Google Calendar, no guests, location and notes left blank. Still free as of just now. Review it and hit Approve & run to add it. I’ll confirm once verified.');
+ assert.equal(describeBookingDraft(draft,'your primary Google Calendar'),'Ready for your review. Approve it on the card and I’ll add it.');
  assert.equal(isoWithOffset(Date.UTC(2026,10,2,19),ZONE),'2026-11-02T19:00:00+00:00','GMT after the clocks change');
 });
 

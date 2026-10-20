@@ -61,7 +61,7 @@ test('the exact Telegram request is answered from a fresh calendar read with zer
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no model request');
  assert.equal(requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events')).length,1);
  assert.ok(!requests.some(url=>/calendarList|freeBusy/.test(url)));
- assert.match(result.reply.summary,/^(?:[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}(?: \d{4})? [\d:]+ [ap]m–[\d:]+ [ap]m is free for a 90-minute dinner this week\.(?: Backups: .*\.)? Assumed 90 min, 6–10 pm London time; checked your primary Google Calendar just now\.$|No free 90-minute dinner slot this week)/);
+ assert.match(result.reply.summary,/^(?:[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}(?: \d{4})? [\d:]+ [ap]m–[\d:]+ [ap]m works for dinner \(London time\)\.|I couldn’t find a free 90-minute dinner this week)/);
  assert.doesNotMatch(result.reply.summary,/can’t see your calendar|could work|tentative/i);
  assert.equal(result.completion.checks[0].id,'calendar_availability_read');
  const saved=await get('owner','message',result.id);
@@ -77,7 +77,7 @@ test('the exact Telegram request is answered from a fresh calendar read with zer
  const followUp=await ask('owner','What about next week?',false,undefined,result.conversation.id);
  assert.equal(followUp.model,'deterministic');
  assert.ok(!requests.some(url=>url.includes('api.openai.com')));
- assert.match(followUp.reply.summary,/next week/);
+ assert.match(followUp.reply.summary,/Tue 27 Oct/);
  const followUpRead=requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events'));
  assert.equal(followUpRead.length,2);
  assert.notEqual(new URL(followUpRead[1]).searchParams.get('timeMin'),new URL(followUpRead[0]).searchParams.get('timeMin'));
@@ -93,7 +93,7 @@ test('a denied or failed calendar read is reported honestly through a durable tu
  assert.equal(outcome.kind,'completed');
  if(outcome.kind!=='completed')return;
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no model fallback');
- assert.match(outcome.result.reply.summary,/^I couldn’t fully read your Google Calendar just now \(Google denied read access to the primary calendar\), so I can’t confirm a free dinner time this week yet\. Nothing suggested or added\.$/);
+ assert.equal(outcome.result.reply.summary,'I couldn’t check your calendar just now, so I can’t confirm a time yet.');
  assert.equal(outcome.result.completion.status,'incomplete');
  const turn=sqlite.prepare("SELECT data FROM records WHERE kind='agent-run'").all() as {data:string}[];
  assert.ok(turn.some(row=>JSON.parse(row.data).status==='succeeded'),'turn receipt committed with the honest answer');
@@ -145,7 +145,7 @@ test('an impossible date gets a clarification with no calendar or model request'
  mock(url=>{if(url.hostname==='www.googleapis.com')return page([]);throw new Error('Unexpected request '+url.href);});
  const friday=await ask('owner','Friday',false,undefined,result.conversation.id);
  assert.equal(friday.route.reason,'calendar_availability');
- assert.match(friday.reply.summary,/dinner on Fri \d{1,2} \w{3}/);
+ assert.match(friday.reply.summary,/Fri \d{1,2} \w{3}.*works for dinner/);
  assert.equal(requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events')).length,1);
  assert.ok(!requests.some(url=>url.includes('api.openai.com')));
  const fridayRead=new URL(requests.find(url=>url.includes('/calendar/v3/'))!);
@@ -161,7 +161,7 @@ test('an ambiguous "at 7" asks am/pm and "pm" completes it as an exact evening c
  assert.equal(requests.length,0);
  const answer=await ask('owner','pm',false,undefined,asked.conversation.id);
  assert.equal(answer.route.reason,'calendar_availability');
- assert.match(answer.reply.summary,/^Yes, Fri \d{1,2} \w{3}(?: \d{4})? 7 pm–8 pm is free on your calendar\./);
+ assert.match(answer.reply.summary,/^Yep, Fri \d{1,2} \w{3}(?: \d{4})? 7 pm–8 pm is free \(London time\)\./);
  assert.equal((await get('owner','message',answer.id))!.availability.fixedStart,'19:00');
  assert.ok(!requests.some(url=>url.includes('api.openai.com')));
 });

@@ -6,15 +6,16 @@ export function liveCapabilityReply(capabilities:ActionCapabilities):AssistantRe
  const entries=Object.entries(capabilities) as [keyof ActionCapabilities,ActionCapabilities[keyof ActionCapabilities]][];
  const ready=entries.filter(([,cap])=>cap.available).map(([kind])=>names[kind]);
  const blocked=entries.filter(([,cap])=>!cap.available).map(([kind,cap])=>`${names[kind]}: ${cap.reason||'Connection unavailable.'}`);
- return {summary:ready.length?`Available now: ${ready.join(', ')}. I can prepare an exact action in this chat; you review it and choose Approve & run, then I show the verified provider result.`:'No external action connection is currently available. You can still prepare drafts; connect the required service before confirming.',sections:blocked.length?[{title:'Connection needed',items:blocked}]:[],sources:[],followUp:null};
+ return {summary:ready.length?`I can prepare ${ready.join(', ').toLowerCase()} for you to review here.`:'I can’t prepare an action right now because no service is connected.',sections:blocked.length?[{title:'Connection needed',items:blocked}]:[],sources:[],followUp:null};
 }
 
 /** A saved provider receipt, rather than model prose, determines completion. */
 export function actionStatusReply(action:ActionRecord):AssistantReply{
  const receipt=action.receipt;
  if(action.status==='succeeded'&&receipt?.verified){
-  return {summary:'Done. The provider read-back confirms it.',sections:[{title:'Proof',items:[`Provider: ${receipt.provider}.`,`Record ID: ${receipt.externalId}.`,`Verified record saved: ${new Date(action.updatedAt).toISOString()}.`,...(receipt.url?[`Result: ${receipt.url}`]:[])]}],sources:[],followUp:null};
+  const completed:Record<ActionRecord['payload']['kind'],string>={email:'Ok sent',calendar:'Ok booked',task:'Ok added',notion:'Ok saved'};
+  return {summary:completed[action.payload.kind],sections:[],sources:[],followUp:null};
  }
- const summary=action.status==='draft'||action.status==='approved'?'It’s ready to review. Hit Approve & run on the card and I’ll do it; nothing has gone out yet.':action.status==='executing'||action.status==='unknown'?'The outcome is not verified yet. Use Check status on the action card; it will inspect the provider without sending the action again.':action.status==='cancelled'?'The pending draft was cancelled. This did not delete or cancel any existing provider record.':'The provider rejected this attempt. There is no verified success receipt; review the error before preparing a new action.';
+ const summary=action.status==='draft'||action.status==='approved'?'Ready for your review.':action.status==='executing'||action.status==='unknown'?'I can’t confirm the outcome yet. Check the action status for an update.':action.status==='cancelled'?'Cancelled.':'That action didn’t go through. Please review the error before trying again.';
  return {summary,sections:[],sources:[],followUp:null};
 }

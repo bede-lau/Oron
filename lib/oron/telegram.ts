@@ -137,16 +137,6 @@ type TelegramActionChallenge={kind:'confirm'|'reconcile';owner:string;actionId:s
 const challengePrefix='telegram-action-challenge:';
 const actionChallengeLifetimeMs=10*60*1000;
 const actionCallbackPattern=/^oa:([a-f0-9]{48})$/;
-function providerHost(provider:'gmail'|'calendar'|'tasks'|'notion',hostname:string){
- if(provider==='gmail')return hostname==='mail.google.com';
- if(provider==='calendar')return hostname==='calendar.google.com';
- if(provider==='tasks')return hostname==='tasks.google.com';
- return hostname==='notion.so'||hostname==='www.notion.so';
-}
-function safeProviderUrl(value:unknown,provider:'gmail'|'calendar'|'tasks'|'notion'){
- if(typeof value!=='string'||value.length>2048)return '';
- try{const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.port||!providerHost(provider,url.hostname))return '';return url.href;}catch{return '';}
-}
 function safeSiteReviewUrl(actionId:string){
  const value=runtime().SITE_ORIGIN?.trim()||'';if(!value)return '';
  try{const site=new URL(value);if(site.protocol!=='https:'||site.username||site.password||site.port||!(site.hostname==='chatgpt.site'||site.hostname.endsWith('.chatgpt.site')))return '';return `${site.origin}/?action=${encodeURIComponent(actionId)}#drafts`;}catch{return '';}
@@ -160,9 +150,7 @@ function renderActionPayload(payload:ActionPayload){
 }
 function actionKindLabel(payload:ActionPayload){return payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='task'?'Google Task':'Notion update';}
 function actionTargetLine(target:TelegramActionTarget){
- const provider=target.type==='page'?'notion':target.url.includes('calendar.google.com')?'calendar':target.url.includes('tasks.google.com')?'tasks':'gmail';
- const url=safeProviderUrl(target.url,provider);
- return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}\nID: ${target.id}${url?`\n${url}`:''}`;
+ return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}${target.id!==target.title?`\nID: ${target.id}`:''}`;
 }
 async function makeActionChallenge(owner:string,action:ActionRecord,target:TelegramActionTarget,chatId:string,userId:string,messageId:number,kind:TelegramActionChallenge['kind']){
  await db().prepare("DELETE FROM keys WHERE key LIKE ? AND json_valid(value) AND CAST(json_extract(value,'$.expiresAt') AS INTEGER)<=?").bind(challengePrefix+'%',Date.now()).run();
@@ -183,14 +171,14 @@ async function attachActionButton(token:string,chatId:string,messageId:number,ca
 }
 async function sendActionReview(owner:string,actionId:string,chatId:string,userId:string,token:string){
  let action:ActionRecord;
- try{action=await ownerActions().get(owner,actionId);}catch{await sendActionText(token,chatId,'An action draft was prepared, but it is no longer available. Open Oron to review the current action.');return;}
+ try{action=await ownerActions().get(owner,actionId);}catch{await sendActionText(token,chatId,'That draft is no longer available. Open it in Oron to review it.');return;}
  const handoff=safeSiteReviewUrl(action.id);
- if(actionPayloadSize(action.payload)>10000){await sendActionText(token,chatId,`This action is too long to review in Telegram. Open Oron to review it: ${handoff||'Open Oron and choose Action review.'}`);return;}
- if(!['draft','approved'].includes(action.status)){await sendActionText(token,chatId,`This ${actionKindLabel(action.payload)} is no longer a draft. Check its current status in Oron${handoff?`: ${handoff}`:'.'}`);return;}
- try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't verify the destination for this ${actionKindLabel(action.payload).toLowerCase()}. Open Oron to review it${handoff?`: ${handoff}`:'.'}`);return;}
+ if(actionPayloadSize(action.payload)>10000){await sendActionText(token,chatId,`This action is too long for Telegram. Open it in Oron: ${handoff||'Action review.'}`);return;}
+ if(!['draft','approved'].includes(action.status)){await sendActionText(token,chatId,`This action is no longer pending. Check its status in Oron${handoff?`: ${handoff}`:''}`);return;}
+ try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't verify the destination. Review this action in Oron${handoff?`: ${handoff}`:''}`);return;}
  const target=action.target;
- if(!target){await sendActionText(token,chatId,'The destination could not be verified. Open Oron to review this action.');return;}
- const text=`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}\n\nThis changes the connected account or destination only after you choose Approve & run.`;
+ if(!target){await sendActionText(token,chatId,"I couldn't verify the destination. Review this action in Oron.");return;}
+ const text=`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
  await attachActionButton(token,chatId,messageId,challenge.callbackData,'Approve & run');
@@ -205,7 +193,7 @@ async function reviewPendingAction(owner:string,token:string,chatId:string,userI
  const requested=reviewCommand.exec(text.trim())?.[1];
  const pending=(await ownerActions().list(owner)).filter(action=>action.status==='draft'||action.status==='approved');
  const chosen=requested?pending.filter(action=>action.id===requested):pending;
- if(!chosen.length){await sendActionText(token,chatId,requested?'That draft is not pending any more. Send /review to list what is.':'No pending draft to review. Ask Oron to prepare one first.');return;}
+ if(!chosen.length){await sendActionText(token,chatId,requested?'That draft is no longer pending. Send /review to see current drafts.':'Nothing is waiting for review.');return;}
  if(chosen.length>1){
   const lines=chosen.slice(0,5).map(action=>`• ${actionKindLabel(action.payload)}: ${actionTitle(action.payload)}\n/review ${action.id}`);
   await sendActionText(token,chatId,`Which draft should I bring back?\n\n${lines.join('\n\n')}${chosen.length>5?`\n\n…and ${chosen.length-5} more in Oron.`:''}`);return;
@@ -225,15 +213,13 @@ function targetFor(action:ActionRecord){return action.target||action.approval?.t
 function outcomeText(action:ActionRecord){
  const receipt=action.receipt;
  if(action.status==='succeeded'&&receipt?.verified){
-  const url=safeProviderUrl(receipt.url,receipt.provider);
-  const providerId=receipt.externalId.replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,300),detail=receipt.detail.replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,500);
-  return `Verified ${actionKindLabel(action.payload).toLowerCase()}\n${receipt.provider} ID: ${providerId}\n${detail}\nVerified at: ${new Date(action.updatedAt).toISOString()}${url?`\nResult: ${url}`:''}`;
+  return action.payload.kind==='calendar'?'Ok booked':action.payload.kind==='email'?'Ok sent':action.payload.kind==='task'?'Ok added':'Ok saved';
  }
- if(action.status==='executing'||action.status==='unknown')return `${actionKindLabel(action.payload)} outcome is not verified yet. Check status; this action will not be sent again.`;
- if(action.status==='failed')return `The provider rejected this ${actionKindLabel(action.payload).toLowerCase()}. Review the connection and prepare a fresh action if needed.`;
- if(action.status==='cancelled')return 'This action was cancelled before it ran.';
- if(action.status==='succeeded')return 'The provider result is not verified. Check the saved action in Oron before relying on it.';
- return 'This review is no longer current. Ask Oron to prepare a fresh review.';
+ if(action.status==='executing'||action.status==='unknown')return 'Not verified yet. Check status; I won’t send it again.';
+ if(action.status==='failed')return 'It didn’t go through. Review the connection before trying again.';
+ if(action.status==='cancelled')return 'Cancelled before it ran.';
+ if(action.status==='succeeded')return 'I can’t verify the result yet. Check it in Oron.';
+ return 'This review is out of date. Send /review for a fresh card.';
 }
 async function sendActionOutcome(owner:string,action:ActionRecord,chatId:string,userId:string,token:string){
  const text=outcomeText(action),messageId=await sendActionText(token,chatId,text);
@@ -253,24 +239,24 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  if(typeof parsed!=='object'||parsed===null||Array.isArray(parsed)){await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
  const challenge=parsed as TelegramActionChallenge;
  const invalid=!['confirm','reconcile'].includes(challenge.kind)||typeof challenge.actionId!=='string'||!challenge.actionId||challenge.owner!==owner||challenge.chatId!==chatId||challenge.userId!==userId||challenge.messageId!==messageId||!Number.isSafeInteger(challenge.revision)||!Number.isFinite(challenge.expiresAt)||challenge.expiresAt<=Date.now()||! /^[a-f0-9]{64}$/.test(challenge.payloadHash)||! /^[a-f0-9]{64}$/.test(challenge.targetHash);
- if(invalid){await answerActionCallback(token,query.id,'This review expired or changed. Ask Oron to prepare a fresh one.');return 'done' as const;}
+ if(invalid){await answerActionCallback(token,query.id,'Review expired or changed. Send /review for a fresh card.');return 'done' as const;}
  let action:ActionRecord;
  try{action=await ownerActions().get(owner,challenge.actionId);}catch{await answerActionCallback(token,query.id,'This review is no longer available.');return 'done' as const;}
  const target=targetFor(action),payloadMatches=action.revision===challenge.revision&&await actionHash(action.payload)===challenge.payloadHash,targetMatches=target?await actionHash(target)===challenge.targetHash:false,exact=payloadMatches&&targetMatches;
  // A still-current exact approval is a reviewable state too (inspection no longer clears it); execution re-validates it.
  const stateMatches=challenge.kind==='confirm'?action.status==='draft'||action.status==='approved':action.status==='unknown'||action.status==='executing';
- if(!exact||!stateMatches){await answerActionCallback(token,query.id,'This review expired or changed. Ask Oron to prepare a fresh one.');return 'done' as const;}
+ if(!exact||!stateMatches){await answerActionCallback(token,query.id,'Review expired or changed. Send /review for a fresh card.');return 'done' as const;}
  const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(challengeKey,raw).run();
- if(!consumed.meta.changes){await answerActionCallback(token,query.id,'This review was already used. Check the action status in Oron.');return 'done' as const;}
+ if(!consumed.meta.changes){await answerActionCallback(token,query.id,'Already used. Check the action in Oron.');return 'done' as const;}
  const started=await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(`action ${challenge.kind}: ${challenge.actionId}`,'sending',Date.now(),updateId,'processing',claimId).run();
- if(!started.meta.changes){await answerActionCallback(token,query.id,'This review could not be started. Prepare a fresh review in Oron.');return 'done' as const;}
+ if(!started.meta.changes){await answerActionCallback(token,query.id,"Couldn't start that review. Send /review for a fresh card.");return 'done' as const;}
  onDeliveryStart();
  await answerActionCallback(token,query.id,challenge.kind==='confirm'?'Running once…':'Checking status…');
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
  catch{
-  try{updated=await ownerActions().get(owner,action.id);}catch{await sendActionText(token,chatId,'I could not confirm the saved result. Check the action in Oron before taking any further action.');return 'sending' as const;}
-  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){await sendActionText(token,chatId,'This review changed before it ran. Ask Oron to prepare a fresh review.');return 'sending' as const;}
+  try{updated=await ownerActions().get(owner,action.id);}catch{await sendActionText(token,chatId,'I couldn’t verify the result. Check the action in Oron.');return 'sending' as const;}
+  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){await sendActionText(token,chatId,'That review changed. Send /review for a fresh card.');return 'sending' as const;}
  }
  await sendActionOutcome(owner,updated,chatId,userId,token);
  return 'sending' as const;
