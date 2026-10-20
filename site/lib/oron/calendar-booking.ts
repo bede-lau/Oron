@@ -314,17 +314,13 @@ function replaceToken(request:string,token:string,replacement:string):string|nul
 }
 
 /** Short, friendly draft readback; exact payload is reviewed on the action card. */
-export function describeBookingDraft(draft:BookingDraft,calendarLabel:string):string{
- const blanks=[draft.payload.location?null:'location',draft.payload.description?null:'notes'].filter(Boolean) as string[];
- const where=draft.payload.location?` at ${draft.payload.location}`:'';
- const extras=blanks.length?`, ${blanks.join(' and ')} left blank`:'';
- const assumed=draft.assumed.length?` Assumed ${draft.assumed.join(', ')}.`:'';
- return `Drafted “${draft.payload.title}” for ${slotLabel(draft.slot)} ${zoneLabel(draft.slot.timeZone)}${where} on ${calendarLabel}, no guests${extras}. Still free as of just now.${assumed} Review it and hit Approve & run to add it. I’ll confirm once verified.`;
+export function describeBookingDraft(_draft:BookingDraft,_calendarLabel:string):string{
+ return `Ready for your review. Approve it on the card and I’ll add it.`;
 }
-export function describeBookingConflict(slot:BookingSlot,alternatives:{start:number;end:number}[]):string{
- const alt=alternatives.length?` Free that day instead: ${alternatives.slice(0,2).map(item=>`${clockLabel(item.start,slot.timeZone)}–${clockLabel(item.end,slot.timeZone)}`).join(', ')}. Want one of those?`:' Want me to look at other times?';
- return `Hold on — ${slotLabel(slot)} is taken now; something landed on your calendar since I checked, so I haven’t drafted anything.${alt}`;
+export function describeBookingConflict(_slot:BookingSlot,_alternatives:{start:number;end:number}[]):string{
+ const alternatives=_alternatives.slice(0,2).map(item=>slotLabel({..._slot,start:item.start,end:item.end}));
+ return alternatives.length?`That time’s taken. ${alternatives.join(' or ')} works instead.`:'That time’s taken, and I couldn’t find another free slot in the checked times.';
 }
-export function describeBookingUnavailable(slot:BookingSlot,reason:string):string{
- return `I couldn’t re-check your calendar for ${slotLabel(slot)} just now (${reason}), so I haven’t drafted anything. Try again in a moment?`;
+export function describeBookingUnavailable(_slot:BookingSlot,_reason:string):string{
+ return `I couldn’t re-check that time just now, so I haven’t drafted anything. Try again in a moment?`;
 }

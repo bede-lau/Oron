@@ -448,7 +448,7 @@ test('PA-14 supported email prepares an exact unapproved action, persists chat h
  const row=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));
  assert.deepEqual(row.payload,action);assert.equal(row.status,'draft');assert.equal(row.approval,undefined);assert.equal(row.receipt,undefined);
  const message=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant'").get()?.data));
- assert.deepEqual(message.actionIds,result.actionIds);assert.match(result.reply.summary,/Here’s the draft\. Check it over/i);assert.match(result.reply.summary,/Approve & run/i);assert.doesNotMatch(result.reply.summary,/sent|scheduled|added/i);
+ assert.deepEqual(message.actionIds,result.actionIds);assert.match(result.reply.summary,/Draft’s ready/i);assert.match(result.reply.summary,/Approve & run/i);assert.doesNotMatch(result.reply.summary,/sent|scheduled|added/i);
 });
 
 test('PA-15 a verified receipt from another conversation re-fetches the configuration and never carries forward its old model value',async t=>{
@@ -705,7 +705,7 @@ test('PA-33 an entirely omitted named document reports the input limit, never ab
  insert('large-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Cedar deadline: 30 October. '+('\\'.repeat(40000)),capturedAt:1792000000000,contentTruncated:false});
  insert('conversation','conversation',{title:'Budget omission',messageCount:0});
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');assert.deepEqual(JSON.parse(body.input[0].content).sources,[]);return model({...emptyReply,summary:'The deadline is not specified.',sources:[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]});}) as typeof fetch;
- const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/exceeds.*input limit/);assert.doesNotMatch(result.reply.summary,/not specified/);assert.deepEqual(result.reply.sources,[]);
+ const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/too long to read in one go/);assert.doesNotMatch(result.reply.summary,/not specified/);assert.deepEqual(result.reply.sources,[]);
 });
 
 test('PA-34 linked Eventbrite follow-up creates one unapproved draft without any OpenAI request, and status reads that draft',async t=>{
@@ -723,12 +723,12 @@ test('PA-34 linked Eventbrite follow-up creates one unapproved draft without any
  globalThis.fetch=(async(url,init)=>{const target=new URL(String(url));outbound.push(target.href);if(target.hostname==='api.openai.com')throw new Error('OpenAI must not be called for linked Eventbrite preparation or action status');if(target.href===eventUrl)return new Response(eventHtml,{headers:{'content-type':'text/html'}});if(target.hostname==='www.googleapis.com'&&target.pathname.includes('/calendar/v3/calendars/primary/events')){assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer acceptance-calendar-token');return Response.json({items:[]});}throw new Error('unexpected request '+target.href);}) as typeof fetch;
  const prepared=await ask('owner','Can you check it?',false,undefined,'conversation');
  assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);assert.ok(outbound.includes(eventUrl));assert.ok(outbound.some(url=>url.includes('www.googleapis.com/calendar/v3/calendars/primary/events')));
- assert.equal(prepared.completion.status,'approval_required');assert.match(prepared.reply.summary,/review this event below/i);assert.match(prepared.reply.summary,/approve & run/i);assert.doesNotMatch(prepared.reply.summary,/added to your calendar/i);
+ assert.equal(prepared.completion.status,'approval_required');assert.match(prepared.reply.summary,/Have a look, then tap/i);assert.match(prepared.reply.summary,/approve & run/i);assert.doesNotMatch(prepared.reply.summary,/added to your calendar/i);
  const actionRows=sqlite.prepare("SELECT data FROM records WHERE kind='action'").all() as {data:string}[];assert.equal(actionRows.length,1);
  const action=JSON.parse(actionRows[0].data);assert.equal(action.status,'draft');assert.equal(action.payload.title,'Example Public Event');assert.equal(action.payload.description,eventUrl);
- const repeatedCheck=await ask('owner','Can you not check it?',false,undefined,'conversation');assert.match(repeatedCheck.reply.summary,/already has a saved draft/i);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
+ const repeatedCheck=await ask('owner','Can you not check it?',false,undefined,'conversation');assert.match(repeatedCheck.reply.summary,/draft’s already there/i);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
  const status=await ask('owner','Have you added it?',false,undefined,'conversation');
- assert.equal(status.completion.status,'approval_required');assert.match(status.reply.summary,/ready to review/i);assert.match(status.reply.summary,/Approve & run/i);assert.match(status.reply.summary,/nothing has gone out yet/i);
+ assert.equal(status.completion.status,'approval_required');assert.equal(status.reply.summary,'Ready for your review.');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1,'status follow-up must not create a second action');assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action' AND json_extract(data,'$.status')='succeeded'").get()?.count,0,'no success receipt exists');
 });
@@ -828,7 +828,7 @@ test('PA-41 a returned approved idempotent action is reported as approved, not a
  const created=sqlite.prepare("SELECT id,data FROM records WHERE kind='action'").get() as {id:string;data:string};
  sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','approved') WHERE id=? AND kind='action'").run(created.id);
  const repeated=await ask('owner',request,false,undefined,'conversation');
- assert.match(repeated.reply.summary,/already has an approved action/i);assert.doesNotMatch(repeated.reply.summary,/drafted for review/i);assert.equal(repeated.completion.status,'approval_required');
+ assert.match(repeated.reply.summary,/approved but hasn’t been booked/i);assert.doesNotMatch(repeated.reply.summary,/drafted for review/i);assert.equal(repeated.completion.status,'approval_required');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
 });
 
@@ -844,7 +844,7 @@ test('PA-42 an explicit new request after cancellation gets a fresh idempotency 
  const first=await ask('owner',request,false,undefined,'conversation');const oldAction=sqlite.prepare("SELECT id FROM records WHERE kind='action'").get() as {id:string};
  assert.equal((await ownerActions().cancel('owner',oldAction.id)).status,'cancelled');
  const retried=await ask('owner',request,false,undefined,'conversation');
- assert.equal(retried.completion.status,'approval_required');assert.match(retried.reply.summary,/review this event below/i);assert.match(retried.reply.summary,/approve & run/i);
+ assert.equal(retried.completion.status,'approval_required');assert.match(retried.reply.summary,/Have a look, then tap/i);assert.match(retried.reply.summary,/approve & run/i);
  const actions=sqlite.prepare("SELECT id,data FROM records WHERE kind='action' ORDER BY created_at").all() as {id:string;data:string}[];
  assert.equal(actions.length,2);assert.notEqual(actions[0].id,actions[1].id);assert.equal(JSON.parse(actions[0].data).status,'cancelled');assert.equal(JSON.parse(actions[1].data).status,'draft');
  assert.equal(first.actionIds[0],actions[0].id);

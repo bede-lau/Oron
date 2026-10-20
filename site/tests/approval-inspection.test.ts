@@ -117,7 +117,7 @@ test('passive re-inspection (web mount/focus) leaves the pending draft unchanged
  assert.equal(after!.targetPayloadHash,before!.targetPayloadHash);assert.deepEqual(after!.target,before!.target);
  await handleUpdate(tap(3,button));
  assert.equal(f.inserted.length,1,'the original exact-revision callback still runs once');
- assert.match(f.telegram.sent.at(-1)!.text,/^Verified calendar event/);
+ assert.equal(f.telegram.sent.at(-1)!.text,'Ok booked');
  assert.equal((await actions.get('owner',action.id)).status,'succeeded');
  await handleUpdate(tap(4,button));
  assert.equal(f.inserted.length,1);assert.equal(f.modelCalls(),0);
@@ -189,7 +189,7 @@ test('/review re-presents the same pending draft after the card expired: fresh e
  await handleUpdate(tap(5,button));
  assert.equal(f.inserted.length,0,'the old card stays dead');
  await handleUpdate(tap(6,fresh));
- assert.equal(f.inserted.length,1);assert.match(f.telegram.sent.at(-1)!.text,/^Verified calendar event/);
+ assert.equal(f.inserted.length,1);assert.equal(f.telegram.sent.at(-1)!.text,'Ok booked');
  await handleUpdate(tap(7,fresh));
  assert.equal(f.inserted.length,1,'a repeated tap never inserts again');
  // Telegram retrying the same update is deduplicated by the update row.
@@ -200,7 +200,7 @@ test('/review re-presents the same pending draft after the card expired: fresh e
 test('/review with nothing pending, with several pending drafts, with an exact id, and from a non-owner chat',async t=>{
  const f=fixture(t);await f.connect({telegram:true});
  await handleUpdate(message(1,'/review'));
- assert.match(f.telegram.sent.at(-1)!.text,/^No pending draft to review/);
+ assert.equal(f.telegram.sent.at(-1)!.text,'Nothing is waiting for review.');
  const friday=await ask('owner','Am I free for dinner Friday at 7pm?');
  const first=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
  const second=await ask('owner','Book Saturday at 7pm as "Lunch with Sam", no location, no notes',false,undefined,friday.conversation.id);
@@ -213,7 +213,7 @@ test('/review with nothing pending, with several pending drafts, with an exact i
  const review=f.telegram.sent.at(-1)!.text;
  assert.match(review,/^Review Calendar event/);assert.match(review,/Title: Lunch with Sam/);assert.equal(f.telegram.buttons.length,1);
  await handleUpdate(message(4,'/review not-an-action'));
- assert.match(f.telegram.sent.at(-1)!.text,/not pending any more/);
+ assert.match(f.telegram.sent.at(-1)!.text,/no longer pending/);
  assert.equal(f.inserted.length,0);assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),2);
  // Another chat/user is ignored entirely: no card, no challenge, nothing stored.
  const sent=f.telegram.sent.length;

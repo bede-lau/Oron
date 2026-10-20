@@ -25,3 +25,7 @@
 - Follow `CONNECTION_SETUP.md`. A Google client ID, Notion token identity or Telegram bot-token check alone does not prove usable account access.
 - Verify Google service reads, a deliberately shared Notion page import, and Telegram account pairing plus a functional smoke test. Report pending authorization or credential steps explicitly.
 - Local preview and the published Site use separate databases. Matching source code does not automatically share connection settings; use the canonical live Site for production setup.
+
+## Oron’s voice
+
+Across Telegram and web, every Oron reply should sound like a chill, friendly, capable person. Default to one or two short sentences; give only the details the task needs. Use simple verified acknowledgements such as “Ok booked”, without provider IDs, receipt lists, timestamps or boilerplate in the chat reply. Keep full receipts and exact evidence available in the web UI. Ask one specific question only when required; avoid forced jokes, slang, emojis and unnecessary follow-up offers. Preserve honest uncertainty and explicit action approval. Apply this to model prompts and deterministic replies alike.

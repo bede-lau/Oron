@@ -83,7 +83,7 @@ test('the DST change inside the week is handled in the owner zone (BST on Saturd
     ['2026-10-24','2026-10-24T18:30:00.000Z','2026-10-24T21:00:00.000Z'],
     ['2026-10-25','2026-10-25T20:30:00.000Z','2026-10-25T22:00:00.000Z'],
   ]);
-  assert.equal(answer.reply.summary,'Sat 24 Oct 7:30 pm–10 pm is free for a 90-minute dinner this weekend. Backups: Sun 25 Oct 8:30 pm–10 pm. Checked your primary Google Calendar just now.');
+  assert.equal(answer.reply.summary,'Sat 24 Oct 7:30 pm–9 pm works for dinner (London time). Sun 25 Oct 8:30 pm–10 pm also works.');
 });
 
 test('another owner zone is respected end to end',()=>{
@@ -118,7 +118,7 @@ test('reads every connected calendar completely with recurring expansion, bounde
   assert.ok(!urls.some(url=>/calendarList|freeBusy/i.test(url.href)));
   const answer=describeAvailability(request({assumed:['90 min','6–10 pm London time']}),read,NOW);
   assert.deepEqual(answer.reply.sections,[]);
-  assert.equal(answer.reply.summary,'Tue 20 Oct 8 pm–10 pm is free for a 90-minute dinner this week. Backups: Wed 21 Oct 8 pm–10 pm; Sat 24 Oct 6 pm–10 pm. Assumed 90 min, 6–10 pm London time; checked your primary calendar and 1 other connected calendar just now.');
+  assert.equal(answer.reply.summary,'Tue 20 Oct 8 pm–9:30 pm works for dinner (London time). Wed 21 Oct 8 pm–9:30 pm or Sat 24 Oct 6 pm–7:30 pm also works.');
   assert.deepEqual(answer.slots.map(slot=>slot.date),['2026-10-20','2026-10-21','2026-10-24','2026-10-25']);
   assert.equal(answer.completion.status,'evidence_ready');
   assert.deepEqual(answer.reply.sources,[{title:'Google Calendar (primary, team@group.calendar.google.com)',url:'https://calendar.google.com/calendar/u/0/r/week/2026/10/20'}]);
@@ -149,7 +149,7 @@ test('any error, truncation, unreadable event or connection change fails the who
     if(read.status==='unavailable')assert.match(read.reason,reason,name);
     const answer=describeAvailability(request(),read,NOW);
     assert.equal(answer.completion.status,'incomplete',name);assert.equal(answer.slots.length,0,name);assert.deepEqual(answer.reply.sources,[],name);
-    assert.match(answer.reply.summary,/^I couldn’t fully read your Google Calendar just now \(.+\), so I can’t confirm a free dinner time this week yet\. Nothing suggested or added\.$/,name);
+    assert.equal(answer.reply.summary,'I couldn’t check your calendar just now, so I can’t confirm a time yet.',name);
     assert.doesNotMatch(answer.reply.summary,/\b(?:could work|tentative)\b/i,name);
   }
   const expired=await readCalendarBusy('owner',['primary'],window[0],window[1],'Europe/London',{token:async()=>{throw new Error('Reconnect Google to refresh access.');},fetcher:async()=>page([])});
@@ -161,7 +161,7 @@ test('a fully booked window says so plainly and a companion never gets implied a
   const read=await readCalendarBusy('owner',['primary'],Date.parse('2026-10-22T00:00:00+01:00'),Date.parse('2026-10-23T00:00:00+01:00'),'Europe/London',{token,fetcher:async()=>page([timed('late','2026-10-22T17:00:00+01:00','2026-10-22T23:00:00+01:00')])});
   const answer=describeAvailability(request({scope:{label:'on Thu 22 Oct',startDate:'2026-10-22',endDate:'2026-10-22'},companion:'Sam'}),read,NOW);
   assert.equal(answer.slots.length,0);
-  assert.equal(answer.reply.summary,'No free 90-minute dinner slot on Thu 22 Oct: every 6 pm–10 pm window Thu 22 Oct is taken or already past. Checked your primary Google Calendar just now. This reflects only your calendar, not Sam’s.');
+  assert.equal(answer.reply.summary,'I couldn’t find a free 90-minute dinner on Thu 22 Oct between 6 pm and 10 pm (London time). I’ve only checked your calendar, not Sam’s.');
   assert.equal(answer.reply.followUp,null);
 });
 
@@ -190,11 +190,11 @@ test('an explicit start time is checked exactly, never replaced by the default w
   assert.equal(fixed.fixedStart,'19:00');assert.equal(fixed.durationMinutes,90);assert.deepEqual(fixed.scope,{label:'on Fri 23 Oct',startDate:'2026-10-23',endDate:'2026-10-23'});assert.deepEqual(fixed.assumed,['90 min']);
   const free=await readCalendarBusy('owner',['primary'],Date.parse('2026-10-22T23:00:00Z'),Date.parse('2026-10-23T23:00:00Z'),'Europe/London',{token,fetcher:async()=>page([timed('late','2026-10-23T21:00:00+01:00','2026-10-23T22:00:00+01:00')])});
   const yes=describeAvailability(fixed,free,NOW);
-  assert.equal(yes.reply.summary,'Yes, Fri 23 Oct 7 pm–8:30 pm is free on your calendar. Assumed 90 min; checked your primary Google Calendar just now.');
+  assert.equal(yes.reply.summary,'Yep, Fri 23 Oct 7 pm–8:30 pm is free (London time).');
   assert.deepEqual(yes.slots.map(slot=>new Date(slot.start).toISOString()),['2026-10-23T18:00:00.000Z']);
   const busy=await readCalendarBusy('owner',['primary'],Date.parse('2026-10-22T23:00:00Z'),Date.parse('2026-10-23T23:00:00Z'),'Europe/London',{token,fetcher:async()=>page([timed('clash','2026-10-23T19:30:00+01:00','2026-10-23T20:00:00+01:00')])});
   const no=describeAvailability(fixed,busy,NOW);
-  assert.equal(no.reply.summary,'No, Fri 23 Oct 7 pm–8:30 pm overlaps something on your calendar. Free that day instead: 6 pm–7:30 pm, 8 pm–10 pm. Assumed 90 min; checked your primary Google Calendar just now.');
+  assert.equal(no.reply.summary,'Fri 23 Oct 7 pm–8:30 pm is taken. 6 pm–7:30 pm or 8 pm–9:30 pm works instead.');
   const past=describeAvailability({...fixed,scope:{label:'today',startDate:'2026-10-20',endDate:'2026-10-20'},fixedStart:'09:00'},free,NOW);
   assert.match(past.reply.summary,/^Tue 20 Oct 9 am–10:30 am has already passed\./);
 });
@@ -221,7 +221,7 @@ test('compound durations are summed, late exact starts are read through their en
   const urls:URL[]=[];
   const answer=await answerAvailability('owner',late,{calendarIds:['primary'],token,fetcher:async(input)=>{urls.push(new URL(String(input)));return page([timed('after-midnight','2026-10-24T00:30:00+01:00','2026-10-24T01:30:00+01:00')]);}});
   assert.equal(urls[0].searchParams.get('timeMax'),'2026-10-24T00:00:00.000Z');
-  assert.match(answer.reply.summary,/^No, Fri 23 Oct 11:30 pm–1 am overlaps something on your calendar\./);
+  assert.match(answer.reply.summary,/^Fri 23 Oct 11:30 pm–1 am is taken\./);
   assert.equal(answer.availability.fixedStart,'23:30');
   const prior={role:'assistant',availability:{...answer.availability,fixedStart:'19:00'}};
   const inherited=parsed('What about tomorrow?',{...london,priorTurns:[prior]});
