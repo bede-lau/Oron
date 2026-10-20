@@ -166,19 +166,18 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
 
 type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }> };
 
-/** Render normalized data to plain text plus Telegram entities (UTF-16 offsets). */
-export function renderAssistantReply(input: unknown): RenderedReply {
-  const reply = normalizeAssistantReply(input);
+/** Render a normalized reply to plain text plus Telegram entities (UTF-16 offsets). */
+function renderNormalizedReply(reply: AssistantReply, includeSources: boolean): RenderedReply {
   const bodyLines: Line[] = [{ text: reply.summary, marks: [] }];
   for (const section of reply.sections) {
     bodyLines.push({ text: section.title, marks: [{ type: 'bold' }] });
     for (const item of section.items) bodyLines.push({ text: `• ${item}`, marks: [] });
   }
-  const sourceLines: Line[] = reply.sources.length
+  const sourceLines: Line[] = includeSources && reply.sources.length
     ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...reply.sources.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }] }))]
     : [];
   const sourceUnits = measureLines(sourceLines);
-  const bodyBudget = Math.max(0, MAX_REPLY_UNITS - sourceUnits - (sourceLines.length ? 2 : 0));
+  const bodyBudget = includeSources ? Math.max(0, MAX_REPLY_UNITS - sourceUnits - (sourceLines.length ? 2 : 0)) : MAX_REPLY_UNITS;
   const body = renderLines(bodyLines, bodyBudget);
   let text = body.text;
   const entities = body.entities;
@@ -208,9 +207,14 @@ export function renderAssistantReply(input: unknown): RenderedReply {
   return { text, entities: entities.filter(e => e.length > 0) };
 }
 
-/** Telegram retains the verified original sources requested by the owner. */
+/** Render the full reply in Oron's web chat, including its citation section. */
+export function renderAssistantReply(input: unknown): RenderedReply {
+  return renderNormalizedReply(normalizeAssistantReply(input), true);
+}
+
+/** Telegram replies stay conversational and omit the separate source list. */
 export function renderTelegramReply(input: unknown): RenderedReply {
-  return renderAssistantReply(input);
+  return renderNormalizedReply(normalizeAssistantReply(input), false);
 }
 
 function measureLines(lines: Line[]): number {
