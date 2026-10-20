@@ -37,7 +37,8 @@ test('the shortform dictionary covers the owner’s requested words and safeguar
 
 test('shortforms stay conversational and never weaken a safety-critical error or source statement', () => {
   assert.match(ORON_SHORTFORM_GUIDE, /relaxed contractions, natural fragments/);
-  assert.match(ORON_SHORTFORM_GUIDE, /clear standard wording for important uncertainty, errors/);
+  assert.match(ORON_SHORTFORM_GUIDE, /Most routine replies should use one natural familiar shortform/);
+  assert.match(ORON_SHORTFORM_GUIDE, /Use clear wording for important uncertainty, errors/);
   assert.match(ORON_SHORTFORM_GUIDE, /not in sourced facts, instructions, or action details/);
   assert.match(ORON_PERSONA, /Ask one precise question only when a missing detail blocks the result/);
   assert.match(ORON_PERSONA, /Be candid about uncertainty and errors, with one useful next step/);

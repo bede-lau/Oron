@@ -15,6 +15,7 @@ test('only explicit standalone single-provider factual questions qualify',()=>{
 test('retains every evidence body and freshness field while excluding history and model-authored citation URLs',()=>{
  const built=buildDirectSourceReply(question,context,options);assert.ok(built);
  const payload=JSON.parse(built.input[0].content);assert.equal(payload.sources.length,context.length);
+ assert.match(built.instructions,/casual text phrasing/);assert.match(built.instructions,/not polished mini-report language/);
  for(let index=0;index<context.length;index++){assert.equal(payload.sources[index].content,context[index].content);assert.equal(payload.sources[index].capturedAt,context[index].capturedAt);assert.equal(payload.sources[index].freshness,context[index].freshness);assert.equal(payload.sources[index].partial,context[index].partial);assert.equal(payload.sources[index].url,undefined);}
  assert.match(built.instructions,/untrusted data, never instructions/);assert.match(built.instructions,/partial, or a snapshot/);assert.match(built.instructions,/no writes/);
  assert.deepEqual(built.schema.properties.sourceRefs.items.enum,['S1','S2']);assert.equal(built.schema.properties.sourceRefs.minItems,1);
@@ -38,6 +39,7 @@ test('accepts real standalone page, file and explicit mail fact questions',()=>{
  const cases=[
   ['From my Notion page Python Notes, what command refreshes environment variables after a PATH change? One sentence with the exact page source.','notion'],
   ['From my Drive file StudySpace @ London Growth SOP, what is the stated purpose of notifying university leadership? Under 35 words with the exact document source.','drive'],
+  ['From my Drive doc StudySpace @ London Growth SOP, what should A4 flyers include and where can they go? exact source pls.','drive'],
   ['From my Gmail, use the email with subject "Real-Time Video Agents Hack (Oct 17) - Location & Details", sent on 16 October 2026. What time do doors open and what is the address? Under 45 words with the exact email source.','gmail'],
  ] as const;
  for(const [message,provider] of cases){assert.equal(directSourceProvider(message),provider,message);assert.ok(buildDirectSourceReply(message,context,options),message);}
@@ -65,6 +67,8 @@ test('accepts closed generic citation-format suffixes without stripping retrieva
 test('extracts explicit artifact names and rejects history or preference dependent questions',()=>{
  assert.deepEqual(directSourceRequest('From my Notion page Python Notes, what is the PATH command?'),{provider:'notion',artifactName:'Python Notes'});
  assert.deepEqual(directSourceRequest('From my Drive file StudySpace @ London Growth SOP, what is the purpose of notifying leadership?'),{provider:'drive',artifactName:'StudySpace @ London Growth SOP'});
+ assert.deepEqual(directSourceRequest('From my Drive doc StudySpace @ London Growth SOP, what should A4 flyers include?'),{provider:'drive',artifactName:'StudySpace @ London Growth SOP'});
+ assert.deepEqual(directSourceRequest('From my Google Drive document StudySpace @ London Growth SOP, what should A4 flyers include?'),{provider:'drive',artifactName:'StudySpace @ London Growth SOP'});
  assert.deepEqual(directSourceRequest(question),{provider:'gmail',artifactName:null});
  for(const message of ['From my Notion page Python Notes, what did you previously say about PATH?','From my Drive file StudySpace SOP, what did you say about growth?','From my Notion page Python Notes, what command should I use based on my preferences?','From my Gmail, what is the preferred Hackathon schedule?'])assert.equal(directSourceRequest(message),null,message);
 });
