@@ -55,8 +55,20 @@ test('Telegram-style agenda question reads exact event details and source, with 
  assert.equal(result.actionIds.length,0);assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()?.n,0);
 
  const followUp=await ask('owner','and what time does it start?',false,undefined,result.conversation.id);
- assert.equal(followUp.model,'deterministic');assert.match(followUp.reply.summary,/7–8:30 pm/);
+ assert.equal(followUp.model,'deterministic');assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm.');
  assert.equal(requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events')).length,2,'follow-up rechecks the exact date');
+});
+
+test('a time follow-up returns only the single timed event and its exact source',async t=>{
+ const {sqlite,mock}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000,timeZone:'Europe/London'}));
+ const allDay={id:'hackathon-event',summary:'Encode London Hackathon',status:'confirmed',start:{date:'2026-10-23'},end:{date:'2026-10-24'},htmlLink:'https://calendar.google.com/calendar/event?eid=hackathon-event'};
+ mock(url=>url.hostname==='www.googleapis.com'&&url.pathname.endsWith('/events')?page([allDay,event]):Response.json({output:[]}));
+ const agenda=await ask('owner',"What's on my calendar Fri 23 Oct?");
+ assert.match(agenda.reply.summary,/Encode London Hackathon/);
+ const followUp=await ask('owner','and what time does the dinner start?',false,undefined,agenda.conversation.id);
+ assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm.');
+ assert.deepEqual(followUp.reply.sources,[{title:'Bede <> Kassandra',url:event.htmlLink}]);
 });
 
 test('a missing date asks one short clarification and the answer completes it; denied access is honest',async t=>{

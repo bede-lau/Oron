@@ -176,7 +176,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const read=await latency.measure('document_retrieval',()=>readCalendarAgenda(owner,calendarIds,calendarAgenda.date,calendarAgenda.timeZone,{onConnectionGuard:guard=>{connectionGuard=guard;}}));
   const label=calendarAgenda.label;
   const sourceDateUrl=`https://calendar.google.com/calendar/u/0/r/day/${calendarAgenda.date.replace(/-/g,'/')}`;
-  const sources=read.status==='complete'?(read.events.length?read.events.slice(0,5).map(event=>({title:event.title,url:event.url})).filter((source,index,all)=>all.findIndex(item=>item.url===source.url)===index):[{title:`Google Calendar — ${label}`,url:sourceDateUrl}]):[];
+  const asksEventTime=calendarAgenda.followUp&&/\b(?:what\s+time|when|start|starts|begin|begins|end|ends|finish|finishes)\b/i.test(message);
+  const timedEvents=read.status==='complete'&&asksEventTime?read.events.filter(event=>!event.allDay):[];
+  const eventsForReply=read.status==='complete'?(timedEvents.length?timedEvents:read.events):[];
+  const sources=read.status==='complete'?(eventsForReply.length?eventsForReply.slice(0,5).map(event=>({title:event.title,url:event.url})).filter((source,index,all)=>all.findIndex(item=>item.url===source.url)===index):[{title:`Google Calendar — ${label}`,url:sourceDateUrl}]):[];
   let summary:string;
   if(read.status==='unavailable'){
    summary=read.reason==='Google Calendar is not connected'?'Google Calendar isn’t connected yet. Connect it in Settings and I’ll check.':/reconnect|revoked|expired|denied/i.test(read.reason)?'I can’t read Google Calendar yet. Reconnect it in Settings and I’ll try again.':'I couldn’t load your calendar just now. Try again in a bit.';
@@ -184,9 +187,15 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    summary=`ok, nothing on your connected calendar for ${label}.`;
   }else{
    const clockRange=(start:number,end:number)=>{const first=clockLabel(start,calendarAgenda.timeZone),last=clockLabel(end,calendarAgenda.timeZone);const firstMeridiem=/\s(am|pm)$/i.exec(first)?.[1],lastMeridiem=/\s(am|pm)$/i.exec(last)?.[1];return `${firstMeridiem&&firstMeridiem===lastMeridiem?first.replace(/\s(am|pm)$/i,''):first}–${last}`;};
-   const lines=read.events.slice(0,5).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}${event.location?` · ${event.location}`:''}`);
-   if(read.events.length>5)lines.push(`+ ${read.events.length-5} more`);
-   summary=`ok, ${label}: ${lines.join('; ')}.`;
+   if(asksEventTime&&eventsForReply.length===1){
+    const event=eventsForReply[0];
+    const startOnly=/\b(?:what\s+time\s+does|when\s+does)\b.{0,60}\b(?:start|starts|begin|begins)\b/i.test(message);
+    summary=event.start!==null&&event.end!==null&&startOnly?`ok, ${event.title} starts at ${clockLabel(event.start,calendarAgenda.timeZone)}.`:`ok, ${event.title}${event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:event.allDay?' · all day':''}.`;
+   }else{
+    const lines=eventsForReply.slice(0,5).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}${event.location?` · ${event.location}`:''}`);
+    if(eventsForReply.length>5)lines.push(`+ ${eventsForReply.length-5} more`);
+    summary=`ok, ${label}: ${lines.join('; ')}.`;
+   }
   }
   const reply:AssistantReply={summary:summary.slice(0,replyLimits.summary),sections:[],sources,followUp:null};
   const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
