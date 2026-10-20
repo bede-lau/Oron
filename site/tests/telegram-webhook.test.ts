@@ -50,6 +50,7 @@ let askImpl: (...args: unknown[]) => Promise<{reply:unknown}> = async () => ({ r
 let lastAskArguments: unknown[] = [];
 let sentTokens: string[] = [];
 let sentChats: unknown[] = [];
+let sentPayloads: Array<Record<string, unknown>> = [];
 let telegramPerformanceLogs: string[] = [];
 const originalConsoleInfo = console.info;
 console.info = ((...args: Parameters<typeof console.info>) => {
@@ -77,7 +78,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (method === 'setWebhook') { webhookUrl = String(body.url); return Response.json({ ok: true, result: true }); }
   if (method === 'getWebhookInfo') return Response.json({ ok: true, result: { url: webhookUrl, pending_update_count: 0 } });
   if (method === 'deleteWebhook') { webhookDeletes++; webhookUrl = ''; return Response.json({ ok: true, result: true }); }
-  if (method === 'sendMessage') { sends++; sentTokens.push(url.pathname.split('/')[1].replace(/^bot/, '')); sentChats.push(body.chat_id); if(sendMode==='network')throw new Error('fixture network reset'); return Response.json({ ok: true, result: { message_id: sends } }); }
+  if (method === 'sendMessage') { sends++; sentTokens.push(url.pathname.split('/')[1].replace(/^bot/, '')); sentChats.push(body.chat_id); sentPayloads.push(body); if(sendMode==='network')throw new Error('fixture network reset'); return Response.json({ ok: true, result: { message_id: sends } }); }
   if (method === 'getMe') return Response.json({ ok: true, result: { username: 'oron_test_bot' } });
   throw new Error(`Unexpected Telegram method ${method}`);
 }) as typeof fetch;
@@ -105,6 +106,7 @@ async function fixture() {
   lastAskArguments = [];
   sentTokens = [];
   sentChats = [];
+  sentPayloads = [];
   telegramPerformanceLogs = [];
   askImpl = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
   await keySet('owner', owner);
@@ -215,6 +217,32 @@ test('webhook waits for generation, then delivers one owner reply exactly once',
     assert.equal(askCalls, 1);
     assert.equal(sends, 1);
     assert.equal(telegramPerformanceLogs.length, 1, 'duplicate updates do not emit a second delivered trace');
+  } finally { database.close(); }
+});
+
+test('a request for an exact source sends a clickable citation; normal replies stay citation-free', async () => {
+  const database = await fixture();
+  const source = { title: 'Medium Daily Digest email', url: 'https://mail.google.com/mail/u/0/#all/example-message' };
+  askImpl = async (...args) => ({ reply: {
+    summary: String(args[1]).includes('Include the exact source') ? 'Hamza wrote it; it appeared in Towards AI.' : 'Yep, that detail is in the digest.',
+    sections: [], sources: [source], followUp: null,
+  } });
+  const context = { waitUntil() {} };
+  try {
+    const requested = { update_id: 613, message: { text: 'Who wrote the article? Include the exact source.', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+    assert.equal((await webhookRequest(request(requested), context)).status, 200);
+    assert.match(String(sentPayloads[0].text), /Hamza wrote it/);
+    assert.match(String(sentPayloads[0].text), /Medium Daily Digest email/);
+    const linked = (sentPayloads[0].entities as Array<{type:string;offset:number;length:number;url?:string}>).find(entity => entity.type === 'text_link');
+    assert.ok(linked, 'requested exact source is sent as a clickable Telegram link');
+    assert.equal(linked.url, source.url);
+    assert.equal(String(sentPayloads[0].text).slice(linked.offset, linked.offset + linked.length), source.title);
+
+    const ordinary = { update_id: 614, message: { text: 'What was that article about?', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+    assert.equal((await webhookRequest(request(ordinary), context)).status, 200);
+    assert.match(String(sentPayloads[1].text), /Yep, that detail/);
+    assert.doesNotMatch(String(sentPayloads[1].text), /Sources|Medium Daily Digest email/);
+    assert.deepEqual(sentPayloads[1].entities, []);
   } finally { database.close(); }
 });
 

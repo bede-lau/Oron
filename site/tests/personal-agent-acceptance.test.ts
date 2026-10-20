@@ -437,6 +437,7 @@ test('PA-14 supported email prepares an exact unapproved action, persists chat h
   const isActionPlanner=Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action');
   if(isActionPlanner){
    draftCalls++;
+   assert.match(body.instructions,/Personal shorthand, used lightly/,'action clarification planning receives the same owner-specific voice');
    assert.ok(body.tools.some((tool:Data)=>tool.name==='prepare_external_action'&&tool.strict===true));
    return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify({...Object.fromEntries(['to','subject','body','calendarId','title','start','end','timeZone','description','location','pageId','text','clarification'].map(k=>[k,null])),...action})}]});
   }
@@ -705,7 +706,7 @@ test('PA-33 an entirely omitted named document reports the input limit, never ab
  insert('large-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Cedar Notes',url:'https://www.notion.so/cedar-notes',content:'Cedar deadline: 30 October. '+('\\'.repeat(40000)),capturedAt:1792000000000,contentTruncated:false});
  insert('conversation','conversation',{title:'Budget omission',messageCount:0});
  globalThis.fetch=(async(_url,init)=>{const body=JSON.parse(String(init?.body));assert.equal(body.text.format.name,'oron_reply');assert.deepEqual(JSON.parse(body.input[0].content).sources,[]);return model({...emptyReply,summary:'The deadline is not specified.',sources:[{title:'Cedar Notes',url:'https://www.notion.so/cedar-notes'}]});}) as typeof fetch;
- const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/too long to read in one go/);assert.doesNotMatch(result.reply.summary,/not specified/);assert.deepEqual(result.reply.sources,[]);
+ const result=await ask('owner','From my Notion page Cedar Notes, what is the project deadline? Cite the exact source.',false,undefined,'conversation');assert.match(result.reply.summary,/too long to read all at once/);assert.doesNotMatch(result.reply.summary,/not specified/);assert.deepEqual(result.reply.sources,[]);
 });
 
 test('PA-34 linked Eventbrite follow-up creates one unapproved draft without any OpenAI request, and status reads that draft',async t=>{
@@ -728,7 +729,7 @@ test('PA-34 linked Eventbrite follow-up creates one unapproved draft without any
  const action=JSON.parse(actionRows[0].data);assert.equal(action.status,'draft');assert.equal(action.payload.title,'Example Public Event');assert.equal(action.payload.description,eventUrl);
  const repeatedCheck=await ask('owner','Can you not check it?',false,undefined,'conversation');assert.match(repeatedCheck.reply.summary,/draft’s already there/i);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
  const status=await ask('owner','Have you added it?',false,undefined,'conversation');
- assert.equal(status.completion.status,'approval_required');assert.equal(status.reply.summary,'Ready for your review.');
+ assert.equal(status.completion.status,'approval_required');assert.equal(status.reply.summary,'Draft’s ready. Have a look when you’re free.');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1,'status follow-up must not create a second action');assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action' AND json_extract(data,'$.status')='succeeded'").get()?.count,0,'no success receipt exists');
 });

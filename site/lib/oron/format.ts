@@ -212,9 +212,9 @@ export function renderAssistantReply(input: unknown): RenderedReply {
   return renderNormalizedReply(normalizeAssistantReply(input), true);
 }
 
-/** Telegram replies stay conversational and omit the separate source list. */
-export function renderTelegramReply(input: unknown): RenderedReply {
-  return renderNormalizedReply(normalizeAssistantReply(input), false);
+/** Telegram keeps citations compact by default and includes exact links on request. */
+export function renderTelegramReply(input: unknown, options: { includeSources?: boolean } = {}): RenderedReply {
+  return renderNormalizedReply(normalizeAssistantReply(input), options.includeSources === true);
 }
 
 function measureLines(lines: Line[]): number {

@@ -166,12 +166,12 @@ test('a fully booked window says so plainly and a companion never gets implied a
 });
 
 test('impossible dates and ambiguous clock hours ask one concise question instead of guessing',()=>{
-  assert.equal(clarification('Any free dinner time on 31 February?',london),'“31 february” isn’t a real date. Which date should I check?');
-  assert.equal(clarification('Free dinner slot on 2026-13-40?',london),'“2026-13-40” isn’t a real date. Which date should I check?');
-  assert.equal(clarification('Free dinner slot on 31/11?',london),'“31/11” isn’t a real date. Which date should I check?');
-  assert.equal(clarification('Any free time for a meeting between 7 and 9 this week?',london),'Is 7 in the morning or the evening (am or pm)?');
-  assert.equal(clarification('Am I free for a call Friday at 7?',london),'Is 7 in the morning or the evening (am or pm)?');
-  assert.equal(clarification('Am I free for dinner at 7pm?',london),'Which day should I check at 7 pm?');
+  assert.equal(clarification('Any free dinner time on 31 February?',london),'“31 february” isn’t a real date. What date should I check?');
+  assert.equal(clarification('Free dinner slot on 2026-13-40?',london),'“2026-13-40” isn’t a real date. What date should I check?');
+  assert.equal(clarification('Free dinner slot on 31/11?',london),'“31/11” isn’t a real date. What date should I check?');
+  assert.equal(clarification('Any free time for a meeting between 7 and 9 this week?',london),'Did you mean 7am or 7pm?');
+  assert.equal(clarification('Am I free for a call Friday at 7?',london),'Did you mean 7am or 7pm?');
+  assert.equal(clarification('Am I free for dinner at 7pm?',london),'What day should I check at 7 pm?');
 });
 
 test('dinner and evening questions read bare hours as pm; explicit am/pm is always honoured',()=>{
@@ -213,8 +213,8 @@ test('compound durations are summed, late exact starts are read through their en
   assert.equal(parsed('Any free half an hour for coffee tomorrow?',london).durationMinutes,30);
   assert.equal(parsed('Free 2h 30m slot for dinner tomorrow?',london).durationMinutes,150);
   assert.equal(parsed('Free hour and a half for dinner tomorrow?',london).durationMinutes,90);
-  assert.equal(clarification('Any free dinner time between 9pm and 7pm this week?',london),'“between 9pm and 7pm” isn’t a usable time range. Which start and end time should I check?');
-  assert.equal(clarification('Any free dinner time after 11pm this week?',london),'“after 11pm” isn’t a usable time range. Which start and end time should I check?');
+  assert.equal(clarification('Any free dinner time between 9pm and 7pm this week?',london),'I couldn’t read “between 9pm and 7pm”. What start and end times should I check?');
+  assert.equal(clarification('Any free dinner time after 11pm this week?',london),'I couldn’t read “after 11pm”. What start and end times should I check?');
   // Exact 23:30 + 90 min ends 01:00 next day: the Google read must cover 00:30 busy time.
   const late=parsed('Am I free for dinner Friday at 11:30pm?',london);
   assert.equal(late.fixedStart,'23:30');

@@ -200,20 +200,20 @@ test('/review re-presents the same pending draft after the card expired: fresh e
 test('/review with nothing pending, with several pending drafts, with an exact id, and from a non-owner chat',async t=>{
  const f=fixture(t);await f.connect({telegram:true});
  await handleUpdate(message(1,'/review'));
- assert.equal(f.telegram.sent.at(-1)!.text,'Nothing is waiting for review.');
+ assert.equal(f.telegram.sent.at(-1)!.text,'Nothing’s waiting for review.');
  const friday=await ask('owner','Am I free for dinner Friday at 7pm?');
  const first=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
  const second=await ask('owner','Book Saturday at 7pm as "Lunch with Sam", no location, no notes',false,undefined,friday.conversation.id);
  assert.equal(f.actionCount(),2);
  await handleUpdate(message(2,'/review'));
  const choices=f.telegram.sent.at(-1)!.text;
- assert.match(choices,/^Which draft should I bring back\?/);assert.match(choices,new RegExp(`/review ${first.actionIds[0]}`));assert.match(choices,new RegExp(`/review ${second.actionIds[0]}`));
+ assert.match(choices,/^Which draft should I reopen\?/);assert.match(choices,new RegExp(`/review ${first.actionIds[0]}`));assert.match(choices,new RegExp(`/review ${second.actionIds[0]}`));
  assert.equal(f.telegram.buttons.length,0,'no card while the choice is ambiguous');
  await handleUpdate(message(3,`/review ${second.actionIds[0]}`));
  const review=f.telegram.sent.at(-1)!.text;
  assert.match(review,/^Review Calendar event/);assert.match(review,/Title: Lunch with Sam/);assert.equal(f.telegram.buttons.length,1);
  await handleUpdate(message(4,'/review not-an-action'));
- assert.match(f.telegram.sent.at(-1)!.text,/no longer pending/);
+ assert.equal(f.telegram.sent.at(-1)!.text,"That draft’s no longer waiting. Send /review to see the current drafts.");
  assert.equal(f.inserted.length,0);assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),2);
  // Another chat/user is ignored entirely: no card, no challenge, nothing stored.
  const sent=f.telegram.sent.length;

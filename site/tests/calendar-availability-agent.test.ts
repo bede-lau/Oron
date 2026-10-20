@@ -138,7 +138,7 @@ test('an impossible date gets a clarification with no calendar or model request'
  mock(url=>{throw new Error('Unexpected request '+url.href);});
  const result=await ask('owner','Any free dinner time on 31 February?');
  assert.equal(result.route.reason,'calendar_availability_clarification');
- assert.equal(result.reply.summary,'“31 february” isn’t a real date. Which date should I check?');assert.equal(result.reply.followUp,null);
+ assert.equal(result.reply.summary,'“31 february” isn’t a real date. What date should I check?');assert.equal(result.reply.followUp,null);
  assert.equal(result.completion.status,'needs_input');
  assert.equal(requests.length,0);
  // "Friday" completes the pending request: a fresh calendar read, still no model request.
@@ -157,7 +157,7 @@ test('an ambiguous "at 7" asks am/pm and "pm" completes it as an exact evening c
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000}));
  mock(url=>{if(url.hostname==='www.googleapis.com')return page([]);throw new Error('Unexpected request '+url.href);});
  const asked=await ask('owner','Am I free for a call Friday at 7?');
- assert.equal(asked.reply.summary,'Is 7 in the morning or the evening (am or pm)?');
+ assert.equal(asked.reply.summary,'Did you mean 7am or 7pm?');
  assert.equal(requests.length,0);
  const answer=await ask('owner','pm',false,undefined,asked.conversation.id);
  assert.equal(answer.route.reason,'calendar_availability');

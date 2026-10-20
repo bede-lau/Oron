@@ -256,14 +256,14 @@ export function parseAvailabilityRequest(message:string,options:ParseOptions):Av
   const defaults=KIND_DEFAULTS[kind];
   const duration=parseDuration(text);
   const parsedScope=parseScope(text,today);
-  if(parsedScope&&'invalid' in parsedScope)return {clarification:`“${parsedScope.invalid}” isn’t a real date. Which date should I check?`,pending:{pending:true,request:text,missing:'date',token:parsedScope.invalid}};
+  if(parsedScope&&'invalid' in parsedScope)return {clarification:`“${parsedScope.invalid}” isn’t a real date. What date should I check?`,pending:{pending:true,request:text,missing:'date',token:parsedScope.invalid}};
   const ownFixed=parseFixedStart(text,evening);
-  if(ownFixed&&typeof ownFixed==='object')return {clarification:`Is ${ownFixed.ambiguous} in the morning or the evening (am or pm)?`,pending:{pending:true,request:text,missing:'meridiem',token:ownFixed.ambiguous}};
+  if(ownFixed&&typeof ownFixed==='object')return {clarification:`Did you mean ${ownFixed.ambiguous}am or ${ownFixed.ambiguous}pm?`,pending:{pending:true,request:text,missing:'meridiem',token:ownFixed.ambiguous}};
   // A follow-up that names no new time or window keeps the exact start it was asked about.
   const fixed:string|null=ownFixed??(followUp&&prior!.kind===kind&&prior!.fixedStart&&!parseWindow(text,evening)?prior!.fixedStart:null);
   const window=fixed?null:parseWindow(text,evening);
-  if(window&&'ambiguous' in window)return {clarification:`Is ${window.ambiguous} in the morning or the evening (am or pm)?`,pending:{pending:true,request:text,missing:'meridiem',token:window.ambiguous}};
-  if(window&&'invalidRange' in window)return {clarification:`“${window.invalidRange}” isn’t a usable time range. Which start and end time should I check?`,pending:{pending:true,request:text,missing:'range',token:window.invalidRange}};
+  if(window&&'ambiguous' in window)return {clarification:`Did you mean ${window.ambiguous}am or ${window.ambiguous}pm?`,pending:{pending:true,request:text,missing:'meridiem',token:window.ambiguous}};
+  if(window&&'invalidRange' in window)return {clarification:`I couldn’t read “${window.invalidRange}”. What start and end times should I check?`,pending:{pending:true,request:text,missing:'range',token:window.invalidRange}};
   const durationMinutes=duration??(followUp&&prior!.kind===kind?prior!.durationMinutes:defaults.durationMinutes);
   const dayStart=window?.dayStart??(followUp&&prior!.kind===kind?prior!.dayStart:defaults.dayStart);
   const dayEnd=window?.dayEnd??(followUp&&prior!.kind===kind?prior!.dayEnd:defaults.dayEnd);
@@ -272,7 +272,7 @@ export function parseAvailabilityRequest(message:string,options:ParseOptions):Av
   let scope:AvailabilityScope|null=parsedScope;
   if(!scope){
     if(followUp)scope=prior!.scope;
-    else if(fixed)return {clarification:`Which day should I check at ${hourLabel(fixed)}?`,pending:{pending:true,request:text,missing:'date',token:text}};
+    else if(fixed)return {clarification:`What day should I check at ${hourLabel(fixed)}?`,pending:{pending:true,request:text,missing:'date',token:text}};
     else {scope={label:'in the next 7 days',startDate:today,endDate:addLocalDays(today,6)};assumed.push('next 7 days');}
   }
   if(fixed&&scope.startDate!==scope.endDate)scope={...scope,endDate:scope.startDate};
