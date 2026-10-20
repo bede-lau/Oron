@@ -3,7 +3,7 @@ import test from 'node:test';
 import { actionStatusReply, liveCapabilityReply } from '../lib/oron/action-replies.ts';
 import type { ActionPayload, ActionRecord } from '../lib/oron/action-types.ts';
 import { ORON_PERSONA } from '../lib/oron/persona.ts';
-import { ORON_VOICE_DICTIONARY } from '../lib/oron/voice-dictionary.ts';
+import { ORON_SHORTFORM_GUIDE, ORON_VOICE_DICTIONARY } from '../lib/oron/voice-dictionary.ts';
 
 const payloads: ActionPayload[] = [
   { kind: 'email', to: 'bede@example.test', subject: 'Dinner', body: 'See you soon.' },
@@ -22,13 +22,25 @@ function action(payload: ActionPayload, status: ActionRecord['status'], verified
 test('the shortform dictionary covers the owner’s requested words and safeguards precise facts', () => {
   const words = new Set(ORON_VOICE_DICTIONARY.map(entry => entry.word));
   for (const word of ['ok', 'lol', 'mayb', 'tmr'] as const) assert.ok(words.has(word), `missing ${word}`);
-  assert.match(ORON_PERSONA, /Personal shorthand, used lightly/);
-  assert.ok(ORON_PERSONA.includes('“lol” only when the user is joking'));
-  assert.ok(ORON_PERSONA.includes('“mayb” only for low-stakes casual chat'));
-  assert.ok(ORON_PERSONA.includes('“tmr” only when tomorrow is unambiguous'));
+  for (const entry of ORON_VOICE_DICTIONARY) {
+    assert.ok(ORON_SHORTFORM_GUIDE.includes(`“${entry.word}”`), `${entry.word} is in the runtime guide`);
+    assert.ok(ORON_SHORTFORM_GUIDE.includes(entry.use), `${entry.word} guidance comes from the dictionary`);
+  }
+  assert.match(ORON_PERSONA, /Write like a real text to this owner/);
+  assert.ok(ORON_PERSONA.includes('“lol”: Use only when the user is joking'));
+  assert.ok(ORON_PERSONA.includes('“mayb”: Use sparingly in low-stakes casual chat'));
+  assert.ok(ORON_PERSONA.includes('“tmr”: Use in casual conversation when the date is obvious'));
   assert.match(ORON_PERSONA, /spell out the date and time/);
   assert.match(ORON_PERSONA, /Never change quoted source text or identifiers/);
   assert.match(ORON_PERSONA, /Don’t stack slang/);
+});
+
+test('shortforms stay conversational and never weaken a safety-critical error or source statement', () => {
+  assert.match(ORON_SHORTFORM_GUIDE, /relaxed contractions, natural fragments/);
+  assert.match(ORON_SHORTFORM_GUIDE, /clear standard wording for important uncertainty, errors/);
+  assert.match(ORON_SHORTFORM_GUIDE, /not in sourced facts, instructions, or action details/);
+  assert.match(ORON_PERSONA, /Ask one precise question only when a missing detail blocks the result/);
+  assert.match(ORON_PERSONA, /Be candid about uncertainty and errors, with one useful next step/);
 });
 
 test('action acknowledgements, drafts, errors, cancellations and receipts stay short across every action type', () => {

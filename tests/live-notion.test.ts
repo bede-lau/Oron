@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {assertLiveNotionConnection,liveNotionConnectionGuard,readLiveNotionPage} from '../lib/oron/live-notion.ts';
+import {HttpError} from '../lib/oron/auth.ts';
+import {ProviderApiError} from '../lib/oron/providers.ts';
+import type {Data,RecordItem} from '../lib/oron/store.ts';
+
+const PAGE='282ee538-94e2-8056-97de-e5f26f7e96a1';
+const PAGE_COMPACT=PAGE.replaceAll('-','');
+const pageSource=(extra:Record<string,unknown>={}):RecordItem=>({
+  id:'deep-learning',provider:'notion',pageId:PAGE_COMPACT,title:'Deep Learning',
+  status:'ready',accessStatus:'available',revision:4,createdAt:1,updatedAt:1,
+  indexTruncated:true,partial:true,documents:[{title:'Deep Learning'}],...extra,
+}) as RecordItem;
+function pageDocument(options:{partial?:boolean;pageId?:string;title?:string;onRead?:()=>void}={} ){
+  const pageId=options.pageId??PAGE;
+  return {
+    id:`notion:${pageId}`,
+    title:options.title??'Deep Learning',
+    url:`https://www.notion.so/${pageId.replaceAll('-','')}`,
+    content:'Temporal Convolutional Networks\nForecasting\nAction recognition\nPhysical machine health monitoring\nSpeech processing',
+    updatedAt:'2026-10-18T11:00:00.000Z',
+    metadata:{pageId,partial:options.partial??false},
+  };
+}
+function fixture(options:{source?:RecordItem;onRead?:()=>void;mutateSettings?:()=>Data;document?:ReturnType<typeof pageDocument>;readError?:unknown}={}){
+  const source=options.source??pageSource();
+  const currentSettings:Data={notionToken:'sealed-notion-token'};
+  const calls:string[]=[];
+  const injected={
+    getSettings:async()=>options.mutateSettings?.()??currentSettings,
+    getSource:async(_owner:string,id:string)=>id===source.id?source:null,
+    unsealToken:async(value:string,owner:string)=>{assert.equal(value,'sealed-notion-token');assert.equal(owner,'owner');return 'private-notion-token';},
+    createClient:(token:string)=>{
+      assert.equal(token,'private-notion-token');
+      return {readPage:async(id:string)=>{calls.push(id);options.onRead?.();if(options.readError)throw options.readError;return options.document??pageDocument();}};
+    },
+    now:()=>Date.parse('2026-10-19T10:00:00.000Z'),
+  };
+  return {source,currentSettings,calls,injected};
+}
+
+test('reads the unique explicitly named selected Notion page, never workspace search',async()=>{
+  const f=fixture();
+  const result=await readLiveNotionPage('owner',{artifactName:'Deep Learning'},[f.source],f.injected);
+  assert.equal(result.status,'resolved');
+  assert.equal(result.documents.length,1);
+  assert.equal(result.documents[0].sourceId,'deep-learning');
+  assert.equal(result.documents[0].url,`https://www.notion.so/${PAGE_COMPACT}`);
+  assert.equal(result.documents[0].partial,false);
+  assert.match(result.documents[0].content,/Speech processing/);
+  assert.deepEqual(f.calls,[PAGE_COMPACT]);
+  await assertLiveNotionConnection('owner',result,f.injected);
+  assert.deepEqual(liveNotionConnectionGuard(result),{field:'notionToken',value:'sealed-notion-token'});
+});
+
+test('a partial page and an explicit unselected page never become evidence',async()=>{
+  const partial=fixture({document:pageDocument({partial:true})});
+  assert.equal((await readLiveNotionPage('owner',{sourceIds:['deep-learning']},[partial.source],partial.injected)).status,'unavailable');
+  const unselected=fixture();
+  assert.equal((await readLiveNotionPage('owner',{artifactName:'Some other page'},[unselected.source],unselected.injected)).status,'missing');
+  assert.deepEqual(unselected.calls,[]);
+  assert.equal((await readLiveNotionPage('owner',{sourceIds:['foreign-page']},[unselected.source],unselected.injected)).status,'missing');
+  assert.deepEqual(unselected.calls,[]);
+});
+
+test('ambiguous title matches fail without reading any page',async()=>{
+  const one=pageSource();
+  const two=pageSource({id:'another-page',pageId:'11111111222233334444555555555555'});
+  const f=fixture();
+  assert.equal((await readLiveNotionPage('owner',{artifactName:'Deep Learning'},[one,two],f.injected)).status,'ambiguous');
+  assert.deepEqual(f.calls,[]);
+});
+
+test('revoked, expired, and visitor-bound sources are skipped before provider access',async()=>{
+  for(const source of [
+    pageSource({accessStatus:'revoked'}),
+    pageSource({expiresAt:'2026-10-01T00:00:00.000Z'}),
+    pageSource({connectionMode:'sites'}),
+  ]){
+    const f=fixture({source});
+    assert.equal((await readLiveNotionPage('owner',{sourceIds:[source.id]},[source],f.injected)).status,'missing');
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
+test('source deletion, revision/page change, and credential replacement during a read block the result',async()=>{
+  const deleted=fixture({onRead:()=>{deleted.source.status='deleted';}});
+  await assert.rejects(readLiveNotionPage('owner',{sourceIds:['deep-learning']},[deleted.source],deleted.injected),(error:unknown)=>error instanceof HttpError&&error.status===409);
+  const changedRevision=fixture({onRead:()=>{changedRevision.source.revision++;}});
+  await assert.rejects(readLiveNotionPage('owner',{sourceIds:['deep-learning']},[changedRevision.source],changedRevision.injected),(error:unknown)=>error instanceof HttpError&&error.status===409);
+  const changedPage=fixture({onRead:()=>{changedPage.source.pageId='11111111222233334444555555555555';}});
+  await assert.rejects(readLiveNotionPage('owner',{sourceIds:['deep-learning']},[changedPage.source],changedPage.injected),(error:unknown)=>error instanceof HttpError&&error.status===409);
+  const changedToken=fixture({onRead:()=>{changedToken.currentSettings.notionToken='replaced-secret';}});
+  await assert.rejects(readLiveNotionPage('owner',{sourceIds:['deep-learning']},[changedToken.source],changedToken.injected),(error:unknown)=>error instanceof HttpError&&error.status===409);
+});
+
+test('provider authorization failures fail closed and diagnostics omit private data',async()=>{
+  const f=fixture({readError:new ProviderApiError('Notion','private error detail',403)});
+  const events:unknown[][]=[];
+  const original=console.info;
+  console.info=((...args:unknown[])=>{events.push(args);}) as typeof console.info;
+  try{
+    await assert.rejects(readLiveNotionPage('owner',{sourceIds:['deep-learning']},[f.source],f.injected),(error:unknown)=>error instanceof HttpError&&error.status===409&&!error.message.includes('private error detail'));
+  }finally{console.info=original;}
+  assert.deepEqual(events[0],['[oron.live_notion]',{event:'unavailable',phase:'read',reason:'provider_error',status:403,kind:'provider_api_error'}]);
+  assert.doesNotMatch(JSON.stringify(events),/private-notion-token|private error detail|Deep Learning|282ee538/);
+});
