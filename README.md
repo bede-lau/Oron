@@ -75,7 +75,7 @@ Saved provider tokens are encrypted with owner-bound authenticated data and are 
 
 ## Telegram and scheduled work
 
-Personal WhatsApp and Telegram reply drafting is available in Settings → Personal reply drafts, disabled until connected and enabled by the owner. It prepares source-backed replies for exact Telegram review, editing, rejection and approval before a send. Personal Telegram intake uses a connected Business Bot; personal WhatsApp intake uses an optional unofficial linked-device companion. See [setup, limits and reliability](docs/PERSONAL-INBOX.md) before activation. This local implementation has not been published or paired with live personal inboxes during development.
+Personal WhatsApp and Telegram reply drafting is available in Settings → Personal reply drafts, disabled until connected and enabled by the owner. It prepares source-backed replies for exact Telegram review, editing, rejection and approval before a send. Personal Telegram intake uses a connected Business Bot; personal WhatsApp intake uses an optional unofficial linked-device companion. See [setup, limits and reliability](docs/PERSONAL-INBOX.md) before activation. See the canonical root release report for current deployment and account verification results.
 
 For interactive incoming Telegram chat while the Site is closed, configure a public relay at the HTTPS `TELEGRAM_WEBHOOK_URL` and a matching `TELEGRAM_WEBHOOK_SECRET` on the relay and private Site. The relay should forward only the Telegram webhook path into the private Site. Oron's Telegram setup registers the callback and checks Telegram's webhook status. Incoming updates are owner-filtered and deduplicated. Webhook setup does not itself enable brief or reminder scheduling.
 

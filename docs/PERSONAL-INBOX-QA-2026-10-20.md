@@ -1,22 +1,27 @@
-# Personal inbox verification — 20 October 2026
+# Personal reply drafts QA — 20 October 2026
 
-The feature is implemented in the Documents workspace and remains disabled by default. No production deployment, real-account pairing, real model call, or live contact message was part of verification. The newer Desktop/canonical checkout was not modified.
+The feature was rebased onto canonical Oron source `f1a02256c0bf318fc39820d25665ccfd1e8999aa` (live version 92), preserving the concise voice and Telegram completed-action behavior.
 
-| Check | Result |
-| --- | --- |
-| Full backend suite | 859 / 859 passed |
-| Focused inbox suite | 78 / 78 passed, including 19 bridge tests; overlaps the backend suite |
-| TypeScript | `npx tsc --noEmit` passed |
-| Scoped ESLint | Passed across changed backend/UI/routes, bridge and inbox tests |
-| Production build | Passed; reports the bundle-size advisory for large chunks |
-| Diff whitespace | `git diff --check` passed |
+## Automated verification
 
-The cross-channel tests use the real bridge runtime and local spool, private inbox API, D1-backed draft store, Telegram review handler and callback approval path, with synthetic model/provider responses. They cover image intake, zero sends before approval, exact approved text, duplicate upserts/callbacks/pumps, send timeout, restarted inflight receipts, rejection and edit invalidation. No second provider send occurs after an uncertain result.
+- Combined backend: **907/907** passed.
+- Inbox workflow plus companion suites: **94/94** passed (overlaps backend coverage).
+- TypeScript: passed.
+- Scoped ESLint: passed across the 23 changed TypeScript, TSX and JavaScript modules/tests.
+- The earlier production build passed; final canonical packaging is required before publication. Whole-repository lint has unrelated existing errors and is not represented as a clean result.
 
-The remaining tests cover owner/session/generation admission; group/self/bot/history exclusion; source, memory and privacy changes; unchanged-timestamp evidence mutation; concurrent rejection during outbox claim; generation leases; old pending work behind 101 terminal records; image byte validation, streamed-body limits and cleanup retries; orphan/forgotten image cleanup; 24-hour image expiry and seven-day content redaction. Calendar tests include multi-calendar conflicts, fresh revalidation, partial reads, provider errors and a 23-case ambiguous/invalid input matrix.
+Coverage includes owner and private-chat isolation, group/self/history rejection, input/media bounds, replay dedupe, source/privacy/session revocation, evidence hashes, fresh calendar checks, exact revisions, edit/reject/approve, CAS races, uncertain sends, durable acknowledgement recovery, retention/image cleanup and bridge invalidations. The real bridge/API/store/Telegram-review path is covered with provider mocks.
 
-Browser QA exercised the actual `OronInboxPanel` with synthetic API responses at a local Vite fixture. Checks passed for enabling, edit/save-before-approve, approval becoming queued, stale approval errors without a success notice, failed edit preserving replacement text, post-action refresh failure reporting unknown current state, missing-input approval gating, expired-review refresh, uncertain outcomes exposing no retry button, and a loaded image preview. The final fixture reported no browser console errors. Fixture source and screenshots are development evidence, not production UI or live provider proof.
+Devin Cloud Ultra supplied the macOS Keychain runner on isolated GitHub commit `aa260f61a23a49f1f02a5b25ec0493ceef254b53`; its eight injected-process tests passed independently. No Cursor was used.
 
-Iteration caught and corrected a cross-request database instance regression, WhatsApp history admission, oversized-message FIFO blockage, acknowledgement downgrading after a successful send, concurrent bridge pumps, session revocation gaps, pending-work starvation, image retention/orphan races, and unsafe calendar parsing. Independent Codex review and a Devin Cloud Ultra architecture review informed these checks. Cursor was not used.
+## UI rounds
 
-The existing five-line `app/oron-agents.css` edit was preserved and is excluded from the feature handoff patch. Source changes are uncommitted; no push or release was performed. [Activation and implementation contract](PERSONAL-INBOX.md) describes the remaining publication, Business Bot connection and WhatsApp QR/service setup. Live identity, permissions, service-token lifetime, webhook/poller latency and personal-account provider behavior must be checked after that setup. Offline results do not establish general live-model accuracy.
+A dedicated designer corrected nested card padding, setup/status hierarchy and the global sticky-action overlap. Reply actions now use scoped static rows with consistent gaps. Root CUA checks exercised actual Settings plus synthetic populated cards: edit disables approval, save restores approval, approve displays queued status, missing input blocks approval, unknown delivery offers no resend, stale approval reports an error without success, and failed initial load exposes retry with disabled controls.
+
+Desktop and 375px mobile checks passed: no horizontal overflow, wrapped actions, readable account/status rows, and four successfully loaded synthetic images. Shared button focus and coarse-pointer hit areas remain. Screenshots and detailed command output are retained in the canonical root's ignored `outputs/personal-inbox-release-2026-10-20/` evidence folder.
+
+## Live boundary
+
+The first live WhatsApp pairing attempt failed with the bundled Web revision. The bridge now resolves the current revision from WhatsApp with bounded retries and safe diagnostics. A subsequent real QR scan connected successfully; authentication remains in a private local session directory and the existing service credential is held in macOS Keychain.
+
+Live deployment, Business Bot permission, bridge-to-service and provider ingress/send verification results are recorded separately in the canonical root release report. Offline tests and successful QR pairing alone do not prove all provider paths or general model accuracy.
