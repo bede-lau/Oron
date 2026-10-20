@@ -88,6 +88,11 @@ test('an explicit clock, date or duration is resolved before any ordinal, refere
  const invalid=questionOf('book that slot on 31 February as "Dinner"',prior);
  assert.equal(invalid.question,'“31 February” isn’t a real date. Which date should I book?');
  assert.equal(draftOf('Saturday',turns(...prior,user('book that slot on 31 February as "Dinner"'),assistant('q4',{booking:invalid.pending}))).payload.start,'2026-10-24T19:00:00+01:00');
+ // An invalid explicit clock is a question, never a silent fallback to the offered 19:00.
+ const invalidClock=questionOf('book that slot at 25 pm as "Dinner"',prior);
+ assert.equal(invalidClock.question,'“25 pm” isn’t a valid time. What time should I book (for example 7pm or 19:30)?');
+ assert.equal(questionOf('book that slot at 25pm',prior).pending.missing,'time');
+ assert.equal(draftOf('8pm',turns(...prior,user('book that slot at 25 pm as "Dinner"'),assistant('q5',{booking:invalidClock.pending}))).payload.start,'2026-10-23T20:00:00+01:00');
  // A changed duration overrides the inherited 90 minutes.
  const long=draftOf('book that for 2 hours as "Long dinner"',prior);
  assert.deepEqual([long.payload.start,long.payload.end],['2026-10-23T19:00:00+01:00','2026-10-23T21:00:00+01:00']);

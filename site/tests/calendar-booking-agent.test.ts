@@ -39,7 +39,7 @@ function fixture(t:Context){
  t.mock.timers.enable({apis:['Date'],now:NOW});
  const sqlite=new DatabaseSync(':memory:');
  t.after(()=>sqlite.close());
- sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
+ sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
  const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)??null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
  environment.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
  environment.BUCKET={put:async()=>undefined,get:async()=>null,delete:async()=>undefined,list:async()=>({objects:[],truncated:false})};
@@ -48,10 +48,18 @@ function fixture(t:Context){
  t.after(()=>{globalThis.fetch=original;});
  const busy:{start:string;end:string}[]=[];
  const inserted:unknown[]=[];
+ const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[]};
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input));const method=init?.method||'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body):null;
   requests.push({url,method,body});
+  if(url.hostname==='api.telegram.org'){
+   const method=url.pathname.split('/').pop();
+   if(method==='sendMessage'){const message_id=telegram.sent.length+1;telegram.sent.push({message_id,text:String(body.text)});return Response.json({ok:true,result:{message_id}});}
+   if(method==='editMessageReplyMarkup'){const button=body.reply_markup.inline_keyboard[0][0];telegram.buttons.push({message_id:Number(body.message_id),callback_data:String(button.callback_data),label:String(button.text)});return Response.json({ok:true,result:true});}
+   if(method==='answerCallbackQuery'){telegram.answers.push(String(body.text));return Response.json({ok:true,result:true});}
+   throw new Error('Unexpected Telegram method '+method);
+  }
   if(url.hostname==='api.openai.com')throw new Error('The model must not be called for a checked booking handoff');
   if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/profile')return Response.json({emailAddress:'owner@example.com'});
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='GET'){
@@ -70,10 +78,10 @@ function fixture(t:Context){
   throw new Error('Unexpected request '+method+' '+url.href);
  };
  const insert=(id:string,kind:string,data:unknown,at=NOW-60_000)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner',kind,JSON.stringify({...(data as Data),createdAt:at,updatedAt:at}),at,at);
- const connect=async()=>sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:NOW+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection'}));
+ const connect=async(options:{telegram?:boolean}={})=>{sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:NOW+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection',...(options.telegram?{telegramChatId:'7001',telegramUserId:'9001'}:{})}));if(options.telegram){sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('owner','owner');environment.TELEGRAM_BOT_TOKEN='12345:abcdefghijklmnopqrstuvwx';}};
  const modelCalls=()=>requests.filter(item=>item.url.hostname==='api.openai.com').length;
  const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
- return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount};
+ return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount,telegram};
 }
 const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
 const expectedDraft={kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London',description:'',location:''};
@@ -253,4 +261,57 @@ test('write-time guard: an overlap that appears before Approve & run fails the a
  assert.deepEqual((f.inserted[0] as Data).start,{dateTime:'2026-10-23T20:00:00.000Z',timeZone:'Europe/London'});
  const guardReads=f.requests.filter(item=>item.method==='GET'&&item.url.pathname.endsWith('/calendars/primary/events')&&item.url.searchParams.get('timeMin')==='2026-10-23T20:00:00.000Z');
  assert.ok(guardReads.length>=1,'the write-time read covers the edited interval, not the draft-time one');
+
+ // A guarded timed draft edited into an all-day event cannot be re-verified: fail closed, zero inserts, approval intact.
+ const fourth=await ask('owner','Book Saturday at 7pm as "Bede <> Kassandra", no location, no notes',false,undefined,friday.conversation.id);
+ const timed=await actions.get('owner',fourth.actionIds[0]);
+ const allDay=await actions.edit('owner',timed.id,timed.revision,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-24',end:'2026-10-25',timeZone:'Europe/London',description:'',location:'',allDay:true});
+ assert.ok((allDay as unknown as Data).availabilityCheck,'the guard stays attached through the edit');
+ const inspectedAllDay=await actions.inspect('owner',allDay.id,allDay.revision);
+ const approvedAllDay=await actions.approve('owner',allDay.id,inspectedAllDay.revision);
+ await assert.rejects(actions.execute('owner',allDay.id,approvedAllDay.revision),/cannot be re-verified\. Nothing was added/);
+ assert.equal((await actions.get('owner',allDay.id)).status,'approved','nothing was claimed or sent');
+ assert.equal(f.inserted.length,1,'no insert for the all-day edit of a guarded draft');
+});
+
+test('an unguarded all-day calendar action is unaffected by the availability guard',async t=>{
+ const f=fixture(t);await f.connect();
+ const actions=ownerActions();
+ f.insert('manual','conversation',{title:'Manual',messageCount:0});
+ const plain=await actions.create('owner',{kind:'calendar',calendarId:'primary',title:'Offsite',start:'2026-10-24',end:'2026-10-25',timeZone:'Europe/London',description:'',location:'',allDay:true},{conversationId:'manual',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
+ assert.equal((plain as unknown as Data).availabilityCheck,undefined);
+ const inspected=await actions.inspect('owner',plain.id,plain.revision);
+ const approved=await actions.approve('owner',plain.id,inspected.revision);
+ const done=await actions.execute('owner',plain.id,approved.revision);
+ assert.equal(done.status,'succeeded');assert.equal(f.inserted.length,1);
+ assert.deepEqual((f.inserted[0] as Data).start,{date:'2026-10-24'});
+});
+
+test('Telegram review path: message → draft with Approve & run → one tap runs once with verified read-back; a repeated tap never inserts again',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});
+ const {handleUpdate}=await import('../lib/oron/telegram.ts');
+ const message=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+ await handleUpdate(message(1,'Am I free for dinner Friday at 7pm?'));
+ assert.match(f.telegram.sent.at(-1)!.text,/^Yes, Fri 23 Oct 7 pm–8:30 pm is free on your calendar\./);
+ assert.doesNotMatch(f.telegram.sent.at(-1)!.text,/\bSources\b/);
+ await handleUpdate(message(2,BOOK_IT));
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0,'nothing is written before the tap');
+ const reply=f.telegram.sent.find(item=>item.text.startsWith('Drafted “Bede <> Kassandra”'));
+ assert.ok(reply);assert.doesNotMatch(reply.text,/\bSources\b/);
+ const review=f.telegram.sent.find(item=>item.text.startsWith('Review Calendar event'));
+ assert.ok(review,'the exact payload is shown for review in Telegram');
+ assert.match(review.text,/Title: Bede <> Kassandra\nCalendar ID: primary\nWhen: 2026-10-23T18:00:00\.000Z – 2026-10-23T19:30:00\.000Z \(Europe\/London\)\n\nVerified account: owner@example\.com/);
+ assert.doesNotMatch(review.text,/Location:|Description:/);
+ assert.deepEqual(f.telegram.buttons.map(button=>[button.message_id,button.label]),[[review.message_id,'Approve & run']]);
+ const tap=(update_id:number)=>({update_id,callback_query:{id:'cb-'+update_id,data:f.telegram.buttons[0].callback_data,from:{id:9001,is_bot:false},message:{message_id:review.message_id,chat:{id:7001,type:'private'}}}});
+ await handleUpdate(tap(3));
+ assert.equal(f.inserted.length,1,'the tap executes exactly once');
+ assert.equal(f.telegram.answers.at(-1),'Running once…');
+ assert.match(f.telegram.sent.at(-1)!.text,/^Verified calendar event\ncalendar ID: a[a-v0-9]{40}\nCalendar event created and verified\./);
+ const [action]=await ownerActions().list('owner');
+ assert.equal(action.status,'succeeded');assert.equal(action.receipt?.verified,true);
+ await handleUpdate(tap(4));
+ assert.equal(f.inserted.length,1,'a repeated tap never inserts again');
+ assert.match(f.telegram.answers.at(-1)!,/no longer available|already used|expired or changed/);
+ assert.equal(f.modelCalls(),0);
 });

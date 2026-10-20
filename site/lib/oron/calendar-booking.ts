@@ -136,18 +136,22 @@ function mergeOptional(previous:Optional,latest:Optional):Optional{
  const omitted=[...new Set([...previous.omitted.filter(field=>!(field==='location'?latest.location:latest.description)),...latest.omitted])];
  return {location:omitted.includes('location')?null:latest.location??previous.location,description:omitted.includes('description')?null:latest.description??previous.description,omitted};
 }
-function parseClock(text:string,evening:boolean):string|{ambiguous:string}|null{
+const INVALID_CLOCK=/\b(?:at\s+)?(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm))\b|\bat\s+(\d{1,2}(?:[:.]\d{2})?)\b/i;
+function parseClock(text:string,evening:boolean):string|{ambiguous:string}|{invalid:string}|null{
  const outside=unquoted(text);
  const fixed=parseFixedStart(outside,evening);
  if(fixed)return fixed;
  const bare=BARE_TIME.exec(outside);
- if(!bare)return null;
- return clockValue(bare[1]||bare[3]||bare[5],(bare[2]||bare[4])?.toLowerCase(),evening);
+ const value=bare?clockValue(bare[1]||bare[3]||bare[5],(bare[2]||bare[4])?.toLowerCase(),evening):null;
+ if(value)return value;
+ // A clock was written but is not a real time ("at 25 pm"): ask, never fall back to another slot.
+ const written=INVALID_CLOCK.exec(outside);
+ return written?{invalid:(written[1]||written[2]).trim()}:null;
 }
 const localDate=(slot:BookingSlot)=>localDateTime(slot.start,slot.timeZone).date;
 function sameDay(slot:BookingSlot,startDate:string,endDate:string){const date=localDate(slot);return date>=startDate&&date<=endDate;}
 
-type Selection={slot:BookingSlot}|{ambiguous:BookingSlot[]}|{clarify:'time';date:string}|{clarify:'date'}|{clarify:'meridiem';token:string}|{clarify:'invalidDate';token:string}|{past:BookingSlot}|null;
+type Selection={slot:BookingSlot}|{ambiguous:BookingSlot[]}|{clarify:'time';date:string}|{clarify:'date'}|{clarify:'meridiem';token:string}|{clarify:'invalidDate';token:string}|{clarify:'invalidClock';token:string}|{past:BookingSlot}|null;
 /**
  * Pick exactly one interval. An explicit date or clock is resolved (or questioned)
  * first and is never overridden by an ordinal, a reference or a lone option.
@@ -159,7 +163,7 @@ function selectSlot(text:string,options:BookingSlot[],kind:AvailabilityKind,dura
  const scope=parseScope(outside,today);
  if(scope&&'invalid' in scope){const at=outside.toLowerCase().indexOf(scope.invalid);return {clarify:'invalidDate',token:at>=0?outside.slice(at,at+scope.invalid.length):scope.invalid};}
  const clock=parseClock(outside,evening);
- if(clock&&typeof clock==='object')return {clarify:'meridiem',token:clock.ambiguous};
+ if(clock&&typeof clock==='object')return 'invalid' in clock?{clarify:'invalidClock',token:clock.invalid}:{clarify:'meridiem',token:clock.ambiguous};
  const calendarId=options[0]?.calendarId||'primary';
  const dated=scope?options.filter(slot=>sameDay(slot,scope.startDate,scope.endDate)):options;
  const explicit=(date:string,time:string):Selection=>{const start=zonedTimeToUtc(date,time,timeZone);const slot:BookingSlot={start,end:start+durationMinutes*60_000,timeZone,calendarId,kind,from:'explicit',durationMinutes};return start<now?{past:slot}:{slot};};
@@ -213,6 +217,7 @@ function selectionQuestion(selection:Exclude<Selection,{slot:BookingSlot}|null>,
  if(selection.clarify==='time')return {kind:'clarify',question:`What time on ${shortDate(selection.date)}?`,pending:{...base,missing:'time'}};
  if(selection.clarify==='meridiem')return {kind:'clarify',question:`Is ${selection.token} in the morning or the evening (am or pm)?`,pending:{...base,missing:'time',token:selection.token}};
  if(selection.clarify==='invalidDate')return {kind:'clarify',question:`“${selection.token}” isn’t a real date. Which date should I book?`,pending:{...base,missing:'time',token:selection.token}};
+ if(selection.clarify==='invalidClock')return {kind:'clarify',question:`“${selection.token}” isn’t a valid time. What time should I book (for example 7pm or 19:30)?`,pending:{...base,missing:'time',token:selection.token}};
  if(hadOptions&&!base.options.length)return {kind:'clarify',question:'That time has already passed. Which day and time should I book instead?',pending:{...base,missing:'time'}};
  return {kind:'clarify',question:`Which day and time${kind==='general'?'':` for the ${kind}`}?`,pending:{...base,missing:'time'}};
 }

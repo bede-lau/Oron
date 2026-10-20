@@ -54,7 +54,9 @@ async function credentials(owner:string,payload:ActionPayload,approved:ActionCon
 
 /** Write-time guard for availability-backed bookings only: the current exact interval must still be free. */
 async function recheckAvailability(owner:string,payload:ActionPayload,check:AvailabilityCheck){
- if(payload.kind!=='calendar'||payload.allDay===true)return {status:'free' as const};
+ if(payload.kind!=='calendar')return {status:'free' as const};
+ // A guarded timed draft edited into an all-day event has no exact interval to re-check: fail closed.
+ if(payload.allDay===true)return {status:'unavailable' as const,detail:'This draft was checked as a timed slot but is now all-day, so its free time cannot be re-verified. Nothing was added; prepare a fresh draft for the all-day event.'};
  const start=Date.parse(payload.start),end=Date.parse(payload.end);
  if(!Number.isFinite(start)||!Number.isFinite(end))return {status:'unavailable' as const,detail:'The event times could not be re-checked, so nothing was added.'};
  const read=await readCalendarBusy(owner,[...new Set([payload.calendarId,...check.calendars])],start,end,payload.timeZone);
