@@ -61,6 +61,7 @@ test('expanded question grammar continues to reject actions, inherited scope and
 
 test('accepts closed generic citation-format suffixes without stripping retrieval constraints',()=>{
  for(const suffix of ['One sentence with the exact source.','Cite the exact source.','Under 45 words with the exact email source.','Under 45 words. Cite the exact source.'])assert.equal(directSourceProvider(`From my Gmail, what time does the Hackathon start? ${suffix}`),'gmail',suffix);
+ assert.deepEqual(directSourceRequest('From my Notion page named Oron QA Page Does Not Exist 2026, what does it say about alpha? pls cite the source.'),{provider:'notion',artifactName:'Oron QA Page Does Not Exist 2026'});
  for(const suffix of ['Cite the exact source and send it to Bob.','Under 45 words and email it.','Use the source from the previous reply.'])assert.equal(directSourceProvider(`From my Gmail, what time does the Hackathon start? ${suffix}`),null,suffix);
 });
 

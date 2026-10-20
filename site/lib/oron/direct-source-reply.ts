@@ -10,7 +10,7 @@ export type DirectSourceOptions={tier:'fast'|'standard'|'reasoning';web:boolean;
 export function stripDirectAnswerFormat(message:string){
  let current=message.trim();
  for(let i=0;i<3;i++){
-  const next=current.replace(/(?<=[.?!])\s+(?:(?:one sentence|under\s+\d{1,3}\s+words)(?:\s+with\s+the\s+exact\s+(?:(?:page|document|email)\s+)?source(?:\s+(?:please|pls))?)?|cite\s+the\s+exact\s+(?:(?:page|document|email)\s+)?source(?:\s+(?:please|pls))?|(?:with\s+)?(?:the\s+)?exact\s+(?:(?:page|document|email)\s+)?source\s+(?:please|pls))[.!]?\s*$/i,'');
+  const next=current.replace(/(?<=[.?!])\s+(?:(?:one sentence|under\s+\d{1,3}\s+words)(?:\s+with\s+the\s+exact\s+(?:(?:page|document|email)\s+)?source(?:\s+(?:please|pls))?)?|cite\s+the\s+exact\s+(?:(?:page|document|email)\s+)?source(?:\s+(?:please|pls))?|(?:(?:please|pls)\s+)?cite\s+(?:the\s+)?(?:exact\s+)?(?:(?:page|document|email)\s+)?source(?:\s+(?:please|pls))?|(?:with\s+)?(?:the\s+)?exact\s+(?:(?:page|document|email)\s+)?source\s+(?:please|pls))[.!]?\s*$/i,'');
   if(next===current)break;
   current=next;
  }
@@ -33,7 +33,7 @@ export function directSourceRequest(message:string):{provider:DirectSourceProvid
  const provider:DirectSourceProvider=value==='gmail'?'gmail':value==='notion'?'notion':'drive';
  const kind=match[2]?.toLowerCase();
  if(kind&&(provider==='gmail'||(provider==='notion'&&kind!=='page')||(provider==='drive'&&!['file','doc','document'].includes(kind))))return null;
- const name=match[3]?.trim()||'';
+ const name=match[3]?.trim().replace(/^named\s+/i,'')||'';
  if(kind&&(!name||/https?:|[{}]|\b(?:this|that|previous|prior|earlier|same|gmail|notion|drive|ignore|disregard)\b/i.test(name)))return null;
  let question=match[4].trim();
  // Only ordinary answer-format instructions may follow the factual question.
