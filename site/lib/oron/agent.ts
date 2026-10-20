@@ -1,4 +1,4 @@
-import {list,get,runtime,db,type Data} from './store';
+import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
 import {normalizeAssistantReply,ASSISTANT_REPLY_LIMITS as replyLimits,type AssistantReply} from './format';
 import {HttpError} from './auth';
@@ -29,6 +29,9 @@ import {actionHash,normalizeAction} from './actions-store';
 import {prepareActionProposal,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
+import {answerAvailability,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability} from './calendar-availability';
+import {validTimeZone} from './schedule-time';
+import type {GoogleConnectionGuard} from './conversations';
 import {actionIntentFor,findActionContinuation,isActionDetailAnswer} from './action-continuation';
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
 import {resolveDirectSourceEvidence} from './direct-source-identity';
@@ -67,9 +70,18 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,16));
  const priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
  const continuation=findActionContinuation(priorTurns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt})),message);
+ // Read-only availability questions are answered deterministically from a fresh
+ // calendar read, before any classifier or synthesis model call. Explicit source
+ // scopes and uploads keep the ordinary path; follow-ups inherit the saved intent.
+ const availabilityCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(looksLikeAvailabilityRequest(message)||priorAvailabilityIntent(priorTurns)!==null||priorPendingAvailability(priorTurns)!==null);
+ const ownerSettings=availabilityCandidate?await settings(owner):null;
+ const ownerZone=validTimeZone(ownerSettings?.timeZone)?ownerSettings!.timeZone as string:'Europe/London';
+ const availabilityParse=availabilityCandidate?parseAvailabilityRequest(message,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
+ const availabilityClarification=isAvailabilityClarification(availabilityParse)?availabilityParse:null;
+ const availability=availabilityParse&&!isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  const actionModel=runtime().OPENAI_MODEL_FAST||'gpt-6-luna';
  const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(message.trim());
- const knownReadOnly=!continuation&&!requestsSupportedAction(message)&&(pureAcknowledgement||directSourceRequest(message)!==null);
+ const knownReadOnly=!continuation&&!requestsSupportedAction(message)&&(pureAcknowledgement||directSourceRequest(message)!==null||availabilityParse!==null);
  const intent=knownReadOnly?{intent:'none' as const,kind:null}:await latency.measure('action_intent',()=>classifyActionTurn(message,priorTurns,actionModel));
  const humanAction=intent.intent==='prepare'&&!(continuation?.kind==='clarification'&&isActionDetailAnswer(message))&&(requestsSupportedAction(message)||continuation?.kind!=='clarification');
  const activeContinuation=humanAction?null:continuation;
@@ -90,6 +102,39 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   completed=true;
   return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
  };
+ if(availabilityClarification&&intent.intent==='none'){
+  // One stated detail is unusable (impossible date, am/pm): ask, with no calendar or model call.
+  const reply:AssistantReply={summary:availabilityClarification.clarification,sections:[],sources:[],followUp:null};
+  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_availability_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+  const completion={status:'needs_input' as const,checks:[{id:'calendar_availability_read',status:'missing' as const,detail:'The requested date or time needs clarification before the calendar is read.'}],limitations:[availabilityClarification.clarification]};
+  // The pending parameters and original request are saved so a one-word answer completes them.
+  const saved=await chats.append(owner,conversation.id,message,reply,{availability:availabilityClarification.pending,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
+  if(!saved)throw new HttpError(409,'This conversation changed. Reload it before continuing.');
+  completed=true;
+  return {reply,...saved,actionIds:[],model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+ }
+ if(availability&&intent.intent==='none'){
+  reportStage(options.onStage,enteredStages,'gather_context');
+  // Only `primary` and explicitly connected calendar IDs are read: the granted scope
+  // may not include calendarList, so no calendar discovery call is made.
+  const calendarSources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
+  const calendarIds=['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')];
+  let connectionGuard:GoogleConnectionGuard|undefined;
+  const answer=await latency.measure('document_retrieval',()=>answerAvailability(owner,availability,{calendarIds,onConnectionGuard:guard=>{connectionGuard=guard;}}));
+  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_availability',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
+  // The fenced append re-checks the turn, forget tombstones and the same Google
+  // connection identity the read used, in one statement.
+  // Lineage: the calendar sources whose IDs were read (exact revisions, so a refresh or
+  // revocation during the read fails the append) and, for a follow-up, the answered turn
+  // whose saved intent it inherited.
+  const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
+  const priorIntentTurn=availability.followUp?[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&(turn as Data).availability):undefined;
+  const contextMessageRefs=priorIntentTurn?[{id:priorIntentTurn.id,conversationId:conversation.id}]:[];
+  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,answer.reply,{availability:answer.availability,model:route.model,web:false,sourceIds:calendarSourceRevisions.map(ref=>ref.id),sourceRevisions:calendarSourceRevisions,memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs,completion:answer.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],connectionGuard,options.turn));
+  if(!saved)throw new HttpError(409,'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
+  completed=true;
+  return {reply:answer.reply,...saved,actionIds:[],model:route.model,route,completion:answer.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+ }
  if(intent.intent==='capabilities'&&liveActionCapabilities)return await saveControlReply(liveCapabilityReply(liveActionCapabilities));
  if(intent.intent==='status'||intent.intent==='cancel'){
   const mentioned=[...priorTurns].reverse().flatMap(turn=>(turn as Data).actionIds||[]).find(id=>recentActions.some(action=>action.id===id));
