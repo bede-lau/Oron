@@ -314,4 +314,8 @@ test('Telegram review path: message → draft with Approve & run → one tap run
  assert.equal(f.inserted.length,1,'a repeated tap never inserts again');
  assert.match(f.telegram.answers.at(-1)!,/no longer available|already used|expired or changed/);
  assert.equal(f.modelCalls(),0);
+ const beforeStatus=f.telegram.sent.length;
+ await handleUpdate(message(5,'Have you added the Bede <> Kassandra dinner to my calendar?'));
+ assert.deepEqual(f.telegram.sent.slice(beforeStatus).map(item=>item.text),['Ok booked'],'a completed action gets one short reply without a redundant review message');
+ assert.equal(f.inserted.length,1,'asking for status never books it again');
 });
