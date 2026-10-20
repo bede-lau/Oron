@@ -183,7 +183,7 @@ export default function OronInboxPanel({ telegramLinked }: { telegramLinked: boo
           </section>
           {/* Direct owner-auth fetch avoids public optimizer caching for private message images. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          {draft.imageKey && <img className="inbox-draft-image" src={`/api/inbox/${encodeURIComponent(draft.id)}/image`} alt={`Incoming image from ${recipient}`} loading="lazy" />}
+          {draft.imageKey && ["queued", "generating", "draft", "approved"].includes(draft.status) && draft.createdAt > clock - 24 * 60 * 60_000 && <img className="inbox-draft-image" src={`/api/inbox/${encodeURIComponent(draft.id)}/image`} alt={`Incoming image from ${recipient}`} loading="lazy" />}
           {draft.needsInput && <p className="inbox-needs-input" role="status"><strong>Needs your input</strong><span>{draft.needsInput}</span></p>}
           {editable ? <Field>
             <FieldLabel htmlFor={labelId}>Suggested reply</FieldLabel>
