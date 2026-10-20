@@ -368,7 +368,65 @@ test('service requests use fixed HTTPS origin, bearer auth and reject redirects'
   assert.match(args[0], /^https:\/\/oron\.chatgpt\.site\/api\/service\/inbox\/connect$/);
   assert.equal(args[1].redirect, 'error');
   assert.equal(args[1].headers['OAI-Sites-Authorization'], 'Bearer secret');
+  assert.ok(args[1].signal instanceof AbortSignal);
   await assert.rejects(serviceRequest({ origin: 'https://oron.chatgpt.site', token: 'secret', endpoint: 'outbox', body: {}, fetchImpl: async () => { throw new TypeError('redirect blocked'); } }), /redirect blocked/);
+});
+
+test('service request passes a 45-second abort signal and propagates its timeout without waiting', async () => {
+  const controller = new AbortController();
+  const timeoutError = new DOMException('request deadline expired', 'TimeoutError');
+  let timeoutMs; let receivedSignal;
+  const pending = serviceRequest({
+    origin: 'https://oron.chatgpt.site', token: 'secret', endpoint: 'events', body: {},
+    timeoutSignal: milliseconds => { timeoutMs = milliseconds; return controller.signal; },
+    fetchImpl: async (_url, options) => {
+      receivedSignal = options.signal;
+      return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+    },
+  });
+  assert.equal(timeoutMs, 45_000);
+  assert.equal(receivedSignal, controller.signal);
+  controller.abort(timeoutError);
+  await assert.rejects(pending, error => error === timeoutError);
+});
+
+test('a timed-out service request leaves the durable event queued for retry and never sends', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wa-service-timeout-'));
+  const spool = new LocalSpool(root); const calls = []; let eventAttempts = 0; let sends = 0;
+  const timeoutError = new DOMException('request deadline expired', 'TimeoutError');
+  try {
+    await spool.init();
+    const runtime = new BridgeRuntime({
+      spool,
+      request: async (endpoint, body) => {
+        calls.push(endpoint);
+        if (endpoint === 'events') {
+          const attempt = ++eventAttempts;
+          let controller;
+          return serviceRequest({
+            origin: 'https://oron.chatgpt.site', token: 'secret', endpoint, body,
+            timeoutSignal: () => { controller = new AbortController(); return controller.signal; },
+            fetchImpl: async (_url, options) => {
+              if (attempt === 1) { controller.abort(timeoutError); throw options.signal.reason; }
+              return { ok: true, status: 200, json: async () => ({ accepted: true }) };
+            },
+          });
+        }
+        if (endpoint === 'outbox') return { delivery: null };
+        return {};
+      },
+      sendMessage: async () => { sends++; },
+    });
+    runtime.setIdentity(accountId); runtime.generation = 7;
+    await assert.rejects(runtime.onUpsert('notify', [msg({ conversation: 'retry after timeout' })]), error => error === timeoutError);
+    assert.equal((await spool.list('queue-')).length, 1);
+    assert.deepEqual(calls, ['events']);
+    assert.equal(sends, 0);
+    await runtime.pump();
+    assert.equal((await spool.list('queue-')).length, 0);
+    assert.deepEqual(calls, ['events', 'events', 'outbox']);
+    assert.equal(sends, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('delivery identity and target validation rejects non-private, mismatched and self targets', () => {

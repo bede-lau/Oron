@@ -5,12 +5,12 @@ The feature was rebased onto canonical Oron source `f1a02256c0bf318fc39820d25665
 ## Automated verification
 
 - Combined backend: **907/907** passed.
-- Inbox workflow plus companion suites: **94/94** passed (overlaps backend coverage).
+- Inbox workflow plus companion suites: **96/96** passed (overlaps backend coverage).
 - TypeScript: passed.
 - Scoped ESLint: passed across the 23 changed TypeScript, TSX and JavaScript modules/tests.
 - The earlier production build passed; final canonical packaging is required before publication. Whole-repository lint has unrelated existing errors and is not represented as a clean result.
 
-Coverage includes owner and private-chat isolation, group/self/history rejection, input/media bounds, replay dedupe, source/privacy/session revocation, evidence hashes, fresh calendar checks, exact revisions, edit/reject/approve, CAS races, uncertain sends, durable acknowledgement recovery, retention/image cleanup and bridge invalidations. The real bridge/API/store/Telegram-review path is covered with provider mocks.
+Coverage includes owner and private-chat isolation, group/self/history rejection, input/media bounds, replay dedupe, source/privacy/session revocation, evidence hashes, fresh calendar checks, exact revisions, edit/reject/approve, CAS races, uncertain sends, durable acknowledgement recovery, retention/image cleanup and bridge invalidations. The final companion check adds a 45-second Site request deadline, abort propagation and durable retry without a repeated provider send. The real bridge/API/store/Telegram-review path is covered with provider mocks.
 
 Devin Cloud Ultra supplied the macOS Keychain runner on isolated GitHub commit `aa260f61a23a49f1f02a5b25ec0493ceef254b53`; its eight injected-process tests passed independently. No Cursor was used.
 
