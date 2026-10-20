@@ -1,0 +1,31 @@
+# Dinner scheduling handoff — 2026-10-20
+
+Baseline: live Sites version 88, native source `d410e486903b788da37b4065fce7ef5c30974db1`, GitHub snapshot `0ccdc57407e8115cfe04e7987a6018e797e4aaf5`.
+
+## Observed failure
+
+Telegram correctly checked a free dinner interval, then lost it when the owner asked to book that slot under a quoted title with no location. The next explicit refusal of optional details received the same generic clarification. Availability metadata was saved, but action preparation supplied only prior human turns to its planner. The selected interval did not cross the boundary into the action draft. A persona change alone cannot repair that state handoff.
+
+## Required behavior
+
+- Preserve the selected exact interval, timezone, calendar, source/connection identity and contributing message lineage as structured state.
+- Use the owner's title; leave explicitly omitted location and notes empty. Never infer guest addresses from names in a title.
+- Ask one specific question only for a genuinely missing or ambiguous required detail.
+- Recheck the interval before preparing the draft and before committing an availability-backed booking. A conflict or incomplete read must stop creation.
+- Present one reviewable draft. No event write before the owner's explicit approval; no duplicate write on replay.
+- Verify the created provider record against the approved payload before reporting success.
+- Keep the voice friendly and direct in both model instructions and deterministic replies.
+
+## Verification and release
+
+Devin Cloud Ultra implemented the handoff, optional-field state, friendlier prompt/reply text and approval-time availability guard on isolated branch `devin/1792521859-dinner-handoff`, frozen at `ab1fff3a0e5f312aca99e375862db13c2b214e2c`. Root integrated its reviewed increments into canonical Desktop source. Cheaper subagents independently reviewed the behavior and source evidence; a bounded cheaper executor closed two additional negated/informational-intent routing cases after the Cloud freeze.
+
+The first independent parser probe reproduced six failures in the WIP. Rechecks guided corrections for changed/invalid date/time, duration, quoted authority and explicit omission of prior values. The final independent probe passed **8/8**; the complete canonical backend suite passed **841/841**, followed by a clean TypeScript check. All local test runs blocked external network calls, and heavy checks ran serially through the shared memory/CPU gate. Logs are retained in the private evidence directory.
+
+Tests exercise the actual chat handler and Telegram `handleUpdate` path, including draft creation without writes, a human-style approval callback, exact provider insert/readback, replay, cancellation, a new overlap before execution, edited intervals and a guarded draft changed to all-day. The latter fails closed; unguarded all-day actions retain existing behavior. No live approval or Calendar write was simulated as owner consent.
+
+The production build passed. The exact source was committed and pushed as native Sites source `d4611a9f1d8c2b94ee0dbcd7220423055670823e`; saved version **89** contains that source and its matching build archive. Owner-private audience and existing runtime credentials/settings were preserved. Deployment completion and live verification are recorded below after the corresponding checks.
+
+The live test uses the owner's confirmed Friday interval and title; exact private details and screenshots stay in the ignored `outputs/dinner-flow-2026-10-20/` evidence directory. The owner will approve the real event personally in Telegram.
+
+Related primary-source research, including its independent corrections, is in [Agent conversation patterns](2026-10-20-agent-conversation-patterns.md). Existing approval, receipt verification and durable turn fencing are retained rather than replaced by another framework.
