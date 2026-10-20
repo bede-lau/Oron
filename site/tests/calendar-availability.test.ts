@@ -225,3 +225,23 @@ test('compound durations are summed, late exact starts are read through their en
   assert.equal(inherited.fixedStart,'19:00');assert.deepEqual(inherited.scope,{label:'tomorrow',startDate:'2026-10-21',endDate:'2026-10-21'});
   assert.equal(parsed('What about tomorrow evening instead?',{...london,priorTurns:[prior]}).fixedStart,null);
 });
+
+test('a one-word answer completes the pending clarification and is parsed as the original request',()=>{
+  const invalid=parseAvailabilityRequest('Any free dinner time on 31 February?',london);
+  assert.ok(isAvailabilityClarification(invalid));
+  const pendingDate={role:'assistant',availability:invalid.pending};
+  const friday=parsed('Friday',{...london,priorTurns:[{role:'user'},pendingDate]});
+  assert.equal(friday.kind,'dinner');assert.deepEqual(friday.scope,{label:'on Fri 23 Oct',startDate:'2026-10-23',endDate:'2026-10-23'});
+  assert.deepEqual(parsed('on 3 November please?',{...london,priorTurns:[pendingDate]}).scope,{label:'on Tue 3 Nov',startDate:'2026-11-03',endDate:'2026-11-03'});
+  assert.equal(parseAvailabilityRequest('Thanks',{...london,priorTurns:[pendingDate]}),null);
+  assert.equal(parseAvailabilityRequest('Book Friday',{...london,priorTurns:[pendingDate]}),null);
+  const ambiguous=parseAvailabilityRequest('Am I free for a call Friday at 7?',london);
+  assert.ok(isAvailabilityClarification(ambiguous));
+  const pm=parsed('pm',{...london,priorTurns:[{role:'assistant',availability:ambiguous.pending}]});
+  assert.equal(pm.fixedStart,'19:00');assert.equal(pm.kind,'meeting');assert.equal(pm.scope.startDate,'2026-10-23');
+  assert.equal(parsed('in the morning',{...london,priorTurns:[{role:'assistant',availability:ambiguous.pending}]}).fixedStart,'07:00');
+  assert.equal(parseAvailabilityRequest('Friday',{...london,priorTurns:[{role:'assistant',availability:ambiguous.pending}]}),null,'a weekday does not answer am/pm');
+  const noDay=parseAvailabilityRequest('Am I free for dinner at 7pm?',london);
+  assert.ok(isAvailabilityClarification(noDay));
+  assert.deepEqual(parsed('tomorrow',{...london,priorTurns:[{role:'assistant',availability:noDay.pending}]}).scope,{label:'tomorrow',startDate:'2026-10-21',endDate:'2026-10-21'});
+});

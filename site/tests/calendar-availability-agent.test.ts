@@ -138,7 +138,30 @@ test('an impossible date gets a clarification with no calendar or model request'
  mock(url=>{throw new Error('Unexpected request '+url.href);});
  const result=await ask('owner','Any free dinner time on 31 February?');
  assert.equal(result.route.reason,'calendar_availability_clarification');
- assert.equal(result.reply.followUp,'“31 february” isn’t a real date. Which date should I check?');
+ assert.equal(result.reply.summary,'“31 february” isn’t a real date. Which date should I check?');assert.equal(result.reply.followUp,null);
  assert.equal(result.completion.status,'needs_input');
- assert.deepEqual(requests,[]);
+ assert.equal(requests.length,0);
+ // "Friday" completes the pending request: a fresh calendar read, still no model request.
+ mock(url=>{if(url.hostname==='www.googleapis.com')return page([]);throw new Error('Unexpected request '+url.href);});
+ const friday=await ask('owner','Friday',false,undefined,result.conversation.id);
+ assert.equal(friday.route.reason,'calendar_availability');
+ assert.match(friday.reply.summary,/dinner on Fri \d{1,2} \w{3}/);
+ assert.equal(requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events')).length,1);
+ assert.ok(!requests.some(url=>url.includes('api.openai.com')));
+ const fridayRead=new URL(requests.find(url=>url.includes('/calendar/v3/'))!);
+ assert.equal(new Date(fridayRead.searchParams.get('timeMax')!).getTime()-new Date(fridayRead.searchParams.get('timeMin')!).getTime(),86_400_000,'exactly one day read');
+});
+
+test('an ambiguous "at 7" asks am/pm and "pm" completes it as an exact evening check with zero model requests',async t=>{
+ const {sqlite,requests,mock}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000}));
+ mock(url=>{if(url.hostname==='www.googleapis.com')return page([]);throw new Error('Unexpected request '+url.href);});
+ const asked=await ask('owner','Am I free for a call Friday at 7?');
+ assert.equal(asked.reply.summary,'Is 7 in the morning or the evening (am or pm)?');
+ assert.equal(requests.length,0);
+ const answer=await ask('owner','pm',false,undefined,asked.conversation.id);
+ assert.equal(answer.route.reason,'calendar_availability');
+ assert.match(answer.reply.summary,/^Yes, Fri \d{1,2} \w{3}(?: \d{4})? 7 pm–8 pm is free on your calendar\./);
+ assert.equal((await get('owner','message',answer.id))!.availability.fixedStart,'19:00');
+ assert.ok(!requests.some(url=>url.includes('api.openai.com')));
 });

@@ -34,8 +34,35 @@ export type AvailabilityRequest={
   fixedStart:string|null;
 };
 /** The question is about availability but one stated detail is unusable; ask, do not guess. */
-export type AvailabilityClarification={clarification:string};
+/** Saved on the clarification turn so a one-word answer ("Friday", "pm") completes the original request. */
+export type PendingAvailability={pending:true;request:string;missing:'date'|'meridiem'|'range';token:string};
+export type AvailabilityClarification={clarification:string;pending:PendingAvailability};
 export function isAvailabilityClarification(value:unknown):value is AvailabilityClarification{return isRecord(value)&&typeof value.clarification==='string';}
+function readPending(value:unknown):PendingAvailability|null{
+  if(!isRecord(value)||value.pending!==true||typeof value.request!=='string'||typeof value.token!=='string'||!['date','meridiem','range'].includes(String(value.missing)))return null;
+  return {pending:true,request:value.request,missing:value.missing as PendingAvailability['missing'],token:value.token};
+}
+export function priorPendingAvailability(priorTurns:PriorTurn[]|undefined):PendingAvailability|null{
+  for(let index=(priorTurns?.length||0)-1;index>=0;index--){const turn=priorTurns![index];if(turn.role==='assistant')return readPending(turn.availability);}
+  return null;
+}
+/** Merge a short answer into the request that was waiting for it, or null when it does not answer it. */
+function replaceToken(request:string,token:string,replacement:string):string|null{
+  const index=request.toLowerCase().indexOf(token.toLowerCase());
+  return index<0?null:request.slice(0,index)+replacement+request.slice(index+token.length);
+}
+export function completePendingRequest(pending:PendingAvailability,answer:string):string|null{
+  const reply=answer.trim();
+  if(!reply||reply.length>40||/[\r\n]/.test(reply)||NOT_READ_ONLY.test(reply))return null;
+  if(pending.missing==='meridiem'){
+    const meridiem=/^(?:in\s+the\s+)?(?:(am|a\.m\.|morning)|(pm|p\.m\.|evening|night|afternoon))\.?$/i.exec(reply);
+    if(!meridiem)return null;
+    return replaceToken(pending.request,pending.token,pending.token+(meridiem[1]?'am':'pm'));
+  }
+  if(!SCOPE_WORD.test(reply)&&!(pending.missing==='range'&&/\d/.test(reply)))return null;
+  const stripped=reply.replace(/^(?:on|for|try|maybe|how about|what about)\s+/i,'').replace(/[.!?]+$/,'');
+  return replaceToken(pending.request,pending.token,stripped);
+}
 /** Saved on the assistant turn so a short follow-up can inherit the request. */
 export type AvailabilityIntent={kind:AvailabilityKind;durationMinutes:number;dayStart:string;dayEnd:string;scope:AvailabilityScope;calendars:string[];fixedStart?:string|null};
 export type BusyInterval={start:number;end:number;calendarId:string;allDay:boolean};
@@ -208,6 +235,12 @@ export function parseAvailabilityRequest(message:string,options:ParseOptions):Av
   if(NOT_READ_ONLY.test(text))return null;
   const timeZone=validTimeZone(options.timeZone)?options.timeZone:'Europe/London';
   const today=localDateTime(options.now,timeZone).date;
+  const pending=priorPendingAvailability(options.priorTurns);
+  if(pending&&!looksLikeAvailabilityRequest(text)){
+    // "Which date?" → "Friday": the original request is completed and parsed afresh.
+    const merged=pending.missing==='date'&&pending.token===pending.request?`${pending.request} ${text}`:completePendingRequest(pending,text);
+    if(merged&&merged!==pending.request)return parseAvailabilityRequest(merged,{now:options.now,timeZone});
+  }
   const prior=priorAvailabilityIntent(options.priorTurns);
   const standalone=looksLikeAvailabilityRequest(text);
   const explicitKind=parseKind(text);
@@ -219,14 +252,14 @@ export function parseAvailabilityRequest(message:string,options:ParseOptions):Av
   const defaults=KIND_DEFAULTS[kind];
   const duration=parseDuration(text);
   const parsedScope=parseScope(text,today);
-  if(parsedScope&&'invalid' in parsedScope)return {clarification:`“${parsedScope.invalid}” isn’t a real date. Which date should I check?`};
+  if(parsedScope&&'invalid' in parsedScope)return {clarification:`“${parsedScope.invalid}” isn’t a real date. Which date should I check?`,pending:{pending:true,request:text,missing:'date',token:parsedScope.invalid}};
   const ownFixed=parseFixedStart(text,evening);
-  if(ownFixed&&typeof ownFixed==='object')return {clarification:`Is ${ownFixed.ambiguous} in the morning or the evening (am or pm)?`};
+  if(ownFixed&&typeof ownFixed==='object')return {clarification:`Is ${ownFixed.ambiguous} in the morning or the evening (am or pm)?`,pending:{pending:true,request:text,missing:'meridiem',token:ownFixed.ambiguous}};
   // A follow-up that names no new time or window keeps the exact start it was asked about.
   const fixed:string|null=ownFixed??(followUp&&prior!.kind===kind&&prior!.fixedStart&&!parseWindow(text,evening)?prior!.fixedStart:null);
   const window=fixed?null:parseWindow(text,evening);
-  if(window&&'ambiguous' in window)return {clarification:`Is ${window.ambiguous} in the morning or the evening (am or pm)?`};
-  if(window&&'invalidRange' in window)return {clarification:`“${window.invalidRange}” isn’t a usable time range. Which start and end time should I check?`};
+  if(window&&'ambiguous' in window)return {clarification:`Is ${window.ambiguous} in the morning or the evening (am or pm)?`,pending:{pending:true,request:text,missing:'meridiem',token:window.ambiguous}};
+  if(window&&'invalidRange' in window)return {clarification:`“${window.invalidRange}” isn’t a usable time range. Which start and end time should I check?`,pending:{pending:true,request:text,missing:'range',token:window.invalidRange}};
   const durationMinutes=duration??(followUp&&prior!.kind===kind?prior!.durationMinutes:defaults.durationMinutes);
   const dayStart=window?.dayStart??(followUp&&prior!.kind===kind?prior!.dayStart:defaults.dayStart);
   const dayEnd=window?.dayEnd??(followUp&&prior!.kind===kind?prior!.dayEnd:defaults.dayEnd);
@@ -235,7 +268,7 @@ export function parseAvailabilityRequest(message:string,options:ParseOptions):Av
   let scope:AvailabilityScope|null=parsedScope;
   if(!scope){
     if(followUp)scope=prior!.scope;
-    else if(fixed)return {clarification:`Which day should I check at ${hourLabel(fixed)}?`};
+    else if(fixed)return {clarification:`Which day should I check at ${hourLabel(fixed)}?`,pending:{pending:true,request:text,missing:'date',token:text}};
     else {scope={label:'in the next 7 days',startDate:today,endDate:addLocalDays(today,6)};assumed.push('next 7 days');}
   }
   if(fixed&&scope.startDate!==scope.endDate)scope={...scope,endDate:scope.startDate};

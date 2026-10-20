@@ -29,7 +29,7 @@ import {actionHash,normalizeAction} from './actions-store';
 import {prepareActionProposal,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
-import {answerAvailability,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent} from './calendar-availability';
+import {answerAvailability,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability} from './calendar-availability';
 import {validTimeZone} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
 import {actionIntentFor,findActionContinuation,isActionDetailAnswer} from './action-continuation';
@@ -73,11 +73,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Read-only availability questions are answered deterministically from a fresh
  // calendar read, before any classifier or synthesis model call. Explicit source
  // scopes and uploads keep the ordinary path; follow-ups inherit the saved intent.
- const availabilityCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(looksLikeAvailabilityRequest(message)||priorAvailabilityIntent(priorTurns)!==null);
+ const availabilityCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(looksLikeAvailabilityRequest(message)||priorAvailabilityIntent(priorTurns)!==null||priorPendingAvailability(priorTurns)!==null);
  const ownerSettings=availabilityCandidate?await settings(owner):null;
  const ownerZone=validTimeZone(ownerSettings?.timeZone)?ownerSettings!.timeZone as string:'Europe/London';
  const availabilityParse=availabilityCandidate?parseAvailabilityRequest(message,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
- const availabilityClarification=isAvailabilityClarification(availabilityParse)?availabilityParse.clarification:null;
+ const availabilityClarification=isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  const availability=availabilityParse&&!isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  const actionModel=runtime().OPENAI_MODEL_FAST||'gpt-6-luna';
  const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(message.trim());
@@ -104,10 +104,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  };
  if(availabilityClarification&&intent.intent==='none'){
   // One stated detail is unusable (impossible date, am/pm): ask, with no calendar or model call.
-  const reply:AssistantReply={summary:'I need one detail before checking your calendar. Nothing was read or changed.',sections:[],sources:[],followUp:availabilityClarification};
+  const reply:AssistantReply={summary:availabilityClarification.clarification,sections:[],sources:[],followUp:null};
   const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_availability_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
-  const completion={status:'needs_input' as const,checks:[{id:'calendar_availability_read',status:'missing' as const,detail:'The requested date or time needs clarification before the calendar is read.'}],limitations:[availabilityClarification]};
-  const saved=await chats.append(owner,conversation.id,message,reply,{model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
+  const completion={status:'needs_input' as const,checks:[{id:'calendar_availability_read',status:'missing' as const,detail:'The requested date or time needs clarification before the calendar is read.'}],limitations:[availabilityClarification.clarification]};
+  // The pending parameters and original request are saved so a one-word answer completes them.
+  const saved=await chats.append(owner,conversation.id,message,reply,{availability:availabilityClarification.pending,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
   if(!saved)throw new HttpError(409,'This conversation changed. Reload it before continuing.');
   completed=true;
   return {reply,...saved,actionIds:[],model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
