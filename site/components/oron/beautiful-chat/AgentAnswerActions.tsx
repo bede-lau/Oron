@@ -1,4 +1,7 @@
 import { Copy, FilePenLine, Minimize2, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 
 export type AgentAnswerActionsProps = {
   onRefine: () => void;
@@ -10,25 +13,31 @@ export type AgentAnswerActionsProps = {
 /** SelectionActions' compact pill-bar shape with operations owned by the caller. */
 export function AgentAnswerActions({ onRefine, onShorten, onCopy, onCorrectMemory }: AgentAnswerActionsProps) {
   return (
-    <div className="agent-answer-actions" role="group" aria-label="Answer actions">
-      <div className="agent-answer-actions__bar">
-        <button className="agent-answer-actions__button" type="button" aria-label="Refine answer" title="Refine this text" onClick={onRefine}>
+    <ButtonGroup className="agent-answer-actions__bar" aria-label="Answer actions">
+      <Tooltip>
+        <TooltipTrigger render={<Button className="agent-answer-actions__button" variant="ghost" size="icon-sm" aria-label="Refine answer" onClick={onRefine} />}>
           <Sparkles aria-hidden="true" />
-          <span>Refine</span>
-        </button>
-        <button className="agent-answer-actions__button" type="button" aria-label="Shorten answer" title="Shorten this text" onClick={onShorten}>
+        </TooltipTrigger>
+        <TooltipPopup>Refine answer</TooltipPopup>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger render={<Button className="agent-answer-actions__button" variant="ghost" size="icon-sm" aria-label="Shorten answer" onClick={onShorten} />}>
           <Minimize2 aria-hidden="true" />
-          <span>Shorten</span>
-        </button>
-        <button className="agent-answer-actions__button" type="button" aria-label="Copy answer" title="Copy this text" onClick={onCopy}>
+        </TooltipTrigger>
+        <TooltipPopup>Shorten answer</TooltipPopup>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger render={<Button className="agent-answer-actions__button" variant="ghost" size="icon-sm" aria-label="Copy answer" onClick={onCopy} />}>
           <Copy aria-hidden="true" />
-          <span>Copy</span>
-        </button>
-        {onCorrectMemory && <button className="agent-answer-actions__button" type="button" aria-label="Suggest a memory correction" title="Propose a correction for review" onClick={onCorrectMemory}>
+        </TooltipTrigger>
+        <TooltipPopup>Copy answer</TooltipPopup>
+      </Tooltip>
+      {onCorrectMemory && <Tooltip>
+        <TooltipTrigger render={<Button className="agent-answer-actions__button" variant="ghost" size="icon-sm" aria-label="Suggest a memory correction" onClick={onCorrectMemory} />}>
           <FilePenLine aria-hidden="true" />
-          <span>Correct memory</span>
-        </button>}
-      </div>
-    </div>
+        </TooltipTrigger>
+        <TooltipPopup>Correct memory</TooltipPopup>
+      </Tooltip>}
+    </ButtonGroup>
   );
 }

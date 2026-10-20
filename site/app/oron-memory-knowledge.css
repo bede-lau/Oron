@@ -8,8 +8,18 @@
 .memory-knowledge-summary strong { color: var(--foreground); font-size: 22px; font-weight: 550; font-variant-numeric: tabular-nums; }
 .memory-knowledge-groups { display: grid; gap: 20px; }
 .memory-knowledge-group { min-width: 0; }
-.memory-knowledge-group h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin: 0 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 14px; font-weight: 550; }
-.memory-knowledge-group h3 span { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.memory-knowledge-group h3 { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 14px; font-weight: 550; }
+.memory-knowledge-group h3 > span:last-child { flex: none; color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.memory-knowledge-provider-title { display: inline-flex; min-width: 0; align-items: center; gap: 8px; }
+.provider-brand-mark { display: block; width: 17px; height: 17px; flex: none; color: var(--foreground); }
+.provider-brand-mark--gmail { color: #ea4335; }
+.provider-brand-mark--drive { color: #188038; }
+.provider-brand-mark--calendar { color: #4285f4; }
+.provider-brand-mark--notion { color: #191919; }
+.provider-brand-mark--github { color: #24292f; }
+.provider-brand-mark--obsidian { color: #7c3aed; }
+.provider-brand-mark--telegram { color: #229ed9; }
+.dark .provider-brand-mark--notion,.dark .provider-brand-mark--github { color: #f4f4f4; }
 .memory-knowledge-provider-note { margin: -2px 0 6px; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; }
 .memory-knowledge-group ul { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .memory-knowledge-group li { min-width: 0; padding: 10px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }

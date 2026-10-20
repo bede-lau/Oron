@@ -2,6 +2,7 @@
 
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ProviderBrandMark } from "@/components/oron/marks";
 import type { Navigate, Source } from "./oron-shared";
 import { indexedDocumentCount, sourceKnowledgeStatus, summarizeMemoryKnowledge } from "@/lib/oron/memory-knowledge";
 import "./oron-memory-knowledge.css";
@@ -38,7 +39,7 @@ export default function MemoryKnowledge({
         <div className="memory-knowledge-groups">
           {summary.groups.map((group) => (
             <section className="memory-knowledge-group" key={group.provider} aria-label={group.label}>
-              <h3>{group.label}<span>{group.sources.length} {group.sources.length === 1 ? "source" : "sources"}</span></h3>
+              <h3><span className="memory-knowledge-provider-title"><ProviderBrandMark provider={group.provider} /><span>{group.label}</span></span><span>{group.sources.length} {group.sources.length === 1 ? "source" : "sources"}</span></h3>
               {group.provider === "gmail" && <p className="memory-knowledge-provider-note">Imported Gmail is a saved sample; chat can search older mail on demand.</p>}
               <ul>
                 {group.sources.slice(0, 3).map((source) => {
