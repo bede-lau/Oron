@@ -122,7 +122,10 @@ test('reads every connected calendar completely with recurring expansion, bounde
   assert.deepEqual(answer.slots.map(slot=>slot.date),['2026-10-20','2026-10-21','2026-10-24','2026-10-25']);
   assert.equal(answer.completion.status,'evidence_ready');
   assert.deepEqual(answer.reply.sources,[{title:'Google Calendar (primary, team@group.calendar.google.com)',url:'https://calendar.google.com/calendar/u/0/r/week/2026/10/20'}]);
-  assert.deepEqual(answer.availability,{kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:request().scope,calendars:['primary','team@group.calendar.google.com'],fixedStart:null});
+  const {offered,checkedAt,...intent}=answer.availability;
+  assert.deepEqual(intent,{kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:request().scope,calendars:['primary','team@group.calendar.google.com'],fixedStart:null,timeZone:'Europe/London'});
+  // The offered intervals are persisted exactly (lead slot first) so a later booking selects, never guesses.
+  assert.equal(checkedAt,NOW);assert.deepEqual(offered,answer.slots.slice(0,3).map(slot=>({start:slot.start,end:slot.end})));
 });
 
 test('any error, truncation, unreadable event or connection change fails the whole read and the reply invents nothing',async()=>{
@@ -146,7 +149,7 @@ test('any error, truncation, unreadable event or connection change fails the who
     if(read.status==='unavailable')assert.match(read.reason,reason,name);
     const answer=describeAvailability(request(),read,NOW);
     assert.equal(answer.completion.status,'incomplete',name);assert.equal(answer.slots.length,0,name);assert.deepEqual(answer.reply.sources,[],name);
-    assert.match(answer.reply.summary,/^I couldn’t read your Google Calendar completely just now \(.+\), so I can’t confirm a free dinner time this week\. I haven’t suggested or added anything\.$/,name);
+    assert.match(answer.reply.summary,/^I couldn’t fully read your Google Calendar just now \(.+\), so I can’t confirm a free dinner time this week yet\. Nothing suggested or added\.$/,name);
     assert.doesNotMatch(answer.reply.summary,/\b(?:could work|tentative)\b/i,name);
   }
   const expired=await readCalendarBusy('owner',['primary'],window[0],window[1],'Europe/London',{token:async()=>{throw new Error('Reconnect Google to refresh access.');},fetcher:async()=>page([])});

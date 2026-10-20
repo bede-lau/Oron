@@ -1,0 +1,317 @@
+import type {Data} from '../lib/oron/store';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
+import {registerHooks} from 'node:module';
+
+/**
+ * Provider-free regression for the live failure of 20 Oct 2026: after a checked
+ * availability answer, "book that slot" must become exactly one Calendar draft
+ * for the verified interval through the real ask() pipeline, with zero model
+ * requests, blank optional fields, no guests and the Approve & run gate intact.
+ */
+const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32)),SITE_ORIGIN:'https://oron.example'};
+(globalThis as unknown as Data).__oronBookingEnv=environment;
+registerHooks({
+ resolve(specifier,context,next){
+  if(specifier==='cloudflare:workers')return {url:'oron-booking:env',shortCircuit:true};
+  if(specifier==='@/app/chatgpt-auth')return {url:'oron-booking:identity',shortCircuit:true};
+  if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);
+  return next(specifier,context);
+ },
+ load(url,context,next){
+  if(url==='oron-booking:env')return {format:'module',source:'export const env=globalThis.__oronBookingEnv;',shortCircuit:true};
+  if(url==='oron-booking:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};
+  return next(url,context);
+ }
+});
+const {ask}=await import('../lib/oron/agent.ts');
+const {seal,get}=await import('../lib/oron/store.ts');
+const {ownerActions}=await import('../lib/oron/actions.ts');
+const {renderTelegramReply}=await import('../lib/oron/format.ts');
+
+type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
+// Tuesday 20 Oct 2026 12:27 Europe/London (BST), the moment of the live report.
+const NOW=Date.UTC(2026,9,20,11,27);
+const THU_7PM='2026-10-22T18:00:00.000Z',FRI_7PM='2026-10-23T18:00:00.000Z';
+function fixture(t:Context){
+ t.mock.timers.enable({apis:['Date'],now:NOW});
+ const sqlite=new DatabaseSync(':memory:');
+ t.after(()=>sqlite.close());
+ sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)');
+ const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...bound)=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)??null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ environment.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sqlite.exec('COMMIT');return result;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
+ environment.BUCKET={put:async()=>undefined,get:async()=>null,delete:async()=>undefined,list:async()=>({objects:[],truncated:false})};
+ const original=globalThis.fetch;
+ const requests:{url:URL;method:string;body:unknown}[]=[];
+ t.after(()=>{globalThis.fetch=original;});
+ const busy:{start:string;end:string}[]=[];
+ const inserted:unknown[]=[];
+ const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[]};
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));const method=init?.method||'GET';
+  const body=typeof init?.body==='string'?JSON.parse(init.body):null;
+  requests.push({url,method,body});
+  if(url.hostname==='api.telegram.org'){
+   const method=url.pathname.split('/').pop();
+   if(method==='sendMessage'){const message_id=telegram.sent.length+1;telegram.sent.push({message_id,text:String(body.text)});return Response.json({ok:true,result:{message_id}});}
+   if(method==='editMessageReplyMarkup'){const button=body.reply_markup.inline_keyboard[0][0];telegram.buttons.push({message_id:Number(body.message_id),callback_data:String(button.callback_data),label:String(button.text)});return Response.json({ok:true,result:true});}
+   if(method==='answerCallbackQuery'){telegram.answers.push(String(body.text));return Response.json({ok:true,result:true});}
+   throw new Error('Unexpected Telegram method '+method);
+  }
+  if(url.hostname==='api.openai.com')throw new Error('The model must not be called for a checked booking handoff');
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/profile')return Response.json({emailAddress:'owner@example.com'});
+  if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='GET'){
+   const min=Date.parse(url.searchParams.get('timeMin')!),max=Date.parse(url.searchParams.get('timeMax')!);
+   return Response.json({items:busy.filter(item=>Date.parse(item.end)>min&&Date.parse(item.start)<max).map(item=>({id:'e-'+item.start,status:'confirmed',start:{dateTime:item.start},end:{dateTime:item.end}}))});
+  }
+  if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='POST'){
+   inserted.push(body);
+   return Response.json({id:body.id,htmlLink:'https://calendar.google.com/event?eid='+body.id,status:'confirmed',summary:body.summary,start:body.start,end:body.end,location:body.location??'',description:body.description??''});
+  }
+  if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events\/[a-v0-9]+$/.test(url.pathname)&&method==='GET'){
+   const id=url.pathname.split('/').pop();const body=inserted.find(item=>(item as Data).id===id) as Data|undefined;
+   if(!body)return new Response('{}',{status:404});
+   return Response.json({id,htmlLink:'https://calendar.google.com/event?eid='+id,status:'confirmed',summary:body.summary,start:body.start,end:body.end,location:body.location??'',description:body.description??''});
+  }
+  throw new Error('Unexpected request '+method+' '+url.href);
+ };
+ const insert=(id:string,kind:string,data:unknown,at=NOW-60_000)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner',kind,JSON.stringify({...(data as Data),createdAt:at,updatedAt:at}),at,at);
+ const connect=async(options:{telegram?:boolean}={})=>{sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:NOW+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection',...(options.telegram?{telegramChatId:'7001',telegramUserId:'9001'}:{})}));if(options.telegram){sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('owner','owner');environment.TELEGRAM_BOT_TOKEN='12345:abcdefghijklmnopqrstuvwx';}};
+ const modelCalls=()=>requests.filter(item=>item.url.hostname==='api.openai.com').length;
+ const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
+ return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount,telegram};
+}
+const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
+const expectedDraft={kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London',description:'',location:''};
+
+test('Thu busy → Fri free → "book that slot" yields one Fri 19:00–20:30 draft with blank optional fields, no guests and zero model requests',async t=>{
+ const f=fixture(t);await f.connect();
+ f.busy.push({start:THU_7PM,end:'2026-10-22T19:30:00.000Z'});
+ const thursday=await ask('owner','Am I free for dinner Thursday at 7pm?');
+ assert.match(thursday.reply.summary,/^No, Thu 22 Oct 7 pm–8:30 pm overlaps something on your calendar\./);
+ const friday=await ask('owner','How about friday',false,undefined,thursday.conversation.id);
+ assert.match(friday.reply.summary,/^Yes, Fri 23 Oct 7 pm–8:30 pm is free on your calendar\./);
+ const fridayMessage=await get('owner','message',friday.id);
+ assert.deepEqual(fridayMessage!.availability.offered,[{start:Date.parse(FRI_7PM),end:Date.parse(FRI_7PM)+90*60_000}]);
+
+ const booked=await ask('owner',BOOK_IT,false,undefined,thursday.conversation.id);
+ assert.equal(booked.model,'deterministic');assert.equal(booked.route.reason,'calendar_booking_handoff');
+ assert.equal(f.modelCalls(),0,'no model request');
+ assert.equal(booked.actionIds.length,1);assert.equal(f.actionCount(),1);
+ const action=await ownerActions().get('owner',booked.actionIds[0]);
+ assert.equal(action.status,'draft');
+ assert.deepEqual(action.payload,expectedDraft);
+ assert.ok(!('attendees' in action.payload)&&!('guests' in action.payload),'no guests are ever inferred');
+ assert.equal(action.conversationId,thursday.conversation.id);
+ assert.deepEqual((action as unknown as Data).contextMessageRefs,[{id:friday.id,conversationId:thursday.conversation.id}],'the checked availability turn is lineage');
+ assert.equal(booked.completion.status,'approval_required');
+ assert.equal(booked.reply.summary,'Drafted “Bede <> Kassandra” for Fri 23 Oct 7 pm–8:30 pm London time on your primary Google Calendar, no guests, location and notes left blank. Still free as of just now. Review it and hit Approve & run to add it. I’ll confirm once verified.');
+ assert.deepEqual((await get('owner','message',booked.id))!.booking.omitted,['location','description']);
+ assert.doesNotMatch(booked.reply.summary,/exact destination|Nothing has been changed externally|one detail/i);
+ const rendered=renderTelegramReply(booked.reply);
+ assert.doesNotMatch(rendered.text,/\bSources\b/);
+ assert.equal(f.inserted.length,0,'nothing is written before Approve & run');
+
+ // Declining the optional details again is acknowledged, never re-asked, and creates no second draft.
+ const declined=await ask('owner','No location no action details',false,undefined,thursday.conversation.id);
+ assert.equal(f.modelCalls(),0);
+ assert.match(declined.reply.summary,/location and notes stay blank/);
+ assert.deepEqual(declined.actionIds,booked.actionIds);assert.equal(f.actionCount(),1);
+ assert.doesNotMatch(declined.reply.summary,/\?/);
+});
+
+test('legacy v88 fixedStart metadata plus two generic needs_input replies still recover into the exact Friday draft',async t=>{
+ const f=fixture(t);await f.connect();
+ f.insert('conversation','conversation',{title:'Dinner',messageCount:6});
+ const legacyIntent={kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:{label:'on Fri 23 Oct',startDate:'2026-10-23',endDate:'2026-10-23'},calendars:['primary'],fixedStart:'19:00'};
+ const generic=JSON.stringify({summary:'I need one detail before preparing this action. Nothing has been changed externally.',followUp:'Please provide the exact destination and complete action details so I can prepare it for review.'});
+ let at=NOW-600_000;const step=()=>at+=10_000;
+ f.insert('u1','message',{conversationId:'conversation',role:'user',content:'Am I free for dinner Thursday at 7pm?'},step());
+ f.insert('a1','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'No, Thu 22 Oct 7 pm–8:30 pm overlaps something on your calendar.'}),availability:{...legacyIntent,scope:{label:'on Thu 22 Oct',startDate:'2026-10-22',endDate:'2026-10-22'}},completion:{status:'evidence_ready'}},step());
+ f.insert('u2','message',{conversationId:'conversation',role:'user',content:'How about friday'},step());
+ f.insert('a2','message',{conversationId:'conversation',role:'assistant',content:JSON.stringify({summary:'Yes, Fri 23 Oct 7 pm–8:30 pm is free on your calendar.'}),availability:legacyIntent,completion:{status:'evidence_ready'}},step());
+ f.insert('u3','message',{conversationId:'conversation',role:'user',content:BOOK_IT},step());
+ f.insert('a3','message',{conversationId:'conversation',role:'assistant',content:generic,actionIntent:{request:BOOK_IT,status:'needs_input'},completion:{status:'needs_input'}},step());
+ f.insert('u4','message',{conversationId:'conversation',role:'user',content:'No location no action details'},step());
+ f.insert('a4','message',{conversationId:'conversation',role:'assistant',content:generic,actionIntent:{request:BOOK_IT+'\nNo location no action details',status:'needs_input'},completion:{status:'needs_input'}},step());
+
+ const booked=await ask('owner',BOOK_IT,false,undefined,'conversation');
+ assert.equal(booked.route.reason,'calendar_booking_handoff');assert.equal(f.modelCalls(),0);
+ assert.equal(f.actionCount(),1);
+ const action=await ownerActions().get('owner',booked.actionIds[0]);
+ assert.deepEqual(action.payload,expectedDraft);
+ assert.deepEqual((action as unknown as Data).contextMessageRefs,[{id:'a2',conversationId:'conversation'}]);
+ assert.ok(f.requests.some(item=>item.method==='GET'&&item.url.pathname.endsWith('/calendars/primary/events')),'availability is re-read before drafting');
+});
+
+test('an overlap that appears after the check stops the draft truthfully and offers alternatives; choosing one drafts that exact interval',async t=>{
+ const f=fixture(t);await f.connect();
+ const friday=await ask('owner','Am I free for dinner Friday at 7pm?');
+ assert.match(friday.reply.summary,/^Yes, Fri 23 Oct 7 pm–8:30 pm is free/);
+ f.busy.push({start:'2026-10-23T18:30:00.000Z',end:'2026-10-23T19:00:00.000Z'});
+ const blocked=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0,'no draft for an interval that is no longer free');
+ assert.equal(blocked.reply.summary,'Hold on — Fri 23 Oct 7 pm–8:30 pm is taken now; something landed on your calendar since I checked, so I haven’t drafted anything. Free that day instead: 6 pm–7:30 pm, 8 pm–10 pm. Want one of those?');
+ assert.equal(blocked.completion.status,'needs_input');
+ const chosen=await ask('owner','the second one',false,undefined,friday.conversation.id);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);
+ const action=await ownerActions().get('owner',chosen.actionIds[0]);
+ assert.deepEqual(action.payload,{...expectedDraft,start:'2026-10-23T19:00:00.000Z',end:'2026-10-23T20:30:00.000Z'});
+});
+
+test('several offered slots ask one targeted choice; ordinal and weekday answers select exactly one',async t=>{
+ const f=fixture(t);await f.connect();
+ const week=await ask('owner','What\'s a free time I can slot a dinner this week');
+ assert.match(week.reply.summary,/^Tue 20 Oct 6 pm–10 pm is free for a 90-minute dinner this week\. Backups: Wed 21 Oct 6 pm–10 pm; Thu 22 Oct 6 pm–10 pm\./);
+ const asked=await ask('owner','Book that slot as "Team dinner"',false,undefined,week.conversation.id);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ assert.equal(asked.reply.summary,'Which one: Tue 20 Oct 6 pm–10 pm, or Wed 21 Oct 6 pm–10 pm, or Thu 22 Oct 6 pm–10 pm?');
+ const chosen=await ask('owner','Thursday',false,undefined,week.conversation.id);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);
+ const action=await ownerActions().get('owner',chosen.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');
+ assert.deepEqual([action.payload.title,action.payload.start,action.payload.end],['Team dinner','2026-10-22T17:00:00.000Z','2026-10-22T18:30:00.000Z']);
+});
+
+test('without availability context a clear "book dinner Friday 7" drafts with the stated 90-minute default, and a missing time asks only for timing',async t=>{
+ const f=fixture(t);await f.connect();
+ const drafted=await ask('owner','Book dinner Friday 7');
+ assert.equal(drafted.route.reason,'calendar_booking_handoff');assert.equal(f.modelCalls(),0);
+ const action=await ownerActions().get('owner',drafted.actionIds[0]);
+ assert.deepEqual(action.payload,{...expectedDraft,title:'Dinner'});
+ assert.match(drafted.reply.summary,/Assumed title “Dinner”, 90 min\./);
+ const vague=await ask('owner','Book a dinner',false,undefined,drafted.conversation.id);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);
+ assert.equal(vague.reply.summary,'Which day and time for the dinner?');
+});
+
+test('a failed re-read never becomes availability: no draft, honest reply, zero model requests',async t=>{
+ const f=fixture(t);await f.connect();
+ const friday=await ask('owner','Am I free for dinner Friday at 7pm?');
+ const original=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{const url=new URL(String(input));if(url.hostname==='www.googleapis.com'&&(init?.method||'GET')==='GET')return new Response('{}',{status:500});return original(input,init);};
+ const blocked=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
+ assert.equal(f.actionCount(),0);assert.equal(f.modelCalls(),0);
+ assert.match(blocked.reply.summary,/^I couldn’t re-check your calendar for Fri 23 Oct 7 pm–8:30 pm just now \(.+\), so I haven’t drafted anything\./);
+ assert.equal(blocked.completion.status,'incomplete');
+});
+
+test('approval executes exactly once with the approved payload and verified read-back; a repeated approval does not insert again',async t=>{
+ const f=fixture(t);await f.connect();
+ const friday=await ask('owner','Am I free for dinner Friday at 7pm?');
+ const booked=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
+ const actions=ownerActions();
+ const draft=await actions.get('owner',booked.actionIds[0]);
+ const inspected=await actions.inspect('owner',draft.id,draft.revision);
+ assert.equal(f.inserted.length,0,'inspection writes nothing');
+ const approved=await actions.approve('owner',draft.id,inspected.revision);
+ assert.equal(approved.status,'approved');assert.equal(f.inserted.length,0,'approval alone writes nothing');
+ const done=await actions.execute('owner',draft.id,approved.revision);
+ assert.equal(done.status,'succeeded');assert.equal(done.receipt?.verified,true);assert.match(String(done.receipt?.externalId),/^a[a-v0-9]{40}$/);
+ assert.equal(f.inserted.length,1);
+ const sent=f.inserted[0] as Data;
+ assert.equal(sent.summary,'Bede <> Kassandra');assert.deepEqual(sent.start,{dateTime:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London'});assert.deepEqual(sent.end,{dateTime:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London'});
+ assert.ok(!sent.attendees,'no guests');assert.ok(!sent.location,'blank location');assert.ok(!sent.description,'blank description');
+ await assert.rejects(actions.execute('owner',draft.id,approved.revision));
+ await assert.rejects(actions.approve('owner',draft.id,approved.revision));
+ assert.equal(f.inserted.length,1,'a repeated approval or execution never inserts again');
+ const readbacks=f.requests.filter(item=>item.method==='GET'&&/\/calendars\/primary\/events\/a[a-v0-9]{40}$/.test(item.url.pathname));
+ assert.equal(readbacks.length,1,'exactly one provider read-back of the created event');
+ assert.equal(readbacks[0].url.pathname.split('/').pop(),sent.id);
+});
+
+test('write-time guard: an overlap that appears before Approve & run fails the attempt with zero inserts; cancellation inserts nothing; the guard follows an edited interval',async t=>{
+ const f=fixture(t);await f.connect();
+ const actions=ownerActions();
+ const friday=await ask('owner','Am I free for dinner Friday at 7pm?');
+ const booked=await ask('owner',BOOK_IT,false,undefined,friday.conversation.id);
+ const draft=await actions.get('owner',booked.actionIds[0]);
+ assert.deepEqual((draft as unknown as Data).availabilityCheck,{calendars:['primary'],start:Date.parse(FRI_7PM),end:Date.parse(FRI_7PM)+90*60_000,checkedAt:NOW});
+ f.busy.push({start:'2026-10-23T18:30:00.000Z',end:'2026-10-23T19:00:00.000Z'});
+ const inspected=await actions.inspect('owner',draft.id,draft.revision);
+ const approved=await actions.approve('owner',draft.id,inspected.revision);
+ const outcome=await actions.execute('owner',draft.id,approved.revision);
+ assert.equal(outcome.status,'failed');assert.match(String(outcome.error),/^Fri 2026-10-23 19:00–20:30 \(Europe\/London\) is no longer free on your calendar, so this event was not added\./);
+ assert.equal(f.inserted.length,0,'zero Calendar inserts for a conflicting interval');
+ await assert.rejects(actions.execute('owner',draft.id,outcome.revision));
+ assert.equal(f.inserted.length,0);
+
+ // A second draft (new turn after the failure) can be cancelled; cancellation never inserts.
+ f.busy.length=0;
+ const again=await ask('owner','Book Friday at 7pm as "Bede <> Kassandra", no location, no notes',false,undefined,friday.conversation.id);
+ assert.equal(f.actionCount(),2);
+ const second=await actions.get('owner',again.actionIds[0]);
+ assert.notEqual(second.id,draft.id);
+ const cancelled=await actions.cancel('owner',second.id);
+ assert.equal(cancelled.status,'cancelled');
+ await assert.rejects(actions.execute('owner',second.id,cancelled.revision));
+ assert.equal(f.inserted.length,0,'cancellation inserts nothing');
+
+ // Editing a draft moves the guard to the edited interval: free there means the write proceeds even if the old interval is now busy.
+ const third=await ask('owner','Book Friday at 7pm as "Bede <> Kassandra", no location, no notes',false,undefined,friday.conversation.id);
+ const record=await actions.get('owner',third.actionIds[0]);
+ const edited=await actions.edit('owner',record.id,record.revision,{...record.payload,start:'2026-10-23T20:00:00.000Z',end:'2026-10-23T21:30:00.000Z'});
+ f.busy.push({start:'2026-10-23T18:30:00.000Z',end:'2026-10-23T19:00:00.000Z'});
+ const inspectedEdit=await actions.inspect('owner',edited.id,edited.revision);
+ const approvedEdit=await actions.approve('owner',edited.id,inspectedEdit.revision);
+ const done=await actions.execute('owner',edited.id,approvedEdit.revision);
+ assert.equal(done.status,'succeeded');assert.equal(f.inserted.length,1);
+ assert.deepEqual((f.inserted[0] as Data).start,{dateTime:'2026-10-23T20:00:00.000Z',timeZone:'Europe/London'});
+ const guardReads=f.requests.filter(item=>item.method==='GET'&&item.url.pathname.endsWith('/calendars/primary/events')&&item.url.searchParams.get('timeMin')==='2026-10-23T20:00:00.000Z');
+ assert.ok(guardReads.length>=1,'the write-time read covers the edited interval, not the draft-time one');
+
+ // A guarded timed draft edited into an all-day event cannot be re-verified: fail closed, zero inserts, approval intact.
+ const fourth=await ask('owner','Book Saturday at 7pm as "Bede <> Kassandra", no location, no notes',false,undefined,friday.conversation.id);
+ const timed=await actions.get('owner',fourth.actionIds[0]);
+ const allDay=await actions.edit('owner',timed.id,timed.revision,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-24',end:'2026-10-25',timeZone:'Europe/London',description:'',location:'',allDay:true});
+ assert.ok((allDay as unknown as Data).availabilityCheck,'the guard stays attached through the edit');
+ const inspectedAllDay=await actions.inspect('owner',allDay.id,allDay.revision);
+ const approvedAllDay=await actions.approve('owner',allDay.id,inspectedAllDay.revision);
+ await assert.rejects(actions.execute('owner',allDay.id,approvedAllDay.revision),/cannot be re-verified\. Nothing was added/);
+ assert.equal((await actions.get('owner',allDay.id)).status,'approved','nothing was claimed or sent');
+ assert.equal(f.inserted.length,1,'no insert for the all-day edit of a guarded draft');
+});
+
+test('an unguarded all-day calendar action is unaffected by the availability guard',async t=>{
+ const f=fixture(t);await f.connect();
+ const actions=ownerActions();
+ f.insert('manual','conversation',{title:'Manual',messageCount:0});
+ const plain=await actions.create('owner',{kind:'calendar',calendarId:'primary',title:'Offsite',start:'2026-10-24',end:'2026-10-25',timeZone:'Europe/London',description:'',location:'',allDay:true},{conversationId:'manual',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
+ assert.equal((plain as unknown as Data).availabilityCheck,undefined);
+ const inspected=await actions.inspect('owner',plain.id,plain.revision);
+ const approved=await actions.approve('owner',plain.id,inspected.revision);
+ const done=await actions.execute('owner',plain.id,approved.revision);
+ assert.equal(done.status,'succeeded');assert.equal(f.inserted.length,1);
+ assert.deepEqual((f.inserted[0] as Data).start,{date:'2026-10-24'});
+});
+
+test('Telegram review path: message → draft with Approve & run → one tap runs once with verified read-back; a repeated tap never inserts again',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});
+ const {handleUpdate}=await import('../lib/oron/telegram.ts');
+ const message=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+ await handleUpdate(message(1,'Am I free for dinner Friday at 7pm?'));
+ assert.match(f.telegram.sent.at(-1)!.text,/^Yes, Fri 23 Oct 7 pm–8:30 pm is free on your calendar\./);
+ assert.doesNotMatch(f.telegram.sent.at(-1)!.text,/\bSources\b/);
+ await handleUpdate(message(2,BOOK_IT));
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0,'nothing is written before the tap');
+ const reply=f.telegram.sent.find(item=>item.text.startsWith('Drafted “Bede <> Kassandra”'));
+ assert.ok(reply);assert.doesNotMatch(reply.text,/\bSources\b/);
+ const review=f.telegram.sent.find(item=>item.text.startsWith('Review Calendar event'));
+ assert.ok(review,'the exact payload is shown for review in Telegram');
+ assert.match(review.text,/Title: Bede <> Kassandra\nCalendar ID: primary\nWhen: 2026-10-23T18:00:00\.000Z – 2026-10-23T19:30:00\.000Z \(Europe\/London\)\n\nVerified account: owner@example\.com/);
+ assert.doesNotMatch(review.text,/Location:|Description:/);
+ assert.deepEqual(f.telegram.buttons.map(button=>[button.message_id,button.label]),[[review.message_id,'Approve & run']]);
+ const tap=(update_id:number)=>({update_id,callback_query:{id:'cb-'+update_id,data:f.telegram.buttons[0].callback_data,from:{id:9001,is_bot:false},message:{message_id:review.message_id,chat:{id:7001,type:'private'}}}});
+ await handleUpdate(tap(3));
+ assert.equal(f.inserted.length,1,'the tap executes exactly once');
+ assert.equal(f.telegram.answers.at(-1),'Running once…');
+ assert.match(f.telegram.sent.at(-1)!.text,/^Verified calendar event\ncalendar ID: a[a-v0-9]{40}\nCalendar event created and verified\./);
+ const [action]=await ownerActions().list('owner');
+ assert.equal(action.status,'succeeded');assert.equal(action.receipt?.verified,true);
+ await handleUpdate(tap(4));
+ assert.equal(f.inserted.length,1,'a repeated tap never inserts again');
+ assert.match(f.telegram.answers.at(-1)!,/no longer available|already used|expired or changed/);
+ assert.equal(f.modelCalls(),0);
+});

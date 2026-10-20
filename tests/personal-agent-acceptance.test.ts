@@ -448,7 +448,7 @@ test('PA-14 supported email prepares an exact unapproved action, persists chat h
  const row=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));
  assert.deepEqual(row.payload,action);assert.equal(row.status,'draft');assert.equal(row.approval,undefined);assert.equal(row.receipt,undefined);
  const message=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant'").get()?.data));
- assert.deepEqual(message.actionIds,result.actionIds);assert.match(result.reply.summary,/Review the exact action and destination below/i);assert.match(result.reply.summary,/Approve & run/i);assert.doesNotMatch(result.reply.summary,/sent|scheduled|added/i);
+ assert.deepEqual(message.actionIds,result.actionIds);assert.match(result.reply.summary,/Here’s the draft\. Check it over/i);assert.match(result.reply.summary,/Approve & run/i);assert.doesNotMatch(result.reply.summary,/sent|scheduled|added/i);
 });
 
 test('PA-15 a verified receipt from another conversation re-fetches the configuration and never carries forward its old model value',async t=>{
@@ -728,7 +728,7 @@ test('PA-34 linked Eventbrite follow-up creates one unapproved draft without any
  const action=JSON.parse(actionRows[0].data);assert.equal(action.status,'draft');assert.equal(action.payload.title,'Example Public Event');assert.equal(action.payload.description,eventUrl);
  const repeatedCheck=await ask('owner','Can you not check it?',false,undefined,'conversation');assert.match(repeatedCheck.reply.summary,/already has a saved draft/i);assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1);
  const status=await ask('owner','Have you added it?',false,undefined,'conversation');
- assert.equal(status.completion.status,'approval_required');assert.match(status.reply.summary,/ready for your review/i);assert.match(status.reply.summary,/Approve & run/i);assert.match(status.reply.summary,/No verified external completion exists yet/i);
+ assert.equal(status.completion.status,'approval_required');assert.match(status.reply.summary,/ready to review/i);assert.match(status.reply.summary,/Approve & run/i);assert.match(status.reply.summary,/nothing has gone out yet/i);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1,'status follow-up must not create a second action');assert.equal(outbound.filter(url=>url.includes('api.openai.com')).length,0);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action' AND json_extract(data,'$.status')='succeeded'").get()?.count,0,'no success receipt exists');
 });

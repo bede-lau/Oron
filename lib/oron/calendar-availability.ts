@@ -64,7 +64,9 @@ export function completePendingRequest(pending:PendingAvailability,answer:string
   return replaceToken(pending.request,pending.token,stripped);
 }
 /** Saved on the assistant turn so a short follow-up can inherit the request. */
-export type AvailabilityIntent={kind:AvailabilityKind;durationMinutes:number;dayStart:string;dayEnd:string;scope:AvailabilityScope;calendars:string[];fixedStart?:string|null};
+/** One exact free interval offered to the owner, in UTC milliseconds. */
+export type OfferedSlot={start:number;end:number};
+export type AvailabilityIntent={kind:AvailabilityKind;durationMinutes:number;dayStart:string;dayEnd:string;scope:AvailabilityScope;calendars:string[];fixedStart?:string|null;timeZone?:string;checkedAt?:number;offered?:OfferedSlot[]};
 export type BusyInterval={start:number;end:number;calendarId:string;allDay:boolean};
 export type AvailabilityRead=
   |{status:'complete';busy:BusyInterval[];calendars:string[];events:number}
@@ -78,9 +80,10 @@ const MAX_DAYS=14;
 const MAX_PAGES=8;
 const MAX_PAGE_BYTES=512_000;
 const MAX_CALENDARS=6;
+const MAX_OFFERED=3;
 const WEEKDAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
 const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
-const KIND_DEFAULTS:Record<AvailabilityKind,{dayStart:string;dayEnd:string;durationMinutes:number;window:string}>={
+export const KIND_DEFAULTS:Record<AvailabilityKind,{dayStart:string;dayEnd:string;durationMinutes:number;window:string}>={
   dinner:{dayStart:'18:00',dayEnd:'22:00',durationMinutes:90,window:'6–10 pm'},
   lunch:{dayStart:'12:00',dayEnd:'14:00',durationMinutes:60,window:'12–2 pm'},
   breakfast:{dayStart:'07:00',dayEnd:'10:00',durationMinutes:60,window:'7–10 am'},
@@ -99,20 +102,21 @@ const FOLLOW_UP=/^(?:(?:and|or|ok|okay|hmm|what|how)\s+)?(?:(?:what|how)\s+about
 function isRecord(value:unknown):value is Record<string,unknown>{return typeof value==='object'&&value!==null&&!Array.isArray(value);}
 function validDate(value:unknown):value is string{if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;const parsed=Date.parse(value+'T00:00:00Z');return Number.isFinite(parsed)&&new Date(parsed).toISOString().slice(0,10)===value;}
 function validClock(value:unknown):value is string{return typeof value==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);}
-function readIntent(value:unknown):AvailabilityIntent|null{
+export function readIntent(value:unknown):AvailabilityIntent|null{
   if(!isRecord(value)||!isRecord(value.scope))return null;
   const {kind,durationMinutes,dayStart,dayEnd,scope,calendars}=value;
   if(typeof kind!=='string'||!(kind in KIND_DEFAULTS)||typeof durationMinutes!=='number'||!validClock(dayStart)||!validClock(dayEnd))return null;
   if(typeof scope.label!=='string'||!validDate(scope.startDate)||!validDate(scope.endDate))return null;
-  return {kind:kind as AvailabilityKind,durationMinutes,dayStart,dayEnd,scope:{label:scope.label,startDate:scope.startDate,endDate:scope.endDate},calendars:Array.isArray(calendars)?calendars.filter((id):id is string=>typeof id==='string'):[],fixedStart:validClock(value.fixedStart)?value.fixedStart:null};
+  const offered=Array.isArray(value.offered)?value.offered.flatMap(slot=>isRecord(slot)&&typeof slot.start==='number'&&typeof slot.end==='number'&&Number.isFinite(slot.start)&&Number.isFinite(slot.end)&&slot.end>slot.start?[{start:slot.start,end:slot.end}]:[]).slice(0,MAX_OFFERED):[];
+  return {kind:kind as AvailabilityKind,durationMinutes,dayStart,dayEnd,scope:{label:scope.label,startDate:scope.startDate,endDate:scope.endDate},calendars:Array.isArray(calendars)?calendars.filter((id):id is string=>typeof id==='string'):[],fixedStart:validClock(value.fixedStart)?value.fixedStart:null,...(validTimeZone(value.timeZone)?{timeZone:value.timeZone}:{}),...(typeof value.checkedAt==='number'&&Number.isFinite(value.checkedAt)?{checkedAt:value.checkedAt}:{}),...(offered.length?{offered}:{})};
 }
-function weekdayIndex(date:string){return new Date(date+'T00:00:00Z').getUTCDay();}
+export function weekdayIndex(date:string){return new Date(date+'T00:00:00Z').getUTCDay();}
 function daysBetween(a:string,b:string){return Math.round((Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/DAY_MS);}
 /** Monday-start week containing `date`. */
 function weekOf(date:string){const offset=(weekdayIndex(date)+6)%7;const monday=addLocalDays(date,-offset);return {monday,sunday:addLocalDays(monday,6)};}
 
 type ScopeParse=AvailabilityScope|{invalid:string}|null;
-function parseScope(text:string,today:string):ScopeParse{
+export function parseScope(text:string,today:string):ScopeParse{
   const lower=text.toLowerCase();
   const iso=/\b(\d{4}-\d{2}-\d{2})\b/.exec(lower);
   if(iso)return validDate(iso[1])?{label:'on '+shortDate(iso[1]),startDate:iso[1],endDate:iso[1]}:{invalid:iso[1]};
@@ -151,7 +155,7 @@ function parseScope(text:string,today:string):ScopeParse{
   return null;
 }
 
-function parseDuration(text:string):number|null{
+export function parseDuration(text:string):number|null{
   let lower=text.toLowerCase(),total=0;
   // Whole phrases first, then the remaining hour and minute parts are summed.
   if(/\b(?:an?\s+hour\s+and\s+a\s+half|one\s+and\s+a\s+half\s+hours?)\b/.test(lower)){total+=90;lower=lower.replace(/\b(?:an?\s+hour\s+and\s+a\s+half|one\s+and\s+a\s+half\s+hours?)\b/,' ');}
@@ -165,7 +169,7 @@ function parseDuration(text:string):number|null{
 }
 type WindowParse={dayStart:string;dayEnd:string;label:string}|{ambiguous:string}|{invalidRange:string}|null;
 /** Clock words; an hour without am/pm is read as evening for dinner/evening questions, otherwise asked. */
-function clockValue(value:string,meridiem:string|undefined,evening:boolean):string|{ambiguous:string}|null{
+export function clockValue(value:string,meridiem:string|undefined,evening:boolean):string|{ambiguous:string}|null{
   const [h,m='0']=value.split(/[:.]/);let hour=Number(h);
   if(hour>23||Number(m)>59)return null;
   if(!meridiem&&hour>=1&&hour<=11){if(!evening)return {ambiguous:value};hour+=12;}
@@ -198,11 +202,11 @@ function parseWindow(text:string,evening:boolean):WindowParse{
   return null;
 }
 /** "at 7pm" / "at 19:00": one exact start; ambiguous without am/pm outside evening questions. */
-function parseFixedStart(text:string,evening:boolean):string|{ambiguous:string}|null{
+export function parseFixedStart(text:string,evening:boolean):string|{ambiguous:string}|null{
   const match=/\bat\s+(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\b/.exec(text.toLowerCase());
   return match?clockValue(match[1],match[2],evening):null;
 }
-function parseKind(text:string):AvailabilityKind|null{
+export function parseKind(text:string):AvailabilityKind|null{
   const lower=text.toLowerCase();
   if(/\b(?:dinner|supper|date\s+night)\b/.test(lower))return 'dinner';
   if(/\b(?:lunch|brunch)\b/.test(lower))return 'lunch';
@@ -371,25 +375,27 @@ export function freeSlots(request:Pick<AvailabilityRequest,'durationMinutes'|'da
   return slots;
 }
 
-function shortDate(date:string){const [y,m,d]=date.split('-').map(Number);return `${WEEKDAYS[weekdayIndex(date)].slice(0,3).replace(/^./,c=>c.toUpperCase())} ${d} ${MONTHS[m-1].slice(0,3).replace(/^./,c=>c.toUpperCase())}${y!==new Date().getUTCFullYear()?' '+y:''}`;}
+export function shortDate(date:string){const [y,m,d]=date.split('-').map(Number);return `${WEEKDAYS[weekdayIndex(date)].slice(0,3).replace(/^./,c=>c.toUpperCase())} ${d} ${MONTHS[m-1].slice(0,3).replace(/^./,c=>c.toUpperCase())}${y!==new Date().getUTCFullYear()?' '+y:''}`;}
 function hourLabel(time:string){const [h,m]=time.split(':').map(Number);const suffix=h>=12?'pm':'am';const hour=h%12===0?12:h%12;return m?`${hour}:${String(m).padStart(2,'0')} ${suffix}`:`${hour} ${suffix}`;}
-function clockLabel(timestamp:number,timeZone:string){return hourLabel(localDateTime(timestamp,timeZone).time);}
+export function clockLabel(timestamp:number,timeZone:string){return hourLabel(localDateTime(timestamp,timeZone).time);}
 function zoneLabel(timeZone:string){return timeZone==='Europe/London'?'London time':timeZone;}
-function durationLabel(minutes:number){return minutes%60===0?`${minutes/60}-hour`:`${minutes}-minute`;}
-function kindLabel(kind:AvailabilityKind){return kind==='general'?'slot':kind;}
-function calendarsLabel(calendars:string[]){const others=calendars.filter(id=>id!=='primary').length;return calendars.includes('primary')?others?`your primary calendar and ${others} other connected calendar${others===1?'':'s'}`:'your primary Google Calendar':`${calendars.length} connected calendar${calendars.length===1?'':'s'}`;}
+export function durationLabel(minutes:number){return minutes%60===0?`${minutes/60}-hour`:`${minutes}-minute`;}
+export function kindLabel(kind:AvailabilityKind){return kind==='general'?'slot':kind;}
+export function calendarsLabel(calendars:string[]){const others=calendars.filter(id=>id!=='primary').length;return calendars.includes('primary')?others?`your primary calendar and ${others} other connected calendar${others===1?'':'s'}`:'your primary Google Calendar':`${calendars.length} connected calendar${calendars.length===1?'':'s'}`;}
 
 export type AvailabilityAnswer={reply:AssistantReply;completion:{status:'evidence_ready'|'incomplete';checks:{id:string;status:'satisfied'|'missing';detail:string}[];limitations:string[]};availability:AvailabilityIntent;slots:FreeSlot[]};
 /** Deterministic reply: exact slots from a complete read, or an honest refusal. */
 export function describeAvailability(request:AvailabilityRequest,read:AvailabilityRead,now:number):AvailabilityAnswer{
-  const availability:AvailabilityIntent={kind:request.kind,durationMinutes:request.durationMinutes,dayStart:request.dayStart,dayEnd:request.dayEnd,scope:request.scope,calendars:read.calendars,fixedStart:request.fixedStart};
+  const availability:AvailabilityIntent={kind:request.kind,durationMinutes:request.durationMinutes,dayStart:request.dayStart,dayEnd:request.dayEnd,scope:request.scope,calendars:read.calendars,fixedStart:request.fixedStart,timeZone:request.timeZone};
+  // Offered slots are recorded only from a complete read, so a later booking can never pick a guessed interval.
+  const offering=(slots:FreeSlot[]):AvailabilityIntent=>({...availability,checkedAt:now,offered:slots.slice(0,MAX_OFFERED).map(slot=>({start:slot.start,end:slot.end}))});
   const scopeText=request.scope.label;
   const assumed=request.assumed.length?` (assuming ${request.assumed.join(', ')})`:'';
   const companion=request.companion?` This reflects only your calendar, not ${request.companion}’s.`:'';
   const weekUrl=(()=>{const [y,m,d]=request.scope.startDate.split('-').map(Number);return `https://calendar.google.com/calendar/u/0/r/week/${y}/${m}/${d}`;})();
   const sources=read.status==='complete'?[{title:`Google Calendar (${read.calendars.join(', ')})`,url:weekUrl}]:[];
   if(read.status!=='complete'){
-    const summary=`I couldn’t read your Google Calendar completely just now (${read.reason}), so I can’t confirm a free ${kindLabel(request.kind)} time ${scopeText}. I haven’t suggested or added anything.`;
+    const summary=`I couldn’t fully read your Google Calendar just now (${read.reason}), so I can’t confirm a free ${kindLabel(request.kind)} time ${scopeText} yet. Nothing suggested or added.`;
     return {reply:{summary,sections:[],sources,followUp:null},completion:{status:'incomplete',checks:[{id:'calendar_availability_read',status:'missing',detail:read.reason}],limitations:['The calendar read was incomplete; no availability was inferred.']},availability,slots:[]};
   }
   const brief=`${request.assumed.length?`Assumed ${request.assumed.join(', ')}; checked`:'Checked'} ${calendarsLabel(read.calendars)} just now.`;
@@ -405,12 +411,13 @@ export function describeAvailability(request:AvailabilityRequest,read:Availabili
     const alternatives=freeSlots({...request,scope:{...request.scope,endDate:request.scope.startDate}},read.busy,now).filter(slot=>slot.start!==start).slice(0,2);
     const verdict=past?`${asked} has already passed.`:clash?`No, ${asked} overlaps something on your calendar.`:`Yes, ${asked} is free on your calendar.`;
     const backup=(past||clash)&&alternatives.length?` Free that day instead: ${alternatives.map(slot=>`${clockLabel(slot.start,request.timeZone)}–${clockLabel(slot.end,request.timeZone)}`).join(', ')}.`:'';
-    return {reply:{summary:`${verdict}${backup} ${brief}${companion}`.slice(0,420),sections:[],sources,followUp:null},completion,availability,slots:clash||past?alternatives:[{date:request.scope.startDate,start,end}]};
+    const fixedSlots=clash||past?alternatives:[{date:request.scope.startDate,start,end}];
+    return {reply:{summary:`${verdict}${backup} ${brief}${companion}`.slice(0,420),sections:[],sources,followUp:null},completion,availability:offering(fixedSlots),slots:fixedSlots};
   }
   const slots=freeSlots(request,read.busy,now);
   if(!slots.length){
     const summary=`No free ${durationLabel(request.durationMinutes)} ${kindLabel(request.kind)} slot ${scopeText}: every ${hourLabel(request.dayStart)}–${hourLabel(request.dayEnd)} window ${shortDate(request.scope.startDate)}${request.scope.endDate!==request.scope.startDate?`–${shortDate(request.scope.endDate)}`:''} is taken or already past. ${brief}${companion}`;
-    return {reply:{summary:summary.slice(0,420),sections:[],sources,followUp:null},completion,availability,slots};
+    return {reply:{summary:summary.slice(0,420),sections:[],sources,followUp:null},completion,availability:offering([]),slots};
   }
   // Lead with one real fit, then at most two backups (other days first).
   const [first,...rest]=slots;
@@ -418,7 +425,7 @@ export function describeAvailability(request:AvailabilityRequest,read:Availabili
   for(const slot of rest){if(backups.length>=2)break;if(slot.date!==first.date&&!backups.some(item=>item.date===slot.date))backups.push(slot);}
   for(const slot of rest){if(backups.length>=2)break;if(!backups.includes(slot))backups.push(slot);}
   const summary=`${span(first)} is free for a ${durationLabel(request.durationMinutes)} ${kindLabel(request.kind)} ${scopeText}.${backups.length?` Backups: ${backups.map(span).join('; ')}.`:''} ${brief}${companion}`;
-  return {reply:{summary:summary.slice(0,420),sections:[],sources,followUp:null},completion,availability,slots};
+  return {reply:{summary:summary.slice(0,420),sections:[],sources,followUp:null},completion,availability:offering([first,...backups]),slots};
 }
 
 type AnswerOptions=ReadOptions&{calendarIds:string[]};

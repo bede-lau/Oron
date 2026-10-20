@@ -1,4 +1,4 @@
-import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions} from './action-types';
+import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions,AvailabilityCheck} from './action-types';
 import {forgottenContextGuard} from './private-context-guard.ts';
 import {sourceContextGuard} from './source-context-guard.ts';
 import type {GoogleConnectionGuard} from './conversations';
@@ -23,7 +23,8 @@ function evidenceGuard(owner:string,snapshots?:EvidenceSnapshot[]){
 }
 export class ActionError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 export type ActionConnection={fingerprint:string;accountId?:string;guards:{path:string;value:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'}};
-export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;now?:()=>number};
+export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;recheckAvailability?:(owner:string,payload:ActionPayload,check:AvailabilityCheck)=>Promise<AvailabilityRecheck>;now?:()=>number};
+export type AvailabilityRecheck={status:'free'}|{status:'busy';detail:string}|{status:'unavailable';detail:string};
 type Row={id:string;data:string;created_at:number;updated_at:number};
 const text=(v:unknown,name:string,max:number,empty=false)=>{if(typeof v!=='string'||v.length>max||!empty&&!v.trim()||v.includes('\0'))throw new ActionError(400,`Provide ${name} under ${max} characters.`);return v.trim();};
 function only(input:Record<string,unknown>,keys:string[]){if(Object.keys(input).some(k=>!keys.includes(k)))throw new ActionError(400,'Unsupported action fields. Review the exact supported fields.');}
@@ -138,8 +139,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!result.meta.changes)throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');return record({...old,data:JSON.stringify(data),updated_at:updated});
  }
  function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
- async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[]})={}){
-  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,...recordContext}=context;
+ async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck})={}){
+  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,availabilityCheck,...recordContext}=context;
   // Learned-memory evidence read for this draft must be byte-identical at insert time
   // (checked only, never persisted: the raw snapshots stay out of action data).
   // Snapshots taken at model preparation (catch changes during preparation) AND the current
@@ -154,7 +155,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const lineage=contextMessagesGuard(owner,contextMessageRefs);
   const key=idempotencyKey===undefined?undefined:text(idempotencyKey,'an action idempotency key',200);
   if(key!==undefined&&!recordContext.conversationId)throw new ActionError(400,'A conversation ID is required for keyed action creation.');
-  const normalized=normalizeAction(payload),data={payload:normalized,keyedCreate:key!==undefined,initialPayloadHash:await actionHash(normalized),...(lookupConnectionGuard?{lookupIdentity:{field:lookupConnectionGuard.field,hash:await actionHash(lookupConnectionGuard.value)}}:{}),status:'draft',revision:1,...recordContext,...(contextMessageRefs?.length?{contextMessageRefs:contextMessageRefs.map(ref=>({id:ref.id,conversationId:ref.conversationId}))}:{}),...(chain.refs.length?{memoryEvidenceRefs:chain.refs}:{}),sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
+  const normalized=normalizeAction(payload),data={payload:normalized,keyedCreate:key!==undefined,initialPayloadHash:await actionHash(normalized),...(lookupConnectionGuard?{lookupIdentity:{field:lookupConnectionGuard.field,hash:await actionHash(lookupConnectionGuard.value)}}:{}),status:'draft',revision:1,...recordContext,...(availabilityCheck?{availabilityCheck}:{}),...(contextMessageRefs?.length?{contextMessageRefs:contextMessageRefs.map(ref=>({id:ref.id,conversationId:ref.conversationId}))}:{}),...(chain.refs.length?{memoryEvidenceRefs:chain.refs}:{}),sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
   const refs=[...(data.sourceIds||[]).map(id=>({kind:'source',id})),...(data.memoryIds||[]).map(id=>({kind:'memory',id})),...(data.wikiIds||[]).map(id=>({kind:'wiki-page',id})),...(typeof data.conversationId==='string'?[{kind:'conversation',id:data.conversationId}]:[])];
   const forgetGuard=forgottenContextGuard(owner,refs),sourceGuard=sourceContextGuard(owner,refs,t);
   const connectionSql=lookupConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
@@ -220,6 +221,13 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const old=await row(owner,id),a=record(old),payload=normalizeAction(a.payload);revision(a,v);
   if(a.status!=='approved'||!a.approval||a.approval.expiresAt<=now()||a.approval.hash!==await actionHash(payload))throw new ActionError(409,'A current approval of this exact action is required.');
   const connection=await bindLookupConnection(owner,a,await deps.connection(owner,a.payload));if(connection.fingerprint!==a.approval.connectionHash||(a.approval.accountId!==undefined&&connection.accountId!==a.approval.accountId)||a.payload.kind==='task'&&!a.approval.accountId||JSON.stringify(connection.target)!==JSON.stringify(a.approval.target))throw new ActionError(409,'The connected account changed. Review and approve again.');
+  // An availability-backed booking re-reads its current exact interval right before the
+  // write. Busy now: the attempt fails with no provider call. Unreadable: nothing is claimed or sent.
+  if(a.availabilityCheck&&deps.recheckAvailability&&payload.kind==='calendar'){
+   const recheck=await deps.recheckAvailability(owner,payload,a.availabilityCheck);
+   if(recheck.status==='unavailable')throw new ActionError(409,recheck.detail);
+   if(recheck.status==='busy'){await update(owner,old,{...JSON.parse(old.data),status:'failed',error:recheck.detail,revision:a.revision+1},connection,true);return get(owner,id);}
+  }
   const executionId=a.approval.id;
   const claimed=await update(owner,old,{...JSON.parse(old.data),status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true);
   // Commit the one-use authorization before sending. A crash leaves executing,

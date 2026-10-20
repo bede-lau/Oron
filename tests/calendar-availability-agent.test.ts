@@ -93,7 +93,7 @@ test('a denied or failed calendar read is reported honestly through a durable tu
  assert.equal(outcome.kind,'completed');
  if(outcome.kind!=='completed')return;
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no model fallback');
- assert.match(outcome.result.reply.summary,/^I couldn’t read your Google Calendar completely just now \(Google denied read access to the primary calendar\), so I can’t confirm a free dinner time this week\. I haven’t suggested or added anything\.$/);
+ assert.match(outcome.result.reply.summary,/^I couldn’t fully read your Google Calendar just now \(Google denied read access to the primary calendar\), so I can’t confirm a free dinner time this week yet\. Nothing suggested or added\.$/);
  assert.equal(outcome.result.completion.status,'incomplete');
  const turn=sqlite.prepare("SELECT data FROM records WHERE kind='agent-run'").all() as {data:string}[];
  assert.ok(turn.some(row=>JSON.parse(row.data).status==='succeeded'),'turn receipt committed with the honest answer');
