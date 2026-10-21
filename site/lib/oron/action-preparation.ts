@@ -13,7 +13,7 @@ export function requestsSupportedAction(message:string){
  // Existing-event edits take the deterministic calendar-update path. Recognizing
  // them here keeps action intent/continuations from treating them as chat-only.
  if(/\b(?:dinner(?:\s+time)?|lunch|coffee|meeting|call)\s+with\s+[\p{L}][\p{L}'-]{1,60}\b/iu.test(human)&&/\b(?:change|edit|move|reschedule)\b/i.test(human)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(human)&&(/\b(?:to|at)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:location|venue|place)\s+(?:to|as)\s+/i.test(human)))return true;
- const clause=/(?:^|[.!?;,]\s*|\b(?:and|then)\s+|\b(?:can|could|would) you\s+|\bi want you to\s+|\bhelp me\s+)(?:(?:please|just|go ahead and)\s+)*(send|email|reply|forward|prepare|draft|write|compose|add|create|schedule|book|update|append|save|set|remind|put)\b([^.!?;]*)(?=[.!?;]|$)/gi;
+ const clause=/(?:^|[.!?;,]\s*|\b(?:and|then)\s+|\b(?:can|could|would) you\s+|\bi want you to\s+|\bhelp me\s+)(?:(?:please|just|go ahead and)\s+)*(send|email|reply|forward|prepare|draft|write|compose|add|create|schedule|book|make|update|append|save|set|remind|put)\b([^.!?;]*)(?=[.!?;]|$)/gi;
  for(const match of human.matchAll(clause)){
   const verb=match[1].toLowerCase(),rest=match[2];
   if(verb==='email'&&!/^\s+(?:is|are|was|were|has|have|can|will|should|may|must|from|about|summary|history|sources?|with|and)\b/i.test(rest)&&(/^\s+(?:to|me|us|my|our)\b/i.test(rest)||/^\s+[A-Z][A-Za-z'-]*\b/.test(rest)||/@/.test(rest)))return true;
@@ -24,6 +24,7 @@ export function requestsSupportedAction(message:string){
   if(verb==='reply'&&/\bto\b[\s\S]{0,100}\b(?:email|e-mail|mail|sender)\b/i.test(rest))return true;
   if(verb==='forward'&&/\b(?:email|e-mail|mail|message|it|this|that)\b[\s\S]{0,100}\bto\b/i.test(rest))return true;
   if(['prepare','draft','write','compose'].includes(verb)&&/^\s+(?:(?:an?|the|this|that|new|short|brief|polite|professional|friendly|follow-up)\s+)*(?:email|e-mail)\b(?!\s+(?:summary|headers?|search|results?|contents)\b)/i.test(rest))return true;
+  if(verb==='make'&&/^\s+(?:(?:me|us)\s+)?(?:(?:an?|the|one|new)\s+)*(?:(?:google|my|primary)\s+)?calendar\s+(?:draft|event|meeting|appointment)\b/i.test(rest))return true;
   if(['add','create','schedule','book','set','remind','put'].includes(verb)&&/\b(?:calendar|event|meeting|appointment)\b/i.test(rest))return true;
   if(['prepare','draft'].includes(verb)&&/^\s+(?:(?:an?|one|the|this|that|new|timed|all-day|calendar)\s+)*(?:calendar\s+)?(?:event|meeting|appointment|invite|invitation)\b/i.test(rest))return true;
   if(['prepare','draft','add','create','schedule','book'].includes(verb)&&/\b(?:task|to-do|todo)\b/i.test(rest))return true;
@@ -389,6 +390,7 @@ function localTimeCandidates(date:string,time:string,timeZone:string):number[]{
 
 function quotedCalendarTitle(request:string):string|null{
  const original=request.match(/Original human request:\s*([\s\S]*?)(?:\nCurrent human clarification:|$)/i)?.[1]??request;
- const match=original.match(/\b(?:schedule|book|create|add|prepare)\b[\s\S]{0,80}\b(?:event|meeting|appointment)\s+(?:(?:called|named|titled)\s+)?(?:"([^"\n]{1,160})"|“([^”\n]{1,160})”|‘([^’\n]{1,160})’)/i);
+ const match=original.match(/\b(?:schedule|book|create|add|prepare|make|draft)\b[\s\S]{0,120}\b(?:calendar\s+draft|event|meeting|appointment)\b[\s\S]{0,80}\b(?:called|named|titled)\s+(?:"([^"\n]{1,160})"|“([^”\n]{1,160})”|‘([^’\n]{1,160})’)/i)
+  ||original.match(/\b(?:schedule|book|create|add|prepare|make|draft)\b[\s\S]{0,120}\b(?:event|meeting|appointment)\s+(?:(?:called|named|titled)\s+)?(?:"([^"\n]{1,160})"|“([^”\n]{1,160})”|‘([^’\n]{1,160})’)/i);
  return (match?.[1]??match?.[2]??match?.[3])?.trim()||null;
 }

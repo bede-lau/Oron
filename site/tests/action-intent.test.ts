@@ -107,6 +107,18 @@ test('a complete new schedule request is not merged into an older calendar clari
  assert.equal(findActionContinuation(turns,'12am')?.kind,'clarification');
 });
 
+test('a composite restaurant search and Google Calendar draft starts a fresh action',()=>{
+ const request='Find a Yakiniku restaurant for dinner tonight, then make a Google Calendar draft titled "Oron QA dinner" for 7pm, 90 minutes.';
+ assert.equal(requestsSupportedAction(request),true);
+ assert.equal(isFreshCalendarScheduleRequest(request),true);
+ const oldRequest='Schedule event "Old dinner" for 6pm tonight';
+ const turns:ActionTurn[]=[
+  {role:'user',content:oldRequest},
+  {role:'assistant',content:'What time should it end?',completion:{status:'needs_input'},actionIntent:{request:oldRequest,status:'needs_input',pendingCalendarAction:{calendarId:'primary',title:'Old dinner',start:'2026-10-21T17:00:00.000Z',timeZone:'Europe/London',description:'',location:''}}},
+ ];
+ assert.equal(findActionContinuation(turns,request),null,'the new composite request must not inherit stale event fields');
+});
+
 test('explicit quoted calendar starts parse without relying on a model',()=>{
  const now='2026-10-21T10:00:00.000Z';
  const cases=[

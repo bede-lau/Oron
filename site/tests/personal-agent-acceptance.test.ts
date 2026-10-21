@@ -27,7 +27,7 @@ registerHooks({
 });
 
 const {ask,draftForm}=await import('../lib/oron/agent.ts');
-const {completePendingCalendarEndTime,requestsSupportedAction}=await import('../lib/oron/action-preparation.ts');
+const {completePendingCalendarEndTime,prepareActionProposal,requestsSupportedAction}=await import('../lib/oron/action-preparation.ts');
 const {findActionContinuation}=await import('../lib/oron/action-continuation.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
 const {ownerActions}=await import('../lib/oron/actions.ts');
@@ -1467,4 +1467,24 @@ test('PA-50 a city answer resumes the pending Yakiniku search and preserves the 
  assert.equal(webSearches,2,'the first location search and the city-specific retry are the only public searches');
  assert.equal(plannerCalls,0,'deterministic schedule parsing must not call the planner');
  assert.equal(calls.some(call=>/googleapis\.com\/calendar/.test(call)&&/\b(?:POST|PATCH|DELETE)\b/.test(call)),false);
+});
+
+test('PA-51 mixed restaurant and Calendar wording keeps the user’s explicit event title',async t=>{
+ const request='Find a Yakiniku restaurant for dinner tonight, then make a Google Calendar draft titled "Oron QA dinner" for 7pm, 90 minutes.';
+ const original=globalThis.fetch;let calls=0;
+ t.after(()=>{globalThis.fetch=original;});
+ globalThis.fetch=(async(url,init)=>{
+  assert.equal(String(url),'https://api.openai.com/v1/responses');calls++;
+  const body=JSON.parse(String(init?.body));
+  assert.equal(body.tool_choice,'auto');
+  const incomplete={requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:'primary',title:null,start:'2026-10-21T18:00:00+01:00',end:'2026-10-21T19:30:00+01:00',timeZone:'Europe/London',description:null,location:null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null};
+  return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(incomplete)}]});
+ }) as typeof fetch;
+ const available={available:true};const unavailable={available:false,reason:'Not requested'};
+ const result=await prepareActionProposal(request,{},[],'fixture-fast-model',{capabilities:{email:unavailable,calendar:available,task:unavailable,notion:unavailable},explicitRequest:true});
+ assert.equal(calls,1);
+ assert.equal(result.clarification,null);
+ assert.equal(result.payload?.kind,'calendar');
+ assert.equal(result.payload?.kind==='calendar'?result.payload.title:null,'Oron QA dinner');
+ assert.notEqual(result.clarification,'What should I call the event?');
 });

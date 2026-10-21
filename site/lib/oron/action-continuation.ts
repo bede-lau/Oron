@@ -23,8 +23,8 @@ export function isPendingActionResearchFollowup(message:string,allowAnaphoricTar
 /** A fully specified new schedule must not be swallowed by an older needs-input prompt. */
 export function isFreshCalendarScheduleRequest(message:string){
  const value=message.trim();
- const command=/^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:schedule|book|create|add)\b/i.test(value);
- const target=/\b(?:calendar\s+)?(?:event|meeting|dinner|lunch|coffee|appointment)\b/i.test(value);
+ const command=/(?:^|[.!?;,]\s*|\b(?:and|then)\s+|\b(?:can|could|would)\s+you\s+|\bi want you to\s+)(?:(?:please|just)\s+)*(?:schedule|book|create|add|make|prepare|draft)\b/i.test(value);
+ const target=/\b(?:(?:google|my|primary)\s+)?calendar\s+(?:draft|event|meeting|appointment)\b|\b(?:event|meeting|dinner|lunch|coffee|appointment)\b/i.test(value);
  const time=/\b(?:(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d|noon|midnight)\b/i.test(value);
  const date=/\b(?:today|tomorrow|tmr|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b|\b\d{4}-\d{2}-\d{2}\b/i.test(value);
  return command&&target&&(time||date)&&requestsSupportedAction(value);
