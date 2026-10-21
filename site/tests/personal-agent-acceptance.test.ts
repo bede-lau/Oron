@@ -1330,6 +1330,76 @@ test('PA-48b a web retry after an untagged Notion reply preserves the saved Yaki
  assert.deepEqual(storedAction.payload,payload);
 });
 
+test('PA-48c confirming a cited venue revises the same Kassandra update draft without writing Calendar',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Dinner plan',messageCount:3});
+ const request='Can you change my dinner time with Kassandra to 5:30pm, then edit its location to Yakiniku';
+ const payload={kind:'calendar-update',calendarId:'primary',eventId:'event-kassandra',title:'Bede <> Kassandra',timeZone:'Europe/London',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',location:'Yakiniku',previous:{start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',location:'',etag:'\"v1\"',updated:'2026-10-20T10:00:00.000Z'}};
+ const candidate={name:'Yakiniku Kappo',address:'12 Example Street, London',url:'https://yakiniku.example/location'};
+ insert('draft-1','action',{payload,status:'draft',revision:1,conversationId:'conversation',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
+ insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'draft-1'},actionIds:['draft-1']});
+ const calls:string[]=[];
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(`${String(init?.method||'GET')} ${target.href}`);
+  if(target.hostname!=='api.openai.com')throw new Error('Restaurant research and confirmation must not call a provider: '+target.href);
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search'))return Response.json({output:[
+   {type:'web_search_call',action:{sources:[{url:candidate.url}]}},
+   {type:'message',content:[{type:'output_text',text:`${candidate.name}, ${candidate.address}.`,annotations:[{title:'Yakiniku Kappo location',url:candidate.url}]}]},
+  ]});
+  const isResearch=String(JSON.stringify(body.input)).includes('find the location on google first');
+  return model(isResearch?{...emptyReply,summary:`A likely branch is ${candidate.name}, ${candidate.address}.`,sources:[{title:'Yakiniku Kappo location',url:candidate.url}],calendarLocationCandidate:candidate}:emptyReply);
+ }) as typeof fetch;
+
+ const research=await ask('owner','Yes but find the location on google first, confirm with me is it the restaurant I’m looking at with that name',false,undefined,'conversation');
+ assert.equal(research.completion.status,'needs_input');
+ assert.equal(research.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.equal(savedResearch.actionIntent.actionId,'draft-1');
+
+ const confirmed=await ask('owner','yes, that’s the one',false,undefined,'conversation');
+ assert.equal(confirmed.completion.status,'approval_required');
+ assert.match(confirmed.reply.summary,/draft/i);
+ const stored=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='draft-1'").get()?.data));
+ assert.equal(stored.status,'draft');
+ assert.equal(stored.revision,2);
+ assert.deepEqual(stored.payload,{...payload,location:`${candidate.name}, ${candidate.address}`});
+ assert.equal(calls.some(call=>/googleapis\.com\/calendar/.test(call)),false,'confirmation must only revise the review draft');
+});
+
+test('PA-48d confirms a venue marker just beyond the newest 100 messages and only revises its draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Telegram activity',messageCount:104});
+ const request='Can you change my dinner time with Kassandra to 5:30pm, then edit its location to Yakiniku';
+ const payload={kind:'calendar-update',calendarId:'primary',eventId:'event-kassandra',title:'Bede <> Kassandra',timeZone:'Europe/London',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',location:'Yakiniku',previous:{start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',location:'',etag:'\"v1\"',updated:'2026-10-20T10:00:00.000Z'}};
+ const candidate={name:'Yakiniku Kappo',address:'12 Example Street, London',url:'https://yakiniku.example/location'};
+ insert('draft-1','action',{payload,status:'draft',revision:1,conversationId:'conversation',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
+ insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'draft-1'},actionIds:['draft-1']});
+ insert('c-user','message',{conversationId:'conversation',role:'user',content:'Find the Yakiniku location on Google first'});
+ for(let i=0;i<51;i++){
+  insert(`filler-user-${String(i).padStart(3,'0')}`,'message',{conversationId:'conversation',role:'user',content:'Have you added it?'});
+  insert(`filler-assistant-${String(i).padStart(3,'0')}`,'message',{conversationId:'conversation',role:'assistant',content:{summary:'ok'},completion:{status:'evidence_ready'}});
+ }
+ insert('d-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',actionId:'draft-1',pendingCalendarUpdateLocation:{actionId:'draft-1',revision:1,candidate}}});
+ for(const [id,at] of [['a-user',1],['b-assistant',2],['c-user',3]] as const)sqlite.prepare('UPDATE records SET created_at=?,updated_at=? WHERE id=?').run(at,at,id);
+ for(let i=0;i<51;i++){
+  sqlite.prepare('UPDATE records SET created_at=?,updated_at=? WHERE id=?').run(i*2+4,i*2+4,`filler-user-${String(i).padStart(3,'0')}`);
+  sqlite.prepare('UPDATE records SET created_at=?,updated_at=? WHERE id=?').run(i*2+5,i*2+5,`filler-assistant-${String(i).padStart(3,'0')}`);
+ }
+ sqlite.prepare('UPDATE records SET created_at=?,updated_at=? WHERE id=?').run(106,106,'d-assistant');
+ globalThis.fetch=(async(url)=>{throw new Error('A saved venue confirmation must not call any provider: '+String(url));}) as typeof fetch;
+
+ const confirmed=await ask('owner','yes, that’s the one',false,undefined,'conversation');
+ assert.equal(confirmed.completion.status,'approval_required');
+ assert.match(confirmed.reply.summary,/same draft/i);
+ const stored=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='draft-1'").get()?.data));
+ assert.equal(stored.status,'draft');
+ assert.equal(stored.revision,2);
+ assert.deepEqual(stored.payload,{...payload,location:`${candidate.name}, ${candidate.address}`});
+});
+
 test('PA-49 a cited restaurant candidate carries through confirmation and into the reviewed Calendar draft',async t=>{
  const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  insert('conversation','conversation',{title:'Late dinner',messageCount:4});
