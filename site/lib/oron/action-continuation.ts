@@ -1,8 +1,9 @@
 import {requestsSupportedAction} from './action-preparation.ts';
+import type {PendingCalendarAction} from './action-types.ts';
 
 export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number};
-export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string};
-export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research';anchorMessageId?:string;actionId?:string;sourceTurn:ActionTurn};
+export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string;pendingCalendarAction?:PendingCalendarAction};
+export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research';anchorMessageId?:string;actionId?:string;pendingCalendarAction?:PendingCalendarAction;sourceTurn:ActionTurn};
 const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.content&&typeof turn.content==='object'&&'summary' in turn.content?String((turn.content as {summary:unknown}).summary):'';
 
 export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar|did it happen|was it done)\b/i.test(message)||/\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed)\b[\s\S]{0,80}\b(?:it|that|event|email|task|reminder|calendar)\b/i.test(message);}
@@ -11,6 +12,15 @@ export function isPendingActionResearchFollowup(message:string){
  const lookup=/\b(?:find|look up|search|google|check|verify|confirm|see)\b/i.test(message);
  const target=/\b(?:restaurant|venue|location|address|place|branch)\b/i.test(message);
  return lookup&&target&&/\b(?:calendar|dinner|lunch|coffee|meeting|event|restaurant|venue)\b/i.test(message);
+}
+/** A fully specified new schedule must not be swallowed by an older needs-input prompt. */
+export function isFreshCalendarScheduleRequest(message:string){
+ const value=message.trim();
+ const command=/^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:schedule|book|create|add)\b/i.test(value);
+ const target=/\b(?:calendar\s+)?(?:event|meeting|dinner|lunch|coffee|appointment)\b/i.test(value);
+ const time=/\b(?:(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d|noon|midnight)\b/i.test(value);
+ const date=/\b(?:today|tomorrow|tmr|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b|\b\d{4}-\d{2}-\d{2}\b/i.test(value);
+ return command&&target&&(time||date)&&requestsSupportedAction(value);
 }
 export function isActionCancellation(message:string){return /^(?:please\s+)?(?:cancel(?:\s+(?:it|that|the event|the draft|the request))?|never mind|nevermind|forget it|stop(?:\s+(?:it|that|the event|the draft))?|don't\s+(?:do|add|create|prepare|check)|do not\s+(?:do|add|create|prepare|check))\b/i.test(message.trim());}
 function isClearNewTopic(message:string){
@@ -50,7 +60,7 @@ function assistantNeedsInput(turns:ActionTurn[],from:number,to:number){
 export function findActionContinuation(turns:ActionTurn[],message:string):ActionContinuation|null{
  const history=turns.filter(turn=>turn.role==='user'||turn.role==='assistant');
  const current=message.trim();
- if(!current||isActionCancellation(current)||isClearNewTopic(current))return null;
+ if(!current||isActionCancellation(current)||isClearNewTopic(current)||isFreshCalendarScheduleRequest(current))return null;
  let anchor=-1;
  for(let i=history.length-1;i>=0;i--){
   const turn=history[i];
@@ -94,6 +104,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  }
  const linkedHumanRequest=[request,...humanClarifications].join('\n');
  const marker=[...history.slice(anchor+1)].reverse().find(turn=>turn.role==='assistant'&&turn.actionIntent?.request)?.actionIntent;
+ const pendingCalendarAction=[...history.slice(anchor+1)].reverse().find(turn=>turn.role==='assistant'&&turn.actionIntent?.status==='needs_input'&&turn.actionIntent.pendingCalendarAction)?.actionIntent?.pendingCalendarAction;
  if(marker?.actionId)actionId=marker.actionId;
  const lastAssistant=[...history].reverse().find(turn=>turn.role==='assistant');
  if(isPendingActionResearchFollowup(current)&&actionId&&lastAssistant?.completion?.status==='approval_required'&&lastAssistant.actionIntent?.status==='drafted'){
@@ -102,11 +113,11 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  if(isActionStatusQuestion(current))return {request:linkedHumanRequest,kind:'status',...(actionId?{actionId}:{}),sourceTurn};
  if(isActionCheckFollowup(current))return {request:linkedHumanRequest,kind:'check',...(actionId?{actionId}:{}),sourceTurn};
  if(assistantNeedsInput(history,anchor+1,history.length)){
-  return isClarification(current,true)?{request:[linkedHumanRequest,current].join('\n'),kind:'clarification',...(actionId?{actionId}:{}),sourceTurn}:null;
+  return isClarification(current,true)?{request:[linkedHumanRequest,current].join('\n'),kind:'clarification',...(actionId?{actionId}:{}),...(pendingCalendarAction?{pendingCalendarAction}:{}),sourceTurn}:null;
  }
  return null;
 }
 
-export function actionIntentFor(request:string,status:ActionIntent['status'],actionId?:string,anchorMessageId?:string):ActionIntent{
- return {request:request.slice(0,12000),status,...(actionId?{actionId}:{}),...(anchorMessageId?{anchorMessageId}:{})};
+export function actionIntentFor(request:string,status:ActionIntent['status'],actionId?:string,anchorMessageId?:string,pendingCalendarAction?:PendingCalendarAction):ActionIntent{
+ return {request:request.slice(0,12000),status,...(actionId?{actionId}:{}),...(anchorMessageId?{anchorMessageId}:{}),...(status==='needs_input'&&pendingCalendarAction?{pendingCalendarAction}:{})};
 }

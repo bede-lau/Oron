@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { requestsSupportedAction } from "../lib/oron/action-preparation.ts";
-import { type ActionTurn, findActionContinuation, isPendingActionResearchFollowup } from "../lib/oron/action-continuation.ts";
+import { type ActionTurn, findActionContinuation, isFreshCalendarScheduleRequest, isPendingActionResearchFollowup } from "../lib/oron/action-continuation.ts";
 
 test("email and linked-resource research language cannot create an external action draft", () => {
   const message = "From my Gmail, use email with subject ‘sent on 16 October’. Follow links for model IDs and cite the email config.";
@@ -90,6 +90,20 @@ test('the legacy generic scheduling prompt resumes only an explicitly requested 
  assert.equal(result?.kind,'clarification');
  assert.equal(result?.request,`${request}\nGoogle calendar`);
  assert.equal(findActionContinuation([{role:'assistant',content:'What should I draft, and where should it go?'}],'Google calendar'),null,'assistant text alone cannot invent an action');
+});
+
+test('a complete new schedule request is not merged into an older calendar clarification',()=>{
+ const oldRequest='Can you change my dinner time with Kassandra to 5:30pm and set its location to Yakiniku?';
+ const turns:ActionTurn[]=[
+  {role:'user',content:oldRequest},
+  {role:'assistant',content:'I couldn’t pin that down. What should it say, and where should it go?',completion:{status:'needs_input'},actionIntent:{request:oldRequest,status:'needs_input'}},
+ ];
+ const request='Schedule event "Bede <> Maxx" for 11pm today';
+ assert.equal(isFreshCalendarScheduleRequest(request),true);
+ assert.equal(findActionContinuation(turns,request),null,'the fully specified event request starts a fresh action');
+ assert.equal(isFreshCalendarScheduleRequest('Change the end time to 3pm.'),false);
+ assert.equal(findActionContinuation(turns,'Change the end time to 3pm.')?.kind,'clarification');
+ assert.equal(findActionContinuation(turns,'12am')?.kind,'clarification');
 });
 
 test("a bare calendar-time continuation is not intercepted as an existing-event update",()=>{
