@@ -1041,6 +1041,54 @@ test('PA-45 calendar end-time clarification accepts conversational wording and r
  const gap=completePendingCalendarEndTime({calendarId:'primary',title:'Spring dinner',start:'2026-03-29T00:30:00.000Z',timeZone:'Europe/London',description:'',location:''},'Change the end time to 1am.');
  assert.match(gap.clarification||'',/doesn’t exist/i);
  assert.equal(gap.pendingCalendarAction?.title,'Spring dinner');
+
+ // An unqualified evening clock time after 11pm must not silently create a
+ // 20-hour event. Midnight is the conventional short rollover and remains
+ // valid without an extra day confirmation.
+ const lateDinner={calendarId:'primary',title:'Late dinner',start:'2026-10-24T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''};
+ const ambiguousRollover=completePendingCalendarEndTime(lateDinner,'7pm');
+ assert.equal(ambiguousRollover.payload,null);
+ assert.match(ambiguousRollover.clarification||'',/tomorrow|next day|explicit/i);
+ const preservedRollover={...ambiguousRollover.pendingCalendarAction!};
+ delete preservedRollover.pendingEndTime;
+ delete preservedRollover.pendingConfirmation;
+ assert.deepEqual(preservedRollover,lateDinner);
+ assert.equal(ambiguousRollover.pendingCalendarAction?.pendingEndTime,'2026-10-25T19:00:00.000Z');
+ assert.equal(ambiguousRollover.pendingCalendarAction?.pendingConfirmation,'end_time');
+ const confirmedRollover=completePendingCalendarEndTime(ambiguousRollover.pendingCalendarAction!,'yes');
+ assert.equal(confirmedRollover.clarification,null);
+ assert.equal(confirmedRollover.payload?.kind,'calendar');
+ if(confirmedRollover.payload?.kind==='calendar')assert.equal(confirmedRollover.payload.end,'2026-10-25T19:00:00.000Z');
+ const correctedRollover=completePendingCalendarEndTime(ambiguousRollover.pendingCalendarAction!,'yes, 8pm tomorrow');
+ assert.equal(correctedRollover.clarification,null);
+ assert.equal(correctedRollover.payload?.kind,'calendar');
+ if(correctedRollover.payload?.kind==='calendar')assert.equal(correctedRollover.payload.end,'2026-10-25T20:00:00.000Z');
+ const midnightRollover=completePendingCalendarEndTime(lateDinner,'12am');
+ assert.equal(midnightRollover.clarification,null);
+ assert.equal(midnightRollover.payload?.kind,'calendar');
+ if(midnightRollover.payload?.kind==='calendar')assert.equal(midnightRollover.payload.end,'2026-10-24T23:00:00.000Z');
+
+ // A researched venue is only applied after the user confirms that exact
+ // candidate. The supplied end time remains attached while waiting, and this
+ // action-preparation path performs no approval or provider write.
+ const candidate={name:'Yakiniku Kappo',address:'12 Example Street, London',url:'https://yakiniku.example/location'};
+ type PendingVenue=typeof lateDinner&{locationCandidate?:typeof candidate;pendingEndTime?:string;pendingConfirmation?:'location'|'end_time'};
+ const waitingForVenue=completePendingCalendarEndTime({...lateDinner,locationCandidate:candidate} as PendingVenue,'12am');
+ assert.equal(waitingForVenue.payload,null);
+ assert.match(waitingForVenue.clarification||'',/confirm|that (?:the )?one|location/i);
+ const savedVenue=waitingForVenue.pendingCalendarAction as PendingVenue|undefined;
+ assert.deepEqual(savedVenue?.locationCandidate,candidate);
+ assert.equal(savedVenue?.pendingEndTime,'2026-10-24T23:00:00.000Z');
+ assert.equal(savedVenue?.pendingConfirmation,'location');
+ const confirmedVenue=completePendingCalendarEndTime(savedVenue!,'yes');
+ assert.equal(confirmedVenue.clarification,null);
+ assert.equal(confirmedVenue.payload?.kind,'calendar');
+ if(confirmedVenue.payload?.kind==='calendar'){
+  assert.equal(confirmedVenue.payload.start,lateDinner.start);
+  assert.equal(confirmedVenue.payload.end,'2026-10-24T23:00:00.000Z');
+  assert.match(confirmedVenue.payload.location,/Yakiniku Kappo/);
+  assert.match(confirmedVenue.payload.location,/12 Example Street/);
+ }
 });
 
 test('PA-46 the legacy generic scheduling prompt plus “Google calendar” resumes the exact original request',async t=>{
@@ -1126,6 +1174,63 @@ test('PA-47 restaurant research preserves a new pending calendar event and its l
  assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
 });
 
+test('PA-47b a web retry after an untagged Notion reply retains the Yakiniku lookup and pending event',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Bede <> Maxx',messageCount:4});
+ for(const [id,pageId] of [['notion-yakiniku-a','11111111111141118111111111111111'],['notion-yakiniku-b','22222222222242228222222222222222']]){
+  insert(id,'source',{provider:'notion',pageId,title:'Yakiniku location notes',status:'ready',accessStatus:'available',revision:1,docSyncToken:`${id}-sync`,indexTruncated:true,partial:true});
+  insert(`${id}-doc`,'source-document',{sourceId:id,parentRevision:1,syncToken:`${id}-sync`,provider:'notion',title:'Yakiniku location notes',url:`https://www.notion.so/${pageId}`,content:'Yakiniku location notes',partial:true});
+ }
+ const request='Schedule event "Bede <> Maxx" for 11pm today';
+ const pending={calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''};
+ insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'What time should it end?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',pendingCalendarAction:pending}});
+ insert('c-user','message',{conversationId:'conversation',role:'user',content:'Find the Yakiniku location on Google first'});
+ insert('d-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'I found a few matching Notion pages.'},completion:{status:'needs_input'}});
+ const calls:string[]=[];let webSearches=0;let sawPendingEventContext=false;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(target.href);
+  if(target.hostname!=='api.openai.com')throw new Error('A retry must not call a Notion or Calendar provider: '+target.href);
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){
+   webSearches++;
+   assert.match(String(body.input),/Yakiniku/,'the retry must retain the original explicit restaurant lookup');
+   return Response.json({output:[
+    {type:'web_search_call',action:{sources:[{url:'https://yakiniku.example/location'}]}},
+    {type:'message',content:[{type:'output_text',text:'Yakiniku sample location',annotations:[{title:'Yakiniku',url:'https://yakiniku.example/location'}]}]},
+   ]});
+  }
+  const reference=JSON.parse(body.input[0].content);
+  if(reference.pendingCalendarReview){
+   assert.equal(reference.pendingCalendarReview.status,'incomplete event; unchanged');
+   assert.equal(reference.pendingCalendarReview.proposedLocation,'');
+   sawPendingEventContext=true;
+  }
+  return model({...emptyReply,summary:'ok, I found one Yakiniku match. is that the one?',sources:[{title:'Yakiniku',url:'https://yakiniku.example/location'}]});
+ }) as typeof fetch;
+
+ const researched=await ask('owner','Go on the web and find it',false,undefined,'conversation');
+ assert.equal(researched.route.web,true);
+ assert.equal(webSearches,1);
+ assert.equal(calls.some(url=>url.includes('api.notion.com')),false);
+ assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
+ assert.equal(researched.completion.status,'needs_input');
+ assert.deepEqual(researched.reply.sources,[{title:'Yakiniku',url:'https://yakiniku.example/location'}]);
+ assert.equal(sawPendingEventContext,true);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.deepEqual(savedResearch.actionIntent.pendingCalendarAction,pending);
+
+ const drafted=await ask('owner','12am',false,undefined,'conversation');
+ assert.equal(drafted.completion.status,'approval_required');
+ const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));
+ assert.equal(action.status,'draft');
+ assert.equal(action.payload.title,'Bede <> Maxx');
+ assert.equal(action.payload.start,'2026-10-21T22:00:00.000Z');
+ assert.equal(action.payload.end,'2026-10-21T23:00:00.000Z');
+ assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
+});
+
 test('PA-48 the saved Kassandra calendar-update draft stays attached during its exact Yakiniku lookup',async t=>{
  const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  insert('conversation','conversation',{title:'Dinner plan',messageCount:2});
@@ -1172,4 +1277,113 @@ test('PA-48 the saved Kassandra calendar-update draft stays attached during its 
  assert.equal(savedResearch.actionIntent.actionId,'draft-1');
  assert.equal(savedResearch.actionIntent.status,'needs_input');
  assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
+});
+
+test('PA-48b a web retry after an untagged Notion reply preserves the saved Yakiniku update draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Dinner plan',messageCount:4});
+ for(const [id,pageId] of [['notion-yakiniku-a','11111111111141118111111111111111'],['notion-yakiniku-b','22222222222242228222222222222222']]){
+  insert(id,'source',{provider:'notion',pageId,title:'Yakiniku location notes',status:'ready',accessStatus:'available',revision:1,docSyncToken:`${id}-sync`,indexTruncated:true,partial:true});
+  insert(`${id}-doc`,'source-document',{sourceId:id,parentRevision:1,syncToken:`${id}-sync`,provider:'notion',title:'Yakiniku location notes',url:`https://www.notion.so/${pageId}`,content:'Yakiniku location notes',partial:true});
+ }
+ const request='Can you change my dinner time with Kassandra to 5:30pm, then edit its location to Yakiniku';
+ const payload={kind:'calendar-update',calendarId:'primary',eventId:'event-kassandra',title:'Bede <> Kassandra',timeZone:'Europe/London',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',location:'Yakiniku',previous:{start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',location:'',etag:'"v1"',updated:'2026-10-20T10:00:00.000Z'}};
+ insert('draft-1','action',{payload,status:'draft',revision:1,conversationId:'conversation',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
+ insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'draft-1'},actionIds:['draft-1']});
+ insert('c-user','message',{conversationId:'conversation',role:'user',content:'Find the Yakiniku location on Google first'});
+ insert('d-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'I found a few matching Notion pages.'},completion:{status:'needs_input'}});
+ const calls:string[]=[];let webSearches=0;let sawDraftContext=false;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(target.href);
+  if(target.hostname!=='api.openai.com')throw new Error('A retry must not call a Notion or Calendar provider: '+target.href);
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){
+   webSearches++;
+   assert.match(String(body.input),/Yakiniku/,'the retry must search for the draft location');
+   return Response.json({output:[
+    {type:'web_search_call',action:{sources:[{url:'https://yakiniku.example/location'}]}},
+    {type:'message',content:[{type:'output_text',text:'Yakiniku sample location',annotations:[{title:'Yakiniku',url:'https://yakiniku.example/location'}]}]},
+   ]});
+  }
+  const reference=JSON.parse(body.input[0].content);
+  assert.equal(reference.pendingCalendarReview.status,'unapproved draft; unchanged');
+  assert.equal(reference.pendingCalendarReview.proposedLocation,'Yakiniku');
+  sawDraftContext=true;
+  return model({...emptyReply,summary:'ok, I found one Yakiniku match. is that the one?',sources:[{title:'Yakiniku',url:'https://yakiniku.example/location'}]});
+ }) as typeof fetch;
+
+ const researched=await ask('owner','Go on the web and find it',false,undefined,'conversation');
+ assert.equal(researched.route.web,true);
+ assert.equal(webSearches,1);
+ assert.equal(sawDraftContext,true);
+ assert.equal(calls.some(url=>url.includes('api.notion.com')),false);
+ assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
+ assert.deepEqual(researched.actionIds,['draft-1']);
+ assert.equal(researched.completion.status,'needs_input');
+ const storedAction=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='draft-1'").get()?.data));
+ assert.equal(storedAction.status,'draft');
+ assert.deepEqual(storedAction.payload,payload);
+});
+
+test('PA-49 a cited restaurant candidate carries through confirmation and into the reviewed Calendar draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Late dinner',messageCount:4});
+ for(const [id,pageId] of [['notion-yakiniku-a','11111111111141118111111111111111'],['notion-yakiniku-b','22222222222242228222222222222222']]){
+  insert(id,'source',{provider:'notion',pageId,title:'Yakiniku location notes',status:'ready',accessStatus:'available',revision:1,docSyncToken:`${id}-sync`,indexTruncated:true,partial:true});
+  insert(`${id}-doc`,'source-document',{sourceId:id,parentRevision:1,syncToken:`${id}-sync`,provider:'notion',title:'Yakiniku location notes',url:`https://www.notion.so/${pageId}`,content:'Yakiniku location notes',partial:true});
+ }
+ const request='Schedule event "Late dinner" for 11pm today';
+ const pending={calendarId:'primary',title:'Late dinner',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''};
+ const candidate={name:'Yakiniku Kappo',address:'12 Example Street, London',url:'https://yakiniku.example/location'};
+ insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'What time should it end?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',pendingCalendarAction:pending}});
+ insert('c-user','message',{conversationId:'conversation',role:'user',content:'Find the Yakiniku location on Google first'});
+ insert('d-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'I found a couple Notion pages with that name.'},completion:{status:'needs_input'}});
+ const calls:string[]=[];let webSearches=0;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(target.href);
+  if(target.hostname!=='api.openai.com')throw new Error('No Calendar or Notion request is allowed in this read-only venue flow: '+target.href);
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){
+   webSearches++;
+   assert.match(String(body.input),/Yakiniku/);
+   return Response.json({output:[
+    {type:'web_search_call',action:{sources:[{url:candidate.url}]}},
+    {type:'message',content:[{type:'output_text',text:`Yakiniku Kappo, 12 Example Street, London.`,annotations:[{title:'Yakiniku Kappo location',url:candidate.url}]}]},
+   ]});
+  }
+  assert.equal(body.text.format.name,'oron_reply');
+  assert.ok(body.text.format.schema.required.includes('calendarLocationCandidate'));
+  const isResearch=String(JSON.stringify(body.input)).includes('Go on the web and find it');
+  return model(isResearch?{...emptyReply,summary:'A likely branch is Yakiniku Kappo, 12 Example Street, London.',sources:[{title:'Yakiniku Kappo location',url:candidate.url}],calendarLocationCandidate:candidate}:emptyReply);
+ }) as typeof fetch;
+
+ const research=await ask('owner','Go on the web and find it',false,undefined,'conversation');
+ assert.equal(research.route.web,true);
+ assert.equal(webSearches,1);
+ assert.equal(research.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.deepEqual(research.reply.sources,[{title:'Yakiniku Kappo location',url:candidate.url}]);
+ assert.equal(calls.some(url=>url.includes('api.notion.com')),false);
+ const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.deepEqual(savedResearch.actionIntent.pendingCalendarAction,{...pending,locationCandidate:candidate});
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+
+ const confirmed=await ask('owner','yes',false,undefined,'conversation');
+ assert.equal(confirmed.completion.status,'needs_input');
+ assert.match(confirmed.reply.summary,/use Yakiniku Kappo/i);
+ assert.match(confirmed.reply.summary,/what time should it end/i);
+ const savedConfirmation=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.deepEqual(savedConfirmation.actionIntent.pendingCalendarAction,{...pending,location:`${candidate.name}, ${candidate.address}`});
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+
+ const drafted=await ask('owner','12am',false,undefined,'conversation');
+ assert.equal(drafted.completion.status,'approval_required');
+ const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));
+ assert.equal(action.status,'draft');
+ assert.equal(action.payload.title,'Late dinner');
+ assert.equal(action.payload.start,pending.start);
+ assert.equal(action.payload.end,'2026-10-21T23:00:00.000Z');
+ assert.equal(action.payload.location,`${candidate.name}, ${candidate.address}`);
+ assert.equal(calls.some(url=>url.includes('api.notion.com')||url.includes('googleapis.com/calendar')),false);
 });

@@ -253,24 +253,102 @@ function pendingCalendarAction(value:PreparedInput):PendingCalendarAction|undefi
 export function completePendingCalendarEndTime(pending:PendingCalendarAction,answer:string):ActionPreparationResult{
  const saved=pendingCalendarAction({requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:pending?.calendarId??null,title:pending?.title??null,start:pending?.start??null,end:null,timeZone:pending?.timeZone??null,description:pending?.description??null,location:pending?.location??null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null});
  if(!saved)return {payload:null,clarification:'I lost the event details—send the date and time again, pls.'};
+ const candidate=pending.locationCandidate&&validCalendarLocationCandidate(pending.locationCandidate)?pending.locationCandidate:undefined;
+ const pendingEndTime=typeof pending.pendingEndTime==='string'&&Number.isFinite(Date.parse(pending.pendingEndTime))&&Date.parse(pending.pendingEndTime)>Date.parse(saved.start)?new Date(pending.pendingEndTime).toISOString():undefined;
+ const affirmative=/^(?:(?:yes|yeah|yep|yup|ok|okay)[,!?\s]+)?(?:yes|yeah|yep|yup|ok|okay|that's the one|that is the one|that's right|that is right|use that|correct|right)[.!]?$/i.test(answer.trim());
+ const negative=/^(?:no|nope|nah|not that one|that's not it|that is not it)[.!\s]*$/i.test(answer.trim());
+ if(pending.pendingConfirmation==='end_time'&&pendingEndTime){
+  const revised=calendarEndTimeFor(saved,answer);
+  if(revised.end){
+   if(candidate)return {payload:null,clarification:`ok, I’ve got ${formatUtcForCalendar(revised.end,saved.timeZone)}. Is ${candidate.name} at ${candidate.address} the right restaurant?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime:revised.end,pendingConfirmation:'location'}};
+   return calendarActionWithEnd(saved,revised.end);
+  }
+  if(revised.confirmationEnd)return {payload:null,clarification:revised.clarification!,pendingCalendarAction:{...saved,pendingEndTime:revised.confirmationEnd,pendingConfirmation:'end_time'}};
+ }
+ if(affirmative&&pending.pendingConfirmation==='end_time'&&pendingEndTime){
+  if(candidate)return {payload:null,clarification:`ok, I’ve got ${formatUtcForCalendar(pendingEndTime,saved.timeZone)}. Is ${candidate.name} at ${candidate.address} the right restaurant?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime,pendingConfirmation:'location'}};
+  return calendarActionWithEnd(saved,pendingEndTime);
+ }
+ if(candidate&&affirmative){
+  const confirmed={...saved,location:`${candidate.name}, ${candidate.address}`};
+  delete confirmed.locationCandidate;
+  delete confirmed.pendingConfirmation;
+  if(pendingEndTime)return calendarActionWithEnd(confirmed,pendingEndTime);
+  const resolution=calendarEndTimeFor(confirmed,answer);
+  if(resolution.end)return calendarActionWithEnd(confirmed,resolution.end);
+  return {payload:null,clarification:`ok, I’ll use ${candidate.name}. What time should it end?`,pendingCalendarAction:confirmed};
+ }
+ if(!candidate&&affirmative&&pendingEndTime)return calendarActionWithEnd(saved,pendingEndTime);
+ if(candidate&&negative){
+  const next=pendingWithoutLocationCandidate(saved);
+  if(pendingEndTime)next.pendingEndTime=pendingEndTime;
+  return {payload:null,clarification:'ok, which restaurant or branch should I look for?',pendingCalendarAction:next};
+ }
+ const resolution=calendarEndTimeFor(saved,answer);
+ if(candidate){
+  if(resolution.end)return {payload:null,clarification:`ok, I found ${candidate.name} at ${candidate.address}. Is that the one?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime:resolution.end,pendingConfirmation:'location'}};
+  if(resolution.confirmationEnd)return {payload:null,clarification:resolution.clarification!,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime:resolution.confirmationEnd,pendingConfirmation:'end_time'}};
+  return {payload:null,clarification:resolution.clarification||`Is ${candidate.name} at ${candidate.address} the right one?`,pendingCalendarAction:{...saved,locationCandidate:candidate,...(pendingEndTime?{pendingEndTime}:{}),pendingConfirmation:'location'}};
+ }
+ if(resolution.confirmationEnd){
+  return {payload:null,clarification:resolution.clarification!,pendingCalendarAction:{...saved,pendingEndTime:resolution.confirmationEnd,pendingConfirmation:'end_time'}};
+ }
+ if(!resolution.end)return {payload:null,clarification:resolution.clarification||'What time should it end? (e.g. 12am)',pendingCalendarAction:{...saved,...(pendingEndTime?{pendingEndTime}:{})}};
+ return calendarActionWithEnd(saved,resolution.end);
+}
+
+function validCalendarLocationCandidate(candidate:PendingCalendarAction['locationCandidate']):candidate is NonNullable<PendingCalendarAction['locationCandidate']>{
+ if(!candidate||typeof candidate.name!=='string'||typeof candidate.address!=='string'||typeof candidate.url!=='string'||!candidate.name.trim()||!candidate.address.trim()||candidate.name.length>200||candidate.address.length>300)return false;
+ try{const url=new URL(candidate.url);return (url.protocol==='http:'||url.protocol==='https:')&&!!url.hostname&&!url.username&&!url.password;}catch{return false;}
+}
+
+function pendingWithoutLocationCandidate(pending:PendingCalendarAction):PendingCalendarAction{
+ const next={...pending};
+ delete next.locationCandidate;
+ delete next.pendingConfirmation;
+ return next;
+}
+
+function calendarEndTimeFor(saved:NonNullable<ReturnType<typeof pendingCalendarAction>>,answer:string):{end?:string;confirmationEnd?:string;clarification?:string}{
  const parsed=parseEndTime(answer);
- if(!parsed)return {payload:null,clarification:'What time should it end? (e.g. 12am)',pendingCalendarAction:saved};
+ if(!parsed)return {clarification:'What time should it end? (e.g. 12am)'};
  const startMs=Date.parse(saved.start),startLocal=localDateTime(startMs,saved.timeZone);
- if(!Number.isFinite(startMs)||!startLocal.date||!startLocal.time)return {payload:null,clarification:'What date and time should I use?',pendingCalendarAction:saved};
+ if(!Number.isFinite(startMs)||!startLocal.date||!startLocal.time)return {clarification:'What date and time should I use?'};
  let endDate=parsed.day==='tomorrow'?addLocalDays(startLocal.date,1):startLocal.date;
  let candidates=localTimeCandidates(endDate,parsed.time,saved.timeZone);
- if(!candidates.length)return {payload:null,clarification:'That time doesn’t exist on that date because of the clock change. What end time should I use?',pendingCalendarAction:saved};
+ if(!candidates.length)return {clarification:'That time doesn’t exist on that date because of the clock change. What end time should I use?'};
  let endMs=candidates.find(candidate=>candidate>startMs)??NaN;
- if(!Number.isFinite(endMs)&&parsed.day==='today')return {payload:null,clarification:'That end time is before the start. What later time should I use?',pendingCalendarAction:saved};
+ if(!Number.isFinite(endMs)&&parsed.day==='today')return {clarification:'That end time is before the start. What later time should I use?'};
+ let rolledToNextDay=false;
  if(!Number.isFinite(endMs)&&parsed.day!=='tomorrow'){
+  rolledToNextDay=true;
   endDate=addLocalDays(startLocal.date,1);
   candidates=localTimeCandidates(endDate,parsed.time,saved.timeZone);
-  if(!candidates.length)return {payload:null,clarification:'That time doesn’t exist on that date because of the clock change. What end time should I use?',pendingCalendarAction:saved};
+  if(!candidates.length)return {clarification:'That time doesn’t exist on that date because of the clock change. What end time should I use?'};
   endMs=candidates.find(candidate=>candidate>startMs)??NaN;
  }
- if(!Number.isFinite(endMs)||endMs<=startMs||endMs-startMs>31*24*60*60*1000)return {payload:null,clarification:'That end time doesn’t work with the start. What later time should I use?',pendingCalendarAction:saved};
- try{return {payload:normalizeAction({kind:'calendar',...saved,end:new Date(endMs).toISOString()}),clarification:null,trace:{steps:0,tools:['merge_calendar_end_time']}};}
+ if(!Number.isFinite(endMs)||endMs<=startMs||endMs-startMs>31*24*60*60*1000)return {clarification:'That end time doesn’t work with the start. What later time should I use?'};
+ const end=new Date(endMs).toISOString();
+ if(rolledToNextDay&&parsed.day===null&&endMs-startMs>12*60*60*1000){
+  const hours=Math.round((endMs-startMs)/(60*60*1000));
+  return {confirmationEnd:end,clarification:`That’d be ${hours} hours. Did you mean ${formatRequestedClock(parsed.time)} tomorrow?`};
+ }
+ return {end};
+}
+
+function formatRequestedClock(time:string){
+ const [hour,minute]=time.split(':').map(Number),suffix=hour>=12?'pm':'am',displayHour=hour%12||12;
+ return `${displayHour}${minute?`:${String(minute).padStart(2,'0')}`:''}${suffix}`;
+}
+
+function calendarActionWithEnd(saved:NonNullable<ReturnType<typeof pendingCalendarAction>>,end:string):ActionPreparationResult{
+ try{return {payload:normalizeAction({kind:'calendar',calendarId:saved.calendarId,title:saved.title,start:saved.start,end,timeZone:saved.timeZone,description:saved.description,location:saved.location}),clarification:null,trace:{steps:0,tools:['merge_calendar_end_time']}};}
  catch{return {payload:null,clarification:'That end time doesn’t work with the start. What later time should I use?',pendingCalendarAction:saved};}
+}
+
+function formatUtcForCalendar(value:string,timeZone:string){
+ const date=new Intl.DateTimeFormat('en-GB',{timeZone,weekday:'short',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(value));
+ return date.toLowerCase().replace(':00','');
 }
 
 function parseEndTime(value:string):{time:string;day:'today'|'tomorrow'|'tonight'|null}|null{
@@ -280,8 +358,9 @@ function parseEndTime(value:string):{time:string;day:'today'|'tomorrow'|'tonight
  const match=matches[0],clock=match[1].replace(/\s/g,'');
  const prefix=normalized.slice(0,match.index).trim().replace(/[,.!?]+$/,'');
  const suffix=normalized.slice((match.index??0)+match[0].length).trim().replace(/[,.!?]+$/,'').trim();
- const allowedPrefix=/^(?:(?:ok|okay|yeah|sure|pls|please)\s+)*(?:i\s+need\s+)?(?:(?:change|set|make|have|use)\s+)?(?:(?:the\s+)?end(?:\s+time)?|it(?:\s+(?:should|can|could|will|needs?\s+to|to))?\s+end|ends?|ending|finish|finishing|wrap\s+up)(?:\s+(?:it|time|to|at|by|around|is|should\s+be|can\s+be|could\s+be))*$/i;
- if(prefix&&!/^(?:at|by|around|until)$/i.test(prefix)&&!allowedPrefix.test(prefix))return null;
+ const allowedPrefix=/^(?:(?:ok|okay|yes|yeah|yep|yup|sure|pls|please)\s+)*(?:i\s+need\s+)?(?:(?:change|set|make|have|use)\s+)?(?:(?:the\s+)?end(?:\s+time)?|it(?:\s+(?:should|can|could|will|needs?\s+to|to))?\s+end|ends?|ending|finish|finishing|wrap\s+up)(?:\s+(?:it|time|to|at|by|around|is|should\s+be|can\s+be|could\s+be))*$/i;
+ const affirmativePrefix=/^(?:(?:yes|yeah|yep|yup|ok|okay|sure)(?:[,.!?\s]+|$))+$/i;
+ if(prefix&&!/^(?:at|by|around|until)$/i.test(prefix)&&!allowedPrefix.test(prefix)&&!affirmativePrefix.test(prefix))return null;
  let day:'today'|'tomorrow'|'tonight'|null=null;
  const dayMatch=suffix.match(/^(today|tonight|tomorrow|tmr)\b\s*/i);
  if(dayMatch){day=dayMatch[1].toLowerCase()==='tmr'?'tomorrow':dayMatch[1].toLowerCase() as 'today'|'tomorrow'|'tonight';}
