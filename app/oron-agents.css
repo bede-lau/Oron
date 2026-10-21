@@ -5,6 +5,7 @@
 .agents-quiet-button,.agents-primary-button { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:44px; padding:10px 14px; border:1px solid var(--workspace-border); border-radius:10px; font-size:13px; cursor:pointer; background:var(--workspace-card); }
 .agents-quiet-button:disabled { opacity:.55; cursor:wait; }
 .agents-primary-button { background:var(--workspace-text); color:var(--workspace-card); border-color:transparent; }
+.agents-overview .agents-primary-button { flex:none; white-space:nowrap; }
 .agents-overview { margin-block:30px 32px; padding-bottom:24px; border-bottom:1px solid var(--workspace-border); }
 .agents-identity { justify-content:flex-start; gap:14px; }
 .agents-identity>.oron-avatar { width:48px; height:48px; }
@@ -13,6 +14,9 @@
 .agents-identity i { width:6px; height:6px; border-radius:50%; background:var(--workspace-border); }.agents-identity i.is-ready { background:var(--workspace-control); }
 .agents-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(260px,320px); gap:32px; align-items:start; }
 .agents-main,.agents-aside { min-width:0; }.agents-aside { display:grid; gap:22px; }
+.agents-page .exact-tasks,.agents-page .exact-thinking { width:100%; max-width:none; }
+.agents-aside .exact-insights,.agents-aside .exact-recommendation,.agents-aside .exact-question { width:100%; max-width:none; }
+.agents-aside .exact-recommendation__footer { flex-wrap:wrap; }
 .agents-section+.agents-section { margin-top:38px; }
 .agents-section__heading { margin-bottom:16px; }.agents-section__heading h2 { margin:0; font-size:15px; font-weight:600; }.agents-section__heading>span { font-size:12px; color:var(--workspace-secondary); }
 .agents-section__heading input { width:170px; min-height:36px; padding:7px 10px; border:1px solid var(--workspace-border); border-radius:8px; background:var(--workspace-field); color:var(--workspace-text); font-size:12px; }
@@ -26,6 +30,7 @@
 .agents-page button:focus-visible,.agents-page input:focus-visible,.agents-page select:focus-visible { outline:2px solid var(--workspace-control); outline-offset:3px; }.agents-spin { animation:agents-spin 1s linear infinite; }@keyframes agents-spin { to { transform:rotate(360deg); } }
 @media(max-width:1100px) { .agents-columns { grid-template-columns:minmax(0,1fr); }.agents-aside { grid-template-columns:repeat(2,minmax(0,1fr)); }.agents-page { padding-top:24px; } }
 @media(max-width:600px) { .agents-page { padding:22px 18px 44px; }.agents-skills,.agents-aside { grid-template-columns:1fr; }.agents-page__header { align-items:flex-start; }.agents-quiet-button { font-size:0; padding:10px; }.agents-quiet-button svg { width:18px; }.agents-section__heading input { width:145px; }.agents-section__heading { gap:10px; }.agents-page__header h1 { font-size:23px; } }
+@media(max-width:360px) { .agents-aside .exact-recommendation__footer>span:first-child { display:none; } }
 @media(prefers-reduced-motion:reduce) { .agents-spin { animation:none; } }
 
 .composer-skill-controls { display:flex; align-items:center; gap:2px; }.exact-ui .composer-skill-controls [data-slot="button"] { width:auto; min-width:44px; height:36px; min-height:36px; padding:6px 8px; display:flex; gap:5px; font-size:12px; font-weight:500; background:transparent; color:var(--exact-muted); }.composer-skills-popover { width:min(340px,calc(100vw - 28px)); }.composer-skills-popover [data-slot="command-item"] { gap:10px; align-items:center; min-height:54px; }.composer-skills-popover [data-slot="command-item"] strong,.composer-skills-popover [data-slot="command-item"] small { display:block; }.composer-skills-popover [data-slot="command-item"] strong { font-size:13px; font-weight:550; }.composer-skills-popover [data-slot="command-item"] small { font-size:11px; margin-top:4px; color:var(--workspace-secondary); }.composer-skills-popover>button { margin:6px; width:calc(100% - 12px); justify-content:space-between; }
@@ -53,3 +58,4 @@
 
 .agents-page .exact-task--pending .exact-task__header>em{color:var(--muted-foreground)}
 .agents-completion-note{margin:0 0 14px;color:var(--muted-foreground);font-size:12px;line-height:1.5}.agents-completion-note strong{color:var(--foreground);font-weight:550}
+.agents-learned-workflows{list-style:none;margin:0;padding:0;display:grid;gap:4px}.agents-learned-workflows li{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:12px 0;border-top:1px solid var(--border)}.agents-learned-workflows li>div{display:grid;gap:3px;min-width:0}.agents-learned-workflows strong{font-size:13px;font-weight:550}.agents-learned-workflows small{font-size:12px;line-height:1.5;color:var(--muted-foreground)}

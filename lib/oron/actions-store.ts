@@ -152,8 +152,10 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!result.meta.changes)throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');return record({...old,data:JSON.stringify(data),updated_at:updated});
  }
  function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
- async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck})={}){
-  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,availabilityCheck,...recordContext}=context;
+ async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck;
+  /** A caller-owned atomic guard (e.g. a live workflow-run fence), checked in the same insert. */
+  extraGuard?:{sql:string;bindings:(string|number)[]}})={}){
+  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,availabilityCheck,extraGuard,...recordContext}=context;
   // Learned-memory evidence read for this draft must be byte-identical at insert time
   // (checked only, never persisted: the raw snapshots stay out of action data).
   // Snapshots taken at model preparation (catch changes during preparation) AND the current
@@ -173,8 +175,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const forgetGuard=forgottenContextGuard(owner,refs),sourceGuard=sourceContextGuard(owner,refs,t);
   const connectionSql=lookupConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
   const connectionBindings=lookupConnectionGuard?[`settings:${owner}`,'$.'+lookupConnectionGuard.field,lookupConnectionGuard.value]:[];
-  const insertSql=`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}${connectionSql}${fence.sql}${lineage.sql}${evidence.sql}${key===undefined?'':' ON CONFLICT(id) DO NOTHING'}`;
-  const created=await database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings,...connectionBindings,...fence.bindings,...lineage.bindings,...evidence.bindings).run();
+  const insertSql=`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}${connectionSql}${fence.sql}${lineage.sql}${evidence.sql}${extraGuard?.sql??''}${key===undefined?'':' ON CONFLICT(id) DO NOTHING'}`;
+  const created=await database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings,...connectionBindings,...fence.bindings,...lineage.bindings,...evidence.bindings,...(extraGuard?.bindings??[])).run();
   if(created.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
   if(key===undefined)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   const existing=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();

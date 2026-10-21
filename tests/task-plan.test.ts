@@ -103,7 +103,25 @@ test('a chain of referential turns still inherits its originating Gmail task', (
 });
 
 
-test('zero and nonfinite history budgets remain bounded',()=>{const turns=Array.from({length:30},()=>({role:'user' as const,content:'Find my hackathon email.'}));assert.equal(resolveTaskPlan({latestUserMessage:'Which model?',recentTurns:turns,maxRecentTurns:0}).inheritedContext,false);const r=resolveTaskPlan({latestUserMessage:'Which model?',recentTurns:turns,maxRecentTurns:NaN});assert.equal(r.budgets.maxRecentTurns,8);});
+test('zero and nonfinite history budgets remain bounded',()=>{const turns=Array.from({length:30},()=>({role:'user' as const,content:'Find my hackathon email.'}));assert.equal(resolveTaskPlan({latestUserMessage:'Which model?',recentTurns:turns,maxRecentTurns:0}).inheritedContext,false);const r=resolveTaskPlan({latestUserMessage:'Which model?',recentTurns:turns,maxRecentTurns:NaN});assert.equal(r.budgets.maxRecentTurns,10);});
+
+test('default window holds ten eligible messages, not ten pairs, and keeps the twelve-message cap',()=>{
+ const filler=(n:number)=>Array.from({length:n},(_,i)=>({role:(i%2?'assistant':'user') as 'user'|'assistant',content:i%2?'Noted.':'Which one?'}));
+ const mailbox={role:'user' as const,content:'Read my email about the hackathon.',sourceIds:['mailbox']};
+ // Exactly ten messages back: the mailbox turn is the oldest of the ten and is inherited.
+ const inside=resolveTaskPlan({latestUserMessage:'Which one?',recentTurns:[mailbox,...filler(9)]});
+ assert.equal(inside.budgets.maxRecentTurns,10);assert.equal(inside.inheritedContext,true);assert.deepEqual(inside.sourceStrategy.sourceAnchorIds,['mailbox']);
+ // Eleven messages back: outside the default window, so nothing is inherited.
+ const outside=resolveTaskPlan({latestUserMessage:'Which one?',recentTurns:[mailbox,...filler(10)]});
+ assert.equal(outside.inheritedContext,false);assert.deepEqual(outside.sourceStrategy.sourceAnchorIds,[]);
+ // An explicit override still applies and is capped at twelve.
+ assert.equal(resolveTaskPlan({latestUserMessage:'Which one?',recentTurns:[mailbox,...filler(10)],maxRecentTurns:11}).inheritedContext,true);
+ assert.equal(resolveTaskPlan({latestUserMessage:'Which one?',recentTurns:[mailbox,...filler(12)],maxRecentTurns:40}).budgets.maxRecentTurns,12);
+ assert.equal(resolveTaskPlan({latestUserMessage:'Which one?',recentTurns:[mailbox,...filler(12)],maxRecentTurns:40}).inheritedContext,false);
+ assert.equal(resolveTaskPlan({latestUserMessage:'Which one?',recentTurns:[mailbox,...filler(8)],maxRecentTurns:8}).inheritedContext,false);
+ // A source switch inside the window still drops the inherited mailbox anchors.
+ assert.deepEqual(resolveTaskPlan({latestUserMessage:'Instead use my other event email.',recentTurns:[mailbox,...filler(9)]}).sourceStrategy.sourceAnchorIds,[]);
+});
 
 test('follow-ups prefer exact prior mailbox citations over broad event query terms',()=>{
  const turns=[{role:'user' as const,content:'Access my email for the hackathon tomorrow.',sourceIds:['mailbox']},{role:'assistant' as const,content:JSON.stringify({summary:'Real-Time Video Agents Hack.',sources:[{url:'https://mail.google.com/mail/u/0/#all/event-17'}]}),sourceIds:['mailbox'],gmailMessageIds:['event-17','unrelated-17']}];

@@ -223,3 +223,14 @@ test("human link and time clarifications accumulate without assistant text",()=>
  assert.equal(result?.kind,'clarification');
  assert.equal(result?.request,'Create a calendar event from the Eventbrite link.\nhttps://www.eventbrite.co.uk/e/example-event-tickets-123456789\nChange the end time to 3pm.');
 });
+
+test("an explicit standalone search task after a needs-input calendar reply is a fresh topic; short clarifications still continue",()=>{
+ const turns:ActionTurn[]=[
+  {role:'user',content:'Search the web for when the Example Fair opens and then add it to my calendar.'},
+  {role:'assistant',content:{summary:'I need one detail before I can plan this.'},completion:{status:'needs_input'},actionIntent:{request:'Search the web for when the Example Fair opens and then add it to my calendar.',status:'needs_input'}},
+ ];
+ for(const fresh of ['Search the web for when the Example Fair opens and then summarise it.','Please search online for the Example Fair opening hours.','Look it up online: when does the Example Fair open?','Search my Gmail for the Example Fair ticket and summarise it.','Search Gmail for the latest invoice and then summarise it.','Search Google Drive for the invoice and summarise it.','Search saved notes for the invoice and summarise it.'])
+  assert.equal(findActionContinuation(turns,fresh),null,fresh);
+ for(const clarification of ['3pm to 5pm on Saturday.','Use 14 March at 10am.','Change the end time to 3pm.','Tomorrow at noon.'])
+  assert.equal(findActionContinuation(turns,clarification)?.kind,'clarification',clarification);
+});

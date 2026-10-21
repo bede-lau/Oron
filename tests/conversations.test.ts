@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { conversationStore, conversationTitle } from '../lib/oron/conversations.ts';
+import { observeBehaviorCorrection } from '../lib/oron/behavior-learning.ts';
+import { memoryProposalStore } from '../lib/oron/memory-proposals.ts';
 
 /** Exercise the actual owner/pagination SQL against SQLite, without model calls. */
 function fixture(t: { after: (callback: () => void) => void }) {
   const sqlite = new DatabaseSync(':memory:');
-  const hooks: { beforeFirst?: (sql: string, values: (string | number | null)[]) => Promise<void> } = {};
+  const hooks: { beforeFirst?: (sql: string, values: (string | number | null)[]) => Promise<void>; beforeBatch?: () => Promise<void> } = {};
   t.after(() => sqlite.close());
   sqlite.exec("CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX records_owner_message_conversation_created ON records (owner,kind,data ->> '$.conversationId',created_at,id) WHERE kind = 'message'");
   function prepare(sql: string, values: (string | number | null)[] = []) {
@@ -20,12 +22,13 @@ function fixture(t: { after: (callback: () => void) => void }) {
   const database = {
     prepare,
     batch: async (statements: ReturnType<typeof prepare>[]) => {
+      await hooks.beforeBatch?.();
       sqlite.exec('BEGIN');
       try { const results = []; for (const statement of statements) results.push(await statement.run()); sqlite.exec('COMMIT'); return results; }
       catch (error) { sqlite.exec('ROLLBACK'); throw error; }
     },
   } as unknown as D1Database;
-  return { sqlite, chats: conversationStore(database), hooks };
+  return { sqlite, database, chats: conversationStore(database), hooks };
 }
 
 test('legacy migration retains every old message, timestamp and owner and is idempotent', async t => {
@@ -198,6 +201,59 @@ test('history search overlaps bounded owner-scoped lookups and keeps ranked orde
   assert.ok(result.matches.every(match => match.conversation.id !== 'foreign-chat'));
 });
 
+test('forgetting a conversation also removes behavior proposals and approved memories that cite it', async t => {
+  const { sqlite, chats } = fixture(t);
+  const chat = await chats.create('owner');
+  const other = await chats.create('owner');
+  const behaviorKey=observeBehaviorCorrection({messageId:'behavior-one',conversationId:chat.id,observedAt:10,content:'I prefer concise replies.'})!.behaviorKey;
+  const evidence = [
+    { messageId: 'behavior-one', conversationId: chat.id, observedAt: 10, quote: 'I prefer concise replies.' },
+    { messageId: 'behavior-two', conversationId: other.id, observedAt: 20, quote: 'I prefer concise replies.' },
+  ];
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,10,10)").run('behavior-one','owner','message',JSON.stringify({role:'user',conversationId:chat.id,content:'I prefer concise replies.'}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,20,20)").run('behavior-two','owner','message',JSON.stringify({role:'user',conversationId:other.id,content:'I prefer concise replies.'}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,30,30)").run('behavior-memory','owner','memory',JSON.stringify({origin:'behavior-correction',behaviorKey,behaviorEvidence:evidence}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,30,30)").run('behavior-version','owner','memory-version',JSON.stringify({memoryId:'behavior-memory'}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,30,30)").run('behavior-proposal','owner','memory-proposal',JSON.stringify({conversationId:other.id,behaviorKey,behaviorEvidence:evidence,status:'rejected'}));
+
+  assert.equal(await chats.remove('owner', chat.id), true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE id IN ('behavior-memory','behavior-version','behavior-proposal')").get()?.count, 0);
+  const suppression=sqlite.prepare("SELECT id,data FROM records WHERE owner='owner' AND kind='behavior-suppression'").get() as {id:string;data:string}|undefined;
+  assert.ok(suppression); assert.notEqual(suppression.id,behaviorKey); assert.equal(JSON.stringify(suppression).includes('concise'),false);
+});
+
+test('deleting evidence for a pending habit removes the proposal without suppressing future corrections', async t => {
+  const {sqlite,chats}=fixture(t);const chat=await chats.create('owner'),other=await chats.create('owner');
+  const evidence=[{messageId:'pending-one',conversationId:chat.id,observedAt:10,quote:'I prefer concise replies.'},{messageId:'pending-two',conversationId:other.id,observedAt:20,quote:'I prefer concise replies.'}];
+  const behaviorKey=observeBehaviorCorrection({messageId:'pending-one',conversationId:chat.id,observedAt:10,content:'I prefer concise replies.'})!.behaviorKey;
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,10,10)").run('pending-one','owner','message',JSON.stringify({role:'user',conversationId:chat.id,content:'I prefer concise replies.'}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,20,20)").run('pending-two','owner','message',JSON.stringify({role:'user',conversationId:other.id,content:'I prefer concise replies.'}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,30,30)").run('pending-proposal','owner','memory-proposal',JSON.stringify({behaviorKey,behaviorEvidence:evidence,status:'pending'}));
+  assert.equal(await chats.remove('owner',chat.id),true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='behavior-suppression'").get()?.count,0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE id='pending-proposal'").get()?.count,0);
+});
+
+test('conversation deletion fences an approval that races after the behavior snapshot', async t => {
+  const {sqlite,database,chats,hooks}=fixture(t), chat=await chats.create('owner'), other=await chats.create('owner');
+  const first=observeBehaviorCorrection({messageId:'race-one',conversationId:chat.id,observedAt:10,content:'I prefer concise replies.'})!;
+  const second=observeBehaviorCorrection({messageId:'race-two',conversationId:other.id,observedAt:20,content:'I prefer concise replies.'})!;
+  const evidence=[first,second].map(({messageId,conversationId,observedAt,quote})=>({messageId,conversationId,observedAt,quote}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,10,10)").run('race-one','owner','message',JSON.stringify({role:'user',conversationId:chat.id,content:first.quote}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,20,20)").run('race-two','owner','message',JSON.stringify({role:'user',conversationId:other.id,content:second.quote}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,30,30)").run('race-answer','owner','message',JSON.stringify({role:'assistant',conversationId:chat.id,content:{summary:'Saved answer'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]}));
+  sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,30,30)").run('race-outcome','owner','task-outcome',JSON.stringify({result:'answered',conversationId:chat.id,observableResult:{messageId:'race-answer'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]}));
+  sqlite.prepare('INSERT INTO keys VALUES(?,?,1)').run('settings:owner',JSON.stringify({memoryLearning:{enabled:true}}));
+  const store=memoryProposalStore(database), proposal=await store.create('owner',{outcomeId:'race-outcome',title:'Reply style',content:first.quote,behaviorKey:first.behaviorKey,behaviorEvidence:evidence});
+  let approvalError:unknown;
+  hooks.beforeBatch=async()=>{hooks.beforeBatch=undefined;try{await store.approve('owner',proposal.id);}catch(error){approvalError=error;}};
+  assert.equal(await chats.remove('owner',chat.id),true);
+  assert.match(String(approvalError),/changed|forgotten/i);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='memory' AND json_extract(data,'$.behaviorKey')=?").get(first.behaviorKey)?.count,0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='memory-proposal' AND id=?").get(proposal.id)?.count,0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='behavior-suppression'").get()?.count,0);
+});
+
 test('all older messages remain accessible across cursor pages without duplication', async t => {
   const { chats } = fixture(t);
   const chat = await chats.create('owner');
@@ -263,4 +319,45 @@ test('live Gmail answers atomically require the same owner connection without pe
  assert.equal(await chats.append('owner',chat.id,'Disconnected?',{}, {},[],guard),null);
  sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({googleAccessToken:'new-access',googleRefreshToken:'new-connection'}),'settings:owner');
  assert.equal(await chats.append('owner',chat.id,'New account?',{}, {},[],guard),null);assert.equal((await chats.messages('owner',chat.id))?.messages.length,2);
+});
+
+test('deleting the default chat persists a fresh default identity and keeps the old tombstone', async t => {
+  const { sqlite, chats } = fixture(t);
+  const first = await chats.defaultConversation('owner');
+  assert.equal(first.id, 'legacy:owner');
+  assert.equal(await chats.remove('owner', first.id), true);
+  const second = await chats.defaultConversation('owner');
+  assert.notEqual(second.id, first.id);
+  assert.equal((await chats.defaultConversation('owner')).id, second.id, 'the fresh identity is persisted');
+  const tombstones = () => (sqlite.prepare("SELECT json_extract(data,'$.targetId') AS id FROM records WHERE kind='forget-tombstone'").all() as Array<{ id: string }>).map(row => row.id);
+  assert.ok(tombstones().includes('legacy:owner'), 'the deleted ID stays fenced');
+  assert.equal(await chats.get('owner', 'legacy:owner'), null, 'the deleted ID is never recreated');
+  assert.ok(await chats.append('owner', second.id, 'Fresh question', { summary: 'Fresh answer' }), 'fresh delivery commits');
+  assert.equal(await chats.remove('owner', second.id), true);
+  const third = await chats.defaultConversation('owner');
+  assert.ok(![first.id, second.id].includes(third.id));
+  assert.ok(tombstones().includes(second.id));
+});
+
+test('review 13: a default identity deleted between lookup and creation is never recreated; resolution rotates', async t => {
+  const { sqlite, chats, hooks } = fixture(t);
+  const first = await chats.defaultConversation('owner');
+  await chats.remove('owner', first.id);
+  // Fix the next fresh identity, then interleave a concurrent create+delete of it before our creation.
+  sqlite.prepare("INSERT INTO keys VALUES ('default-conversation:owner','default:raced',1)").run();
+  let raced = false;
+  hooks.beforeFirst = async (sql, values) => {
+    if (!raced && sql.includes("kind='conversation' AND id=?") && values.includes('default:raced')) {
+      raced = true;
+      sqlite.prepare("INSERT INTO records VALUES ('default:raced','owner','conversation','{\"title\":\"Assistant activity\",\"preview\":\"\",\"messageCount\":0}',2,2)").run();
+      hooks.beforeFirst = undefined;
+      await chats.remove('owner', 'default:raced');
+    }
+  };
+  const resolved = await chats.defaultConversation('owner');
+  assert.ok(raced);
+  assert.ok(![first.id, 'default:raced'].includes(resolved.id), 'the concurrently deleted identity is not revived');
+  assert.equal(await chats.get('owner', 'default:raced'), null);
+  await assert.rejects(chats.create('owner', 'default:raced'), /could not be created/, 'creation is fenced by the tombstone');
+  assert.ok(await chats.append('owner', resolved.id, 'Fresh', { summary: 'Answer' }));
 });

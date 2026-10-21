@@ -1,12 +1,22 @@
 import { proposalLineageGuard, type MemoryProposalReference } from './memory-proposal-guards.ts';
+import { observeBehaviorCorrection } from './behavior-learning.ts';
+import { anyBehaviorSuppressed, behaviorSuppressionStatements, notSuppressedGuard } from './behavior-suppression.ts';
+import { behaviorSuppressionKeys, semanticBehaviorKey, semanticEvidenceMatches, semanticLabel, validSemanticIdentity, SEMANTIC_HABIT_VERSION, type SemanticIdentity } from './behavior-semantic.ts';
 import type { Data } from './store.ts';
 
 type Row = { id: string; owner: string; kind: string; data: string; created_at: number; updated_at: number };
+export type BehaviorEvidence = { messageId: string; conversationId: string; observedAt: number; quote: string };
 export type MemoryProposal = {
   id: string; outcomeId: string; messageId: string; conversationId: string; title: string; content: string;
   memoryId?: string; before?: { title: string; content: string }; status: 'pending' | 'approved' | 'rejected' | 'stale';
   createdAt: number; sourceIds: string[]; sourceRevisions: { id: string; revision: string | number; expiresAt?: number | null }[];
   memoryIds: string[]; wikiIds: string[]; outcomeIds: string[];
+  behaviorKey?: string; behaviorEvidence?: BehaviorEvidence[];
+  /** Code-owned semantic identity of independently valid paraphrases (no free-text label). */
+  behaviorSemantic?: SemanticIdentity & { version: string };
+  /** Synthesized explanation shown separately from the exact owner quote. */
+  behaviorExplanation?: string;
+  behaviorAnchorUpdatedAt?: Array<{ messageId: string; updatedAt: number; conversationId: string }>;
   unscopedContext?: boolean;
   anchorUpdatedAt: { outcome: number; message: number; conversation: number; memory?: number };
   lineageFingerprint: string;
@@ -58,13 +68,14 @@ function earliestExpiry(...values: Array<number | null | undefined>): number | u
 function digest(value: string) {
   return crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)).then(bytes => [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join(''));
 }
-async function lineageFingerprint(context: { sources: Data[]; memoryRecords: Data[]; wikiRecords: Data[]; outcomeRecords: Data[]; message: Data }) {
+async function lineageFingerprint(context: { sources: Data[]; memoryRecords: Data[]; wikiRecords: Data[]; outcomeRecords: Data[]; message: Data; behaviorMessages?: Data[] }) {
   const entries = [
     ...context.sources.map(value => ({ kind: 'source', value })),
     ...context.memoryRecords.map(value => ({ kind: 'memory', value })),
     ...context.wikiRecords.map(value => ({ kind: 'wiki-page', value })),
     ...context.outcomeRecords.map(value => ({ kind: 'task-outcome', value })),
     { kind: 'message', value: context.message },
+    ...(context.behaviorMessages || []).map(value => ({ kind: 'behavior-message', value })),
   ].map(({ kind, value }) => {
     const data = { ...value }; delete data.id; delete data.createdAt; delete data.updatedAt;
     return { kind, id: String(value.id), data };
@@ -79,6 +90,48 @@ export function memoryProposalStore(database: D1Database) {
   async function get(owner: string, kind: string, id: string) { return asRecord(await row(owner, kind, id)); }
   async function load(owner: string, id: string) {
     return asRecord(await row(owner, 'memory-proposal', id)) as MemoryProposal | null;
+  }
+  async function behaviorLineage(owner: string, behaviorKey: unknown, behaviorEvidence: unknown, behaviorSemantic?: unknown) {
+    if (behaviorKey === undefined && behaviorEvidence === undefined) {
+      if (behaviorSemantic !== undefined) throw new TypeError('A semantic habit requires its exact owner evidence.');
+      return undefined;
+    }
+    const key = boundedText(behaviorKey, 200, 'Behavior key');
+    const semantic = behaviorSemantic === undefined ? null : validSemanticIdentity(behaviorSemantic);
+    if (behaviorSemantic !== undefined && (!semantic || (behaviorSemantic as Data).version !== SEMANTIC_HABIT_VERSION || semanticBehaviorKey(semantic) !== key)) throw new TypeError('The semantic habit identity is not supported.');
+    if (!Array.isArray(behaviorEvidence) || behaviorEvidence.length < 2 || behaviorEvidence.length > 8) throw new TypeError('Behavior evidence must contain between two and eight corrections.');
+    const evidence: BehaviorEvidence[] = [];
+    const messageIds = new Set<string>(), conversationIds = new Set<string>();
+    for (const item of behaviorEvidence) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new TypeError('Behavior evidence is invalid.');
+      const value = item as Data;
+      const messageId = boundedText(value.messageId, 200, 'Behavior message ID');
+      const conversationId = boundedText(value.conversationId, 200, 'Behavior conversation ID');
+      const quote = boundedText(value.quote, 400, 'Behavior quote');
+      if (!Number.isFinite(value.observedAt) || value.observedAt <= 0) throw new TypeError('Behavior observation time is invalid.');
+      if (messageIds.has(messageId)) throw new TypeError('Behavior evidence must not repeat a message.');
+      messageIds.add(messageId); conversationIds.add(conversationId);
+      evidence.push({ messageId, conversationId, observedAt: value.observedAt, quote });
+    }
+    if (conversationIds.size < 2) throw new TypeError('Behavior evidence must come from at least two conversations.');
+    const messages = await Promise.all(evidence.map(item => get(owner, 'message', item.messageId)));
+    const conversations = await Promise.all([...conversationIds].map(id => get(owner, 'conversation', id)));
+    for (let index = 0; index < evidence.length; index++) {
+      const item = evidence[index]!, message = messages[index]!;
+      if (!message || message.role !== 'user' || message.conversationId !== item.conversationId || typeof message.content !== 'string' || message.createdAt !== item.observedAt || message.generatedPrompt === true || message.memoryPendingDelivery === true || (Array.isArray(message.attachments) && message.attachments.length > 0) || (Array.isArray(message.attachmentIds) && message.attachmentIds.length > 0)) throw new TypeError('Behavior evidence was removed or does not match its owner message.');
+      const observed = observeBehaviorCorrection({ messageId: item.messageId, conversationId: item.conversationId, content: message.content, observedAt: message.createdAt });
+      // Exact habits need the identical key; semantic paraphrases need each original quote
+      // to re-parse exactly and carry the code-owned cue of the one allowed identity.
+      if (!observed || observed.quote !== item.quote || (semantic ? !semanticEvidenceMatches(semantic, item.quote) : observed.behaviorKey !== key)) throw new TypeError('Behavior evidence does not match the repeated correction.');
+    }
+    if (semantic && evidence.length !== conversationIds.size) throw new TypeError('A semantic habit uses one correction per conversation.');
+    if (conversations.some(conversation => !conversation)) throw new TypeError('A behavior evidence conversation was removed.');
+    const behaviorSemanticValue = semantic ? { ...semantic, version: SEMANTIC_HABIT_VERSION } : undefined;
+    return {
+      behaviorKey: key, behaviorEvidence: evidence, behaviorSemantic: behaviorSemanticValue, messages: messages as Data[], conversations: conversations as Data[],
+      suppressionKeys: await behaviorSuppressionKeys({ behaviorKey: key, behaviorEvidence: evidence, behaviorSemantic: behaviorSemanticValue }),
+      anchors: evidence.map((item, index) => ({ messageId: item.messageId, updatedAt: messages[index]!.updatedAt, conversationId: item.conversationId })),
+    };
   }
   async function lineage(owner: string, outcome: Data, message: Data, conversation: Data, target?: Data) {
     const sourceReferences = (record: Data) => {
@@ -169,11 +222,19 @@ export function memoryProposalStore(database: D1Database) {
     const memoryIds = [...memoryMap.keys()].sort(), wikiIds = [...wikiMap.keys()].sort(), outcomeIds = [...outcomeMap.keys()].sort();
     return { sourceIds, sourceRevisions, memoryIds, wikiIds, outcomeIds, unscopedContext, sources: [...sourceMap.values()], memoryRecords: [...memoryMap.values()], wikiRecords: [...wikiMap.values()], outcomeRecords: [...outcomeMap.values()], outcome, message, conversation, target };
   }
+  function behaviorContext(outcome: Data, message: Data, conversation: Data): Awaited<ReturnType<typeof lineage>> {
+    // A habit is learned only from owner corrections. The answer that happened
+    // to trigger the scan is an anchor, not a source for the owner's preference.
+    return { sourceIds: [], sourceRevisions: [], memoryIds: [], wikiIds: [], outcomeIds: [], unscopedContext: false,
+      sources: [], memoryRecords: [], wikiRecords: [], outcomeRecords: [outcome], outcome, message, conversation, target: undefined };
+  }
   async function list(owner: string) {
     const result = await database.prepare("SELECT * FROM records WHERE owner=? AND kind='memory-proposal' ORDER BY created_at DESC LIMIT 100").bind(owner).all<Row>();
     return (result.results || []).map(item => asRecord(item) as MemoryProposal);
   }
-  async function create(owner: string, input: { outcomeId: string; title: string; content: string; memoryId?: string }) {
+  async function create(owner: string, input: { outcomeId: string; title: string; content: string; memoryId?: string; behaviorKey?: string; behaviorEvidence?: BehaviorEvidence[]; behaviorSemantic?: SemanticIdentity & { version: string }; requireLearningEnabled?: boolean;
+    /** Internal: the fenced semantic claim that authorized this model-derived proposal. */
+    semanticClaim?: { id: string; fence: number; privacyRevision: number; learningGeneration: number } }) {
     if (typeof input?.outcomeId !== 'string' || !input.outcomeId.trim() || input.outcomeId.length > 200) throw new TypeError('An owner-owned task outcome is required.');
     if (input.memoryId !== undefined && (typeof input.memoryId !== 'string' || !input.memoryId.trim() || input.memoryId.length > 200)) throw new TypeError('The target memory ID is invalid.');
     const title = boundedText(input.title, 160, 'Title'), content = boundedText(input.content, 20000, 'Content');
@@ -187,29 +248,72 @@ export function memoryProposalStore(database: D1Database) {
     if (!message || message.role !== 'assistant' || message.conversationId !== conversationId || !conversation) throw new TypeError('The outcome message or conversation was removed or does not match.');
     const target = input.memoryId ? await get(owner, 'memory', input.memoryId) : undefined;
     if (input.memoryId && !target) throw new TypeError('The target memory was not found for this owner.');
-    const context = await lineage(owner, outcome, message, conversation, target || undefined);
+    const hasBehaviorInput = input.behaviorKey !== undefined || input.behaviorEvidence !== undefined || input.behaviorSemantic !== undefined;
+    const behaviorKey = input.behaviorKey === undefined ? undefined : boundedText(input.behaviorKey, 200, 'Behavior key');
+    if (hasBehaviorInput) {
+      const learning = await database.prepare("SELECT json_extract(value,'$.memoryLearning.enabled') AS enabled FROM keys WHERE key=?").bind(`settings:${owner}`).first<{ enabled: number }>();
+      if (learning?.enabled !== 1) throw new MemoryProposalConflict('Automatic memory learning is disabled.');
+    }
+    // Check the opaque suppression set before reading evidence. Forgetting a habit
+    // may also remove its old evidence messages, but that must not turn a
+    // deliberate forget into a different validation error or allow rediscovery.
+    if (hasBehaviorInput && await anyBehaviorSuppressed(database, owner, await behaviorSuppressionKeys({ behaviorKey, behaviorEvidence: input.behaviorEvidence, behaviorSemantic: input.behaviorSemantic }))) throw new MemoryProposalConflict('This behavior was already rejected or forgotten.');
+    const behavior = await behaviorLineage(owner, behaviorKey, input.behaviorEvidence, input.behaviorSemantic);
+    if (behavior && target) throw new TypeError('A repeated behavior proposal must create a separate reviewed habit.');
+    if (input.semanticClaim && !behavior?.behaviorSemantic) throw new TypeError('A semantic claim requires a semantic habit.');
+    const requireLearningEnabled = hasBehaviorInput || input.requireLearningEnabled === true;
+    const suppression = behavior ? await notSuppressedGuard(owner, behavior.suppressionKeys) : { sql: '', bindings: [] as string[] };
+    const context = behavior ? behaviorContext(outcome, message, conversation) : await lineage(owner, outcome, message, conversation, target || undefined);
+    if (behavior && content !== behavior.behaviorEvidence[0]?.quote) throw new TypeError('Behavior memory content must preserve the exact correction wording.');
     const outcomeIds = context.outcomeIds;
-    const fingerprint = await lineageFingerprint(context);
-    const identity = await digest(JSON.stringify([owner, outcome.id, outcome.updatedAt, message.id, message.updatedAt, fingerprint, target?.id || '', target?.updatedAt ?? null, target ? [target.title ?? '', target.content ?? '', target.version ?? null] : null, title, content]));
+    const fingerprint = await lineageFingerprint({ ...context, behaviorMessages: behavior?.messages });
+    const identity = await digest(JSON.stringify([owner, outcome.id, outcome.updatedAt, message.id, message.updatedAt, fingerprint, target?.id || '', target?.updatedAt ?? null, target ? [target.title ?? '', target.content ?? '', target.version ?? null] : null, title, content, behavior?.behaviorKey ?? null, behavior?.behaviorEvidence ?? null, behavior?.anchors ?? null, ...(behavior?.behaviorSemantic ? [behavior.behaviorSemantic] : [])]));
     const id = `mp_${identity}`;
     const now = Date.now();
     const value: MemoryProposal = {
       id, outcomeId: outcome.id, messageId, conversationId, title, content, ...(target ? { memoryId: target.id, before: { title: String(target.title || ''), content: String(target.content || '') } } : {}),
       status: 'pending', createdAt: now, sourceIds: context.sourceIds, sourceRevisions: context.sourceRevisions,
       memoryIds: context.memoryIds, wikiIds: context.wikiIds, outcomeIds, unscopedContext: context.unscopedContext,
+      ...(behavior ? { behaviorKey: behavior.behaviorKey, behaviorEvidence: behavior.behaviorEvidence, behaviorAnchorUpdatedAt: behavior.anchors } : {}),
+      ...(behavior?.behaviorSemantic ? { behaviorSemantic: behavior.behaviorSemantic, behaviorExplanation: `Matching paraphrases: ${semanticLabel(behavior.behaviorSemantic)}.` } : {}),
       anchorUpdatedAt: { outcome: outcome.updatedAt, message: message.updatedAt, conversation: conversation.updatedAt, ...(target ? { memory: target.updatedAt } : {}) }, lineageFingerprint: fingerprint,
     };
     const dependencies = refs([
       ...context.sources.map(value => ({ kind: 'source', value })), ...context.memoryRecords.map(value => ({ kind: 'memory', value })),
       ...context.wikiRecords.map(value => ({ kind: 'wiki-page', value })), ...context.outcomeRecords.map(value => ({ kind: 'task-outcome', value })), { kind: 'message', value: message },
-      { kind: 'conversation', value: conversation }, ...(target ? [{ kind: 'memory', value: target }] : []),
+      { kind: 'conversation', value: conversation }, ...(behavior?.messages.map(value => ({ kind: 'message', value })) || []), ...(behavior?.conversations.map(value => ({ kind: 'conversation', value })) || []), ...(target ? [{ kind: 'memory', value: target }] : []),
     ]);
     const guard = proposalLineageGuard(dependencies, owner, context.sourceRevisions, now);
     const stored: Data = { ...value }; delete stored.id; delete stored.createdAt;
-    await database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
-      SELECT ?,?,'memory-proposal',?,?,? WHERE 1=1 ${guard.sql}
-      ON CONFLICT(id) DO NOTHING`).bind(id, owner, JSON.stringify(stored), now, now, ...guard.bindings).run();
+    const behaviorDedupe = behavior ? "AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory-proposal' AND json_extract(data,'$.behaviorKey')=? AND json_extract(data,'$.status') IN ('pending','approved','rejected'))" : '';
+    const learningEnabled = requireLearningEnabled ? "AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.memoryLearning.enabled')=1)" : '';
+    // A model-derived proposal is inserted only while its fenced claim is current
+    // and no deletion/forget has advanced the owner privacy revision since the claim.
+    const claim = input.semanticClaim;
+    // Bound to the exact claim identity, fence, unexpired lease, anchor set, privacy
+    // revision and learning generation (a disable/re-enable revokes in-flight work).
+    const claimSql = claim ? ` AND EXISTS (SELECT 1 FROM records claim WHERE claim.owner=? AND claim.kind='behavior-semantic-claim' AND claim.id=? AND json_extract(claim.data,'$.status')='claimed' AND json_extract(claim.data,'$.fence')=? AND json_extract(claim.data,'$.leaseUntil')>?
+        AND json_extract(claim.data,'$.privacyRevision')=? AND json_extract(claim.data,'$.learningGeneration')=?
+        AND NOT EXISTS (SELECT 1 FROM json_each(?) evidence WHERE evidence.value NOT IN (SELECT json_extract(anchor.value,'$.messageId') FROM json_each(json_extract(claim.data,'$.anchors')) anchor)))
+      AND COALESCE((SELECT json_extract(pr.data,'$.revision') FROM records pr WHERE pr.owner=? AND pr.kind='privacy-revision' LIMIT 1),0)=?
+      AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.memoryLearning.generation'),0)=?)` : '';
+    const claimBindings = claim ? [owner, claim.id, claim.fence, now, claim.privacyRevision, claim.learningGeneration, JSON.stringify(behavior!.behaviorEvidence.map(item => item.messageId)), owner, claim.privacyRevision, `settings:${owner}`, claim.learningGeneration] : [];
+    const insert = database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
+      SELECT ?,?,'memory-proposal',?,?,? WHERE 1=1 ${behaviorDedupe} ${suppression.sql} ${learningEnabled} ${guard.sql}${claimSql}
+      ON CONFLICT(id) DO NOTHING`).bind(id, owner, JSON.stringify(stored), now, now, ...(behavior ? [owner, behavior.behaviorKey] : []), ...suppression.bindings, ...(requireLearningEnabled ? [`settings:${owner}`] : []), ...guard.bindings, ...claimBindings);
+    if (claim) {
+      // Proposal insertion and claim consumption commit together, or not at all.
+      const consume = database.prepare(`UPDATE records SET data=json_set(json_remove(data,'$.leaseUntil'),'$.status','completed','$.reason','proposed','$.proposalId',?),updated_at=?
+        WHERE owner=? AND kind='behavior-semantic-claim' AND id=? AND json_extract(data,'$.status')='claimed' AND json_extract(data,'$.fence')=? AND json_extract(data,'$.leaseUntil')>?
+          AND EXISTS (SELECT 1 FROM records p WHERE p.owner=? AND p.kind='memory-proposal' AND p.id=? AND p.created_at=?)`).bind(id, now, owner, claim.id, claim.fence, now, owner, id, now);
+      await database.batch([insert, consume]);
+    } else await insert.run();
     const saved = await load(owner, id);
+    if (!saved && claim) throw new MemoryProposalConflict('The semantic claim expired, was revoked or its context changed.');
+    if (!saved && behavior) {
+      const existing = await database.prepare("SELECT * FROM records WHERE owner=? AND kind='memory-proposal' AND json_extract(data,'$.behaviorKey')=? AND json_extract(data,'$.status') IN ('pending','approved','rejected') ORDER BY updated_at DESC LIMIT 1").bind(owner, behavior.behaviorKey).first<Row>();
+      if (existing) return asRecord(existing) as MemoryProposal;
+    }
     if (!saved) throw new TypeError('Provenance changed or was forgotten during the operation.');
     return saved;
   }
@@ -222,6 +326,12 @@ export function memoryProposalStore(database: D1Database) {
       throw new TypeError('The approved memory was removed.');
     }
     if (proposal.status !== 'pending') throw new TypeError(proposal.status === 'stale' ? 'Proposal is stale and must be reviewed again.' : 'Proposal was already consumed.');
+    const behaviorProposal = proposal.behaviorKey !== undefined || proposal.behaviorEvidence !== undefined;
+    if (behaviorProposal) {
+      const learning = await database.prepare("SELECT json_extract(value,'$.memoryLearning.enabled') AS enabled FROM keys WHERE key=?").bind(`settings:${owner}`).first<{ enabled: number }>();
+      if (learning?.enabled !== 1) throw new MemoryProposalConflict('Automatic memory learning is disabled.');
+      if (await anyBehaviorSuppressed(database, owner, await behaviorSuppressionKeys(proposal))) throw new MemoryProposalConflict('This behavior was already rejected or forgotten.');
+    }
     const [outcome, message, conversation, target] = await Promise.all([
       get(owner, 'task-outcome', proposal.outcomeId), get(owner, 'message', proposal.messageId), get(owner, 'conversation', proposal.conversationId),
       proposal.memoryId ? get(owner, 'memory', proposal.memoryId) : Promise.resolve(undefined),
@@ -231,11 +341,18 @@ export function memoryProposalStore(database: D1Database) {
       throw new MemoryProposalConflict('Proposal anchors or target changed; review a fresh correction.');
     }
     if (target && (String(target.title || '') !== proposal.before?.title || String(target.content || '') !== proposal.before?.content)) throw new MemoryProposalConflict('The target memory changed; review a fresh correction.');
-    let context: Awaited<ReturnType<typeof lineage>>;
-    try { context = await lineage(owner, outcome, message, conversation, target || undefined); }
+    let context: Awaited<ReturnType<typeof lineage>>, behavior: Awaited<ReturnType<typeof behaviorLineage>>;
+    try {
+      behavior = await behaviorLineage(owner, proposal.behaviorKey, proposal.behaviorEvidence, proposal.behaviorSemantic);
+      context = behavior ? behaviorContext(outcome, message, conversation) : await lineage(owner, outcome, message, conversation, target || undefined);
+    }
     catch (error) {
       await database.prepare("UPDATE records SET data=json_set(data,'$.status','stale'),updated_at=? WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending'").bind(Date.now(), owner, id).run();
       throw new MemoryProposalConflict(error instanceof Error ? error.message : 'Proposal provenance changed; review a fresh correction.');
+    }
+    if (behavior && JSON.stringify(proposal.behaviorAnchorUpdatedAt) !== JSON.stringify(behavior.anchors)) {
+      await database.prepare("UPDATE records SET data=json_set(data,'$.status','stale'),updated_at=? WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending'").bind(Date.now(), owner, id).run();
+      throw new MemoryProposalConflict('Behavior evidence changed; review a fresh correction.');
     }
     if (JSON.stringify(context.sourceRevisions) !== JSON.stringify(proposal.sourceRevisions) || JSON.stringify(context.memoryIds) !== JSON.stringify(proposal.memoryIds) || JSON.stringify(context.wikiIds) !== JSON.stringify(proposal.wikiIds) || JSON.stringify(context.outcomeIds) !== JSON.stringify(proposal.outcomeIds)) {
       await database.prepare("UPDATE records SET data=json_set(data,'$.status','stale'),updated_at=? WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending'").bind(Date.now(), owner, id).run();
@@ -245,7 +362,7 @@ export function memoryProposalStore(database: D1Database) {
       await database.prepare("UPDATE records SET data=json_set(data,'$.status','stale'),updated_at=? WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending'").bind(Date.now(), owner, id).run();
       throw new MemoryProposalConflict('Proposal scope changed; review a fresh correction.');
     }
-    const currentFingerprint = await lineageFingerprint(context);
+    const currentFingerprint = await lineageFingerprint({ ...context, behaviorMessages: behavior?.messages });
     if (currentFingerprint !== proposal.lineageFingerprint) {
       await database.prepare("UPDATE records SET data=json_set(data,'$.status','stale'),updated_at=? WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending'").bind(Date.now(), owner, id).run();
       throw new MemoryProposalConflict('A referenced source, memory, wiki note or outcome changed; review a fresh correction.');
@@ -253,43 +370,50 @@ export function memoryProposalStore(database: D1Database) {
     const refsNow = refs([
       ...context.sources.map(value => ({ kind: 'source', value })), ...context.memoryRecords.map(value => ({ kind: 'memory', value })),
       ...context.wikiRecords.map(value => ({ kind: 'wiki-page', value })), ...context.outcomeRecords.map(value => ({ kind: 'task-outcome', value })), { kind: 'message', value: message },
-      { kind: 'conversation', value: conversation }, { kind: 'memory-proposal', value: proposal }, ...(target ? [{ kind: 'memory', value: target }] : []),
+      { kind: 'conversation', value: conversation }, ...(behavior?.messages.map(value => ({ kind: 'message', value })) || []), ...(behavior?.conversations.map(value => ({ kind: 'conversation', value })) || []), { kind: 'memory-proposal', value: proposal }, ...(target ? [{ kind: 'memory', value: target }] : []),
     ]);
     const now = Date.now(), memoryId = target?.id || crypto.randomUUID(), previousVersion = target ? Math.max(1, Number(target.version) || 1) : 0, version = target ? previousVersion + 1 : 1;
     const memoryData: Data = {
       ...(target || {}), title: proposal.title, content: proposal.content, version, reviewed: true, reviewedAt: now,
       sourceIds: context.sourceIds, sourceRevisions: context.sourceRevisions, memoryIds: context.memoryIds.filter(ref => ref !== memoryId),
       wikiIds: context.wikiIds, outcomeIds: proposal.outcomeIds, unscopedContext: context.unscopedContext, status: 'active',
+      ...(behavior?.behaviorSemantic ? { behaviorSemantic: behavior.behaviorSemantic } : {}),
+      ...(behavior ? { behaviorKey: behavior.behaviorKey, behaviorEvidence: behavior.behaviorEvidence, origin: 'behavior-correction', learned: { ...(target?.learned && typeof target.learned === 'object' && !Array.isArray(target.learned) ? target.learned : {}), category: 'preference', source: 'reviewed-behavior-correction', reviewedBehavior: true } } : {}),
     };
     delete memoryData.id; delete memoryData.createdAt; delete memoryData.updatedAt;
     const versionData: Data = target
       ? { ...target, memoryId, version: previousVersion }
-      : { memoryId, version, title: proposal.title, content: proposal.content, sourceIds: context.sourceIds, sourceRevisions: context.sourceRevisions, memoryIds: memoryData.memoryIds, wikiIds: context.wikiIds, outcomeIds: proposal.outcomeIds, unscopedContext: context.unscopedContext, reviewedAt: now };
+      : { memoryId, version, title: proposal.title, content: proposal.content, sourceIds: context.sourceIds, sourceRevisions: context.sourceRevisions, memoryIds: memoryData.memoryIds, wikiIds: context.wikiIds, outcomeIds: proposal.outcomeIds, unscopedContext: context.unscopedContext, reviewedAt: now, ...(behavior ? { behaviorKey: behavior.behaviorKey, behaviorEvidence: behavior.behaviorEvidence, ...(behavior.behaviorSemantic ? { behaviorSemantic: behavior.behaviorSemantic } : {}), origin: 'behavior-correction', learned: memoryData.learned } : {}) };
     delete versionData.id; delete versionData.createdAt; delete versionData.updatedAt;
     const depGuard = proposalLineageGuard(refsNow, owner, context.sourceRevisions, now);
     const followupGuard = proposalLineageGuard(refsNow.filter(reference => !(target && reference.kind === 'memory' && reference.id === target.id)), owner, context.sourceRevisions, now);
+    const approvalSuppression = behavior ? await notSuppressedGuard(owner, [...new Set([...behavior.suppressionKeys, ...await behaviorSuppressionKeys(proposal)])]) : { sql: '', bindings: [] as string[] };
+    const behaviorWriteFence = behavior ? " AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.memoryLearning.enabled')=1)" + approvalSuppression.sql : '';
+    const behaviorWriteBindings = behavior ? [`settings:${owner}`, ...approvalSuppression.bindings] : [];
     const targetFence = target ? ` AND NOT EXISTS (SELECT 1 FROM records tombstone WHERE tombstone.owner=? AND tombstone.kind='forget-tombstone' AND json_extract(tombstone.data,'$.targetKind')='memory' AND json_extract(tombstone.data,'$.targetId')=?)` : '';
     const targetFenceBindings = target ? [owner, target.id] : [];
     const versionId = crypto.randomUUID();
+    const behaviorUpdateSql = behavior ? ",'$.behaviorKey',?,'$.behaviorEvidence',json(?),'$.origin','behavior-correction','$.learned',json(?)" : '';
+    const behaviorUpdateBindings = behavior ? [behavior.behaviorKey, JSON.stringify(behavior.behaviorEvidence), JSON.stringify(memoryData.learned)] : [];
     const writeMemory = target
-      ? database.prepare(`UPDATE records SET data=json_set(data,'$.title',?,'$.content',?,'$.version',?,'$.reviewed',json('true'),'$.reviewedAt',?,'$.sourceIds',json(?),'$.sourceRevisions',json(?),'$.memoryIds',json(?),'$.wikiIds',json(?),'$.outcomeIds',json(?),'$.unscopedContext',json(?),'$.status','active'),updated_at=?
+      ? database.prepare(`UPDATE records SET data=json_set(data,'$.title',?,'$.content',?,'$.version',?,'$.reviewed',json('true'),'$.reviewedAt',?,'$.sourceIds',json(?),'$.sourceRevisions',json(?),'$.memoryIds',json(?),'$.wikiIds',json(?),'$.outcomeIds',json(?),'$.unscopedContext',json(?),'$.status','active'${behaviorUpdateSql}),updated_at=?
         WHERE owner=? AND kind='memory' AND id=? AND updated_at=? AND json_extract(data,'$.title')=? AND json_extract(data,'$.content')=?
-          AND EXISTS (SELECT 1 FROM records v WHERE v.owner=? AND v.kind='memory-version' AND v.id=? AND v.created_at=?) ${depGuard.sql}`)
-        .bind(proposal.title, proposal.content, version, now, JSON.stringify(memoryData.sourceIds), JSON.stringify(memoryData.sourceRevisions), JSON.stringify(memoryData.memoryIds), JSON.stringify(memoryData.wikiIds), JSON.stringify(memoryData.outcomeIds), JSON.stringify(memoryData.unscopedContext), now, owner, memoryId, proposal.anchorUpdatedAt.memory, proposal.before?.title, proposal.before?.content, owner, versionId, now, ...depGuard.bindings)
-      : database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory',?,?,? WHERE 1=1 ${depGuard.sql}`)
-        .bind(memoryId, owner, JSON.stringify(memoryData), now, now, ...depGuard.bindings);
+          AND EXISTS (SELECT 1 FROM records v WHERE v.owner=? AND v.kind='memory-version' AND v.id=? AND v.created_at=?) ${depGuard.sql}${behaviorWriteFence}`)
+        .bind(proposal.title, proposal.content, version, now, JSON.stringify(memoryData.sourceIds), JSON.stringify(memoryData.sourceRevisions), JSON.stringify(memoryData.memoryIds), JSON.stringify(memoryData.wikiIds), JSON.stringify(memoryData.outcomeIds), JSON.stringify(memoryData.unscopedContext), ...behaviorUpdateBindings, now, owner, memoryId, proposal.anchorUpdatedAt.memory, proposal.before?.title, proposal.before?.content, owner, versionId, now, ...depGuard.bindings, ...behaviorWriteBindings)
+      : database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory',?,?,? WHERE 1=1 ${depGuard.sql}${behaviorWriteFence}`)
+        .bind(memoryId, owner, JSON.stringify(memoryData), now, now, ...depGuard.bindings, ...behaviorWriteBindings);
     const writeVersion = target
       ? database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
-        SELECT ?,?,'memory-version',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND json_extract(m.data,'$.title')=? AND json_extract(m.data,'$.content')=?) ${depGuard.sql}`)
-        .bind(versionId, owner, JSON.stringify(versionData), now, now, owner, memoryId, proposal.anchorUpdatedAt.memory, proposal.before?.title, proposal.before?.content, ...depGuard.bindings)
+        SELECT ?,?,'memory-version',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND json_extract(m.data,'$.title')=? AND json_extract(m.data,'$.content')=?) ${depGuard.sql}${behaviorWriteFence}`)
+        .bind(versionId, owner, JSON.stringify(versionData), now, now, owner, memoryId, proposal.anchorUpdatedAt.memory, proposal.before?.title, proposal.before?.content, ...depGuard.bindings, ...behaviorWriteBindings)
       : database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
-        SELECT ?,?,'memory-version',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND json_extract(m.data,'$.version')=?) ${followupGuard.sql}${targetFence}`)
-        .bind(versionId, owner, JSON.stringify(versionData), now, now, owner, memoryId, now, version, ...followupGuard.bindings, ...targetFenceBindings);
+        SELECT ?,?,'memory-version',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND json_extract(m.data,'$.version')=?) ${followupGuard.sql}${targetFence}${behaviorWriteFence}`)
+        .bind(versionId, owner, JSON.stringify(versionData), now, now, owner, memoryId, now, version, ...followupGuard.bindings, ...targetFenceBindings, ...behaviorWriteBindings);
     const consume = database.prepare(`UPDATE records SET data=json_set(data,'$.status','approved','$.approvedMemoryId',?),updated_at=?
       WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending' AND updated_at=?
         AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND json_extract(m.data,'$.version')=?)
-        AND EXISTS (SELECT 1 FROM records v WHERE v.owner=? AND v.kind='memory-version' AND v.id=? AND v.data ->> '$.memoryId'=? AND v.created_at=?) ${followupGuard.sql}${targetFence}`)
-      .bind(memoryId, now, owner, id, proposal.updatedAt, owner, memoryId, now, version, owner, versionId, memoryId, now, ...followupGuard.bindings, ...targetFenceBindings);
+        AND EXISTS (SELECT 1 FROM records v WHERE v.owner=? AND v.kind='memory-version' AND v.id=? AND v.data ->> '$.memoryId'=? AND v.created_at=?) ${followupGuard.sql}${targetFence}${behaviorWriteFence}`)
+      .bind(memoryId, now, owner, id, proposal.updatedAt, owner, memoryId, now, version, owner, versionId, memoryId, now, ...followupGuard.bindings, ...targetFenceBindings, ...behaviorWriteBindings);
     const results = await database.batch(target ? [writeVersion, writeMemory, consume] : [writeMemory, writeVersion, consume]);
     if (results.some(result => !result.meta.changes)) {
       await database.prepare("UPDATE records SET data=json_set(data,'$.status','stale'),updated_at=? WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending'").bind(Date.now(), owner, id).run();
@@ -304,7 +428,12 @@ export function memoryProposalStore(database: D1Database) {
     if (!proposal) throw new TypeError('Memory proposal not found.');
     if (proposal.status === 'rejected') return proposal;
     if (proposal.status !== 'pending') throw new TypeError('Proposal was already consumed.');
-    const result = await database.prepare("UPDATE records SET data=json_set(data,'$.status','rejected'),updated_at=? WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending'").bind(Date.now(), owner, id).run();
+    const now = Date.now();
+    // Reject suppresses the complete code-owned key set (semantic identity plus every exact quote key).
+    const suppression = typeof proposal.behaviorKey === 'string' ? await behaviorSuppressionStatements(database, owner, await behaviorSuppressionKeys(proposal), 'rejected', now, id) : [];
+    const update = database.prepare("UPDATE records SET data=json_set(data,'$.status','rejected'),updated_at=? WHERE owner=? AND kind='memory-proposal' AND id=? AND json_extract(data,'$.status')='pending'").bind(now, owner, id);
+    const results = suppression.length ? await database.batch([...suppression, update]) : [await update.run()];
+    const result = results.at(-1)!;
     if (!result.meta.changes) throw new TypeError('Proposal was already consumed.');
     return (await load(owner, id))!;
   }

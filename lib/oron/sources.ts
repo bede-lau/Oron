@@ -162,7 +162,9 @@ async function purgeSourceDependents(owner:string,ids:string[]){
  while(changed){changed=false;for(const row of rows){
   if(deleted.has(row.id))continue;const data=JSON.parse(row.data);
   const refs=[...(Array.isArray(data.memoryIds)?data.memoryIds:[]),...(Array.isArray(data.wikiIds)?data.wikiIds:[]),...(Array.isArray(data.outcomeIds)?data.outcomeIds:[]),data.memoryId,data.pageId,data.proposalId,data.skillId,data.taskCaptureId,data.draftId].filter(Boolean);
-  if(provenanceIds(data).some(id=>ids.includes(id))||refs.some(id=>deleted.has(id))){deleted.add(row.id);changed=true;}
+  // Workflow runs keep their provenance nested in lineage; their dependent step output is purged too.
+  const nested=Array.isArray(data.lineage?.sourceRevisions)?data.lineage.sourceRevisions.map((ref:Data)=>ref?.id).filter((id:unknown):id is string=>typeof id==='string'):[];
+  if(provenanceIds(data).some(id=>ids.includes(id))||nested.some((id:string)=>ids.includes(id))||refs.some(id=>deleted.has(id))){deleted.add(row.id);changed=true;}
  }}
  const dependentWikiIds=rows.filter(row=>row.kind==='wiki-page'&&deleted.has(row.id)).map(row=>row.id);
  const dependentMemoryIds=rows.filter(row=>row.kind==='memory'&&deleted.has(row.id)).map(row=>row.id);

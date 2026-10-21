@@ -369,6 +369,17 @@ async function handle(request:Request){
    const md=`# Oron knowledge\n\nExported ${new Date().toISOString()}\n\n`+memories.map(m=>`## ${m.title}\n\n${m.content}\n`).join('\n')+'\n## Sources\n\n'+sources.map(s=>`### ${s.title}\n\n${s.url||''}\n\nCaptured ${new Date(s.updatedAt).toISOString()}\n\n${s.content||''}\n`).join('\n');
    return new Response(md,{headers:{'Content-Type':'text/markdown; charset=utf-8','Content-Disposition':'attachment; filename="Oron.md"','Cache-Control':'no-store'}});
   }
+  if(path[0]==='workflows'){
+   // Owner identity is server-derived; bodies never name an owner, score or suite.
+   const workflows=await import('@/lib/oron/workflow-chat');
+   if(method==='GET'&&path[1]==='templates'&&!path[2])return json({workflows:await workflows.listWorkflowSummaries(owner)});
+   if(method==='GET'&&path[1]==='runs'&&path[2]&&!path[3]){const run=await workflows.publicRun(owner,decodeURIComponent(path[2]));if(!run)throw new HttpError(404,'Workflow run not found.');return json(run);}
+   if(method==='POST'&&path[1]==='runs'&&path[2]&&path[3]==='resume'&&!path[4]){const id=decodeURIComponent(path[2]);if(!await workflows.publicRun(owner,id))throw new HttpError(404,'Workflow run not found.');await workflows.advanceWorkflowRun(owner,id);return json(await workflows.publicRun(owner,id));}
+   if(method==='POST'&&path[1]==='runs'&&path[2]&&path[3]==='cancel'&&!path[4]){const id=decodeURIComponent(path[2]);if(!await workflows.publicRun(owner,id))throw new HttpError(404,'Workflow run not found.');await workflows.cancelWorkflowRun(owner,id);return json(await workflows.publicRun(owner,id));}
+   if(method==='POST'&&path[1]==='templates'&&path[2]&&path[3]==='disable'&&!path[4]){const {disableTemplate}=await import('@/lib/oron/workflow-store');const result=await disableTemplate(owner,decodeURIComponent(path[2]));if(!result)throw new HttpError(404,'Workflow not found.');return json({id:result.versionId,state:result.state});}
+   if(method==='POST'&&path[1]==='templates'&&path[2]&&path[3]==='evaluate'&&!path[4]){const {evaluateTemplate}=await import('@/lib/oron/workflow-learning');try{const result=await evaluateTemplate(owner,decodeURIComponent(path[2]));return json(result.status==='no_manifest'?{status:'candidate_only'}:{status:'evaluated',passed:result.evaluation.passed});}catch{throw new HttpError(409,'This workflow version is unavailable for evaluation.');}}
+   throw new HttpError(404,'Workflow route not found.');
+  }
   if(path[0]==='actions'){
    const actions=ownerActions();
    if(!path[1]&&method==='GET')return json({actions:await actions.list(owner),capabilities:await actionCapabilities(owner)});
@@ -379,10 +390,13 @@ async function handle(request:Request){
    if(path[1]&&method==='POST'){
     const b=await jsonBody(request);
     if(path[2]==='inspect')return json(await actions.inspect(owner,path[1],b.revision));
-    if(path[2]==='confirm')return json(await actions.confirmAndExecute(owner,path[1],b.revision));
+    // After an owner-approved action changes state, only its linked workflow's read/draft
+    // advancement resumes (best-effort); this never approves or executes another action.
+    const resumeLinked=async<T>(result:T)=>{const work=import('@/lib/oron/workflow-chat').then(m=>m.resumeRunsForAction(owner,path[1])).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}return result;};
+    if(path[2]==='confirm')return json(await resumeLinked(await actions.confirmAndExecute(owner,path[1],b.revision)));
     if(path[2]==='approve')return json(await actions.approve(owner,path[1],b.revision));
-    if(path[2]==='execute')return json(await actions.execute(owner,path[1],b.revision));
-    if(path[2]==='reconcile')return json(await actions.reconcile(owner,path[1],b.externalId));
+    if(path[2]==='execute')return json(await resumeLinked(await actions.execute(owner,path[1],b.revision)));
+    if(path[2]==='reconcile')return json(await resumeLinked(await actions.reconcile(owner,path[1],b.externalId)));
    }
    throw new HttpError(404,'Action route not found.');
   }

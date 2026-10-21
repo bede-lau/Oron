@@ -37,6 +37,8 @@ function isClearNewTopic(message:string){
  if(/\b(?:why|like actions?|changed settings?|settings? (?:are )?(?:changed|updated)|can you act now|act now|what can you do|what actions? can you|what are you able to do)\b/i.test(value))return false;
  return /\b(?:unrelated|different question|new topic|separately)\b/i.test(value)
   ||/^(?:also,?\s+)?(?:summari[sz]e|research|find|explain|compare|write|draft|tell me about|what(?:'s| is) the|who is|how does)\b/i.test(value)
+  // A standalone new search is a new task, not a missing field in a prior workflow.
+  ||/^(?:also,?\s+)?(?:(?:please|can you|could you)\s+)?(?:search (?:the web|online|the internet|(?:(?:my|the)\s+)?(?:gmail|inbox|e-?mails?|(?:google\s+)?drive|(?:saved\s+)?notes))|look (?:it )?up online|do a web search)\b/i.test(value)
   ||value.includes('?')&&!/\b(?:start|end|time|date|title|link|event|location|calendar|task|reminder|set|remind|use|it|this|that)\b/i.test(value)
   ||/^what\b/i.test(value)&&/\b(?:weather|inbox|emails?|news|stocks?|sports?|recipe|meaning|definition|translate)\b/i.test(value);
 }

@@ -145,7 +145,8 @@ export async function admitTurn(input:AdmitInput):Promise<AdmittedTurn>{
   if(!inserted.meta.changes){
     // A cancelled key (discarded, forgotten, deleted chat) is a content-free terminal
     // tombstone: it is never re-admitted, whatever payload arrives later.
-    if(record?.status==='cancelled'&&record.conversationId===conversationId)return {id,owner,conversationId,record};
+    // This also holds when its deleted chat was replaced by a fresh default conversation ID.
+    if(record?.status==='cancelled')return {id,owner,conversationId:record.conversationId,record};
     if(!record){
       if(!await get(owner,'conversation',conversationId))throw new HttpError(404,'Conversation not found.');
       if(revision!==undefined&&!await privacyRevisionIs(owner,revision))throw new TurnPrivacyChangedError();

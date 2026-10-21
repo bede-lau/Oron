@@ -1,6 +1,8 @@
 import {db,runtime,settings,type Data} from './store';
 import {HttpError} from './auth';
 import {buildMemoryExtractionPrompt,parseMemoryExtraction,MEMORY_EXTRACTION_SCHEMA,type MemoryExtractionInput} from './auto-memory-extract';
+import {observeBehaviorCorrection} from './behavior-learning';
+import {semanticBehaviorKey,semanticEvidenceMatches,validSemanticIdentity,type SemanticIdentity} from './behavior-semantic';
 
 type Row={id:string;data:string;created_at:number;updated_at:number};
 type Anchor={id:string;kind:'gmail'|'notion'|'drive'|'chat';content:string;ownerAuthored:boolean;observedAt:number;url:string;sourceId?:string;sourceRevision?:number;documentId?:string;conversationId?:string;raw:string};
@@ -21,7 +23,9 @@ const limitOf=(limit?:number)=>Math.max(1,Math.min(20,Number.isFinite(limit)?Mat
 
 export async function setMemoryLearning(owner:string,enabled:boolean,ownerName?:string|null){
  const now=Date.now();
- await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,json_object('memoryLearning',json_object('enabled',json(?),'updatedAt',?)),?) ON CONFLICT(key) DO UPDATE SET value=json_set(keys.value,'$.memoryLearning',json_object('enabled',json(?),'updatedAt',?)),updated_at=?").bind('settings:'+owner,String(enabled),now,now,String(enabled),now,now).run();
+ // Every toggle advances a monotonic generation, so a disable/re-enable revokes in-flight learning claims.
+ await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,json_object('memoryLearning',json_object('enabled',json(?),'updatedAt',?,'generation',1)),?) ON CONFLICT(key) DO UPDATE SET value=json_set(keys.value,'$.memoryLearning',json_object('enabled',json(?),'updatedAt',?,'generation',COALESCE(json_extract(keys.value,'$.memoryLearning.generation'),0)+1)),updated_at=?").bind('settings:'+owner,String(enabled),now,now,String(enabled),now,now).run();
+ if(!enabled)await db().prepare("UPDATE records SET data=json_set(json_remove(data,'$.leaseUntil'),'$.status','blocked','$.reason','learning_disabled'),updated_at=? WHERE owner=? AND kind='behavior-semantic-claim' AND json_extract(data,'$.status') IN ('claimed','retryable')").bind(now,owner).run();
  if(enabled&&typeof ownerName==='string'&&ownerName.trim().length>=3&&ownerName.trim().length<=80)await db().prepare("UPDATE keys SET value=json_set(value,'$.memoryOwnerName',?),updated_at=? WHERE key=?").bind(ownerName.trim(),now,'settings:'+owner).run();
  return memoryLearningStatus(owner);
 }
@@ -90,6 +94,9 @@ async function anchor(owner:string,kind:string,id:string):Promise<Anchor|null>{
  const row=await db().prepare('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<Row>();if(!row)return null;const data=JSON.parse(row.data) as Data;
  if(kind==='message'){
   if(data.role!=='user'||typeof data.content!=='string'||!data.content.trim()||data.content.startsWith('/')||data.generatedPrompt===true||data.memoryPendingDelivery===true||data.content==='Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.')return null;
+  // Explicit habits enter the two-conversation, human-reviewed pathway. Do not
+  // let the general extractor create an unreviewed preference from one turn.
+  if(observeBehaviorCorrection({messageId:id,conversationId:String(data.conversationId||''),content:data.content,observedAt:row.created_at}))return null;
   const conversation=await db().prepare("SELECT id FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner,data.conversationId).first();const origin=runtime().SITE_ORIGIN;if(!conversation||!origin)return null;
   return {id,kind:'chat',content:data.content,ownerAuthored:true,observedAt:row.created_at,url:new URL('/chat-source/'+encodeURIComponent(id),origin).toString(),conversationId:data.conversationId,raw:row.data};
  }
@@ -160,16 +167,63 @@ export async function suppressAutoMemory(owner:string,factKey:string,details:Sup
 
 /** Fail closed if the exact original capture or owner message no longer exists. */
 export async function filterEligibleAutoMemories<T extends Data>(owner:string,memories:T[]):Promise<T[]>{
+ const behaviorRows=await behaviorEvidenceRowsForMemories(owner,memories.filter(isBehaviorMemory));
  const checked=await Promise.all(memories.map(async memory=>{
+  if(isBehaviorMemory(memory))return !!behaviorRows.get(memory);
   if(!memory.learned?.evidence?.length)return memory.origin!=='auto';
   const evidence=memory.learned?.evidence?.[0];if(!evidence||typeof evidence.anchorId!=='string'||typeof evidence.quote!=='string')return false;
   const a=await anchor(owner,evidence.kind==='chat'?'message':'source-document',evidence.anchorId);
   return !!a&&a.content.includes(evidence.quote)&&a.url===evidence.url&&await hash(a.content)===evidence.contentHash;
  }));return memories.filter((_,i)=>checked[i]);
 }
+/** Reviewed habits remain usable only while every exact owner correction still exists. */
+const isBehaviorMemory=(memory:Data)=>memory.origin==='behavior-correction'||memory.behaviorKey!==undefined||memory.learned?.reviewedBehavior===true;
+type BehaviorEvidence={messageId:string;conversationId:string;quote:string;observedAt:number};
+function behaviorEvidence(memory:Data):{key:string;evidence:BehaviorEvidence[];semantic:SemanticIdentity|null}|null{
+ const evidence=memory.behaviorEvidence,key=memory.behaviorKey;
+ if(typeof key!=='string'||!/^behavior\.[a-z0-9_]{1,64}$/.test(key)||!Array.isArray(evidence)||evidence.length<2||evidence.length>8)return null;
+ // A reviewed semantic habit is eligible only with an allowed code-owned identity that matches its key.
+ const semantic=memory.behaviorSemantic===undefined?null:validSemanticIdentity(memory.behaviorSemantic);
+ if(memory.behaviorSemantic!==undefined&&(!semantic||semanticBehaviorKey(semantic)!==key))return null;
+ const messages=new Set<string>(),conversations=new Set<string>();
+ for(const item of evidence){
+  if(!item||typeof item.messageId!=='string'||!item.messageId.trim()||typeof item.conversationId!=='string'||!item.conversationId.trim()||typeof item.quote!=='string'||!item.quote.trim()||!Number.isFinite(item.observedAt)||messages.has(item.messageId)||conversations.has(item.conversationId))return null;
+  messages.add(item.messageId);conversations.add(item.conversationId);
+ }
+ return {key,evidence,semantic};
+}
+async function behaviorEvidenceRowsForMemories(owner:string,memories:readonly Data[]){
+ const candidates=new Map<Data,{key:string;evidence:BehaviorEvidence[];semantic:SemanticIdentity|null}>(),messageIds=new Set<string>(),conversationIds=new Set<string>();
+ for(const memory of memories){const candidate=behaviorEvidence(memory);if(!candidate)continue;candidates.set(memory,candidate);for(const item of candidate.evidence){messageIds.add(item.messageId);conversationIds.add(item.conversationId);}}
+ const results=new Map<Data,Array<Row>|null>();if(!candidates.size)return results;
+ const [messageResult,conversationResult]=await Promise.all([
+  db().prepare("SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='message' AND id IN (SELECT value FROM json_each(?))").bind(owner,JSON.stringify([...messageIds])).all<Row>(),
+  db().prepare("SELECT id FROM records WHERE owner=? AND kind='conversation' AND id IN (SELECT value FROM json_each(?))").bind(owner,JSON.stringify([...conversationIds])).all<{id:string}>(),
+ ]);
+ const messages=new Map((messageResult.results||[]).map(row=>[row.id,row])),conversations=new Set((conversationResult.results||[]).map(row=>row.id));
+ for(const [memory,{key,evidence,semantic}] of candidates){
+  const rows:Row[]=[];
+  for(const item of evidence){
+   const row=messages.get(item.messageId);
+   if(!row||row.created_at!==item.observedAt){results.set(memory,null);break;}
+   let message:Data;try{message=JSON.parse(row.data);}catch{results.set(memory,null);break;}
+   if(message.role!=='user'||message.conversationId!==item.conversationId||typeof message.content!=='string'||message.generatedPrompt===true||message.memoryPendingDelivery===true||(Array.isArray(message.attachments)&&message.attachments.length>0)||(Array.isArray(message.attachmentIds)&&message.attachmentIds.length>0)){results.set(memory,null);break;}
+   if(!conversations.has(item.conversationId)){results.set(memory,null);break;}
+  const observed=observeBehaviorCorrection({messageId:item.messageId,conversationId:item.conversationId,content:message.content,observedAt:row.created_at});
+   if(!observed||observed.quote!==item.quote||(semantic?!semanticEvidenceMatches(semantic,item.quote):observed.behaviorKey!==key)){results.set(memory,null);break;}
+   rows.push(row);
+ }
+  if(!results.has(memory))results.set(memory,rows);
+ }
+ return results;
+}
 export async function autoMemorySnapshots(owner:string,memories:Data[]){
  const out:{memoryId:string;kind:string;id:string;raw:string}[]=[];
- for(const memory of memories){if(!memory.learned?.evidence?.length&&memory.origin!=='auto')continue;const e=memory.learned?.evidence?.[0];if(!e?.anchorId)throw new HttpError(409,'Memory evidence is unavailable.');const a=await anchor(owner,e.kind==='chat'?'message':'source-document',e.anchorId);if(!a||!a.content.includes(e.quote)||await hash(a.content)!==e.contentHash)throw new HttpError(409,'Memory evidence changed.');out.push({memoryId:memory.id,kind:e.kind==='chat'?'message':'source-document',id:a.id,raw:a.raw});}return out;
+ const behaviorRows=await behaviorEvidenceRowsForMemories(owner,memories.filter(isBehaviorMemory));
+ for(const memory of memories){
+  if(isBehaviorMemory(memory)){const rows=behaviorRows.get(memory);if(!rows)throw new HttpError(409,'Behavior evidence changed.');for(const row of rows)out.push({memoryId:memory.id,kind:'message',id:row.id,raw:row.data});continue;}
+  if(!memory.learned?.evidence?.length&&memory.origin!=='auto')continue;const e=memory.learned?.evidence?.[0];if(!e?.anchorId)throw new HttpError(409,'Memory evidence is unavailable.');const a=await anchor(owner,e.kind==='chat'?'message':'source-document',e.anchorId);if(!a||!a.content.includes(e.quote)||await hash(a.content)!==e.contentHash)throw new HttpError(409,'Memory evidence changed.');out.push({memoryId:memory.id,kind:e.kind==='chat'?'message':'source-document',id:a.id,raw:a.raw});
+ }return out;
 }
 
 export async function refreshAutoMemory(owner:string,options:{limit?:number;budgetMs?:number}={}){
