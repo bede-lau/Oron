@@ -1076,11 +1076,16 @@ test('PA-46 the legacy generic scheduling prompt plus “Google calendar” resu
 test('PA-47 restaurant research preserves a new pending calendar event and its later end-time draft',async t=>{
  const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  insert('conversation','conversation',{title:'Bede <> Maxx',messageCount:2});
+ // Partial Notion captures must not hijack a location lookup explicitly sent to Google.
+ for(const [id,pageId] of [['notion-yakiniku-a','11111111111141118111111111111111'],['notion-yakiniku-b','22222222222242228222222222222222']]){
+  insert(id,'source',{provider:'notion',pageId,title:'Yakiniku location notes',status:'ready',accessStatus:'available',revision:1,docSyncToken:`${id}-sync`,indexTruncated:true,partial:true});
+  insert(`${id}-doc`,'source-document',{sourceId:id,parentRevision:1,syncToken:`${id}-sync`,provider:'notion',title:'Yakiniku location notes',url:`https://www.notion.so/${pageId}`,content:'Yakiniku location notes',partial:true});
+ }
  const request='Schedule event "Bede <> Maxx" for 11pm today';
  const pending={calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''};
  insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
  insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'What time should it end?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',pendingCalendarAction:pending}});
- const lookup='Yes but find the Yakiniku location on Google first, and confirm it is the restaurant I mean';
+ const lookup='Find the Yakiniku location on Google first';
  const calls:string[]=[];let webSearches=0;
  globalThis.fetch=(async(url,init)=>{
   const target=new URL(String(url));calls.push(target.href);
@@ -1100,6 +1105,7 @@ test('PA-47 restaurant research preserves a new pending calendar event and its l
  const researched=await ask('owner',lookup,false,undefined,'conversation');
  assert.equal(researched.route.web,true);
  assert.equal(webSearches,1);
+ assert.equal(calls.some(url=>url.includes('api.notion.com')),false,'implicit partial Notion retrieval must not override an explicit Google lookup');
  assert.deepEqual(researched.reply.sources,[{title:'Yakiniku',url:'https://yakiniku.example/location'}]);
  assert.equal(researched.completion.status,'needs_input');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
@@ -1123,12 +1129,16 @@ test('PA-47 restaurant research preserves a new pending calendar event and its l
 test('PA-48 the saved Kassandra calendar-update draft stays attached during its exact Yakiniku lookup',async t=>{
  const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  insert('conversation','conversation',{title:'Dinner plan',messageCount:2});
+ for(const [id,pageId] of [['notion-yakiniku-a','11111111111141118111111111111111'],['notion-yakiniku-b','22222222222242228222222222222222']]){
+  insert(id,'source',{provider:'notion',pageId,title:'Yakiniku location notes',status:'ready',accessStatus:'available',revision:1,docSyncToken:`${id}-sync`,indexTruncated:true,partial:true});
+  insert(`${id}-doc`,'source-document',{sourceId:id,parentRevision:1,syncToken:`${id}-sync`,provider:'notion',title:'Yakiniku location notes',url:`https://www.notion.so/${pageId}`,content:'Yakiniku location notes',partial:true});
+ }
  const request='Can you change my dinner time with Kassandra to 5:30pm, then edit its location to Yakiniku';
  const payload={kind:'calendar-update',calendarId:'primary',eventId:'event-kassandra',title:'Bede <> Kassandra',timeZone:'Europe/London',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',location:'Yakiniku',previous:{start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',location:'',etag:'"v1"',updated:'2026-10-20T10:00:00.000Z'}};
  insert('draft-1','action',{payload,status:'draft',revision:1,conversationId:'conversation',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
  insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
  insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'draft-1'},actionIds:['draft-1']});
- const lookup="Yes but find the location on Google first, confirm with me is it the restaurant I'm looking at with that name";
+ const lookup='Find the Yakiniku location on Google first';
  const calls:string[]=[];let webSearches=0;
  globalThis.fetch=(async(url,init)=>{
   const target=new URL(String(url));calls.push(target.href);
@@ -1151,6 +1161,7 @@ test('PA-48 the saved Kassandra calendar-update draft stays attached during its 
  const researched=await ask('owner',lookup,false,undefined,'conversation');
  assert.equal(researched.route.web,true);
  assert.equal(webSearches,1);
+ assert.equal(calls.some(url=>url.includes('api.notion.com')),false,'implicit partial Notion retrieval must not override an explicit Google lookup during a saved calendar update');
  assert.deepEqual(researched.actionIds,['draft-1']);
  assert.equal(researched.completion.status,'needs_input');
  assert.deepEqual(researched.reply.sources,[{title:'Yakiniku',url:'https://yakiniku.example/location'}]);
