@@ -28,6 +28,7 @@ registerHooks({
 
 const {ask,draftForm}=await import('../lib/oron/agent.ts');
 const {completePendingCalendarEndTime,requestsSupportedAction}=await import('../lib/oron/action-preparation.ts');
+const {findActionContinuation}=await import('../lib/oron/action-continuation.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
 const {ownerActions}=await import('../lib/oron/actions.ts');
 const {seal}=await import('../lib/oron/store.ts');
@@ -985,6 +986,7 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
  const first=await ask('owner',request,false,undefined,'conversation');
  assert.equal(first.reply.summary,'What time should it end?');
  assert.equal(first.completion.status,'needs_input');
+ assert.equal(first.route.model,'deterministic');assert.equal(first.route.web,false);assert.equal(calls.length,0,'an exact event start should not trigger model, web, source, or provider reads just to ask for the end time');assert.equal(first.performance.retrievalSkipped,true);
  const savedClarification=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.equal(savedClarification.actionIntent.status,'needs_input');
  assert.deepEqual(savedClarification.actionIntent.pendingCalendarAction,{calendarId:'primary',title:'Oron Telegram QA 2026-10-21',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
@@ -1158,7 +1160,7 @@ test('PA-47 restaurant research preserves a new pending calendar event and its l
  assert.equal(researched.completion.status,'needs_input');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
  const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
- assert.deepEqual(savedResearch.actionIntent.pendingCalendarAction,pending);
+ assert.deepEqual(savedResearch.actionIntent.pendingCalendarAction,{...pending,pendingLocationArea:true});
  assert.equal(savedResearch.actionIntent.actionId,undefined);
  assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
 
@@ -1219,7 +1221,7 @@ test('PA-47b a web retry after an untagged Notion reply retains the Yakiniku loo
  assert.equal(sawPendingEventContext,true);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
  const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
- assert.deepEqual(savedResearch.actionIntent.pendingCalendarAction,pending);
+ assert.deepEqual(savedResearch.actionIntent.pendingCalendarAction,{...pending,pendingLocationArea:true});
 
  const drafted=await ask('owner','12am',false,undefined,'conversation');
  assert.equal(drafted.completion.status,'approval_required');
@@ -1386,4 +1388,83 @@ test('PA-49 a cited restaurant candidate carries through confirmation and into t
  assert.equal(action.payload.end,'2026-10-21T23:00:00.000Z');
  assert.equal(action.payload.location,`${candidate.name}, ${candidate.address}`);
  assert.equal(calls.some(url=>url.includes('api.notion.com')||url.includes('googleapis.com/calendar')),false);
+});
+
+test('PA-50 a city answer resumes the pending Yakiniku search and preserves the event through confirmation and draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('oron-regression-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Oron regression QA only',messageCount:0});
+ const request='Schedule event "Oron regression QA only" for 11pm tonight';
+ const candidate={name:'Yakiniku Kappo',address:'12 Example Street, London',url:'https://yakiniku.example/location'};
+ const calls:string[]=[];let webSearches=0,plannerCalls=0;
+ const partial={requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:'primary',title:'Oron regression QA only',start:'2026-10-21T23:00:00+01:00',end:null,timeZone:'Europe/London',description:null,location:null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null};
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(`${String(init?.method||'GET')} ${target.href}`);
+  if(target.hostname==='www.googleapis.com'&&target.pathname==='/calendar/v3/calendars/primary/events'&&(!init?.method||init.method==='GET'))return Response.json({items:[]});
+  if(target.hostname!=='api.openai.com')throw new Error('No Calendar provider write is allowed: '+target.href+' '+String(init?.method||'GET'));
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){
+   webSearches++;
+   if(/London/i.test(String(body.input)))return Response.json({output:[
+    {type:'web_search_call',action:{sources:[{url:candidate.url}]}},
+    {type:'message',content:[{type:'output_text',text:`${candidate.name}, ${candidate.address}.`,annotations:[{title:'Yakiniku Kappo location',url:candidate.url}]}]},
+   ]});
+   return Response.json({output:[{type:'message',content:[{type:'output_text',text:'Several Yakiniku matches, but no exact city or address.'}]}]});
+  }
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action')){
+   plannerCalls++;
+   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(partial)}]});
+  }
+  const input=JSON.stringify(body.input);
+  if(input.includes('London'))return model({...emptyReply,summary:'A likely branch is Yakiniku Kappo, 12 Example Street, London.',sources:[{title:'Yakiniku Kappo location',url:candidate.url}],calendarLocationCandidate:candidate});
+  return model({...emptyReply,summary:'I found several possible branches.',followUp:'What city or neighborhood should I search?'});
+ }) as typeof fetch;
+
+ const scheduled=await ask('owner',request,false,undefined,'conversation');
+ assert.equal(scheduled.reply.summary,'What time should it end?');
+ assert.equal(scheduled.completion.status,'needs_input');
+ assert.equal(scheduled.route.model,'deterministic');assert.equal(scheduled.route.web,false);assert.equal(calls.length,0,'“tonight” must not trigger a web lookup before asking for the missing end time');assert.equal(scheduled.performance.retrievalSkipped,true);
+ const firstState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.deepEqual(firstState.actionIntent.pendingCalendarAction,{calendarId:'primary',title:'Oron regression QA only',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
+
+ const lookup=await ask('owner','Find Yakiniku location on Google first',false,undefined,'conversation');
+ assert.equal(lookup.completion.status,'needs_input');
+ assert.equal(lookup.reply.followUp,'What city or neighborhood should I search?');
+ assert.doesNotMatch(lookup.reply.summary,/city|neighborhood/i,'the geographic clarification should appear once');
+ const locationState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.equal(locationState.actionIntent.pendingCalendarAction.pendingLocationArea,true);
+
+ const turns=(sqlite.prepare("SELECT data FROM records WHERE kind='message' ORDER BY created_at,id").all() as {data:string}[]).map(row=>JSON.parse(row.data));
+ const areaContinuation=findActionContinuation(turns,'London');
+ assert.equal(areaContinuation?.kind,'research');
+ assert.equal(areaContinuation?.locationArea,'London');
+ for(const area of ['W1','E1','EC2','Soho W1','E2 8AA']){
+  const postcodeContinuation=findActionContinuation(turns,area);
+  assert.equal(postcodeContinuation?.kind,'research',`${area} should continue the location search`);
+  assert.equal(postcodeContinuation?.locationArea,area);
+ }
+
+ const researched=await ask('owner','London',false,undefined,'conversation');
+ assert.equal(researched.route.web,true);
+ assert.equal(researched.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.equal(researched.completion.status,'needs_input');
+ assert.deepEqual(researched.reply.sources,[{title:'Yakiniku Kappo location',url:candidate.url}]);
+ const confirmed=await ask('owner','yes',false,undefined,'conversation');
+ assert.equal(confirmed.completion.status,'needs_input');
+ assert.match(confirmed.reply.summary,/use Yakiniku Kappo/i);
+ assert.match(confirmed.reply.summary,/what time should it end/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+
+ const drafted=await ask('owner','12am',false,undefined,'conversation');
+ assert.equal(drafted.completion.status,'approval_required');
+ const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));
+ assert.equal(action.status,'draft');
+ assert.equal(action.payload.title,'Oron regression QA only');
+ assert.equal(action.payload.start,'2026-10-21T22:00:00.000Z');
+ assert.equal(action.payload.end,'2026-10-21T23:00:00.000Z');
+ assert.equal(action.payload.location,`${candidate.name}, ${candidate.address}`);
+ assert.equal(action.approval,undefined);
+ assert.equal(webSearches,2,'the first location search and the city-specific retry are the only public searches');
+ assert.equal(plannerCalls,0,'deterministic schedule parsing must not call the planner');
+ assert.equal(calls.some(call=>/googleapis\.com\/calendar/.test(call)&&/\b(?:POST|PATCH|DELETE)\b/.test(call)),false);
 });

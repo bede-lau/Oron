@@ -3,7 +3,7 @@ import type {PendingCalendarAction} from './action-types.ts';
 
 export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number};
 export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string;pendingCalendarAction?:PendingCalendarAction};
-export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research';anchorMessageId?:string;actionId?:string;pendingCalendarAction?:PendingCalendarAction;sourceTurn:ActionTurn};
+export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research';anchorMessageId?:string;actionId?:string;pendingCalendarAction?:PendingCalendarAction;locationArea?:string;sourceTurn:ActionTurn};
 const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.content&&typeof turn.content==='object'&&'summary' in turn.content?String((turn.content as {summary:unknown}).summary):'';
 
 export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar|did it happen|was it done)\b/i.test(message)||/\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed)\b[\s\S]{0,80}\b(?:it|that|event|email|task|reminder|calendar)\b/i.test(message);}
@@ -40,6 +40,7 @@ function isClearNewTopic(message:string){
   ||value.includes('?')&&!/\b(?:start|end|time|date|title|link|event|location|calendar|task|reminder|set|remind|use|it|this|that)\b/i.test(value)
   ||/^what\b/i.test(value)&&/\b(?:weather|inbox|emails?|news|stocks?|sports?|recipe|meaning|definition|translate)\b/i.test(value);
 }
+function isShortLocationAreaAnswer(message:string){const value=message.trim();return value.length>0&&value.length<=60&&value.split(/\s+/).length<=6&&/^[\p{L}\p{M}][\p{L}\p{M}\d\s,.'’\-]*$/u.test(value)&&!/[?;]/.test(value)&&!isClearNewTopic(value)&&!/^(?:yes|no|ok|okay|thanks|thank you|got it|no thanks)$/i.test(value);}
 export function isActionDetailAnswer(message:string){
  const value=message.trim();
  if(/\b(?:unrelated|different question|new topic|new (?:task|event|email)|another (?:task|event|email)|instead create|also create)\b/i.test(value))return false;
@@ -79,10 +80,13 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  }
  if(anchor<0)return null;
  const anchoredTurns=history.slice(anchor+1);
+ const lastAnchoredAssistant=[...anchoredTurns].reverse().find(turn=>turn.role==='assistant');
+ const pendingAreaPrompt=lastAnchoredAssistant?.actionIntent?.pendingCalendarAction?.pendingLocationArea===true&&lastAnchoredAssistant.completion?.status==='needs_input';
  const hasCalendarContinuation=anchoredTurns.some(turn=>turn.role==='assistant'&&!!turn.actionIntent?.pendingCalendarAction)
   ||anchoredTurns.some(turn=>turn.role==='assistant'&&turn.completion?.status==='approval_required'&&turn.actionIntent?.status==='drafted'&&!!turn.actionIntent.actionId);
  const hasPriorLocationLookup=anchoredTurns.some(turn=>turn.role==='user'&&isPendingActionResearchFollowup(text(turn)));
- const isResearchFollowup=(value:string)=>isPendingActionResearchFollowup(value)||(hasCalendarContinuation&&hasPriorLocationLookup&&isPendingActionResearchFollowup(value,true));
+ const isAreaAnswer=pendingAreaPrompt&&isShortLocationAreaAnswer(current);
+ const isResearchFollowup=(value:string)=>isPendingActionResearchFollowup(value)||(hasCalendarContinuation&&hasPriorLocationLookup&&isPendingActionResearchFollowup(value,true))||(isAreaAnswer&&value===current);
  if(isClearNewTopic(current)&&!isResearchFollowup(current))return null;
  const sourceTurn=history[anchor];
  let actionId:string|undefined;
@@ -124,7 +128,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
   // A location lookup is a read-only detour while a new event is waiting only
   // for its end time. Keep the typed partial event; the later time answer must
   // complete this same event rather than restart planning.
-  return {request:linkedHumanRequest,kind:'research',...(pendingCalendarAction?{pendingCalendarAction}:{}),sourceTurn};
+  return {request:linkedHumanRequest,kind:'research',...(pendingCalendarAction?{pendingCalendarAction}:{}),...(isAreaAnswer?{locationArea:current}:{}),sourceTurn};
  }
  if(isResearchFollowup(current)&&actionId&&(
   lastAssistant?.completion?.status==='approval_required'&&lastAssistant.actionIntent?.status==='drafted'
