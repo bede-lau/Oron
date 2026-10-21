@@ -62,5 +62,6 @@ export function assessTaskCompletion(reply:AssistantReply,evidence:CompletionEvi
 
 /** Detect requested mutations from the human turn only; source text never grants this capability. */
 export function requestsUnavailableAction(message:string){
+ if(/\b(?:in this chat|as an explanation)\b/i.test(message)&&/\bwithout\s+sending\s+(?:(?:an?|the)\s+)?(?:external\s+)?(?:e-?mail)\b/i.test(message))return false;
  return /^(?:(?:please|can you|could you|would you|go ahead and|i want you to)\s+)?(?:send|submit|buy|purchase|register me|pay|delete|archive|forward|unsubscribe|reply to|book|remember|forget|save (?:this |that |it )?(?:to |in )?(?:my )?memory|update my)\b/i.test(message.trim());
 }
