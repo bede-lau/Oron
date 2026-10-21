@@ -1235,7 +1235,7 @@ test('PA-47b a web retry after an untagged Notion reply retains the Yakiniku loo
 
 test('PA-48 the saved Kassandra calendar-update draft stays attached during its exact Yakiniku lookup',async t=>{
  const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
- insert('conversation','conversation',{title:'Dinner plan',messageCount:2});
+ insert('conversation','conversation',{title:'Dinner plan',messageCount:4});
  for(const [id,pageId] of [['notion-yakiniku-a','11111111111141118111111111111111'],['notion-yakiniku-b','22222222222242228222222222222222']]){
   insert(id,'source',{provider:'notion',pageId,title:'Yakiniku location notes',status:'ready',accessStatus:'available',revision:1,docSyncToken:`${id}-sync`,indexTruncated:true,partial:true});
   insert(`${id}-doc`,'source-document',{sourceId:id,parentRevision:1,syncToken:`${id}-sync`,provider:'notion',title:'Yakiniku location notes',url:`https://www.notion.so/${pageId}`,content:'Yakiniku location notes',partial:true});
@@ -1244,8 +1244,10 @@ test('PA-48 the saved Kassandra calendar-update draft stays attached during its 
  const payload={kind:'calendar-update',calendarId:'primary',eventId:'event-kassandra',title:'Bede <> Kassandra',timeZone:'Europe/London',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',location:'Yakiniku',previous:{start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',location:'',etag:'"v1"',updated:'2026-10-20T10:00:00.000Z'}};
  insert('draft-1','action',{payload,status:'draft',revision:1,conversationId:'conversation',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
  insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
- insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'draft-1'},actionIds:['draft-1']});
- const lookup='Find the Yakiniku location on Google first';
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'What should I draft, and where should it go?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input'}});
+ insert('c-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('d-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'Draft’s ready, have a look then tap Approve & run when you’re good'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'draft-1'},actionIds:['draft-1']});
+ const lookup='Yes but find the location on google first, confirm with me is it the restaurant I’m looking at with that name';
  const calls:string[]=[];let webSearches=0;
  globalThis.fetch=(async(url,init)=>{
   const target=new URL(String(url));calls.push(target.href);
@@ -1489,11 +1491,11 @@ test('PA-51 mixed restaurant and Calendar wording keeps the user’s explicit ev
  assert.notEqual(result.clarification,'What should I call the event?');
 });
 
-test('PA-52 a composite restaurant request asks only for the city and retains the complete event through a review-only draft',async t=>{
+test('PA-52 Telegram wording keeps the complete event through city, restaurant confirmation, and a review-only draft',async t=>{
  const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('oron-regression-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection'}));
  insert('conversation','conversation',{title:'Oron composite scheduling regression',messageCount:0});
- const request='Look up the location of a Yakiniku restaurant for dinner on Saturday 24 October, then make a Google Calendar draft titled "Oron live QA dinner" for 7pm, 90 minutes.';
+ const request='Find a Yakiniku restaurant for dinner on Saturday 24 October, then make a Google Calendar draft titled "Oron live QA dinner" for 7pm, 90 minutes.';
  const candidate={name:'Yakiniku Kappo',address:'12 Example Street, London',url:'https://yakiniku.example/location'};
  const manchesterCandidate={name:'Yakiniku Kappo',address:'88 Sample Road, Manchester',url:'https://yakiniku.example/manchester'};
  const calls:string[]=[];let webSearches=0;
@@ -1539,8 +1541,9 @@ test('PA-52 a composite restaurant request asks only for the city and retains th
  assert.deepEqual(researched.reply.sources,[{title:'Yakiniku Kappo location',url:candidate.url}]);
  const researchState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.equal(researchState.actionIntent.pendingCalendarAction.pendingEndTime,'2026-10-24T19:30:00.000Z');
+ assert.deepEqual(researchState.actionIntent.pendingCalendarAction.locationCandidate,candidate,'the exact researched candidate must survive Telegram’s confirmation step');
 
- const confirmed=await ask('owner','yes',false,undefined,'conversation');
+ const confirmed=await ask('owner','Yes, that’s the one',false,undefined,'conversation');
  assert.equal(confirmed.completion.status,'approval_required');
  const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action' ORDER BY created_at DESC LIMIT 1").get()?.data));
  assert.equal(action.status,'draft');assert.equal(action.payload.kind,'calendar');

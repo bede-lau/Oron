@@ -71,6 +71,21 @@ test("restaurant research after a pending calendar draft keeps the original acti
  assert.equal(result?.request,request);
 });
 
+test('the exact repeated Kassandra update and Google-location follow-up stays on research',()=>{
+ const request='CAn you change my dinner time with Kassandra to 5:30pm, then edit it location to Yakiniku';
+ const followup='Yes but find the location on google first, confirm with me is it the restaurant I’m looking at with that name';
+ const turns:ActionTurn[]=[
+  {role:'user',content:request},
+  {role:'assistant',content:'What should I draft, and where should it go?',completion:{status:'needs_input'},actionIntent:{request,status:'needs_input'}},
+  {role:'user',content:request},
+  {role:'assistant',content:'Draft’s ready, have a look then tap Approve & run when you’re good',completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'calendar-update-kassandra'},actionIds:['calendar-update-kassandra']},
+ ];
+ const result=findActionContinuation(turns,followup);
+ assert.equal(result?.kind,'research');
+ assert.equal(result?.actionId,'calendar-update-kassandra');
+ assert.equal(result?.request,request);
+});
+
 test("a human clarification continues a needs-input intent, while an unrelated topic ends it",()=>{
  const turns:ActionTurn[]=[
   {role:'user',content:'Add this event link to my calendar.'},
