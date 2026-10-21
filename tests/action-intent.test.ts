@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { prepareActionProposal, requestsSupportedAction } from "../lib/oron/action-preparation.ts";
+import { parseRestaurantCalendarDraft, prepareActionProposal, requestsSupportedAction } from "../lib/oron/action-preparation.ts";
 import { type ActionTurn, findActionContinuation, isFreshCalendarScheduleRequest, isPendingActionResearchFollowup } from "../lib/oron/action-continuation.ts";
 import { parseExplicitCalendarStart } from "../lib/oron/action-preparation.ts";
 
@@ -137,6 +137,21 @@ test('explicit quoted calendar starts parse without relying on a model',()=>{
  assert.equal(parseExplicitCalendarStart('Schedule dinner for 11pm today',now),null);
  for(const extra of ['at Yakiniku','for 90 minutes','with Kassandra','if I am free'])
   assert.equal(parseExplicitCalendarStart(`Schedule event "Preserve details" for 11pm today ${extra}`,now),null,extra);
+});
+
+test('composite restaurant search keeps the explicitly requested calendar date, time, duration and title',()=>{
+ const request='Find a Yakiniku restaurant for dinner on Saturday 24 October, then make a Google Calendar draft titled "Oron live QA dinner" for 7pm, 90 minutes.';
+ const parsed=parseRestaurantCalendarDraft(request,'2026-10-21T10:00:00.000Z');
+ assert.ok(parsed);
+ assert.equal(parsed.title,'Oron live QA dinner');
+ assert.equal(parsed.start,'2026-10-24T18:00:00.000Z');
+ assert.equal(parsed.pendingEndTime,'2026-10-24T19:30:00.000Z');
+ assert.equal(parsed.pendingLocationArea,true);
+ const withArea=parseRestaurantCalendarDraft(request.replace('restaurant for dinner','restaurant in London for dinner'),'2026-10-21T10:00:00.000Z');
+ assert.equal(withArea?.locationSearchArea,'London');
+ assert.equal(withArea?.pendingLocationArea,undefined,'an area already supplied by the user must not trigger the same clarification');
+ assert.equal(parseRestaurantCalendarDraft(request.replace('Saturday 24 October','Sunday 24 October'),'2026-10-21T10:00:00.000Z'),null,'a conflicting weekday must not be silently accepted');
+ assert.equal(parseRestaurantCalendarDraft(request.replace('90 minutes','some time'),'2026-10-21T10:00:00.000Z'),null,'duration must be explicit');
 });
 
 test('deterministic scheduling returns a calendar connection reason instead of starting a clarification chain',async()=>{

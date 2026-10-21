@@ -1488,3 +1488,95 @@ test('PA-51 mixed restaurant and Calendar wording keeps the user’s explicit ev
  assert.equal(result.payload?.kind==='calendar'?result.payload.title:null,'Oron QA dinner');
  assert.notEqual(result.clarification,'What should I call the event?');
 });
+
+test('PA-52 a composite restaurant request asks only for the city and retains the complete event through a review-only draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('oron-regression-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection'}));
+ insert('conversation','conversation',{title:'Oron composite scheduling regression',messageCount:0});
+ const request='Find a Yakiniku restaurant for dinner on Saturday 24 October, then make a Google Calendar draft titled "Oron live QA dinner" for 7pm, 90 minutes.';
+ const candidate={name:'Yakiniku Kappo',address:'12 Example Street, London',url:'https://yakiniku.example/location'};
+ const manchesterCandidate={name:'Yakiniku Kappo',address:'88 Sample Road, Manchester',url:'https://yakiniku.example/manchester'};
+ const calls:string[]=[];let webSearches=0;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url)),method=String(init?.method||'GET');calls.push(`${method} ${target.href}`);
+  if(target.hostname==='www.googleapis.com'&&target.pathname==='/calendar/v3/calendars/primary/events'&&method==='GET')return Response.json({items:[]});
+  if(target.hostname!=='api.openai.com')throw new Error('Unexpected provider request in scheduling regression: '+target.href+' '+method);
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){
+   webSearches++;
+   const researchInput=String(body.input);
+   if(/Yakiniku Kappo/i.test(researchInput)&&/Manchester/i.test(researchInput))return Response.json({output:[
+    {type:'web_search_call',action:{sources:[{url:manchesterCandidate.url}]}},
+    {type:'message',content:[{type:'output_text',text:`${manchesterCandidate.name}, ${manchesterCandidate.address}.`,annotations:[{title:'Yakiniku Kappo Manchester location',url:manchesterCandidate.url}]}]},
+   ]});
+   if(/Manchester/i.test(researchInput))return Response.json({output:[{type:'web_search_call',action:{sources:[]}},{type:'message',content:[{type:'output_text',text:'No exact Yakiniku restaurant branch was verified in Manchester.'}]}]});
+   assert.match(researchInput,/London/);
+   return Response.json({output:[
+    {type:'web_search_call',action:{sources:[{url:candidate.url}]}},
+    {type:'message',content:[{type:'output_text',text:`${candidate.name}, ${candidate.address}.`,annotations:[{title:'Yakiniku Kappo location',url:candidate.url}]}]},
+   ]});
+  }
+  const input=JSON.stringify(body.input);
+  if(input.includes(manchesterCandidate.address))return model({...emptyReply,summary:'A likely branch is Yakiniku Kappo, 88 Sample Road, Manchester.',sources:[{title:'Yakiniku Kappo Manchester location',url:manchesterCandidate.url}],calendarLocationCandidate:manchesterCandidate});
+  return model(input.includes('London')?{...emptyReply,summary:'A likely branch is Yakiniku Kappo, 12 Example Street, London.',sources:[{title:'Yakiniku Kappo location',url:candidate.url}],calendarLocationCandidate:candidate}:emptyReply);
+ }) as typeof fetch;
+
+ const asked=await ask('owner',request,false,undefined,'conversation');
+ assert.equal(asked.reply.summary,'What city or neighborhood should I search?');
+ assert.equal(asked.completion.status,'needs_input');
+ assert.equal(asked.route.model,'deterministic');assert.equal(asked.route.web,false);assert.equal(asked.performance.retrievalSkipped,true);
+ assert.equal(calls.length,0,'the first clarification must not call a model, web search or provider');
+ const firstState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.deepEqual(firstState.actionIntent.pendingCalendarAction,{calendarId:'primary',title:'Oron live QA dinner',start:'2026-10-24T18:00:00.000Z',timeZone:'Europe/London',description:'',location:'',pendingEndTime:'2026-10-24T19:30:00.000Z',pendingLocationArea:true});
+
+ const researched=await ask('owner','London',false,undefined,'conversation');
+ assert.equal(researched.route.web,true);assert.equal(webSearches,1);
+ assert.equal(researched.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.deepEqual(researched.reply.sources,[{title:'Yakiniku Kappo location',url:candidate.url}]);
+ const researchState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.equal(researchState.actionIntent.pendingCalendarAction.pendingEndTime,'2026-10-24T19:30:00.000Z');
+
+ const confirmed=await ask('owner','yes',false,undefined,'conversation');
+ assert.equal(confirmed.completion.status,'approval_required');
+ const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action' ORDER BY created_at DESC LIMIT 1").get()?.data));
+ assert.equal(action.status,'draft');assert.equal(action.payload.kind,'calendar');
+ assert.equal(action.payload.title,'Oron live QA dinner');
+ assert.equal(action.payload.start,'2026-10-24T18:00:00.000Z');
+ assert.equal(action.payload.end,'2026-10-24T19:30:00.000Z');
+ assert.equal(action.payload.location,`${candidate.name}, ${candidate.address}`);
+ assert.equal(action.approval,undefined,'the owner must still approve the draft');
+ assert.equal(calls.some(call=>/googleapis\.com\/calendar/.test(call)&&/\b(?:POST|PATCH|DELETE)\b/.test(call)),false,'nothing may write to Calendar before approval');
+
+ insert('conversation-with-city','conversation',{title:'Oron explicit city regression',messageCount:0});
+ const requestWithCity=request.replace('restaurant for dinner','restaurant in London for dinner');
+ const researchedWithCity=await ask('owner',requestWithCity,false,undefined,'conversation-with-city');
+ assert.equal(researchedWithCity.route.web,true,'an explicit city should start the lookup without another clarification');
+ assert.equal(researchedWithCity.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.equal(webSearches,2);
+
+ insert('conversation-unverified-city','conversation',{title:'Oron unresolved restaurant regression',messageCount:0});
+ const requestWithUnverifiedCity=request.replace('restaurant for dinner','restaurant in Manchester for dinner');
+ const noMatch=await ask('owner',requestWithUnverifiedCity,false,undefined,'conversation-unverified-city');
+ assert.equal(noMatch.route.web,true);
+ assert.equal(noMatch.reply.followUp,'Which restaurant or branch should I check?');
+ assert.notEqual(noMatch.reply.followUp,'What city or neighborhood should I search?','a supplied area must not be requested again after an inconclusive search');
+ const noMatchState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.equal(noMatchState.actionIntent.pendingCalendarAction.pendingLocationBranch,true);
+ assert.equal(noMatchState.actionIntent.pendingCalendarAction.pendingLocationArea,undefined);
+ assert.equal(noMatchState.actionIntent.pendingCalendarAction.locationSearchArea,'Manchester');
+ const branchMatch=await ask('owner','Yakiniku Kappo',false,undefined,'conversation-unverified-city');
+ assert.equal(branchMatch.route.web,true,'a bare branch name should continue the restaurant lookup');
+ assert.equal(branchMatch.reply.summary,`ok, I found ${manchesterCandidate.name} at ${manchesterCandidate.address}. is that the one?`);
+ assert.equal(branchMatch.reply.followUp,null);
+ assert.equal(webSearches,4);
+ const branchConfirmed=await ask('owner','yes',false,undefined,'conversation-unverified-city');
+ assert.equal(branchConfirmed.completion.status,'approval_required');
+ const branchAction=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action' ORDER BY created_at DESC LIMIT 1").get()?.data));
+ assert.equal(branchAction.status,'draft');assert.equal(branchAction.payload.kind,'calendar');
+ assert.equal(branchAction.payload.title,'Oron live QA dinner');
+ assert.equal(branchAction.payload.start,'2026-10-24T18:00:00.000Z');
+ assert.equal(branchAction.payload.end,'2026-10-24T19:30:00.000Z');
+ assert.equal(branchAction.payload.location,`${manchesterCandidate.name}, ${manchesterCandidate.address}`);
+ assert.equal(branchAction.approval,undefined);
+ assert.equal(calls.some(call=>/googleapis\.com\/calendar/.test(call)&&/\b(?:POST|PATCH|DELETE)\b/.test(call)),false);
+});
