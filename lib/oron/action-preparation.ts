@@ -218,9 +218,16 @@ export function completePendingCalendarEndTime(pending:PendingCalendarAction,ans
  const startMs=Date.parse(saved.start),startLocal=localDateTime(startMs,saved.timeZone);
  if(!Number.isFinite(startMs)||!startLocal.date||!startLocal.time)return {payload:null,clarification:'What date and time should I use?',pendingCalendarAction:saved};
  let endDate=parsed.day==='tomorrow'?addLocalDays(startLocal.date,1):startLocal.date;
- if(parsed.day==='today'&&parsed.time<=startLocal.time)return {payload:null,clarification:'That end time is before the start. What later time should I use?',pendingCalendarAction:saved};
- if(parsed.day!=='today'&&parsed.day!=='tomorrow'&&parsed.time<=startLocal.time)endDate=addLocalDays(startLocal.date,1);
- const endMs=zonedTimeToUtc(endDate,parsed.time,saved.timeZone);
+ let candidates=localTimeCandidates(endDate,parsed.time,saved.timeZone);
+ if(!candidates.length)return {payload:null,clarification:'That time doesn’t exist on that date because of the clock change. What end time should I use?',pendingCalendarAction:saved};
+ let endMs=candidates.find(candidate=>candidate>startMs)??NaN;
+ if(!Number.isFinite(endMs)&&parsed.day==='today')return {payload:null,clarification:'That end time is before the start. What later time should I use?',pendingCalendarAction:saved};
+ if(!Number.isFinite(endMs)&&parsed.day!=='tomorrow'){
+  endDate=addLocalDays(startLocal.date,1);
+  candidates=localTimeCandidates(endDate,parsed.time,saved.timeZone);
+  if(!candidates.length)return {payload:null,clarification:'That time doesn’t exist on that date because of the clock change. What end time should I use?',pendingCalendarAction:saved};
+  endMs=candidates.find(candidate=>candidate>startMs)??NaN;
+ }
  if(!Number.isFinite(endMs)||endMs<=startMs||endMs-startMs>31*24*60*60*1000)return {payload:null,clarification:'That end time doesn’t work with the start. What later time should I use?',pendingCalendarAction:saved};
  try{return {payload:normalizeAction({kind:'calendar',...saved,end:new Date(endMs).toISOString()}),clarification:null,trace:{steps:0,tools:['merge_calendar_end_time']}};}
  catch{return {payload:null,clarification:'That end time doesn’t work with the start. What later time should I use?',pendingCalendarAction:saved};}
@@ -228,9 +235,19 @@ export function completePendingCalendarEndTime(pending:PendingCalendarAction,ans
 
 function parseEndTime(value:string):{time:string;day:'today'|'tomorrow'|'tonight'|null}|null{
  const normalized=value.trim().toLowerCase().replace(/\./g,'').replace(/\s+/g,' ');
- const match=normalized.match(/^(?:(?:at|by)\s+)?(midnight|noon|(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d)(?:\s+(today|tonight|tomorrow|tmr))?[.!]?$/);
- if(!match)return null;
- const clock=match[1].replace(/\s/g,'');let hour:number,minute=0;
+ const matches=[...normalized.matchAll(/\b(midnight|noon|(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d)\b/g)];
+ if(matches.length!==1)return null;
+ const match=matches[0],clock=match[1].replace(/\s/g,'');
+ const prefix=normalized.slice(0,match.index).trim().replace(/[,.!?]+$/,'');
+ const suffix=normalized.slice((match.index??0)+match[0].length).trim().replace(/[,.!?]+$/,'').trim();
+ const allowedPrefix=/^(?:(?:ok|okay|yeah|sure|pls|please)\s+)*(?:i\s+need\s+)?(?:(?:change|set|make|have|use)\s+)?(?:(?:the\s+)?end(?:\s+time)?|it(?:\s+(?:should|can|could|will|needs?\s+to|to))?\s+end|ends?|ending|finish|finishing|wrap\s+up)(?:\s+(?:it|time|to|at|by|around|is|should\s+be|can\s+be|could\s+be))*$/i;
+ if(prefix&&!/^(?:at|by|around|until)$/i.test(prefix)&&!allowedPrefix.test(prefix))return null;
+ let day:'today'|'tomorrow'|'tonight'|null=null;
+ const dayMatch=suffix.match(/^(today|tonight|tomorrow|tmr)\b\s*/i);
+ if(dayMatch){day=dayMatch[1].toLowerCase()==='tmr'?'tomorrow':dayMatch[1].toLowerCase() as 'today'|'tomorrow'|'tonight';}
+ const trailing=dayMatch?suffix.slice(dayMatch[0].length).trim():suffix;
+ if(trailing&&!/^(?:please|works(?: for me)?|is (?:okay|ok|fine|good))$/i.test(trailing))return null;
+ let hour:number,minute=0;
  if(clock==='midnight')hour=0;
  else if(clock==='noon')hour=12;
  else if(/am$|pm$/.test(clock)){
@@ -238,8 +255,17 @@ function parseEndTime(value:string):{time:string;day:'today'|'tomorrow'|'tonight
   if(suffix==='am'){if(hour===12)hour=0;}else if(hour!==12)hour+=12;
  }else{const parts=clock.split(':').map(Number);hour=parts[0];minute=parts[1];}
  const time=`${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
- const day=match[2]==='tmr'?'tomorrow':match[2] as 'today'|'tomorrow'|'tonight'|null;
  return {time,day};
+}
+
+/** Return every UTC instant represented by a local clock time (both sides of a DST overlap). */
+function localTimeCandidates(date:string,time:string,timeZone:string):number[]{
+ const guessed=zonedTimeToUtc(date,time,timeZone),minute=60_000,candidates=new Set<number>();
+ for(let offset=-4*60;offset<=4*60;offset+=15){
+  const instant=guessed+offset*minute,local=localDateTime(instant,timeZone);
+  if(local.date===date&&local.time===time)candidates.add(instant);
+ }
+ return [...candidates].sort((a,b)=>a-b);
 }
 
 function quotedCalendarTitle(request:string):string|null{

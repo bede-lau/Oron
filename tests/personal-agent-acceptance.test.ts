@@ -27,7 +27,7 @@ registerHooks({
 });
 
 const {ask,draftForm}=await import('../lib/oron/agent.ts');
-const {requestsSupportedAction}=await import('../lib/oron/action-preparation.ts');
+const {completePendingCalendarEndTime,requestsSupportedAction}=await import('../lib/oron/action-preparation.ts');
 const {formsStore}=await import('../lib/oron/forms.ts');
 const {ownerActions}=await import('../lib/oron/actions.ts');
 const {seal}=await import('../lib/oron/store.ts');
@@ -1011,4 +1011,63 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
  assert.equal(draft.payload.end,'2026-10-21T23:00:00.000Z');
  assert.equal(plannerCalls,1);
  assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')&&/POST|PATCH|DELETE/i.test(url)),false,'the test must not create or edit a Google Calendar event');
+});
+
+test('PA-45 calendar end-time clarification accepts conversational wording and resolves a DST overlap',()=>{
+ const pending={calendarId:'primary',title:'Dinner',start:'2026-10-24T08:00:00.000Z',timeZone:'Europe/London',description:'',location:''};
+ for(const answer of ['Change the end time to 3pm.','3pm works for me.','I need it to end at 3pm.','End it at 3pm.']){
+  const natural=completePendingCalendarEndTime(pending,answer);
+  assert.equal(natural.clarification,null,answer);
+  assert.equal(natural.payload?.kind,'calendar',answer);
+  if(natural.payload?.kind==='calendar')assert.equal(natural.payload.end,'2026-10-24T14:00:00.000Z',answer);
+ }
+ for(const ambiguous of ['End it at 2pm or 3pm.','Change the event title and end time to 3pm.']){
+  const result=completePendingCalendarEndTime(pending,ambiguous);
+  assert.ok(result.clarification,ambiguous);
+  assert.equal(result.pendingCalendarAction?.title,'Dinner');
+ }
+
+ // 01:30 BST occurs before the clock moves back; choose the second 01:00 (GMT), 30 minutes later.
+ const overlap=completePendingCalendarEndTime({calendarId:'primary',title:'DST dinner',start:'2026-10-25T00:30:00.000Z',timeZone:'Europe/London',description:'',location:''},'Change the end time to 1am.');
+ assert.equal(overlap.clarification,null);
+ assert.equal(overlap.payload?.kind,'calendar');
+ if(overlap.payload?.kind==='calendar')assert.equal(overlap.payload.end,'2026-10-25T01:00:00.000Z');
+
+ const firstOverlap=completePendingCalendarEndTime({calendarId:'primary',title:'DST dinner',start:'2026-10-25T00:30:00.000Z',timeZone:'Europe/London',description:'',location:''},'End it at 1:45am.');
+ assert.equal(firstOverlap.clarification,null);
+ if(firstOverlap.payload?.kind==='calendar')assert.equal(firstOverlap.payload.end,'2026-10-25T00:45:00.000Z');
+
+ const gap=completePendingCalendarEndTime({calendarId:'primary',title:'Spring dinner',start:'2026-03-29T00:30:00.000Z',timeZone:'Europe/London',description:'',location:''},'Change the end time to 1am.');
+ assert.match(gap.clarification||'',/doesn’t exist/i);
+ assert.equal(gap.pendingCalendarAction?.title,'Spring dinner');
+});
+
+test('PA-46 the legacy generic scheduling prompt plus “Google calendar” resumes the exact original request',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Bede <> Maxx',messageCount:2});
+ const request='Schedule event “Bede <> Maxx” for 11pm today';
+ insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'What should I draft, and where should it go?'},completion:{status:'needs_input'}});
+ const calls:string[]=[];let plannerCalls=0;
+ const partial={requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T23:00:00+01:00',end:null,timeZone:'Europe/London',description:null,location:null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null};
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(target.href);
+  if(target.hostname!=='api.openai.com')throw new Error('No Calendar write is allowed: '+target.href);
+  const body=JSON.parse(String(init?.body));
+  if(body.tool_choice?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent:'none',kind:'calendar'})}]});
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action')){
+   plannerCalls++;
+   const input=JSON.stringify(body.input);assert.match(input,/Bede <> Maxx/);assert.match(input,/Google calendar/);
+   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(partial)}]});
+  }
+  return model(emptyReply);
+ }) as typeof fetch;
+
+ const continued=await ask('owner','Google calendar',false,undefined,'conversation');
+ assert.equal(continued.reply.summary,'What time should it end?');assert.equal(continued.completion.status,'needs_input');
+ const clarified=await ask('owner','12am',false,undefined,'conversation');
+ assert.equal(clarified.completion.status,'approval_required');
+ const row=sqlite.prepare("SELECT data FROM records WHERE kind='action'").get() as {data:string};
+ const action=JSON.parse(row.data);assert.equal(action.status,'draft');assert.equal(action.payload.title,'Bede <> Maxx');assert.equal(action.payload.start,'2026-10-21T22:00:00.000Z');assert.equal(action.payload.end,'2026-10-21T23:00:00.000Z');
+ assert.equal(plannerCalls,1);assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')&&/POST|PATCH|DELETE/i.test(url)),false);
 });
