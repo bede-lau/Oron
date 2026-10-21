@@ -11,7 +11,11 @@ export function isActionCheckFollowup(message:string){return /\b(?:can|could|wou
 export function isPendingActionResearchFollowup(message:string){
  const lookup=/\b(?:find|look up|search|google|check|verify|confirm|see)\b/i.test(message);
  const target=/\b(?:restaurant|venue|location|address|place|branch)\b/i.test(message);
- return lookup&&target&&/\b(?:calendar|dinner|lunch|coffee|meeting|event|restaurant|venue)\b/i.test(message);
+ // This predicate is used only after an existing human action request has
+ // anchored the continuation. A bare “Find the Yakiniku location…” is a
+ // natural follow-up there, even though it need not repeat “dinner” or
+ // “calendar”.
+ return lookup&&target;
 }
 /** A fully specified new schedule must not be swallowed by an older needs-input prompt. */
 export function isFreshCalendarScheduleRequest(message:string){
@@ -60,7 +64,7 @@ function assistantNeedsInput(turns:ActionTurn[],from:number,to:number){
 export function findActionContinuation(turns:ActionTurn[],message:string):ActionContinuation|null{
  const history=turns.filter(turn=>turn.role==='user'||turn.role==='assistant');
  const current=message.trim();
- if(!current||isActionCancellation(current)||isClearNewTopic(current)||isFreshCalendarScheduleRequest(current))return null;
+ if(!current||isActionCancellation(current)||(isClearNewTopic(current)&&!isPendingActionResearchFollowup(current))||isFreshCalendarScheduleRequest(current))return null;
  let anchor=-1;
  for(let i=history.length-1;i>=0;i--){
   const turn=history[i];
@@ -83,7 +87,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
    continue;
   }
   const prior=text(turn);
-  if(isActionCancellation(prior)||isClearNewTopic(prior))return null;
+  if(isActionCancellation(prior)||(isClearNewTopic(prior)&&!isPendingActionResearchFollowup(prior)))return null;
   // If the assistant explicitly requested a missing field, keep field-shaped
   // answers attached to the original request even when they contain words like
   // “set”, “task” or “calendar”. This preserves the original title/details.
@@ -107,6 +111,12 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  const pendingCalendarAction=[...history.slice(anchor+1)].reverse().find(turn=>turn.role==='assistant'&&turn.actionIntent?.status==='needs_input'&&turn.actionIntent.pendingCalendarAction)?.actionIntent?.pendingCalendarAction;
  if(marker?.actionId)actionId=marker.actionId;
  const lastAssistant=[...history].reverse().find(turn=>turn.role==='assistant');
+ if(isPendingActionResearchFollowup(current)&&pendingCalendarAction&&lastAssistant?.completion?.status==='needs_input'&&lastAssistant.actionIntent?.status==='needs_input'){
+  // A location lookup is a read-only detour while a new event is waiting only
+  // for its end time. Keep the typed partial event; the later time answer must
+  // complete this same event rather than restart planning.
+  return {request:linkedHumanRequest,kind:'research',...(pendingCalendarAction?{pendingCalendarAction}:{}),sourceTurn};
+ }
  if(isPendingActionResearchFollowup(current)&&actionId&&lastAssistant?.completion?.status==='approval_required'&&lastAssistant.actionIntent?.status==='drafted'){
   return {request:linkedHumanRequest,kind:'research',...(actionId?{actionId}:{}),sourceTurn};
  }

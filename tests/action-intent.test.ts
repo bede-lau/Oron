@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { requestsSupportedAction } from "../lib/oron/action-preparation.ts";
+import { prepareActionProposal, requestsSupportedAction } from "../lib/oron/action-preparation.ts";
 import { type ActionTurn, findActionContinuation, isFreshCalendarScheduleRequest, isPendingActionResearchFollowup } from "../lib/oron/action-continuation.ts";
 import { parseExplicitCalendarStart } from "../lib/oron/action-preparation.ts";
 
@@ -111,13 +111,27 @@ test('explicit quoted calendar starts parse without relying on a model',()=>{
  const now='2026-10-21T10:00:00.000Z';
  const cases=[
   ['Schedule event "Oron Telegram QA 2026-10-21" for 11pm today','2026-10-21T22:00:00.000Z'],
+  ["Schedule event 'Bede <> Maxx' for 11pm today",'2026-10-21T22:00:00.000Z'],
+  ['Can you schedule event "Natural prefix" for 11pm today?','2026-10-21T22:00:00.000Z'],
   ['Create event “Tomorrow dinner” for 11pm tomorrow','2026-10-22T22:00:00.000Z'],
   ['Book meeting ‘ISO date’ for 9:30am 2026-10-23','2026-10-23T08:30:00.000Z'],
   ['Schedule event "Weekday" for 7pm Friday','2026-10-23T18:00:00.000Z'],
  ];
  for(const [request,start] of cases){const parsed=parseExplicitCalendarStart(request,now);assert.ok(parsed,request);assert.equal(parsed?.start,start,request);assert.equal(parsed?.timeZone,'Europe/London');}
+ const singleQuoted=parseExplicitCalendarStart("Schedule event 'Bede <> Maxx' for 11pm today",now);
+ assert.equal(singleQuoted?.title,'Bede <> Maxx');assert.equal(singleQuoted?.start,'2026-10-21T22:00:00.000Z');
  assert.equal(parseExplicitCalendarStart('Schedule event "Maybe" for 11pm next Friday or Saturday',now),null);
+ assert.equal(parseExplicitCalendarStart("Schedule event 'Kassandra's dinner' for 11pm today",now),null,'apostrophes inside single-quoted titles are ambiguous');
  assert.equal(parseExplicitCalendarStart('Schedule dinner for 11pm today',now),null);
+ for(const extra of ['at Yakiniku','for 90 minutes','with Kassandra','if I am free'])
+  assert.equal(parseExplicitCalendarStart(`Schedule event "Preserve details" for 11pm today ${extra}`,now),null,extra);
+});
+
+test('deterministic scheduling returns a calendar connection reason instead of starting a clarification chain',async()=>{
+ const unavailable={available:false,reason:'Reconnect Google Calendar and try again.'};
+ const result=await prepareActionProposal('Can you schedule event "Dinner" for 11pm today',{},[], 'unused-model', {capabilities:{email:unavailable,calendar:unavailable,task:unavailable,notion:unavailable}});
+ assert.equal(result.payload,null);assert.equal(result.pendingCalendarAction,undefined);
+ assert.match(result.clarification||'',/Reconnect Google Calendar/);
 });
 
 test("a bare calendar-time continuation is not intercepted as an existing-event update",()=>{
