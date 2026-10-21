@@ -512,7 +512,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const notionSectionTitle=directRequest?.provider==='notion'||/\bnotion\b/i.test(message)?requestedNotionSectionTitle(message):null;
  const notionSectionSourceIds=notionSectionTitle?[...new Set(candidates.filter(document=>document.provider==='notion'&&notionSectionTextMatches(`${document.title||''}\n${document.content||''}`,notionSectionTitle)).map(document=>document.sourceId))]:[];
  const explicitNotionNeedsLive=directRequest?.provider==='notion'&&!!directRequest.artifactName&&(!!notionSectionTitle||namedStatus!=='resolved'||partialNotionSourceIds.length>0);
- const liveNotionRequest=explicitNotionNeedsLive?{artifactName:directRequest!.artifactName!,...(notionSectionTitle?{sectionTitle:notionSectionTitle}:{})}:notionSectionTitle&&notionSectionSourceIds.length?{sourceIds:notionSectionSourceIds,sectionTitle:notionSectionTitle}:notionSectionTitle&&partialNotionSourceIds.length===1?{sourceIds:partialNotionSourceIds,sectionTitle:notionSectionTitle}:partialNotionSourceIds.length?{sourceIds:partialNotionSourceIds}:null;
+ const explicitlyRequestsNotion=directRequest?.provider==='notion'||/\bnotion\b/i.test(message);
+ const liveNotionRequest=explicitNotionNeedsLive?{artifactName:directRequest!.artifactName!,...(notionSectionTitle?{sectionTitle:notionSectionTitle}:{})}:notionSectionTitle&&notionSectionSourceIds.length?{sourceIds:notionSectionSourceIds,sectionTitle:notionSectionTitle}:notionSectionTitle&&partialNotionSourceIds.length===1?{sourceIds:partialNotionSourceIds,sectionTitle:notionSectionTitle}:partialNotionSourceIds.length&&(!(pendingCalendarResearch||pendingCalendarDraft)||explicitlyRequestsNotion)?{sourceIds:partialNotionSourceIds}:null;
  const liveNotion:LiveNotionResult=liveNotionRequest
   ?await latency.measure('document_retrieval',()=>readLiveNotionPage(owner,liveNotionRequest,scoped.sources))
   :{status:'skipped',documents:[]};
