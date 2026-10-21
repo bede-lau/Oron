@@ -25,6 +25,7 @@ import {TURN_FENCE_LOST_MESSAGE,TURN_KIND,contextMessagesGuard,currentPrivacyRev
 import {forgottenContextGuard} from './private-context-guard';
 import {autoMemorySnapshots,filterEligibleAutoMemories} from './auto-memory';
 import {evidenceAnchorScopeSql} from './evidence-anchor-sql';
+import {reconcileReplayFeedback} from './replay-feedback';
 
 export {turnRecordId,type TurnFence};
 export type TurnStatus='queued'|'pending'|'succeeded'|'failed'|'unknown'|'cancelled';
@@ -348,6 +349,18 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
   }catch{return null;}
 }
 
+/** A validated terminal replay repairs its committed pair's correction feedback (a crash
+ * between the append and its recording leaves no outcome/outbox), using the receipt's exact
+ * IDs and the guarded idempotent protocol; the task itself is never re-run. Recovery is
+ * awaited, so the receipt is re-validated afterwards: a forget/deletion that landed during
+ * recovery must not disclose the stale saved reply. */
+async function replayReceipt(owner:string,record:TurnRecord):Promise<TurnReceipt|null>{
+  const receipt=await turnReceipt(owner,record);
+  if(!receipt)return null;
+  await reconcileReplayFeedback(owner,{messageId:receipt.messageId,userMessageId:receipt.userMessageId,conversationId:receipt.conversationId});
+  return turnReceipt(owner,record);
+}
+
 function errorCode(error:unknown){return error instanceof HttpError?`http_${error.status}`:'agent_failed';}
 
 /** Run work under a claimed fence. If work throws, the D1 turn state decides:
@@ -377,7 +390,7 @@ async function runClaimed<T>(owner:string,turn:TurnFence,work:(turn:TurnFence)=>
     try{current=await readTurn(owner,turn.id);}catch{throw new TurnUncertainError();}
     if(current?.status==='succeeded'){
       let receipt:TurnReceipt|null;
-      try{receipt=await turnReceipt(owner,current);}catch{throw new TurnUncertainError();}
+      try{receipt=await replayReceipt(owner,current);}catch{throw new TurnUncertainError();}
       // Saved, but its content or context has since been removed: never disclose it.
       return receipt?{kind:'replayed',receipt}:{kind:'unavailable'};
     }
@@ -400,7 +413,7 @@ export async function continueTurn<T>(turn:AdmittedTurn,work:(turn:TurnFence)=>P
   if(record.status==='unknown')return {kind:'unknown'};
   if(record.status==='cancelled')return {kind:'unavailable'};
   if(TERMINAL.has(record.status)){
-    const receipt=await turnReceipt(turn.owner,record);
+    const receipt=await replayReceipt(turn.owner,record);
     return receipt?{kind:'replayed',receipt}:{kind:'unavailable'};
   }
   return {kind:'unknown'};

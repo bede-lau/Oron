@@ -3,6 +3,7 @@ import {normalizeAction} from './actions-store';
 import type {ActionCapabilities,ActionPayload,ActionRecord,PendingCalendarAction} from './action-types';
 import {ORON_PERSONA} from './persona';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
+import {hasOwnerEditAuthority} from './owner-authority';
 
 /** A high-confidence deterministic check for explicit external-action requests. */
 export function requestsSupportedAction(message:string){
@@ -12,7 +13,7 @@ export function requestsSupportedAction(message:string){
  if(/\b(?:in this chat|as an explanation)\b/i.test(human)&&/\bwithout\s+sending\s+(?:(?:an?|the)\s+)?(?:external\s+)?(?:e-?mail)\b/i.test(human))return false;
  // Existing-event edits take the deterministic calendar-update path. Recognizing
  // them here keeps action intent/continuations from treating them as chat-only.
- if(/\b(?:dinner(?:\s+time)?|lunch|coffee|meeting|call)\s+with\s+[\p{L}][\p{L}'-]{1,60}\b/iu.test(human)&&/\b(?:change|edit|move|reschedule)\b/i.test(human)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(human)&&(/\b(?:to|at)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:location|venue|place)\s+(?:to|as)\s+/i.test(human)))return true;
+ if(hasOwnerEditAuthority(message)&&/\b(?:dinner(?:\s+time)?|lunch|coffee|meeting|call)\s+with\s+[\p{L}][\p{L}'-]{1,60}\b/iu.test(human)&&/\b(?:change|edit|move|reschedule)\b/i.test(human)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(human)&&(/\b(?:to|at)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:location|venue|place)\s+(?:to|as)\s+/i.test(human)))return true;
  const clause=/(?:^|[.!?;,]\s*|\b(?:and|then)\s+|\b(?:can|could|would) you\s+|\bi want you to\s+|\bhelp me\s+)(?:(?:please|just|go ahead and)\s+)*(send|email|reply|forward|prepare|draft|write|compose|add|create|schedule|book|make|update|append|save|set|remind|put)\b([^.!?;]*)(?=[.!?;]|$)/gi;
  for(const match of human.matchAll(clause)){
   const verb=match[1].toLowerCase(),rest=match[2];
@@ -208,7 +209,7 @@ function deterministicIntent(message:string,humans:string[]):{intent:ActionInten
  const topic=recent+'\n'+current;
  const recentActionContext=humans.some(turn=>requestsSupportedAction(turn)||/\b(?:action draft|action review|external action|calendar event|notion page|send an email|google tasks?)\b/i.test(turn));
  if(/\b(?:changed settings?|settings? (?:are )?(?:changed|updated)|can you act now|act now|what can you do|what actions? can you|what are you able to do)\b/i.test(current)||recentActionContext&&/\b(?:why|like actions?|what about actions?)\b/i.test(current))return {intent:'capabilities',kind:inferKind(topic)};
- if(/\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar)\b/i.test(current))return {intent:'status',kind:inferKind(topic)};
+ if(/\b(?:have you|did you|has it|was it|is it (?:done|added|booked|scheduled|created|saved|sent|there|in|on|ready|confirmed|through)|did (?:it|that) go through|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar)\b/i.test(current))return {intent:'status',kind:inferKind(topic)};
  if(requestsSupportedAction(message))return {intent:'prepare',kind:inferKind(current)};
  return {intent:'none',kind:null};
 }

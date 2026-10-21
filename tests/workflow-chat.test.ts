@@ -924,3 +924,146 @@ test('release integration: a bare Gmail search starts a fresh workflow after a c
  assert.equal(rows('action').length,1,'only the new workflow has a reviewable draft');
  assert.equal(rows('action')[0].payload.title,'Example Expo');
 });
+
+test('ask(): a successful adaptive workflow answer records exactly one durable outcome correction anchor',async t=>{
+ const {sqlite}=fixture(t,false);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const result=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ assert.equal(result.workflow?.status,'succeeded');
+ const outcomes=sqlite.prepare("SELECT data FROM records WHERE owner='owner' AND kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(result.id);
+ assert.equal(outcomes.length,1,'workflow answers previously recorded with a null capture, which can never succeed');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='outcome-outbox'").get()?.n,0);
+});
+
+test('feedback: unsupported workflow answers also get an anchor; replay is idempotent and a forgotten chat cannot resurrect it',async t=>{
+ const {sqlite,insert}=fixture(t);
+ insert('notes','source',{provider:'note',title:'Notes',content:'Saved',status:'ready',revision:1});
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const result=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,['notes'],'current');
+ assert.match(result.reply.summary,/could not plan/i);
+ const outcomes=()=>sqlite.prepare("SELECT id FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(result.id);
+ assert.equal(outcomes().length,1);
+ const saved=sqlite.prepare("SELECT data FROM records WHERE id=?").get(result.id) as {data:string};
+ const captureId=JSON.parse(saved.data).taskCaptureId;assert.equal(typeof captureId,'string','the committed answer carries its own capture');
+ const {learningStore}=await import('../lib/oron/learning.ts');const ledger=learningStore(environment.DB as D1Database);
+ const pair={messageId:result.id,userMessageId:result.userId,conversationId:'current'};
+ assert.equal((await ledger.recordAnswerOutcome('owner',{objective:'x',taskCaptureId:captureId,result:'answered'},pair)).status,'recorded');
+ assert.equal(outcomes().length,1,'a replayed observation never duplicates');
+ sqlite.prepare("DELETE FROM records WHERE kind='task-outcome'").run();
+ await conversationStore(environment.DB as D1Database).remove('owner','current');
+ const after=await ledger.recordAnswerOutcome('owner',{objective:'x',taskCaptureId:captureId,result:'answered'},pair);
+ assert.deepEqual(after,{status:'failed',reason:'answer_forgotten'});
+ assert.equal(outcomes().length,0);assert.equal(Number((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='outcome-outbox'").get() as Data).n),0);
+});
+
+test('feedback: a machine-flagged synthetic memory never enters planner lineage; an unflagged QA work note still does',async t=>{
+ const {insert}=fixture(t);
+ insert('synthetic-memory','memory',{title:'QA marker',content:'synthetic',origin:'user',reviewed:true,syntheticQa:true},5);
+ insert('qa-note','memory',{title:'QA checklist for release',content:'real work note',origin:'user',reviewed:true},5);
+ insert('m1','message',{conversationId:'current',role:'assistant',content:'USED_SYNTHETIC',memoryIds:['synthetic-memory'],memoryRevisions:[{id:'synthetic-memory',updatedAt:5}],sourceIds:[],sourceRevisions:[]},10);
+ insert('m2','message',{conversationId:'current',role:'assistant',content:'USED_QA_NOTE',memoryIds:['qa-note'],memoryRevisions:[{id:'qa-note',updatedAt:5}],sourceIds:[],sourceRevisions:[]},11);
+ const sent=JSON.stringify((await chatModule.loadEligiblePlannerMessages('owner','current',null,[])).messages);
+ assert.doesNotMatch(sent,/USED_SYNTHETIC/);assert.match(sent,/USED_QA_NOTE/);
+});
+
+test('feedback R12: a committed workflow answer missing its outcome is reconciled exactly once on same-ID replay; forgotten context is not resurrected',async t=>{
+ const {sqlite}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ const first=await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-r12'});
+ const outcomes=()=>sqlite.prepare("SELECT id FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(first.id);
+ assert.equal(outcomes().length,1);
+ // Simulate a stop between the committed pair and its recording: no outcome, no outbox.
+ sqlite.prepare("DELETE FROM records WHERE kind IN ('task-outcome','outcome-outbox')").run();
+ const before={planner:calls.planner,web:calls.web,synth:calls.synth};
+ const replay=await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-r12'});
+ assert.equal(replay.id,first.id);assert.deepEqual(replay.reply,first.reply,'the replayed reply is unchanged');
+ assert.deepEqual({planner:calls.planner,web:calls.web,synth:calls.synth},before,'no model or provider replay');
+ assert.equal(outcomes().length,1,'reconciled');
+ await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-r12'});
+ assert.equal(outcomes().length,1,'exactly once');
+ // Forgotten/expired capture: replay still returns the saved reply but records nothing.
+ sqlite.prepare("DELETE FROM records WHERE kind='task-outcome'").run();
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',1) WHERE kind='task-capture'").run();
+ const stale=await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-r12'});
+ assert.equal(stale.id,first.id);assert.equal(outcomes().length,0);
+});
+
+test('feedback R12 observer: replay re-runs the idempotent observer for an existing outcome whose observation was lost; duplicates and opt-out are blocked',async t=>{
+ const {sqlite,insert}=fixture(t);
+ const now=Date.now();
+ // A prior correction in another conversation, already observed.
+ insert('chat-old','conversation',{title:'old'},now-100);
+ insert('old-user','message',{role:'user',conversationId:'chat-old',content:'I prefer concise replies.',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[]},now-50);
+ insert('old-assistant','message',{role:'assistant',conversationId:'chat-old',content:{summary:'ok'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now-49);
+ insert('old-outcome','task-outcome',{result:'answered',conversationId:'chat-old',observableResult:{messageId:'old-assistant'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now-48);
+ // A committed pair in the current chat whose outcome exists but whose observation never ran (crash).
+ insert('cap-new','task-capture',{conversationId:'current',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs:[],unscopedContext:false,expiresAt:now+60_000,selectedSourceIds:null},now);
+ insert('new-user','message',{role:'user',conversationId:'current',content:'I prefer concise replies.',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[]},now-1);
+ insert('new-assistant','message',{role:'assistant',conversationId:'current',content:{summary:'ok'},taskCaptureId:'cap-new',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now);
+ const pair={messageId:'new-assistant',userMessageId:'new-user',conversationId:'current'};
+ const {learningStore}=await import('../lib/oron/learning.ts');
+ assert.equal((await learningStore(environment.DB as D1Database).reconcileAnswerOutcome('owner',pair)).status,'recorded');
+ const proposals=()=>Number((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='memory-proposal'").get() as Data).n);
+ assert.equal(proposals(),0,'the crash happened after the outcome, before observation');
+ const seen:string[]=[];
+ const spy=async(owner:string,input:{messageId:string;outcomeId:string})=>{seen.push(input.messageId);const {observeAndProposeBehavior}=await import('../lib/oron/behavior-learning-store.ts');return observeAndProposeBehavior(owner,input);};
+ const first=await chatModule.reconcileReplayFeedback('owner',pair,spy);
+ assert.equal(first?.status,'recorded');assert.equal((first as {created?:boolean}).created,false,'existing outcome, not a new one');
+ assert.deepEqual(seen,['new-user'],'the observer runs for an existing outcome');
+ assert.equal(proposals(),1,'the lost habit observation is repaired');
+ await chatModule.reconcileReplayFeedback('owner',pair,spy);
+ assert.equal(proposals(),1,'repeated replay never duplicates proposals');
+ // Opt-out blocks the observer's effect even though replay invokes it.
+ sqlite.prepare("DELETE FROM records WHERE kind='memory-proposal'").run();
+ sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(JSON.stringify({memoryLearning:{enabled:false}}));
+ await chatModule.reconcileReplayFeedback('owner',pair,spy);
+ assert.equal(proposals(),0,'learning opt-out blocks observation');
+ // Forgetting the answer blocks reconciliation and observation entirely.
+ sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(JSON.stringify({memoryLearning:{enabled:true}}));
+ sqlite.prepare("DELETE FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')='new-assistant'").run();
+ sqlite.prepare("DELETE FROM records WHERE id='new-assistant'").run();
+ seen.length=0;
+ const forgotten=await chatModule.reconcileReplayFeedback('owner',pair,spy);
+ assert.equal(forgotten?.status,'failed');assert.deepEqual(seen,[]);assert.equal(proposals(),0);
+});
+
+test('feedback R1 transport observer: an executor replay repairs a lost habit observation for an existing outcome idempotently; opt-out and forget block it',async t=>{
+ const {sqlite,insert,setSettings}=fixture(t);
+ const now=Date.now();
+ insert('chat-old','conversation',{title:'old'},now-100);
+ insert('old-user','message',{role:'user',conversationId:'chat-old',content:'I prefer concise replies.',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[]},now-50);
+ insert('old-assistant','message',{role:'assistant',conversationId:'chat-old',content:{summary:'ok'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now-49);
+ insert('old-outcome','task-outcome',{result:'answered',conversationId:'chat-old',observableResult:{messageId:'old-assistant'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now-48);
+ const {admitTurn,continueTurn,putUnderTurn}=await import('../lib/oron/turns.ts');
+ const {learningStore}=await import('../lib/oron/learning.ts');
+ const input={owner:'owner',conversationId:'current',key:'r1-observer',requestHash:'hash-r1-observer',channel:'agent' as const};
+ // A genuine committed pair with its own capture, written under the turn fence.
+ const run=await continueTurn(await admitTurn(input),async fence=>{
+  const capture=await putUnderTurn('owner','task-capture',{conversationId:'current',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs:[],unscopedContext:false,expiresAt:Date.now()+60_000,selectedSourceIds:null},fence);
+  return (await conversationStore(environment.DB as D1Database).append('owner','current','I prefer concise replies.',{summary:'Noted.',sections:[],sources:[],followUp:null},{sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],taskCaptureId:capture.id},[],undefined,fence))!;
+ });
+ assert.equal(run.kind,'completed');
+ const saved=(run as {result:{id:string;userId:string}}).result;
+ // The crash happened after the outcome was recorded but before its observation.
+ assert.equal((await learningStore(environment.DB as D1Database).reconcileAnswerOutcome('owner',{messageId:saved.id,userMessageId:saved.userId,conversationId:'current'})).status,'recorded');
+ const proposals=()=>Number((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='memory-proposal'").get() as Data).n);
+ const outcomes=()=>Number((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").get(saved.id) as Data).n);
+ assert.equal(proposals(),0);
+ let reran=0;const rerun=async():Promise<never>=>{reran++;throw new Error('must not rerun');};
+ assert.equal((await continueTurn(await admitTurn(input),rerun)).kind,'replayed');
+ assert.equal(reran,0);assert.equal(outcomes(),1,'the existing outcome is reused');
+ assert.equal(proposals(),1,'the transport replay repairs the lost observation');
+ await continueTurn(await admitTurn(input),rerun);
+ assert.equal(proposals(),1,'repeated replay never duplicates proposals');assert.equal(outcomes(),1);
+ sqlite.prepare("DELETE FROM records WHERE kind='memory-proposal'").run();
+ setSettings({memoryLearning:{enabled:false}});
+ await continueTurn(await admitTurn(input),rerun);
+ assert.equal(proposals(),0,'learning opt-out blocks the observer');
+ // A forgotten prompt invalidates the receipt: nothing is disclosed, reconciled or observed.
+ setSettings({memoryLearning:{enabled:true}});
+ sqlite.prepare("DELETE FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").run(saved.id);
+ sqlite.prepare('DELETE FROM records WHERE id=?').run(saved.userId);
+ assert.deepEqual(await continueTurn(await admitTurn(input),rerun),{kind:'unavailable'});
+ assert.equal(outcomes(),0);assert.equal(proposals(),0);assert.equal(reran,0);
+});

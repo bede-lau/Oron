@@ -168,6 +168,8 @@ export function conversationStore(database: D1Database) {
     const sourceRevisions = JSON.stringify(details.sourceRevisions || []);
     const memoryIds = JSON.stringify(details.memoryIds || []), wikiIds = JSON.stringify(details.wikiIds || []);
     const memoryRevisions=JSON.stringify(details.memoryRevisions||[]),autoMemoryGuards=JSON.stringify(details.autoMemoryGuards||[]);
+    // Supplied wiki revisions and checked actions (exact revision + status) are atomic preconditions of this write.
+    const wikiRevisions=JSON.stringify(details.wikiRevisions||[]),actionGuards=JSON.stringify(details.actionGuards||[]);
     const contextRefs=[
       ...(Array.isArray(details.sourceIds)?details.sourceIds:[]),
       ...(Array.isArray(details.contextSourceIds)?details.contextSourceIds:[]),
@@ -197,17 +199,19 @@ export function conversationStore(database: D1Database) {
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind=json_extract(ref.value,'$.kind') AND a.id=json_extract(ref.value,'$.id') AND a.data=json_extract(ref.value,'$.raw') AND ${evidenceAnchorScopeSql('a')}))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(ref.value,'$.id') AND json_extract(a.data,'$.revision')=json_extract(ref.value,'$.revision') AND json_extract(a.data,'$.status')=json_extract(ref.value,'$.status')))
       ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];
     const insert = (messageId: string, data: unknown, offset: number) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings, ...claimBindings);
-    const safeDetails={...details};delete safeDetails.autoMemoryGuards;
+    const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.actionGuards;
     const claim=commit?[database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'workflow-commit',json_object('nonce',?,'conversationId',?),?,? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}
         AND COALESCE((SELECT h.id FROM records h WHERE h.owner=? AND h.kind='message' AND json_extract(h.data,'$.conversationId')=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1),'')=?
@@ -260,7 +264,7 @@ export function conversationStore(database: D1Database) {
       database.prepare("DELETE FROM records WHERE owner=? AND kind='memory-proposal' AND (json_extract(data,'$.conversationId')=? OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.behaviorEvidence'),'[]')) e WHERE json_extract(e.value,'$.conversationId')=?))").bind(owner,id,id),
       // Content-free semantic-habit claims anchored to this chat, and its workflow requests/runs.
       database.prepare("DELETE FROM records WHERE owner=? AND kind='behavior-semantic-claim' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.anchors'),'[]')) a WHERE json_extract(a.value,'$.conversationId')=?)").bind(owner, id),
-      database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run') AND json_extract(data,'$.conversationId')=?").bind(owner, id),
+      database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run','outcome-outbox') AND json_extract(data,'$.conversationId')=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id),
       // Every request key of the chat becomes a content-free, non-retryable

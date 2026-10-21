@@ -319,3 +319,63 @@ test('Telegram review path: message → draft with Approve & run → one tap run
  assert.deepEqual(f.telegram.sent.slice(beforeStatus).map(item=>item.text),['Ok booked'],'a completed action gets one short reply without a redundant review message');
  assert.equal(f.inserted.length,1,'asking for status never books it again');
 });
+
+const SECRET_LOCATION='SYNTHETIC-SECRET-LOCATION 12 Hidden Mews',SECRET_NOTES='SYNTHETIC-SECRET-NOTES door code 4417';
+/** A real Calendar CREATE draft from the booking handoff, whose card now carries secret
+ * location/notes and the exact source + memory lineage it was drafted under. */
+async function secretBookingDraft(t:Context){
+ const f=fixture(t);await f.connect();
+ const availability=await ask('owner','Am I free for dinner Friday at 7pm?');
+ const booked=await ask('owner',BOOK_IT,false,undefined,availability.conversation.id);
+ assert.equal(booked.actionIds.length,1);const actionId=booked.actionIds[0];
+ f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').run('team-source','owner','source',JSON.stringify({provider:'calendar',status:'ready',revision:1,selection:{calendarId:'team@group.calendar.google.com'},title:'Team'}));
+ f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,100,100)').run('mem-1','owner','memory',JSON.stringify({title:'Preference',content:'Evening dinners',origin:'user',reviewed:true}));
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.payload.location',?,'$.payload.description',?,'$.sourceRevisions',json('[{\"id\":\"team-source\",\"revision\":1}]'),'$.memoryRevisions',json('[{\"id\":\"mem-1\",\"updatedAt\":100}]'),'$.memoryIds',json('[\"mem-1\"]')) WHERE id=?").run(SECRET_LOCATION,SECRET_NOTES,actionId);
+ const count=(kind:string)=>(f.sqlite.prepare('SELECT COUNT(*) AS n FROM records WHERE kind=?').get(kind) as {n:number}).n;
+ const dump=(kind:string)=>JSON.stringify(f.sqlite.prepare('SELECT data FROM records WHERE kind=?').all(kind));
+ return {...f,conversationId:availability.conversation.id,actionId,count,dump};
+}
+const OMIT='No location no action details';
+
+test('R14 payload healthy counterpart: an omission follow-up on a draft that still has fields quotes the saved field text under the action lineage',async t=>{
+ const f=await secretBookingDraft(t);
+ const reply=await ask('owner',OMIT,false,undefined,f.conversationId);
+ assert.equal(reply.route.reason,'live_action_state','the payload-bearing control branch was reached');
+ assert.deepEqual(reply.actionIds,[f.actionId]);
+ assert.ok(reply.reply.summary.includes(`location “${SECRET_LOCATION}”`),'quotes the saved location');
+ assert.ok(reply.reply.summary.includes(`notes “${SECRET_NOTES}”`),'quotes each field’s own saved value');
+ const saved=await get('owner','message',reply.id);
+ assert.deepEqual(saved!.sourceRevisions,[{id:'team-source',revision:1}]);assert.deepEqual(saved!.memoryIds,['mem-1']);
+ const outcomes=f.sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(reply.id) as {data:string}[];
+ assert.equal(outcomes.length,1,'the healthy answer gets its lineage-bound anchor');
+ assert.equal(f.modelCalls(),0);assert.equal(f.inserted.length,0);
+});
+
+test('R14 payload invalidated: source revoke + memory forget after the draft loads but before its lineage check yields a neutral reply with no field text, anchor or proposal',async t=>{
+ const f=await secretBookingDraft(t);
+ const messages=f.count('message'),outcomes=f.count('task-outcome'),proposals=f.count('memory-proposal');
+ // Mutate after ask() has loaded the (evidence-checked) action list with its payload, at the
+ // first lineage read of controlLineage, i.e. before it checks the action's source and memory.
+ const db=environment.DB as {prepare:(sql:string)=>Statement};const prepare=db.prepare;let fired=0,loadedPayload=false;
+ db.prepare=(sql:string)=>{const statement=prepare(sql);
+  if(/^SELECT \* FROM records a WHERE a\.owner=\? AND a\.kind='action'/.test(sql)){const bind=statement.bind;statement.bind=(...values)=>{const bound=bind(...values);const all=bound.all;bound.all=async()=>{const result=await all();if(result.results.some(row=>String(row.id)===f.actionId&&String(row.data).includes(SECRET_NOTES)))loadedPayload=true;return result;};return bound;};}
+  if(sql==='SELECT * FROM records WHERE owner=? AND kind=? AND id=?'){const bind=statement.bind;statement.bind=(...values)=>{const bound=bind(...values);const first=bound.first;bound.first=async()=>{
+   if(loadedPayload&&!fired&&values[1]==='source'&&values[2]==='team-source'){fired++;
+    f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='team-source'").run();
+    f.sqlite.prepare("DELETE FROM records WHERE id='mem-1'").run();}
+   return first();};return bound;};}
+  return statement;};
+ t.after(()=>{db.prepare=prepare;});
+ const reply=await ask('owner',OMIT,false,undefined,f.conversationId).catch((error:Error)=>error);
+ db.prepare=prepare;
+ assert.ok(loadedPayload,'the action was loaded with its secret payload first');assert.equal(fired,1,'the revoke/forget landed at the lineage check, after the action loaded');
+ assert.ok(!(reply instanceof Error),'answered neutrally, not by aborting');if(reply instanceof Error)return;
+ assert.equal(reply.route.reason,'live_action_state');assert.equal(reply.model,'deterministic');
+ assert.match(reply.reply.summary,/context changed or was removed/,'neutral lineage reply, decided by the lineage check');
+ assert.deepEqual(reply.actionIds,[]);
+ assert.equal(f.count('task-outcome'),outcomes,'no stale or neutral-lineage anchor for the invalidated action');
+ assert.equal(f.count('message'),messages+2,'only the neutral pair is saved');
+ for(const kind of ['message','task-outcome','task-capture','outcome-outbox','memory-proposal'])assert.doesNotMatch(f.dump(kind),/SYNTHETIC-SECRET/,`${kind}: no saved field text`);
+ assert.equal(f.count('memory-proposal'),proposals);
+ assert.equal(f.modelCalls(),0);assert.equal(f.inserted.length,0);
+});

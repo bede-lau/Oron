@@ -5,6 +5,7 @@
  * answer. Ineligible requests return null and keep the legacy path unchanged.
  */
 import { db, get, runtime, settings, type Data, type RecordItem } from './store';
+import { putUnderTurn } from './turns';
 import { conversationStore } from './conversations';
 import { HttpError } from './auth';
 import type { AssistantReply } from './format';
@@ -19,6 +20,7 @@ import { researchWeb } from './web-research';
 import { ownerActions, actionCapabilities } from './actions';
 import { learningStore } from './learning';
 import { observeAndProposeBehavior } from './behavior-learning-store';
+import { reconcileReplayFeedback } from './replay-feedback';
 import type { TurnFence } from './turn-guard';
 import { WORKFLOW_LIMITS, WORKFLOW_MODULES, instantiateTemplate, planHash, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
 import { detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, type Planner, type RouteCandidate } from './workflow-planner';
@@ -369,7 +371,10 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   if (memoryRows.length !== memoryRevisions.length) throw new HttpError(409, 'A memory used by this plan changed or was forgotten. Ask again using the current context.');
   const autoMemoryGuards = await autoMemorySnapshots(owner, memoryRows);
   const googleGuard = await connectionGuardFor(owner, lineage);
-  const saved = await chats.append(owner, conversation.id, message, reply, { actionIds, model: route.model, web: route.web, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), memoryRevisions, autoMemoryGuards, wikiIds: wikiRevisions.map(ref => ref.id), attachmentIds: [], unscopedContext: false, contextMessageRefs: lineage.contextMessageRefs, completion, workflowRunId: run?.id, workflowRequestId: request.id, generatedPrompt: ctx.options.generatedPrompt === true, deferMemoryJob: ctx.options.deferMemoryJob === true }, [], googleGuard, ctx.options.turn,
+  // The answer's own capture of its exact lineage, written under the turn fence before the
+  // pair commits, so its correction anchor binds the same context the answer used.
+  const capture = await putUnderTurn(owner, 'task-capture', { conversationId: conversation.id, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), wikiIds: wikiRevisions.map(ref => ref.id), attachmentIds: [], contextMessageRefs: lineage.contextMessageRefs, unscopedContext: false, expiresAt: Date.now() + 15 * 60 * 1000, selectedSourceIds: selected }, ctx.options.turn);
+  const saved = await chats.append(owner, conversation.id, message, reply, { actionIds, model: route.model, web: route.web, sourceIds: sourceRevisions.map(ref => ref.id), sourceRevisions, memoryIds: memoryRevisions.map(ref => ref.id), memoryRevisions, autoMemoryGuards, wikiIds: wikiRevisions.map(ref => ref.id), wikiRevisions, attachmentIds: [], unscopedContext: false, contextMessageRefs: lineage.contextMessageRefs, taskCaptureId: capture.id, completion, workflowRunId: run?.id, workflowRequestId: request.id, generatedPrompt: ctx.options.generatedPrompt === true, deferMemoryJob: ctx.options.deferMemoryJob === true }, [], googleGuard, ctx.options.turn,
     // A head-bound client request commits exactly one pair, atomically at its original pre-pair head.
     request.identity === 'client' ? { requestId: request.id, expectedHead: request.originalHead } : undefined);
   if (!run && planning) await releasePlanning(owner, request.id, planning.fence);
@@ -383,8 +388,10 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
     }
   }
   if (!saved) throw new HttpError(409, 'The conversation or its source context changed while Oron was working. Ask again using the current context.');
-  const outcome = learningStore(db()).recordSystemOutcome(owner, { objective: message.slice(0, 500), conversationId: conversation.id, sourceIds: sourceRevisions.map(ref => ref.id), memoryIds: memoryRevisions.map(ref => ref.id), wikiIds: wikiRevisions.map(ref => ref.id), taskCaptureId: null, model: route.model, route, selectedSourceIds: selected, sourceRevisions, result: 'answered', completion, exploration: null, observableResult: { messageId: saved.id, citationCount: reply.sources.length, stages: [...ctx.stages, 'workflow'], workflowRunId: run?.id ?? null, workflowStatus: run?.status ?? note?.kind ?? null }, stages: [...ctx.stages, 'workflow'], usage: null, inputChars: message.length, attachmentBytes: 0, attachmentIds: [], droppedContext: {}, latencyMs: Date.now() - started, phaseTimings: {}, costUsd: null, lesson: null }).catch(() => undefined);
-  const behavior = outcome.then(record => record?.id && saved.userId ? observeAndProposeBehavior(owner, { messageId: saved.userId, outcomeId: record.id }).catch(() => undefined) : undefined);
+  // Same idempotent, fenced observation protocol as direct answers (a null capture could never be recorded).
+  const ledger = learningStore(db());
+  const outcome = Promise.resolve().then(() => ledger.recordAnswerOutcome(owner, { objective: message.slice(0, 500), conversationId: conversation.id, sourceIds: sourceRevisions.map(ref => ref.id), memoryIds: memoryRevisions.map(ref => ref.id), wikiIds: wikiRevisions.map(ref => ref.id), taskCaptureId: capture.id, model: route.model, route, selectedSourceIds: selected, sourceRevisions, result: 'answered', completion, exploration: null, observableResult: { messageId: saved.id, citationCount: reply.sources.length, stages: [...ctx.stages, 'workflow'], workflowRunId: run?.id ?? null, workflowStatus: run?.status ?? note?.kind ?? null }, stages: [...ctx.stages, 'workflow'], usage: null, inputChars: message.length, attachmentBytes: 0, attachmentIds: [], droppedContext: {}, latencyMs: Date.now() - started, phaseTimings: {}, costUsd: null, lesson: null }, { messageId: saved.id, userMessageId: saved.userId, conversationId: conversation.id })).catch(() => undefined);
+  const behavior = outcome.then(result => result?.status === 'recorded' && saved.userId ? observeAndProposeBehavior(owner, { messageId: saved.userId, outcomeId: result.outcome.id }).catch(() => undefined) : undefined);
   const post = Promise.all([outcome, behavior]);
   if (ctx.options.waitUntil) { try { ctx.options.waitUntil(post); } catch { await post; } } else await post;
   return { reply, ...saved, actionIds, model: route.model, route, completion, workflow: workflowStatus(request.id, run, note?.kind ?? 'failed'), performance: { totalMs: Date.now() - started, retrievalSkipped: true, inputChars: message.length, documentCount: 0, documentChars: 0 } };
@@ -398,6 +405,8 @@ function workflowStatus(requestId: string, run: WorkflowRun | null, fallback: st
   return run ? { requestId, runId: run.id, status: run.status, steps: run.plan.steps.map(step => ({ label: WORKFLOW_MODULES[step.module]!.label, status: run.steps[step.id]!.status })), reused: run.plan.template ? run.plan.template.state : null } : { requestId, runId: null, status: fallback, steps: [], reused: null };
 }
 
+/** Replay recovery for correction feedback, shared with transport turn replays. */
+export { reconcileReplayFeedback };
 /**
  * Immutable replay of a request's own committed answer: the stored reply is returned as-is
  * (never re-planned, reinterpreted or appended again). A linked nonterminal run may still
@@ -413,6 +422,10 @@ async function replayOwnResponse(owner: string, conversationId: string, request:
   const user = await db().prepare("SELECT id FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.role')='user' AND created_at<? ORDER BY created_at DESC,id DESC LIMIT 1").bind(owner, conversationId, stored.createdAt).first<{ id: string }>();
   const conversation = await conversationStore(db()).get(owner, conversationId);
   if (!conversation || !user) throw new HttpError(409, 'This request’s saved answer is no longer available. Send it as a new request.');
+  // A crash between the committed pair and its recording would otherwise leave this saved
+  // answer without correction feedback forever. Reconcile it exactly once (stable outcome
+  // ID, all fences rechecked, no model/provider call); the replayed reply is unchanged.
+  await reconcileReplayFeedback(owner, { messageId: String(stored.id), userMessageId: user.id, conversationId });
   const route = { ...workflowRoute(runtime() as Env, run), model: typeof stored.model === 'string' ? stored.model : workflowRoute(runtime() as Env, run).model };
   return { reply: stored.content as AssistantReply, id: String(stored.id), userId: user.id, conversation, createdAt: Number(stored.createdAt), actionIds: Array.isArray(stored.actionIds) ? stored.actionIds as string[] : [], model: route.model, route, completion: stored.completion as ReturnType<typeof presentRun>['completion'], replayed: true, workflow: workflowStatus(request.id, run, 'failed'), performance: { totalMs: Date.now() - started, retrievalSkipped: true, inputChars: 0, documentCount: 0, documentChars: 0 } };
 }

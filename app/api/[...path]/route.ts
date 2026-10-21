@@ -270,7 +270,14 @@ async function handle(request:Request){
          WHERE m.owner=o.owner AND m.kind='message' AND m.id=? AND json_extract(m.data,'$.role')='assistant'
          AND json_extract(m.data,'$.conversationId')=json_extract(o.data,'$.conversationId'))
        ORDER BY o.updated_at DESC LIMIT 1`).bind(owner,messageId,messageId).first<{id:string;data:string}>();
-     if(!row)throw new HttpError(404,'This answer has no available task record. Choose another answer to correct.');
+     if(!row){
+      // A retryable observation for this exact answer gets one bounded, fully fenced retry.
+      const ledger=learningStore(db());
+      const [retried]=await ledger.retryOutcomeOutbox(owner,{messageId,limit:1});
+      if(retried?.status==='recorded'){const {observeAndProposeBehavior}=await import('@/lib/oron/behavior-learning-store');await observeAndProposeBehavior(owner,{messageId:retried.userMessageId,outcomeId:retried.outcome.id}).catch(()=>undefined);return json({outcome:{id:retried.outcome.id,objective:retried.outcome.objective,result:retried.outcome.result,conversationId:retried.outcome.conversationId,observableResult:{messageId}}});}
+      const pending=await db().prepare("SELECT json_extract(data,'$.reason') AS reason FROM records WHERE owner=? AND kind='outcome-outbox' AND json_extract(data,'$.messageId')=? LIMIT 1").bind(owner,messageId).first<{reason:string}>();
+      return json({error:'This answer has no available task record. Choose another answer to correct.',...(pending?.reason?{reason:pending.reason}:{})},404);
+     }
      const outcome=JSON.parse(row.data);
      return json({outcome:{id:row.id,objective:outcome.objective,result:outcome.result,conversationId:outcome.conversationId,observableResult:{messageId}}});
     }
@@ -308,7 +315,7 @@ async function handle(request:Request){
    if(path[1]==='conflicts'&&path[2]&&path[3]==='resolve'&&method==='POST'){const b=await jsonBody(request);if(b.decision!=='keep'&&b.decision!=='accept')throw new HttpError(400,'Choose keep or accept.');return json(await resolveMemoryConflict(owner,path[2],b.decision));}
    if(method==='POST'){
     const b=await jsonBody(request);if(typeof b.title!=='string'||!b.title.trim()||typeof b.content!=='string'||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');
-    if(!b.id)return json(await put(owner,'memory',{title:b.title.slice(0,160),content:b.content,origin:'user',reviewed:true,version:1}));
+    if(!b.id)return json(await put(owner,'memory',{title:b.title.slice(0,160),content:b.content,origin:'user',reviewed:true,version:1,...(b.syntheticQa===true?{syntheticQa:true}:{})}));
     const previous=await db().prepare('SELECT data,created_at,updated_at FROM records WHERE owner=? AND kind=\'memory\' AND id=?').bind(owner,b.id).first<{data:string;created_at:number;updated_at:number}>();
     if(!previous)throw new HttpError(404,'Memory not found.');
     const previousData=JSON.parse(previous.data) as Record<string,unknown>;
