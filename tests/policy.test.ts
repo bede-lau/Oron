@@ -25,6 +25,7 @@ test('routes direct work cheaply and sends complex/current requests to the right
   assert.equal(routeTask('Compare the options').tier, 'standard');
   assert.equal(routeTask('Research current passport renewal rules').web, true);
   assert.equal(routeTask('Scout laptops under £900').web, true);
+  assert.equal(routeTask('Find the location on Google first').web, true);
   assert.equal(routeTask('Write a short note', { web: true }).web, true);
 });
 

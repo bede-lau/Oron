@@ -183,6 +183,31 @@ test('briefing prompts disable automatic public research while explicit owner we
  calls.length=0;const research=await ask('owner','Find the latest public weather report',true,undefined,'current');assert.equal(research.route.web,true);assert.equal(calls.length,2);assert.equal(calls[0]!.tools[0].type,'web_search');assert.ok(!JSON.stringify(calls[0]).includes('PRIVATE_PENDING_DECISION'));
 });
 
+test('a restaurant lookup requested from a pending calendar update uses web evidence and preserves the unchanged draft',async t=>{
+ const {insert,sqlite}=fixture(t);insert('current','conversation',{title:'Dinner plan',preview:'',messageCount:0});
+ const request='Change my dinner time with Kassandra to 5:30pm and set the location to Yakiniku.';
+ const start='2026-10-23T17:30:00+01:00',end='2026-10-23T19:00:00+01:00';
+ insert('draft-1','action',{payload:{kind:'calendar-update',calendarId:'primary',eventId:'event-1',title:'Bede <> Kassandra',timeZone:'Europe/London',start:new Date(start).toISOString(),end:new Date(end).toISOString(),location:'Yakiniku',previous:{start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',location:'',etag:'etag-1',updated:'2026-10-20T12:00:00.000Z'}},status:'draft',revision:1,conversationId:'current',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
+ await conversationStore(environment.DB).append('owner','current',request,{summary:'Draft ready for review.',sections:[],sources:[],followUp:null},{actionIds:['draft-1'],actionIntent:{request,status:'drafted',actionId:'draft-1'},completion:{status:'approval_required',checks:[],limitations:[]}});
+ const followup='Yes but find the location on Google first, confirm with me is it the restaurant I’m looking at with that name';
+ const calls:Data[]=[];globalThis.fetch=(async(url,init)=>{
+  assert.equal(new URL(String(url)).hostname,'api.openai.com');const body=JSON.parse(String(init?.body));calls.push(body);
+  if((body.tools as Data[]|undefined)?.some(tool=>tool.type==='web_search')){
+   assert.match(String(body.input),/Yakiniku/);assert.doesNotMatch(String(body.input),/Kassandra|Bede/);
+   return Response.json({output:[{type:'web_search_call',action:{sources:[{title:'Yakiniku Like official locations',url:'https://yakiniku-like.co.uk/contact-us/'}]}},{type:'message',content:[{type:'output_text',text:'Likely matches include Yakiniku Like Soho at 47 Greek Street and Kintan High Holborn at 34 High Holborn.',annotations:[{title:'Yakiniku Like official locations',url:'https://yakiniku-like.co.uk/contact-us/'}]}]}]});
+  }
+  assert.equal(isActionClassifier(body),false,'research detours skip action classification');
+  assert.equal(body.tools,undefined,'research detours never invoke action preparation');
+  const reference=JSON.parse(body.input[0].content);assert.equal(reference.pendingCalendarReview.status,'unapproved draft; unchanged');assert.equal(reference.pendingCalendarReview.proposedLocation,'Yakiniku');
+  return modelResponse({summary:'I found a couple of likely matches: Yakiniku Like Soho and Kintan High Holborn.',sections:[],sources:[{title:'Yakiniku Like official locations',url:'https://yakiniku-like.co.uk/contact-us/'}],followUp:'Which restaurant did you mean?'});
+ }) as typeof fetch;
+ const result=await ask('owner',followup,false,undefined,'current');
+ assert.equal(result.route.web,true);assert.equal(result.reply.followUp,'Which restaurant did you mean?');assert.deepEqual(result.actionIds,['draft-1']);
+ assert.equal(result.completion.status,'needs_input');
+ const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='draft-1'").get()?.data));assert.equal(action.payload.location,'Yakiniku');assert.equal(action.status,'draft');
+ assert.equal(calls.length,2);
+});
+
 test('trivial replies skip persisted evidence reads and expose numeric timing and cache diagnostics',async t=>{
  const {insert,sqlite}=fixture(t);
  insert('private-source','source',{title:'Private fixture',content:'SOURCE_BODY_MUST_NOT_LOAD',status:'ready',revision:1,docSyncToken:'fixture'});

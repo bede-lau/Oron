@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { requestsSupportedAction } from "../lib/oron/action-preparation.ts";
-import { type ActionTurn, findActionContinuation } from "../lib/oron/action-continuation.ts";
+import { type ActionTurn, findActionContinuation, isPendingActionResearchFollowup } from "../lib/oron/action-continuation.ts";
 
 test("email and linked-resource research language cannot create an external action draft", () => {
   const message = "From my Gmail, use email with subject ‘sent on 16 October’. Follow links for model IDs and cite the email config.";
@@ -57,6 +57,17 @@ test("calendar status follows the saved action and does not trust assistant clai
  const status=findActionContinuation(turns,'Have you added it?');
  assert.equal(status?.kind,'status');assert.equal(status?.actionId,'draft-1');
  assert.equal(status?.request,'Add this event link to my calendar.');
+});
+
+test("restaurant research after a pending calendar draft keeps the original action attached",()=>{
+ const request='Change my dinner time with Kassandra to 5:30pm and set the location to Yakiniku.';
+ const draft:ActionTurn={role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'calendar-draft-1'},actionIds:['calendar-draft-1']};
+ const followup='Yes but find the location on Google first, confirm with me is it the restaurant I’m looking at with that name';
+ assert.equal(isPendingActionResearchFollowup(followup),true);
+ const result=findActionContinuation([{role:'user',content:request},draft],followup);
+ assert.equal(result?.kind,'research');
+ assert.equal(result?.actionId,'calendar-draft-1');
+ assert.equal(result?.request,request);
 });
 
 test("a human clarification continues a needs-input intent, while an unrelated topic ends it",()=>{

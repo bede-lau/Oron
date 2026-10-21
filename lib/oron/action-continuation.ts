@@ -2,11 +2,16 @@ import {requestsSupportedAction} from './action-preparation.ts';
 
 export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number};
 export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string};
-export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status';anchorMessageId?:string;actionId?:string;sourceTurn:ActionTurn};
+export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research';anchorMessageId?:string;actionId?:string;sourceTurn:ActionTurn};
 const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.content&&typeof turn.content==='object'&&'summary' in turn.content?String((turn.content as {summary:unknown}).summary):'';
 
 export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar|did it happen|was it done)\b/i.test(message)||/\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed)\b[\s\S]{0,80}\b(?:it|that|event|email|task|reminder|calendar)\b/i.test(message);}
 export function isActionCheckFollowup(message:string){return /\b(?:can|could|would) you\s+(?:(?:now|not)\s+)?(?:check|open|read|look at|inspect|show me)\s+(?:it|this|that|the (?:event|calendar|event link|link|page|task|reminder))\b/i.test(message)||/^check (?:it|this|that|the (?:event|calendar|event link|link|page|task|reminder))\b/i.test(message);}
+export function isPendingActionResearchFollowup(message:string){
+ const lookup=/\b(?:find|look up|search|google|check|verify|confirm|see)\b/i.test(message);
+ const target=/\b(?:restaurant|venue|location|address|place|branch)\b/i.test(message);
+ return lookup&&target&&/\b(?:calendar|dinner|lunch|coffee|meeting|event|restaurant|venue)\b/i.test(message);
+}
 export function isActionCancellation(message:string){return /^(?:please\s+)?(?:cancel(?:\s+(?:it|that|the event|the draft|the request))?|never mind|nevermind|forget it|stop(?:\s+(?:it|that|the event|the draft))?|don't\s+(?:do|add|create|prepare|check)|do not\s+(?:do|add|create|prepare|check))\b/i.test(message.trim());}
 function isClearNewTopic(message:string){
  const value=message.trim();
@@ -68,6 +73,12 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
   // “set”, “task” or “calendar”. This preserves the original title/details.
   const waitingForInput=assistantNeedsInput(history,anchor+1,i);
   if(waitingForInput&&isClarification(prior,true)){humanClarifications.push(prior);continue;}
+  // A web lookup requested while a calendar draft awaits approval is a read-only
+  // detour in the same task. Keep it attached so the original draft survives.
+  const priorAssistant=[...history.slice(anchor+1,i)].reverse().find(item=>item.role==='assistant');
+  if(isPendingActionResearchFollowup(prior)&&actionId&&priorAssistant?.completion?.status==='approval_required'&&priorAssistant.actionIntent?.status==='drafted'){
+   humanClarifications.push(prior);continue;
+  }
   if(requestsSupportedAction(prior)){anchor=i;request=prior;actionId=undefined;continue;}
   if(isActionStatusQuestion(prior)||isActionCheckFollowup(prior))continue;
   // Clarifications are valid only directly after an assistant requested input.
@@ -78,9 +89,12 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  const linkedHumanRequest=[request,...humanClarifications].join('\n');
  const marker=[...history.slice(anchor+1)].reverse().find(turn=>turn.role==='assistant'&&turn.actionIntent?.request)?.actionIntent;
  if(marker?.actionId)actionId=marker.actionId;
+ const lastAssistant=[...history].reverse().find(turn=>turn.role==='assistant');
+ if(isPendingActionResearchFollowup(current)&&actionId&&lastAssistant?.completion?.status==='approval_required'&&lastAssistant.actionIntent?.status==='drafted'){
+  return {request:linkedHumanRequest,kind:'research',...(actionId?{actionId}:{}),sourceTurn};
+ }
  if(isActionStatusQuestion(current))return {request:linkedHumanRequest,kind:'status',...(actionId?{actionId}:{}),sourceTurn};
  if(isActionCheckFollowup(current))return {request:linkedHumanRequest,kind:'check',...(actionId?{actionId}:{}),sourceTurn};
- const lastAssistant=[...history].reverse().find(turn=>turn.role==='assistant');
  if(lastAssistant?.completion?.status==='needs_input'||lastAssistant?.actionIntent?.status==='needs_input'){
   return isClarification(current,true)?{request:[linkedHumanRequest,current].join('\n'),kind:'clarification',...(actionId?{actionId}:{}),sourceTurn}:null;
  }
