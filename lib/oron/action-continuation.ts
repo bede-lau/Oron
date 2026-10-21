@@ -33,7 +33,13 @@ export function isActionDetailAnswer(message:string){
 function isClarification(message:string,anchoredToInputRequest=false){return !isClearNewTopic(message)&&!isActionCancellation(message)&&(!requestsSupportedAction(message)||anchoredToInputRequest&&isActionDetailAnswer(message));}
 function assistantNeedsInput(turns:ActionTurn[],from:number,to:number){
  const last=[...turns.slice(from,to)].reverse().find(turn=>turn.role==='assistant');
- return last?.completion?.status==='needs_input'||last?.actionIntent?.status==='needs_input';
+ if(last?.completion?.status==='needs_input'||last?.actionIntent?.status==='needs_input')return true;
+ // Older replies could show the generic planner prompt without saving a needs-
+ // input marker. Treat only these exact known prompts as clarification states,
+ // and only after findActionContinuation has anchored a real human action.
+ const normalized=text(last||{role:'assistant',content:''}).trim().toLowerCase().replace(/[’‘]/g,"'").replace(/[.!?]+$/,'');
+ return normalized==='what should i draft, and where should it go'
+  ||normalized==="i couldn't pin that down. what should it say, and where should it go";
 }
 
 /**
@@ -95,7 +101,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  }
  if(isActionStatusQuestion(current))return {request:linkedHumanRequest,kind:'status',...(actionId?{actionId}:{}),sourceTurn};
  if(isActionCheckFollowup(current))return {request:linkedHumanRequest,kind:'check',...(actionId?{actionId}:{}),sourceTurn};
- if(lastAssistant?.completion?.status==='needs_input'||lastAssistant?.actionIntent?.status==='needs_input'){
+ if(assistantNeedsInput(history,anchor+1,history.length)){
   return isClarification(current,true)?{request:[linkedHumanRequest,current].join('\n'),kind:'clarification',...(actionId?{actionId}:{}),sourceTurn}:null;
  }
  return null;

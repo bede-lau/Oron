@@ -445,7 +445,7 @@ test('PA-14 supported email prepares an exact unapproved action, persists chat h
   return model({...emptyReply,summary:'Sent. This model claim must never prove execution.'});
  }) as typeof fetch;
  const result=await ask('owner','Send an email to ada@example.test with subject Oron approval test and body This is a reviewed test.',false,[],'conversation');
- assert.equal(classifierCount(),1,'one separate action-intent classification precedes action preparation');assert.equal(draftCalls,1,'the planner returns one draft tool call');assert.equal(synthesisCalls,1,'the synthesis call is tracked separately from action intent and draft planning');assert.equal(outbound.length,2);assert.equal(result.completion.status,'approval_required');assert.equal(result.actionIds.length,1);
+ assert.equal(classifierCount(),0,'an explicit action is routed without a classifier round trip');assert.equal(draftCalls,1,'the planner returns one draft tool call');assert.equal(synthesisCalls,1,'the synthesis call is tracked separately from action preparation');assert.equal(outbound.length,2);assert.equal(result.completion.status,'approval_required');assert.equal(result.actionIds.length,1);
  const row=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));
  assert.deepEqual(row.payload,action);assert.equal(row.status,'draft');assert.equal(row.approval,undefined);assert.equal(row.receipt,undefined);
  const message=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant'").get()?.data));
@@ -960,4 +960,53 @@ test('PA-36 a human time clarification resumes deterministic preparation from ne
  assert.equal(clarified.completion.status,'approval_required');assert.ok(calls.filter(url=>url===eventUrl).length>=2,'the follow-up retries the linked public read');
  const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action'").get()?.data));assert.equal(action.payload.end,'2026-11-25T15:00:00.000Z');assert.equal(action.status,'draft');
  assert.equal(calls.filter(url=>url.includes('api.openai.com')).length,0);
+});
+
+test('PA-44 a quoted event request survives routing, asks only for its end time, and stays draft-only',async t=>{
+ const {insert,sqlite,classifierCount}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Bede <> Maxx',messageCount:0});
+ const request='Schedule event "Bede <> Maxx" for 11pm today';
+ const calls:string[]=[];let plannerCalls=0;
+ const partial={requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T23:00:00+01:00',end:null,timeZone:'Europe/London',description:null,location:null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null};
+ const complete={...partial,end:'2026-10-22T00:00:00+01:00'};
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(target.href);
+  if(target.hostname!=='api.openai.com')throw new Error('No external provider write should run during preparation: '+target.href);
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action')){
+   plannerCalls++;
+   const input=JSON.stringify(body.input);
+   assert.match(input,/Bede <> Maxx/,'the original event title must stay attached to the follow-up');
+   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(plannerCalls>=3?complete:partial)}]});
+  }
+  return model({...emptyReply,summary:'I can help with that.'});
+ }) as typeof fetch;
+
+ const first=await ask('owner',request,false,undefined,'conversation');
+ assert.equal(first.reply.summary,'What time should it end?');
+ assert.equal(first.completion.status,'needs_input');
+ const savedClarification=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.equal(savedClarification.actionIntent.status,'needs_input');
+ assert.equal(classifierCount(),0,'an explicit schedule request must not be downgraded by generic classification');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+
+ const destination=await ask('owner','Google calendar',false,undefined,'conversation');
+ assert.equal(destination.reply.summary,'What time should it end?');
+ assert.equal(destination.completion.status,'needs_input');
+ const savedDestination=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.equal(savedDestination.actionIntent.status,'needs_input');
+ assert.equal(plannerCalls,2);
+
+ const clarified=await ask('owner','12am',false,undefined,'conversation');
+ assert.equal(clarified.completion.status,'approval_required');
+ assert.match(clarified.reply.summary,/Approve & run/i);
+ const rows=sqlite.prepare("SELECT data FROM records WHERE kind='action'").all() as {data:string}[];
+ assert.equal(rows.length,1);
+ const draft=JSON.parse(rows[0].data);
+ assert.equal(draft.status,'draft');
+ assert.equal(draft.payload.kind,'calendar');
+ assert.equal(draft.payload.title,'Bede <> Maxx');
+ assert.equal(draft.payload.start,'2026-10-21T22:00:00.000Z');
+ assert.equal(draft.payload.end,'2026-10-21T23:00:00.000Z');
+ assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')&&/POST|PATCH|DELETE/i.test(url)),false,'the test must not create or edit a Google Calendar event');
 });

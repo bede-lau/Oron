@@ -80,6 +80,18 @@ test("a human clarification continues a needs-input intent, while an unrelated t
  assert.equal(findActionContinuation(turns,'What is the weather in London?'),null);
 });
 
+test('the legacy generic scheduling prompt resumes only an explicitly requested calendar action',()=>{
+ const request='Schedule event "Bede <> Maxx" for 11pm today';
+ const turns:ActionTurn[]=[
+  {role:'user',content:request},
+  {role:'assistant',content:{summary:'What should I draft, and where should it go?'},completion:{status:'evidence_ready'}},
+ ];
+ const result=findActionContinuation(turns,'Google calendar');
+ assert.equal(result?.kind,'clarification');
+ assert.equal(result?.request,`${request}\nGoogle calendar`);
+ assert.equal(findActionContinuation([{role:'assistant',content:'What should I draft, and where should it go?'}],'Google calendar'),null,'assistant text alone cannot invent an action');
+});
+
 test("a bare calendar-time continuation is not intercepted as an existing-event update",()=>{
  assert.equal(requestsSupportedAction('Change the end time to 3pm.'),false);
 });
