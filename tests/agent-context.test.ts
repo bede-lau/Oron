@@ -199,12 +199,13 @@ test('a restaurant lookup requested from a pending calendar update uses web evid
   assert.equal(isActionClassifier(body),false,'research detours skip action classification');
   assert.equal(body.tools,undefined,'research detours never invoke action preparation');
   const reference=JSON.parse(body.input[0].content);assert.equal(reference.pendingCalendarReview.status,'unapproved draft; unchanged');assert.equal(reference.pendingCalendarReview.proposedLocation,'Yakiniku');
-  return modelResponse({summary:'Yakiniku Like Soho is a likely match at 47 Greek St, London W1D 4EE.',sections:[],sources:[{title:'Yakiniku Like Soho | Official location',url:'https://yakiniku-like.co.uk/soho-london/'}],followUp:'Is that the one you mean?'});
+  return modelResponse({summary:'Yakiniku Like Soho is a likely match at 47 Greek St, London W1D 4EE.',sections:[],sources:[{title:'Yakiniku Like Soho | Official location',url:'https://yakiniku-like.co.uk/soho-london/'}],followUp:null,calendarLocationCandidate:{name:'Yakiniku Like Soho',address:'47 Greek St, London W1D 4EE',url:'https://yakiniku-like.co.uk/soho-london/'}});
  }) as typeof fetch;
  const result=await ask('owner',followup,false,undefined,'current');
- assert.equal(result.route.web,true);assert.equal(result.reply.followUp,'Is that the one you mean?');assert.deepEqual(result.actionIds,['draft-1']);assert.deepEqual(result.reply.sources,[{title:'Yakiniku Like Soho | Official location',url:'https://yakiniku-like.co.uk/soho-london/'}]);
+ assert.equal(result.route.web,true);assert.equal(result.reply.summary,'ok, I found Yakiniku Like Soho at 47 Greek St, London W1D 4EE. is that the one?');assert.equal(result.reply.followUp,null);assert.deepEqual(result.actionIds,['draft-1']);assert.deepEqual(result.reply.sources,[{title:'Yakiniku Like Soho | Official location',url:'https://yakiniku-like.co.uk/soho-london/'}]);
  assert.equal(result.completion.status,'needs_input');
  const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='draft-1'").get()?.data));assert.equal(action.payload.location,'Yakiniku');assert.equal(action.status,'draft');
+ const assistant=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));assert.deepEqual(assistant.actionIntent.pendingCalendarUpdateLocation,{actionId:'draft-1',revision:1,candidate:{name:'Yakiniku Like Soho',address:'47 Greek St, London W1D 4EE',url:'https://yakiniku-like.co.uk/soho-london/'}});
  assert.equal(calls.length,2);
 });
 

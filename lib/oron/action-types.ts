@@ -4,6 +4,8 @@ export type AvailabilityCheck={calendars:string[];start:number;end:number;checke
 export type CalendarAction={kind:'calendar';calendarId:string;title:string;start:string;end:string;timeZone:string;description:string;location:string;allDay?:boolean};
 /** A public venue candidate must be confirmed before it is applied to an event. */
 export type CalendarLocationCandidate={name:string;address:string;url:string};
+/** A researched venue awaiting confirmation for one existing, unapproved calendar update draft. */
+export type PendingCalendarUpdateLocation={actionId:string;revision:number;candidate:CalendarLocationCandidate};
 /** Validated event details retained while the user supplies a missing end time. */
 export type PendingCalendarAction=Pick<CalendarAction,'calendarId'|'title'|'start'|'timeZone'|'description'|'location'>&{locationCandidate?:CalendarLocationCandidate;pendingEndTime?:string;pendingConfirmation?:'location'|'end_time';pendingLocationArea?:boolean;pendingLocationBranch?:boolean;locationSearchArea?:string;restaurantSearchTerm?:string};
 /** A reviewed, conditional edit of one already-read timed Calendar event. */
