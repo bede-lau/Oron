@@ -964,25 +964,22 @@ test('PA-36 a human time clarification resumes deterministic preparation from ne
 
 test('PA-44 a quoted event keeps its title and start through an end-time clarification without another planner call',async t=>{
  const {insert,sqlite,classifierCount}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('quoted-schedule-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection'}));
  insert('conversation','conversation',{title:'Bede <> Maxx',messageCount:0});
  const staleRequest='Can you change my dinner time with Kassandra to 5:30pm and set its location to Yakiniku?';
  insert('stale-user','message',{conversationId:'conversation',role:'user',content:staleRequest});
  insert('stale-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'I couldn’t pin that down. What should it say, and where should it go?'},completion:{status:'needs_input'},actionIntent:{request:staleRequest,status:'needs_input'}});
- const request='Schedule event "Bede <> Maxx" for 11pm today';
+ const request='Schedule event "Oron Telegram QA 2026-10-21" for 11pm today';
  const calls:string[]=[];let plannerCalls=0;
- const partial={requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T23:00:00+01:00',end:null,timeZone:'Europe/London',description:null,location:null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null};
  globalThis.fetch=(async(url,init)=>{
   const target=new URL(String(url));calls.push(target.href);
-  if(target.hostname!=='api.openai.com')throw new Error('No external provider write should run during preparation: '+target.href);
-  const body=JSON.parse(String(init?.body));
-  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action')){
-   plannerCalls++;
-   const input=JSON.parse(String(body.input[0].content));
-   assert.equal(input.currentHumanTurn,request,'the new schedule must be planned without attaching the stale clarification');
-   assert.deepEqual(input.recentHumanTurns,[],'a fresh explicit schedule must not inherit unrelated old calendar requests');
-   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(partial)}]});
+  if(target.hostname==='api.openai.com'){
+   const body=JSON.parse(String(init?.body));
+   if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action')){plannerCalls++;throw new Error('Deterministic parsing must bypass prepare_external_action');}
+   return model(emptyReply);
   }
-  return model({...emptyReply,summary:'I can help with that.'});
+  if(target.hostname==='www.googleapis.com'&&target.pathname==='/calendar/v3/calendars/primary/events'&&(!init?.method||init.method==='GET'))return Response.json({items:[]});
+  throw new Error('No external provider call should run before approval: '+target.href+' '+String(init?.method||'GET'));
  }) as typeof fetch;
 
  const first=await ask('owner',request,false,undefined,'conversation');
@@ -990,7 +987,7 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
  assert.equal(first.completion.status,'needs_input');
  const savedClarification=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.equal(savedClarification.actionIntent.status,'needs_input');
- assert.deepEqual(savedClarification.actionIntent.pendingCalendarAction,{calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
+ assert.deepEqual(savedClarification.actionIntent.pendingCalendarAction,{calendarId:'primary',title:'Oron Telegram QA 2026-10-21',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
  assert.equal(classifierCount(),0,'an explicit schedule request must not be downgraded by generic classification');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
 
@@ -999,11 +996,9 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
   assert.equal(invalidAnswer.completion.status,'needs_input');
   assert.match(invalidAnswer.reply.summary,/What time should it end/i);
   const savedRetry=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
-  assert.equal(savedRetry.actionIntent.pendingCalendarAction.title,'Bede <> Maxx');
+  assert.equal(savedRetry.actionIntent.pendingCalendarAction.title,'Oron Telegram QA 2026-10-21');
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
  }
- assert.equal(plannerCalls,1,'a missing-time follow-up is merged deterministically instead of asking the planner to reconstruct the event');
-
  const clarified=await ask('owner','12am',false,undefined,'conversation');
  assert.equal(clarified.completion.status,'approval_required');
  assert.match(clarified.reply.summary,/Approve & run/i);
@@ -1012,10 +1007,10 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
  const draft=JSON.parse(rows[0].data);
  assert.equal(draft.status,'draft');
  assert.equal(draft.payload.kind,'calendar');
- assert.equal(draft.payload.title,'Bede <> Maxx');
+ assert.equal(draft.payload.title,'Oron Telegram QA 2026-10-21');
  assert.equal(draft.payload.start,'2026-10-21T22:00:00.000Z');
  assert.equal(draft.payload.end,'2026-10-21T23:00:00.000Z');
- assert.equal(plannerCalls,1);
+ assert.equal(plannerCalls,0,'the exact first-turn request and continuation must not invoke the nondeterministic action planner');
  assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')&&/POST|PATCH|DELETE/i.test(url)),false,'the test must not create or edit a Google Calendar event');
 });
 
@@ -1076,4 +1071,94 @@ test('PA-46 the legacy generic scheduling prompt plus “Google calendar” resu
  const row=sqlite.prepare("SELECT data FROM records WHERE kind='action'").get() as {data:string};
  const action=JSON.parse(row.data);assert.equal(action.status,'draft');assert.equal(action.payload.title,'Bede <> Maxx');assert.equal(action.payload.start,'2026-10-21T22:00:00.000Z');assert.equal(action.payload.end,'2026-10-21T23:00:00.000Z');
  assert.equal(plannerCalls,1);assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')&&/POST|PATCH|DELETE/i.test(url)),false);
+});
+
+test('PA-47 restaurant research preserves a new pending calendar event and its later end-time draft',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Bede <> Maxx',messageCount:2});
+ const request='Schedule event "Bede <> Maxx" for 11pm today';
+ const pending={calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''};
+ insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'What time should it end?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',pendingCalendarAction:pending}});
+ const lookup='Yes but find the Yakiniku location on Google first, and confirm it is the restaurant I mean';
+ const calls:string[]=[];let webSearches=0;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(target.href);
+  if(target.hostname!=='api.openai.com')throw new Error('No provider request is allowed during draft preparation: '+target.href);
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){
+   webSearches++;
+   assert.match(String(body.input),/Yakiniku/);
+   return Response.json({output:[
+    {type:'web_search_call',action:{sources:[{url:'https://yakiniku.example/location'}]}},
+    {type:'message',content:[{type:'output_text',text:'Yakiniku sample location',annotations:[{title:'Yakiniku',url:'https://yakiniku.example/location'}]}]},
+   ]});
+  }
+  return model({...emptyReply,summary:'ok, I found one Yakiniku match. is that the one?',sources:[{title:'Yakiniku',url:'https://yakiniku.example/location'}]});
+ }) as typeof fetch;
+
+ const researched=await ask('owner',lookup,false,undefined,'conversation');
+ assert.equal(researched.route.web,true);
+ assert.equal(webSearches,1);
+ assert.deepEqual(researched.reply.sources,[{title:'Yakiniku',url:'https://yakiniku.example/location'}]);
+ assert.equal(researched.completion.status,'needs_input');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.deepEqual(savedResearch.actionIntent.pendingCalendarAction,pending);
+ assert.equal(savedResearch.actionIntent.actionId,undefined);
+ assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
+
+ const drafted=await ask('owner','12am',false,undefined,'conversation');
+ assert.equal(drafted.completion.status,'approval_required');
+ const actions=sqlite.prepare("SELECT data FROM records WHERE kind='action'").all() as {data:string}[];
+ assert.equal(actions.length,1);
+ const action=JSON.parse(actions[0].data);
+ assert.equal(action.status,'draft');
+ assert.equal(action.payload.title,'Bede <> Maxx');
+ assert.equal(action.payload.start,'2026-10-21T22:00:00.000Z');
+ assert.equal(action.payload.end,'2026-10-21T23:00:00.000Z');
+ assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
+});
+
+test('PA-48 the saved Kassandra calendar-update draft stays attached during its exact Yakiniku lookup',async t=>{
+ const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
+ insert('conversation','conversation',{title:'Dinner plan',messageCount:2});
+ const request='Can you change my dinner time with Kassandra to 5:30pm, then edit its location to Yakiniku';
+ const payload={kind:'calendar-update',calendarId:'primary',eventId:'event-kassandra',title:'Bede <> Kassandra',timeZone:'Europe/London',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',location:'Yakiniku',previous:{start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',location:'',etag:'"v1"',updated:'2026-10-20T10:00:00.000Z'}};
+ insert('draft-1','action',{payload,status:'draft',revision:1,conversationId:'conversation',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]});
+ insert('a-user','message',{conversationId:'conversation',role:'user',content:request});
+ insert('b-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request,status:'drafted',actionId:'draft-1'},actionIds:['draft-1']});
+ const lookup="Yes but find the location on Google first, confirm with me is it the restaurant I'm looking at with that name";
+ const calls:string[]=[];let webSearches=0;
+ globalThis.fetch=(async(url,init)=>{
+  const target=new URL(String(url));calls.push(target.href);
+  if(target.hostname!=='api.openai.com')throw new Error('Restaurant research must not call an external provider: '+target.href);
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){
+   webSearches++;
+   assert.match(String(body.input),/Yakiniku/);
+   return Response.json({output:[
+    {type:'web_search_call',action:{sources:[{url:'https://yakiniku.example/location'}]}},
+    {type:'message',content:[{type:'output_text',text:'Yakiniku sample location',annotations:[{title:'Yakiniku',url:'https://yakiniku.example/location'}]}]},
+   ]});
+  }
+  const reference=JSON.parse(body.input[0].content);
+  assert.equal(reference.pendingCalendarReview.status,'unapproved draft; unchanged');
+  assert.equal(reference.pendingCalendarReview.proposedLocation,'Yakiniku');
+  return model({...emptyReply,summary:'ok, I found one Yakiniku match. is that the one?',sources:[{title:'Yakiniku',url:'https://yakiniku.example/location'}]});
+ }) as typeof fetch;
+
+ const researched=await ask('owner',lookup,false,undefined,'conversation');
+ assert.equal(researched.route.web,true);
+ assert.equal(webSearches,1);
+ assert.deepEqual(researched.actionIds,['draft-1']);
+ assert.equal(researched.completion.status,'needs_input');
+ assert.deepEqual(researched.reply.sources,[{title:'Yakiniku',url:'https://yakiniku.example/location'}]);
+ const storedAction=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='draft-1'").get()?.data));
+ assert.equal(storedAction.status,'draft');
+ assert.deepEqual(storedAction.payload,payload);
+ const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.equal(savedResearch.actionIntent.actionId,'draft-1');
+ assert.equal(savedResearch.actionIntent.status,'needs_input');
+ assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')),false);
 });
