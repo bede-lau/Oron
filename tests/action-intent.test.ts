@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { requestsSupportedAction } from "../lib/oron/action-preparation.ts";
 import { type ActionTurn, findActionContinuation, isFreshCalendarScheduleRequest, isPendingActionResearchFollowup } from "../lib/oron/action-continuation.ts";
+import { parseExplicitCalendarStart } from "../lib/oron/action-preparation.ts";
 
 test("email and linked-resource research language cannot create an external action draft", () => {
   const message = "From my Gmail, use email with subject ‘sent on 16 October’. Follow links for model IDs and cite the email config.";
@@ -104,6 +105,19 @@ test('a complete new schedule request is not merged into an older calendar clari
  assert.equal(isFreshCalendarScheduleRequest('Change the end time to 3pm.'),false);
  assert.equal(findActionContinuation(turns,'Change the end time to 3pm.')?.kind,'clarification');
  assert.equal(findActionContinuation(turns,'12am')?.kind,'clarification');
+});
+
+test('explicit quoted calendar starts parse without relying on a model',()=>{
+ const now='2026-10-21T10:00:00.000Z';
+ const cases=[
+  ['Schedule event "Oron Telegram QA 2026-10-21" for 11pm today','2026-10-21T22:00:00.000Z'],
+  ['Create event “Tomorrow dinner” for 11pm tomorrow','2026-10-22T22:00:00.000Z'],
+  ['Book meeting ‘ISO date’ for 9:30am 2026-10-23','2026-10-23T08:30:00.000Z'],
+  ['Schedule event "Weekday" for 7pm Friday','2026-10-23T18:00:00.000Z'],
+ ];
+ for(const [request,start] of cases){const parsed=parseExplicitCalendarStart(request,now);assert.ok(parsed,request);assert.equal(parsed?.start,start,request);assert.equal(parsed?.timeZone,'Europe/London');}
+ assert.equal(parseExplicitCalendarStart('Schedule event "Maybe" for 11pm next Friday or Saturday',now),null);
+ assert.equal(parseExplicitCalendarStart('Schedule dinner for 11pm today',now),null);
 });
 
 test("a bare calendar-time continuation is not intercepted as an existing-event update",()=>{
