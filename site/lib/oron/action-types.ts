@@ -5,7 +5,7 @@ export type CalendarAction={kind:'calendar';calendarId:string;title:string;start
 /** A public venue candidate must be confirmed before it is applied to an event. */
 export type CalendarLocationCandidate={name:string;address:string;url:string};
 /** Validated event details retained while the user supplies a missing end time. */
-export type PendingCalendarAction=Pick<CalendarAction,'calendarId'|'title'|'start'|'timeZone'|'description'|'location'>&{locationCandidate?:CalendarLocationCandidate;pendingEndTime?:string;pendingConfirmation?:'location'|'end_time';pendingLocationArea?:boolean};
+export type PendingCalendarAction=Pick<CalendarAction,'calendarId'|'title'|'start'|'timeZone'|'description'|'location'>&{locationCandidate?:CalendarLocationCandidate;pendingEndTime?:string;pendingConfirmation?:'location'|'end_time';pendingLocationArea?:boolean;pendingLocationBranch?:boolean;locationSearchArea?:string;restaurantSearchTerm?:string};
 /** A reviewed, conditional edit of one already-read timed Calendar event. */
 export type CalendarUpdateAction={kind:'calendar-update';calendarId:string;eventId:string;title:string;timeZone:string;start:string;end:string;location:string;previous:{start:string;end:string;location:string;etag:string;updated:string}};
 export type TaskAction={kind:'task';taskListId:string;title:string;notes:string;due:string|null};

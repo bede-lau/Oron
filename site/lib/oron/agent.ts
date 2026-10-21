@@ -27,7 +27,7 @@ import {ownerActions,actionCapabilities} from './actions';
 import type {ActionRecord,PendingCalendarAction} from './action-types';
 import {liveCapabilityReply,actionStatusReply} from './action-replies';
 import {actionHash,normalizeAction} from './actions-store';
-import {prepareActionProposal,completePendingCalendarEndTime,parseExplicitCalendarStart,requestsSupportedAction,classifyActionTurn} from './action-preparation';
+import {prepareActionProposal,completePendingCalendarEndTime,parseExplicitCalendarStart,parseRestaurantCalendarDraft,parseRestaurantSearchTerm,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
 import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
@@ -37,7 +37,7 @@ import {readCalendarAgenda} from './calendar-agenda';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
-import {actionIntentFor,findActionContinuation,isActionDetailAnswer,isFreshCalendarScheduleRequest,isPendingActionResearchFollowup} from './action-continuation';
+import {actionIntentFor,findActionContinuation,isActionDetailAnswer,isFreshCalendarScheduleRequest} from './action-continuation';
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
 import {directSourceTitleKey,resolveDirectSourceEvidence} from './direct-source-identity';
 import {searchLiveDrive,assertLiveDriveConnection,liveDriveConnectionGuard,type LiveDriveResult} from './live-drive';
@@ -80,6 +80,21 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const conversation=await latency.measure('conversation',()=>conversationId?chats.get(owner,conversationId):chats.defaultConversation(owner));
  if(!conversation)throw new HttpError(404,'Conversation not found.');
  if(options.turn&&options.turn.conversationId!==conversation.id)throw new HttpError(409,'This request belongs to a different conversation.');
+ // A mixed restaurant-search + calendar-draft request often gets split by a
+ // planner that understands the lookup but drops explicit event fields. Save
+ // the complete event first and ask only for the missing search area. This
+ // deterministic clarification does not call a model or touch Google.
+ const restaurantCalendarDraft=sourceIds===undefined&&attachments.length===0?parseRestaurantCalendarDraft(message,new Date().toISOString()):null;
+ if(restaurantCalendarDraft&&!restaurantCalendarDraft.locationSearchArea){
+  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'restaurant_calendar_location_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+  const reply=withoutRenderedTerminalPeriod({summary:'What city or neighborhood should I search?',sections:[],sources:[],followUp:null});
+  const completion={status:'needs_input' as const,checks:[{id:'restaurant_search_area',status:'missing' as const,detail:'The restaurant search needs a city or neighborhood.'}],limitations:['Your date, start time, duration and event title are saved. No Calendar change has been made.']};
+  const actionIntent=actionIntentFor(message,'needs_input',undefined,undefined,restaurantCalendarDraft);
+  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{actionIntent,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn));
+  if(!saved)throw new HttpError(409,'This conversation changed. Reload it before continuing.');
+  completed=true;
+  return {reply,...saved,actionIds:[],model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+ }
  // An exact quoted-title request with a date and start time but no end time is
  // already fully understood. Save that one missing field before generic
  // retrieval/router/synthesis can mistake “tonight” for a reason to browse.
@@ -99,7 +114,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // invalid answers already pushed the original request outside the old 16-turn cap.
  const earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
  const priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
- const continuation=findActionContinuation(priorTurns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;pendingCalendarAction?:PendingCalendarAction}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt})),message);
+ const continuation=findActionContinuation(priorTurns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;pendingCalendarAction?:PendingCalendarAction}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt})),message)
+  ||(restaurantCalendarDraft?.locationSearchArea?{request:message,kind:'research' as const,pendingCalendarAction:restaurantCalendarDraft,locationArea:restaurantCalendarDraft.locationSearchArea,sourceTurn:{role:'user',content:message}}:null);
  // Read-only availability questions are answered deterministically from a fresh
  // calendar read, before any classifier or synthesis model call. Explicit source
  // scopes and uploads keep the ordinary path; follow-ups inherit the saved intent.
@@ -623,10 +639,12 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const pendingCalendarReview=pendingCalendarDraft?.payload.kind==='calendar-update'
   ?{status:'unapproved draft; unchanged',instruction:'This turn is read-only research. Find restaurant matches and ask which one the user means. Do not revise or execute this action.',title:pendingCalendarDraft.payload.title,start:pendingCalendarDraft.payload.start,end:pendingCalendarDraft.payload.end,timeZone:pendingCalendarDraft.payload.timeZone,proposedLocation:pendingCalendarDraft.payload.location}
   :pendingCalendarResearch
-   ?{status:'incomplete event; unchanged',instruction:'This turn is read-only restaurant or location research. Keep this event unchanged and ask for its end time only after answering. Do not draft or execute it.',title:pendingCalendarResearch.title,start:pendingCalendarResearch.start,end:null,timeZone:pendingCalendarResearch.timeZone,proposedLocation:pendingCalendarResearch.location}
+   ?{status:'incomplete event; unchanged',instruction:pendingCalendarResearch.pendingEndTime?'This turn is read-only restaurant or location research. Keep this event unchanged, preserve its already-specified end time, and ask only whether the verified restaurant is the right one. Do not draft or execute it.':'This turn is read-only restaurant or location research. Keep this event unchanged and ask for its end time only after answering. Do not draft or execute it.',title:pendingCalendarResearch.title,start:pendingCalendarResearch.start,end:pendingCalendarResearch.pendingEndTime||null,timeZone:pendingCalendarResearch.timeZone,proposedLocation:pendingCalendarResearch.location}
    :null;
  const pendingCalendarLookupQuestion=pendingCalendarResearch&&activeContinuation?.kind==='research'
-  ?`${activeContinuation.request.split(/\r?\n/).reverse().find(line=>isPendingActionResearchFollowup(line))||message}${activeContinuation.locationArea?` in ${activeContinuation.locationArea}`:''}`
+  ?activeContinuation.locationBranchName
+   ?`Find the exact restaurant branch ${JSON.stringify(activeContinuation.locationBranchName)}${activeContinuation.locationArea?` in ${activeContinuation.locationArea}`:''}. Return its full address and a source URL that verifies this exact branch. If you cannot verify it, say so.`
+   :`Find ${pendingCalendarResearch.restaurantSearchTerm||parseRestaurantSearchTerm(activeContinuation.request.split(/\r?\n/).reverse().find(line=>/\b(?:restaurant|venue|location|address|branch)\b/i.test(line))||message)||'a restaurant'}${activeContinuation.locationArea||pendingCalendarResearch.locationSearchArea?` in ${activeContinuation.locationArea||pendingCalendarResearch.locationSearchArea}`:''}. Return an exact likely branch, full address and a source URL that verifies it. If you cannot verify one, say so.`
   :message;
  const publicResearchQuestion=pendingCalendarDraft&&pendingCalendarReview&&activeContinuation?.kind==='research'
   ?`Find public restaurants whose proper business name matches ${JSON.stringify(pendingCalendarReview.proposedLocation||message)}; treat it as a name, not a cuisine or restaurant type. Do not assume a city. Return only exact-name matches with exact addresses and official source URLs. If one likely match exists, label it as likely and ask whether the user means that one. Do not include restaurants that only serve this cuisine or claim to see the user's screen.`
@@ -711,7 +729,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }else reply={...reply,summary:'ok, I couldn’t verify one exact branch and address from the search.',sections:[],sources:[],followUp:'What city or neighborhood should I search?'};
  }
  if(pendingCalendarResearch&&activeContinuation?.kind==='research'&&!pendingLocationCandidate){
-  reply={...reply,summary:'ok, I couldn’t verify one exact branch and address from the search.',sections:[],followUp:'What city or neighborhood should I search?'};
+  const searchArea=activeContinuation.locationArea||pendingCalendarResearch.locationSearchArea;
+  reply={...reply,summary:searchArea?`ok, I couldn’t verify a restaurant in ${searchArea}.`:'ok, I couldn’t verify one exact branch and address from the search.',sections:[],followUp:searchArea?'Which restaurant or branch should I check?':'What city or neighborhood should I search?'};
  }
  delete reply.calendarLocationCandidate;
  // Never attach arbitrary web citations to an unsupported answer.
@@ -753,7 +772,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  }
  reply=withoutRenderedTerminalPeriod(reply);
  const assessedCompletion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\b(?:model|config(?:uration)?)\b/i.test(taskPlan.topic.join(' ')+' '+message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:!readOnlyActionCandidate&&requestsUnavailableAction(message)});
- const completion=pendingCalendarDraft?{...assessedCompletion,status:'needs_input' as const,checks:[...assessedCompletion.checks,{id:'calendar_update_confirmation',status:'missing' as const,detail:'The existing calendar draft remains unchanged while the restaurant is confirmed.'}],limitations:[...assessedCompletion.limitations,'The pending Calendar update still needs a confirmed restaurant and explicit approval.']}:pendingCalendarResearch?{...assessedCompletion,status:'needs_input' as const,checks:[...assessedCompletion.checks,{id:'calendar_end_time',status:'missing' as const,detail:'The event details are retained while the restaurant or location is checked.'}],limitations:[...assessedCompletion.limitations,'The event still needs an end time before Oron can prepare it for approval.']}:assessedCompletion;
+ const completion=pendingCalendarDraft?{...assessedCompletion,status:'needs_input' as const,checks:[...assessedCompletion.checks,{id:'calendar_update_confirmation',status:'missing' as const,detail:'The existing calendar draft remains unchanged while the restaurant is confirmed.'}],limitations:[...assessedCompletion.limitations,'The pending Calendar update still needs a confirmed restaurant and explicit approval.']}:pendingCalendarResearch?{...assessedCompletion,status:'needs_input' as const,checks:[...assessedCompletion.checks,{id:pendingCalendarResearch.pendingEndTime?'calendar_location_confirmation':'calendar_end_time',status:'missing' as const,detail:pendingCalendarResearch.pendingEndTime?'The date, start time and duration are saved; the restaurant still needs confirmation.':'The event details are retained while the restaurant or location is checked.'}],limitations:[...assessedCompletion.limitations,pendingCalendarResearch.pendingEndTime?'The event still needs a verified restaurant before Oron can prepare it for approval.':'The event still needs an end time before Oron can prepare it for approval.']}:assessedCompletion;
  if(preparedAction){
   const verified=preparedAction.status==='succeeded'&&preparedAction.receipt?.verified;
   completion.status=verified?'evidence_ready':['draft','approved'].includes(preparedAction.status)?'approval_required':'incomplete';
@@ -770,9 +789,17 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   delete pendingCalendarResearchState.locationCandidate;
   delete pendingCalendarResearchState.pendingConfirmation;
   delete pendingCalendarResearchState.pendingLocationArea;
+  delete pendingCalendarResearchState.pendingLocationBranch;
  }
  if(pendingCalendarResearchState&&pendingLocationCandidate)pendingCalendarResearchState.locationCandidate=pendingLocationCandidate;
- if(pendingCalendarResearchState&&pendingCalendarResearch&&activeContinuation?.kind==='research'&&!pendingLocationCandidate)pendingCalendarResearchState.pendingLocationArea=true;
+ if(pendingCalendarResearchState&&pendingCalendarResearch&&activeContinuation?.kind==='research'){
+  const searchArea=activeContinuation.locationArea||pendingCalendarResearch.locationSearchArea;
+  if(searchArea)pendingCalendarResearchState.locationSearchArea=searchArea;
+  if(!pendingLocationCandidate){
+   if(searchArea)pendingCalendarResearchState.pendingLocationBranch=true;
+   else pendingCalendarResearchState.pendingLocationArea=true;
+  }
+ }
  const continuationIntent=pendingCalendarResearch&&activeContinuation?.kind==='research'?actionIntentFor(activeContinuation.request,'needs_input',undefined,activeContinuation.sourceTurn.id,pendingCalendarResearchState):pendingCalendarDraft&&activeContinuation?.kind==='research'?actionIntentFor(activeContinuation.request,'needs_input',pendingCalendarDraft.id,activeContinuation.sourceTurn.id):actionIds.length?actionIntentFor(actionAnchor||message,'drafted',actionIds[0]):actionClarification?actionIntentFor(actionAnchor||message,'needs_input',undefined,activeContinuation?.sourceTurn.id,pendingCalendarAction):undefined;
  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{actionIds,...(continuationIntent?{actionIntent:continuationIntent}:{}),model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),autoMemoryGuards,wikiIds,attachmentIds,unscopedContext,contextMessageRefs,taskCaptureId:taskCapture.id,completion,usage:result.usage||null,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)??liveDriveConnectionGuard(liveDrive)??liveNotionConnectionGuard(liveNotion),options.turn));
  if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
