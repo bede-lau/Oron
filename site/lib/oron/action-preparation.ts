@@ -343,8 +343,9 @@ export function completePendingCalendarEndTime(pending:PendingCalendarAction,ans
  if(!saved)return {payload:null,clarification:'I lost the event details—send the date and time again, pls.'};
  const candidate=pending.locationCandidate&&validCalendarLocationCandidate(pending.locationCandidate)?pending.locationCandidate:undefined;
  const pendingEndTime=typeof pending.pendingEndTime==='string'&&Number.isFinite(Date.parse(pending.pendingEndTime))&&Date.parse(pending.pendingEndTime)>Date.parse(saved.start)?new Date(pending.pendingEndTime).toISOString():undefined;
- const affirmative=/^(?:(?:yes|yeah|yep|yup|ok|okay)[,!?\s]+)?(?:yes|yeah|yep|yup|ok|okay|that's the one|that is the one|that's right|that is right|use that|correct|right)[.!]?$/i.test(answer.trim());
- const negative=/^(?:no|nope|nah|not that one|that's not it|that is not it)[.!\s]*$/i.test(answer.trim());
+ const normalizedAnswer=answer.trim().replace(/[’‘]/g,"'");
+ const affirmative=/^(?:(?:yes|yeah|yep|yup|ok|okay)[,!?\s]+)?(?:yes|yeah|yep|yup|ok|okay|that's the one|that is the one|that's right|that is right|use that|correct|right)[.!]?$/i.test(normalizedAnswer);
+ const negative=/^(?:no|nope|nah|not that one|that's not it|that is not it)[.!\s]*$/i.test(normalizedAnswer);
  if(pending.pendingConfirmation==='end_time'&&pendingEndTime){
   const revised=calendarEndTimeFor(saved,answer);
   if(revised.end){
