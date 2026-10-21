@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 import type { Data } from '../lib/oron/store.ts';
 import { evaluateTaskSuite, type TaskEvaluationExecution, type TaskEvaluationSuite } from '../lib/oron/task-evaluations.ts';
 
-const environment: Data = { OPENAI_API_KEY: 'fixture-key', SITE_ORIGIN: 'https://site.example.test' };
+const environment: Data = { OPENAI_API_KEY: 'fixture-key', SITE_ORIGIN: 'https://site.example.test', MODEL_FIRST_ROUTER: 'false' };
 (globalThis as unknown as Data).__oronTaskWorkflowEnv = environment;
 registerHooks({
   resolve(specifier, context, next) {

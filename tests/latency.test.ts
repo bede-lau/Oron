@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createLatencyTrace, synthesisReasoning, directSourceServiceTier, modelServiceTierCounters, modelUsageCounters, modelCacheKey} from '../lib/oron/latency.ts';
+import {createLatencyTrace, synthesisReasoning, directSourceServiceTier, modelServiceTierCounters, modelUsageCounters, addModelUsageCounters, modelCacheKey} from '../lib/oron/latency.ts';
 
 test('request diagnostics measure overlapping work without adding it to wall time', async () => {
   let now = 0;
@@ -55,6 +55,7 @@ test('Fast service-tier counters are numeric-only and record what actually serve
 test('model counters expose only known valid token counts and cache keys separate owners', async () => {
   assert.deepEqual(modelUsageCounters({input_tokens: 100, output_tokens: 5, input_tokens_details: {cached_tokens: 0, cache_write_tokens: 40}, output_tokens_details: {reasoning_tokens: 2}, prompt: 'PRIVATE'}), {inputTokens: 100, outputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 40, reasoningTokens: 2});
   assert.deepEqual(modelUsageCounters({input_tokens: -1, output_tokens: '5', input_tokens_details: {cached_tokens: Number.NaN}}), {});
+  assert.deepEqual(addModelUsageCounters({inputTokens:10,outputTokens:3},{inputTokens:5,outputTokens:2,reasoningTokens:1}),{inputTokens:15,outputTokens:5,reasoningTokens:1});
   const key = await modelCacheKey('private-owner');
   assert.match(key, /^[a-f0-9]{64}$/);
   assert.ok(key.length<=64);

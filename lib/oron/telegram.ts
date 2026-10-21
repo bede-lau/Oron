@@ -309,8 +309,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    if(reviewCommand.test(message.text.trim())){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
-   else if(message.text==='/start'||message.text==='/help'){if(!await beginDelivery('help response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Send me a question or /brief. Open Oron to edit memory or review drafts. Shopping is scouting only.'});}
-   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
+   else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}
+   else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.
     // Completed and replayed outcomes both carry the original user-message ID, so

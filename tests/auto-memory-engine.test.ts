@@ -5,7 +5,7 @@ import {registerHooks} from 'node:module';
 // SQLite fixtures deliberately model heterogeneous JSON rows.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Data=Record<string,any>;
-const env:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example'};(globalThis as Data).__autoMemoryEnv=env;
+const env:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'false'};(globalThis as Data).__autoMemoryEnv=env;
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'auto-memory:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'auto-memory:auth',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='auto-memory:env')return {format:'module',source:'export const env=globalThis.__autoMemoryEnv;',shortCircuit:true};if(url==='auto-memory:auth')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
 const {setMemoryLearning,refreshAutoMemory,filterEligibleAutoMemories,autoMemorySnapshots,suppressAutoMemory,enqueueMemoryAnchor,resolveMemoryConflict}=await import('../lib/oron/auto-memory.ts');
 const {conversationStore}=await import('../lib/oron/conversations.ts');

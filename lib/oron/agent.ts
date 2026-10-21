@@ -16,7 +16,7 @@ import {ORON_PERSONA} from './persona';
 import {asModelContent,loadModelAttachment,type ModelAttachment} from './attachments';
 import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
 import type {OronAgentStage} from './agent-ui-contract';
-import {createLatencyTrace,synthesisReasoning,modelUsageCounters,modelCacheKey,directSourceServiceTier,modelServiceTierCounters} from './latency';
+import {createLatencyTrace,synthesisReasoning,modelUsageCounters,addModelUsageCounters,modelCacheKey,directSourceServiceTier,modelServiceTierCounters} from './latency';
 import {loadChatSources,hydrateLegacySourceFallback,shouldRetrieveKnowledge} from './retrieval';
 import {resolveTaskPlan,citedGmailMessageIds} from './task-plan';
 import {exploreSourceLinks,type LinkExplorationResult} from './link-exploration';
@@ -114,9 +114,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // planner that understands the lookup but drops explicit event fields. Save
  // the complete event first and ask only for the missing search area. This
  // deterministic clarification does not call a model or touch Google.
- const restaurantCalendarDraft=sourceIds===undefined&&attachments.length===0?parseRestaurantCalendarDraft(message,new Date().toISOString()):null;
+ const restaurantCalendarDraft=sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_calendar_booking')?parseRestaurantCalendarDraft(requestText,new Date().toISOString()):null;
  if(restaurantCalendarDraft&&!restaurantCalendarDraft.locationSearchArea){
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'restaurant_calendar_location_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:'restaurant_calendar_location_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const reply=withoutRenderedTerminalPeriod({summary:'What city or neighborhood should I search?',sections:[],sources:[],followUp:null});
   const completion={status:'needs_input' as const,checks:[{id:'restaurant_search_area',status:'missing' as const,detail:'The restaurant search needs a city or neighborhood.'}],limitations:['Your date, start time, duration and event title are saved. No Calendar change has been made.']};
   const actionIntent=actionIntentFor(message,'needs_input',undefined,undefined,restaurantCalendarDraft);
@@ -126,9 +126,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // already fully understood. Save that one missing field before generic
  // retrieval/router/synthesis can mistake “tonight” for a reason to browse.
  // The next turn verifies the live Calendar capability before drafting.
- const explicitCalendarStart=sourceIds===undefined&&attachments.length===0?parseExplicitCalendarStart(message):null;
+ const explicitCalendarStart=sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_calendar_booking')?parseExplicitCalendarStart(requestText):null;
  if(explicitCalendarStart){
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_end_time_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_end_time_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const reply=withoutRenderedTerminalPeriod({summary:'What time should it end?',sections:[],sources:[],followUp:null});
   const completion={status:'needs_input' as const,checks:[{id:'calendar_end_time',status:'missing' as const,detail:'The event start is known; an end time is needed before a draft can be prepared.'}],limitations:['No Calendar change has been made.']};
   const actionIntent=actionIntentFor(message,'needs_input',undefined,undefined,explicitCalendarStart);
@@ -197,37 +197,46 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Read-only availability questions are answered deterministically from a fresh
  // calendar read, before any classifier or synthesis model call. Explicit source
  // scopes and uploads keep the ordinary path; follow-ups inherit the saved intent.
- const availabilityCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(looksLikeAvailabilityRequest(message)||priorAvailabilityIntent(priorTurns)!==null||priorPendingAvailability(priorTurns)!==null);
+ const availabilityCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(dispatch?dispatch.tool==='check_calendar_availability':(looksLikeAvailabilityRequest(requestText)||priorAvailabilityIntent(priorTurns)!==null||priorPendingAvailability(priorTurns)!==null));
  const ownerSettings=availabilityCandidate?await settings(owner):null;
  const ownerZone=validTimeZone(ownerSettings?.timeZone)?ownerSettings!.timeZone as string:'Europe/London';
- const availabilityParse=availabilityCandidate?parseAvailabilityRequest(message,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
+ const availabilityParse=availabilityCandidate?parseAvailabilityRequest(requestText,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
  const availabilityClarification=isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  const availability=availabilityParse&&!isAvailabilityClarification(availabilityParse)?availabilityParse:null;
  // Agenda questions need event titles and times, so they use a distinct bounded
  // read-only route rather than the busy-interval availability reader.
  const lastAssistantTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
  const hasAgendaContext=!!lastAssistantTurn&&typeof (lastAssistantTurn as Data).calendarAgenda==='object'&&(lastAssistantTurn as Data).calendarAgenda!==null;
- const calendarAgendaCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(looksLikeCalendarAgendaRequest(message)||hasAgendaContext);
+ const calendarAgendaCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(dispatch?dispatch.tool==='read_calendar_agenda':(looksLikeCalendarAgendaRequest(requestText)||hasAgendaContext));
  const agendaSettings=calendarAgendaCandidate?(ownerSettings??await settings(owner)):null;
  const agendaZone=validTimeZone(agendaSettings?.timeZone)?agendaSettings!.timeZone as string:'Europe/London';
- const calendarAgendaParse=calendarAgendaCandidate?parseCalendarAgendaRequest(message,{now:Date.now(),timeZone:agendaZone,priorTurns:priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}))}):null;
+ const calendarAgendaParse=calendarAgendaCandidate?parseCalendarAgendaRequest(requestText,{now:Date.now(),timeZone:agendaZone,priorTurns:priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}))}):null;
  const calendarAgendaClarification=calendarAgendaParse&&'clarification' in calendarAgendaParse?calendarAgendaParse:null;
  const calendarAgenda=calendarAgendaParse&&!('clarification' in calendarAgendaParse)?calendarAgendaParse as CalendarAgendaRequest:null;
  // "Book that slot" after a successful availability answer is a typed handoff: the
  // exact interval comes from saved metadata (offered slots or a legacy fixedStart
  // check), a fresh busy read guards the draft, and the Approve & run gate still
  // applies. Check/status continuations and explicit source scopes keep their paths.
- const bookingCandidate=sourceIds===undefined&&attachments.length===0&&!availabilityParse&&!calendarAgendaParse&&continuation?.kind!=='check'&&continuation?.kind!=='status'&&(looksLikeBookingRequest(message)||hasBookingFollowUp(priorTurns));
+ const bookingCandidate=sourceIds===undefined&&attachments.length===0&&!availabilityParse&&!calendarAgendaParse&&!continuation?.pendingCalendarAction&&continuation?.kind!=='check'&&continuation?.kind!=='status'&&(dispatch?dispatch.tool==='prepare_calendar_booking':(looksLikeBookingRequest(requestText)||hasBookingFollowUp(priorTurns)));
  const bookingSettings=bookingCandidate&&!ownerSettings?await settings(owner):ownerSettings;
  const bookingZone=validTimeZone(bookingSettings?.timeZone)?bookingSettings!.timeZone as string:'Europe/London';
- const bookingPlan=bookingCandidate?parseBookingRequest(message,{now:Date.now(),timeZone:bookingZone,priorTurns:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}))}):null;
+ let bookingPlan=bookingCandidate?parseBookingRequest(requestText,{now:Date.now(),timeZone:bookingZone,priorTurns:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}))}):null;
+ if(bookingPlan&&dispatch?.tool==='prepare_calendar_booking'){
+  const args=dispatch.arguments;
+  const title=typeof args.title==='string'&&args.title.trim()?args.title.trim():null;
+  const location=typeof args.location==='string'&&args.location.trim()?args.location.trim():null;
+  const description=typeof args.description==='string'&&args.description.trim()?args.description.trim():null;
+  if(bookingPlan.kind==='clarify')bookingPlan={...bookingPlan,pending:{...bookingPlan.pending,title:title||bookingPlan.pending.title,location:location||bookingPlan.pending.location,description:description||bookingPlan.pending.description,request:requestText}};
+  else if(bookingPlan.kind==='draft')bookingPlan={...bookingPlan,request:requestText,payload:{...bookingPlan.payload,title:title||bookingPlan.payload.title,location:location||bookingPlan.payload.location,description:description||bookingPlan.payload.description}};
+ }
  const actionModel=runtime().OPENAI_MODEL_FAST||'gpt-6-luna';
- const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(message.trim());
- const knownReadOnly=!continuation&&!requestsSupportedAction(message)&&(pureAcknowledgement||directSourceRequest(message)!==null||availabilityParse!==null||calendarAgendaParse!==null);
+ const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(requestText.trim());
+ const knownReadOnly=dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):!continuation&&!requestsSupportedAction(requestText)&&(pureAcknowledgement||directSourceRequest(requestText)!==null||availabilityParse!==null||calendarAgendaParse!==null);
  const pendingDraftResearch=continuation?.kind==='research';
  const pendingCalendarUpdateConfirmation=continuation?.kind==='calendar_update_location_confirmation';
- const intent=knownReadOnly||bookingPlan||pendingDraftResearch||pendingCalendarUpdateConfirmation?{intent:'none' as const,kind:null}:await latency.measure('action_intent',()=>classifyActionTurn(message,priorTurns,actionModel));
- const humanAction=intent.intent==='prepare'&&!(continuation?.kind==='clarification'&&isActionDetailAnswer(message))&&(requestsSupportedAction(message)||continuation?.kind!=='clarification');
+ const dispatchIntent=dispatch?.tool==='prepare_external_action'?{intent:'prepare' as const,kind:(dispatch.arguments.kind==='email'||dispatch.arguments.kind==='calendar'||dispatch.arguments.kind==='task'||dispatch.arguments.kind==='notion'?dispatch.arguments.kind:null)}:dispatch?.tool==='check_action_status'?{intent:'status' as const,kind:null}:dispatch?.tool==='cancel_action'?{intent:'cancel' as const,kind:null}:null;
+ const intent=dispatch?(dispatchIntent||{intent:'none' as const,kind:null}):knownReadOnly||bookingPlan||pendingDraftResearch||pendingCalendarUpdateConfirmation?{intent:'none' as const,kind:null}:await latency.measure('action_intent',()=>classifyActionTurn(requestText,priorTurns,actionModel));
+ const humanAction=intent.intent==='prepare'&&!(continuation?.kind==='clarification'&&isActionDetailAnswer(requestText))&&(dispatch?dispatch.tool==='prepare_external_action':(requestsSupportedAction(requestText)||continuation?.kind!=='clarification'));
  const activeContinuation=humanAction?null:continuation;
  const actionAnchor=humanAction?message:activeContinuation?.request;
  // Novel nontrivial workflows enter the adaptive path once and never also run the legacy synthesis/action path.
@@ -277,6 +286,33 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const actionGuards=actions.map(action=>({id:action.id,revision:action.revision,status:action.status}));
   return await saveDeterministicAnswer({reply,completion,details:{...(continuationIntent?{actionIntent:continuationIntent}:{}),actionGuards},reason:route.reason,...lineage,actionIds,conflict:'This conversation changed. Reload it before continuing.'});
  };
+ // A model-selected booking tool can fill the one missing field on an anchored
+ // calendar request directly. Use the persisted action as the source of truth;
+ // the router’s request string is only this turn’s new detail and may not repeat
+ // the title. This also avoids a second synthesis call for a simple time answer.
+ if(dispatch?.tool==='prepare_calendar_booking'&&activeContinuation?.kind==='clarification'&&activeContinuation.pendingCalendarAction){
+  const routedEnd=typeof dispatch.arguments.endTime==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(dispatch.arguments.endTime)?dispatch.arguments.endTime:null;
+  const endAnswer=routedEnd?`until ${routedEnd}`:message;
+  const proposal=completePendingCalendarEndTime(activeContinuation.pendingCalendarAction,endAnswer);
+  if(!proposal.payload){
+   const pendingIntent=actionIntentFor(activeContinuation.request,'needs_input',undefined,activeContinuation.sourceTurn.id,proposal.pendingCalendarAction||activeContinuation.pendingCalendarAction);
+   const reply=withoutRenderedTerminalPeriod({summary:proposal.clarification||'What time should it end?',sections:[],sources:[],followUp:null});
+   const completion={status:'needs_input' as const,checks:[{id:'calendar_end_time',status:'missing' as const,detail:'The model selected the calendar booking tool, but a valid end time is still needed.'}],limitations:['No Calendar change has been made.']};
+   const route={tier:'fast' as const,model:operationModel,web:false,reason:'model_selected_calendar_followup',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+   const saved=await chats.append(owner,conversation.id,message,reply,{actionIntent:pendingIntent,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
+   if(!saved)throw new HttpError(409,'This conversation changed. Reload it before continuing.');
+   completed=true;
+   return {reply,...saved,actionIds:[],model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+  }
+  const normalized=normalizeAction(proposal.payload);
+  const generation=await ownerActions().cancelledGeneration(owner,conversation.id,normalized);
+  const payloadHash=await actionHash(normalized);
+  const failures=(await Promise.all(recentActions.filter(action=>action.status==='failed').map(async action=>await actionHash(normalizeAction(action.payload))===payloadHash))).filter(Boolean).length;
+  const idempotencyKey=options.turn?await turnActionKey(options.turn):`chat-action:${payloadHash}:${generation}:${failures}`;
+  const action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:[],memoryRevisions:[],wikiRevisions:[],idempotencyKey,turn:options.turn,contextMessageRefs:activeContinuation.sourceTurn.id?[{id:activeContinuation.sourceTurn.id,conversationId:conversation.id}]:[]});
+  const draftedIntent=actionIntentFor(activeContinuation.request,'drafted',action.id,activeContinuation.sourceTurn.id);
+  return await saveControlReply(action.status==='draft'?{summary:'Draft’s ready. Have a look, then tap Approve & run when you’re good.',sections:[],sources:[],followUp:null}:actionStatusReply(action),[action],draftedIntent);
+ }
  if(activeContinuation?.kind==='calendar_update_location_confirmation'&&activeContinuation.pendingCalendarUpdateLocation){
   const pending=activeContinuation.pendingCalendarUpdateLocation;
   const action=recentActions.find(item=>item.id===pending.actionId&&item.conversationId===conversation.id);
@@ -290,11 +326,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  }
  // Existing-event edits are resolved from a fresh, bounded primary-calendar read.
  // This path only stores an approval-gated draft; it never performs the PATCH.
- if(sourceIds===undefined&&attachments.length===0&&isCalendarUpdateRequest(message)){
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_update_review',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
+ if(sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_external_action')&&isCalendarUpdateRequest(requestText)){
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_update_review',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
   let guard:GoogleConnectionGuard|undefined;
   let prepared:Awaited<ReturnType<typeof prepareCalendarUpdate>>;
-  try{prepared=await latency.measure('document_retrieval',()=>prepareCalendarUpdate(owner,message,{onConnectionGuard:value=>{guard=value;}}));}
+  try{prepared=await latency.measure('document_retrieval',()=>prepareCalendarUpdate(owner,requestText,{onConnectionGuard:value=>{guard=value;}}));}
   catch{prepared={payload:null,clarification:'I couldn’t verify that calendar event just now. Nothing was changed, try again in a bit'};}
   const reply:AssistantReply={summary:'',sections:[],sources:[],followUp:null};
   let actionIds:string[]=[];let completion:{status:'approval_required'|'needs_input'|'incomplete';checks:{id:string;status:'missing';detail:string}[];limitations:string[]};
@@ -315,7 +351,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  if(availabilityClarification&&intent.intent==='none'){
   // One stated detail is unusable (impossible date, am/pm): ask, with no calendar or model call.
   const reply=withoutRenderedTerminalPeriod({summary:availabilityClarification.clarification,sections:[],sources:[],followUp:null});
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_availability_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_availability_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const completion={status:'needs_input' as const,checks:[{id:'calendar_availability_read',status:'missing' as const,detail:'The requested date or time needs clarification before the calendar is read.'}],limitations:[availabilityClarification.clarification]};
   // The pending parameters and original request are saved so a one-word answer completes them.
   return await saveDeterministicAnswer({reply,completion,details:{availability:availabilityClarification.pending},reason:route.reason,sourceRevisions:[],conflict:'This conversation changed. Reload it before continuing.'});
@@ -328,7 +364,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const calendarIds=['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')];
   let connectionGuard:GoogleConnectionGuard|undefined;
   const answer=await latency.measure('document_retrieval',()=>answerAvailability(owner,availability,{calendarIds,onConnectionGuard:guard=>{connectionGuard=guard;}}));
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_availability',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_availability',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
   // The fenced append re-checks the turn, forget tombstones and the same Google
   // connection identity the read used, in one statement.
   // Lineage: the calendar sources whose IDs were read (exact revisions, so a refresh or
@@ -343,7 +379,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
 
  if(calendarAgendaClarification&&intent.intent==='none'){
   const reply=withoutRenderedTerminalPeriod({summary:calendarAgendaClarification.clarification,sections:[],sources:[],followUp:null});
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_agenda_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_agenda_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const completion={status:'needs_input' as const,checks:[{id:'calendar_events_read',status:'missing' as const,detail:'A specific date is needed before reading the calendar.'}],limitations:[calendarAgendaClarification.clarification]};
   return await saveDeterministicAnswer({reply,completion,details:{calendarAgenda:calendarAgendaClarification.pending},reason:route.reason,sourceRevisions:[],conflict:'This conversation changed. Reload it before continuing.'});
  }
@@ -388,7 +424,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
 
  if(bookingPlan){
   reportStage(options.onStage,enteredStages,'gather_context');
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'calendar_booking_handoff',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_booking_handoff',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
   const bookingAnchor=bookingPlan.kind==='draft'?bookingPlan.request:bookingPlan.kind==='clarify'?bookingPlan.pending.request:message;
   const lineageId=bookingPlan.kind==='draft'?bookingPlan.availabilityMessageId:bookingPlan.kind==='clarify'?bookingPlan.pending.availabilityMessageId:null;
   // The availability answer this booking relies on is lineage: forgetting it blocks the draft and the reply.
@@ -467,7 +503,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const hasEventbriteLink=/https?:\/\/(?:www\.)?eventbrite\.(?:co\.uk|com)\//i.test(linkedRequest);
  const deterministicCalendar=(sourceIds===undefined&&attachments.length===0&&isCalendarFlow&&(hasEventbriteLink||activeContinuation?.kind==='status'||activeContinuation?.kind==='check'&&!!activeContinuation.actionId));
  if(deterministicCalendar){
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:'verified_calendar_workflow',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:'verified_calendar_workflow',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
   reportStage(options.onStage,enteredStages,'gather_context');
   const sourceRefs=[...new Map((activeContinuation?.sourceTurn.sourceRevisions||[]).map(ref=>[ref.id,ref])).values()];
   const [sourceRows,memoryRows,wikiRows]=await Promise.all([Promise.all(sourceRefs.map(ref=>get(owner,'source',ref.id))),Promise.all((activeContinuation?.sourceTurn.memoryIds||[]).map(id=>get(owner,'memory',id))),Promise.all((activeContinuation?.sourceTurn.wikiIds||[]).map(id=>get(owner,'wiki-page',id)))]);
@@ -580,8 +616,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
  }
  if(!runtime().OPENAI_API_KEY)throw new HttpError(503,'The OpenAI connection needs an API key.');
- const retrieveKnowledge=shouldRetrieveKnowledge(message,{sourceIds,hasAttachments:attachments.length>0});
- const directRequest=sourceIds===undefined&&!attachments.length?directSourceRequest(message):null;
+ const retrieveKnowledge=dispatch?dispatch.tool==='search_personal_sources'||sourceIds!==undefined||attachments.length>0:shouldRetrieveKnowledge(message,{sourceIds,hasAttachments:attachments.length>0});
+ const directRequest=sourceIds===undefined&&!attachments.length?(dispatch?dispatch.tool==='search_personal_sources'?directSourceRequest(requestText):null:directSourceRequest(message)):null;
+ const selectedPersonalProviders=dispatch?.tool==='search_personal_sources'&&Array.isArray(dispatch.arguments.providers)?new Set((dispatch.arguments.providers as unknown[]).filter((provider):provider is string=>['gmail','drive','notion','github','memory','wiki'].includes(String(provider)))):null;
+ if(directRequest&&selectedPersonalProviders)selectedPersonalProviders.add(directRequest.provider);
+ const providerSelected=(provider:string)=>sourceIds!==undefined||selectedPersonalProviders===null||selectedPersonalProviders.has(provider);
  reportStage(options.onStage,enteredStages,'gather_context');
  const [rawMemories,sources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([retrieveKnowledge&&!directRequest?list(owner,'memory',200):Promise.resolve([]),retrieveKnowledge?loadChatSources(owner):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),retrieveKnowledge?list(owner,'wiki-page',50):Promise.resolve([]),retrieveKnowledge&&message.trim()?chats.search(owner,message.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));
  // Machine-flagged synthetic QA records never enter normal recall (legacy records without the flag are unaffected).
@@ -624,9 +663,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Every memory this answer may rely on (ranked prompt memories and history references), at its original revision.
  const validatedMemories=[...new Map([...allMemories,...referencedMemories].map(memory=>[memory.id,memory])).values()];
  const eligibleTurnIds=new Set(scoped.history.map(m=>m.id));
- const taskPlan=resolveTaskPlan({latestUserMessage:message,recentTurns:(retrieveKnowledge&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)&&eligibleTurnIds.has(m.id)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds,gmailMessageIds:m.gmailMessageIds}))});
- const retrievalQuestion=sourceIds===undefined&&taskPlan.sourceStrategy.mode==='requery'&&taskPlan.inheritedContext?'Search my Gmail for this active topic: '+taskPlan.sourceStrategy.queryTerms.join(' ')+'. Current request: '+message:message;
- const mailboxOnly=sourceIds===undefined&&(/\b(?:gmail|e-?mails?|inbox|mailbox)\b/i.test(message)||taskPlan.sourceStrategy.providers.includes('gmail'))&&!/\b(?:remember|memories|preferences|my preference|about me)\b/i.test(message)&&!/\b(?:from|using|check|search|and|with|compare)\s+(?:my\s+|the\s+)?(?:notion|(?:google\s+)?drive|obsidian|calendar|github|wiki)\b/i.test(message);
+ const taskPlan=resolveTaskPlan({latestUserMessage:requestText,recentTurns:(retrieveKnowledge&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)&&eligibleTurnIds.has(m.id)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds,gmailMessageIds:m.gmailMessageIds}))});
+ const retrievalQuestion=sourceIds===undefined&&taskPlan.sourceStrategy.mode==='requery'&&taskPlan.inheritedContext?'Search my Gmail for this active topic: '+taskPlan.sourceStrategy.queryTerms.join(' ')+'. Current request: '+requestText:requestText;
+ const legacyMailboxOnly=(/\b(?:gmail|e-?mails?|inbox|mailbox)\b/i.test(message)||taskPlan.sourceStrategy.providers.includes('gmail'))&&!/\b(?:remember|memories|preferences|my preference|about me)\b/i.test(message)&&!/\b(?:from|using|check|search|and|with|compare)\s+(?:my\s+|the\s+)?(?:notion|(?:google\s+)?drive|obsidian|calendar|github|wiki)\b/i.test(message);
+ const mailboxOnly=sourceIds===undefined&&(dispatch?selectedPersonalProviders?.size===1&&selectedPersonalProviders.has('gmail'):legacyMailboxOnly);
  const memories=mailboxOnly?[]:scoped.memories;const wiki=mailboxOnly?[]:scoped.wiki;
  const allowedHistory=new Set(scoped.history.filter(m=>sourceIds===undefined||!m.attachments?.length).map(m=>m.id));
  const history=mailboxOnly?[]:(thread?.messages||[]).filter(m=>allowedHistory.has(m.id));
@@ -635,7 +675,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const previousSessions=mailboxOnly?[]:prior.matches.filter(m=>allowedHistory.has(m.message.id)).map(m=>({...m,adjacent:m.adjacent&&allowedHistory.has(m.adjacent.message.id)?m.adjacent:undefined}));
  const namedRequest=directRequest?.artifactName&&directRequest.provider!=='gmail'?{provider:directRequest.provider,artifactName:directRequest.artifactName}:null;
  let namedStatus:'resolved'|'missing'|'ambiguous'|'bounded'|null=null;
- const [documents,gmailSearch]=await Promise.all([latency.measure('document_retrieval',async()=>{if(!retrieveKnowledge||mailboxOnly)return [];if(namedRequest){const named=await loadNamedSourceDocuments(owner,scoped.sources,namedRequest);namedStatus=named.status;return named.documents;}return loadSourceDocuments(owner,scoped.sources,retrievalQuestion);}),latency.measure('gmail_retrieval',()=>directRequest&&directRequest.provider!=='gmail'?Promise.resolve<GmailHistorySearch>({status:'skipped',documents:[],coverage:'This standalone question explicitly requests a different source provider.'}):searchGmailHistory(owner,retrievalQuestion,scoped.sources,{sourceIds,messageIds:taskPlan.sourceStrategy.messageAnchorIds.length?taskPlan.sourceStrategy.messageAnchorIds:undefined,excludeTerms:taskPlan.corrections,onTiming:latency.add}))]);
+ const [documents,gmailSearch]=await Promise.all([latency.measure('document_retrieval',async()=>{if(!retrieveKnowledge||mailboxOnly)return [];if(namedRequest){const named=await loadNamedSourceDocuments(owner,scoped.sources,namedRequest);namedStatus=named.status;return named.documents;}return loadSourceDocuments(owner,scoped.sources,retrievalQuestion);}),latency.measure('gmail_retrieval',()=>!providerSelected('gmail')||directRequest&&directRequest.provider!=='gmail'?Promise.resolve<GmailHistorySearch>({status:'skipped',documents:[],coverage:'Gmail was not selected for this tool call.'}):searchGmailHistory(owner,retrievalQuestion,scoped.sources,{sourceIds,messageIds:taskPlan.sourceStrategy.messageAnchorIds.length?taskPlan.sourceStrategy.messageAnchorIds:undefined,excludeTerms:taskPlan.corrections,onTiming:latency.add}))]);
  // A missing named file may sit beyond the bounded saved import. Resolve it
  // live within existing Drive selections, never across explicit source scopes.
  const liveDrive:LiveDriveResult=sourceIds===undefined&&namedRequest?.provider==='drive'&&namedStatus==='missing'
@@ -654,10 +694,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const parent=scoped.sources.find(source=>source.id===document.sourceId);
   return document.partial===true||parent?.partial===true||parent?.indexTruncated===true;
  }).map(document=>document.sourceId))].slice(0,3);
- const notionSectionTitle=directRequest?.provider==='notion'||/\bnotion\b/i.test(message)?requestedNotionSectionTitle(message):null;
+ const notionSectionTitle=directRequest?.provider==='notion'||/\bnotion\b/i.test(requestText)?requestedNotionSectionTitle(requestText):null;
  const notionSectionSourceIds=notionSectionTitle?[...new Set(candidates.filter(document=>document.provider==='notion'&&notionSectionTextMatches(`${document.title||''}\n${document.content||''}`,notionSectionTitle)).map(document=>document.sourceId))]:[];
  const explicitNotionNeedsLive=directRequest?.provider==='notion'&&!!directRequest.artifactName&&(!!notionSectionTitle||namedStatus!=='resolved'||partialNotionSourceIds.length>0);
- const explicitlyRequestsNotion=directRequest?.provider==='notion'||/\bnotion\b/i.test(message);
+ const explicitlyRequestsNotion=directRequest?.provider==='notion'||/\bnotion\b/i.test(requestText);
  const liveNotionRequest=explicitNotionNeedsLive?{artifactName:directRequest!.artifactName!,...(notionSectionTitle?{sectionTitle:notionSectionTitle}:{})}:notionSectionTitle&&notionSectionSourceIds.length?{sourceIds:notionSectionSourceIds,sectionTitle:notionSectionTitle}:notionSectionTitle&&partialNotionSourceIds.length===1?{sourceIds:partialNotionSourceIds,sectionTitle:notionSectionTitle}:partialNotionSourceIds.length&&(!(pendingCalendarResearch||pendingCalendarDraft)||explicitlyRequestsNotion)?{sourceIds:partialNotionSourceIds}:null;
  const liveNotion:LiveNotionResult=liveNotionRequest
   ?await latency.measure('document_retrieval',()=>readLiveNotionPage(owner,liveNotionRequest,scoped.sources))
@@ -671,9 +711,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const context=buildKnowledgeContext(ranked,retrievalQuestion,namedRequest?60_000:CHAT_CONTEXT_LIMITS.sources.maxCharsPerRecord).map(({record:s,content})=>{const parent=scoped.sources.find(x=>x.id===s.sourceId)!;const live=parent.provider==='gmail'&&gmailSearch.documents.some(d=>d.id===s.id);const drive=liveDrive.documents.some(d=>d.id===s.id);const notion=liveNotion.documents.some(d=>d.id===s.id);return {id:s.id,sourceId:parent.id,title:s.title,url:sourceCitationUrl({...s,id:parent.id},runtime().SITE_ORIGIN),capturedAt:new Date(s.capturedAt||parent.syncedAt||parent.createdAt||parent.updatedAt).toISOString(),freshness:drive?'retrieved live from Google Drive':notion?'retrieved live from Notion':live?'retrieved live from Gmail':parent.status==='stale'?'saved capture; latest refresh failed':'saved capture; not fetched live for this request',partial:!!(s.partial||(!drive&&!notion&&(parent.indexTruncated||parent.partial)))||content.length<String(s.content||'').length,content};});
  const memoryContext=buildKnowledgeContext(rankedMemories,message,CHAT_CONTEXT_LIMITS.memories.maxCharsPerRecord);
  const wikiContext=buildKnowledgeContext(rankedWiki,message,CHAT_CONTEXT_LIMITS.wiki.maxCharsPerRecord);
- const linkedResearchRequested=sourceIds===undefined&&options.allowAutoWeb!==false&&wantsLinkedResearch(message)&&taskPlan.sourceStrategy.providers.includes('gmail');
+ const linkedResearchRequested=sourceIds===undefined&&options.allowAutoWeb!==false&&(!dispatch||dispatch.tool==='search_personal_sources')&&wantsLinkedResearch(requestText)&&taskPlan.sourceStrategy.providers.includes('gmail');
  const route=selectRoute(message,sourceIds!==undefined?false:web,options.escalate===true,linkedResearchRequested);
- if((pendingCalendarDraft||pendingCalendarResearch)&&sourceIds===undefined&&options.allowAutoWeb!==false)route.web=true;
+ if(dispatch)route.web=dispatch.tool==='search_public_web';
+ if(!dispatch&&(pendingCalendarDraft||pendingCalendarResearch)&&sourceIds===undefined&&options.allowAutoWeb!==false)route.web=true;
  if(sourceIds!==undefined||options.allowAutoWeb===false)route.web=false;
  if(directRequest?.provider==='drive')route.web=false;
  // Personal mailbox questions never go to a public web-search provider.
@@ -759,12 +800,12 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   ?activeContinuation.locationBranchName
    ?`Find the exact restaurant branch ${JSON.stringify(activeContinuation.locationBranchName)}${activeContinuation.locationArea?` in ${activeContinuation.locationArea}`:''}. Return its full address and a source URL that verifies this exact branch. If you cannot verify it, say so.`
    :`Find ${pendingCalendarResearch.restaurantSearchTerm||parseRestaurantSearchTerm(activeContinuation.request.split(/\r?\n/).reverse().find(line=>/\b(?:restaurant|venue|location|address|branch)\b/i.test(line))||message)||'a restaurant'}${activeContinuation.locationArea||pendingCalendarResearch.locationSearchArea?` in ${activeContinuation.locationArea||pendingCalendarResearch.locationSearchArea}`:''}. Return an exact likely branch, full address and a source URL that verifies it. If you cannot verify one, say so.`
-  :message;
+  :requestText;
  const publicResearchQuestion=pendingCalendarDraft&&pendingCalendarReview&&activeContinuation?.kind==='research'
   ?`Find public restaurants whose proper business name matches ${JSON.stringify(pendingCalendarReview.proposedLocation||message)}; treat it as a name, not a cuisine or restaurant type. Do not assume a city. Return only exact-name matches with exact addresses and official source URLs. If one likely match exists, label it as likely and ask whether the user means that one. Do not include restaurants that only serve this cuisine or claim to see the user's screen.`
   :pendingCalendarResearch&&activeContinuation?.kind==='research'
    ?pendingCalendarLookupQuestion
-   :message;
+   :requestText;
  try{if(route.web){reportStage(options.onStage,enteredStages,'public_research');webEvidence=await latency.measure('public_research',()=>researchWeb(publicResearchQuestion));}}catch(error){await recordFailure('public_research_failed');throw error;}
  if(publicDiscoveryUsed){route.web=true;route.maxToolCalls=3;route.reason+='; public_resource_discovery';}
  const evidenceAssessment=configurationEvidence(taskPlan.topic.join(' ')+' '+message,linkedEvidence?.pages||[]);
@@ -802,7 +843,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  let result:Data;
  try{result=await response.json() as Data;}catch{latency.add('synthesis',performance.now()-synthesisStart);await recordFailure('private_synthesis_invalid_response');throw new HttpError(502,'The model returned an unreadable response. Please try again.');}
  latency.add('synthesis',performance.now()-synthesisStart);
- tokenCounters=modelUsageCounters(result.usage);
+ tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(result.usage));
  tierCounters=modelServiceTierCounters(serviceTier.service_tier==='fast',result);
  if(!response.ok){await recordFailure('private_synthesis_http_'+response.status);console.error('OpenAI request failed',response.status,result.error?.code);throw new HttpError(response.status===429?429:502,response.status===429?'OpenAI is at its usage limit. Check API credits or try again shortly.':'The model could not answer. Please try again.');}
  const output=(result.output||[]) as Data[];
