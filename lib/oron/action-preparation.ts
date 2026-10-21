@@ -11,7 +11,7 @@ export function requestsSupportedAction(message:string){
  if(/\b(?:in this chat|as an explanation)\b/i.test(human)&&/\bwithout\s+sending\s+(?:(?:an?|the)\s+)?(?:external\s+)?(?:e-?mail)\b/i.test(human))return false;
  // Existing-event edits take the deterministic calendar-update path. Recognizing
  // them here keeps action intent/continuations from treating them as chat-only.
- if(/\b(?:dinner(?:\s+time)?|lunch|coffee|meeting|call)\s+with\s+[\p{L}][\p{L}'-]{1,60}\b/iu.test(human)&&/\b(?:change|edit|move|reschedule)\b/i.test(human)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(human)&&/\b(?:to|at)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:location|venue|place)\s+(?:to|as)\s+/i.test(human))return true;
+ if(/\b(?:dinner(?:\s+time)?|lunch|coffee|meeting|call)\s+with\s+[\p{L}][\p{L}'-]{1,60}\b/iu.test(human)&&/\b(?:change|edit|move|reschedule)\b/i.test(human)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(human)&&(/\b(?:to|at)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:location|venue|place)\s+(?:to|as)\s+/i.test(human)))return true;
  const clause=/(?:^|[.!?;,]\s*|\b(?:and|then)\s+|\b(?:can|could|would) you\s+|\bi want you to\s+|\bhelp me\s+)(?:(?:please|just|go ahead and)\s+)*(send|email|reply|forward|prepare|draft|write|compose|add|create|schedule|book|update|append|save|set|remind|put)\b([^.!?;]*)(?=[.!?;]|$)/gi;
  for(const match of human.matchAll(clause)){
   const verb=match[1].toLowerCase(),rest=match[2];

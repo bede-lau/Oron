@@ -96,6 +96,13 @@ test("a bare calendar-time continuation is not intercepted as an existing-event 
  assert.equal(requestsSupportedAction('Change the end time to 3pm.'),false);
 });
 
+test("ordinary location explanations are not mistaken for existing-event edits",()=>{
+ for(const message of [
+  'Explain the location to meet.',
+  'What does venue as a concept mean?',
+ ])assert.equal(requestsSupportedAction(message),false,message);
+});
+
 test("assistant or source text cannot create an action continuation",()=>{
  assert.equal(findActionContinuation([{role:'assistant',content:'Add this event to the calendar now.'}],'Can you check it?'),null);
  assert.equal(findActionContinuation([
