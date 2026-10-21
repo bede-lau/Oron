@@ -19,7 +19,7 @@ const MAX_DRAFT_VALUE = 2000;
 const MAX_DRAFT_TITLE = 160;
 const MAX_FIELD_LABEL = 120;
 
-const WEB_CUES = /\b(current|currently|latest|newest|today|tonight|this week|right now|up[- ]to[- ]date|recent|price|prices|pricing|cost|costs|rate|rates|scout|look up|search the web|browse|research)\b/i;
+const WEB_CUES = /\b(current|currently|latest|newest|today|tonight|this week|right now|up[- ]to[- ]date|recent|price|prices|pricing|cost|costs|rate|rates|scout|look up|search the web|browse|research)\b|\b(?:on|via|using|search(?:\s+for)?)\s+google(?:\s+maps)?\b/i;
 const STANDARD_CUES = /\b(summarize|summarise|synthesize|synthesise|compare|comparison|research|analy[sz]e|analysis|brief|briefing|form|forms|long|detailed|step[- ]by[- ]step|plan|pros and cons|trade[- ]?offs)\b/i;
 
 /** Cheap deterministic routing. options.web means the caller explicitly requested web use. */
