@@ -602,7 +602,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
  }
  const publicResearchQuestion=pendingCalendarDraft&&activeContinuation?.kind==='research'&&pendingCalendarDraft.payload.kind==='calendar-update'
-  ?`Find public restaurant businesses and official addresses matching ${JSON.stringify(pendingCalendarDraft.payload.location)}. The user has a pending calendar update and wants to confirm which restaurant this name refers to. No city is specified, so show plausible matches and their exact locations, prefer official sources, and do not claim to see the user's screen.`
+  ?`Find public restaurants whose proper business name matches ${JSON.stringify(pendingCalendarDraft.payload.location)}; treat it as a name, not a cuisine or restaurant type. Do not assume a city. Return only exact-name matches with exact addresses and official source URLs. If one likely match exists, label it as likely and ask whether the user means that one. Do not include restaurants that only serve this cuisine or claim to see the user's screen.`
   :message;
  try{if(route.web){reportStage(options.onStage,enteredStages,'public_research');webEvidence=await latency.measure('public_research',()=>researchWeb(publicResearchQuestion));}}catch(error){await recordFailure('public_research_failed');throw error;}
  if(publicDiscoveryUsed){route.web=true;route.maxToolCalls=3;route.reason+='; public_resource_discovery';}
