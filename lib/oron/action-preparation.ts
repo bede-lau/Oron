@@ -87,10 +87,12 @@ export function parseExplicitCalendarStart(message:string,now=new Date().toISOSt
  * quoted-title Calendar draft with one explicit date, start time and duration.
  */
 export function parseRestaurantCalendarDraft(message:string,now=new Date().toISOString()):PendingCalendarAction|null{
- if(!requestsSupportedAction(message)||! /\b(?:find|look\s+for|search\s+for)\b[\s\S]{0,180}\b(?:restaurant|yakiniku|sushi|ramen|izakaya|steakhouse|cafe|café)\b/i.test(message))return null;
+ const restaurantClause=message.split(/\bthen\b/i,1)[0]||message;
+ if(!requestsSupportedAction(message)||! /\b(?:find|look\s+(?:for|up)|lookup|search\s+for)\b[\s\S]{0,180}/i.test(restaurantClause))return null;
  if(!/\b(?:make|create|prepare|draft)\b[\s\S]{0,120}\b(?:google\s+)?calendar\s+(?:draft|event|meeting|appointment)\b/i.test(message))return null;
  const title=quotedCalendarTitle(message);
  if(!title)return null;
+ if(!/\b(?:restaurant|yakiniku|sushi|ramen|izakaya|steakhouse|cafe|café|dinner|lunch|breakfast|brunch|coffee|reservation|dining)\b/i.test(`${restaurantClause} ${title}`))return null;
  const timeTokens=[...message.matchAll(/\b(?:midnight|noon|(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d)\b/gi)];
  const durations=[...message.matchAll(/\b(\d{1,3})\s*(minutes?|mins?|hours?|hrs?)\b/gi)];
  if(timeTokens.length!==1||durations.length!==1)return null;
@@ -111,10 +113,17 @@ export function parseRestaurantCalendarDraft(message:string,now=new Date().toISO
  const startMs=zonedTimeToUtc(date,time,'Europe/London'),local=localDateTime(startMs,'Europe/London');
  if(local.date!==date||local.time!==time||!Number.isFinite(startMs))return null;
  const start=new Date(startMs).toISOString();
- const restaurantClause=message.split(/\bthen\b/i,1)[0]||message;
+ const restaurantSearchTerm=parseRestaurantSearchTerm(restaurantClause);
  const areaMatch=restaurantClause.match(/\b(?:in|near|around)\s+([\p{L}\p{M}\d][\p{L}\p{M}\d\s,.'’\-]{0,60}?)(?=\s+\b(?:for|on|today|tonight|tomorrow|tmr)\b|[,;!?]|$)/iu);
  const locationSearchArea=areaMatch?.[1]?.trim().replace(/\s+/g,' ');
- return {calendarId:'primary',title,start,timeZone:'Europe/London',description:'',location:'',pendingEndTime:new Date(startMs+durationMs).toISOString(),...(locationSearchArea?{locationSearchArea}:{pendingLocationArea:true})};
+ return {calendarId:'primary',title,start,timeZone:'Europe/London',description:'',location:'',pendingEndTime:new Date(startMs+durationMs).toISOString(),...(restaurantSearchTerm?{restaurantSearchTerm}:{}),...(locationSearchArea?{locationSearchArea}:{pendingLocationArea:true})};
+}
+
+export function parseRestaurantSearchTerm(clause:string):string|null{
+ const request=clause.trim().replace(/^(?:(?:please|just)\s+)*(?:find|look\s+(?:for|up)|lookup|search\s+for)\s+/i,'').replace(/^(?:the\s+)?(?:location|address|branch)\s+of\s+/i,'');
+ const boundary=request.search(/\b(?:in|near|around)\s+|\bfor\s+(?:dinner|lunch|breakfast|brunch|coffee|a meal)\b|\bon\s+(?:today|tonight|tomorrow|tmr|\d|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\b(?:today|tonight|tomorrow|tmr)\b|\b(?:location|address|branch)\b|\bon\s+(?:google|the web|the internet)\b/i);
+ const phrase=(boundary<0?request:request.slice(0,boundary)).trim().replace(/^(?:a|an|the)\s+/i,'').replace(/[.,;:!?]+$/,'').replace(/\s+/g,' ');
+ return phrase?phrase.slice(0,80):null;
 }
 
 function parseExplicitCalendarDate(message:string,now:string):string|null{
@@ -327,7 +336,10 @@ function pendingCalendarAction(value:PreparedInput):PendingCalendarAction|undefi
 
 /** Merge a time-only clarification into the validated calendar details we saved. */
 export function completePendingCalendarEndTime(pending:PendingCalendarAction,answer:string):ActionPreparationResult{
- const saved=pendingCalendarAction({requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:pending?.calendarId??null,title:pending?.title??null,start:pending?.start??null,end:null,timeZone:pending?.timeZone??null,description:pending?.description??null,location:pending?.location??null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null});
+ const validated=pendingCalendarAction({requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:pending?.calendarId??null,title:pending?.title??null,start:pending?.start??null,end:null,timeZone:pending?.timeZone??null,description:pending?.description??null,location:pending?.location??null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null});
+ const area=typeof pending?.locationSearchArea==='string'?pending.locationSearchArea.trim().replace(/\s+/g,' ').slice(0,80):'';
+ const restaurantSearchTerm=typeof pending?.restaurantSearchTerm==='string'?pending.restaurantSearchTerm.trim().replace(/\s+/g,' ').slice(0,80):'';
+ const saved=validated?{...validated,...(area?{locationSearchArea:area}:{}),...(restaurantSearchTerm?{restaurantSearchTerm}:{}),...(pending.pendingLocationArea===true?{pendingLocationArea:true}:{}),...(pending.pendingLocationBranch===true?{pendingLocationBranch:true}:{})}:null;
  if(!saved)return {payload:null,clarification:'I lost the event details—send the date and time again, pls.'};
  const candidate=pending.locationCandidate&&validCalendarLocationCandidate(pending.locationCandidate)?pending.locationCandidate:undefined;
  const pendingEndTime=typeof pending.pendingEndTime==='string'&&Number.isFinite(Date.parse(pending.pendingEndTime))&&Date.parse(pending.pendingEndTime)>Date.parse(saved.start)?new Date(pending.pendingEndTime).toISOString():undefined;
@@ -358,6 +370,8 @@ export function completePendingCalendarEndTime(pending:PendingCalendarAction,ans
  if(candidate&&negative){
   const next=pendingWithoutLocationCandidate(saved);
   if(pendingEndTime)next.pendingEndTime=pendingEndTime;
+  if(next.locationSearchArea)next.pendingLocationBranch=true;
+  else next.pendingLocationArea=true;
   return {payload:null,clarification:'ok, which restaurant or branch should I look for?',pendingCalendarAction:next};
  }
  const resolution=calendarEndTimeFor(saved,answer);

@@ -27,7 +27,7 @@ import {ownerActions,actionCapabilities} from './actions';
 import type {ActionRecord,PendingCalendarAction} from './action-types';
 import {liveCapabilityReply,actionStatusReply} from './action-replies';
 import {actionHash,normalizeAction} from './actions-store';
-import {prepareActionProposal,completePendingCalendarEndTime,parseExplicitCalendarStart,parseRestaurantCalendarDraft,requestsSupportedAction,classifyActionTurn} from './action-preparation';
+import {prepareActionProposal,completePendingCalendarEndTime,parseExplicitCalendarStart,parseRestaurantCalendarDraft,parseRestaurantSearchTerm,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
 import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
@@ -37,7 +37,7 @@ import {readCalendarAgenda} from './calendar-agenda';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
-import {actionIntentFor,findActionContinuation,isActionDetailAnswer,isFreshCalendarScheduleRequest,isPendingActionResearchFollowup} from './action-continuation';
+import {actionIntentFor,findActionContinuation,isActionDetailAnswer,isFreshCalendarScheduleRequest} from './action-continuation';
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
 import {directSourceTitleKey,resolveDirectSourceEvidence} from './direct-source-identity';
 import {searchLiveDrive,assertLiveDriveConnection,liveDriveConnectionGuard,type LiveDriveResult} from './live-drive';
@@ -644,7 +644,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const pendingCalendarLookupQuestion=pendingCalendarResearch&&activeContinuation?.kind==='research'
   ?activeContinuation.locationBranchName
    ?`Find the exact restaurant branch ${JSON.stringify(activeContinuation.locationBranchName)}${activeContinuation.locationArea?` in ${activeContinuation.locationArea}`:''}. Return its full address and a source URL that verifies this exact branch. If you cannot verify it, say so.`
-   :`${activeContinuation.request.split(/\r?\n/).reverse().find(line=>isPendingActionResearchFollowup(line))||message}${activeContinuation.locationArea?` in ${activeContinuation.locationArea}`:''}`
+   :`Find ${pendingCalendarResearch.restaurantSearchTerm||parseRestaurantSearchTerm(activeContinuation.request.split(/\r?\n/).reverse().find(line=>/\b(?:restaurant|venue|location|address|branch)\b/i.test(line))||message)||'a restaurant'}${activeContinuation.locationArea||pendingCalendarResearch.locationSearchArea?` in ${activeContinuation.locationArea||pendingCalendarResearch.locationSearchArea}`:''}. Return an exact likely branch, full address and a source URL that verifies it. If you cannot verify one, say so.`
   :message;
  const publicResearchQuestion=pendingCalendarDraft&&pendingCalendarReview&&activeContinuation?.kind==='research'
   ?`Find public restaurants whose proper business name matches ${JSON.stringify(pendingCalendarReview.proposedLocation||message)}; treat it as a name, not a cuisine or restaurant type. Do not assume a city. Return only exact-name matches with exact addresses and official source URLs. If one likely match exists, label it as likely and ask whether the user means that one. Do not include restaurants that only serve this cuisine or claim to see the user's screen.`

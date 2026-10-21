@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseRestaurantCalendarDraft, prepareActionProposal, requestsSupportedAction } from "../lib/oron/action-preparation.ts";
+import { parseRestaurantCalendarDraft, parseRestaurantSearchTerm, prepareActionProposal, requestsSupportedAction } from "../lib/oron/action-preparation.ts";
 import { type ActionTurn, findActionContinuation, isFreshCalendarScheduleRequest, isPendingActionResearchFollowup } from "../lib/oron/action-continuation.ts";
 import { parseExplicitCalendarStart } from "../lib/oron/action-preparation.ts";
 
@@ -146,6 +146,21 @@ test('composite restaurant search keeps the explicitly requested calendar date, 
  assert.equal(parsed.title,'Oron live QA dinner');
  assert.equal(parsed.start,'2026-10-24T18:00:00.000Z');
  assert.equal(parsed.pendingEndTime,'2026-10-24T19:30:00.000Z');
+ assert.equal(parsed.restaurantSearchTerm,'Yakiniku restaurant');
+ assert.equal(parseRestaurantSearchTerm('Find Yakiniku Kappo restaurant in Manchester for dinner on Saturday 24 October'),'Yakiniku Kappo restaurant');
+ const lookedUp=parseRestaurantCalendarDraft('Look up the location of Yakiniku Kappo restaurant in London for dinner on Saturday 24 October, then make a Google Calendar draft titled "Dinner" for 7pm, 90 minutes.','2026-10-21T10:00:00.000Z');
+ assert.equal(lookedUp?.restaurantSearchTerm,'Yakiniku Kappo restaurant');
+ assert.equal(lookedUp?.locationSearchArea,'London');
+ assert.equal(lookedUp?.start,'2026-10-24T18:00:00.000Z');
+ assert.equal(lookedUp?.pendingEndTime,'2026-10-24T19:30:00.000Z');
+ assert.equal(parseRestaurantSearchTerm('Look up the location of Yakiniku Kappo restaurant in London'),'Yakiniku Kappo restaurant');
+ assert.equal(parseRestaurantSearchTerm('Look up the location of the restaurant'),'restaurant');
+ assert.equal(parseRestaurantSearchTerm('Lookup Yakiniku Kappo restaurant in London'),'Yakiniku Kappo restaurant');
+ const namedVenue=parseRestaurantCalendarDraft('Look up Benu in San Francisco, then make a Google Calendar draft titled "Dinner at Benu" for Saturday 24 October at 7pm, 90 minutes.','2026-10-21T10:00:00.000Z');
+ assert.equal(namedVenue?.restaurantSearchTerm,'Benu');
+ assert.equal(namedVenue?.locationSearchArea,'San Francisco');
+ assert.equal(namedVenue?.start,'2026-10-24T18:00:00.000Z');
+ assert.equal(namedVenue?.pendingEndTime,'2026-10-24T19:30:00.000Z');
  assert.equal(parsed.pendingLocationArea,true);
  const withArea=parseRestaurantCalendarDraft(request.replace('restaurant for dinner','restaurant in London for dinner'),'2026-10-21T10:00:00.000Z');
  assert.equal(withArea?.locationSearchArea,'London');
