@@ -193,16 +193,16 @@ test('a restaurant lookup requested from a pending calendar update uses web evid
  const calls:Data[]=[];globalThis.fetch=(async(url,init)=>{
   assert.equal(new URL(String(url)).hostname,'api.openai.com');const body=JSON.parse(String(init?.body));calls.push(body);
   if((body.tools as Data[]|undefined)?.some(tool=>tool.type==='web_search')){
-   assert.match(String(body.input),/Yakiniku/);assert.doesNotMatch(String(body.input),/Kassandra|Bede/);
-   return Response.json({output:[{type:'web_search_call',action:{sources:[{title:'Yakiniku Like official locations',url:'https://yakiniku-like.co.uk/contact-us/'}]}},{type:'message',content:[{type:'output_text',text:'Likely matches include Yakiniku Like Soho at 47 Greek Street and Kintan High Holborn at 34 High Holborn.',annotations:[{title:'Yakiniku Like official locations',url:'https://yakiniku-like.co.uk/contact-us/'}]}]}]});
+   assert.match(String(body.input),/Yakiniku/);assert.match(String(body.input),/proper business name/i);assert.doesNotMatch(String(body.input),/Kassandra|Bede/);
+   return Response.json({output:[{type:'web_search_call',action:{sources:[{title:'Yakiniku Like Soho | Official location',url:'https://yakiniku-like.co.uk/soho-london/'}]}},{type:'message',content:[{type:'output_text',text:'Yakiniku Like Soho is a likely match at 47 Greek St, London W1D 4EE. Is that the one you mean?',annotations:[{title:'Yakiniku Like Soho | Official location',url:'https://yakiniku-like.co.uk/soho-london/'}]}]}]});
   }
   assert.equal(isActionClassifier(body),false,'research detours skip action classification');
   assert.equal(body.tools,undefined,'research detours never invoke action preparation');
   const reference=JSON.parse(body.input[0].content);assert.equal(reference.pendingCalendarReview.status,'unapproved draft; unchanged');assert.equal(reference.pendingCalendarReview.proposedLocation,'Yakiniku');
-  return modelResponse({summary:'I found a couple of likely matches: Yakiniku Like Soho and Kintan High Holborn.',sections:[],sources:[{title:'Yakiniku Like official locations',url:'https://yakiniku-like.co.uk/contact-us/'}],followUp:'Which restaurant did you mean?'});
+  return modelResponse({summary:'Yakiniku Like Soho is a likely match at 47 Greek St, London W1D 4EE.',sections:[],sources:[{title:'Yakiniku Like Soho | Official location',url:'https://yakiniku-like.co.uk/soho-london/'}],followUp:'Is that the one you mean?'});
  }) as typeof fetch;
  const result=await ask('owner',followup,false,undefined,'current');
- assert.equal(result.route.web,true);assert.equal(result.reply.followUp,'Which restaurant did you mean?');assert.deepEqual(result.actionIds,['draft-1']);
+ assert.equal(result.route.web,true);assert.equal(result.reply.followUp,'Is that the one you mean?');assert.deepEqual(result.actionIds,['draft-1']);assert.deepEqual(result.reply.sources,[{title:'Yakiniku Like Soho | Official location',url:'https://yakiniku-like.co.uk/soho-london/'}]);
  assert.equal(result.completion.status,'needs_input');
  const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='draft-1'").get()?.data));assert.equal(action.payload.location,'Yakiniku');assert.equal(action.status,'draft');
  assert.equal(calls.length,2);
