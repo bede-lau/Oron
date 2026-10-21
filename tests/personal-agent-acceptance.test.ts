@@ -962,13 +962,12 @@ test('PA-36 a human time clarification resumes deterministic preparation from ne
  assert.equal(calls.filter(url=>url.includes('api.openai.com')).length,0);
 });
 
-test('PA-44 a quoted event request survives routing, asks only for its end time, and stays draft-only',async t=>{
+test('PA-44 a quoted event keeps its title and start through an end-time clarification without another planner call',async t=>{
  const {insert,sqlite,classifierCount}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  insert('conversation','conversation',{title:'Bede <> Maxx',messageCount:0});
  const request='Schedule event "Bede <> Maxx" for 11pm today';
  const calls:string[]=[];let plannerCalls=0;
  const partial={requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T23:00:00+01:00',end:null,timeZone:'Europe/London',description:null,location:null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null};
- const complete={...partial,end:'2026-10-22T00:00:00+01:00'};
  globalThis.fetch=(async(url,init)=>{
   const target=new URL(String(url));calls.push(target.href);
   if(target.hostname!=='api.openai.com')throw new Error('No external provider write should run during preparation: '+target.href);
@@ -976,8 +975,8 @@ test('PA-44 a quoted event request survives routing, asks only for its end time,
   if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action')){
    plannerCalls++;
    const input=JSON.stringify(body.input);
-   assert.match(input,/Bede <> Maxx/,'the original event title must stay attached to the follow-up');
-   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(plannerCalls>=3?complete:partial)}]});
+   assert.match(input,/Bede <> Maxx/,'the original event title must stay attached to the initial request');
+   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(partial)}]});
   }
   return model({...emptyReply,summary:'I can help with that.'});
  }) as typeof fetch;
@@ -987,15 +986,17 @@ test('PA-44 a quoted event request survives routing, asks only for its end time,
  assert.equal(first.completion.status,'needs_input');
  const savedClarification=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.equal(savedClarification.actionIntent.status,'needs_input');
+ assert.deepEqual(savedClarification.actionIntent.pendingCalendarAction,{calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
  assert.equal(classifierCount(),0,'an explicit schedule request must not be downgraded by generic classification');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
 
- const destination=await ask('owner','Google calendar',false,undefined,'conversation');
- assert.equal(destination.reply.summary,'What time should it end?');
- assert.equal(destination.completion.status,'needs_input');
- const savedDestination=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
- assert.equal(savedDestination.actionIntent.status,'needs_input');
- assert.equal(plannerCalls,2);
+ const invalidAnswer=await ask('owner','later',false,undefined,'conversation');
+ assert.equal(invalidAnswer.completion.status,'needs_input');
+ assert.match(invalidAnswer.reply.summary,/What time should it end/i);
+ const savedRetry=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+ assert.equal(savedRetry.actionIntent.pendingCalendarAction.title,'Bede <> Maxx');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ assert.equal(plannerCalls,1,'a missing-time follow-up is merged deterministically instead of asking the planner to reconstruct the event');
 
  const clarified=await ask('owner','12am',false,undefined,'conversation');
  assert.equal(clarified.completion.status,'approval_required');
@@ -1008,5 +1009,6 @@ test('PA-44 a quoted event request survives routing, asks only for its end time,
  assert.equal(draft.payload.title,'Bede <> Maxx');
  assert.equal(draft.payload.start,'2026-10-21T22:00:00.000Z');
  assert.equal(draft.payload.end,'2026-10-21T23:00:00.000Z');
+ assert.equal(plannerCalls,1);
  assert.equal(calls.some(url=>url.includes('googleapis.com/calendar')&&/POST|PATCH|DELETE/i.test(url)),false,'the test must not create or edit a Google Calendar event');
 });

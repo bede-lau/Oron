@@ -1,8 +1,9 @@
 import {requestsSupportedAction} from './action-preparation.ts';
+import type {PendingCalendarAction} from './action-types.ts';
 
 export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number};
-export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string};
-export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research';anchorMessageId?:string;actionId?:string;sourceTurn:ActionTurn};
+export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string;pendingCalendarAction?:PendingCalendarAction};
+export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research';anchorMessageId?:string;actionId?:string;pendingCalendarAction?:PendingCalendarAction;sourceTurn:ActionTurn};
 const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.content&&typeof turn.content==='object'&&'summary' in turn.content?String((turn.content as {summary:unknown}).summary):'';
 
 export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar|did it happen|was it done)\b/i.test(message)||/\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed)\b[\s\S]{0,80}\b(?:it|that|event|email|task|reminder|calendar)\b/i.test(message);}
@@ -94,6 +95,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  }
  const linkedHumanRequest=[request,...humanClarifications].join('\n');
  const marker=[...history.slice(anchor+1)].reverse().find(turn=>turn.role==='assistant'&&turn.actionIntent?.request)?.actionIntent;
+ const pendingCalendarAction=[...history.slice(anchor+1)].reverse().find(turn=>turn.role==='assistant'&&turn.actionIntent?.status==='needs_input'&&turn.actionIntent.pendingCalendarAction)?.actionIntent?.pendingCalendarAction;
  if(marker?.actionId)actionId=marker.actionId;
  const lastAssistant=[...history].reverse().find(turn=>turn.role==='assistant');
  if(isPendingActionResearchFollowup(current)&&actionId&&lastAssistant?.completion?.status==='approval_required'&&lastAssistant.actionIntent?.status==='drafted'){
@@ -102,11 +104,11 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  if(isActionStatusQuestion(current))return {request:linkedHumanRequest,kind:'status',...(actionId?{actionId}:{}),sourceTurn};
  if(isActionCheckFollowup(current))return {request:linkedHumanRequest,kind:'check',...(actionId?{actionId}:{}),sourceTurn};
  if(assistantNeedsInput(history,anchor+1,history.length)){
-  return isClarification(current,true)?{request:[linkedHumanRequest,current].join('\n'),kind:'clarification',...(actionId?{actionId}:{}),sourceTurn}:null;
+  return isClarification(current,true)?{request:[linkedHumanRequest,current].join('\n'),kind:'clarification',...(actionId?{actionId}:{}),...(pendingCalendarAction?{pendingCalendarAction}:{}),sourceTurn}:null;
  }
  return null;
 }
 
-export function actionIntentFor(request:string,status:ActionIntent['status'],actionId?:string,anchorMessageId?:string):ActionIntent{
- return {request:request.slice(0,12000),status,...(actionId?{actionId}:{}),...(anchorMessageId?{anchorMessageId}:{})};
+export function actionIntentFor(request:string,status:ActionIntent['status'],actionId?:string,anchorMessageId?:string,pendingCalendarAction?:PendingCalendarAction):ActionIntent{
+ return {request:request.slice(0,12000),status,...(actionId?{actionId}:{}),...(anchorMessageId?{anchorMessageId}:{}),...(status==='needs_input'&&pendingCalendarAction?{pendingCalendarAction}:{})};
 }

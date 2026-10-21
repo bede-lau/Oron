@@ -24,10 +24,10 @@ import {selectResearchLinks,selectPriorResearchLinks,readResearchResourceUrls,le
 import {assessTaskCompletion,bindVerifiedConfigurationCitation,requestsUnavailableAction} from './task-completion';
 import {lookupResearchReceiptLinks} from './research-receipts';
 import {ownerActions,actionCapabilities} from './actions';
-import type {ActionRecord} from './action-types';
+import type {ActionRecord,PendingCalendarAction} from './action-types';
 import {liveCapabilityReply,actionStatusReply} from './action-replies';
 import {actionHash,normalizeAction} from './actions-store';
-import {prepareActionProposal,requestsSupportedAction,classifyActionTurn} from './action-preparation';
+import {prepareActionProposal,completePendingCalendarEndTime,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
 import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
@@ -82,7 +82,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  if(options.turn&&options.turn.conversationId!==conversation.id)throw new HttpError(409,'This request belongs to a different conversation.');
  const earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,16));
  const priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
- const continuation=findActionContinuation(priorTurns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt})),message);
+ const continuation=findActionContinuation(priorTurns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;pendingCalendarAction?:PendingCalendarAction}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt})),message);
  // Read-only availability questions are answered deterministically from a fresh
  // calendar read, before any classifier or synthesis model call. Explicit source
  // scopes and uploads keep the ordinary path; follow-ups inherit the saved intent.
@@ -678,13 +678,17 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  let actionIds:string[]=pendingCalendarDraft?[pendingCalendarDraft.id]:[];
  let preparedAction:ActionRecord|undefined;
  let actionClarification:string|null=null;
+ let pendingCalendarAction:PendingCalendarAction|undefined;
  // A semantic read-only verdict overrides positive supported-action wording;
  // unsupported mutations still retain their separate unavailable-action check.
  let readOnlyActionCandidate=intent.intent==='none'&&requestsSupportedAction(message);
  const effectiveActionRequest=humanAction?message:activeContinuation?.kind==='clarification'?`Original human request: ${activeContinuation.request}\nCurrent human clarification: ${message}`:null;
  if(effectiveActionRequest){
   try{
-   const proposal=await prepareActionProposal(effectiveActionRequest,{sources:context,notionTargets:sources.filter(s=>s.provider==='notion'&&isSourceEligible(s)).map(s=>({title:s.title,pageId:s.pageId})),memories:memoryContext.map(x=>({title:x.record.title,content:x.content})),wiki:wikiContext.map(x=>({title:x.record.title,content:x.content}))},history.map(x=>({role:x.role,content:x.content})),actionModel,{capabilities:liveActionCapabilities,recentActions,explicitRequest:true});
+   const proposal=activeContinuation?.pendingCalendarAction
+    ?completePendingCalendarEndTime(activeContinuation.pendingCalendarAction,message)
+    :await prepareActionProposal(effectiveActionRequest,{sources:context,notionTargets:sources.filter(s=>s.provider==='notion'&&isSourceEligible(s)).map(s=>({title:s.title,pageId:s.pageId})),memories:memoryContext.map(x=>({title:x.record.title,content:x.content})),wiki:wikiContext.map(x=>({title:x.record.title,content:x.content}))},history.map(x=>({role:x.role,content:x.content})),actionModel,{capabilities:liveActionCapabilities,recentActions,explicitRequest:true});
+   pendingCalendarAction=proposal.pendingCalendarAction;
    if(proposal.payload){
     const normalized=normalizeAction(proposal.payload);
     const generation=await ownerActions().cancelledGeneration(owner,conversation.id,normalized);
@@ -716,7 +720,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const citedMessageIds=citedGmailMessageIds(reply);
  const gmailMessageIds=gmailSearch.documents.filter(d=>!citedMessageIds.length||citedMessageIds.includes(d.id.replace(/^gmail:/,''))).map(d=>d.id.replace(/^gmail:/,'')).slice(0,8);
  const researchResourceUrls=readResearchResourceUrls(linkedEvidence?.pages||[]);
- const continuationIntent=pendingCalendarDraft&&activeContinuation?.kind==='research'?actionIntentFor(activeContinuation.request,'needs_input',pendingCalendarDraft.id,activeContinuation.sourceTurn.id):actionIds.length?actionIntentFor(actionAnchor||message,'drafted',actionIds[0]):actionClarification?actionIntentFor(actionAnchor||message,'needs_input'):undefined;
+ const continuationIntent=pendingCalendarDraft&&activeContinuation?.kind==='research'?actionIntentFor(activeContinuation.request,'needs_input',pendingCalendarDraft.id,activeContinuation.sourceTurn.id):actionIds.length?actionIntentFor(actionAnchor||message,'drafted',actionIds[0]):actionClarification?actionIntentFor(actionAnchor||message,'needs_input',undefined,activeContinuation?.sourceTurn.id,pendingCalendarAction):undefined;
  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{actionIds,...(continuationIntent?{actionIntent:continuationIntent}:{}),model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),autoMemoryGuards,wikiIds,attachmentIds,unscopedContext,contextMessageRefs,taskCaptureId:taskCapture.id,completion,usage:result.usage||null,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)??liveDriveConnectionGuard(liveDrive)??liveNotionConnectionGuard(liveNotion),options.turn));
  if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
  const outcome=latency.measure('outcome',()=>outcomes.recordSystemOutcome(owner,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds:contextSourceIds,memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:sourceIds??null,sourceRevisions,result:'answered',completion,exploration,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:result.usage||null,inputChars:bounded.inputChars,attachmentBytes,attachmentIds,droppedContext:bounded.dropped,latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}).catch(()=>undefined)); // Forgotten context cannot recreate an outcome after a successful append.

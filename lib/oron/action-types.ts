@@ -2,6 +2,8 @@ export type EmailAction={kind:'email';to:string;subject:string;body:string};
 /** A booking drafted from a checked free interval: its current interval is re-read right before the write. */
 export type AvailabilityCheck={calendars:string[];start:number;end:number;checkedAt:number};
 export type CalendarAction={kind:'calendar';calendarId:string;title:string;start:string;end:string;timeZone:string;description:string;location:string;allDay?:boolean};
+/** Validated event details retained while the user supplies a missing end time. */
+export type PendingCalendarAction=Pick<CalendarAction,'calendarId'|'title'|'start'|'timeZone'|'description'|'location'>;
 /** A reviewed, conditional edit of one already-read timed Calendar event. */
 export type CalendarUpdateAction={kind:'calendar-update';calendarId:string;eventId:string;title:string;timeZone:string;start:string;end:string;location:string;previous:{start:string;end:string;location:string;etag:string;updated:string}};
 export type TaskAction={kind:'task';taskListId:string;title:string;notes:string;due:string|null};
