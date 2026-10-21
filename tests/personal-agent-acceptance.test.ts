@@ -965,6 +965,9 @@ test('PA-36 a human time clarification resumes deterministic preparation from ne
 test('PA-44 a quoted event keeps its title and start through an end-time clarification without another planner call',async t=>{
  const {insert,sqlite,classifierCount}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  insert('conversation','conversation',{title:'Bede <> Maxx',messageCount:0});
+ const staleRequest='Can you change my dinner time with Kassandra to 5:30pm and set its location to Yakiniku?';
+ insert('stale-user','message',{conversationId:'conversation',role:'user',content:staleRequest});
+ insert('stale-assistant','message',{conversationId:'conversation',role:'assistant',content:{summary:'I couldn’t pin that down. What should it say, and where should it go?'},completion:{status:'needs_input'},actionIntent:{request:staleRequest,status:'needs_input'}});
  const request='Schedule event "Bede <> Maxx" for 11pm today';
  const calls:string[]=[];let plannerCalls=0;
  const partial={requestedAction:true,kind:'calendar',clarification:null,to:null,subject:null,body:null,calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T23:00:00+01:00',end:null,timeZone:'Europe/London',description:null,location:null,allDay:false,taskListId:null,notes:null,due:null,pageId:null,text:null};
@@ -974,8 +977,9 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
   const body=JSON.parse(String(init?.body));
   if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='prepare_external_action')){
    plannerCalls++;
-   const input=JSON.stringify(body.input);
-   assert.match(input,/Bede <> Maxx/,'the original event title must stay attached to the initial request');
+   const input=JSON.parse(String(body.input[0].content));
+   assert.equal(input.currentHumanTurn,request,'the new schedule must be planned without attaching the stale clarification');
+   assert.deepEqual(input.recentHumanTurns,[],'a fresh explicit schedule must not inherit unrelated old calendar requests');
    return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(partial)}]});
   }
   return model({...emptyReply,summary:'I can help with that.'});
@@ -990,12 +994,14 @@ test('PA-44 a quoted event keeps its title and start through an end-time clarifi
  assert.equal(classifierCount(),0,'an explicit schedule request must not be downgraded by generic classification');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
 
- const invalidAnswer=await ask('owner','later',false,undefined,'conversation');
- assert.equal(invalidAnswer.completion.status,'needs_input');
- assert.match(invalidAnswer.reply.summary,/What time should it end/i);
- const savedRetry=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
- assert.equal(savedRetry.actionIntent.pendingCalendarAction.title,'Bede <> Maxx');
- assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ for(let attempt=0;attempt<8;attempt++){
+  const invalidAnswer=await ask('owner','later',false,undefined,'conversation');
+  assert.equal(invalidAnswer.completion.status,'needs_input');
+  assert.match(invalidAnswer.reply.summary,/What time should it end/i);
+  const savedRetry=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
+  assert.equal(savedRetry.actionIntent.pendingCalendarAction.title,'Bede <> Maxx');
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,0);
+ }
  assert.equal(plannerCalls,1,'a missing-time follow-up is merged deterministically instead of asking the planner to reconstruct the event');
 
  const clarified=await ask('owner','12am',false,undefined,'conversation');

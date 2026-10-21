@@ -13,6 +13,15 @@ export function isPendingActionResearchFollowup(message:string){
  const target=/\b(?:restaurant|venue|location|address|place|branch)\b/i.test(message);
  return lookup&&target&&/\b(?:calendar|dinner|lunch|coffee|meeting|event|restaurant|venue)\b/i.test(message);
 }
+/** A fully specified new schedule must not be swallowed by an older needs-input prompt. */
+export function isFreshCalendarScheduleRequest(message:string){
+ const value=message.trim();
+ const command=/^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:schedule|book|create|add)\b/i.test(value);
+ const target=/\b(?:calendar\s+)?(?:event|meeting|dinner|lunch|coffee|appointment)\b/i.test(value);
+ const time=/\b(?:(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d|noon|midnight)\b/i.test(value);
+ const date=/\b(?:today|tomorrow|tmr|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b|\b\d{4}-\d{2}-\d{2}\b/i.test(value);
+ return command&&target&&(time||date)&&requestsSupportedAction(value);
+}
 export function isActionCancellation(message:string){return /^(?:please\s+)?(?:cancel(?:\s+(?:it|that|the event|the draft|the request))?|never mind|nevermind|forget it|stop(?:\s+(?:it|that|the event|the draft))?|don't\s+(?:do|add|create|prepare|check)|do not\s+(?:do|add|create|prepare|check))\b/i.test(message.trim());}
 function isClearNewTopic(message:string){
  const value=message.trim();
@@ -51,7 +60,7 @@ function assistantNeedsInput(turns:ActionTurn[],from:number,to:number){
 export function findActionContinuation(turns:ActionTurn[],message:string):ActionContinuation|null{
  const history=turns.filter(turn=>turn.role==='user'||turn.role==='assistant');
  const current=message.trim();
- if(!current||isActionCancellation(current)||isClearNewTopic(current))return null;
+ if(!current||isActionCancellation(current)||isClearNewTopic(current)||isFreshCalendarScheduleRequest(current))return null;
  let anchor=-1;
  for(let i=history.length-1;i>=0;i--){
   const turn=history[i];

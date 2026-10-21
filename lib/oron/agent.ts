@@ -37,7 +37,7 @@ import {readCalendarAgenda} from './calendar-agenda';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
-import {actionIntentFor,findActionContinuation,isActionDetailAnswer} from './action-continuation';
+import {actionIntentFor,findActionContinuation,isActionDetailAnswer,isFreshCalendarScheduleRequest} from './action-continuation';
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
 import {directSourceTitleKey,resolveDirectSourceEvidence} from './direct-source-identity';
 import {searchLiveDrive,assertLiveDriveConnection,liveDriveConnectionGuard,type LiveDriveResult} from './live-drive';
@@ -80,7 +80,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const conversation=await latency.measure('conversation',()=>conversationId?chats.get(owner,conversationId):chats.defaultConversation(owner));
  if(!conversation)throw new HttpError(404,'Conversation not found.');
  if(options.turn&&options.turn.conversationId!==conversation.id)throw new HttpError(409,'This request belongs to a different conversation.');
- const earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,16));
+ // Keep a bounded but generous window for action clarification chains. Eight
+ // invalid answers already pushed the original request outside the old 16-turn cap.
+ const earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
  const priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
  const continuation=findActionContinuation(priorTurns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;pendingCalendarAction?:PendingCalendarAction}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt})),message);
  // Read-only availability questions are answered deterministically from a fresh
@@ -687,7 +689,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   try{
    const proposal=activeContinuation?.pendingCalendarAction
     ?completePendingCalendarEndTime(activeContinuation.pendingCalendarAction,message)
-    :await prepareActionProposal(effectiveActionRequest,{sources:context,notionTargets:sources.filter(s=>s.provider==='notion'&&isSourceEligible(s)).map(s=>({title:s.title,pageId:s.pageId})),memories:memoryContext.map(x=>({title:x.record.title,content:x.content})),wiki:wikiContext.map(x=>({title:x.record.title,content:x.content}))},history.map(x=>({role:x.role,content:x.content})),actionModel,{capabilities:liveActionCapabilities,recentActions,explicitRequest:true});
+    :await prepareActionProposal(effectiveActionRequest,{sources:context,notionTargets:sources.filter(s=>s.provider==='notion'&&isSourceEligible(s)).map(s=>({title:s.title,pageId:s.pageId})),memories:memoryContext.map(x=>({title:x.record.title,content:x.content})),wiki:wikiContext.map(x=>({title:x.record.title,content:x.content}))},isFreshCalendarScheduleRequest(message)?[]:history.map(x=>({role:x.role,content:x.content})),actionModel,{capabilities:liveActionCapabilities,recentActions,explicitRequest:true});
    pendingCalendarAction=proposal.pendingCalendarAction;
    if(proposal.payload){
     const normalized=normalizeAction(proposal.payload);
