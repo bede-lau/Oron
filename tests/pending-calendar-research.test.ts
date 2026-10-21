@@ -48,3 +48,17 @@ test('a bare location search continues both incomplete and drafted calendar flow
  assert.equal(updateResearch?.kind,'research');
  assert.equal(updateResearch?.actionId,'calendar-draft-1');
 });
+
+test('a retry to search the web recovers the pending event after an unrelated assistant disambiguation',()=>{
+ const request='Schedule event "Bede <> Maxx" for 11pm today';
+ const pending={calendarId:'primary',title:'Bede <> Maxx',start:'2026-10-21T22:00:00.000Z',timeZone:'Europe/London',description:'',location:''};
+ const turns:ActionTurn[]=[
+  {role:'user',content:request},
+  {role:'assistant',content:{summary:'What time should it end?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',pendingCalendarAction:pending}},
+  {role:'user',content:'Find the Yakiniku location on Google first'},
+  {role:'assistant',content:{summary:'I found a few matching Notion pages.'},completion:{status:'needs_input'}},
+ ];
+ const research=findActionContinuation(turns,'Go on the web and find it');
+ assert.equal(research?.kind,'research');
+ assert.deepEqual(research?.pendingCalendarAction,pending);
+});

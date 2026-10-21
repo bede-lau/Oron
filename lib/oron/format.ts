@@ -3,6 +3,7 @@ export type AssistantReply = {
   sections: Array<{ title: string; items: string[] }>;
   sources: Array<{ title: string; url: string }>;
   followUp: string | null;
+  calendarLocationCandidate?: { name: string; address: string; url: string };
 };
 
 export type TelegramEntity = {
@@ -127,7 +128,7 @@ function safeHttpUrl(input: string): string {
 export function normalizeAssistantReply(input: unknown): AssistantReply {
   const value = parseInput(input);
   if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
-  assertKeys(value, ['summary', 'sections', 'sources', 'followUp'], 'reply');
+  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate'], 'reply');
   const summary = cleanText(requireString(value.summary, 'summary'), MAX_SUMMARY);
   if (!summary) throw new TypeError('summary must not be empty');
   if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
@@ -161,7 +162,20 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
   const followUp = value.followUp === null
     ? null
     : cleanText(value.followUp as string, MAX_FOLLOW_UP) || null;
-  return { summary, sections, sources, followUp };
+  let calendarLocationCandidate: AssistantReply['calendarLocationCandidate'];
+  if (value.calendarLocationCandidate !== undefined && value.calendarLocationCandidate !== null) {
+    if (!isRecord(value.calendarLocationCandidate)) throw new TypeError('calendarLocationCandidate must be an object or null');
+    assertKeys(value.calendarLocationCandidate, ['name', 'address', 'url'], 'calendarLocationCandidate');
+    const name = cleanText(requireString(value.calendarLocationCandidate.name, 'calendarLocationCandidate.name'), 200);
+    const address = cleanText(requireString(value.calendarLocationCandidate.address, 'calendarLocationCandidate.address'), 300);
+    if (!name || !address) throw new TypeError('calendarLocationCandidate name and address must not be empty');
+    calendarLocationCandidate = {
+      name,
+      address,
+      url: safeHttpUrl(requireString(value.calendarLocationCandidate.url, 'calendarLocationCandidate.url')),
+    };
+  }
+  return { summary, sections, sources, followUp, ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}) };
 }
 
 type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }> };

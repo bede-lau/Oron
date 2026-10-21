@@ -8,14 +8,17 @@ const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.c
 
 export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar|did it happen|was it done)\b/i.test(message)||/\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed)\b[\s\S]{0,80}\b(?:it|that|event|email|task|reminder|calendar)\b/i.test(message);}
 export function isActionCheckFollowup(message:string){return /\b(?:can|could|would) you\s+(?:(?:now|not)\s+)?(?:check|open|read|look at|inspect|show me)\s+(?:it|this|that|the (?:event|calendar|event link|link|page|task|reminder))\b/i.test(message)||/^check (?:it|this|that|the (?:event|calendar|event link|link|page|task|reminder))\b/i.test(message);}
-export function isPendingActionResearchFollowup(message:string){
+export function isPendingActionResearchFollowup(message:string,allowAnaphoricTarget=false){
  const lookup=/\b(?:find|look up|search|google|check|verify|confirm|see)\b/i.test(message);
  const target=/\b(?:restaurant|venue|location|address|place|branch)\b/i.test(message);
+ const anaphoricWebTarget=allowAnaphoricTarget&&/\b(?:it|that|there|this)\b/i.test(message)&&/\b(?:web|online|internet|google)\b/i.test(message);
  // This predicate is used only after an existing human action request has
  // anchored the continuation. A bare “Find the Yakiniku location…” is a
  // natural follow-up there, even though it need not repeat “dinner” or
- // “calendar”.
- return lookup&&target;
+ // “calendar”. After a location lookup has already been requested, “go on the
+ // web and find it” is also an unambiguous read-only continuation: the pronoun
+ // refers to that location, not to a new calendar field.
+ return lookup&&(target||anaphoricWebTarget);
 }
 /** A fully specified new schedule must not be swallowed by an older needs-input prompt. */
 export function isFreshCalendarScheduleRequest(message:string){
@@ -64,7 +67,7 @@ function assistantNeedsInput(turns:ActionTurn[],from:number,to:number){
 export function findActionContinuation(turns:ActionTurn[],message:string):ActionContinuation|null{
  const history=turns.filter(turn=>turn.role==='user'||turn.role==='assistant');
  const current=message.trim();
- if(!current||isActionCancellation(current)||(isClearNewTopic(current)&&!isPendingActionResearchFollowup(current))||isFreshCalendarScheduleRequest(current))return null;
+ if(!current||isActionCancellation(current)||isFreshCalendarScheduleRequest(current))return null;
  let anchor=-1;
  for(let i=history.length-1;i>=0;i--){
   const turn=history[i];
@@ -75,6 +78,12 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
   if(turn.role==='user'&&(requestsSupportedAction(human)||marked)){anchor=i;break;}
  }
  if(anchor<0)return null;
+ const anchoredTurns=history.slice(anchor+1);
+ const hasCalendarContinuation=anchoredTurns.some(turn=>turn.role==='assistant'&&!!turn.actionIntent?.pendingCalendarAction)
+  ||anchoredTurns.some(turn=>turn.role==='assistant'&&turn.completion?.status==='approval_required'&&turn.actionIntent?.status==='drafted'&&!!turn.actionIntent.actionId);
+ const hasPriorLocationLookup=anchoredTurns.some(turn=>turn.role==='user'&&isPendingActionResearchFollowup(text(turn)));
+ const isResearchFollowup=(value:string)=>isPendingActionResearchFollowup(value)||(hasCalendarContinuation&&hasPriorLocationLookup&&isPendingActionResearchFollowup(value,true));
+ if(isClearNewTopic(current)&&!isResearchFollowup(current))return null;
  const sourceTurn=history[anchor];
  let actionId:string|undefined;
  let request=text(sourceTurn);
@@ -87,7 +96,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
    continue;
   }
   const prior=text(turn);
-  if(isActionCancellation(prior)||(isClearNewTopic(prior)&&!isPendingActionResearchFollowup(prior)))return null;
+  if(isActionCancellation(prior)||(isClearNewTopic(prior)&&!isResearchFollowup(prior)))return null;
   // If the assistant explicitly requested a missing field, keep field-shaped
   // answers attached to the original request even when they contain words like
   // “set”, “task” or “calendar”. This preserves the original title/details.
@@ -96,7 +105,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
   // A web lookup requested while a calendar draft awaits approval is a read-only
   // detour in the same task. Keep it attached so the original draft survives.
   const priorAssistant=[...history.slice(anchor+1,i)].reverse().find(item=>item.role==='assistant');
-  if(isPendingActionResearchFollowup(prior)&&actionId&&priorAssistant?.completion?.status==='approval_required'&&priorAssistant.actionIntent?.status==='drafted'){
+  if(isResearchFollowup(prior)&&actionId&&priorAssistant?.completion?.status==='approval_required'&&priorAssistant.actionIntent?.status==='drafted'){
    humanClarifications.push(prior);continue;
   }
   if(requestsSupportedAction(prior)){anchor=i;request=prior;actionId=undefined;continue;}
@@ -111,13 +120,16 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  const pendingCalendarAction=[...history.slice(anchor+1)].reverse().find(turn=>turn.role==='assistant'&&turn.actionIntent?.status==='needs_input'&&turn.actionIntent.pendingCalendarAction)?.actionIntent?.pendingCalendarAction;
  if(marker?.actionId)actionId=marker.actionId;
  const lastAssistant=[...history].reverse().find(turn=>turn.role==='assistant');
- if(isPendingActionResearchFollowup(current)&&pendingCalendarAction&&lastAssistant?.completion?.status==='needs_input'&&lastAssistant.actionIntent?.status==='needs_input'){
+ if(isResearchFollowup(current)&&pendingCalendarAction&&lastAssistant?.completion?.status==='needs_input'){
   // A location lookup is a read-only detour while a new event is waiting only
   // for its end time. Keep the typed partial event; the later time answer must
   // complete this same event rather than restart planning.
   return {request:linkedHumanRequest,kind:'research',...(pendingCalendarAction?{pendingCalendarAction}:{}),sourceTurn};
  }
- if(isPendingActionResearchFollowup(current)&&actionId&&lastAssistant?.completion?.status==='approval_required'&&lastAssistant.actionIntent?.status==='drafted'){
+ if(isResearchFollowup(current)&&actionId&&(
+  lastAssistant?.completion?.status==='approval_required'&&lastAssistant.actionIntent?.status==='drafted'
+  ||lastAssistant?.completion?.status==='needs_input'&&hasCalendarContinuation
+ )){
   return {request:linkedHumanRequest,kind:'research',...(actionId?{actionId}:{}),sourceTurn};
  }
  if(isActionStatusQuestion(current))return {request:linkedHumanRequest,kind:'status',...(actionId?{actionId}:{}),sourceTurn};
