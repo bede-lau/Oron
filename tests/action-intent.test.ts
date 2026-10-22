@@ -122,6 +122,17 @@ test('a complete new schedule request is not merged into an older calendar clari
  assert.equal(findActionContinuation(turns,'12am')?.kind,'clarification');
 });
 
+test('an explicitly separate named draft with a short weekday starts a new task',()=>{
+ const oldRequest='Change my dinner with Kassandra to 5:30pm and keep the Yakiniku location';
+ const turns:ActionTurn[]=[
+  {role:'user',content:oldRequest},
+  {role:'assistant',content:'Should I replace the earlier event?',completion:{status:'needs_input'},actionIntent:{request:oldRequest,status:'needs_input'}},
+ ];
+ const request='Make it a separate test draft only: "Oron Router Smoke Test — cancel me", Fri 23 Oct, 11pm to Sat 24 Oct, 12am London time. No location or description.';
+ assert.equal(isFreshCalendarScheduleRequest(request),true);
+ assert.equal(findActionContinuation(turns,request),null,'an explicit separate draft must not inherit the older event or location');
+});
+
 test('a composite restaurant search and Google Calendar draft starts a fresh action',()=>{
  const request='Find a Yakiniku restaurant for dinner tonight, then make a Google Calendar draft titled "Oron QA dinner" for 7pm, 90 minutes.';
  assert.equal(requestsSupportedAction(request),true);
