@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
-const environment:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example.test'};(globalThis as unknown as Data).__oronWorkflowTestEnv=environment;
+const environment:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example.test',MODEL_FIRST_ROUTER:'false'};(globalThis as unknown as Data).__oronWorkflowTestEnv=environment;
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-workflow-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-workflow-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-workflow-test:env')return {format:'module',source:'export const env=globalThis.__oronWorkflowTestEnv;export const waitUntil=()=>{};',shortCircuit:true};if(url==='oron-workflow-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
 const {ask:rawAsk}=await import('../lib/oron/agent.ts');
 const ask=async(...args:Parameters<typeof rawAsk>)=>await rawAsk(...args) as Awaited<ReturnType<typeof rawAsk>>&{workflow?:{requestId:string;runId:string|null;status:string;reused:string|null}};

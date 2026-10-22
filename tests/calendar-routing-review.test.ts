@@ -4,7 +4,7 @@ import test from 'node:test';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
 
-const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('r'.repeat(32)),SITE_ORIGIN:'https://oron.example'};
+const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('r'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'false'};
 (globalThis as unknown as Data).__oronReviewEnv=environment;
 registerHooks({
  resolve(specifier,context,next){

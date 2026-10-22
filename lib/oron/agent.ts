@@ -53,6 +53,7 @@ import {researchWeb} from './web-research';
 import {maybeRunWorkflowTurn} from './workflow-chat';
 import {isSyntheticQaRecord} from './synthetic-qa';
 import type {Planner} from './workflow-planner';
+import {calendarBookingRequest,routeUserTurn,type TurnDispatch} from './turn-router';
 const replySchema={type:'object',additionalProperties:false,required:['summary','sections','sources','followUp','calendarLocationCandidate'],properties:{summary:{type:'string',minLength:1,maxLength:replyLimits.summary},sections:{type:'array',maxItems:replyLimits.sections,items:{type:'object',additionalProperties:false,required:['title','items'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sectionTitle},items:{type:'array',maxItems:replyLimits.itemsPerSection,items:{type:'string',minLength:1,maxLength:replyLimits.item}}}}},sources:{type:'array',maxItems:replyLimits.sources,items:{type:'object',additionalProperties:false,required:['title','url'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sourceTitle},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}},followUp:{type:['string','null'],maxLength:replyLimits.followUp},calendarLocationCandidate:{type:['object','null'],additionalProperties:false,required:['name','address','url'],properties:{name:{type:'string',minLength:1,maxLength:200},address:{type:'string',minLength:1,maxLength:300},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}}};
 export function selectRoute(text:string,web:boolean,escalate=false,multiStep=false){
  const env=runtime() as Data;
@@ -99,7 +100,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  };
  /** Deterministic verified answers get the same capture, fenced append and correction anchor as synthesized ones. */
  const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[];autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string})=>{
-  const route={tier:'fast' as const,model:'deterministic',web:false,reason:args.reason,maxOutputTokens:0,maxToolCalls:0,timeoutMs:args.timeoutMs??0,estimatedMaxCostUsd:0};
+  const route={tier:'fast' as const,model:operationModel,web:false,reason:args.reason,maxOutputTokens:0,maxToolCalls:0,timeoutMs:args.timeoutMs??0,estimatedMaxCostUsd:0};
   const reply=withoutRenderedTerminalPeriod(args.reply),contextMessageRefs=args.contextMessageRefs||[],actionIds=args.actionIds||[],sourceIds=args.sourceRevisions.map(ref=>ref.id);
   const memoryRevisions=args.memoryRevisions||[],wikiRevisions=args.wikiRevisions||[],memoryIds=memoryRevisions.map(ref=>ref.id),wikiIds=wikiRevisions.map(ref=>ref.id);
   // Without a currently valid lineage there is no correction anchor at all (fail closed), never a lineage-free one.
@@ -110,6 +111,33 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   completed=true;
   return {reply,...saved,actionIds,model:route.model,route,completion:args.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
  };
+ // Route every human message before any natural-language workflow recognizer.
+ // The model receives bounded conversation state and must select one capability;
+ // all connector policy, validation, and approval gates remain in the executor.
+ let earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
+ let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
+ const modelFirst=runtime().MODEL_FIRST_ROUTER!=='false';
+ const routingSettings=modelFirst?await settings(owner):{};
+ const routingZone=validTimeZone(routingSettings.timeZone)?routingSettings.timeZone as string:'Europe/London';
+ const dispatch:TurnDispatch|null=modelFirst?await latency.measure('intent_dispatch',()=>routeUserTurn({message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType}))})):null;
+ if(dispatch)tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
+ const dispatchRequest=(decision:TurnDispatch|null)=>{
+  if(!decision)return message;
+  const args=decision.arguments;
+  if(decision.tool==='search_personal_sources'||decision.tool==='search_public_web')return typeof args.query==='string'?args.query:message;
+  if(decision.tool==='prepare_calendar_booking')return calendarBookingRequest(args,message);
+  return typeof args.request==='string'?args.request:message;
+ };
+ const requestText=dispatchRequest(dispatch);
+ const operationModel=dispatch?.model||'deterministic';
+ if(dispatch?.tool==='search_public_web')web=true;
+ if(dispatch?.tool==='reply_directly'){
+  const summary=typeof dispatch.arguments.reply==='string'?dispatch.arguments.reply.trim().slice(0,500):'';
+  if(!summary)throw new HttpError(502,'Oron could not prepare that reply. Please try again.');
+  const reply=withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null});
+  const completion={status:'evidence_ready' as const,checks:[],limitations:[]};
+  return await saveDeterministicAnswer({reply,completion,details:{},reason:'model_selected_direct_reply',sourceRevisions:[]});
+ }
  // A mixed restaurant-search + calendar-draft request often gets split by a
  // planner that understands the lookup but drops explicit event fields. Save
  // the complete event first and ask only for the missing search area. This
@@ -136,8 +164,6 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  }
  // Keep a bounded but generous window for action clarification chains. Eight
  // invalid answers already pushed the original request outside the old 16-turn cap.
- let earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
- let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
  const resolveContinuation=(turns:typeof priorTurns)=>findActionContinuation(turns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt,calendarTask:(turn as Data).calendarTask})),message);
  let continuation=resolveContinuation(priorTurns)
   ||(restaurantCalendarDraft?.locationSearchArea?{request:message,kind:'research' as const,pendingCalendarAction:restaurantCalendarDraft,locationArea:restaurantCalendarDraft.locationSearchArea,sourceTurn:{role:'user',content:message}}:null);
@@ -162,7 +188,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // field prompt; receipt status stays on the exact-action path below.
  const latestTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
  const calendarTaskState=parseCalendarTask((latestTurn as Data|undefined)?.calendarTask);
- if(sourceIds===undefined&&attachments.length===0&&mayBeCalendarTaskTurn(message,calendarTaskState)){
+ const calendarTaskCapabilitySelected=!dispatch||['check_calendar_availability','read_calendar_agenda','prepare_calendar_booking','prepare_external_action','check_action_status','cancel_action'].includes(dispatch.tool);
+ if(sourceIds===undefined&&attachments.length===0&&calendarTaskCapabilitySelected&&mayBeCalendarTaskTurn(message,calendarTaskState)){
   const taskSettings=await settings(owner);
   const taskZone=validTimeZone(taskSettings.timeZone)?taskSettings.timeZone as string:'Europe/London';
   const legacyIntent=(latestAssistant as Data|undefined)?.actionIntent as ActionIntent|undefined;
@@ -292,8 +319,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // the title. This also avoids a second synthesis call for a simple time answer.
  if(dispatch?.tool==='prepare_calendar_booking'&&activeContinuation?.kind==='clarification'&&activeContinuation.pendingCalendarAction){
   const routedEnd=typeof dispatch.arguments.endTime==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(dispatch.arguments.endTime)?dispatch.arguments.endTime:null;
-  const endAnswer=routedEnd?`until ${routedEnd}`:message;
-  const proposal=completePendingCalendarEndTime(activeContinuation.pendingCalendarAction,endAnswer);
+  // Only execute a model-extracted, schema-shaped time. If routing omitted it,
+  // keep the title and ask again instead of sending raw human text to a parser.
+  const proposal=routedEnd
+   ?completePendingCalendarEndTime(activeContinuation.pendingCalendarAction,`until ${routedEnd}`)
+   :{payload:null,clarification:'What time should it end?',pendingCalendarAction:activeContinuation.pendingCalendarAction};
   if(!proposal.payload){
    const pendingIntent=actionIntentFor(activeContinuation.request,'needs_input',undefined,activeContinuation.sourceTurn.id,proposal.pendingCalendarAction||activeContinuation.pendingCalendarAction);
    const reply=withoutRenderedTerminalPeriod({summary:proposal.clarification||'What time should it end?',sections:[],sources:[],followUp:null});
@@ -622,7 +652,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  if(directRequest&&selectedPersonalProviders)selectedPersonalProviders.add(directRequest.provider);
  const providerSelected=(provider:string)=>sourceIds!==undefined||selectedPersonalProviders===null||selectedPersonalProviders.has(provider);
  reportStage(options.onStage,enteredStages,'gather_context');
- const [rawMemories,sources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([retrieveKnowledge&&!directRequest?list(owner,'memory',200):Promise.resolve([]),retrieveKnowledge?loadChatSources(owner):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),retrieveKnowledge?list(owner,'wiki-page',50):Promise.resolve([]),retrieveKnowledge&&message.trim()?chats.search(owner,message.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));
+ const [rawMemories,sources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([retrieveKnowledge&&!directRequest&&providerSelected('memory')?list(owner,'memory',200):Promise.resolve([]),retrieveKnowledge?loadChatSources(owner).then(rows=>rows.filter(source=>providerSelected(source.provider))):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),retrieveKnowledge&&providerSelected('wiki')?list(owner,'wiki-page',50):Promise.resolve([]),retrieveKnowledge&&providerSelected('memory')&&requestText.trim()?chats.search(owner,requestText.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));
  // Machine-flagged synthetic QA records never enter normal recall (legacy records without the flag are unaffected).
  const scopedMemoryCandidates=scopeKnowledgeContext({sources,memories:rawMemories.filter(memory=>!isSyntheticQaRecord(memory)),wiki:[],history:[],sourceIds}).memories;
  const memoryCandidates=rankKnowledgeRecords(scopedMemoryCandidates,message,CHAT_CONTEXT_LIMITS.memories.maxRecords*2,false);

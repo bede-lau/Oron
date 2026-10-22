@@ -131,7 +131,7 @@ test('model-routed end-time follow-up keeps the title when the model returns onl
  assert.equal(started.reply.summary,'What time should it end?');
  const pending=await get('owner','message',started.id);
  assert.equal(pending!.actionIntent.pendingCalendarAction.title,title);
- f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:null,date:null,startTime:null,endTime:'00:00',durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const completed=await ask('owner','12am',false,undefined,'current');
  assert.equal(f.modelCalls(),2,'the follow-up also starts with a required model tool call');
  assert.equal(completed.completion.status,'approval_required');
@@ -141,6 +141,22 @@ test('model-routed end-time follow-up keeps the title when the model returns onl
  assert.equal(action.payload.end,'2026-10-29T00:00:00.000Z');
  assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'the model-selected booking tool still stops at owner review');
  assert.ok(JSON.stringify(f.routingRequests[1].input).includes(title),'the model receives the title in the pending booking context');
+});
+
+test('a booking follow-up with no typed end time does not fall back to parsing raw user text',async t=>{
+ const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
+ f.insert('current','conversation',{title:'Dinner',preview:'',messageCount:0});
+ const title='Oron QA Typed End Time';
+ f.enqueueModelDecision('prepare_calendar_booking',{request:`Schedule event "${title}" for 11pm on 2026-10-28`,title,date:'2026-10-28',startTime:'23:00',endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const started=await ask('owner',`Schedule event "${title}" for 11pm on 2026-10-28`,false,undefined,'current');
+ assert.equal(started.reply.summary,'What time should it end?');
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const followup=await ask('owner','12am',false,undefined,'current');
+ assert.equal(followup.reply.summary,'What time should it end?');
+ assert.equal(followup.completion.status,'needs_input');
+ assert.equal(f.actionCount(),0,'without a typed endTime the executor keeps the pending title and creates no draft');
+ const pending=await get('owner','message',followup.id);
+ assert.equal(pending!.actionIntent.pendingCalendarAction.title,title);
 });
 
 test('Thu busy → Fri free → "book that slot" yields one Fri 19:00–20:30 draft with blank optional fields, no guests and zero model requests',async t=>{
