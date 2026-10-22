@@ -121,14 +121,24 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const routingZone=validTimeZone(routingSettings.timeZone)?routingSettings.timeZone as string:'Europe/London';
  const dispatch:TurnDispatch|null=modelFirst?await latency.measure('intent_dispatch',()=>routeUserTurn({message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType}))})):null;
  if(dispatch)tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
+ const modelStartsNewCalendarEvent=sourceIds===undefined&&attachments.length===0
+  &&dispatch?.tool==='prepare_calendar_booking'&&dispatch.arguments.contextMode==='new_event';
+ const currentNewEventText=message.trim().replace(/^make\s+it\s+a\s+separate\s+(?:test\s+)?draft\s+only\s*:\s*/i,'Schedule event ');
  const dispatchRequest=(decision:TurnDispatch|null)=>{
   if(!decision)return message;
   const args=decision.arguments;
   if(decision.tool==='search_personal_sources'||decision.tool==='search_public_web')return typeof args.query==='string'?args.query:message;
-  if(decision.tool==='prepare_calendar_booking')return calendarBookingRequest(args,message);
+  if(decision.tool==='prepare_calendar_booking')return modelStartsNewCalendarEvent?currentNewEventText:calendarBookingRequest(args,message);
   return typeof args.request==='string'?args.request:message;
  };
  const requestText=dispatchRequest(dispatch);
+ // The model still routes every message first. Its typed contextMode, with the
+ // existing high-confidence fallback for older model responses, then forms a
+ // hard boundary so a fresh event cannot inherit another task's fields.
+ const freshCalendarTask=sourceIds===undefined&&attachments.length===0&&(
+  modelStartsNewCalendarEvent
+  ||isFreshCalendarScheduleRequest(message)
+ );
  const operationModel=dispatch?.model||'deterministic';
  if(dispatch?.tool==='search_public_web')web=true;
  if(dispatch?.tool==='reply_directly'){
@@ -142,7 +152,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // planner that understands the lookup but drops explicit event fields. Save
  // the complete event first and ask only for the missing search area. This
  // deterministic clarification does not call a model or touch Google.
- const restaurantCalendarDraft=sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_calendar_booking')?parseRestaurantCalendarDraft(requestText,new Date().toISOString()):null;
+ const restaurantCalendarDraft=sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_calendar_booking')?parseRestaurantCalendarDraft(modelStartsNewCalendarEvent?message:requestText,new Date().toISOString()):null;
  if(restaurantCalendarDraft&&!restaurantCalendarDraft.locationSearchArea){
   const route={tier:'fast' as const,model:operationModel,web:false,reason:'restaurant_calendar_location_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const reply=withoutRenderedTerminalPeriod({summary:'What city or neighborhood should I search?',sections:[],sources:[],followUp:null});
@@ -154,7 +164,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // already fully understood. Save that one missing field before generic
  // retrieval/router/synthesis can mistake “tonight” for a reason to browse.
  // The next turn verifies the live Calendar capability before drafting.
- const explicitCalendarStart=sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_calendar_booking')?parseExplicitCalendarStart(requestText):null;
+ const explicitCalendarStart=sourceIds===undefined&&attachments.length===0&&(!dispatch||dispatch.tool==='prepare_calendar_booking')?parseExplicitCalendarStart(freshCalendarTask?currentNewEventText:requestText):null;
  if(explicitCalendarStart){
   const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_end_time_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
   const reply=withoutRenderedTerminalPeriod({summary:'What time should it end?',sections:[],sources:[],followUp:null});
@@ -165,14 +175,17 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Keep a bounded but generous window for action clarification chains. Eight
  // invalid answers already pushed the original request outside the old 16-turn cap.
  const resolveContinuation=(turns:typeof priorTurns)=>findActionContinuation(turns.map(turn=>({id:turn.id,role:turn.role,content:turn.content,completion:turn.completion as {status?:string}|undefined,actionIntent:(turn as Data).actionIntent as {request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation}|undefined,actionIds:(turn as Data).actionIds as string[]|undefined,sourceRevisions:turn.sourceRevisions,memoryIds:turn.memoryIds,wikiIds:turn.wikiIds,attachmentIds:turn.attachmentIds,unscopedContext:turn.unscopedContext,createdAt:turn.createdAt,calendarTask:(turn as Data).calendarTask})),message);
- let continuation=resolveContinuation(priorTurns)
-  ||(restaurantCalendarDraft?.locationSearchArea?{request:message,kind:'research' as const,pendingCalendarAction:restaurantCalendarDraft,locationArea:restaurantCalendarDraft.locationSearchArea,sourceTurn:{role:'user',content:message}}:null);
+ // A composite request can be both a fresh calendar event and a restaurant
+ // lookup. Keep its current-turn research handoff while excluding older turns.
+ let continuation=restaurantCalendarDraft?.locationSearchArea
+  ?{request:message,kind:'research' as const,pendingCalendarAction:restaurantCalendarDraft,locationArea:restaurantCalendarDraft.locationSearchArea,sourceTurn:{role:'user',content:message}}
+  :freshCalendarTask?null:resolveContinuation(priorTurns);
  // A read detour that paused an older prompt is not that prompt's latest state.
  const latestAssistant=[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&!isPausedReadDetour(turn as Data));
  const latestAssistantText=typeof latestAssistant?.content==='object'&&latestAssistant.content&&'summary' in latestAssistant.content?String((latestAssistant.content as Data).summary||''):'';
  const latestAssistantNeedsInput=(latestAssistant?.completion as {status?:string}|undefined)?.status==='needs_input'||(latestAssistant as Data|undefined)?.actionIntent?.status==='needs_input'||/^(?:what should i draft, and where should it go|i couldn't pin that down\. what should it say, and where should it go)[.!]?$/i.test(latestAssistantText.trim());
- const shortFollowup=message.trim().length<=80&&!message.includes('?')&&!isFreshCalendarScheduleRequest(message);
- const mayContinueOlderAction=isPendingActionResearchFollowup(message)||isActionStatusQuestion(message)||latestAssistantNeedsInput&&shortFollowup;
+ const shortFollowup=message.trim().length<=80&&!message.includes('?')&&!freshCalendarTask;
+ const mayContinueOlderAction=!freshCalendarTask&&(isPendingActionResearchFollowup(message)||isActionStatusQuestion(message)||latestAssistantNeedsInput&&shortFollowup);
  // Telegram can accumulate years of messages in its single default conversation.
  // Page backward only within this exact conversation until its latest anchored
  // action is found; never recover an action from another chat or from prose alone.
@@ -187,7 +200,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // classifier or model call. A read pauses (never absorbs) an unfinished edit or
  // field prompt; receipt status stays on the exact-action path below.
  const latestTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
- const calendarTaskState=parseCalendarTask((latestTurn as Data|undefined)?.calendarTask);
+ const calendarTaskState=freshCalendarTask?null:parseCalendarTask((latestTurn as Data|undefined)?.calendarTask);
  const calendarTaskCapabilitySelected=!dispatch||['check_calendar_availability','read_calendar_agenda','prepare_calendar_booking','prepare_external_action','check_action_status','cancel_action'].includes(dispatch.tool);
  if(sourceIds===undefined&&attachments.length===0&&calendarTaskCapabilitySelected&&mayBeCalendarTaskTurn(message,calendarTaskState)){
   const taskSettings=await settings(owner);
@@ -247,8 +260,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const bookingCandidate=sourceIds===undefined&&attachments.length===0&&!availabilityParse&&!calendarAgendaParse&&!continuation?.pendingCalendarAction&&continuation?.kind!=='check'&&continuation?.kind!=='status'&&(dispatch?dispatch.tool==='prepare_calendar_booking':(looksLikeBookingRequest(requestText)||hasBookingFollowUp(priorTurns)));
  const bookingSettings=bookingCandidate&&!ownerSettings?await settings(owner):ownerSettings;
  const bookingZone=validTimeZone(bookingSettings?.timeZone)?bookingSettings!.timeZone as string:'Europe/London';
- let bookingPlan=bookingCandidate?parseBookingRequest(requestText,{now:Date.now(),timeZone:bookingZone,priorTurns:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}))}):null;
- if(bookingPlan&&dispatch?.tool==='prepare_calendar_booking'){
+ const bookingRequestText=freshCalendarTask?currentNewEventText:requestText;
+ const bookingHistory=freshCalendarTask?[]:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}));
+ let bookingPlan=bookingCandidate?parseBookingRequest(bookingRequestText,{now:Date.now(),timeZone:bookingZone,priorTurns:bookingHistory}):null;
+ if(bookingPlan&&dispatch?.tool==='prepare_calendar_booking'&&!freshCalendarTask){
   const args=dispatch.arguments;
   const title=typeof args.title==='string'&&args.title.trim()?args.title.trim():null;
   const location=typeof args.location==='string'&&args.location.trim()?args.location.trim():null;

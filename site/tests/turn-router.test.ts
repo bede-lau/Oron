@@ -35,6 +35,28 @@ test('model is required to choose a tool, and forbidden public search is absent 
  assert.equal((request as Data).store,false);
 });
 
+test('calendar routing distinguishes a new event from a continuation and never asks to replace an old event by default',async t=>{
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ let request:Data|null=null;
+ globalThis.fetch=async(_input,init)=>{
+  request=JSON.parse(String(init?.body));
+  return Response.json({output:[{type:'function_call',name:'prepare_calendar_booking',arguments:JSON.stringify({request:'Schedule event "Oron Router Smoke Test — cancel me" for 11pm Friday 23 Oct',contextMode:'new_event',title:'Oron Router Smoke Test — cancel me',date:'2026-10-23',startTime:'23:00',endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null})}]});
+ };
+ const old='Change my dinner time with Kassandra to 5:30pm and keep the Yakiniku location';
+ const result=await routeUserTurn({message:'Schedule event "Oron Router Smoke Test — cancel me" for 11pm Friday 23 Oct',priorTurns:[
+  {role:'user',content:old},
+  {role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request:old,status:'drafted',actionId:'old-draft'}},
+ ],timeZone:'Europe/London',webAllowed:true,selectedSources:false,attachments:[]});
+ assert.equal(result.tool,'prepare_calendar_booking');
+ assert.equal(result.arguments.contextMode,'new_event');
+ assert.equal((request as Data).tool_choice,'required','the model still selects the tool for this turn');
+ const bookingTool=(request as Data).tools.find((tool:Data)=>tool.name==='prepare_calendar_booking');
+ assert.deepEqual(bookingTool.parameters.properties.contextMode.enum,['new_event','continue_event']);
+ assert.match(String((request as Data).instructions),/every event field must come only from the current message/i);
+ assert.match(String((request as Data).instructions),/never infer that a new event should replace an earlier one/i);
+ assert.doesNotMatch(String((request as Data).instructions),/from the whole chain/i);
+});
+
 test('typed calendar fields are carried into the bounded calendar tool input',()=>{
  const request=calendarBookingRequest({request:'Schedule a dinner',date:'2026-10-23',startTime:'17:30',endTime:null,durationMinutes:90,title:'Bede <> Kassandra',location:'Yakiniku London',description:null},'For Friday, at 5:30');
  assert.match(request,/2026-10-23/);assert.match(request,/17:30/);assert.match(request,/90 minutes/);

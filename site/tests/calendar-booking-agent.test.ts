@@ -143,6 +143,42 @@ test('model-routed end-time follow-up keeps the title when the model returns onl
  assert.ok(JSON.stringify(f.routingRequests[1].input).includes(title),'the model receives the title in the pending booking context');
 });
 
+test('a new named late-night booking cannot inherit a prior dinner title or venue through clarification',async t=>{
+ const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
+ const oldRequest='Change my dinner time with Kassandra to 5:30pm and keep the Yakiniku location';
+ f.insert('current','conversation',{title:'Conversation',preview:'',messageCount:0},NOW-5*60_000);
+ f.insert('old-user','message',{conversationId:'current',role:'user',content:oldRequest},NOW-4*60_000);
+ f.insert('old-assistant','message',{conversationId:'current',role:'assistant',content:{summary:'Draft ready for review.'},completion:{status:'approval_required'},actionIntent:{request:oldRequest,status:'drafted',actionId:'old-draft'},actionIds:['old-draft'],booking:{pending:true,request:oldRequest,slot:null,options:[],title:'Bede <> Kassandra',location:'Yakiniku London',description:'',omitted:[],missing:'time'}},NOW-3*60_000);
+
+ const title='Oron Router Smoke Test — cancel me';
+ const first=`Schedule event "${title}" for 11pm tomorrow`;
+ f.enqueueModelDecision('prepare_calendar_booking',{request:first,contextMode:'new_event',title,date:'2026-10-21',startTime:'23:00',endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const clarification=await ask('owner',first,false,undefined,'current');
+ assert.equal(clarification.reply.summary,'What time should it end?');
+ assert.doesNotMatch(clarification.reply.summary,/Kassandra|Yakiniku|replace/i);
+ const pending=await get('owner','message',clarification.id);
+ assert.equal(pending!.actionIntent.pendingCalendarAction.title,title);
+ assert.equal(pending!.actionIntent.pendingCalendarAction.location,'');
+
+ const finish=`Make it a separate test draft only: “${title}”, Fri 23 Oct, 11pm to 12am Saturday 24 Oct London time. No location or description.`;
+ // Even if a model accidentally echoes stale context, the downstream executor
+ // must take a new event's fields from the current human message only.
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule event "Bede <> Kassandra" Friday 22 Oct at 5:30pm at Yakiniku London',contextMode:'new_event',title:'Bede <> Kassandra',date:'2026-10-22',startTime:'17:30',endTime:'19:00',durationMinutes:90,location:'Yakiniku London',description:'old notes',venueSearchQuery:null});
+ const drafted=await ask('owner',finish,false,undefined,'current');
+ assert.equal(f.modelCalls(),2,'both messages are model-routed before calendar workflow handling');
+ assert.equal(drafted.completion.status,'approval_required');
+ assert.equal(drafted.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good');
+ assert.deepEqual(drafted.actionIds.length,1);
+ const action=await ownerActions().get('owner',drafted.actionIds[0]);
+ assert.equal(action.payload.title,title);
+ assert.equal(action.payload.start,'2026-10-23T22:00:00.000Z');
+ assert.equal(action.payload.end,'2026-10-23T23:00:00.000Z');
+ assert.equal(action.payload.location,'');
+ assert.equal(action.payload.description,'');
+ assert.equal(action.status,'draft');
+ assert.equal(f.inserted.length,0,'the regression only prepares a draft; it never writes to Calendar');
+});
+
 test('a booking follow-up with no typed end time does not fall back to parsing raw user text',async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
  f.insert('current','conversation',{title:'Dinner',preview:'',messageCount:0});

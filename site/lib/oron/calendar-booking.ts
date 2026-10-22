@@ -64,7 +64,11 @@ function isNonBookingIntent(text:string):boolean{
 export function looksLikeBookingRequest(message:string):boolean{
  if(typeof message!=='string'||message.length>400||/[\r\n]/.test(message))return false;
  const text=message.trim(),outside=unquoted(text);
- return BOOK.test(outside)&&CALENDAR_ISH.test(outside)&&!isNonBookingIntent(text)&&!OTHER_ACTION.test(outside)&&!/https?:\/\//i.test(text);
+ // The model router emits a normalized “Schedule event …” request. Accept
+ // that explicit tool-selected form here; the older BOOK expression was aimed
+ // at casual phrasing (“book dinner Friday”) and rejected “schedule event”.
+ const explicitEventCommand=/\b(?:schedule|book|reserve|create|add|make|prepare|draft)\s+(?:(?:a|an|the|my|new|separate)\s+)*(?:(?:google|my|primary)\s+)?(?:calendar\s+)?(?:event|meeting|appointment|draft)\b/i.test(outside);
+ return (BOOK.test(outside)||explicitEventCommand)&&CALENDAR_ISH.test(outside)&&!isNonBookingIntent(text)&&!OTHER_ACTION.test(outside)&&!/https?:\/\//i.test(text);
 }
 
 /** Slots recoverable from a saved intent: new offered slots, or a legacy exact fixedStart check. */
