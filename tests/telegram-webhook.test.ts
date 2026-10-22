@@ -84,11 +84,24 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch;
 
 const { keySet, saveSettings, seal, settings } = await import('../lib/oron/store.ts');
-const { disconnectBot, registerWebhook, saveBot, webhookRequest, webhookStatus } = await import('../lib/oron/telegram.ts');
+const { disconnectBot, registerWebhook, renderTelegramCalendarReview, saveBot, webhookRequest, webhookStatus } = await import('../lib/oron/telegram.ts');
 const owner = 'webhook-owner';
 const token = '12345:abcdefghijklmnopqrstuvwx';
 const secret = 'relay-shared-test-secret';
 const relay = 'https://oron-relay.chatgpt.site/api/telegram/webhook';
+
+test('calendar Telegram review uses a concise local-time summary without internal account details', () => {
+  const review = renderTelegramCalendarReview({ kind: 'calendar', calendarId: 'primary', title: 'Oron Router Smoke Test — cancel me', start: '2026-10-23T22:00:00.000Z', end: '2026-10-23T23:00:00.000Z', timeZone: 'Europe/London', location: '', description: '' });
+  assert.equal(review, 'Here’s the calendar draft:\n\n“Oron Router Smoke Test — cancel me”\nFri 23 Oct 2026, 11 pm – Sat 24 Oct 2026, midnight BST');
+  assert.doesNotMatch(review, /Calendar ID|Verified account|Europe\/London|2026-10-23T/);
+});
+
+test('calendar Telegram review formats same-day and all-day dates for people', () => {
+  const sameDay = renderTelegramCalendarReview({ kind: 'calendar', calendarId: 'primary', title: 'Dinner', start: '2026-10-20T18:00:00.000Z', end: '2026-10-20T19:30:00.000Z', timeZone: 'Europe/London', location: 'Soho', description: '' });
+  assert.equal(sameDay, 'Here’s the calendar draft:\n\n“Dinner”\nTue 20 Oct 2026, 7 pm–8:30 pm BST\nAt Soho');
+  const allDay = renderTelegramCalendarReview({ kind: 'calendar', calendarId: 'primary', title: 'Day off', start: '2026-10-23', end: '2026-10-24', timeZone: 'Europe/London', location: '', description: '', allDay: true });
+  assert.equal(allDay, 'Here’s the calendar draft:\n\n“Day off”\nFri 23 Oct 2026 (all day) BST');
+});
 
 async function fixture() {
   const database = new FixtureDb();
