@@ -155,10 +155,34 @@ function safeSiteReviewUrl(actionId:string){
  try{const site=new URL(value);if(site.protocol!=='https:'||site.username||site.password||site.port||!(site.hostname==='chatgpt.site'||site.hostname.endsWith('.chatgpt.site')))return '';return `${site.origin}/?action=${encodeURIComponent(actionId)}#drafts`;}catch{return '';}
 }
 function actionPayloadSize(payload:ActionPayload){return JSON.stringify(payload).length;}
+function calendarDate(value:string,timeZone:string){
+ const date=new Date(value);
+ const day=new Intl.DateTimeFormat('en-GB',{timeZone,weekday:'short',day:'numeric',month:'short',year:'numeric'}).format(date).replace(',', '');
+ const parts=new Intl.DateTimeFormat('en-GB',{timeZone,hour:'numeric',minute:'2-digit',hourCycle:'h12'}).formatToParts(date);
+ const part=(type:string)=>parts.find(item=>item.type===type)?.value||'';
+ const hour=part('hour'),minute=part('minute'),period=part('dayPeriod').toLowerCase();
+ const time=minute==='00'&&hour==='12'?(period==='am'?'midnight':'noon'):minute==='00'?`${hour} ${period}`:`${hour}:${minute} ${period}`;
+ const zone=new Intl.DateTimeFormat('en-GB',{timeZone,timeZoneName:'short'}).formatToParts(date).find(item=>item.type==='timeZoneName')?.value||'';
+ return {day,time,zone};
+}
+function calendarDay(value:string){return new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',weekday:'short',day:'numeric',month:'short',year:'numeric'}).format(new Date(`${value}T12:00:00.000Z`)).replace(',', '');}
+function previousCalendarDay(value:string){const date=new Date(`${value}T00:00:00.000Z`);date.setUTCDate(date.getUTCDate()-1);return date.toISOString().slice(0,10);}
+function calendarInterval(start:string,end:string,timeZone:string,allDay=false){
+ if(allDay){const last=previousCalendarDay(end),span=start===last?calendarDay(start):`${calendarDay(start)}–${calendarDay(last)}`;const zone=new Intl.DateTimeFormat('en-GB',{timeZone,timeZoneName:'short'}).formatToParts(new Date(`${start}T12:00:00.000Z`)).find(item=>item.type==='timeZoneName')?.value||'';return `${span} (all day)${zone?` ${zone}`:''}`;}
+ const from=calendarDate(start,timeZone),to=calendarDate(end,timeZone);
+ const span=from.day===to.day?`${from.day}, ${from.time}–${to.time}`:`${from.day}, ${from.time} – ${to.day}, ${to.time}`;
+ const zone=from.zone===to.zone?from.zone:`${from.zone}–${to.zone}`;
+ return `${span}${zone?` ${zone}`:''}`;
+}
+/** Concise, human-readable review text for calendar drafts; provider identifiers stay internal. */
+export function renderTelegramCalendarReview(payload:Extract<ActionPayload,{kind:'calendar'|'calendar-update'}>){
+ if(payload.kind==='calendar-update')return `Here’s the calendar update:\n\n“${payload.title}”\nWas: ${calendarInterval(payload.previous.start,payload.previous.end,payload.timeZone)}\nNow: ${calendarInterval(payload.start,payload.end,payload.timeZone)}${payload.previous.location!==payload.location?`\nLocation: ${payload.location||'none'}`:''}`;
+ return `Here’s the calendar draft:\n\n“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${payload.description?`\nNote: ${payload.description}`:''}`;
+}
 function renderActionPayload(payload:ActionPayload){
  if(payload.kind==='email')return `To: ${payload.to}\nSubject: ${payload.subject}\n\nMessage:\n${payload.body}`;
- if(payload.kind==='calendar')return `Title: ${payload.title}\nCalendar ID: ${payload.calendarId}\nWhen: ${payload.allDay?`${payload.start} through ${payload.end} (exclusive end date)`:`${payload.start} – ${payload.end} (${payload.timeZone})`}${payload.location?`\nLocation: ${payload.location}`:''}${payload.description?`\n\nDescription:\n${payload.description}`:''}`;
- if(payload.kind==='calendar-update'){const date=(value:string)=>new Intl.DateTimeFormat('en-GB',{timeZone:payload.timeZone,dateStyle:'medium',timeStyle:'short'}).format(new Date(value));return `Title: ${payload.title}\nBefore: ${date(payload.previous.start)} – ${date(payload.previous.end)}\nAfter: ${date(payload.start)} – ${date(payload.end)}\nTime zone: ${payload.timeZone}${payload.previous.location!==payload.location?`\nLocation: ${payload.previous.location||'None'} → ${payload.location||'None'}`:''}`;}
+ if(payload.kind==='calendar')return `“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${payload.description?`\nNote: ${payload.description}`:''}`;
+ if(payload.kind==='calendar-update')return `“${payload.title}”\nWas: ${calendarInterval(payload.previous.start,payload.previous.end,payload.timeZone)}\nNow: ${calendarInterval(payload.start,payload.end,payload.timeZone)}${payload.previous.location!==payload.location?`\nLocation: ${payload.location||'none'}`:''}`;
  if(payload.kind==='task')return `Task: ${payload.title}\nGoogle Tasks list ID: ${payload.taskListId}\nDue: ${payload.due||'No due date'}${payload.notes?`\n\nNotes:\n${payload.notes}`:''}`;
  return `Notion page ID: ${payload.pageId}\n\nText to append:\n${payload.text}`;
 }
@@ -194,7 +218,7 @@ async function sendActionReview(owner:string,actionId:string,chatId:string,userI
  try{action=await ownerActions().inspect(owner,action.id,action.revision);}catch{await sendActionText(token,chatId,`I couldn't confirm where this goes. Check the action in Oron${handoff?`: ${handoff}`:''}`);return;}
  const target=action.target;
  if(!target){await sendActionText(token,chatId,"I couldn't confirm where this goes. Check the action in Oron.");return;}
- const text=`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
+ const text=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?renderTelegramCalendarReview(action.payload):`Review ${actionKindLabel(action.payload)}\n\n${renderActionPayload(action.payload)}\n\n${actionTargetLine(target)}`;
  const messageId=await sendActionText(token,chatId,text);
  const challenge=await makeActionChallenge(owner,action,target,chatId,userId,messageId,'confirm');
  await attachActionButton(token,chatId,messageId,challenge.callbackData,'Approve & run');
