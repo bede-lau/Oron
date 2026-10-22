@@ -1,12 +1,17 @@
 import {requestsSupportedAction} from './action-preparation.ts';
 import type {PendingCalendarAction,PendingCalendarUpdateLocation} from './action-types.ts';
 
-export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number};
+export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number;calendarTask?:unknown};
+const calendarTaskOf=(turn:{calendarTask?:unknown})=>turn.calendarTask&&typeof turn.calendarTask==='object'?turn.calendarTask as {v?:unknown;pausedIntent?:unknown}:null;
+/** An assistant calendar read that deliberately paused an older field prompt. */
+export function isPausedReadDetour(turn:{role?:unknown;calendarTask?:unknown}){const task=calendarTaskOf(turn);return turn.role==='assistant'&&task?.v===1&&task.pausedIntent===true;}
+/** A question is never a missing-field value (e.g. "Is there a dinner Friday?" is not an event title). */
+function isQuestionTurn(message:string){const value=message.trim().replace(/^(?:ok(?:ay)?|so|um+|and)\b[,\s]*/i,'').replace(/^do\s?is\b/i,'is');return /^(?:is|are|was|were|do|does|did|have|has|what|when|where|why|how|which|who)\b/i.test(value)&&!isActionDetailAnswer(value);}
 export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation};
 export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research'|'calendar_update_location_confirmation';anchorMessageId?:string;actionId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation;locationArea?:string;locationBranchName?:string;sourceTurn:ActionTurn};
 const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.content&&typeof turn.content==='object'&&'summary' in turn.content?String((turn.content as {summary:unknown}).summary):'';
 
-export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar|did it happen|was it done)\b/i.test(message)||/\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed)\b[\s\S]{0,80}\b(?:it|that|event|email|task|reminder|calendar)\b/i.test(message);}
+export function isActionStatusQuestion(message:string){return /\b(?:have you|did you|has it|was it|is it (?:done|added|booked|scheduled|created|saved|sent|there|in|on|ready|confirmed|through)|did (?:it|that) go through|what(?:'s| is) the status|check (?:the )?status|did (?:it|that) (?:get )?(?:added|created|scheduled|sent|saved)|is it on my calendar|did it happen|was it done)\b/i.test(message)||/\b(?:added|created|scheduled|booked|sent|drafted|done|saved|prepared|executed)\b[\s\S]{0,80}\b(?:it|that|event|email|task|reminder|calendar)\b/i.test(message);}
 export function isActionCheckFollowup(message:string){return /\b(?:can|could|would) you\s+(?:(?:now|not)\s+)?(?:check|open|read|look at|inspect|show me)\s+(?:it|this|that|the (?:event|calendar|event link|link|page|task|reminder))\b/i.test(message)||/^check (?:it|this|that|the (?:event|calendar|event link|link|page|task|reminder))\b/i.test(message);}
 export function isPendingActionResearchFollowup(message:string,allowAnaphoricTarget=false){
  const lookup=/\b(?:find|look up|search|google|check|verify|confirm|see)\b/i.test(message);
@@ -37,6 +42,8 @@ function isClearNewTopic(message:string){
  if(/\b(?:why|like actions?|changed settings?|settings? (?:are )?(?:changed|updated)|can you act now|act now|what can you do|what actions? can you|what are you able to do)\b/i.test(value))return false;
  return /\b(?:unrelated|different question|new topic|separately)\b/i.test(value)
   ||/^(?:also,?\s+)?(?:summari[sz]e|research|find|explain|compare|write|draft|tell me about|what(?:'s| is) the|who is|how does)\b/i.test(value)
+  // A standalone new search is a new task, not a missing field in a prior workflow.
+  ||/^(?:also,?\s+)?(?:(?:please|can you|could you)\s+)?(?:search (?:the web|online|the internet|(?:(?:my|the)\s+)?(?:gmail|inbox|e-?mails?|(?:google\s+)?drive|(?:saved\s+)?notes))|look (?:it )?up online|do a web search)\b/i.test(value)
   ||value.includes('?')&&!/\b(?:start|end|time|date|title|link|event|location|calendar|task|reminder|set|remind|use|it|this|that)\b/i.test(value)
   ||/^what\b/i.test(value)&&/\b(?:weather|inbox|emails?|news|stocks?|sports?|recipe|meaning|definition|translate)\b/i.test(value);
 }
@@ -49,7 +56,7 @@ export function isActionDetailAnswer(message:string){
   ||/^(?:use|set|call it|name it|make it|it should be|the (?:title|name|date|time|due date|location|subject|recipient) is)\b/i.test(value)
   ||/^(?:today|tomorrow|next (?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this (?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i.test(value);
 }
-function isClarification(message:string,anchoredToInputRequest=false){return !isClearNewTopic(message)&&!isActionCancellation(message)&&(!requestsSupportedAction(message)||anchoredToInputRequest&&isActionDetailAnswer(message));}
+function isClarification(message:string,anchoredToInputRequest=false){return !isClearNewTopic(message)&&!isActionCancellation(message)&&!isQuestionTurn(message)&&(!requestsSupportedAction(message)||anchoredToInputRequest&&isActionDetailAnswer(message));}
 function assistantNeedsInput(turns:ActionTurn[],from:number,to:number){
  const last=[...turns.slice(from,to)].reverse().find(turn=>turn.role==='assistant');
  if(last?.completion?.status==='needs_input'||last?.actionIntent?.status==='needs_input')return true;
@@ -67,7 +74,10 @@ function assistantNeedsInput(turns:ActionTurn[],from:number,to:number){
  * create the underlying request or grant permission.
  */
 export function findActionContinuation(turns:ActionTurn[],message:string):ActionContinuation|null{
- const history=turns.filter(turn=>turn.role==='user'||turn.role==='assistant');
+ const roles=turns.filter(turn=>turn.role==='user'||turn.role==='assistant');
+ // A paused read detour (its human question and the read answer) is removed, so
+ // the paused prompt resumes without absorbing the independent read.
+ const history=roles.filter((turn,index)=>!isPausedReadDetour(turn)&&!(turn.role==='user'&&roles[index+1]&&isPausedReadDetour(roles[index+1])));
  const current=message.trim();
  if(!current||isActionCancellation(current)||isFreshCalendarScheduleRequest(current))return null;
  let anchor=-1;
@@ -104,6 +114,9 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
   }
   const prior=text(turn);
   if(isActionCancellation(prior)||(isClearNewTopic(prior)&&!isResearchFollowup(prior)))return null;
+  // A human turn answered by a typed calendar task started a different task.
+  const reply=history[i+1];
+  if(reply?.role==='assistant'&&calendarTaskOf(reply)?.v===1)return null;
   // If the assistant explicitly requested a missing field, keep field-shaped
   // answers attached to the original request even when they contain words like
   // “set”, “task” or “calendar”. This preserves the original title/details.

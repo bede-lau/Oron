@@ -27,6 +27,7 @@ export async function serviceTick(owner:string){
  try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch{result.sources={error:'Source refresh needs attention in Sources.'};}
  result.delivery=await tickScheduled(owner);
  try{result.personalInbox=await (await import('./inbox')).ownerInbox().drain(owner);await (await import('./inbox-telegram')).deliverTelegramInbox(owner);}catch{result.personalInbox={error:'Personal reply drafts need attention in Settings.'};}
+ try{result.workflows=await (await import('./workflow-chat')).tickWorkflows(owner);}catch{result.workflows={error:'Workflow progress needs attention.'};}
  try{const {refreshAutoMemory}=await import('./auto-memory');result.memoryLearning=await refreshAutoMemory(owner,{limit:4,budgetMs:15000});}catch{result.memoryLearning={error:'Memory learning needs attention.'};}
  await keySet('last-service-tick:'+owner,new Date().toISOString());
  result.brief=await getBriefStatus(owner);

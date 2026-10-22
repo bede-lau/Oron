@@ -1,11 +1,13 @@
 import {googleToken} from './google';
 import {settings} from './store';
 import {localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
+import {parseCalendarDay} from './calendar-agenda-intent';
+import {hasOwnerEditAuthority} from './owner-authority';
 import type {CalendarUpdateAction} from './action-types';
 import type {GoogleConnectionGuard} from './conversations';
 
 type Json=Record<string,unknown>;
-type Options={fetcher?:typeof fetch;token?:()=>Promise<string>;now?:()=>number;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void};
+type Options={fetcher?:typeof fetch;token?:()=>Promise<string>;now?:()=>number;timeZone?:string;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void};
 export type CalendarUpdatePreparation={payload:CalendarUpdateAction|null;clarification:string|null};
 const object=(value:unknown):Json=>value&&typeof value==='object'&&!Array.isArray(value)?value as Json:{};
 const key=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -30,8 +32,9 @@ function requestedLocation(message:string):string|null{
  const match=message.match(/\b(?:location|venue|place)\s+(?:to|as)\s+([^,.!?;]{1,180})/i);return match?.[1]?.trim()||null;
 }
 export function isCalendarUpdateRequest(message:string):boolean{
- // A named target avoids taking a bare clarification away from a pending create flow
- return !!requestedName(message)&&/\b(?:change|edit|move|reschedule|update)\b/i.test(message)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(message)&&!!(clock(message)||requestedLocation(message));
+ // A named target avoids taking a bare clarification away from a pending create flow;
+ // quoted, reported, advice or negated phrasing never authorizes an edit.
+ return hasOwnerEditAuthority(message)&&!!requestedName(message)&&/\b(?:change|edit|move|reschedule|update)\b/i.test(message)&&/\b(?:dinner|lunch|coffee|meeting|call|calendar|event|location|time)\b/i.test(message)&&!!(clock(message)||requestedLocation(message));
 }
 function snapshot(event:Json):CalendarUpdateAction['previous']|null{
  const start=object(event.start),end=object(event.end);
@@ -72,8 +75,15 @@ export async function prepareCalendarUpdate(owner:string,message:string,options:
   }
   throw new Error('The calendar search was incomplete');
  };
- const listed=await listEvents(),candidates=findCandidates(listed.items);
- if(candidates.length!==1)return {payload:null,clarification:candidates.length?'I found a couple events with that name, which date should I change':`I couldn’t find one upcoming event with ${name}, which date is it`};
+ const listed=await listEvents();
+ // An explicitly requested day constrains the target: a same-name event on another day is never chosen.
+ const zone=validTimeZone(options.timeZone)?options.timeZone:validTimeZone(before?.timeZone)?before!.timeZone as string:validTimeZone(listed.calendarTimeZone)?listed.calendarTimeZone:'Europe/London';
+ const day=parseCalendarDay(message,start,zone);
+ if(day&&'mismatch' in day)return {payload:null,clarification:`I can’t match ${day.mismatch} with that date, which day is the event`};
+ const requestedDate=day&&'date' in day?day.date:null;
+ // Day membership is judged in the request/user zone; the provider zone is payload metadata only.
+ const candidates=findCandidates(listed.items).filter(event=>!requestedDate||localDateTime(Date.parse(String(object(event.start).dateTime)),zone).date===requestedDate);
+ if(candidates.length!==1)return {payload:null,clarification:candidates.length?'I found a couple events with that name, which date should I change':requestedDate&&day&&'label' in day?`I couldn’t find an event with ${name} on ${day.label}, which date is it`:`I couldn’t find one upcoming event with ${name}, which date is it`};
  const candidate=candidates[0],id=String(candidate.id),get=new URL(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(id)}`),event=await json(await fetcher(get,{headers:{Authorization:'Bearer '+token},redirect:'manual',signal:AbortSignal.timeout(10_000)}));
  const previous=snapshot(event),title=typeof event.summary==='string'?event.summary:'',timeZone=eventTimeZone(event,listed.calendarTimeZone);
  if(!previous||event.id!==id||event.status==='cancelled'||!title)return {payload:null,clarification:'That calendar event changed while I was checking it, try again for a fresh review'};
@@ -81,7 +91,8 @@ export async function prepareCalendarUpdate(owner:string,message:string,options:
  if(hasConflictingEventType(title,requestedType))return {payload:null,clarification:`I found a ${requestedEventType(title)} with ${name}, is that the event you mean`};
  if(!timeZone)return {payload:null,clarification:'I couldn’t verify that event’s time zone, please check the event in Calendar and try again'};
  let nextStart=previous.start,nextEnd=previous.end;
- if(newClock){const date=localDateTime(Date.parse(previous.start),timeZone).date,next=zonedTimeToUtc(date,newClock,timeZone),duration=Date.parse(previous.end)-Date.parse(previous.start);nextStart=new Date(next).toISOString();nextEnd=new Date(next+duration).toISOString();}
+ // The owner's replacement clock is interpreted on the event's local day in the request/user zone.
+ if(newClock){const date=localDateTime(Date.parse(previous.start),zone).date,next=zonedTimeToUtc(date,newClock,zone),duration=Date.parse(previous.end)-Date.parse(previous.start);nextStart=new Date(next).toISOString();nextEnd=new Date(next+duration).toISOString();}
  const nextLocation=location??previous.location;
  if(nextStart===previous.start&&nextEnd===previous.end&&nextLocation===previous.location)return {payload:null,clarification:'That event already has those details'};
  if(current&&identity(current)!==identity(await settings(owner)))throw new Error('The Google connection changed while checking the event');

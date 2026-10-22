@@ -9,7 +9,7 @@ import {registerHooks} from 'node:module';
  * availability question must be answered from a fresh Google Calendar read with
  * zero model requests, through the real ask() pipeline and durable turn.
  */
-const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32))};
+const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32)),MODEL_FIRST_ROUTER:'false'};
 (globalThis as unknown as Data).__oronAvailabilityEnv=environment;
 registerHooks({
  resolve(specifier,context,next){

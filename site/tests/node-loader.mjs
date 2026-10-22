@@ -2,7 +2,11 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const root = new URL("../", import.meta.url);
-const workersShim = `data:text/javascript,export const env = {}; export const waitUntil = (promise) => { void promise; };`;
+// Agent integration tests exercise the established deterministic executors by
+// default. Model-first routing is covered explicitly by turn-router and the
+// calendar follow-up acceptance tests, which remove this rollback flag.
+// Production envs leave the variable unset, so model-first remains the default.
+const workersShim = `data:text/javascript,export const env = { MODEL_FIRST_ROUTER: 'false' }; export const waitUntil = (promise) => { void promise; };`;
 const headersShim = `data:text/javascript,export const headers = async () => new Headers();`;
 const navigationShim = `data:text/javascript,export const redirect = (location) => { throw new Error('redirect:'+location); };`;
 

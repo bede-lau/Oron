@@ -13,7 +13,7 @@ import {registerHooks} from 'node:module';
  * exact-revision callback still executes once; a stale card is recovered with
  * /review, which re-presents the same draft without any write or model call.
  */
-const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32)),SITE_ORIGIN:'https://oron.example'};
+const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'false'};
 (globalThis as unknown as Data).__oronInspectionEnv=environment;
 registerHooks({
  resolve(specifier,context,next){

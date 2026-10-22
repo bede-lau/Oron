@@ -7,7 +7,10 @@ export function proposalLineageGuard(refs: MemoryProposalReference[], owner: str
       WHERE NOT EXISTS (
         SELECT 1 FROM records r
         WHERE r.owner=? AND r.kind=json_extract(ref.value,'$.kind') AND r.id=json_extract(ref.value,'$.id')
-          AND r.data=json_extract(ref.value,'$.data')
+          -- Conversation records are mutable previews/counts; their referenced
+          -- messages carry the exact content lineage. Require the container to
+          -- remain owner-scoped and present, but do not stale on a later turn.
+          AND (r.kind='conversation' OR r.data=json_extract(ref.value,'$.data'))
           AND (r.kind<>'source' OR (json_extract(r.data,'$.status') IN ('ready','stale')
             AND COALESCE(json_extract(r.data,'$.accessStatus'),'') NOT IN ('revoked','denied','disconnected','forgotten')
             AND (json_extract(r.data,'$.expiresAt') IS NULL OR json_extract(r.data,'$.expiresAt')>?)))

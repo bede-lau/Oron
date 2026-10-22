@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 import type { Data } from '../lib/oron/store.ts';
 import { evaluateTaskSuite, type TaskEvaluationExecution, type TaskEvaluationSuite } from '../lib/oron/task-evaluations.ts';
 
-const environment: Data = { OPENAI_API_KEY: 'fixture-key', SITE_ORIGIN: 'https://site.example.test' };
+const environment: Data = { OPENAI_API_KEY: 'fixture-key', SITE_ORIGIN: 'https://site.example.test', MODEL_FIRST_ROUTER: 'false' };
 (globalThis as unknown as Data).__oronTaskWorkflowEnv = environment;
 registerHooks({
   resolve(specifier, context, next) {
@@ -23,6 +23,7 @@ registerHooks({
 
 const { ask } = await import('../lib/oron/agent.ts');
 const { memoryProposalStore } = await import('../lib/oron/memory-proposals.ts');
+const { filterEligibleAutoMemories } = await import('../lib/oron/auto-memory.ts');
 type Statement = {
   bind: (...values: SQLInputValue[]) => Statement;
   first: <T = Data>() => Promise<T | null>;
@@ -130,6 +131,82 @@ test('actual ask preserves pending corrections, then retrieves only the approved
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory-version'").get()?.count, 1);
   assert.equal(classifications,3,'Each nontrivial preference question is separately classified without adding its request to synthesis evidence assertions');
   assert.equal(received.length,3,'Only the three actual synthesis payloads are compared');
+});
+
+test('actual ask proposes a repeated behavior for review and recalls it only after approval', async t => {
+  const { sqlite, putConversation, database } = fixture(t);
+  for (const id of ['habit-first', 'habit-second', 'habit-recall']) putConversation(id);
+  sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('settings:owner', JSON.stringify({ memoryLearning: { enabled: true } }), Date.now());
+  const received: Data[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url, init) => {
+    assert.equal(new URL(String(url)).origin, 'https://api.openai.com', 'all model requests are intercepted locally');
+    const request = JSON.parse(String(init?.body));
+    if (request.text?.format?.name === 'personal_memory_facts') return modelResponse({ facts: [] });
+    const classification = readOnlyClassification(init);
+    if (classification) return classification;
+    const { reference } = requestReference(init);
+    received.push(reference);
+    return modelResponse({ summary: 'I will follow that preference.', sections: [], sources: [], followUp: null });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  await ask('owner', 'I prefer concise replies.', false, undefined, 'habit-first');
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory-proposal'").get()?.count, 0);
+  await ask('owner', 'I prefer concise replies.', false, undefined, 'habit-second');
+  const row = sqlite.prepare("SELECT id,data FROM records WHERE kind='memory-proposal'").get() as { id: string; data: string } | undefined;
+  assert.ok(row, JSON.stringify(sqlite.prepare("SELECT id,kind,data FROM records ORDER BY created_at").all()));
+  const proposal = JSON.parse(row.data);
+  assert.equal(proposal.status, 'pending');
+  assert.equal(proposal.behaviorEvidence.length, 2);
+  assert.equal(new Set(proposal.behaviorEvidence.map((item: Data) => item.conversationId)).size, 2);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory'").get()?.count, 0, 'pending behavior does not change active memory');
+
+  const approved = await memoryProposalStore(database).approve('owner', row.id);
+  assert.equal(approved.memory.origin, 'behavior-correction');
+  assert.equal((await filterEligibleAutoMemories('owner', [approved.memory])).length, 1, 'approved habit evidence remains eligible');
+  await ask('owner', 'Draft a concise project update with a warm, professional tone.', false, undefined, 'habit-recall');
+  assert.ok(received.at(-1)?.memories.some((memory: Data) => memory.title === proposal.title && memory.content === proposal.content), 'approved preference is included for a future writing task');
+  assert.match(JSON.stringify(received.at(-1)?.memories), /I prefer concise replies/);
+});
+
+test('deterministic calendar follow-ups also feed the reviewed behavior learner', async t => {
+  const { sqlite, putConversation } = fixture(t);
+  for (const id of ['calendar-habit-one', 'calendar-habit-two']) putConversation(id);
+  sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('settings:owner', JSON.stringify({ memoryLearning: { enabled: true } }), Date.now());
+  const eventUrl = 'https://www.eventbrite.co.uk/e/oron-habit-test-tickets-123456789';
+  const eventMarkup = `<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org', '@type': 'Event', name: 'Oron habit test', startDate: '2026-11-25T10:00:00Z', endDate: '2026-11-25T11:00:00Z',
+  })}</script>`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url, init) => {
+    const address = new URL(String(url));
+    if (address.origin === 'https://api.openai.com') {
+      const body = JSON.parse(String(init?.body));
+      if (body.tool_choice?.name === 'classify_action_turn') {
+        const input = JSON.parse(body.input[0].content);
+        const isEventRequest = String(input.currentHumanTurn).includes('eventbrite.co.uk');
+        return Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn', call_id: 'fixture-calendar-classification', arguments: JSON.stringify({ intent: isEventRequest ? 'prepare' : 'none', kind: isEventRequest ? 'calendar' : null }) }] });
+      }
+      throw new Error('No model request is expected in the deterministic calendar path.');
+    }
+    if (address.href === eventUrl) return new Response(eventMarkup, { headers: { 'content-type': 'text/html' } });
+    throw new Error(`Unexpected network request: ${address.origin}`);
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  for (const conversationId of ['calendar-habit-one', 'calendar-habit-two']) {
+    const prepared = await ask('owner', `Create a calendar event from this Eventbrite link: ${eventUrl}`, false, undefined, conversationId);
+    assert.equal(prepared.model, 'deterministic');
+    const checked = await ask('owner', 'Always keep replies about prepared calendar events concise.', false, undefined, conversationId);
+    assert.equal(checked.model, 'deterministic', 'the correction follow-up must execute saveDirect, not the normal synthesis path');
+  }
+  const row = sqlite.prepare("SELECT data FROM records WHERE owner='owner' AND kind='memory-proposal'").get() as { data: string } | undefined;
+  assert.ok(row, 'the direct calendar path must observe saved owner corrections');
+  const proposal = JSON.parse(row.data);
+  assert.equal(proposal.status, 'pending');
+  assert.equal(proposal.behaviorEvidence.length, 2);
+  assert.equal(new Set(proposal.behaviorEvidence.map((item: Data) => item.conversationId)).size, 2);
 });
 
 test('actual ask payloads are evaluated for source scope, same-family held-out retrieval, OOD abstention, and wrong candidates', async (t) => {

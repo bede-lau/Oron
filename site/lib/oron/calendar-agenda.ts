@@ -8,7 +8,8 @@ import {googleToken} from './google';
 import {settings} from './store';
 import type {GoogleConnectionGuard} from './conversations';
 
-export type AgendaEvent={id:string;calendarId:string;title:string;start:number|null;end:number|null;allDay:boolean;location:string|null;url:string};
+/** etag/updated/recurringEventId identify the exact provider revision and occurrence; they never authorize a write. */
+export type AgendaEvent={id:string;calendarId:string;title:string;start:number|null;end:number|null;allDay:boolean;location:string|null;url:string;etag?:string;updated?:string;recurringEventId?:string};
 export type AgendaRead={status:'complete';events:AgendaEvent[];calendars:string[]}|{status:'unavailable';reason:string;calendars:string[]};
 export type AgendaReadOptions={fetcher?:typeof fetch;token?:()=>Promise<string>;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void};
 
@@ -51,7 +52,8 @@ function readEvent(item:unknown,calendarId:string):AgendaEvent|null{
   }
   const startMs=typeof start.dateTime==='string'?Date.parse(start.dateTime):NaN,endMs=typeof end.dateTime==='string'?Date.parse(end.dateTime):NaN;
   if(!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<startMs)throw new Error('invalid time');
-  return {id:item.id,calendarId,title,start:startMs,end:endMs,allDay:false,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300):null,url:eventUrl(item.htmlLink,item.id)};
+  const revision={...(typeof item.etag==='string'&&item.etag.length<=500?{etag:item.etag}:{}),...(typeof item.updated==='string'&&item.updated.length<=80?{updated:item.updated}:{}),...(typeof item.recurringEventId==='string'&&/^[a-zA-Z0-9_-]{1,1024}$/.test(item.recurringEventId)?{recurringEventId:item.recurringEventId}:{})};
+  return {id:item.id,calendarId,title,start:startMs,end:endMs,allDay:false,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300):null,url:eventUrl(item.htmlLink,item.id),...revision};
 }
 
 /** Read every selected calendar for exactly one local day, or return no agenda. */
@@ -73,7 +75,7 @@ export async function readCalendarAgenda(owner:string,calendarIds:string[],date:
     for(let page=0;;page++){
       if(page>=MAX_PAGES)return {status:'unavailable',reason:`the ${calendarId==='primary'?'primary':'connected'} calendar has more events than one check can read`,calendars};
       const url=new URL('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(calendarId)+'/events');
-      url.search=new URLSearchParams({timeMin:new Date(timeMin).toISOString(),timeMax:new Date(timeMax).toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:'250',timeZone,fields:'nextPageToken,items(id,status,summary,start,end,location,htmlLink)',...(pageToken?{pageToken}:{})}).toString();
+      url.search=new URLSearchParams({timeMin:new Date(timeMin).toISOString(),timeMax:new Date(timeMax).toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:'250',timeZone,fields:'nextPageToken,items(id,status,summary,start,end,location,htmlLink,etag,updated,recurringEventId)',...(pageToken?{pageToken}:{})}).toString();
       let response:Response;
       try{response=await fetcher(url,{headers:{Authorization:'Bearer '+token},redirect:'manual',signal:deadline});}catch{return {status:'unavailable',reason:'Google Calendar did not respond in time',calendars};}
       if(response.status===401||response.status===403)return {status:'unavailable',reason:`Google denied read access to the ${calendarId==='primary'?'primary':'connected'} calendar`,calendars};

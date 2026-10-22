@@ -10,7 +10,7 @@ import {registerHooks} from 'node:module';
  * for the verified interval through the real ask() pipeline, with zero model
  * requests, blank optional fields, no guests and the Approve & run gate intact.
  */
-const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32)),SITE_ORIGIN:'https://oron.example'};
+const environment:Data={OPENAI_API_KEY:'regression-key',TOKEN_ENCRYPTION_KEY:btoa('b'.repeat(32)),SITE_ORIGIN:'https://oron.example',MODEL_FIRST_ROUTER:'false'};
 (globalThis as unknown as Data).__oronBookingEnv=environment;
 registerHooks({
  resolve(specifier,context,next){
@@ -48,6 +48,8 @@ function fixture(t:Context){
  t.after(()=>{globalThis.fetch=original;});
  const busy:{start:string;end:string}[]=[];
  const inserted:unknown[]=[];
+ const modelDecisions:{name:string;arguments:Data}[]=[];
+ const routingRequests:Data[]=[];
  const telegram={sent:[] as {message_id:number;text:string}[],buttons:[] as {message_id:number;callback_data:string;label:string}[],answers:[] as string[]};
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input));const method=init?.method||'GET';
@@ -60,7 +62,13 @@ function fixture(t:Context){
    if(method==='answerCallbackQuery'){telegram.answers.push(String(body.text));return Response.json({ok:true,result:true});}
    throw new Error('Unexpected Telegram method '+method);
   }
-  if(url.hostname==='api.openai.com')throw new Error('The model must not be called for a checked booking handoff');
+  if(url.hostname==='api.openai.com'){
+   if(environment.MODEL_FIRST_ROUTER!=='false'){
+    const decision=modelDecisions.shift();assert.ok(decision,'a model-selected tool is queued for every user turn');routingRequests.push(body as Data);
+    return Response.json({output:[{type:'function_call',name:decision.name,arguments:JSON.stringify(decision.arguments)}],usage:{input_tokens:11,output_tokens:4}});
+   }
+   throw new Error('The legacy-path fixture must not call the model');
+  }
   if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/profile')return Response.json({emailAddress:'owner@example.com'});
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='GET'){
    const min=Date.parse(url.searchParams.get('timeMin')!),max=Date.parse(url.searchParams.get('timeMax')!);
@@ -81,10 +89,75 @@ function fixture(t:Context){
  const connect=async(options:{telegram?:boolean}={})=>{sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:NOW+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection',...(options.telegram?{telegramChatId:'7001',telegramUserId:'9001'}:{})}));if(options.telegram){sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('owner','owner');environment.TELEGRAM_BOT_TOKEN='12345:abcdefghijklmnopqrstuvwx';}};
  const modelCalls=()=>requests.filter(item=>item.url.hostname==='api.openai.com').length;
  const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
- return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount,telegram};
+ const enqueueModelDecision=(name:string,args:Data)=>modelDecisions.push({name,arguments:args});
+ return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount,telegram,enqueueModelDecision,routingRequests,modelDecisions};
 }
 const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
 const expectedDraft={kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London',description:'',location:''};
+
+test('every chat turn is model-routed first, and a pending booking retains its title and venue in the approval-gated Calendar tool',async t=>{
+ const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
+ f.enqueueModelDecision('reply_directly',{reply:'ok, anytime'});
+ const social=await ask('owner','thanks');
+ assert.equal(social.reply.summary,'ok, anytime');
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule a calendar event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const started=await ask('owner','I need you to schedule an event',false,undefined,social.conversation.id);
+ assert.equal(started.reply.summary,'Which day and time?');
+ assert.equal(started.model,'gpt-6-luna');
+ assert.equal(started.completion.status,'needs_input');
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule a dinner',title:'Bede <> Kassandra',date:'2026-10-23',startTime:'17:30',endTime:null,durationMinutes:90,location:'Yakiniku London',description:null,venueSearchQuery:null});
+ const drafted=await ask('owner','For Friday, call it "Bede <> Kassandra" and set it for 5:30pm at Yakiniku London',false,undefined,started.conversation.id);
+ assert.equal(f.modelCalls(),3,'each human turn, including a simple acknowledgement, makes exactly one required model-to-tool routing call');
+ assert.equal(f.modelDecisions.length,0);
+ assert.equal(drafted.route.reason,'calendar_booking_handoff');
+ assert.equal(drafted.completion.status,'approval_required');
+ assert.equal(drafted.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good');
+ const action=await ownerActions().get('owner',drafted.actionIds[0]);
+ assert.deepEqual(action.payload,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London',description:'',location:'Yakiniku London'});
+ assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'model selection cannot bypass owner approval');
+ for(const request of f.routingRequests){
+  assert.equal(request.tool_choice,'required');assert.equal(request.parallel_tool_calls,false);
+  assert.equal(request.model,'gpt-6-luna');assert.ok(Array.isArray(request.tools)&&request.tools.some((tool:Data)=>tool.name==='prepare_calendar_booking'));
+ }
+ assert.ok(JSON.stringify(f.routingRequests[2].input).includes('pendingBooking'),'the model sees the saved pending booking before it decides the next tool');
+});
+
+test('model-routed end-time follow-up keeps the title when the model returns only the new detail',async t=>{
+ const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
+ f.insert('current','conversation',{title:'Dinner',preview:'',messageCount:0});
+ const title='Oron QA Dinner Test';
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule event "Oron QA Dinner Test" for 11pm on 2026-10-28',title,date:'2026-10-28',startTime:'23:00',endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const started=await ask('owner',`Schedule event "${title}" for 11pm on 2026-10-28`,false,undefined,'current');
+ assert.equal(started.reply.summary,'What time should it end?');
+ const pending=await get('owner','message',started.id);
+ assert.equal(pending!.actionIntent.pendingCalendarAction.title,title);
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:null,date:null,startTime:null,endTime:'00:00',durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const completed=await ask('owner','12am',false,undefined,'current');
+ assert.equal(f.modelCalls(),2,'the follow-up also starts with a required model tool call');
+ assert.equal(completed.completion.status,'approval_required');
+ const action=await ownerActions().get('owner',completed.actionIds[0]);
+ assert.equal(action.payload.title,title,'the persisted pending title survives a model response that contains only the new end-time detail');
+ assert.equal(action.payload.start,'2026-10-28T23:00:00.000Z');
+ assert.equal(action.payload.end,'2026-10-29T00:00:00.000Z');
+ assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'the model-selected booking tool still stops at owner review');
+ assert.ok(JSON.stringify(f.routingRequests[1].input).includes(title),'the model receives the title in the pending booking context');
+});
+
+test('a booking follow-up with no typed end time does not fall back to parsing raw user text',async t=>{
+ const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
+ f.insert('current','conversation',{title:'Dinner',preview:'',messageCount:0});
+ const title='Oron QA Typed End Time';
+ f.enqueueModelDecision('prepare_calendar_booking',{request:`Schedule event "${title}" for 11pm on 2026-10-28`,title,date:'2026-10-28',startTime:'23:00',endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const started=await ask('owner',`Schedule event "${title}" for 11pm on 2026-10-28`,false,undefined,'current');
+ assert.equal(started.reply.summary,'What time should it end?');
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'12am',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const followup=await ask('owner','12am',false,undefined,'current');
+ assert.equal(followup.reply.summary,'What time should it end?');
+ assert.equal(followup.completion.status,'needs_input');
+ assert.equal(f.actionCount(),0,'without a typed endTime the executor keeps the pending title and creates no draft');
+ const pending=await get('owner','message',followup.id);
+ assert.equal(pending!.actionIntent.pendingCalendarAction.title,title);
+});
 
 test('Thu busy → Fri free → "book that slot" yields one Fri 19:00–20:30 draft with blank optional fields, no guests and zero model requests',async t=>{
  const f=fixture(t);await f.connect();
@@ -318,4 +391,64 @@ test('Telegram review path: message → draft with Approve & run → one tap run
  await handleUpdate(message(5,'Have you added the Bede <> Kassandra dinner to my calendar?'));
  assert.deepEqual(f.telegram.sent.slice(beforeStatus).map(item=>item.text),['Ok booked'],'a completed action gets one short reply without a redundant review message');
  assert.equal(f.inserted.length,1,'asking for status never books it again');
+});
+
+const SECRET_LOCATION='SYNTHETIC-SECRET-LOCATION 12 Hidden Mews',SECRET_NOTES='SYNTHETIC-SECRET-NOTES door code 4417';
+/** A real Calendar CREATE draft from the booking handoff, whose card now carries secret
+ * location/notes and the exact source + memory lineage it was drafted under. */
+async function secretBookingDraft(t:Context){
+ const f=fixture(t);await f.connect();
+ const availability=await ask('owner','Am I free for dinner Friday at 7pm?');
+ const booked=await ask('owner',BOOK_IT,false,undefined,availability.conversation.id);
+ assert.equal(booked.actionIds.length,1);const actionId=booked.actionIds[0];
+ f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,1,1)').run('team-source','owner','source',JSON.stringify({provider:'calendar',status:'ready',revision:1,selection:{calendarId:'team@group.calendar.google.com'},title:'Team'}));
+ f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,100,100)').run('mem-1','owner','memory',JSON.stringify({title:'Preference',content:'Evening dinners',origin:'user',reviewed:true}));
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.payload.location',?,'$.payload.description',?,'$.sourceRevisions',json('[{\"id\":\"team-source\",\"revision\":1}]'),'$.memoryRevisions',json('[{\"id\":\"mem-1\",\"updatedAt\":100}]'),'$.memoryIds',json('[\"mem-1\"]')) WHERE id=?").run(SECRET_LOCATION,SECRET_NOTES,actionId);
+ const count=(kind:string)=>(f.sqlite.prepare('SELECT COUNT(*) AS n FROM records WHERE kind=?').get(kind) as {n:number}).n;
+ const dump=(kind:string)=>JSON.stringify(f.sqlite.prepare('SELECT data FROM records WHERE kind=?').all(kind));
+ return {...f,conversationId:availability.conversation.id,actionId,count,dump};
+}
+const OMIT='No location no action details';
+
+test('R14 payload healthy counterpart: an omission follow-up on a draft that still has fields quotes the saved field text under the action lineage',async t=>{
+ const f=await secretBookingDraft(t);
+ const reply=await ask('owner',OMIT,false,undefined,f.conversationId);
+ assert.equal(reply.route.reason,'live_action_state','the payload-bearing control branch was reached');
+ assert.deepEqual(reply.actionIds,[f.actionId]);
+ assert.ok(reply.reply.summary.includes(`location “${SECRET_LOCATION}”`),'quotes the saved location');
+ assert.ok(reply.reply.summary.includes(`notes “${SECRET_NOTES}”`),'quotes each field’s own saved value');
+ const saved=await get('owner','message',reply.id);
+ assert.deepEqual(saved!.sourceRevisions,[{id:'team-source',revision:1}]);assert.deepEqual(saved!.memoryIds,['mem-1']);
+ const outcomes=f.sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(reply.id) as {data:string}[];
+ assert.equal(outcomes.length,1,'the healthy answer gets its lineage-bound anchor');
+ assert.equal(f.modelCalls(),0);assert.equal(f.inserted.length,0);
+});
+
+test('R14 payload invalidated: source revoke + memory forget after the draft loads but before its lineage check yields a neutral reply with no field text, anchor or proposal',async t=>{
+ const f=await secretBookingDraft(t);
+ const messages=f.count('message'),outcomes=f.count('task-outcome'),proposals=f.count('memory-proposal');
+ // Mutate after ask() has loaded the (evidence-checked) action list with its payload, at the
+ // first lineage read of controlLineage, i.e. before it checks the action's source and memory.
+ const db=environment.DB as {prepare:(sql:string)=>Statement};const prepare=db.prepare;let fired=0,loadedPayload=false;
+ db.prepare=(sql:string)=>{const statement=prepare(sql);
+  if(/^SELECT \* FROM records a WHERE a\.owner=\? AND a\.kind='action'/.test(sql)){const bind=statement.bind;statement.bind=(...values)=>{const bound=bind(...values);const all=bound.all;bound.all=async()=>{const result=await all();if(result.results.some(row=>String(row.id)===f.actionId&&String(row.data).includes(SECRET_NOTES)))loadedPayload=true;return result;};return bound;};}
+  if(sql==='SELECT * FROM records WHERE owner=? AND kind=? AND id=?'){const bind=statement.bind;statement.bind=(...values)=>{const bound=bind(...values);const first=bound.first;bound.first=async()=>{
+   if(loadedPayload&&!fired&&values[1]==='source'&&values[2]==='team-source'){fired++;
+    f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='team-source'").run();
+    f.sqlite.prepare("DELETE FROM records WHERE id='mem-1'").run();}
+   return first();};return bound;};}
+  return statement;};
+ t.after(()=>{db.prepare=prepare;});
+ const reply=await ask('owner',OMIT,false,undefined,f.conversationId).catch((error:Error)=>error);
+ db.prepare=prepare;
+ assert.ok(loadedPayload,'the action was loaded with its secret payload first');assert.equal(fired,1,'the revoke/forget landed at the lineage check, after the action loaded');
+ assert.ok(!(reply instanceof Error),'answered neutrally, not by aborting');if(reply instanceof Error)return;
+ assert.equal(reply.route.reason,'live_action_state');assert.equal(reply.model,'deterministic');
+ assert.match(reply.reply.summary,/context changed or was removed/,'neutral lineage reply, decided by the lineage check');
+ assert.deepEqual(reply.actionIds,[]);
+ assert.equal(f.count('task-outcome'),outcomes,'no stale or neutral-lineage anchor for the invalidated action');
+ assert.equal(f.count('message'),messages+2,'only the neutral pair is saved');
+ for(const kind of ['message','task-outcome','task-capture','outcome-outbox','memory-proposal'])assert.doesNotMatch(f.dump(kind),/SYNTHETIC-SECRET/,`${kind}: no saved field text`);
+ assert.equal(f.count('memory-proposal'),proposals);
+ assert.equal(f.modelCalls(),0);assert.equal(f.inserted.length,0);
 });

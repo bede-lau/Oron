@@ -1,0 +1,1069 @@
+import type {Data} from '../lib/oron/store';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
+import {registerHooks} from 'node:module';
+const environment:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example.test',MODEL_FIRST_ROUTER:'false'};(globalThis as unknown as Data).__oronWorkflowTestEnv=environment;
+registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-workflow-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-workflow-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-workflow-test:env')return {format:'module',source:'export const env=globalThis.__oronWorkflowTestEnv;export const waitUntil=()=>{};',shortCircuit:true};if(url==='oron-workflow-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
+const {ask:rawAsk}=await import('../lib/oron/agent.ts');
+const ask=async(...args:Parameters<typeof rawAsk>)=>await rawAsk(...args) as Awaited<ReturnType<typeof rawAsk>>&{workflow?:{requestId:string;runId:string|null;status:string;reused:string|null}};
+const {seal}=await import('../lib/oron/store.ts');
+const {conversationStore}=await import('../lib/oron/conversations.ts');
+const {advanceWorkflowRun}=await import('../lib/oron/workflow-chat.ts');
+const {evaluateTemplate}=await import('../lib/oron/workflow-learning.ts');
+const {disableTemplate,listTemplates,getRun}=await import('../lib/oron/workflow-store.ts');
+const {validateWorkflowPlan,parameterizePlan,requestedActionKinds,WORKFLOW_MODULES}=await import('../lib/oron/workflow-contracts.ts');
+const {routeWorkflow,planWithModel,workflowEligible}=await import('../lib/oron/workflow-planner.ts');
+
+type Stmt={bind:(...v:SQLInputValue[])=>Stmt;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+function fixture(t:{after:(fn:()=>void)=>void},learning=true){
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
+ const prepare=(sql:string,values:SQLInputValue[]=[]):Stmt=>({bind:(...b)=>prepare(sql,b),first:async()=>(sqlite.prepare(sql).get(...values) as Data)||null,all:async()=>({results:sqlite.prepare(sql).all(...values) as Data[]}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ environment.DB={prepare,batch:async(statements:Stmt[])=>{sqlite.exec('BEGIN');try{const r=[];for(const s of statements)r.push(await s.run());sqlite.exec('COMMIT');return r;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
+ environment.TOKEN_ENCRYPTION_KEY=btoa('0'.repeat(32));
+ const insert=(id:string,kind:string,data:unknown,time=1)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner',kind,JSON.stringify(data),time,time);
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ const setSettings=(value:Data)=>sqlite.prepare('INSERT INTO keys VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('settings:owner',JSON.stringify(value));
+ setSettings({memoryLearning:{enabled:learning}});
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ const count=(kind:string)=>Number((sqlite.prepare('SELECT COUNT(*) AS n FROM records WHERE kind=?').get(kind) as Data).n);
+ const rows=(kind:string)=>(sqlite.prepare('SELECT id,data FROM records WHERE kind=?').all(kind) as Array<{id:string;data:string}>).map(row=>({id:row.id,...JSON.parse(row.data)}));
+ return {sqlite,insert,setSettings,count,rows};
+}
+const out=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:10,output_tokens:10}});
+const classifierNone=()=>Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'c',arguments:JSON.stringify({intent:'none',kind:null})}]});
+const slotIn=(name:string,slot:string)=>({name,source:'slot',value:null,slot,fromStep:null,field:null});
+const stepIn=(name:string,fromStep:string,field:string)=>({name,source:'step',value:null,slot:null,fromStep,field});
+const litIn=(name:string,value:string)=>({name,source:'literal',value,slot:null,fromStep:null,field:null});
+const publicQueryOf=(message:string)=>message.replace(/^(?:search the web for|look it up online:|research the web for)\s*/i,'').split(/\s+(?:and\s+)?then\b|[.?]/i)[0]!.trim();
+const researchPlan=(message:string)=>({status:'plan',question:null,unsupported:[],family:'research-summary',objective:'Summarise public research',slots:[{name:'q',type:'request_text',value:message},{name:'pq',type:'public_query',value:publicQueryOf(message)}],steps:[
+ {id:'research',module:'web.research',version:1,dependsOn:[],inputs:[slotIn('query','pq')],required:true},
+ {id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[stepIn('evidence','research','evidence'),slotIn('question','q')],required:true}]});
+
+type Calls={planner:number;plannerInputs:Data[];web:number;synth:number;other:string[]};
+function researchFetch(calls:Calls,options:{planner?:(message:string)=>unknown}={}){
+ return (async(url:string|URL|Request,init?:RequestInit)=>{
+  const target=new URL(String(url));
+  if(target.hostname!=='api.openai.com'){calls.other.push(target.href);throw new Error('unexpected network '+target.href);}
+  const body=JSON.parse(String(init?.body));
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='classify_action_turn'))return classifierNone();
+  if(body.text?.format?.name==='oron_workflow_plan'){calls.planner++;const input=JSON.parse(body.input);calls.plannerInputs.push(input);return out(options.planner?options.planner(input.request):researchPlan(input.request));}
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){calls.web++;assert.ok(!JSON.stringify(body).includes('PRIVATE'),'public research receives no private context');return Response.json({output:[{type:'message',content:[{type:'output_text',text:'The Example Fair opens on 14 March 2031.',annotations:[{url:'https://example.org/fair',title:'Example Fair'}]}]}]});}
+  if(body.text?.format?.name==='oron_workflow_synthesis'){calls.synth++;return out({abstained:false,summary:'The Example Fair opens on 14 March 2031.',points:[{text:'Opens 14 March 2031.',evidenceIds:['web-1']}]});}
+  if(body.text?.format?.name==='personal_memory_facts')return new Response('{}',{status:503});
+  calls.other.push(body.text?.format?.name||'unknown-model-call');throw new Error('unexpected model call');
+ }) as typeof fetch;
+}
+const newCalls=():Calls=>({planner:0,plannerInputs:[],web:0,synth:0,other:[]});
+
+test('unit: validator rejects cyclic, unknown, invalid-reference, unrequested-write, private-to-web and over-budget plans',()=>{
+ const ctx={message:'Search the web for the fair and then summarise it.',selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:[] as never[]};
+ const base=(steps:unknown[],extra:Data={})=>({version:1,family:'research-summary',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'fair'},{name:'pq',type:'public_query',value:'the fair'}],capabilities:[],steps,gates:[],budgets:{},template:null,...extra});
+ const web={id:'research',module:'web.research',version:1,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true};
+ const synth={id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[{name:'evidence',source:'step',fromStep:'research',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true};
+ assert.equal(validateWorkflowPlan(base([web,synth]),ctx).ok,true);
+ assert.match((validateWorkflowPlan(base([{...web,dependsOn:['answer']},synth]),ctx) as Data).reason,/cyclic/);
+ assert.match((validateWorkflowPlan(base([{...web,module:'shell.run'}]),ctx) as Data).reason,/unknown module/);
+ assert.match((validateWorkflowPlan(base([web,{...synth,inputs:[{name:'evidence',source:'step',fromStep:'research',field:'summary'},{name:'question',source:'slot',slot:'q'}]}]),ctx) as Data).reason,/output reference/);
+ assert.match((validateWorkflowPlan(base([web,{...synth,dependsOn:[]}]),ctx) as Data).reason,/declared dependency/);
+ assert.match((validateWorkflowPlan(base([web,synth,{id:'send',module:'action.email',version:1,dependsOn:['answer'],inputs:[{name:'to',source:'slot',slot:'q'},{name:'subject',source:'literal',value:'Hi'},{name:'body',source:'step',fromStep:'answer',field:'summary'}],required:true}],{family:'research-and-capture'}),ctx) as Data).reason,/slot type|unrequested/);
+ assert.match((validateWorkflowPlan(base([web,synth,{id:'leak',module:'web.research',version:1,dependsOn:['answer'],inputs:[{name:'query',source:'step',fromStep:'answer',field:'summary'}],required:true}]),ctx) as Data).reason,/cannot come from step/);
+ assert.match((validateWorkflowPlan(base(Array.from({length:13},(_,i)=>({...web,id:`s${i}`}))),ctx) as Data).reason,/budget/);
+ assert.match((validateWorkflowPlan({...base([web,synth]),extra:1},ctx) as Data).reason,/unknown or missing/);
+ assert.deepEqual((validateWorkflowPlan(base([web,synth]),{...ctx,availableCapabilities:new Set(['reasoning.synthesize'])}) as Data).unsupported,['Research the public web']);
+ // A destination must appear in the request; an invented address is refused.
+ const emailCtx={...ctx,message:'Search the web for the fair and email it to a@example.test',requestedActions:requestedActionKinds('Search the web for the fair and email it to a@example.test')};
+ assert.deepEqual(emailCtx.requestedActions,['email']);
+ const send=(to:string)=>base([web,synth,{id:'send',module:'action.email',version:1,dependsOn:['answer'],inputs:[{name:'to',source:'slot',slot:'to'},{name:'subject',source:'literal',value:'Fair'},{name:'body',source:'step',fromStep:'answer',field:'summary'}],required:true}],{family:'research-and-capture',slots:[{name:'q',type:'request_text',value:'fair'},{name:'pq',type:'public_query',value:'the fair'},{name:'to',type:'email_address',value:to}]});
+ assert.equal(validateWorkflowPlan(send('a@example.test'),emailCtx).ok,true);
+ assert.match((validateWorkflowPlan(send('b@example.test'),emailCtx) as Data).reason,/must appear/);
+ assert.equal(workflowEligible('Hello there, how are you today?',{hasAttachments:false,continuation:false,controlIntent:false,generatedPrompt:false,linkedResearch:false}),false);
+});
+
+test('unit: parameterized templates hold no instance values; modules can be substituted only as new versions',async()=>{
+ const plan=validateWorkflowPlan({version:1,family:'research-and-capture',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'Find PRIVATE_QUERY and email to friend@example.test'},{name:'to',type:'email_address',value:'friend@example.test'}],capabilities:[],steps:[
+  {id:'mail',module:'gmail.search',version:1,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'q'}],required:true},
+  {id:'answer',module:'evidence.synthesize',version:1,dependsOn:['mail'],inputs:[{name:'evidence',source:'step',fromStep:'mail',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true},
+  {id:'send',module:'action.email',version:1,dependsOn:['answer'],inputs:[{name:'to',source:'slot',slot:'to'},{name:'subject',source:'literal',value:'PRIVATE_SUBJECT'},{name:'body',source:'step',fromStep:'answer',field:'summary'}],required:true}],gates:[],budgets:{},template:null},
+  {message:'Find PRIVATE_QUERY and email to friend@example.test',selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:['email']});
+ assert.ok(plan.ok);
+ const artifact=await parameterizePlan((plan as Data).plan);
+ assert.ok(artifact);const text=JSON.stringify(artifact);
+ for(const secret of ['PRIVATE_QUERY','PRIVATE_SUBJECT','friend@example.test'])assert.ok(!text.includes(secret),secret);
+ const swapped=structuredClone((plan as Data).plan);swapped.steps[0].module='sources.search';
+ assert.notEqual((await parameterizePlan(swapped))!.artifactHash,artifact!.artifactHash,'a substituted read module is a different version');
+});
+
+test('unit: planner timeout and malformed output have bounded honest fallback',async()=>{
+ const ctx={message:'Search the web for the fair and then summarise it.',selectedSourceIds:null,availableCapabilities:new Set(['web.search','reasoning.synthesize']),notionTargets:[],requestedActions:[] as never[]};
+ let calls=0;
+ const malformed=await planWithModel(async()=>{calls++;return {status:'ok',output:{status:'plan',steps:[{id:'x'}]}};},{message:ctx.message,family:'research-summary',recentMessages:[],capabilities:[],notionTargets:[],candidate:null},ctx);
+ assert.equal(malformed.kind,'failed');assert.equal(calls,3,'one plan plus at most two replans');
+ const timeout=await planWithModel(async()=>({status:'timeout'}),{message:ctx.message,family:'research-summary',recentMessages:[],capabilities:[],notionTargets:[],candidate:null},ctx);
+ assert.equal(timeout.kind,'failed');assert.equal(timeout.planningCalls,1);
+});
+
+test('ask(): unseen request -> validated model plan -> real adapter execution -> verified result -> candidate; repeats reuse, evaluation promotes, direct reuse skips planning',async t=>{
+ const {count,rows,sqlite}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const first=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ assert.equal(first.workflow?.status,'succeeded');assert.equal(calls.planner,1);assert.equal(calls.web,1);assert.equal(calls.synth,1);assert.deepEqual(calls.other,[]);
+ assert.equal(calls.plannerInputs[0].candidateWorkflow,null,'novel request plans without a candidate');
+ assert.match(first.reply.summary,/14 March 2031/);assert.deepEqual(first.reply.sources.map(s=>s.url),['https://example.org/fair']);
+ const saved=rows('message').find(m=>m.role==='assistant');assert.equal(saved?.workflowRunId,first.workflow?.runId);
+ assert.equal(count('workflow-template-lifecycle'),1,'a verified real run becomes a candidate');
+ const template=(await listTemplates('owner'))[0]!;assert.equal(template.lifecycle.state,'candidate');assert.ok(!JSON.stringify(template.version).includes('Example Fair'),'template stores no instance data');
+ // Paraphrased repeats are planned with the candidate graph and fresh bindings.
+ const second=await ask('owner','Look it up online: when does the Example Fair open? Then summarise.',false,undefined,'current');
+ assert.equal(second.workflow?.reused,'candidate');assert.ok(calls.plannerInputs[1].candidateWorkflow,'candidate assists the planner');
+ assert.ok(!JSON.stringify(calls.plannerInputs[1].candidateWorkflow).includes('Example Fair opens'),'no prior instance text is passed');
+ await ask('owner','Research the web for the Example Fair opening and then summarise it for me.',false,undefined,'current');
+ let lifecycle=(await listTemplates('owner'))[0]!.lifecycle;assert.equal(new Set(lifecycle.successRequestIds).size,3);assert.equal(lifecycle.state,'candidate','three successes alone never promote');
+ const evaluation=await evaluateTemplate('owner',template.version.id);
+ assert.equal(evaluation.status,'evaluated');assert.equal((evaluation as Data).evaluation.passed,true);
+ lifecycle=(await listTemplates('owner'))[0]!.lifecycle;assert.equal(lifecycle.state,'verified');
+ assert.equal(new Set(lifecycle.successRequestIds).size,3,'fixture evaluation runs never count as real successes');
+ const plannerBefore=calls.planner;
+ const direct=await ask('owner','Search the web for when the Example Garden Show opens and then summarise it.',false,undefined,'current');
+ assert.equal(calls.planner,plannerBefore,'a qualified verified version reuses without the planning call');assert.equal(direct.route.reason,'verified_workflow_reuse');assert.equal(direct.workflow?.status,'succeeded');
+ // A misleading similar request with a different target (an external write) refuses the cached route.
+ calls.plannerInputs.length=0;
+ globalThis.fetch=researchFetch(calls,{planner:()=>({status:'needs_input',question:'Which calendar time?',unsupported:[],family:'research-and-capture',objective:'x',slots:[],steps:[]})});
+ await ask('owner','Search the web for when the Example Fair opens and then add it to my calendar.',false,undefined,'current');
+ assert.equal(calls.plannerInputs[0]?.candidateWorkflow,null,'different effect never reuses the template');
+ // Disabling removes it from routing immediately.
+ await disableTemplate('owner',template.version.id);
+ globalThis.fetch=researchFetch(calls);calls.plannerInputs.length=0;
+ await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ assert.equal(calls.plannerInputs[0]?.candidateWorkflow,null);
+ void sqlite;
+});
+
+test('ask(): learning off still plans on request but never creates or reuses templates; owner isolation holds',async t=>{
+ const {count,sqlite}=fixture(t,false);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const result=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ assert.equal(result.workflow?.status,'succeeded');assert.equal(count('workflow-template-lifecycle'),0);
+ sqlite.prepare("UPDATE records SET owner='other' WHERE kind LIKE 'workflow-%'").run();
+ assert.equal(await getRun('owner',result.workflow!.runId!),null,'foreign runs are invisible');
+});
+
+test('ask(): unavailable capability in selected-source scope yields an honest unsupported reply and no run',async t=>{
+ const {count,insert}=fixture(t);
+ insert('notes','source',{provider:'note',title:'Notes',content:'Saved',status:'ready',revision:1});
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const result=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,['notes'],'current');
+ assert.equal(count('workflow-run'),0);assert.match(result.reply.summary,/could not plan/i);assert.match(result.reply.summary,/public web/i);
+ assert.equal(calls.web,0);
+});
+
+test('ask(): planner sees up to ten eligible messages, loaded independently of retrieval gating and filtered by selected sources',async t=>{
+ const {insert}=fixture(t);
+ insert('notes','source',{provider:'note',title:'Notes',content:'Saved',status:'ready',revision:1});
+ for(let i=0;i<14;i++)insert(`m${i}`,'message',{conversationId:'current',role:i%2?'assistant':'user',content:i===12?'PRIVATE_UNSELECTED':`turn ${i}`,sourceIds:i===12?['other-source']:['notes'],sourceRevisions:i===12?[{id:'other-source',revision:1}]:[{id:'notes',revision:1}]},10+i);
+ const calls=newCalls();
+ globalThis.fetch=researchFetch(calls,{planner:()=>({status:'needs_input',question:'Which notes?',unsupported:[],family:'cross-source-brief',objective:'x',slots:[],steps:[]})});
+ await ask('owner','Check my saved notes and my Gmail, then summarise the deadline.',false,['notes'],'current');
+ const recent=calls.plannerInputs[0].recentMessages as Array<{content:string}>;
+ assert.equal(recent.length,10);assert.ok(!JSON.stringify(recent).includes('PRIVATE_UNSELECTED'),'selected-source isolation');
+ assert.equal(recent.at(-1)?.content,'turn 13');
+ calls.plannerInputs.length=0;
+ await ask('owner','Check my saved notes and my Gmail, then summarise the deadline again.',false,undefined,'current');
+ assert.equal((calls.plannerInputs[0].recentMessages as unknown[]).length,10,'unscoped entry also supplies ten eligible messages');
+});
+
+async function captureFixture(t:{after:(fn:()=>void)=>void}){
+ const f=fixture(t);
+ f.setSettings({memoryLearning:{enabled:true},googleAccessToken:await seal('fixture-google','owner'),googleRefreshToken:await seal('fixture-refresh','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/gmail.send']});
+ f.insert('mail','source',{provider:'gmail',title:'Inbox',content:'',status:'ready',revision:1,selection:{query:'in:inbox',limit:100}});
+ return f;
+}
+const capturePlan={status:'plan',question:null,unsupported:[],family:'research-and-capture',objective:'Capture the expo',slots:[{name:'q',type:'request_text',value:'Example Expo'},{name:'to',type:'email_address',value:'friend@example.test'}],steps:[
+ {id:'mail',module:'gmail.search',version:1,dependsOn:[],inputs:[slotIn('query','q')],required:true},
+ {id:'event',module:'evidence.extract_event',version:1,dependsOn:['mail'],inputs:[stepIn('evidence','mail','evidence')],required:true},
+ {id:'cal',module:'action.calendar',version:1,dependsOn:['event'],inputs:[stepIn('title','event','title'),stepIn('start','event','start'),stepIn('end','event','end'),stepIn('timeZone','event','timeZone')],required:true},
+ {id:'send',module:'action.email',version:1,dependsOn:['cal'],inputs:[slotIn('to','to'),litIn('subject','Example Expo added'),stepIn('body','cal','receiptUrl')],required:true}]};
+function captureFetch(state:{planner:number;writes:number;gmail:number}){
+ return (async(url:string|URL|Request,init?:RequestInit)=>{
+  const target=new URL(String(url));
+  if(target.hostname==='api.openai.com'){
+   const body=JSON.parse(String(init?.body));
+   if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='classify_action_turn'))return classifierNone();
+   if(body.text?.format?.name==='oron_workflow_plan'){state.planner++;return out(capturePlan);}
+   if(body.text?.format?.name==='gmail_queries')return out({queries:['Example Expo']});
+   if(body.text?.format?.name==='oron_workflow_event')return out({found:true,title:'Example Expo',start:'2031-05-03T10:00:00+01:00',end:'2031-05-03T16:00:00+01:00',timeZone:'Europe/London',location:null,evidenceId:'gmail:expo1',quote:'3 May 2031 from 10:00 to 16:00'});
+   if(body.text?.format?.name==='personal_memory_facts')return new Response('{}',{status:503});
+   throw new Error('unexpected model call '+body.text?.format?.name);
+  }
+  if(init?.method&&init.method!=='GET'){state.writes++;throw new Error('no provider writes in this test');}
+  if(target.hostname==='gmail.googleapis.com'){
+   if(target.pathname.endsWith('/profile'))return Response.json({emailAddress:'owner@example.test'});
+   state.gmail++;
+   if(target.pathname.endsWith('/messages'))return Response.json({messages:[{id:'expo1'}]});
+   return Response.json({id:'expo1',threadId:'t',internalDate:'1900000000000',payload:{mimeType:'text/plain',headers:[{name:'Subject',value:'Example Expo'},{name:'From',value:'events@example.test'},{name:'Date',value:'1 April 2031'}],body:{data:Buffer.from('Example Expo runs 3 May 2031 from 10:00 to 16:00 London time.').toString('base64url')}}});
+  }
+  if(target.hostname==='www.googleapis.com'||target.hostname==='tasks.googleapis.com')return Response.json({items:[]});
+  throw new Error('unexpected network '+target.href);
+ }) as typeof fetch;
+}
+
+test('ask(): multi-action request makes separate exact drafts; the dependent action receives only the first verified receipt; no approval means no writes',async t=>{
+ const {rows,sqlite}=await captureFixture(t);
+ const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
+ const message='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const result=await ask('owner',message,false,undefined,'current');
+ if(result.workflow?.status!=='awaiting_approval')console.log('DEBUG',JSON.stringify((await getRun('owner',result.workflow!.runId!))?.steps));
+ assert.equal(result.workflow?.status,'awaiting_approval');assert.equal(result.actionIds.length,1,'only the first action is drafted');
+ assert.equal(result.completion.status,'approval_required');assert.equal(state.writes,0,'no approval => no writes');
+ const runId=result.workflow!.runId!;
+ const [calendar]=rows('action');assert.equal(calendar.payload.kind,'calendar');assert.equal(calendar.status,'draft');assert.equal(calendar.payload.start,'2031-05-03T09:00:00.000Z');
+ // Restart/concurrent resumes while still awaiting approval do not duplicate drafts.
+ await Promise.all([advanceWorkflowRun('owner',runId),advanceWorkflowRun('owner',runId)]);
+ assert.equal(rows('action').length,1);
+ // The existing action controller executes and verifies (simulated receipt here).
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','succeeded','$.receipt',json(?)) WHERE kind='action'").run(JSON.stringify({provider:'calendar',externalId:'evt1',url:'https://calendar.google.com/event?eid=evt1',verified:true,detail:'read back'}));
+ const resumed=await advanceWorkflowRun('owner',runId);
+ assert.equal(resumed?.status,'awaiting_approval');
+ const actions=rows('action');assert.equal(actions.length,2);
+ const email=actions.find(a=>a.payload.kind==='email')!;assert.equal(email.payload.to,'friend@example.test');assert.equal(email.payload.body,'https://calendar.google.com/event?eid=evt1','dependent step receives only the verified receipt');
+ assert.notEqual(email.id,calendar.id);
+ // Provider unknown => reconciliation only, never resend or replan.
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','unknown') WHERE kind='action' AND json_extract(data,'$.payload.kind')='email'").run();
+ const unknown=await advanceWorkflowRun('owner',runId);
+ assert.equal(unknown?.status,'paused_unknown');assert.equal(rows('action').length,2);assert.equal(state.writes,0);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','succeeded','$.receipt',json(?)) WHERE kind='action' AND json_extract(data,'$.payload.kind')='email'").run(JSON.stringify({provider:'gmail',externalId:'m1',url:'https://mail.google.com/mail/u/0/#sent/m1',verified:true,detail:'read back'}));
+ const done=await advanceWorkflowRun('owner',runId);
+ assert.equal(done?.status,'succeeded');assert.equal(rows('action').length,2);
+});
+
+test('ask(): a direct replay without a turn fence after worker death resumes the same run and draft; a later deliberate repeat is a new request',async t=>{
+ const {rows,sqlite}=await captureFixture(t);
+ const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
+ const message='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const first=await ask('owner',message,false,undefined,'current');
+ // Simulate a worker dying after drafting but before its answer committed.
+ sqlite.prepare("DELETE FROM records WHERE kind='message'").run();
+ const replay=await ask('owner',message,false,undefined,'current');
+ assert.equal(replay.workflow?.runId,first.workflow?.runId);assert.equal(state.planner,1,'no second planning call');assert.equal(rows('action').length,1,'no duplicate draft');
+ const repeat=await ask('owner',message,false,undefined,'current');
+ assert.notEqual(repeat.workflow?.runId,first.workflow?.runId,'a later intentional repeat after a new committed head is a new request');
+ assert.equal(rows('workflow-request').length,2);
+ // A client-supplied request ID resumes deterministically.
+ const a=await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-0001'});
+ const b=await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-0001'});
+ assert.equal(a.workflow?.runId,b.workflow?.runId);
+});
+
+test('ask(): a privacy change or deleted conversation stops future steps without drafting',async t=>{
+ const {rows,insert}=await captureFixture(t);
+ const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
+ const result=await ask('owner','Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.',false,undefined,'current');
+ insert('other','conversation',{title:'Other',preview:'',messageCount:0});
+ await conversationStore(environment.DB as D1Database).remove('owner','other');
+ const after=await advanceWorkflowRun('owner',result.workflow!.runId!);
+ assert.equal(after?.status,'stale');assert.equal(rows('action').length,1);
+ await conversationStore(environment.DB as D1Database).remove('owner','current');
+ assert.equal(rows('workflow-run').length,0,'conversation deletion removes its runs and requests');assert.equal(rows('workflow-request').length,0);
+});
+
+test('unit: routing honours opt-out, disabled state, module version, scope and effect contracts',()=>{
+ const version={id:'v',family:'research-summary',label:'x',artifactHash:'h',schemaHash:'s',slots:[{name:'q',type:'request_text'}],steps:[],capabilities:['web.search','reasoning.synthesize'],actionKinds:[],modules:{'web.research':1,'evidence.synthesize':1},verifiers:{'web.research':WORKFLOW_MODULES['web.research']!.verifier,'evidence.synthesize':WORKFLOW_MODULES['evidence.synthesize']!.verifier},scopeSafe:false,createdAt:1} as Data;
+ const lifecycle={id:'l',versionId:'v',artifactHash:'h',state:'verified',revision:3,successRequestIds:['a','b','c'],successRunIds:[],failureCount:0,lastFailureAt:null,lastSuccessAt:1,lastResult:'succeeded',evaluationId:'e',updatedAt:1} as Data;
+ const input={message:'Search the web for X and then summarise.',family:'research-summary' as const,requestedActions:[] as never[],availableCapabilities:new Set(['web.search','reasoning.synthesize']),selectedSourceIds:null,notionTargets:[],learningEnabled:true,candidates:[{version,lifecycle,evaluationValid:true,evidenceIntact:true}] as never};
+ assert.equal(routeWorkflow(input).decision.kind,'direct');
+ assert.equal(routeWorkflow({...input,learningEnabled:false}).decision.kind,'novel');
+ assert.equal(routeWorkflow({...input,candidates:[{version,lifecycle:{...lifecycle,state:'disabled'},evaluationValid:true,evidenceIntact:true}] as never}).decision.kind,'novel');
+ assert.equal(routeWorkflow({...input,candidates:[{version:{...version,modules:{'web.research':2,'evidence.synthesize':1}},lifecycle,evaluationValid:true,evidenceIntact:true}] as never}).decision.kind,'novel');
+ assert.equal(routeWorkflow({...input,selectedSourceIds:['s']}).decision.kind,'novel');
+ assert.equal(routeWorkflow({...input,requestedActions:['calendar']}).decision.kind,'novel');
+ assert.equal(routeWorkflow({...input,availableCapabilities:new Set(['reasoning.synthesize'])}).decision.kind,'novel');
+ assert.equal(routeWorkflow({...input,candidates:[{version,lifecycle,evaluationValid:false,evidenceIntact:true}] as never}).decision.kind,'candidate','no evaluation => planner-validated candidate');
+ assert.equal(routeWorkflow({...input,candidates:[{version,lifecycle,evaluationValid:true,evidenceIntact:false}] as never}).decision.kind,'candidate','lost evidence => candidate');
+});
+
+// ---- Review findings 9-12, 18-25, 28-31: offline regressions ----
+const contracts=await import('../lib/oron/workflow-contracts.ts');
+const store=await import('../lib/oron/workflow-store.ts');
+const runner=await import('../lib/oron/workflow-runner.ts');
+const chatModule=await import('../lib/oron/workflow-chat.ts');
+const learning=await import('../lib/oron/workflow-learning.ts');
+
+test('review 9/11: only positive owner directives request writes or authorise private public queries',()=>{
+ for(const text of ["Please 'add an event to my calendar'.",'Don\u2019t add an event to my calendar.',"Don't add an event to my calendar.",'Maybe add an event to my calendar later.','Someone told me to add an event to my calendar.','The email says to create a reminder.','If you can, add an event to my calendar.'])
+  assert.deepEqual(requestedActionKinds(text),[],text);
+ assert.deepEqual(requestedActionKinds("I'd like you to add an event to my calendar."),['calendar']);
+ assert.deepEqual(requestedActionKinds('Could you please find the expo in my Gmail, add it to my calendar and email the summary to a@example.test?'),['calendar','email']);
+ const address='my address 10 Oak Street London';
+ for(const text of [`Don't search the web for ${address}.`,`Maybe search the web for ${address}.`,`Search the web for ${address} if I confirm later.`,`Search the web for ${address}, but do not actually search yet.`,`Please search the web for '${address}'.`,`Someone told me to search the web for ${address}.`,`The email says to search the web for ${address}.`]){
+  assert.equal(contracts.explicitPublicQuery(text),null,text);
+  assert.ok(contracts.publicQueryProblem(address,text),text);
+ }
+ assert.equal(contracts.explicitPublicQuery(`Search the web for ${address}.`),address);
+ assert.equal(contracts.publicQueryProblem(address,`Search the web for ${address}.`),null,'deliberate exact personal search');
+ assert.equal(contracts.publicQueryProblem(address,`Please search the web for ${address}.`),null);
+ assert.match(String(contracts.publicQueryProblem('my Gmail invoices','Search the web for my Gmail invoices.')),/private app/);
+ assert.match(String(contracts.publicQueryProblem('cancer clinic results','Check my Gmail for the clinic letter, then research it online.')),/words from your request|private/);
+});
+
+test('review 10/12: impossible dates and malformed template references are structured validation failures',()=>{
+ for(const value of ['2026-99-99','2027-02-29','2026-13-01','2026-00-10'])assert.equal(contracts.validateSlotValue({name:'d',type:'iso_date',value},{message:'',notionTargets:[]}),'invalid date',value);
+ assert.equal(contracts.validateSlotValue({name:'d',type:'iso_date',value:'2028-02-29'},{message:'',notionTargets:[]}),null);
+ const ctx={message:'Search the web for the fair and then summarise it.',selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:[] as never[]};
+ const plan=(template:unknown)=>({version:1,family:'research-summary',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'fair'},{name:'pq',type:'public_query',value:'the fair'}],capabilities:[],steps:[{id:'research',module:'web.research',version:1,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true},{id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[{name:'evidence',source:'step',fromStep:'research',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true}],gates:[],budgets:{},template});
+ const good={versionId:'wftv-'+'a'.repeat(64),artifactHash:'b'.repeat(64),lifecycleRevision:2,state:'verified'};
+ assert.equal(validateWorkflowPlan(plan(good),ctx).ok,true);
+ for(const bad of [{...good,versionId:''},{...good,lifecycleRevision:-1},{...good,lifecycleRevision:1.5},{...good,state:'disabled'},{...good,artifactHash:'xyz'},{...good,extra:1}])
+  assert.match((validateWorkflowPlan(plan(bad),ctx) as Data).reason,/invalid template reference/,JSON.stringify(bad));
+});
+
+async function seedRun(t:{after:(fn:()=>void)=>void},template:Data|null=null){
+ const f=fixture(t);
+ const {request}=await store.reserveWorkflowRequest('owner',{conversationId:'current',identity:'client',key:'seed-request-01',canonicalHash:'h',head:null});
+ const planning=await store.claimPlanning('owner',request.id,0);
+ const validated=validateWorkflowPlan({version:1,family:'research-summary',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'Search the web for the fair'},{name:'pq',type:'public_query',value:'the fair'}],capabilities:[],steps:[{id:'research',module:'web.research',version:1,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true},{id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[{name:'evidence',source:'step',fromStep:'research',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true}],gates:[],budgets:{},template},{message:'Search the web for the fair and then summarise it.',selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:[]});
+ assert.ok(validated.ok);
+ return {f,request,planning:planning!,plan:(validated as Data).plan};
+}
+
+test('review 29: claimRun owns exactly its token; expiry/reclaim and progress-release interleavings',async t=>{
+ const {f,request,planning,plan}=await seedRun(t);
+ const run=await store.createRun('owner',{requestId:request.id,conversationId:'current',plan,planHash:'p',lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},privacyRevision:0,planningCalls:0,replans:0,realWorld:true,planningFence:planning.fence});
+ const a=await store.claimRun('owner',run.id);assert.equal(a?.fence,1);
+ // A pauses; its lease expires and B reclaims.
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.lease.until',1) WHERE kind='workflow-run'").run();
+ const b=await store.claimRun('owner',run.id);assert.equal(b?.fence,2);
+ await assert.rejects(store.saveRun('owner',{...a!.run,status:'running'},a!.fence),/lease/,'A never adopts or overwrites B');
+ // Interleave: A (holding a fresh claim) saves progress and releases between B2's read and CAS.
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.lease.until',1) WHERE kind='workflow-run'").run();
+ const c=await store.claimRun('owner',run.id);assert.equal(c?.fence,3);
+ const wrapped=environment.DB as {prepare:(sql:string)=>unknown};const original=wrapped.prepare;let interleaved=false;
+ wrapped.prepare=(sql:string)=>{if(!interleaved&&sql.startsWith("UPDATE records SET data=json_set(data,'$.lease.fence',?")){interleaved=true;wrapped.prepare=original;f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.steps.research.status','succeeded','$.lease.until',0) WHERE kind='workflow-run'").run();}return original(sql);};
+ t.after(()=>{wrapped.prepare=original;});
+ const d=await store.claimRun('owner',run.id);
+ assert.ok(interleaved);assert.equal(d?.fence,4);assert.equal(d?.run.steps.research?.status,'succeeded','the claimant sees the released progress, not a pre-CAS snapshot');
+ // A claimant that pauses after its CAS while a newer worker reclaims returns null rather than adopting the newer token.
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.lease.until',1) WHERE kind='workflow-run'").run();
+ let casDone=false,reclaimed=false;
+ wrapped.prepare=(sql:string)=>{
+  if(sql.startsWith("UPDATE records SET data=json_set(data,'$.lease.fence',?"))casDone=true;
+  else if(casDone&&!reclaimed&&sql.startsWith('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND id=?')){reclaimed=true;f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.lease.fence',99) WHERE kind='workflow-run'").run();}
+  return original(sql);
+ };
+ assert.equal(await store.claimRun('owner',run.id),null,'never adopts another worker\u2019s fence');
+ assert.ok(reclaimed);wrapped.prepare=original;
+});
+
+test('review 29: claimPlanning returns only its own token; an expired claimant cannot bind a run',async t=>{
+ const {f,request,planning,plan}=await seedRun(t);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.planning.leaseUntil',1) WHERE kind='workflow-request'").run();
+ const second=await store.claimPlanning('owner',request.id,0);
+ assert.equal(planning.fence,1);assert.equal(second?.fence,2);
+ await assert.rejects(store.createRun('owner',{requestId:request.id,conversationId:'current',plan,planHash:'p',lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},privacyRevision:0,planningCalls:0,replans:0,realWorld:true,planningFence:planning.fence}),/context changed/);
+ assert.ok(await store.createRun('owner',{requestId:request.id,conversationId:'current',plan,planHash:'p',lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},privacyRevision:0,planningCalls:0,replans:0,realWorld:true,planningFence:second!.fence}));
+});
+
+test('review 12: run admission atomically re-checks the routed artifact and lifecycle revision/state',async t=>{
+ const versionId='wftv-'+'c'.repeat(64),artifactHash='d'.repeat(64);
+ const ref={versionId,artifactHash,lifecycleRevision:3,state:'verified'};
+ const {f,request,planning,plan}=await seedRun(t,ref);
+ f.insert(versionId,'workflow-template-version',{family:'research-summary',artifactHash});
+ f.insert('wftl-'+versionId,'workflow-template-lifecycle',{versionId,artifactHash,state:'disabled',revision:4});
+ const input={requestId:request.id,conversationId:'current',plan,planHash:'p',lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},privacyRevision:0,planningCalls:0,replans:0,realWorld:true,planningFence:planning.fence,learning:{enabled:true,generation:0}};
+ await assert.rejects(store.createRun('owner',input),/context changed/,'disabled between route and insert');
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.state','verified','$.revision',3) WHERE id=?").run('wftl-'+versionId);
+ assert.ok(await store.createRun('owner',input),'unchanged verified revision is admitted');
+});
+
+function memoryPersistence(){const saves:Data[]=[];return {saves,save:async(run:Data)=>{saves.push(structuredClone(run));return run;}};}
+function baseAdapters(overrides:Partial<Record<string,unknown>>={}){
+ return {gmailSearch:async()=>({status:'ok',documents:[{id:'g1',sourceId:'mail',title:'Mail',url:'https://mail.google.com/x',content:'The fair opens 1 May.',provider:'gmail'}]}),driveLookup:async()=>({status:'unavailable',reason:'n/a'}),sourcesSearch:async()=>({status:'unavailable',reason:'n/a'}),
+  webResearch:async()=>({status:'ok',documents:[{id:'web-1',sourceId:null,title:'Fair',url:'https://example.org/fair',content:'The fair opens 1 May.',provider:'web'}]}),linksRead:async()=>({status:'unavailable',reason:'n/a'}),
+  model:async()=>({abstained:false,summary:'Opens 1 May.',points:[{text:'Opens 1 May.',evidenceIds:['web-1']}]}),createAction:async()=>{throw new Error('no drafts');},getAction:async()=>null,findActionByKey:async()=>null,lineageCurrent:async()=>true,...overrides} as never;
+}
+async function plannedRun(t:{after:(fn:()=>void)=>void}){
+ const {plan}=await seedRun(t);const now=Date.now();
+ return {id:'r1',owner:'owner',conversationId:'current',requestId:'q1',planRevision:1,planHash:'p',plan,privacyRevision:0,status:'planned',steps:{research:{status:'pending',attempts:0},answer:{status:'pending',attempts:0}},actionIds:[],lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},budget:{invocations:0,planningCalls:0,replans:0},lease:{fence:1,until:now+60000},realWorld:true,limitations:[],createdAt:now,updatedAt:now} as Data;
+}
+
+test('review 22: every invocation, retry and reread is durably reserved before dispatch; reads honour the tick deadline',async t=>{
+ const run=await plannedRun(t);const persistence=memoryPersistence();let webCalls=0;
+ const result=await runner.executeRun(run as never,baseAdapters({webResearch:async()=>{webCalls++;assert.equal(persistence.saves.at(-1)!.budget.invocations,webCalls,'reserved before dispatch');if(webCalls===1)throw new Error('transient');return {status:'ok',documents:[{id:'web-1',sourceId:null,title:'Fair',url:'https://example.org/fair',content:'x',provider:'web'}]};}}),persistence as never);
+ assert.equal(webCalls,2);assert.equal(result.status,'succeeded');assert.equal(result.budget.invocations,3);
+ const slow=await plannedRun(t);const slowPersistence=memoryPersistence();let aborted=false;
+ const started=Date.now();
+ const pending=await runner.executeRun(slow as never,baseAdapters({webResearch:(_q:string,signal?:AbortSignal)=>new Promise(resolve=>{signal?.addEventListener('abort',()=>{aborted=true;});setTimeout(()=>resolve({status:'ok',documents:[]}),90_000).unref?.();})}),slowPersistence as never,{budgetMs:60});
+ assert.ok(Date.now()-started<5_000,'a 90s read cannot exceed the tick');assert.ok(aborted,'the read adapter is aborted at the deadline');
+ assert.equal(pending.steps.research.status,'pending');assert.equal(pending.budget.invocations,1,'the consumed invocation stays recorded');
+});
+
+test('review 23: an interrupted running read step is re-executed; an interrupted action step recovers its draft by stable key',async t=>{
+ const run=await plannedRun(t);run.steps.research={status:'running',attempts:1};
+ let webCalls=0;const recovered=await runner.executeRun(run as never,baseAdapters({webResearch:async()=>{webCalls++;return {status:'ok',documents:[{id:'web-1',sourceId:null,title:'Fair',url:'https://example.org/fair',content:'x',provider:'web'}]};}}),memoryPersistence() as never);
+ assert.equal(webCalls,1);assert.equal(recovered.status,'succeeded');
+ const exhausted=await plannedRun(t);exhausted.steps.research={status:'running',attempts:2};
+ assert.equal((await runner.executeRun(exhausted as never,baseAdapters(),memoryPersistence() as never)).steps.research.status,'failed','bounded durable attempts');
+ const actionRun=await plannedRun(t);
+ actionRun.plan={...actionRun.plan,family:'research-and-capture',slots:[...actionRun.plan.slots,{name:'to',type:'email_address',value:'a@example.test'}],steps:[...actionRun.plan.steps,{id:'send',module:'action.email',version:1,dependsOn:['answer'],inputs:[{name:'to',source:'slot',slot:'to'},{name:'subject',source:'literal',value:'Fair'},{name:'body',source:'step',fromStep:'answer',field:'summary'}],required:true}]};
+ actionRun.steps={research:{status:'succeeded',attempts:1,verified:true,output:{}},answer:{status:'succeeded',attempts:1,verified:true,output:{summary:'Opens 1 May.'}},send:{status:'running',attempts:1}};
+ let created=0,lookedUp='';
+ const result=await runner.executeRun(actionRun as never,baseAdapters({createAction:async()=>{created++;throw new Error('must not redraft');},findActionByKey:async(key:string)=>{lookedUp=key;return {id:'action-x',status:'draft',payload:{kind:'email'}};},getAction:async()=>({id:'action-x',status:'draft',payload:{kind:'email'}})}),memoryPersistence() as never);
+ assert.equal(created,0);assert.match(lookedUp,/^wf-step:/);assert.equal(result.status,'awaiting_approval');assert.deepEqual(result.actionIds,['action-x']);
+});
+
+test('review 25: cancellation revokes an active worker before it can save or draft',async t=>{
+ const {request,planning,plan}=await seedRun(t);
+ const run=await store.createRun('owner',{requestId:request.id,conversationId:'current',plan,planHash:'p',lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},privacyRevision:0,planningCalls:0,replans:0,realWorld:true,planningFence:planning.fence});
+ let modelCalls=0;
+ const result=await chatModule.advanceWorkflowRun('owner',run.id,{adapters:baseAdapters({webResearch:async()=>{await store.cancelRun('owner',run.id);return {status:'ok',documents:[{id:'web-1',sourceId:null,title:'Fair',url:'https://example.org/fair',content:'x',provider:'web'}]};},model:async()=>{modelCalls++;return {};}})});
+ assert.equal(result?.status,'cancelled');assert.equal(modelCalls,0,'no later step ran after cancellation');
+ const guard=store.runLiveGuard('owner',run.id,1);
+ assert.equal((environment.DB as {prepare:(s:string)=>{bind:(...v:unknown[])=>{first:()=>Promise<unknown>}}}).prepare(`SELECT 1 AS ok WHERE 1=1${guard.sql}`).bind(...guard.bindings).first() instanceof Promise,true);
+ assert.equal(await (environment.DB as {prepare:(s:string)=>{bind:(...v:unknown[])=>{first:()=>Promise<unknown>}}}).prepare(`SELECT 1 AS ok WHERE 1=1${guard.sql}`).bind(...guard.bindings).first(),null,'the draft guard refuses a cancelled run');
+});
+
+test('review 24: a Gmail+saved-sources template is never reused for a Gmail+web request',()=>{
+ const version={id:'v',family:'cross-source-brief',label:'x',artifactHash:'h',schemaHash:'s',slots:[{name:'q',type:'request_text'}],steps:[],capabilities:['gmail.read','reasoning.synthesize','sources.read'],actionKinds:[],modules:{'gmail.search':1,'sources.search':1,'evidence.synthesize':1},verifiers:{'gmail.search':WORKFLOW_MODULES['gmail.search']!.verifier,'sources.search':WORKFLOW_MODULES['sources.search']!.verifier,'evidence.synthesize':WORKFLOW_MODULES['evidence.synthesize']!.verifier},scopeSafe:false,createdAt:1} as Data;
+ const lifecycle={id:'l',versionId:'v',artifactHash:'h',state:'verified',revision:3,successRequestIds:['a','b','c'],successRunIds:[],failureCount:0,lastFailureAt:null,lastSuccessAt:1,lastResult:'succeeded',evaluationId:'e',updatedAt:1} as Data;
+ const all=new Set(['gmail.read','web.search','sources.read','reasoning.synthesize']);
+ const input={family:'cross-source-brief' as const,requestedActions:[] as never[],availableCapabilities:all,selectedSourceIds:null,notionTargets:[],learningEnabled:true,candidates:[{version,lifecycle,evaluationValid:true,evidenceIntact:true}] as never};
+ assert.equal(routeWorkflow({...input,message:'Check my Gmail and search the web for the deadline, then summarise.'}).decision.kind,'novel');
+ assert.equal(routeWorkflow({...input,message:'Check my Gmail and my saved notes for the deadline, then summarise.'}).decision.kind,'direct','exact read contract control');
+});
+
+test('review 20: historical wiki-derived turns are sent to the planner only with their original revision intact',async t=>{
+ const {insert,sqlite}=fixture(t);
+ insert('wiki-a','wiki-page',{title:'Plan',content:'x',reviewed:true},5);
+ insert('h1','message',{conversationId:'current',role:'assistant',content:'WIKI_VALID',wikiIds:['wiki-a'],wikiRevisions:[{id:'wiki-a',updatedAt:5}],sourceIds:[],sourceRevisions:[]},10);
+ insert('h2','message',{conversationId:'current',role:'assistant',content:'WIKI_NO_SNAPSHOT',wikiIds:['wiki-a'],sourceIds:[],sourceRevisions:[]},11);
+ insert('h3','message',{conversationId:'current',role:'user',content:'PLAIN_TURN',sourceIds:[],sourceRevisions:[]},12);
+ const load=()=>chatModule.loadEligiblePlannerMessages('owner','current',null,[]).then(r=>JSON.stringify(r.messages));
+ let sent=await load();assert.match(sent,/WIKI_VALID/);assert.doesNotMatch(sent,/WIKI_NO_SNAPSHOT/);assert.match(sent,/PLAIN_TURN/);
+ sqlite.prepare("UPDATE records SET updated_at=6 WHERE id='wiki-a'").run();
+ sent=await load();assert.doesNotMatch(sent,/WIKI_VALID/,'edited wiki => stale text withheld');assert.match(sent,/PLAIN_TURN/);
+ sqlite.prepare("DELETE FROM records WHERE id='wiki-a'").run();
+ sent=await load();assert.doesNotMatch(sent,/WIKI_/);assert.match(sent,/PLAIN_TURN/,'fresh unrelated context still plans');
+});
+
+test('review 21: a Google reconnect during or after a Gmail read never relabels evidence, drafts or answers',async t=>{
+ const {rows,sqlite}=await captureFixture(t);
+ const state={planner:0,writes:0,gmail:0};const base=captureFetch(state);
+ let reconnectDuringRead=true;
+ globalThis.fetch=(async(url:string|URL|Request,init?:RequestInit)=>{
+  const target=new URL(String(url));
+  if(reconnectDuringRead&&target.hostname==='gmail.googleapis.com'&&!target.pathname.endsWith('/profile')){reconnectDuringRead=false;sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleRefreshToken',?) WHERE key='settings:owner'").run(await seal('new-account-refresh','owner'));}
+  return base(url,init);
+ }) as typeof fetch;
+ const during=await ask('owner','Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.',false,undefined,'current');
+ const runDuring=await getRun('owner',during.workflow!.runId!);
+ assert.equal(runDuring?.steps.mail?.status,'failed','reconnect during the read => no evidence attributed');assert.equal(rows('action').length,0);
+ // After a clean read, a reconnect before the dependent draft stops the plan.
+ const after=await captureFixture(t);
+ let reconnectBeforeDraft=true;const base2=captureFetch(state);
+ globalThis.fetch=(async(url:string|URL|Request,init?:RequestInit)=>{
+  const target=new URL(String(url));
+  if(target.hostname==='api.openai.com'&&reconnectBeforeDraft&&String(init?.body).includes('oron_workflow_event')){reconnectBeforeDraft=false;after.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleRefreshToken',?) WHERE key='settings:owner'").run(await seal('other-account-refresh','owner'));}
+  return base2(url,init);
+ }) as typeof fetch;
+ await assert.rejects(ask('owner','Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.',false,undefined,'current'),/Google account changed|changed/);
+ assert.equal(after.rows('action').length,0,'no draft under a different account');
+ const run=after.rows('workflow-run')[0];assert.equal(run?.status,'stale');
+ assert.ok(!JSON.stringify(run).includes('refresh'),'only a content-free fingerprint is persisted');assert.equal(run.lineage.connections?.length,1);
+});
+
+test('review 28: a crash after the terminal save is finalized later; cancelled/stale/privacy-invalid runs never are',async t=>{
+ const {sqlite,count}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const result=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ assert.equal(count('workflow-template-lifecycle'),1);
+ // Simulate a crash after terminal progress but before learning bookkeeping.
+ sqlite.prepare("DELETE FROM records WHERE kind IN ('workflow-template-lifecycle','workflow-template-version')").run();
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.learningRecorded',json('false')) WHERE kind='workflow-run'").run();
+ await chatModule.tickWorkflows('owner');
+ assert.equal(count('workflow-template-lifecycle'),1,'finalization recreated the candidate');
+ const lifecycle=JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='workflow-template-lifecycle'").get() as Data).data));
+ assert.deepEqual(lifecycle.successRequestIds,[result.workflow!.requestId]);
+ await chatModule.tickWorkflows('owner');
+ assert.equal(JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='workflow-template-lifecycle'").get() as Data).data)).successRequestIds.length,1,'idempotent');
+ for(const [status,bump] of [['cancelled',false],['stale',false],['succeeded',true]] as const){
+  sqlite.prepare("DELETE FROM records WHERE kind IN ('workflow-template-lifecycle','workflow-template-version')").run();
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.learningRecorded',json('false'),'$.status',?) WHERE kind='workflow-run'").run(status);
+  if(bump)sqlite.prepare("INSERT INTO records VALUES('privacy-revision:owner','owner','privacy-revision','{\"revision\":9}',1,1) ON CONFLICT(id) DO UPDATE SET data=excluded.data").run();
+  await chatModule.tickWorkflows('owner');
+  assert.equal(count('workflow-template-lifecycle'),0,`${status}${bump?' + privacy change':''} is never learned`);
+ }
+});
+
+test('review 31: forgotten or expired source evidence disqualifies verified reuse and purges dependent runs',async t=>{
+ const {insert,sqlite,count}=fixture(t);
+ insert('notes','source',{provider:'note',title:'Notes',content:'Saved',status:'ready',revision:1});
+ const runIds=['r-a','r-b','r-c'];
+ for(const id of runIds)insert(id,'workflow-run',{owner:'owner',conversationId:'current',requestId:'q-'+id,status:'succeeded',realWorld:true,privacyRevision:0,plan:{steps:[]},steps:{},lineage:{sourceRevisions:[{id:'notes',revision:1}],contextMessageRefs:[],selectedSourceIds:null},budget:{},lease:{fence:1,until:0},actionIds:[],limitations:[]});
+ const lifecycle={id:'l',versionId:'v',artifactHash:'h',state:'verified',revision:1,successRequestIds:['a','b','c'],successRunIds:runIds,failureCount:0,lastFailureAt:null,lastSuccessAt:1,lastResult:'succeeded',evaluationId:null,updatedAt:1} as never;
+ assert.equal(await learning.successEvidenceIntact('owner',lifecycle),true);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',1) WHERE id='notes'").run();
+ assert.equal(await learning.successEvidenceIntact('owner',lifecycle),false,'expired evidence never qualifies');
+ sqlite.prepare("UPDATE records SET data=json_remove(data,'$.expiresAt') WHERE id='notes'").run();
+ const {forgetSource}=await import('../lib/oron/sources.ts');
+ await forgetSource('owner','notes');
+ assert.equal(count('workflow-run'),0,'dependent run data is purged');
+ assert.equal(await learning.successEvidenceIntact('owner',lifecycle),false);
+});
+
+test('review 18/19: request IDs are bound to body/scope/privacy; concurrent direct asks plan once',async t=>{
+ const {insert,sqlite}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current',{workflowRequestId:'client-request-0002'});
+ await assert.rejects(ask('owner','Search the web for when the Example Show opens and then summarise it.',false,undefined,'current',{workflowRequestId:'client-request-0002'}),/different message/);
+ await assert.rejects(ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current',{workflowRequestId:'bad id!'}),/Invalid workflow request ID/);
+ insert('second','conversation',{title:'New chat',preview:'',messageCount:0});
+ await assert.rejects(ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'second',{workflowRequestId:'client-request-0002'}),/different conversation|different message/);
+ sqlite.prepare("INSERT INTO records VALUES('privacy-revision:owner','owner','privacy-revision','{\"revision\":3}',1,1)").run();
+ await assert.rejects(ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current',{workflowRequestId:'client-request-0002'}),/private context changed/);
+ const before=calls.planner;
+ const message='Search the web for when the Example Gala opens and then summarise it.';
+ const [a,b]=await Promise.all([ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-0003'}),ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-0003'})]);
+ assert.equal(calls.planner-before,1,'only the live planning claimant calls the planner');assert.equal(a.workflow?.runId,b.workflow?.runId);
+});
+
+test('review 22: a never-settling draft is bounded by the tick; a late draft is reconciled by its stable key, never redrafted',async t=>{
+ const base=await plannedRun(t);
+ const run={...base,plan:{...base.plan,family:'research-and-capture',slots:[...base.plan.slots,{name:'to',type:'email_address',value:'a@example.test'}],steps:[...base.plan.steps,{id:'send',module:'action.email',version:1,dependsOn:['answer'],inputs:[{name:'to',source:'slot',slot:'to'},{name:'subject',source:'literal',value:'Fair'},{name:'body',source:'step',fromStep:'answer',field:'summary'}],required:true}]},steps:{research:{status:'succeeded',attempts:1,verified:true,output:{}},answer:{status:'succeeded',attempts:1,verified:true,output:{summary:'Opens 1 May.'}},send:{status:'pending',attempts:0}}};
+ let created=0;const started=Date.now();
+ const first=await runner.executeRun(run as never,baseAdapters({createAction:()=>{created++;return new Promise(()=>{});}}),memoryPersistence() as never,{budgetMs:60});
+ assert.ok(Date.now()-started<5_000,'draft preparation cannot hold the tick');
+ assert.equal(first.steps.send.status,'running','left for reconciliation by stable key');assert.equal(first.budget.invocations,1,'the invocation stays reserved');
+ // The draft eventually committed under its stable key; recovery finds it instead of drafting again.
+ let lookups=0;
+ const second=await runner.executeRun(first as never,baseAdapters({createAction:async()=>{created++;throw new Error('must not redraft');},findActionByKey:async(key:string)=>{lookups++;assert.match(key,/^wf-step:/);return {id:'action-late',status:'draft',payload:{kind:'email'}};},getAction:async()=>({id:'action-late',status:'draft',payload:{kind:'email'}})}),memoryPersistence() as never);
+ assert.equal(created,1);assert.equal(lookups,1);assert.equal(second.status,'awaiting_approval');assert.deepEqual(second.actionIds,['action-late']);
+ // If no draft ever committed, the same stable key is retried once (idempotent keyed create).
+ let keys:string[]=[];
+ const third=await runner.executeRun(first as never,baseAdapters({findActionByKey:async()=>null,createAction:async(_p:unknown,key:string)=>{keys.push(key);return {id:'action-new',status:'draft',payload:{kind:'email'}};}}),memoryPersistence() as never);
+ assert.equal(third.status,'awaiting_approval');assert.equal(keys.length,1);keys=[];
+});
+
+test('review 28: candidate creation is atomically bound to the still-existing run; a delete between precheck and insert never recreates it',async t=>{
+ for(const interfere of ['delete-conversation','purge-run',null] as const){
+  const f=fixture(t);
+  const calls=newCalls();globalThis.fetch=researchFetch(calls);
+  await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+  f.sqlite.prepare("DELETE FROM records WHERE kind IN ('workflow-template-lifecycle','workflow-template-version')").run();
+  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.learningRecorded',json('false')) WHERE kind='workflow-run'").run();
+  const runId=String((f.sqlite.prepare("SELECT id FROM records WHERE kind='workflow-run'").get() as Data).id);
+  const wrapped=environment.DB as {prepare:(sql:string)=>unknown};const original=wrapped.prepare;let fired=false;
+  wrapped.prepare=(sql:string)=>{
+   if(interfere&&!fired&&sql.includes("'workflow-template-version',?,?,?")){fired=true;
+    if(interfere==='purge-run')f.sqlite.prepare("DELETE FROM records WHERE kind='workflow-run'").run();
+    else{f.sqlite.prepare("DELETE FROM records WHERE kind IN ('conversation','message','workflow-run') ").run();f.sqlite.prepare("INSERT INTO records VALUES('privacy-revision:owner','owner','privacy-revision','{\"revision\":5}',1,1) ON CONFLICT(id) DO UPDATE SET data=excluded.data").run();}}
+   return original(sql);
+  };
+  t.after(()=>{wrapped.prepare=original;});
+  const finalized=await chatModule.finalizeTerminalLearning('owner',runId);
+  wrapped.prepare=original;
+  if(interfere){assert.ok(fired,interfere);assert.equal(finalized,false,interfere);assert.equal(f.count('workflow-template-version'),0,interfere);assert.equal(f.count('workflow-template-lifecycle'),0,interfere);}
+  else{assert.equal(finalized,true);assert.equal(f.count('workflow-template-lifecycle'),1,'live control creates the candidate');}
+ }
+});
+
+test('review 21: Drive identity is captured before the read and a reconnect mid-read attributes nothing',async t=>{
+ for(const reconnect of [true,false]){
+  const f=fixture(t);
+  f.setSettings({memoryLearning:{enabled:true},googleAccessToken:await seal('drive-access','owner'),googleRefreshToken:await seal('drive-refresh','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/drive.readonly']});
+  f.insert('drive','source',{provider:'drive',title:'Drive documents',content:'Latest saved import',status:'ready',revision:2,docSyncToken:'drive-sync',indexTruncated:false,selection:{limit:100,mimeTypes:['application/vnd.google-apps.document']}});
+  globalThis.fetch=(async(url:string|URL|Request)=>{
+   const target=new URL(String(url));
+   if(target.hostname!=='www.googleapis.com')throw new Error('unexpected network '+target.href);
+   if(target.pathname==='/drive/v3/files')return Response.json({files:[{id:'doc-1',name:'Polaris Plan',mimeType:'application/vnd.google-apps.document',modifiedTime:'2031-01-01T00:00:00Z',webViewLink:'https://docs.google.com/document/d/doc-1/edit'}]});
+   if(target.pathname.endsWith('/export')){if(reconnect)f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleRefreshToken',?) WHERE key='settings:owner'").run(await seal('other-drive-refresh','owner'));return new Response('Polaris launches in May.');}
+   return Response.json({id:'doc-1',name:'Polaris Plan',mimeType:'application/vnd.google-apps.document',modifiedTime:'2031-01-01T00:00:00Z',webViewLink:'https://docs.google.com/document/d/doc-1/edit'});
+  }) as typeof fetch;
+  const adapters=chatModule.defaultWorkflowAdapters('owner',{conversationId:'current',selectedSourceIds:null});
+  const result=await adapters.driveLookup('Polaris Plan').catch((error:Error)=>({status:'error',reason:error.message}));
+  if(reconnect)assert.notEqual(result.status,'ok','a reconnect mid-read never yields attributed evidence');
+  else{assert.equal(result.status,'ok');assert.equal((result as Data).connection.provider,'google');assert.match((result as Data).connection.fingerprint,/^[0-9a-f]{64}$/);assert.ok(!JSON.stringify(result).includes('drive-refresh'));}
+ }
+});
+
+test('review 33: a learning off→on toggle during a delayed plan/run revokes its learning claim; ad-hoc execution still completes',async t=>{
+ const {count,sqlite}=fixture(t);
+ const {setMemoryLearning}=await import('../lib/oron/auto-memory.ts');
+ const calls=newCalls();const base=researchFetch(calls);let toggle=true;
+ globalThis.fetch=(async(url:string|URL|Request,init?:RequestInit)=>{
+  if(toggle&&String(init?.body).includes('oron_workflow_plan')){toggle=false;await setMemoryLearning('owner',false);await setMemoryLearning('owner',true);}
+  return base(url,init);
+ }) as typeof fetch;
+ const first=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ assert.equal(first.workflow?.status,'succeeded','requested execution still completes');
+ assert.equal(count('workflow-template-version'),0,'no stale artifact');assert.equal(count('workflow-template-lifecycle'),0,'no stale candidate/counter');
+ const run=await getRun('owner',first.workflow!.runId!);
+ assert.deepEqual(run?.learning,{enabled:true,generation:0},'the admission-time identity is stored, never upgraded');
+ assert.equal(run?.learningRecorded,true,'the revoked claim is finalized without learning');
+ // Restart: finalization retried later still never learns from the revoked claim.
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.learningRecorded',json('false')) WHERE kind='workflow-run'").run();
+ await chatModule.tickWorkflows('owner');
+ assert.equal(count('workflow-template-lifecycle'),0);assert.equal(count('workflow-template-version'),0);
+ // Control: a new request admitted after re-enabling learns normally.
+ globalThis.fetch=base;
+ await ask('owner','Search the web for when the Example Show opens and then summarise it.',false,undefined,'current');
+ assert.equal(count('workflow-template-lifecycle'),1,'a fresh admission at the current generation creates the candidate');
+});
+
+test('review 33: a restarted request keeps its original learning identity across an off→on toggle',async t=>{
+ const {count,sqlite}=fixture(t);
+ const {setMemoryLearning}=await import('../lib/oron/auto-memory.ts');
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ // Crash after planning, before run admission.
+ const wrapped=environment.DB as {prepare:(sql:string)=>unknown};const original=wrapped.prepare;let crashed=false;
+ wrapped.prepare=(sql:string)=>{if(!crashed&&sql.includes("'workflow-run',?,?,?")){crashed=true;throw new Error('simulated worker crash');}return original(sql);};
+ t.after(()=>{wrapped.prepare=original;});
+ await assert.rejects(ask('owner',message,false,undefined,'current',{workflowRequestId:'restart-request-01'}),/simulated worker crash/);
+ wrapped.prepare=original;
+ assert.equal(count('workflow-run'),0);
+ await setMemoryLearning('owner',false);await setMemoryLearning('owner',true);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.planning.leaseUntil',1) WHERE kind='workflow-request'").run();
+ const retried=await ask('owner',message,false,undefined,'current',{workflowRequestId:'restart-request-01'});
+ assert.equal(retried.workflow?.status,'succeeded');
+ const request=JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='workflow-request'").get() as Data).data));
+ assert.deepEqual(request.learning,{enabled:true,generation:0},'replay never upgrades the reservation identity');
+ assert.equal((await getRun('owner',retried.workflow!.runId!))?.learning?.generation,0);
+ assert.equal(count('workflow-template-lifecycle'),0,'no candidate from the pre-toggle admission');assert.equal(count('workflow-template-version'),0);
+});
+
+test('review 33: a request admitted while learning was off never learns after learning is enabled',async t=>{
+ const {count}=fixture(t,false);
+ const {setMemoryLearning}=await import('../lib/oron/auto-memory.ts');
+ const calls=newCalls();const base=researchFetch(calls);let toggle=true;
+ globalThis.fetch=(async(url:string|URL|Request,init?:RequestInit)=>{
+  if(toggle&&String(init?.body).includes('oron_workflow_plan')){toggle=false;await setMemoryLearning('owner',true);}
+  return base(url,init);
+ }) as typeof fetch;
+ const first=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ assert.equal(first.workflow?.status,'succeeded');assert.equal(count('workflow-template-lifecycle'),0);assert.equal(count('workflow-template-version'),0);
+ await chatModule.tickWorkflows('owner');assert.equal(count('workflow-template-lifecycle'),0);
+ globalThis.fetch=base;
+ await ask('owner','Search the web for when the Example Show opens and then summarise it.',false,undefined,'current');
+ assert.equal(count('workflow-template-lifecycle'),1,'control: admitted while enabled');
+});
+
+test('review 33: an off→on toggle between the finalization precheck and the insert never recreates a candidate',async t=>{
+ const f=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ f.sqlite.prepare("DELETE FROM records WHERE kind IN ('workflow-template-lifecycle','workflow-template-version')").run();
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.learningRecorded',json('false')) WHERE kind='workflow-run'").run();
+ const runId=String((f.sqlite.prepare("SELECT id FROM records WHERE kind='workflow-run'").get() as Data).id);
+ const wrapped=environment.DB as {prepare:(sql:string)=>unknown};const original=wrapped.prepare;let fired=false;
+ wrapped.prepare=(sql:string)=>{if(!fired&&sql.includes("'workflow-template-version',?,?,?")){fired=true;f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.memoryLearning.generation',COALESCE(json_extract(value,'$.memoryLearning.generation'),0)+2) WHERE key='settings:owner'").run();}return original(sql);};
+ t.after(()=>{wrapped.prepare=original;});
+ assert.equal(await chatModule.finalizeTerminalLearning('owner',runId),false);wrapped.prepare=original;
+ assert.ok(fired);assert.equal(f.count('workflow-template-version'),0);assert.equal(f.count('workflow-template-lifecycle'),0);
+ await chatModule.tickWorkflows('owner');
+ assert.equal(f.count('workflow-template-lifecycle'),0,'a later retry stays revoked');
+});
+
+test('review 33: stale direct-template admission is refused after a learning toggle; the current generation is admitted',async t=>{
+ const versionId='wftv-'+'e'.repeat(64),artifactHash='f'.repeat(64);
+ const {f,request,planning,plan}=await seedRun(t,{versionId,artifactHash,lifecycleRevision:1,state:'verified'});
+ assert.deepEqual(request.learning,{enabled:true,generation:0});
+ f.insert(versionId,'workflow-template-version',{family:'research-summary',artifactHash});
+ f.insert('wftl-'+versionId,'workflow-template-lifecycle',{versionId,artifactHash,state:'verified',revision:1});
+ const input={requestId:request.id,conversationId:'current',plan,planHash:'p',lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},privacyRevision:0,planningCalls:0,replans:0,realWorld:true,planningFence:planning.fence};
+ f.setSettings({memoryLearning:{enabled:true,generation:2}});
+ await assert.rejects(store.createRun('owner',{...input,learning:request.learning}),/context changed/,'off→on since admission');
+ await assert.rejects(store.createRun('owner',{...input,learning:{enabled:false,generation:2}}),/context changed/,'admitted while off');
+ await assert.rejects(store.createRun('owner',input),/context changed/,'no identity is learning-ineligible');
+ f.setSettings({memoryLearning:{enabled:false,generation:3}});
+ await assert.rejects(store.createRun('owner',{...input,learning:{enabled:true,generation:3}}),/context changed/,'disabled now');
+ f.setSettings({memoryLearning:{enabled:true,generation:2}});
+ assert.equal((await store.createRun('owner',{...input,learning:{enabled:true,generation:2}})).learning?.generation,2,'unchanged generation is admitted');
+});
+
+function lineageRun(id:string,lineage:Data,extra:Data={}){
+ return {owner:'owner',conversationId:'current',requestId:'q-'+id,status:'succeeded',realWorld:true,privacyRevision:0,planRevision:1,planHash:'p',
+  plan:{steps:[{id:'answer',module:'evidence.synthesize',version:1,dependsOn:[],inputs:[],required:true}],capabilities:[]},
+  steps:{answer:{status:'succeeded',attempts:1,verified:true,output:{summary:'PRIVATE_DERIVED '+id,abstained:false,citations:[]}}},
+  lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null,...lineage},budget:{invocations:1,planningCalls:1,replans:0},lease:{fence:1,until:0},actionIds:[],limitations:[],...extra};
+}
+for(const kind of ['memory','wiki-page'] as const){
+ test(`review 34: forgetting a ${kind} purges nested workflow-run lineage and runs that recalled its dependent messages`,async t=>{
+  const {insert,sqlite,count}=fixture(t);
+  const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
+  insert('rec-a',kind,{title:'Private',content:'PRIVATE_SOURCE_TEXT',reviewed:true},1);
+  insert('rec-b',kind,{title:'Unrelated',content:'kept',reviewed:true},1);
+  const field=kind==='memory'?'memoryRevisions':'wikiRevisions',ids=kind==='memory'?'memoryIds':'wikiIds',other=kind==='memory'?'wikiIds':'memoryIds';
+  insert('run-direct','workflow-run',lineageRun('run-direct',{[field]:[{id:'rec-a',updatedAt:1}]}));
+  // A message derived from the record, recalled as context by a later run whose answer was committed.
+  insert('msg-derived','message',{conversationId:'current',role:'assistant',content:'derived',[ids]:['rec-a'],[other]:[],sourceIds:[]},10);
+  insert('run-recall','workflow-run',lineageRun('run-recall',{contextMessageRefs:[{id:'msg-derived',conversationId:'current'}]}));
+  insert('msg-answer','message',{conversationId:'current',role:'assistant',content:{summary:'PRIVATE_DERIVED run-recall'},workflowRunId:'run-recall',memoryIds:[],wikiIds:[],sourceIds:[]},12);
+  // Controls: an unrelated run (other record), an unrelated message, and another owner's run naming the same ID.
+  insert('run-unrelated','workflow-run',lineageRun('run-unrelated',{[field]:[{id:'rec-b',updatedAt:1}]}));
+  insert('msg-unrelated','message',{conversationId:'current',role:'user',content:'kept',memoryIds:[],wikiIds:[],sourceIds:[]},11);
+  sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('run-foreign','other','workflow-run',JSON.stringify({...lineageRun('run-foreign',{[field]:[{id:'rec-a',updatedAt:1}]}),owner:'other'}),1,1);
+  assert.match(JSON.stringify(await chatModule.publicRun('owner','run-direct')),/PRIVATE_DERIVED/,'served before forgetting');
+  const result=await forgetPrivateRecord('owner',kind,'rec-a');
+  assert.equal(await getRun('owner','run-direct'),null,'nested-lineage run purged');
+  assert.equal(await chatModule.publicRun('owner','run-direct'),null);assert.equal(await chatModule.publicRun('owner','run-recall'),null,'recalled-message run purged');
+  const remaining=JSON.stringify(sqlite.prepare("SELECT data FROM records WHERE owner='owner'").all());
+  assert.doesNotMatch(remaining,/PRIVATE_DERIVED run-(direct|recall)/,'derived content is purged, not just made ineligible');
+  assert.doesNotMatch(remaining,/PRIVATE_SOURCE_TEXT/);
+  assert.ok(result.forgotten.messageIds.includes('msg-answer')&&result.forgotten.messageIds.includes('msg-derived'));
+  assert.ok(await getRun('owner','run-unrelated'),'unrelated run kept');
+  assert.ok(sqlite.prepare("SELECT 1 FROM records WHERE id='msg-unrelated'").get(),'unrelated message kept');
+  assert.ok(sqlite.prepare("SELECT 1 FROM records WHERE id='run-foreign' AND owner='other'").get(),'other owner untouched');
+  assert.equal(count('workflow-run'),2);
+  // A retry of the same forget is idempotent.
+  await forgetPrivateRecord('owner',kind,'rec-a');assert.equal(count('workflow-run'),2);
+ });
+}
+
+test('review 32: a client-ID request is bound to its original head; an unrelated newer turn refuses it before planning or append',async t=>{
+ const {count,insert}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ // Reserved at head H (empty chat), then the worker dies before planning.
+ const canonicalHash=await contracts.sha256Hex(JSON.stringify({conversationId:'current',message,sourceIds:null,attachments:[]}));
+ await store.reserveWorkflowRequest('owner',{conversationId:'current',identity:'client',key:'head-bound-0001',canonicalHash,head:null});
+ // An unrelated direct turn advances the head to H2.
+ await ask('owner','Search the web for when the Example Show opens and then summarise it.',false,undefined,'current');
+ const planner=calls.planner,messages=count('message'),runs=count('workflow-run');
+ await assert.rejects(ask('owner',message,false,undefined,'current',{workflowRequestId:'head-bound-0001'}),/conversation changed/);
+ assert.equal(calls.planner,planner,'no planning under the wrong head');assert.equal(count('message'),messages,'no append');assert.equal(count('workflow-run'),runs);
+ // A head change while planning is refused atomically at run admission.
+ const base=researchFetch(calls);let interject=true;
+ globalThis.fetch=(async(url:string|URL|Request,init?:RequestInit)=>{
+  if(interject&&String(init?.body).includes('oron_workflow_plan')){interject=false;insert('interjected','message',{conversationId:'current',role:'user',content:'unrelated',memoryIds:[],wikiIds:[],sourceIds:[]},Date.now()+60_000);}
+  return base(url,init);
+ }) as typeof fetch;
+ const before=count('workflow-run');
+ await assert.rejects(ask('owner','Search the web for when the Example Gala opens and then summarise it.',false,undefined,'current',{workflowRequestId:'head-bound-0002'}),/conversation changed/);
+ assert.equal(count('workflow-run'),before,'no run admitted under a different head');assert.equal(count('message'),messages+1,'only the interjected message');
+});
+
+test('review 32: a client-ID retry after its own committed answer is an immutable replay; linked resumption still advances',async t=>{
+ const {count}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ const first=await ask('owner',message,false,undefined,'current',{workflowRequestId:'own-replay-0001'});
+ const planner=calls.planner,messages=count('message');
+ const again=await ask('owner',message,false,undefined,'current',{workflowRequestId:'own-replay-0001'}) as Data;
+ assert.equal(again.replayed,true);assert.equal(again.id,first.id);assert.equal(again.workflow.runId,first.workflow?.runId);
+ assert.deepEqual(again.reply,first.reply,'the stored answer is returned unchanged');
+ assert.equal(calls.planner,planner,'no re-planning');assert.equal(count('message'),messages,'no duplicate append');
+});
+
+test('review 32: replaying an approval-linked client request resumes the run without a duplicate append or draft',async t=>{
+ const {rows,sqlite,count}=await captureFixture(t);
+ const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
+ const message='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const first=await ask('owner',message,false,undefined,'current',{workflowRequestId:'linked-replay-01'});
+ assert.equal(first.workflow?.status,'awaiting_approval');const messages=count('message');
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','succeeded','$.receipt',json(?)) WHERE kind='action'").run(JSON.stringify({provider:'calendar',externalId:'evt1',url:'https://calendar.google.com/event?eid=evt1',verified:true,detail:'read back'}));
+ const replay=await ask('owner',message,false,undefined,'current',{workflowRequestId:'linked-replay-01'}) as Data;
+ assert.equal(replay.replayed,true);assert.equal(replay.workflow.runId,first.workflow?.runId);
+ assert.equal(rows('action').length,2,'the linked run resumed to the dependent draft');assert.equal(state.planner,1);assert.equal(state.writes,0);
+ assert.equal(count('message'),messages,'no duplicate append');
+ await ask('owner',message,false,undefined,'current',{workflowRequestId:'linked-replay-01'});
+ assert.equal(rows('action').length,2,'repeat replay never redrafts');
+});
+
+test('review 32: after an unrelated newer turn, replaying an approval-linked client request returns the saved answer without advancing or drafting',async t=>{
+ const {rows,sqlite,count,insert}=await captureFixture(t);
+ const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
+ const message='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ const first=await ask('owner',message,false,undefined,'current',{workflowRequestId:'linked-stale-01'});
+ assert.equal(first.workflow?.status,'awaiting_approval');assert.equal(rows('action').length,1);
+ insert('newer-turn','message',{conversationId:'current',role:'user',content:'unrelated newer turn',memoryIds:[],wikiIds:[],sourceIds:[]},Date.now()+60_000);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','succeeded','$.receipt',json(?)) WHERE kind='action'").run(JSON.stringify({provider:'calendar',externalId:'evt1',url:'https://calendar.google.com/event?eid=evt1',verified:true,detail:'read back'}));
+ const messages=count('message'),gmail=state.gmail,before=JSON.stringify(await getRun('owner',first.workflow!.runId!));
+ const replay=await ask('owner',message,false,undefined,'current',{workflowRequestId:'linked-stale-01'}) as Data;
+ assert.equal(replay.replayed,true);assert.deepEqual(replay.reply,first.reply,'the saved answer is returned unchanged');
+ assert.equal(replay.workflow.status,'awaiting_approval');
+ assert.equal(rows('action').length,1,'no next draft after an unrelated newer turn');
+ assert.equal(state.planner,1);assert.equal(state.gmail,gmail,'no fresh read');assert.equal(state.writes,0);
+ assert.equal(count('message'),messages,'no append');
+ assert.equal(JSON.stringify(await getRun('owner',first.workflow!.runId!)),before,'the run is not advanced');
+});
+
+const HEAD_RACE_HOOKS={
+ claim:(sql:string)=>sql.startsWith("UPDATE records SET data=json_set(data,'$.lease.fence',?"),
+ save:(sql:string)=>sql.startsWith("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='workflow-run'"),
+ draft:(sql:string)=>sql.includes("SELECT ?,?,'action',?,?,?"),
+} as const;
+function interleaveHeadChange(t:{after:(fn:()=>void)=>void},insert:(id:string,kind:string,data:unknown,time?:number)=>unknown,match:(sql:string)=>boolean){
+ const wrapped=environment.DB as {prepare:(sql:string)=>unknown};const original=wrapped.prepare;const state={fired:false};
+ wrapped.prepare=(sql:string)=>{if(!state.fired&&match(sql)){state.fired=true;insert('u2-'+Date.now(),'message',{conversationId:'current',role:'user',content:'unrelated newer turn',memoryIds:[],wikiIds:[],sourceIds:[]},Date.now()+60_000);}return original(sql);};
+ const restore=()=>{wrapped.prepare=original;};t.after(restore);return {state,restore};
+}
+for(const point of Object.keys(HEAD_RACE_HOOKS) as Array<keyof typeof HEAD_RACE_HOOKS>){
+ test(`review 32: an unrelated turn after the replay head read (at ${point}) blocks linked progress and drafts atomically`,async t=>{
+  const {rows,sqlite,count,insert}=await captureFixture(t);
+  const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
+  const message='Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+  const first=await ask('owner',message,false,undefined,'current',{workflowRequestId:'atomic-replay-01'});
+  assert.equal(first.workflow?.status,'awaiting_approval');
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','succeeded','$.receipt',json(?)) WHERE kind='action'").run(JSON.stringify({provider:'calendar',externalId:'evt1',url:'https://calendar.google.com/event?eid=evt1',verified:true,detail:'read back'}));
+  const messages=count('message');
+  const hook=interleaveHeadChange(t,insert,HEAD_RACE_HOOKS[point]);
+  const replay=await ask('owner',message,false,undefined,'current',{workflowRequestId:'atomic-replay-01'}) as Data;
+  hook.restore();
+  assert.ok(hook.state.fired,point);
+  assert.equal(replay.replayed,true);assert.deepEqual(replay.reply,first.reply);
+  assert.equal(rows('action').length,1,'no dependent draft after the head changed');
+  const run=await getRun('owner',first.workflow!.runId!);
+  assert.deepEqual(run?.actionIds,first.actionIds,'no stale progress links a new action');
+  assert.equal(state.planner,1);assert.equal(state.writes,0);
+  assert.equal(count('message'),messages+(hook.state.fired?1:0),'no append beyond the interjected turn');
+ });
+ test(`review 32: an unrelated turn after initial client-ID admission (at ${point}) blocks reads/drafts and retires the run`,async t=>{
+  const {rows,count,insert}=await captureFixture(t);
+  const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
+  const hook=interleaveHeadChange(t,insert,HEAD_RACE_HOOKS[point]);
+  await assert.rejects(ask('owner','Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.',false,undefined,'current',{workflowRequestId:'atomic-initial-01'}),/conversation changed/);
+  hook.restore();assert.ok(hook.state.fired,point);
+  if(point!=='draft')assert.equal(state.gmail,0,'no read after the head changed');
+  assert.equal(rows('action').length,0,'no stale draft');assert.equal(count('message'),1,'only the interjected turn');
+  const run=rows('workflow-run')[0];assert.equal(run?.status,'stale');
+  await chatModule.tickWorkflows('owner');assert.equal(rows('action').length,0,'background ticks cannot resume it');
+ });
+}
+
+test('review 36: a same-ID caller reclaims a dead claimant\'s expired planning lease under the remaining budget',async t=>{
+ const {sqlite}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ const canonicalHash=await contracts.sha256Hex(JSON.stringify({conversationId:'current',message,sourceIds:null,attachments:[]}));
+ const {request}=await store.reserveWorkflowRequest('owner',{conversationId:'current',identity:'client',key:'dead-claimant-01',canonicalHash,head:null});
+ assert.equal((await store.claimPlanning('owner',request.id,0))?.fence,1);
+ // The claimant reserved planning call #1 of 3, then died; its lease is still live briefly.
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.planning.attempts',1,'$.planning.leaseUntil',?) WHERE id=?").run(Date.now()+700,request.id);
+ const result=await ask('owner',message,false,undefined,'current',{workflowRequestId:'dead-claimant-01'});
+ assert.equal(result.workflow?.status,'succeeded','recovered instead of stranded');assert.equal(calls.planner,1);
+ const saved=JSON.parse(String((sqlite.prepare('SELECT data FROM records WHERE id=?').get(request.id) as Data).data));
+ assert.equal(saved.planning.fence,2);assert.equal(saved.planning.attempts,2,'only the remaining persisted budget is used');
+});
+
+test('review 36: an exhausted planning budget makes no extra call after the lease expires',async t=>{
+ const {sqlite}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ const canonicalHash=await contracts.sha256Hex(JSON.stringify({conversationId:'current',message,sourceIds:null,attachments:[]}));
+ const {request}=await store.reserveWorkflowRequest('owner',{conversationId:'current',identity:'client',key:'exhausted-req-01',canonicalHash,head:null});
+ await store.claimPlanning('owner',request.id,0);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.planning.attempts',3,'$.planning.leaseUntil',?) WHERE id=?").run(Date.now()+300,request.id);
+ const result=await ask('owner',message,false,undefined,'current',{workflowRequestId:'exhausted-req-01'});
+ assert.equal(calls.planner,0,'zero extra planning calls');assert.equal(result.workflow?.runId,null);assert.match(result.reply.summary,/could not plan/i);
+});
+
+function interleaveCommit(t:{after:(fn:()=>void)=>void},beforeClaim:()=>Promise<unknown>|unknown){
+ const db=environment.DB as {prepare:(sql:string)=>unknown;batch:(s:unknown[])=>Promise<unknown>};
+ const prepare=db.prepare,batch=db.batch;const state={pending:false,fired:false};
+ db.prepare=(sql:string)=>{if(sql.includes("'workflow-commit',json_object"))state.pending=true;return prepare(sql);};
+ db.batch=async(statements:unknown[])=>{if(state.pending&&!state.fired){state.fired=true;state.pending=false;await beforeClaim();}state.pending=false;return batch(statements);};
+ const restore=()=>{db.prepare=prepare;db.batch=batch;};t.after(restore);return {state,restore};
+}
+
+test('review 37: simultaneous same-ID callers past the head precheck commit exactly one pair and return the same saved IDs',async t=>{
+ const {count,rows}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ let second:Data|null=null;
+ const hook=interleaveCommit(t,async()=>{second=await ask('owner',message,false,undefined,'current',{workflowRequestId:'commit-race-0001'}) as Data;});
+ const first=await ask('owner',message,false,undefined,'current',{workflowRequestId:'commit-race-0001'}) as Data;
+ hook.restore();assert.ok(hook.state.fired);
+ assert.equal(count('message'),2,'exactly one user+assistant pair');assert.equal(count('workflow-commit'),0,'no stuck claim');
+ assert.equal(first.replayed,true,'the losing caller replays');assert.equal(second!.replayed,undefined);
+ assert.equal(first.id,second!.id);assert.equal(first.userId,second!.userId);assert.deepEqual(first.reply,second!.reply);
+ assert.equal(rows('conversation')[0].messageCount,2,'no count drift');assert.equal(calls.planner,1);
+});
+
+test('review 37: an unrelated turn after the precheck and before the commit claim writes no stale pair',async t=>{
+ const {count,insert,rows}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const hook=interleaveCommit(t,()=>insert('u2-late','message',{conversationId:'current',role:'user',content:'unrelated newer turn',memoryIds:[],wikiIds:[],sourceIds:[]},Date.now()+60_000));
+ await assert.rejects(ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current',{workflowRequestId:'commit-stale-0001'}),/conversation changed/);
+ hook.restore();assert.ok(hook.state.fired);
+ assert.equal(count('message'),1,'only the interjected turn; no stale or partial pair');assert.equal(count('workflow-commit'),0);
+ assert.equal(rows('conversation')[0].preview,'','no preview drift');
+});
+
+test('review 37: the append commit claim keeps every provenance guard and never leaves a claim behind',async t=>{
+ const {count,insert,sqlite}=fixture(t);
+ const chats=conversationStore(environment.DB as D1Database);
+ insert('notes','source',{provider:'note',title:'Notes',content:'Saved',status:'ready',revision:1});
+ const details=(requestId:string)=>({sourceIds:['notes'],sourceRevisions:[{id:'notes',revision:1}],workflowRequestId:requestId});
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='notes'").run();
+ assert.equal(await chats.append('owner','current','q','a',details('wfreq-a'),[],undefined,null,{requestId:'wfreq-a',expectedHead:null}),null,'revoked source blocks the commit');
+ assert.equal(count('message'),0);assert.equal(count('workflow-commit'),0);
+ sqlite.prepare("UPDATE records SET data=json_remove(data,'$.accessStatus') WHERE id='notes'").run();
+ const saved=await chats.append('owner','current','q','a',details('wfreq-a'),[],undefined,null,{requestId:'wfreq-a',expectedHead:null});
+ assert.ok(saved);assert.equal(count('message'),2);assert.equal(count('workflow-commit'),0);
+ assert.equal(await chats.append('owner','current','q','a',details('wfreq-a'),[],undefined,null,{requestId:'wfreq-a',expectedHead:saved!.id}),null,'an answer already exists for this request');
+ assert.equal(await chats.append('owner','current','q','b',details('wfreq-b'),[],undefined,null,{requestId:'wfreq-b',expectedHead:null}),null,'stale pre-pair head');
+ assert.equal(count('message'),2);
+ insert('forgotten-fence','forget-tombstone',{operationId:'op',targetKind:'source',targetId:'notes'});
+ assert.equal(await chats.append('owner','current','q','c',details('wfreq-c'),[],undefined,null,{requestId:'wfreq-c',expectedHead:saved!.id}),null,'forgotten context blocks the commit');
+ assert.equal(count('message'),2);assert.equal(count('workflow-commit'),0);
+ sqlite.prepare("DELETE FROM records WHERE id='forgotten-fence'").run();
+ assert.ok(await chats.append('owner','current','q','d',details('wfreq-d'),[],undefined,null,{requestId:'wfreq-d',expectedHead:saved!.id}),'current head commits');
+ assert.ok(await chats.append('owner','current','q','e',{sourceIds:[]}),'unfenced legacy append unchanged');
+ assert.equal(count('message'),6);
+});
+
+
+test('release integration: a bare Gmail search starts a fresh workflow after a calendar clarification',async t=>{
+ const {insert,rows}=await captureFixture(t);
+ const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
+ const old='Schedule dinner with Example Friend tomorrow.';
+ insert('old-pending-user','message',{conversationId:'current',role:'user',content:old,sourceIds:[]});
+ insert('old-pending-answer','message',{conversationId:'current',role:'assistant',content:{summary:'What time?'},completion:{status:'needs_input'},actionIntent:{request:old,status:'needs_input'},sourceIds:[]});
+ const result=await ask('owner','Search Gmail for the Example Expo, add it to my calendar and email the summary to friend@example.test.',false,undefined,'current');
+ assert.equal(result.workflow?.status,'awaiting_approval');assert.equal(state.planner,1);assert.ok(state.gmail>=1,'the new task reads fresh Gmail evidence');assert.equal(state.writes,0);
+ assert.equal(rows('action').length,1,'only the new workflow has a reviewable draft');
+ assert.equal(rows('action')[0].payload.title,'Example Expo');
+});
+
+test('ask(): a successful adaptive workflow answer records exactly one durable outcome correction anchor',async t=>{
+ const {sqlite}=fixture(t,false);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const result=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,undefined,'current');
+ assert.equal(result.workflow?.status,'succeeded');
+ const outcomes=sqlite.prepare("SELECT data FROM records WHERE owner='owner' AND kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(result.id);
+ assert.equal(outcomes.length,1,'workflow answers previously recorded with a null capture, which can never succeed');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='outcome-outbox'").get()?.n,0);
+});
+
+test('feedback: unsupported workflow answers also get an anchor; replay is idempotent and a forgotten chat cannot resurrect it',async t=>{
+ const {sqlite,insert}=fixture(t);
+ insert('notes','source',{provider:'note',title:'Notes',content:'Saved',status:'ready',revision:1});
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const result=await ask('owner','Search the web for when the Example Fair opens and then summarise it.',false,['notes'],'current');
+ assert.match(result.reply.summary,/could not plan/i);
+ const outcomes=()=>sqlite.prepare("SELECT id FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(result.id);
+ assert.equal(outcomes().length,1);
+ const saved=sqlite.prepare("SELECT data FROM records WHERE id=?").get(result.id) as {data:string};
+ const captureId=JSON.parse(saved.data).taskCaptureId;assert.equal(typeof captureId,'string','the committed answer carries its own capture');
+ const {learningStore}=await import('../lib/oron/learning.ts');const ledger=learningStore(environment.DB as D1Database);
+ const pair={messageId:result.id,userMessageId:result.userId,conversationId:'current'};
+ assert.equal((await ledger.recordAnswerOutcome('owner',{objective:'x',taskCaptureId:captureId,result:'answered'},pair)).status,'recorded');
+ assert.equal(outcomes().length,1,'a replayed observation never duplicates');
+ sqlite.prepare("DELETE FROM records WHERE kind='task-outcome'").run();
+ await conversationStore(environment.DB as D1Database).remove('owner','current');
+ const after=await ledger.recordAnswerOutcome('owner',{objective:'x',taskCaptureId:captureId,result:'answered'},pair);
+ assert.deepEqual(after,{status:'failed',reason:'answer_forgotten'});
+ assert.equal(outcomes().length,0);assert.equal(Number((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='outcome-outbox'").get() as Data).n),0);
+});
+
+test('feedback: a machine-flagged synthetic memory never enters planner lineage; an unflagged QA work note still does',async t=>{
+ const {insert}=fixture(t);
+ insert('synthetic-memory','memory',{title:'QA marker',content:'synthetic',origin:'user',reviewed:true,syntheticQa:true},5);
+ insert('qa-note','memory',{title:'QA checklist for release',content:'real work note',origin:'user',reviewed:true},5);
+ insert('m1','message',{conversationId:'current',role:'assistant',content:'USED_SYNTHETIC',memoryIds:['synthetic-memory'],memoryRevisions:[{id:'synthetic-memory',updatedAt:5}],sourceIds:[],sourceRevisions:[]},10);
+ insert('m2','message',{conversationId:'current',role:'assistant',content:'USED_QA_NOTE',memoryIds:['qa-note'],memoryRevisions:[{id:'qa-note',updatedAt:5}],sourceIds:[],sourceRevisions:[]},11);
+ const sent=JSON.stringify((await chatModule.loadEligiblePlannerMessages('owner','current',null,[])).messages);
+ assert.doesNotMatch(sent,/USED_SYNTHETIC/);assert.match(sent,/USED_QA_NOTE/);
+});
+
+test('feedback R12: a committed workflow answer missing its outcome is reconciled exactly once on same-ID replay; forgotten context is not resurrected',async t=>{
+ const {sqlite}=fixture(t);
+ const calls=newCalls();globalThis.fetch=researchFetch(calls);
+ const message='Search the web for when the Example Fair opens and then summarise it.';
+ const first=await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-r12'});
+ const outcomes=()=>sqlite.prepare("SELECT id FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").all(first.id);
+ assert.equal(outcomes().length,1);
+ // Simulate a stop between the committed pair and its recording: no outcome, no outbox.
+ sqlite.prepare("DELETE FROM records WHERE kind IN ('task-outcome','outcome-outbox')").run();
+ const before={planner:calls.planner,web:calls.web,synth:calls.synth};
+ const replay=await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-r12'});
+ assert.equal(replay.id,first.id);assert.deepEqual(replay.reply,first.reply,'the replayed reply is unchanged');
+ assert.deepEqual({planner:calls.planner,web:calls.web,synth:calls.synth},before,'no model or provider replay');
+ assert.equal(outcomes().length,1,'reconciled');
+ await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-r12'});
+ assert.equal(outcomes().length,1,'exactly once');
+ // Forgotten/expired capture: replay still returns the saved reply but records nothing.
+ sqlite.prepare("DELETE FROM records WHERE kind='task-outcome'").run();
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',1) WHERE kind='task-capture'").run();
+ const stale=await ask('owner',message,false,undefined,'current',{workflowRequestId:'client-request-r12'});
+ assert.equal(stale.id,first.id);assert.equal(outcomes().length,0);
+});
+
+test('feedback R12 observer: replay re-runs the idempotent observer for an existing outcome whose observation was lost; duplicates and opt-out are blocked',async t=>{
+ const {sqlite,insert}=fixture(t);
+ const now=Date.now();
+ // A prior correction in another conversation, already observed.
+ insert('chat-old','conversation',{title:'old'},now-100);
+ insert('old-user','message',{role:'user',conversationId:'chat-old',content:'I prefer concise replies.',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[]},now-50);
+ insert('old-assistant','message',{role:'assistant',conversationId:'chat-old',content:{summary:'ok'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now-49);
+ insert('old-outcome','task-outcome',{result:'answered',conversationId:'chat-old',observableResult:{messageId:'old-assistant'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now-48);
+ // A committed pair in the current chat whose outcome exists but whose observation never ran (crash).
+ insert('cap-new','task-capture',{conversationId:'current',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs:[],unscopedContext:false,expiresAt:now+60_000,selectedSourceIds:null},now);
+ insert('new-user','message',{role:'user',conversationId:'current',content:'I prefer concise replies.',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[]},now-1);
+ insert('new-assistant','message',{role:'assistant',conversationId:'current',content:{summary:'ok'},taskCaptureId:'cap-new',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now);
+ const pair={messageId:'new-assistant',userMessageId:'new-user',conversationId:'current'};
+ const {learningStore}=await import('../lib/oron/learning.ts');
+ assert.equal((await learningStore(environment.DB as D1Database).reconcileAnswerOutcome('owner',pair)).status,'recorded');
+ const proposals=()=>Number((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='memory-proposal'").get() as Data).n);
+ assert.equal(proposals(),0,'the crash happened after the outcome, before observation');
+ const seen:string[]=[];
+ const spy=async(owner:string,input:{messageId:string;outcomeId:string})=>{seen.push(input.messageId);const {observeAndProposeBehavior}=await import('../lib/oron/behavior-learning-store.ts');return observeAndProposeBehavior(owner,input);};
+ const first=await chatModule.reconcileReplayFeedback('owner',pair,spy);
+ assert.equal(first?.status,'recorded');assert.equal((first as {created?:boolean}).created,false,'existing outcome, not a new one');
+ assert.deepEqual(seen,['new-user'],'the observer runs for an existing outcome');
+ assert.equal(proposals(),1,'the lost habit observation is repaired');
+ await chatModule.reconcileReplayFeedback('owner',pair,spy);
+ assert.equal(proposals(),1,'repeated replay never duplicates proposals');
+ // Opt-out blocks the observer's effect even though replay invokes it.
+ sqlite.prepare("DELETE FROM records WHERE kind='memory-proposal'").run();
+ sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(JSON.stringify({memoryLearning:{enabled:false}}));
+ await chatModule.reconcileReplayFeedback('owner',pair,spy);
+ assert.equal(proposals(),0,'learning opt-out blocks observation');
+ // Forgetting the answer blocks reconciliation and observation entirely.
+ sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(JSON.stringify({memoryLearning:{enabled:true}}));
+ sqlite.prepare("DELETE FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')='new-assistant'").run();
+ sqlite.prepare("DELETE FROM records WHERE id='new-assistant'").run();
+ seen.length=0;
+ const forgotten=await chatModule.reconcileReplayFeedback('owner',pair,spy);
+ assert.equal(forgotten?.status,'failed');assert.deepEqual(seen,[]);assert.equal(proposals(),0);
+});
+
+test('feedback R1 transport observer: an executor replay repairs a lost habit observation for an existing outcome idempotently; opt-out and forget block it',async t=>{
+ const {sqlite,insert,setSettings}=fixture(t);
+ const now=Date.now();
+ insert('chat-old','conversation',{title:'old'},now-100);
+ insert('old-user','message',{role:'user',conversationId:'chat-old',content:'I prefer concise replies.',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[]},now-50);
+ insert('old-assistant','message',{role:'assistant',conversationId:'chat-old',content:{summary:'ok'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now-49);
+ insert('old-outcome','task-outcome',{result:'answered',conversationId:'chat-old',observableResult:{messageId:'old-assistant'},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[]},now-48);
+ const {admitTurn,continueTurn,putUnderTurn}=await import('../lib/oron/turns.ts');
+ const {learningStore}=await import('../lib/oron/learning.ts');
+ const input={owner:'owner',conversationId:'current',key:'r1-observer',requestHash:'hash-r1-observer',channel:'agent' as const};
+ // A genuine committed pair with its own capture, written under the turn fence.
+ const run=await continueTurn(await admitTurn(input),async fence=>{
+  const capture=await putUnderTurn('owner','task-capture',{conversationId:'current',sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],contextMessageRefs:[],unscopedContext:false,expiresAt:Date.now()+60_000,selectedSourceIds:null},fence);
+  return (await conversationStore(environment.DB as D1Database).append('owner','current','I prefer concise replies.',{summary:'Noted.',sections:[],sources:[],followUp:null},{sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],taskCaptureId:capture.id},[],undefined,fence))!;
+ });
+ assert.equal(run.kind,'completed');
+ const saved=(run as {result:{id:string;userId:string}}).result;
+ // The crash happened after the outcome was recorded but before its observation.
+ assert.equal((await learningStore(environment.DB as D1Database).reconcileAnswerOutcome('owner',{messageId:saved.id,userMessageId:saved.userId,conversationId:'current'})).status,'recorded');
+ const proposals=()=>Number((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='memory-proposal'").get() as Data).n);
+ const outcomes=()=>Number((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").get(saved.id) as Data).n);
+ assert.equal(proposals(),0);
+ let reran=0;const rerun=async():Promise<never>=>{reran++;throw new Error('must not rerun');};
+ assert.equal((await continueTurn(await admitTurn(input),rerun)).kind,'replayed');
+ assert.equal(reran,0);assert.equal(outcomes(),1,'the existing outcome is reused');
+ assert.equal(proposals(),1,'the transport replay repairs the lost observation');
+ await continueTurn(await admitTurn(input),rerun);
+ assert.equal(proposals(),1,'repeated replay never duplicates proposals');assert.equal(outcomes(),1);
+ sqlite.prepare("DELETE FROM records WHERE kind='memory-proposal'").run();
+ setSettings({memoryLearning:{enabled:false}});
+ await continueTurn(await admitTurn(input),rerun);
+ assert.equal(proposals(),0,'learning opt-out blocks the observer');
+ // A forgotten prompt invalidates the receipt: nothing is disclosed, reconciled or observed.
+ setSettings({memoryLearning:{enabled:true}});
+ sqlite.prepare("DELETE FROM records WHERE kind='task-outcome' AND json_extract(data,'$.observableResult.messageId')=?").run(saved.id);
+ sqlite.prepare('DELETE FROM records WHERE id=?').run(saved.userId);
+ assert.deepEqual(await continueTurn(await admitTurn(input),rerun),{kind:'unavailable'});
+ assert.equal(outcomes(),0);assert.equal(proposals(),0);assert.equal(reran,0);
+});

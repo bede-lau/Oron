@@ -4,7 +4,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { registerHooks } from 'node:module';
 import type { Data } from '../lib/oron/store';
 
-const environment: Data = { OPENAI_API_KEY: 'fixture-key' };
+const environment: Data = { OPENAI_API_KEY: 'fixture-key', MODEL_FIRST_ROUTER: 'false' };
 (globalThis as unknown as Data).__oronTurnTestEnv = environment;
 registerHooks({
   resolve(specifier, context, next) {

@@ -4,7 +4,7 @@ import test from 'node:test';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
 
-const environment:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example.test',OPENAI_MODEL_DEFAULT:'fixture-model'};
+const environment:Data={OPENAI_API_KEY:'fixture-key',SITE_ORIGIN:'https://oron.example.test',OPENAI_MODEL_DEFAULT:'fixture-model',MODEL_FIRST_ROUTER:'false'};
 (globalThis as unknown as Data).__oronWikiCompilerEnv=environment;
 registerHooks({
  resolve(specifier,context,next){

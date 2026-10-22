@@ -113,8 +113,21 @@ export function parseCalendarAgendaRequest(message: string, options: ParseOption
   if (!parsed.date && followUp && prior && !DATE_TOKEN.test(text)) return { ...prior, followUp: true };
   if (!parsed.date) return { clarification: `Which date should I check?`, pending: { pending: true, request: text } };
   const date = parsed.date;
+  return { date, timeZone, label: calendarDayLabel(date, today), followUp };
+}
+
+export function calendarDayLabel(date: string, today: string) {
   const weekday = WEEKDAYS[new Date(`${date}T00:00:00Z`).getUTCDay()].slice(0, 3);
   const [year, month, day] = date.split('-').map(Number);
-  const label = `${weekday[0].toUpperCase()}${weekday.slice(1)} ${day} ${MONTHS[month - 1].slice(0, 3)[0].toUpperCase()}${MONTHS[month - 1].slice(0, 3).slice(1)}${year !== Number(today.slice(0, 4)) ? ` ${year}` : ''}`;
-  return { date, timeZone, label, followUp };
+  return `${weekday[0].toUpperCase()}${weekday.slice(1)} ${day} ${MONTHS[month - 1].slice(0, 3)[0].toUpperCase()}${MONTHS[month - 1].slice(0, 3).slice(1)}${year !== Number(today.slice(0, 4)) ? ` ${year}` : ''}`;
 }
+
+/** One explicit local day in a message, without deciding what the message asks for. */
+export function parseCalendarDay(message: string, now: number, timeZone: string): { date: string; label: string } | { mismatch: string } | null {
+  const zone = validTimeZone(timeZone) ? timeZone : 'Europe/London';
+  const today = localDateTime(now, zone).date;
+  const parsed = dateFromText(message, today);
+  if (parsed.mismatch) return { mismatch: parsed.mismatch };
+  return parsed.date ? { date: parsed.date, label: calendarDayLabel(parsed.date, today) } : null;
+}
+export const hasCalendarDateToken = (message: string) => DATE_TOKEN.test(message);

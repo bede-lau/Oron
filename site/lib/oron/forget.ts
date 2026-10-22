@@ -1,10 +1,14 @@
 import {conversationStore} from './conversations';
 import {db,get,type Data} from './store';
 import {HttpError} from './auth';
+import {behaviorSuppressionStatement} from './behavior-suppression';
+import {behaviorSuppressionKeys} from './behavior-semantic';
 
 type Row={id:string;kind:string;data:string};
+const nestedIds=(refs:unknown)=>Array.isArray(refs)?refs.map((ref:Data)=>ref?.id).filter((id:unknown):id is string=>typeof id==='string'):[];
 function recordReferences(data:Data){
- return [...(Array.isArray(data.memoryIds)?data.memoryIds:[]),...(Array.isArray(data.wikiIds)?data.wikiIds:[]),...(Array.isArray(data.outcomeIds)?data.outcomeIds:[]),data.memoryId,data.approvedMemoryId,data.pageId,data.proposalId,data.skillId,data.draftId,data.taskCaptureId,data.outcomeId,data.messageId,data.conversationId].filter((ref):ref is string=>typeof ref==='string');
+ // Workflow runs keep reviewed-memory/wiki provenance nested in lineage; their derived plan/output joins the closure.
+ return [...nestedIds(data.lineage?.memoryRevisions),...nestedIds(data.lineage?.wikiRevisions),...(Array.isArray(data.memoryIds)?data.memoryIds:[]),...(Array.isArray(data.wikiIds)?data.wikiIds:[]),...(Array.isArray(data.outcomeIds)?data.outcomeIds:[]),data.memoryId,data.approvedMemoryId,data.pageId,data.proposalId,data.skillId,data.draftId,data.taskCaptureId,data.outcomeId,data.messageId,data.conversationId].filter((ref):ref is string=>typeof ref==='string');
 }
 
 /** Remove a private record, all declared copies and any chat rows carrying its context. */
@@ -45,12 +49,33 @@ export async function forgetPrivateRecord(owner:string,kind:'memory'|'wiki-page'
  // Compute the complete descendant set before removing any edge. On retry the
  // saved fences seed this closure, including records whose parents were deleted.
  const rows=(await database.prepare('SELECT id,kind,data FROM records WHERE owner=?').bind(owner).all<Row>()).results||[];
+ const behaviorKeys=new Set<string>();
+ // Each habit row contributes its complete code-owned suppression-key set (stored key,
+ // exact keys recomputed from its quotes, semantic identity hash); any overlap joins the closure.
+ const rowKeys=new Map<string,string[]>();
+ for(const row of rows){if(!['memory','memory-proposal'].includes(row.kind))continue;try{const data=JSON.parse(row.data) as Data;if(typeof data.behaviorKey==='string')rowKeys.set(row.id,await behaviorSuppressionKeys(data));}catch{/* Malformed private rows cannot widen suppression. */}}
  let changed=true;
  while(changed){changed=false;for(const row of rows){
+  const keys=rowKeys.get(row.id);
+  if(keys&&['memory','memory-proposal'].includes(row.kind)){
+   if(targets.has(row.id)){for(const key of keys)if(!behaviorKeys.has(key)){behaviorKeys.add(key);changed=true;}}
+   else if(keys.some(key=>behaviorKeys.has(key))){targets.set(row.id,row.kind);changed=true;continue;}
+  }
   if(targets.has(row.id)||['message','conversation','source','forget-tombstone'].includes(row.kind))continue;
   const data=JSON.parse(row.data) as Data;
   if(recordReferences(data).some(ref=>targets.has(ref))){targets.set(row.id,row.kind);changed=true;}
  }}
+
+ // Keep only an opaque owner-scoped digest so the forgotten wording cannot be
+ // rediscovered from old chat evidence or exposed by the suppression record.
+ const suppressionStatements=await Promise.all([...behaviorKeys].map(key=>behaviorSuppressionStatement(database,owner,key,'forgotten')));
+ if(suppressionStatements.length){
+  await database.batch(suppressionStatements);
+  // A same-alias proposal/memory written after the closure snapshot but before the
+  // suppression committed is swept now; anything later is blocked by the suppression.
+  const late=(await database.prepare("SELECT id,kind,data FROM records WHERE owner=? AND kind IN ('memory','memory-proposal') AND json_type(data,'$.behaviorKey')='text'").bind(owner).all<Row>()).results||[];
+  for(const row of late){if(targets.has(row.id))continue;try{const keys=await behaviorSuppressionKeys(JSON.parse(row.data) as Data);if(keys.some(key=>behaviorKeys.has(key)))targets.set(row.id,row.kind);}catch{/* Malformed private rows cannot widen suppression. */}}
+ }
 
  // Publish content-free fences for every current descendant before the single
  // atomic record deletion. Guarded writers can then reject even a third-level
@@ -72,7 +97,27 @@ export async function forgetPrivateRecord(owner:string,kind:'memory'|'wiki-page'
  const wikiIds=fencedTargets.filter(target=>target.targetKind==='wiki-page').map(target=>target.targetId);
  const chats=conversationStore(database);
  const memoryMessages=await chats.forgetMemories(owner,memoryIds,operationId),wikiMessages=await chats.forgetWiki(owner,wikiIds,operationId);
- const messageIds=[...new Set([...memoryMessages.messageIds,...wikiMessages.messageIds])].sort(),conversationIds=[...new Set([...memoryMessages.conversationIds,...wikiMessages.conversationIds])].sort();
+ const erased=[...new Set([...memoryMessages.messageIds,...wikiMessages.messageIds])];
+ // Workflow runs that recalled an erased message are derived from the forgotten record too:
+ // purge the run (plan/step output) and the answer it committed, not merely block its reuse.
+ const derived=erased.length?await purgeWorkflowRunsUsingMessages(owner,erased):[];
+ const messageIds=[...new Set([...erased,...derived])].sort(),conversationIds=[...new Set([...memoryMessages.conversationIds,...wikiMessages.conversationIds])].sort();
  const records=fencedTargets.map(target=>({kind:target.targetKind,id:target.targetId})).sort((a,b)=>a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
  return {ok:true,deletedRecords:deleteResult.meta.changes,memoryMessages,wikiMessages,forgotten:{records,messageIds,conversationIds}};
+}
+
+async function purgeWorkflowRunsUsingMessages(owner:string,messageIds:string[]){
+ const database=db(),ids=JSON.stringify(messageIds);
+ const uses=`owner=? AND kind='workflow-run' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.lineage.contextMessageRefs'),'[]')) ref WHERE json_extract(ref.value,'$.id') IN (SELECT value FROM json_each(?)))`;
+ const runIds=((await database.prepare(`SELECT id FROM records WHERE ${uses}`).bind(owner,ids).all<{id:string}>()).results||[]).map(row=>row.id);
+ if(!runIds.length)return [];
+ const runs=JSON.stringify(runIds);
+ const answers=`owner=? AND kind='message' AND json_extract(data,'$.workflowRunId') IN (SELECT value FROM json_each(?))`;
+ const answerIds=((await database.prepare(`SELECT id FROM records WHERE ${answers}`).bind(owner,runs).all<{id:string}>()).results||[]).map(row=>row.id);
+ await database.batch([
+  database.prepare(`DELETE FROM records WHERE ${answers}`).bind(owner,runs),
+  database.prepare("DELETE FROM records WHERE owner=? AND kind='workflow-run' AND id IN (SELECT value FROM json_each(?))").bind(owner,runs),
+  database.prepare("UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'").bind(owner),
+ ]);
+ return answerIds;
 }

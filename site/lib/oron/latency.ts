@@ -3,7 +3,7 @@ export const LATENCY_PHASES = [
   'conversation', 'workspace_read', 'document_retrieval', 'gmail_token',
   'gmail_planner', 'gmail_search', 'gmail_retrieval', 'history_attachments',
   'capture', 'public_research', 'linked_research', 'synthesis', 'validation',
-  'append', 'outcome', 'action_intent',
+  'append', 'outcome', 'action_intent', 'intent_dispatch',
 ] as const;
 
 export type LatencyPhase = typeof LATENCY_PHASES[number];
@@ -65,6 +65,18 @@ export function modelUsageCounters(value: unknown): ModelUsageCounters {
     ['cachedInputTokens', input.cached_tokens], ['cacheWriteTokens', input.cache_write_tokens],
     ['reasoningTokens', output.reasoning_tokens],
   ].filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isSafeInteger(entry[1]) && entry[1] >= 0));
+}
+
+/** Preserve total usage when a turn makes both a routing and a synthesis call. */
+export function addModelUsageCounters(...values: ModelUsageCounters[]): ModelUsageCounters {
+  const totals: ModelUsageCounters = {};
+  for (const value of values) {
+    for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens', 'reasoningTokens'] as const) {
+      const amount = value[key];
+      if (typeof amount === 'number') totals[key] = (totals[key] || 0) + amount;
+    }
+  }
+  return totals;
 }
 
 /** A stable opaque prefix-routing key; no user identifier or prompt is sent as the key. */

@@ -19,14 +19,15 @@ registerHooks({
   },
 });
 const { memoryProposalStore } = await import('../lib/oron/memory-proposals.ts');
+const { observeBehaviorCorrection } = await import('../lib/oron/behavior-learning.ts');
 const { scopeKnowledgeContext } = await import('../lib/oron/knowledge.ts');
 const { forgetPrivateRecord } = await import('../lib/oron/forget.ts');
 type Statement = { bind: (...values: SQLInputValue[]) => Statement; first: <T = Data>() => Promise<T | null>; all: <T = Data>() => Promise<{ results: T[] }>; run: () => Promise<{ success: true; meta: { changes: number } }> };
-type FixtureOptions = { beforeProposalInsert?: (sqlite: DatabaseSync) => void };
+type FixtureOptions = { beforeProposalInsert?: (sqlite: DatabaseSync) => void; beforeBatch?: (sqlite: DatabaseSync) => void };
 function fixture(t: { after: (fn: () => void) => void }, options: FixtureOptions = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)');
+  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL)');
   const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
     bind: (...bound: SQLInputValue[]) => prepare(sql, bound),
     first: async <T>() => (sqlite.prepare(sql).get(...values) as T | undefined) ?? null,
@@ -39,6 +40,7 @@ function fixture(t: { after: (fn: () => void) => void }, options: FixtureOptions
     },
   });
   const database = { prepare, batch: async (statements: Statement[]) => {
+    options.beforeBatch?.(sqlite);
     sqlite.exec('BEGIN');
     try { const result = []; for (const statement of statements) result.push(await statement.run()); sqlite.exec('COMMIT'); return result; }
     catch (error) { sqlite.exec('ROLLBACK'); throw error; }
@@ -55,6 +57,27 @@ function fixture(t: { after: (fn: () => void) => void }, options: FixtureOptions
   return { sqlite, database, insert, get, seed };
 }
 const input = { outcomeId: 'outcome', title: 'Corrected profile', content: 'Keep answers concise.' };
+
+function behaviorInput() {
+  const first = observeBehaviorCorrection({ messageId: 'correction-one', conversationId: 'conversation', observedAt: 1, content: 'I prefer concise replies.' })!;
+  return {
+    ...input,
+    content: first.quote,
+    behaviorKey: first.behaviorKey,
+    behaviorEvidence: [
+      { messageId: 'correction-one', conversationId: 'conversation', observedAt: 1, quote: 'I prefer concise replies.' },
+      { messageId: 'correction-two', conversationId: 'conversation-two', observedAt: 1, quote: 'I prefer concise replies.' },
+    ],
+  };
+}
+function seedBehaviorEvidence(insert: (id: string, kind: string, data: unknown, owner?: string) => void) {
+  insert('conversation-two', 'conversation', { title: 'Another chat', preview: '', messageCount: 1 });
+  insert('correction-one', 'message', { role: 'user', content: 'I prefer concise replies.', conversationId: 'conversation' });
+  insert('correction-two', 'message', { role: 'user', content: 'I prefer concise replies.', conversationId: 'conversation-two' });
+}
+function enableBehaviorLearning(sqlite: DatabaseSync, enabled = true) {
+  sqlite.prepare('INSERT INTO keys VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('settings:owner', JSON.stringify({ memoryLearning: { enabled } }));
+}
 
 test('creation is correction text only, never saves active memory, and deduplicates retries', async t => {
   const { database, seed, sqlite } = fixture(t); seed(true);
@@ -80,6 +103,104 @@ test('approval creates a reviewed memory and lineage version; retries are idempo
   await assert.rejects(store.approve('another', proposal.id), /not found/);
 });
 
+test('repeated corrections stay pending until approval, then retain their exact evidence', async t => {
+  const { database, seed, insert, sqlite } = fixture(t); seed(); seedBehaviorEvidence(insert); enableBehaviorLearning(sqlite);
+  const store = memoryProposalStore(database), proposal = await store.create('owner', behaviorInput());
+  assert.equal(proposal.status, 'pending');
+  assert.equal(proposal.behaviorKey, behaviorInput().behaviorKey);
+  assert.deepEqual(proposal.behaviorEvidence?.map(item => item.messageId), ['correction-one', 'correction-two']);
+  const approved = await store.approve('owner', proposal.id);
+  assert.equal(approved.memory.behaviorKey, proposal.behaviorKey);
+  assert.deepEqual(approved.memory.behaviorEvidence, proposal.behaviorEvidence);
+  assert.deepEqual(approved.memory.learned, { category: 'preference', source: 'reviewed-behavior-correction', reviewedBehavior: true });
+});
+
+test('ordinary later chat turns do not stale a behavior proposal while evidence is intact', async t => {
+  const { database, seed, insert, sqlite } = fixture(t); seed(); seedBehaviorEvidence(insert); enableBehaviorLearning(sqlite);
+  const store = memoryProposalStore(database), proposal = await store.create('owner', behaviorInput());
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.preview','A later unrelated message','$.messageCount',2),updated_at=2 WHERE owner='owner' AND kind='conversation' AND id='conversation-two'").run();
+  const approved = await store.approve('owner', proposal.id);
+  assert.equal(approved.memory.content, 'I prefer concise replies.');
+});
+
+test('automatic behavior proposals are fenced by the current learning setting at insert time', async t => {
+  const { database, seed, insert, sqlite } = fixture(t, { beforeProposalInsert(database) {
+    database.prepare("UPDATE keys SET value=json_set(value,'$.memoryLearning.enabled',json('false')) WHERE key='settings:owner'").run();
+  } });
+  seed(); seedBehaviorEvidence(insert);
+  sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('settings:owner', JSON.stringify({ memoryLearning: { enabled: true } }), 1);
+  await assert.rejects(memoryProposalStore(database).create('owner', { ...behaviorInput(), requireLearningEnabled: true }), /Provenance changed/);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory-proposal'").get()?.count, 0);
+});
+
+test('direct behavior proposal creation cannot bypass the automatic learning setting', async t => {
+  const { database, seed, insert, sqlite } = fixture(t); seed(); seedBehaviorEvidence(insert); enableBehaviorLearning(sqlite, false);
+  await assert.rejects(memoryProposalStore(database).create('owner', behaviorInput()), /learning is disabled/);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory-proposal'").get()?.count, 0);
+});
+
+test('a pending habit cannot be approved after automatic learning is disabled', async t => {
+  const { database, seed, insert, sqlite } = fixture(t); seed(); seedBehaviorEvidence(insert); enableBehaviorLearning(sqlite);
+  const store = memoryProposalStore(database), proposal = await store.create('owner', behaviorInput());
+  enableBehaviorLearning(sqlite, false);
+  await assert.rejects(store.approve('owner', proposal.id), /learning is disabled/);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind IN ('memory','memory-version')").get()?.count, 0);
+});
+
+test('rejecting a habit records an opaque suppression and prevents later recreation', async t => {
+  const { database, seed, insert, sqlite } = fixture(t); seed(); seedBehaviorEvidence(insert); enableBehaviorLearning(sqlite);
+  const store = memoryProposalStore(database), proposal = await store.create('owner', behaviorInput());
+  await store.reject('owner', proposal.id);
+  const suppression = sqlite.prepare("SELECT id,data FROM records WHERE owner='owner' AND kind='behavior-suppression'").get() as {id:string;data:string}|undefined;
+  assert.ok(suppression); assert.equal(JSON.stringify(suppression).includes('concise'), false);
+  insert('fresh-conversation', 'conversation', { title: 'Fresh chat' });
+  insert('fresh-assistant', 'message', { role: 'assistant', content: { summary: 'Answer' }, conversationId: 'fresh-conversation' });
+  insert('fresh-outcome', 'task-outcome', { result: 'answered', conversationId: 'fresh-conversation', observableResult: { messageId: 'fresh-assistant' }, sourceIds: [], sourceRevisions: [], memoryIds: [], wikiIds: [] });
+  await assert.rejects(store.create('owner', { ...behaviorInput(), outcomeId: 'fresh-outcome' }), /rejected or forgotten/);
+});
+
+test('approval atomically fails if learning is disabled after its preflight check', async t => {
+  let disable = false;
+  const { database, seed, insert, sqlite } = fixture(t, { beforeBatch(database) {
+    if (disable) database.prepare("UPDATE keys SET value=json_set(value,'$.memoryLearning.enabled',json('false')) WHERE key='settings:owner'").run();
+  } });
+  seed(); seedBehaviorEvidence(insert); enableBehaviorLearning(sqlite);
+  const store = memoryProposalStore(database), proposal = await store.create('owner', behaviorInput());
+  disable = true;
+  await assert.rejects(store.approve('owner', proposal.id), /disabled|changed|forgotten/);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind IN ('memory','memory-version')").get()?.count, 0);
+});
+
+test('habit memories depend only on owner correction evidence, not the triggering answer sources', async t => {
+  const { database, seed, insert, sqlite } = fixture(t); seed(true); seedBehaviorEvidence(insert); enableBehaviorLearning(sqlite);
+  const store = memoryProposalStore(database), proposal = await store.create('owner', behaviorInput());
+  assert.deepEqual(proposal.sourceIds, []); assert.deepEqual(proposal.sourceRevisions, []);
+  assert.deepEqual(proposal.memoryIds, []); assert.deepEqual(proposal.wikiIds, []); assert.deepEqual(proposal.outcomeIds, []);
+  sqlite.prepare("DELETE FROM records WHERE owner='owner' AND kind='source' AND id='source'").run();
+  const approved = await store.approve('owner', proposal.id);
+  assert.deepEqual(approved.memory.sourceIds, []); assert.deepEqual(approved.memory.sourceRevisions, []);
+  assert.deepEqual(approved.memory.outcomeIds, []); assert.equal(approved.memory.unscopedContext, false);
+});
+
+test('behavior evidence needs distinct conversations and stales when a correction changes or is deleted', async t => {
+  const { database, seed, insert, sqlite } = fixture(t); seed(); seedBehaviorEvidence(insert);
+  enableBehaviorLearning(sqlite);
+  const store = memoryProposalStore(database);
+  await assert.rejects(store.create('owner', { ...behaviorInput(), behaviorEvidence: [
+    { messageId: 'correction-one', conversationId: 'conversation', observedAt: 1, quote: 'I prefer concise replies.' },
+    { messageId: 'correction-two', conversationId: 'conversation', observedAt: 1, quote: 'I prefer concise replies.' },
+  ] }), /two conversations/);
+  const changed = await store.create('owner', behaviorInput());
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','I prefer detailed replies.'),updated_at=2 WHERE id='correction-two'").run();
+  await assert.rejects(store.approve('owner', changed.id), /Behavior evidence/);
+  assert.equal((await store.list('owner')).find(item => item.id === changed.id)?.status, 'stale');
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','I prefer concise replies.'),updated_at=3 WHERE id='correction-two'").run();
+  const deleted = await store.create('owner', behaviorInput());
+  sqlite.prepare("DELETE FROM records WHERE id='correction-one'").run();
+  await assert.rejects(store.approve('owner', deleted.id), /Behavior evidence/);
+  assert.equal((await store.list('owner')).find(item => item.id === deleted.id)?.status, 'stale');
+});
+
 test('forgetting a newly approved memory removes its proposal and version copies', async t => {
   const { database, seed, sqlite } = fixture(t); seed();
   const store = memoryProposalStore(database), proposal = await store.create('owner', input), approved = await store.approve('owner', proposal.id);
@@ -87,6 +208,20 @@ test('forgetting a newly approved memory removes its proposal and version copies
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE id=?").get(approved.memory.id)?.count || 0, 0);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE id=?").get(proposal.id)?.count || 0, 0);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory-version' AND data ->> '$.memoryId'=?").get(approved.memory.id)?.count || 0, 0);
+});
+
+test('forgetting an approved habit leaves an opaque suppression so old corrections cannot recreate it', async t => {
+  const { database, seed, insert, sqlite } = fixture(t); seed(); seedBehaviorEvidence(insert); enableBehaviorLearning(sqlite);
+  const store = memoryProposalStore(database), proposal = await store.create('owner', behaviorInput()), approved = await store.approve('owner', proposal.id);
+  await forgetPrivateRecord('owner', 'memory', approved.memory.id);
+  const suppressions = sqlite.prepare("SELECT id,data FROM records WHERE owner='owner' AND kind='behavior-suppression'").all() as Array<{id:string;data:string}>;
+  // The complete set: stored key, the exact quote key and its unambiguous semantic alias (response_length/concise).
+  assert.equal(suppressions.length, 2); assert.equal(JSON.stringify(suppressions).includes('concise'), false);
+  insert('fresh-conversation', 'conversation', { title: 'Fresh chat' });
+  insert('fresh-assistant', 'message', { role: 'assistant', content: { summary: 'Answer' }, conversationId: 'fresh-conversation' });
+  insert('fresh-outcome', 'task-outcome', { result: 'answered', conversationId: 'fresh-conversation', observableResult: { messageId: 'fresh-assistant' }, sourceIds: [], sourceRevisions: [], memoryIds: [], wikiIds: [] });
+  await assert.rejects(store.create('owner', { ...behaviorInput(), outcomeId: 'fresh-outcome' }), /rejected or forgotten/);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='memory' AND json_extract(data,'$.origin')='behavior-correction'").get()?.count, 0);
 });
 
 test('a later chat turn does not invalidate the saved assistant outcome anchor', async t => {

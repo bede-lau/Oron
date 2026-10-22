@@ -21,6 +21,10 @@ type MemoryProposal = {
   memoryId?: string;
   target?: unknown;
   before?: { title: string; content: string };
+  behaviorKey?: string;
+  behaviorEvidence?: Array<{ messageId: string; conversationId: string; observedAt: string | number; quote: string }>;
+  behaviorSemantic?: { family: string; scope: string; value: string; version: string };
+  behaviorExplanation?: string;
   status: "pending" | "approved" | "rejected" | "stale";
   createdAt: string | number;
 };
@@ -438,6 +442,11 @@ export default function MemoryProposals({
         ) : proposals.map((proposal) => {
           const busy = busyProposalId === proposal.id;
           const pending = proposal.status === "pending";
+          const behaviorEvidence = Array.isArray(proposal.behaviorEvidence)
+            ? proposal.behaviorEvidence.filter((evidence) => typeof evidence?.quote === "string" && evidence.quote.trim())
+            : [];
+          const behaviorConversations = new Set(behaviorEvidence.map((evidence) => evidence.conversationId).filter(Boolean)).size;
+          const isRepeatedBehavior = Boolean(proposal.behaviorKey && behaviorEvidence.length >= 2 && behaviorConversations >= 2);
           const sourceOutcome = outcomes.find((outcome) => outcome.id === proposal.outcomeId);
           return <Card render={<article />} className="memory-proposal-card" key={proposal.id}>
             <div className="memory-proposal-topline">
@@ -445,12 +454,23 @@ export default function MemoryProposals({
                 <h3>{proposal.title}</h3>
                 <p className="memory-proposal-source">From answer: {sourceOutcome?.objective || "Saved answer"}{proposal.createdAt ? ` · ${displayDate(proposal.createdAt)}` : ""}</p>
               </div>
-              <span className={`memory-proposal-status-tag is-${proposal.status}`}>{proposal.status === "pending" ? "Needs review" : proposal.status === "stale" ? "Review again" : proposal.status}</span>
+              <div className="memory-proposal-tags">
+                {isRepeatedBehavior && <span className="memory-proposal-behavior-tag">{proposal.behaviorSemantic ? "Matching paraphrases" : "Repeated preference"}</span>}
+                <span className={`memory-proposal-status-tag is-${proposal.status}`}>{proposal.status === "pending" ? "Needs review" : proposal.status === "stale" ? "Review again" : proposal.status}</span>
+              </div>
             </div>
             {proposal.before ? <div className="memory-proposal-diff">
               <div><h4>Before</h4><p><strong>{proposal.before.title}</strong>{proposal.before.content ? <span>{proposal.before.content}</span> : null}</p></div>
               <div><h4>Proposed</h4><p><strong>{proposal.title}</strong><span>{proposal.content}</span></p></div>
             </div> : <div className="memory-proposal-diff is-new"><div><h4>Proposed memory</h4><p><strong>{proposal.title}</strong><span>{proposal.content}</span></p></div></div>}
+            {isRepeatedBehavior && <section className="memory-proposal-behavior-evidence" aria-label="Repeated preference evidence">
+              <p className="memory-proposal-behavior-summary">{proposal.behaviorSemantic ? `You said this in different words in ${behaviorConversations} separate conversations. Your exact words are shown below; the first one would be saved.` : `This preference was stated in ${behaviorConversations} separate conversations.`} It will only be used in future answers if you approve it.</p>
+              {proposal.behaviorSemantic && typeof proposal.behaviorExplanation === "string" && <p className="memory-proposal-behavior-note">{proposal.behaviorExplanation}</p>}
+              <ul>
+                {behaviorEvidence.map((evidence, index) => <li key={`${evidence.conversationId}-${evidence.observedAt}-${index}`}><q>{evidence.quote}</q></li>)}
+              </ul>
+              <p className="memory-proposal-behavior-note">While it is waiting for review, it does not change Oron&apos;s memory or replies.</p>
+            </section>}
             {proposal.status === "stale" && <p className="memory-proposal-stale" role="status">The answer or target memory changed after this correction was submitted. Review a fresh correction before approving.</p>}
             {itemErrors[proposal.id] && <p className="memory-proposal-item-error" role="alert">{itemErrors[proposal.id]}</p>}
             {pending && <div className="memory-proposal-actions">

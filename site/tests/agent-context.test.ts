@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
-const environment:Data={OPENAI_API_KEY:'fixture-key'};(globalThis as unknown as Data).__oronAgentTestEnv=environment;
+const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false'};(globalThis as unknown as Data).__oronAgentTestEnv=environment;
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-agent-test:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-agent-test:identity',shortCircuit:true};if(specifier.startsWith('./')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);return next(specifier,context);},load(url,context,next){if(url==='oron-agent-test:env')return {format:'module',source:'export const env=globalThis.__oronAgentTestEnv;',shortCircuit:true};if(url==='oron-agent-test:identity')return {format:'module',source:'export async function getChatGPTUser(){return null;}',shortCircuit:true};return next(url,context);}});
 const {ask,compileWiki,draftForm}=await import('../lib/oron/agent.ts');
 const {ORON_PERSONA}=await import('../lib/oron/persona.ts');

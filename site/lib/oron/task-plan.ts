@@ -40,8 +40,9 @@ export type TaskPlan = {
   corrections: string[];
 };
 
-const DEFAULT_RECENT_TURNS = 8;
-const MAX_RECENT_TURNS = 12;
+/** Ten eligible messages (one user or assistant turn each), not ten pairs. */
+export const DEFAULT_RECENT_TURNS = 10;
+export const MAX_RECENT_TURNS = 12;
 const STOP_WORDS = new Set([
   'a', 'about', 'access', 'an', 'and', 'are', 'as', 'at', 'be', 'can', 'do',
   'for', 'from', 'get', 'give', 'how', 'i', 'in', 'is', 'it', 'know', 'me',
