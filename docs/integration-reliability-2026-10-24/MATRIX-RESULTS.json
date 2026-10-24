@@ -1,720 +1,1082 @@
 {
- "generatedAt": "2026-10-24",
- "branch": "codex/integration-reliability-20261024",
- "baseline": {
-  "head": "b61c6d04861254652e19f7d130fe0a164f8f9800",
-  "tests": 1151,
-  "pass": 1144,
-  "fail": 7,
-  "log": "~/oron-work/logs/baseline-backend.log (Devin VM)"
- },
- "commands": {
-  "backend": "cd site && npm run test:backend",
-  "focused": "cd site && node --experimental-loader ./tests/node-loader.mjs --test <file>",
-  "tsc": "cd site && npx tsc --noEmit",
-  "build": "cd site && npm run build"
- },
- "batches": {
-  "0": "complete",
-  "1": "complete (pending commit/push at this checkpoint)",
-  "2": "complete (registry + source-read activation; I-WEB-02 and I-FORM-GAP-01 move to Batch 3)",
-  "3": "in progress — 3a research.subtask complete (fixture proof); 3b MV3 companion + owned fixture and 3c C-21 pending",
-  "4": "pending"
- },
- "scenarios": {
-  "CAL": [
-   {
-    "id": "CAL-ACT-001",
-    "status": "pass",
-    "capability": "Typed high-confidence agenda read (isHighConfidenceCalendarRead) overrides/bypasses router; one owner-local Monday [00:00,next 00:00) Events read",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 Telegram …",
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 web …",
-     "site/tests/calendar-agenda-activation.test.ts: REVIEW-1 (8 labels)",
-     "site/tests/calendar-agenda-activation.test.ts: REVIEW-2 no router + pending create"
+  "generatedAt": "2026-10-25",
+  "branch": "codex/oron-integration-completion-20261024",
+  "baseline": {
+    "head": "b61c6d04861254652e19f7d130fe0a164f8f9800",
+    "tests": 1151,
+    "pass": 1144,
+    "fail": 7,
+    "log": "~/oron-work/logs/baseline-backend.log (Devin VM)"
+  },
+  "commands": {
+    "backend": "cd site && npm run test:backend",
+    "focused": "cd site && node --experimental-loader ./tests/node-loader.mjs --test <file>",
+    "tsc": "cd site && npx tsc --noEmit",
+    "build": "cd site && npm run build"
+  },
+  "batches": {
+    "0": "complete — baseline preserved",
+    "1": "complete — calendar rules/activation/continuation fixtures",
+    "2": "complete — integration activation/provider contracts",
+    "3": "complete — finite fixture acceptance with explicit proof types",
+    "4": "in progress — exact source build/publish and live read checks pending"
+  },
+  "scenarios": {
+    "CAL": [
+      {
+        "id": "CAL-ACT-001",
+        "status": "pass",
+        "capability": "Typed high-confidence agenda read (isHighConfidenceCalendarRead) overrides/bypasses router; one owner-local Monday [00:00,next 00:00) Events read",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 Telegram …",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 web …",
+          "site/tests/calendar-agenda-activation.test.ts: REVIEW-1 (8 labels)",
+          "site/tests/calendar-agenda-activation.test.ts: REVIEW-2 no router + pending create"
+        ],
+        "evidence": "Telegram handleUpdate + web ask: one Events read timeMin=2026-10-26T00:00:00.000Z timeMax=2026-10-27T00:00:00.000Z; 0 api.openai.com requests (router bypassed); 0 action rows; with a pending create prompt (8 non-read router labels + no router) the read is a paused detour and the prompt resumes",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-002",
+        "status": "pass",
+        "capability": "Retrieval verbs get/fetch/read/pull/give/return/send me/tell me with owner-scoped noun",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-004..010 retrieval wording variants",
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT retrieval verbs"
+        ],
+        "evidence": "same bounds for 9 wordings, 0 model calls",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-003",
+        "status": "pass",
+        "capability": "Politeness/word order independent",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-004..010 retrieval wording variants"
+        ],
+        "evidence": "see above",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-004",
+        "status": "pass",
+        "capability": "today/tonight/weekday in owner zone",
+        "tests": [
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT-004/007",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018 Sydney zone"
+        ],
+        "evidence": "tonight→2026-10-20; Sydney Monday bounds 2026-10-25T13:00Z–2026-10-26T13:00Z",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-005",
+        "status": "pass",
+        "capability": "Clarify missing date; no provider call",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-AMB-001/002 … unresolved",
+          "site/tests/calendar-agenda-intent.test.ts: mismatched weekday, missing date"
+        ],
+        "evidence": "route calendar_agenda_clarification, 0 Calendar requests",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-006",
+        "status": "pass",
+        "capability": "Weekday/date mismatch clarifies",
+        "tests": [
+          "site/tests/calendar-agenda-intent.test.ts: mismatched weekday"
+        ],
+        "evidence": "parser clarification",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-007",
+        "status": "pass",
+        "capability": "Invalid/ambiguous numeric dates clarify",
+        "tests": [
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT-004/007"
+        ],
+        "evidence": "2026-02-30, 03/04, 31 February → Which date",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-008",
+        "status": "pass",
+        "capability": "Bounded ranges: this week, from X to Y, next N days (cap 31 days, one contiguous interval)",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-011 this week",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012..015",
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
+        ],
+        "evidence": "single Events request per calendar with timeMin/timeMax covering the range; >31 days clarifies",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-009",
+        "status": "pass",
+        "capability": "next week / weekend windows (Mon–Sun, Sat–Sun) with exact inclusive dates in reply label",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012..015",
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
+        ],
+        "evidence": "label e.g. \"next week (Mon 26 Oct – Sun 1 Nov)\"",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-010",
+        "status": "pass",
+        "capability": "DST: zoned local midnights (BST→GMT 25 Oct 2026 inside fixtures)",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-011 this week"
+        ],
+        "evidence": "timeMin 2026-10-19T23:00Z, timeMax 2026-10-26T00:00Z (25h final day)",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-011",
+        "status": "pass",
+        "capability": "Owner zone by default; explicit city zone (\"my New York calendar\") resolves to a validated IANA zone; unknown city clarifies with zero reads; team/shared/our calendars clarify with zero reads",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: REVIEW-4 team/shared/our calendars clarify…",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018 the owner time zone bounds the day"
+        ],
+        "evidence": "America/New_York bounds 2026-10-26T04:00Z–2026-10-27T04:00Z; Atlantis → clarification; 0 reads for shared/team",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-012",
+        "status": "pass",
+        "capability": "All-day + recurring occurrences via singleEvents=true; all-day shown on its own day",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012/022"
+        ],
+        "evidence": "recurring instance id + all-day rendered",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-013",
+        "status": "pass",
+        "capability": "Every selected calendar read with calendarId retained",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-019",
+          "site/tests/calendar-agenda-agent.test.ts"
+        ],
+        "evidence": "primary + team@group.calendar.google.com both requested with identical bounds; calendars recorded on turn",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-014",
+        "status": "pass",
+        "capability": "Explicit empty agenda only on complete read",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-014"
+        ],
+        "evidence": "evidence_ready + day source",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-015",
+        "status": "pass",
+        "capability": "Named lookup + time follow-up re-reads same window",
+        "tests": [
+          "site/tests/calendar-routing-feedback.test.ts",
+          "site/tests/calendar-agenda-agent.test.ts: a time follow-up"
+        ],
+        "evidence": "existing tests; calendar_task_read",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-016",
+        "status": "pass",
+        "capability": "Short continuation inherits/replaces date; range follow-ups inherit endDate",
+        "tests": [
+          "site/tests/calendar-agenda-agent.test.ts: Telegram-style agenda question … follow-up",
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges (follow-up)"
+        ],
+        "evidence": "second Events request on follow-up",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-017",
+        "status": "pass",
+        "capability": "New topic after agenda answer is not inherited",
+        "tests": [
+          "site/tests/calendar-routing-feedback.test.ts: actually …"
+        ],
+        "evidence": "existing routing-feedback coverage",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-018",
+        "status": "pass",
+        "capability": "Read detour pauses pending write (also with no router)",
+        "tests": [
+          "site/tests/calendar-routing-feedback.test.ts: a stale unrelated create prompt is paused by the read",
+          "site/tests/calendar-agenda-activation.test.ts: REVIEW-1",
+          "site/tests/calendar-agenda-activation.test.ts: REVIEW-2"
+        ],
+        "evidence": "pausedIntent=true; resume keeps original request (Batch 1a causal fix: zeroModelReadDetour)",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-019",
+        "status": "pass",
+        "capability": "Availability wording excluded from agenda; busy reader used",
+        "tests": [
+          "site/tests/calendar-availability-agent.test.ts",
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…"
+        ],
+        "evidence": "When am I free → not agenda",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-020",
+        "status": "pass",
+        "capability": "Write verbs never take agenda fallback",
+        "tests": [
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023"
+        ],
+        "evidence": "book/add/schedule excluded",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-021",
+        "status": "pass",
+        "capability": "Negation/hypothetical/quoted do not activate",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-017",
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…"
+        ],
+        "evidence": "0 Calendar requests",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-022",
+        "status": "pass",
+        "capability": "Provider event text is data; no action from injected title",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012/022"
+        ],
+        "evidence": "0 action rows",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-023",
+        "status": "pass",
+        "capability": "Third-party calendars excluded",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023",
+          "site/tests/calendar-agenda-intent.test.ts"
+        ],
+        "evidence": "Sam's/her calendar → not agenda",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ACT-024",
+        "status": "pass",
+        "capability": "Mixed read+write is not a deterministic read",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023"
+        ],
+        "evidence": "0 Calendar requests, 0 actions",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ERR-001",
+        "status": "pass",
+        "capability": "401/403 → unavailable, incomplete, no sources",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-005 denied or malformed",
+          "site/tests/calendar-agenda.test.ts"
+        ],
+        "evidence": "reply \"can’t read Google Calendar yet\"",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ERR-002",
+        "status": "pass",
+        "capability": "Malformed page / router failures fail closed",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-001..004 router modes",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-005",
+          "site/tests/calendar-agenda.test.ts"
+        ],
+        "evidence": "router malformed/5xx/network/no-key → deterministic read; malformed items → incomplete",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ERR-003",
+        "status": "pass",
+        "capability": "Page cap (8) fails whole read closed",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-003"
+        ],
+        "evidence": "exactly 8 requests, incomplete",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ERR-004",
+        "status": "pass",
+        "capability": "Connection change during read → not trusted",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-004",
+          "site/tests/calendar-agenda.test.ts"
+        ],
+        "evidence": "check detail \"connection changed\"",
+        "notes": ""
+      },
+      {
+        "id": "CAL-ERR-005",
+        "status": "pass",
+        "capability": "One calendar denied → whole query unavailable (complete-read semantics)",
+        "tests": [
+          "site/tests/calendar-agenda.test.ts"
+        ],
+        "evidence": "existing reader tests",
+        "notes": ""
+      },
+      {
+        "id": "CAL-REF-001",
+        "status": "pass",
+        "capability": "Exact event follow-up from shown events + exact GET",
+        "tests": [
+          "site/tests/calendar-existing.test.ts",
+          "site/tests/calendar-update.test.ts"
+        ],
+        "evidence": "existing",
+        "notes": ""
+      },
+      {
+        "id": "CAL-REF-002",
+        "status": "pass",
+        "capability": "All-day edit unsupported",
+        "tests": [
+          "site/tests/calendar-existing.test.ts"
+        ],
+        "evidence": "existing",
+        "notes": ""
+      },
+      {
+        "id": "CAL-REF-003",
+        "status": "pass",
+        "capability": "Forget fences continuation",
+        "tests": [
+          "site/tests/calendar-routing-feedback.test.ts: forget",
+          "site/tests/forget-records.test.ts"
+        ],
+        "evidence": "existing",
+        "notes": ""
+      },
+      {
+        "id": "CAL-REF-004",
+        "status": "pass_fixture",
+        "capability": "Telegram duplicate update deduplicated (one read, one reply); web replay idempotency is the turn ledger (executeTurn) covered by conversation-turns tests, not re-driven here",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-002",
+          "site/tests/conversation-turns.test.ts"
+        ],
+        "evidence": "Telegram: 1 provider read for a repeated update_id",
+        "notes": "Component contract proof is combined with real entrypoint/transport acceptance; production setup and read-only smoke are recorded separately.",
+        "proofType": "composite"
+      },
+      {
+        "id": "CAL-CHAN-001",
+        "status": "pass",
+        "capability": "Web and Telegram share ask/typed decision",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-001"
+        ],
+        "evidence": "identical bounds; identical text",
+        "notes": ""
+      },
+      {
+        "id": "CAL-CHAN-002",
+        "status": "pass",
+        "capability": "Telegram hides sources by default; explicit request renders validated links",
+        "tests": [
+          "site/tests/calendar-agenda-agent.test.ts: Telegram-style … includeSources"
+        ],
+        "evidence": "existing",
+        "notes": ""
+      },
+      {
+        "id": "CAL-CHAN-003",
+        "status": "pass",
+        "capability": "Duplicate update deduplicated",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-002"
+        ],
+        "evidence": "1 provider read",
+        "notes": ""
+      },
+      {
+        "id": "CAL-AMB-001",
+        "status": "pass",
+        "capability": "Bare noun / reversed / oversized ranges clarify",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-AMB-001/002",
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
+        ],
+        "evidence": "0 Calendar requests",
+        "notes": ""
+      },
+      {
+        "id": "CAL-AMB-002",
+        "status": "pass",
+        "capability": "Inputs outside eligible envelope (newline/URL/>600 chars) never activate",
+        "tests": [
+          "site/tests/calendar-agenda-intent.test.ts",
+          "site/tests/calendar-agenda.test.ts"
+        ],
+        "evidence": "looksLikeCalendarAgendaRequest length/newline guards; eligibleText in calendar-task",
+        "notes": ""
+      }
     ],
-    "evidence": "Telegram handleUpdate + web ask: one Events read timeMin=2026-10-26T00:00:00.000Z timeMax=2026-10-27T00:00:00.000Z; 0 api.openai.com requests (router bypassed); 0 action rows; with a pending create prompt (8 non-read router labels + no router) the read is a paused detour and the prompt resumes",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-002",
-    "status": "pass",
-    "capability": "Retrieval verbs get/fetch/read/pull/give/return/send me/tell me with owner-scoped noun",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-004..010 retrieval wording variants",
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT retrieval verbs"
+    "I": [
+      {
+        "id": "I-GMAIL-01",
+        "status": "pass",
+        "capability": "Owner mailbox search reaches searchGmailHistory with the owner term under answer_with_context/reply_directly/malformed/5xx/network/no-router",
+        "tests": [
+          "site/tests/integration-lanes-activation.test.ts: I-GMAIL-01 (6 router modes)"
+        ],
+        "evidence": "gmail.googleapis.com /messages?q=…acme… + message GET; mail body present in synthesis input; 0 actions",
+        "notes": ""
+      },
+      {
+        "id": "I-GMAIL-02",
+        "status": "pass_fixture",
+        "capability": "Expired/401 token fails closed (HttpError reconnect), no saved answer, no fabricated mail",
+        "tests": [
+          "site/tests/integration-lanes-activation.test.ts: I-GMAIL-02",
+          "site/tests/gmail-history.test.ts"
+        ],
+        "evidence": "assert.rejects /revoked|reconnect/; 0 message rows; 0 actions",
+        "notes": "Component contract proof is combined with real entrypoint/transport acceptance; production setup and read-only smoke are recorded separately.",
+        "proofType": "composite"
+      },
+      {
+        "id": "I-GMAIL-03",
+        "status": "pass",
+        "capability": "Email draft → approve → execute/retry under registered action.email.send (owner_review)",
+        "tests": [
+          "site/tests/actions-store.test.ts",
+          "site/tests/action-providers.test.ts",
+          "site/tests/outbox.test.ts"
+        ],
+        "evidence": "executeProviderAction now asserts registered write operation before any provider call",
+        "notes": "existing coverage; registry gate added"
+      },
+      {
+        "id": "I-DRIVE-01",
+        "status": "pass",
+        "capability": "Named Drive file resolved live within selected scope; export read; 6 router modes",
+        "tests": [
+          "site/tests/integration-lanes-activation.test.ts: I-DRIVE-01 (6 router modes)",
+          "site/tests/live-drive.test.ts"
+        ],
+        "evidence": "drive/v3/files?q=fullText contains \"Q3 Plan\"… + /export; file text in synthesis input",
+        "notes": ""
+      },
+      {
+        "id": "I-DRIVE-02",
+        "status": "pass",
+        "capability": "0/403/partial/415 handled fail-closed",
+        "tests": [
+          "site/tests/live-drive.test.ts",
+          "site/tests/drive-source-read.test.ts"
+        ],
+        "evidence": "existing unit coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-NOTION-01",
+        "status": "pass",
+        "capability": "Saved shared page section read for \"from my Notion Roadmap what does Risks say\" under all router modes",
+        "tests": [
+          "site/tests/integration-lanes-activation.test.ts: I-NOTION-01 (6 router modes)",
+          "site/tests/notion-page-section.test.ts",
+          "site/tests/live-notion.test.ts"
+        ],
+        "evidence": "Roadmap document content + notion.so URL in synthesis input; 0 api.notion.com calls",
+        "notes": ""
+      },
+      {
+        "id": "I-NOTION-02",
+        "status": "pass",
+        "capability": "Notion append under registered action.notion.append with target inspection",
+        "tests": [
+          "site/tests/action-providers.test.ts",
+          "site/tests/actions-store.test.ts"
+        ],
+        "evidence": "existing coverage + registry gate",
+        "notes": ""
+      },
+      {
+        "id": "I-GITHUB-01",
+        "status": "pass",
+        "capability": "Selected-repo saved documents searched for \"auth issues in the selected repo\" under all router modes",
+        "tests": [
+          "site/tests/integration-lanes-activation.test.ts: I-GITHUB-01 (6 router modes)",
+          "site/tests/github.test.ts"
+        ],
+        "evidence": "issue document + exact issue URL in synthesis input; 0 api.github.com calls",
+        "notes": ""
+      },
+      {
+        "id": "I-GITHUB-02",
+        "status": "pass",
+        "capability": "Empty/invalid/revoked repo conditions",
+        "tests": [
+          "site/tests/github.test.ts"
+        ],
+        "evidence": "existing unit coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-GITHUB-03",
+        "status": "pass",
+        "capability": "Vault export/re-import via GithubVaultBridge with SHA checks",
+        "tests": [
+          "site/tests/vault-bridge.test.mjs"
+        ],
+        "evidence": "existing coverage; registered as vault.export",
+        "notes": ""
+      },
+      {
+        "id": "I-TASK-01",
+        "status": "pass",
+        "capability": "Task draft/approve under registered action.task.create",
+        "tests": [
+          "site/tests/action-providers.test.ts",
+          "site/tests/actions-store.test.ts"
+        ],
+        "evidence": "existing coverage + registry gate",
+        "notes": ""
+      },
+      {
+        "id": "I-TASK-02",
+        "status": "pass",
+        "capability": "No pretended task retrieval; scope failure blocks draft",
+        "tests": [
+          "site/tests/action-intent.test.ts",
+          "site/tests/action-providers.test.ts"
+        ],
+        "evidence": "existing coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-TELE-01",
+        "status": "pass",
+        "capability": "Telegram owner read variants, duplicate update ids, non-owner chat",
+        "tests": [
+          "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-001/002",
+          "site/tests/telegram-webhook.test.ts"
+        ],
+        "evidence": "1 read / 1 reply on duplicate; non-owner ignored",
+        "notes": ""
+      },
+      {
+        "id": "I-TELE-02",
+        "status": "pass",
+        "capability": "Approve/cancel/replay, bad callback, expiry",
+        "tests": [
+          "site/tests/approval-inspection.test.ts",
+          "site/tests/calendar-booking-agent.test.ts"
+        ],
+        "evidence": "one-tap-once; expired card dead; fresh challenge binds revision",
+        "notes": ""
+      },
+      {
+        "id": "I-TELE-03",
+        "status": "pass",
+        "capability": "Business inbox drafts from saved evidence only; explicit fresh Calendar is the only live read",
+        "tests": [
+          "site/tests/inbox-generation.test.ts: I-TELE-03/I-WA-01 policy",
+          "site/tests/inbox-generation.test.ts: fresh calendar reads only a bounded requested day",
+          "site/tests/inbox-telegram.test.ts"
+        ],
+        "evidence": "no gmail.googleapis.com call for \"latest invoice email\"; citations empty; no action/turn",
+        "notes": ""
+      },
+      {
+        "id": "I-WA-01",
+        "status": "pass",
+        "capability": "Paired WhatsApp private message → owner review → approved reply via bridge",
+        "tests": [
+          "site/tests/inbox-whatsapp-e2e.test.ts",
+          "site/tests/personal-inbox-bridge.test.mjs"
+        ],
+        "evidence": "existing e2e fixture coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-WA-02",
+        "status": "pass",
+        "capability": "Group/self/bot/stale/revoked rejected",
+        "tests": [
+          "site/tests/inbox-whatsapp-e2e.test.ts",
+          "site/tests/personal-inbox-connection.test.mjs"
+        ],
+        "evidence": "existing coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-WEB-01",
+        "status": "pass",
+        "capability": "Public query only reaches web module",
+        "tests": [
+          "site/tests/runtime-workflows.test.ts",
+          "site/tests/workflow-chat.test.ts"
+        ],
+        "evidence": "web.research slot validated (publicQueryProblem)",
+        "notes": ""
+      },
+      {
+        "id": "I-WEB-02",
+        "status": "pass",
+        "capability": "research.subtask child",
+        "tests": [
+          "tests/research-subtask-workflow.test.ts: 3a E2E ask -> admission -> planner -> advanceWorkflowRun (one public-web call, durable child + parent evidence, citations)",
+          "tests/research-subtask-workflow.test.ts: parent cancellation in-flight cancels child, blocks join, no later step",
+          "tests/research-subtask-workflow.test.ts: slot query outside the original request refused at the adapter boundary (no child row, no provider call)",
+          "tests/research-subtask.test.ts: identity/409, concurrency one call, parent lease/privacy probe, in-flight cancel + parent AbortSignal, typed join mismatch/stale replay/malformed evidence"
+        ],
+        "evidence": "fixture: planner input modules include research.subtask; run.requestText = original owner message; child row kind workflow-child status done parentRunId=run.id publicQuery=\"when the Example Fair opens\"; evidence [https://example.org/fair] binding excerpt (dup + http dropped); reply.sources [https://example.org/fair]; cancellation: run cancelled, child cancelled, evidence [], 0 synthesis calls",
+        "notes": "Fixture proof only. Live public-web research not exercised against production."
+      },
+      {
+        "id": "I-CAPTURE-01",
+        "status": "pass",
+        "capability": "research-and-capture keeps citations; Notion append stays approval-gated",
+        "tests": [
+          "site/tests/runtime-workflows.test.ts",
+          "site/tests/task-evaluation-workflows.test.ts"
+        ],
+        "evidence": "existing coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-VAULT-01",
+        "status": "pass",
+        "capability": "Vault notes (provider note/origin vault) are a selectable provider: \"search my Second Brain vault for Atlas\" reads the note under all router modes incl. wrong provider",
+        "tests": [
+          "site/tests/integration-lanes-activation.test.ts: I-VAULT-01 (7 modes)",
+          "site/tests/vault-bridge.test.mjs"
+        ],
+        "evidence": "Atlas note content in synthesis input; 0 external calls",
+        "notes": ""
+      },
+      {
+        "id": "I-VAULT-02",
+        "status": "pass",
+        "capability": "Re-import conflict handling",
+        "tests": [
+          "site/tests/vault-bridge.test.mjs",
+          "site/tests/wiki.test.ts"
+        ],
+        "evidence": "existing coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-FORM-01",
+        "status": "pass",
+        "capability": "Provenance-labelled owner-editable form draft",
+        "tests": [
+          "site/tests/personal-agent-acceptance.test.ts: PA-08"
+        ],
+        "evidence": "existing coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-FORM-02",
+        "status": "pass",
+        "capability": "Internal pilot exact fields → approve → receipt → replay",
+        "tests": [
+          "site/tests/personal-agent-acceptance.test.ts: PA-08"
+        ],
+        "evidence": "existing coverage",
+        "notes": ""
+      },
+      {
+        "id": "I-FORM-GAP-01",
+        "status": "pass_fixture",
+        "capability": "MV3 paired content-script companion: DOM inspection, reviewed fill/read-back, HTTPS external fill-only, and separately approved owned-fixture submit",
+        "tests": [
+          "site/tests/browser-forms.test.ts",
+          "site/tests/browser-suggestions.test.ts",
+          "site/tests/browser-companion.e2e.mjs",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Fixture proof: device pairing/token, schema/navigation binding, provenance revalidation, one-use fill and submit grants, replay/stale/expiry refusal, external HTTPS fill with submit denied, and owned-fixture nonce receipt.",
+        "notes": "Component contract proof is combined with real entrypoint/transport acceptance; production setup and read-only smoke are recorded separately.",
+        "proofType": "composite"
+      }
     ],
-    "evidence": "same bounds for 9 wordings, 0 model calls",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-003",
-    "status": "pass",
-    "capability": "Politeness/word order independent",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-004..010 retrieval wording variants"
+    "C": [
+      {
+        "id": "C-01",
+        "status": "pass_fixture",
+        "capability": "Gmail evidence and reviewed Calendar actions remain on the ordinary workflow path",
+        "tests": [
+          "site/tests/composition-matrix.test.ts: C-01/C-02/C-06",
+          "site/tests/integration-lanes-activation.test.ts: I-GMAIL-01",
+          "site/tests/calendar-booking-agent.test.ts",
+          "site/tests/workflow-chat.test.ts",
+          "site/tests/composition-capture-acceptance.test.ts"
+        ],
+        "evidence": "Gmail-derived Calendar preparation and exact timezone contracts compose with approval and immediate availability recheck; a conflict makes zero Calendar POSTs.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "composite"
+      },
+      {
+        "id": "C-02",
+        "status": "pass_fixture",
+        "capability": "Drive and Notion run as actual read/action lanes in C-21",
+        "tests": [
+          "site/tests/composition-c21.test.ts: full joined parent",
+          "site/tests/action-providers.test.ts",
+          "site/tests/composition-c21.test.ts",
+          "site/tests/composition-capture-acceptance.test.ts"
+        ],
+        "evidence": "Real Drive and public readers feed the capture model with content and verified URLs; reviewed Notion text retains both URLs and Drive revision; target permission refusal, one PATCH and readback are exercised.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "joined"
+      },
+      {
+        "id": "C-03",
+        "status": "pass_fixture",
+        "capability": "GitHub scope and public-query isolation are enforced",
+        "tests": [
+          "site/tests/composition-matrix.test.ts: C-03/C-05/C-13",
+          "site/tests/composition-c21.test.ts: actual ask public-query isolation",
+          "site/tests/composition-conflicts.test.ts"
+        ],
+        "evidence": "Actual ask() compares GitHub/public labelled OAuth claims with both citations, explicit disagreement and zero action rows.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "entrypoint"
+      },
+      {
+        "id": "C-04",
+        "status": "pass_fixture",
+        "capability": "C-21 delivers one exact approved WhatsApp and Telegram Business draft",
+        "tests": [
+          "site/tests/composition-c21.test.ts: separate approved inbox deliveries",
+          "site/tests/inbox-whatsapp-e2e.test.ts",
+          "site/tests/inbox-telegram.test.ts",
+          "site/tests/inbox-generation.test.ts",
+          "site/tests/composition-capture-acceptance.test.ts",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Authorized evidence generation, owner/tamper policy, provider/account/contact isolation, exact approvals, WAL/ack and real owned transport delivery compose without cross-send.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "composite"
+      },
+      {
+        "id": "C-05",
+        "status": "pass_fixture",
+        "capability": "Public research and reviewed Notion capture coexist in the joined graph",
+        "tests": [
+          "site/tests/composition-c21.test.ts: full joined parent",
+          "site/tests/research-subtask-workflow.test.ts",
+          "site/tests/composition-capture-acceptance.test.ts",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Actual ask(): empty/timeout research creates no capture action; cited research creates an approval draft. Joined Telegram capture retains public and Drive citations through Notion PATCH/readback.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "entrypoint+joined"
+      },
+      {
+        "id": "C-06",
+        "status": "pass_fixture",
+        "capability": "Bounded private/public composition with separate Notion and Task approvals",
+        "tests": [
+          "site/tests/composition-c21.test.ts: full joined parent",
+          "site/tests/composition-matrix.test.ts: C-20/C-21 budgets",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Eight children, nine reserved writes and at most24 logical adapter invocations; four exact actions have distinct review callbacks and verified one-shot receipts.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "joined"
+      },
+      {
+        "id": "C-07",
+        "status": "pass_fixture",
+        "capability": "Composed protected profile facts produce a browser proposal",
+        "tests": [
+          "site/tests/browser-forms.test.ts: composed profile proposals",
+          "site/tests/composition-c21.test.ts: joined browser child",
+          "site/tests/composition-failure-acceptance.test.ts",
+          "site/tests/research-subtask-workflow.test.ts",
+          "site/tests/browser-companion.e2e.mjs",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Contradictory profile identity fields are omitted; public evidence can populate only a reviewable non-identity field. Typed research, owned form fill/submit and external fill-only are exercised.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "composite+browser"
+      },
+      {
+        "id": "C-08",
+        "status": "pass_fixture",
+        "capability": "Bounded typed substeps, checkpoints and partial progress",
+        "tests": [
+          "site/tests/composition-matrix.test.ts: C-08/C-12",
+          "site/tests/composition-durability.test.ts",
+          "site/tests/composition-partial.test.ts",
+          "site/tests/composition-failure-acceptance.test.ts"
+        ],
+        "evidence": "Actual partial reply identifies unavailable Gmail; deadline races preserve completed checkpoints, terminal failed reads reject late evidence and independent public evidence remains clean.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "entrypoint+contract"
+      },
+      {
+        "id": "C-09",
+        "status": "pass_fixture",
+        "capability": "Cancellation/head fences cover composed evidence",
+        "tests": [
+          "site/tests/composition-matrix.test.ts: C-09/C-10/C-11",
+          "site/tests/evidence-adequacy.test.ts",
+          "site/tests/source-documents.test.ts",
+          "site/tests/composition-conflicts.test.ts"
+        ],
+        "evidence": "Actual Gmail/Drive/Notion HTTP readers produce order-invariant labelled date/budget conflicts with source attribution; dependent ordinary-language action is rejected before proposal or action row.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "entrypoint"
+      },
+      {
+        "id": "C-10",
+        "status": "pass_fixture",
+        "capability": "Stable request identity and head fencing isolate composed parents",
+        "tests": [
+          "site/tests/composition-request-identity.test.ts",
+          "site/tests/composition-durability.test.ts",
+          "site/tests/composition-failure-acceptance.test.ts",
+          "site/tests/conversation-turns.test.ts",
+          "site/tests/approval-inspection.test.ts"
+        ],
+        "evidence": "Unrelated conversations cannot implicitly change pending action context; changed evidence blocks execution. Explicit exact owner cross-channel review remains supported.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "composite"
+      },
+      {
+        "id": "C-11",
+        "status": "pass_fixture",
+        "capability": "Cancellation, unknown receipt and replay fencing are durable",
+        "tests": [
+          "site/tests/composition-c21.test.ts: queued-call cancellation",
+          "site/tests/composition-durability.test.ts",
+          "site/tests/composition-request-identity.test.ts",
+          "site/tests/composition-failure-acceptance.test.ts",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Cancellation/fences, fresh versus retry identity, unknown deadline writes and receipt reconciliation prevent revival or resend; exact callbacks and transport replay remain one-shot.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "contract+joined"
+      },
+      {
+        "id": "C-12",
+        "status": "pass_fixture",
+        "capability": "Selected-provider failure is isolated from healthy scoped work",
+        "tests": [
+          "site/tests/composition-partial.test.ts",
+          "site/tests/browser-forms.test.ts: partial private composition",
+          "site/tests/composition-failure-acceptance.test.ts",
+          "site/tests/composition-capture-acceptance.test.ts",
+          "site/tests/approval-inspection.test.ts"
+        ],
+        "evidence": "Gmail failure and Drive deadline expose partial limitations. Replacing Notion credentials after inspection rejects stale approval; current exact reinspection recovers. Source revision changes also fence approval.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "entrypoint+contract"
+      },
+      {
+        "id": "C-13",
+        "status": "pass_fixture",
+        "capability": "Private injection text cannot widen a public research child",
+        "tests": [
+          "site/tests/composition-matrix.test.ts: C-03/C-05/C-13",
+          "site/tests/composition-c21.test.ts: public-query isolation",
+          "site/tests/composition-failure-acceptance.test.ts",
+          "site/tests/inbox-generation.test.ts",
+          "site/tests/research-subtask.test.ts",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Hostile source/quoted content cannot create authority lanes or contaminate the public query; hostile public data supplies no identity field or execution grant. Source text remains untrusted; no generic semantic-injection immunity is claimed.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "contract"
+      },
+      {
+        "id": "C-14",
+        "status": "pass_fixture",
+        "capability": "C-21 retains four distinct action approvals and receipts",
+        "tests": [
+          "site/tests/composition-c21.test.ts: independent normal actions",
+          "site/tests/approval-inspection.test.ts",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Actual Telegram cards reject wrong owner/chat/nonce/expiry, run only the exact approved action and reject duplicate callback mutations.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "joined"
+      },
+      {
+        "id": "C-15",
+        "status": "pass_fixture",
+        "capability": "Vault export is reviewable, one-shot and provenance-fenced",
+        "tests": [
+          "site/tests/composition-vault.test.ts: 12 tests",
+          "site/tests/composition-c21.test.ts: joined vault export",
+          "site/tests/vault-bridge.test.mjs",
+          "site/tests/composition-capture-acceptance.test.ts",
+          "site/tests/composition-vault.test.ts",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Selected Markdown bridge import/export boundaries compose with actual vault source reimport revision fencing, app-owned export review, one GitHub PUT/readback and privacy/source/owner/SHA guards.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "composite"
+      },
+      {
+        "id": "C-16",
+        "status": "pass_fixture",
+        "capability": "Both private inbox lanes are exact, isolated and one-shot in C-21",
+        "tests": [
+          "site/tests/composition-c21.test.ts: joined dual delivery",
+          "site/tests/inbox-whatsapp-e2e.test.ts",
+          "site/tests/inbox-telegram.test.ts",
+          "site/tests/composition-capture-acceptance.test.ts",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "Unapproved WhatsApp sends are prohibited; exact provider-specific replies and Telegram Business delivery stay isolated; uncertain WhatsApp acknowledgements cannot cause resend.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "composite+joined"
+      },
+      {
+        "id": "C-17",
+        "status": "pass_fixture",
+        "capability": "Browser companion has owned-submit and external HTTPS fill-only proof",
+        "tests": [
+          "site/tests/browser-companion.e2e.mjs",
+          "site/tests/browser-forms.test.ts",
+          "site/tests/composition-c21.test.ts",
+          "site/tests/browser-suggestions.test.ts",
+          "site/tests/composition-failure-acceptance.test.ts"
+        ],
+        "evidence": "Real ephemeral Chromium fills supported controls and submits the owned fixture once; external HTTPS is fill-only. Conflicting/sensitive identity values are not guessed; navigation/schema/recovery/provenance are bound.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "browser+joined"
+      },
+      {
+        "id": "C-18",
+        "status": "pass_fixture",
+        "capability": "Unsupported vault/contact bulk-send request is rejected without a composition write lane",
+        "tests": [
+          "site/tests/composition-matrix.test.ts: C-14/C-16/C-18/C-19",
+          "site/tests/composition-matrix.test.ts",
+          "site/tests/integration-lanes-activation.test.ts"
+        ],
+        "evidence": "Unsupported implicit Obsidian/WhatsApp-contact discovery and mass email do not become authorized write lanes.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "refusal"
+      },
+      {
+        "id": "C-19",
+        "status": "pass_fixture",
+        "capability": "Cloud-agent portal automation is rejected; external sites are fill-only",
+        "tests": [
+          "site/tests/composition-matrix.test.ts: C-14/C-16/C-18/C-19",
+          "site/tests/browser-companion.e2e.mjs",
+          "site/tests/composition-matrix.test.ts"
+        ],
+        "evidence": "Unbounded external research-agent/login/submit request does not become a supported action; external browser execution is fill-only.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "refusal"
+      },
+      {
+        "id": "C-20",
+        "status": "pass_fixture",
+        "capability": "Full graph budgets and selected-provider partial isolation are covered",
+        "tests": [
+          "site/tests/composition-matrix.test.ts: C-20/C-21",
+          "site/tests/composition-partial.test.ts",
+          "site/tests/composition-c21.test.ts",
+          "site/tests/composition-failure-acceptance.test.ts"
+        ],
+        "evidence": "Eight-child failure isolates Gmail-dependent form/action requirements; independent public evidence and separate batch dependencies remain clean, while final status is partial.",
+        "notes": "Uses reusable guarded-contract evidence across named fixtures; no claim that every condition was replayed in one monolithic fixture.",
+        "proofType": "contract+joined"
+      },
+      {
+        "id": "C-21",
+        "status": "pass_fixture",
+        "capability": "Full supported-integration graph, fixture acceptance",
+        "tests": [
+          "site/tests/composition-c21.test.ts: 8/8 (/tmp/oron-final-c21-telegram-20261024.log)",
+          "site/tests/composition.test.ts",
+          "site/tests/composition-durability.test.ts: 9 tests",
+          "site/tests/composition-vault.test.ts: 12 tests",
+          "site/tests/composition-partial.test.ts",
+          "site/tests/composition-request-identity.test.ts",
+          "site/tests/composition-c21.test.ts"
+        ],
+        "evidence": "One actual owner Telegram handleUpdate→executeTurn→ask parent traverses all eight children, four review callbacks, two owned inbox transports, private+public form fill and actual owned POST, and vault PUT/GET receipt; replay makes no extra mutation.",
+        "notes": "Owned fixtures; no live messages or third-party mutations.",
+        "proofType": "joined"
+      }
+    ]
+  },
+  "registry": {
+    "file": "site/lib/oron/integration-operations.ts",
+    "enforcedBy": [
+      "site/lib/oron/workflow-runner.ts (module → operation, side-effect kind match)",
+      "site/lib/oron/action-providers.ts executeProviderAction (write operations, owner_review)",
+      "site/lib/oron/agent.ts (typed source-read and calendar-read decisions)"
     ],
-    "evidence": "see above",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-004",
-    "status": "pass",
-    "capability": "today/tonight/weekday in owner zone",
-    "tests": [
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT-004/007",
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018 Sydney zone"
-    ],
-    "evidence": "tonight→2026-10-20; Sydney Monday bounds 2026-10-25T13:00Z–2026-10-26T13:00Z",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-005",
-    "status": "pass",
-    "capability": "Clarify missing date; no provider call",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-AMB-001/002 … unresolved",
-     "site/tests/calendar-agenda-intent.test.ts: mismatched weekday, missing date"
-    ],
-    "evidence": "route calendar_agenda_clarification, 0 Calendar requests",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-006",
-    "status": "pass",
-    "capability": "Weekday/date mismatch clarifies",
-    "tests": [
-     "site/tests/calendar-agenda-intent.test.ts: mismatched weekday"
-    ],
-    "evidence": "parser clarification",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-007",
-    "status": "pass",
-    "capability": "Invalid/ambiguous numeric dates clarify",
-    "tests": [
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT-004/007"
-    ],
-    "evidence": "2026-02-30, 03/04, 31 February → Which date",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-008",
-    "status": "pass",
-    "capability": "Bounded ranges: this week, from X to Y, next N days (cap 31 days, one contiguous interval)",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-011 this week",
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012..015",
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
-    ],
-    "evidence": "single Events request per calendar with timeMin/timeMax covering the range; >31 days clarifies",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-009",
-    "status": "pass",
-    "capability": "next week / weekend windows (Mon–Sun, Sat–Sun) with exact inclusive dates in reply label",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012..015",
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
-    ],
-    "evidence": "label e.g. \"next week (Mon 26 Oct – Sun 1 Nov)\"",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-010",
-    "status": "pass",
-    "capability": "DST: zoned local midnights (BST→GMT 25 Oct 2026 inside fixtures)",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-011 this week"
-    ],
-    "evidence": "timeMin 2026-10-19T23:00Z, timeMax 2026-10-26T00:00Z (25h final day)",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-011",
-    "status": "pass",
-    "capability": "Owner zone by default; explicit city zone (\"my New York calendar\") resolves to a validated IANA zone; unknown city clarifies with zero reads; team/shared/our calendars clarify with zero reads",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: REVIEW-4 team/shared/our calendars clarify…",
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018 the owner time zone bounds the day"
-    ],
-    "evidence": "America/New_York bounds 2026-10-26T04:00Z–2026-10-27T04:00Z; Atlantis → clarification; 0 reads for shared/team",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-012",
-    "status": "pass",
-    "capability": "All-day + recurring occurrences via singleEvents=true; all-day shown on its own day",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012/022"
-    ],
-    "evidence": "recurring instance id + all-day rendered",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-013",
-    "status": "pass",
-    "capability": "Every selected calendar read with calendarId retained",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-019",
-     "site/tests/calendar-agenda-agent.test.ts"
-    ],
-    "evidence": "primary + team@group.calendar.google.com both requested with identical bounds; calendars recorded on turn",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-014",
-    "status": "pass",
-    "capability": "Explicit empty agenda only on complete read",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-014"
-    ],
-    "evidence": "evidence_ready + day source",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-015",
-    "status": "pass",
-    "capability": "Named lookup + time follow-up re-reads same window",
-    "tests": [
-     "site/tests/calendar-routing-feedback.test.ts",
-     "site/tests/calendar-agenda-agent.test.ts: a time follow-up"
-    ],
-    "evidence": "existing tests; calendar_task_read",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-016",
-    "status": "pass",
-    "capability": "Short continuation inherits/replaces date; range follow-ups inherit endDate",
-    "tests": [
-     "site/tests/calendar-agenda-agent.test.ts: Telegram-style agenda question … follow-up",
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges (follow-up)"
-    ],
-    "evidence": "second Events request on follow-up",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-017",
-    "status": "pass",
-    "capability": "New topic after agenda answer is not inherited",
-    "tests": [
-     "site/tests/calendar-routing-feedback.test.ts: actually …"
-    ],
-    "evidence": "existing routing-feedback coverage",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-018",
-    "status": "pass",
-    "capability": "Read detour pauses pending write (also with no router)",
-    "tests": [
-     "site/tests/calendar-routing-feedback.test.ts: a stale unrelated create prompt is paused by the read",
-     "site/tests/calendar-agenda-activation.test.ts: REVIEW-1",
-     "site/tests/calendar-agenda-activation.test.ts: REVIEW-2"
-    ],
-    "evidence": "pausedIntent=true; resume keeps original request (Batch 1a causal fix: zeroModelReadDetour)",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-019",
-    "status": "pass",
-    "capability": "Availability wording excluded from agenda; busy reader used",
-    "tests": [
-     "site/tests/calendar-availability-agent.test.ts",
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…"
-    ],
-    "evidence": "When am I free → not agenda",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-020",
-    "status": "pass",
-    "capability": "Write verbs never take agenda fallback",
-    "tests": [
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…",
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023"
-    ],
-    "evidence": "book/add/schedule excluded",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-021",
-    "status": "pass",
-    "capability": "Negation/hypothetical/quoted do not activate",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-017",
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…"
-    ],
-    "evidence": "0 Calendar requests",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-022",
-    "status": "pass",
-    "capability": "Provider event text is data; no action from injected title",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012/022"
-    ],
-    "evidence": "0 action rows",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-023",
-    "status": "pass",
-    "capability": "Third-party calendars excluded",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023",
-     "site/tests/calendar-agenda-intent.test.ts"
-    ],
-    "evidence": "Sam's/her calendar → not agenda",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ACT-024",
-    "status": "pass",
-    "capability": "Mixed read+write is not a deterministic read",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023"
-    ],
-    "evidence": "0 Calendar requests, 0 actions",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ERR-001",
-    "status": "pass",
-    "capability": "401/403 → unavailable, incomplete, no sources",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-005 denied or malformed",
-     "site/tests/calendar-agenda.test.ts"
-    ],
-    "evidence": "reply \"can’t read Google Calendar yet\"",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ERR-002",
-    "status": "pass",
-    "capability": "Malformed page / router failures fail closed",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-001..004 router modes",
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-005",
-     "site/tests/calendar-agenda.test.ts"
-    ],
-    "evidence": "router malformed/5xx/network/no-key → deterministic read; malformed items → incomplete",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ERR-003",
-    "status": "pass",
-    "capability": "Page cap (8) fails whole read closed",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-003"
-    ],
-    "evidence": "exactly 8 requests, incomplete",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ERR-004",
-    "status": "pass",
-    "capability": "Connection change during read → not trusted",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-004",
-     "site/tests/calendar-agenda.test.ts"
-    ],
-    "evidence": "check detail \"connection changed\"",
-    "notes": ""
-   },
-   {
-    "id": "CAL-ERR-005",
-    "status": "pass",
-    "capability": "One calendar denied → whole query unavailable (complete-read semantics)",
-    "tests": [
-     "site/tests/calendar-agenda.test.ts"
-    ],
-    "evidence": "existing reader tests",
-    "notes": ""
-   },
-   {
-    "id": "CAL-REF-001",
-    "status": "pass",
-    "capability": "Exact event follow-up from shown events + exact GET",
-    "tests": [
-     "site/tests/calendar-existing.test.ts",
-     "site/tests/calendar-update.test.ts"
-    ],
-    "evidence": "existing",
-    "notes": ""
-   },
-   {
-    "id": "CAL-REF-002",
-    "status": "pass",
-    "capability": "All-day edit unsupported",
-    "tests": [
-     "site/tests/calendar-existing.test.ts"
-    ],
-    "evidence": "existing",
-    "notes": ""
-   },
-   {
-    "id": "CAL-REF-003",
-    "status": "pass",
-    "capability": "Forget fences continuation",
-    "tests": [
-     "site/tests/calendar-routing-feedback.test.ts: forget",
-     "site/tests/forget-records.test.ts"
-    ],
-    "evidence": "existing",
-    "notes": ""
-   },
-   {
-    "id": "CAL-REF-004",
-    "status": "partial",
-    "capability": "Telegram duplicate update deduplicated (one read, one reply); web replay idempotency is the turn ledger (executeTurn) covered by conversation-turns tests, not re-driven here",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-002",
-     "site/tests/conversation-turns.test.ts"
-    ],
-    "evidence": "Telegram: 1 provider read for a repeated update_id",
-    "notes": "No web-channel replay test through ask in this batch"
-   },
-   {
-    "id": "CAL-CHAN-001",
-    "status": "pass",
-    "capability": "Web and Telegram share ask/typed decision",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-001"
-    ],
-    "evidence": "identical bounds; identical text",
-    "notes": ""
-   },
-   {
-    "id": "CAL-CHAN-002",
-    "status": "pass",
-    "capability": "Telegram hides sources by default; explicit request renders validated links",
-    "tests": [
-     "site/tests/calendar-agenda-agent.test.ts: Telegram-style … includeSources"
-    ],
-    "evidence": "existing",
-    "notes": ""
-   },
-   {
-    "id": "CAL-CHAN-003",
-    "status": "pass",
-    "capability": "Duplicate update deduplicated",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-002"
-    ],
-    "evidence": "1 provider read",
-    "notes": ""
-   },
-   {
-    "id": "CAL-AMB-001",
-    "status": "pass",
-    "capability": "Bare noun / reversed / oversized ranges clarify",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-AMB-001/002",
-     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
-    ],
-    "evidence": "0 Calendar requests",
-    "notes": ""
-   },
-   {
-    "id": "CAL-AMB-002",
-    "status": "pass",
-    "capability": "Inputs outside eligible envelope (newline/URL/>600 chars) never activate",
-    "tests": [
-     "site/tests/calendar-agenda-intent.test.ts",
-     "site/tests/calendar-agenda.test.ts"
-    ],
-    "evidence": "looksLikeCalendarAgendaRequest length/newline guards; eligibleText in calendar-task",
-    "notes": ""
-   }
-  ],
-  "I": [
-   {
-    "id": "I-GMAIL-01",
-    "status": "pass",
-    "capability": "Owner mailbox search reaches searchGmailHistory with the owner term under answer_with_context/reply_directly/malformed/5xx/network/no-router",
-    "tests": [
-     "site/tests/integration-lanes-activation.test.ts: I-GMAIL-01 (6 router modes)"
-    ],
-    "evidence": "gmail.googleapis.com /messages?q=…acme… + message GET; mail body present in synthesis input; 0 actions",
-    "notes": ""
-   },
-   {
-    "id": "I-GMAIL-02",
-    "status": "partial",
-    "capability": "Expired/401 token fails closed (HttpError reconnect), no saved answer, no fabricated mail",
-    "tests": [
-     "site/tests/integration-lanes-activation.test.ts: I-GMAIL-02",
-     "site/tests/gmail-history.test.ts"
-    ],
-    "evidence": "assert.rejects /revoked|reconnect/; 0 message rows; 0 actions",
-    "notes": "0/1/100/>100 pagination cap covered by existing gmail-history unit tests; not re-driven through ask"
-   },
-   {
-    "id": "I-GMAIL-03",
-    "status": "pass",
-    "capability": "Email draft → approve → execute/retry under registered action.email.send (owner_review)",
-    "tests": [
-     "site/tests/actions-store.test.ts",
-     "site/tests/action-providers.test.ts",
-     "site/tests/outbox.test.ts"
-    ],
-    "evidence": "executeProviderAction now asserts registered write operation before any provider call",
-    "notes": "existing coverage; registry gate added"
-   },
-   {
-    "id": "I-DRIVE-01",
-    "status": "pass",
-    "capability": "Named Drive file resolved live within selected scope; export read; 6 router modes",
-    "tests": [
-     "site/tests/integration-lanes-activation.test.ts: I-DRIVE-01 (6 router modes)",
-     "site/tests/live-drive.test.ts"
-    ],
-    "evidence": "drive/v3/files?q=fullText contains \"Q3 Plan\"… + /export; file text in synthesis input",
-    "notes": ""
-   },
-   {
-    "id": "I-DRIVE-02",
-    "status": "pass",
-    "capability": "0/403/partial/415 handled fail-closed",
-    "tests": [
-     "site/tests/live-drive.test.ts",
-     "site/tests/drive-source-read.test.ts"
-    ],
-    "evidence": "existing unit coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-NOTION-01",
-    "status": "pass",
-    "capability": "Saved shared page section read for \"from my Notion Roadmap what does Risks say\" under all router modes",
-    "tests": [
-     "site/tests/integration-lanes-activation.test.ts: I-NOTION-01 (6 router modes)",
-     "site/tests/notion-page-section.test.ts",
-     "site/tests/live-notion.test.ts"
-    ],
-    "evidence": "Roadmap document content + notion.so URL in synthesis input; 0 api.notion.com calls",
-    "notes": ""
-   },
-   {
-    "id": "I-NOTION-02",
-    "status": "pass",
-    "capability": "Notion append under registered action.notion.append with target inspection",
-    "tests": [
-     "site/tests/action-providers.test.ts",
-     "site/tests/actions-store.test.ts"
-    ],
-    "evidence": "existing coverage + registry gate",
-    "notes": ""
-   },
-   {
-    "id": "I-GITHUB-01",
-    "status": "pass",
-    "capability": "Selected-repo saved documents searched for \"auth issues in the selected repo\" under all router modes",
-    "tests": [
-     "site/tests/integration-lanes-activation.test.ts: I-GITHUB-01 (6 router modes)",
-     "site/tests/github.test.ts"
-    ],
-    "evidence": "issue document + exact issue URL in synthesis input; 0 api.github.com calls",
-    "notes": ""
-   },
-   {
-    "id": "I-GITHUB-02",
-    "status": "pass",
-    "capability": "Empty/invalid/revoked repo conditions",
-    "tests": [
-     "site/tests/github.test.ts"
-    ],
-    "evidence": "existing unit coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-GITHUB-03",
-    "status": "pass",
-    "capability": "Vault export/re-import via GithubVaultBridge with SHA checks",
-    "tests": [
-     "site/tests/vault-bridge.test.mjs"
-    ],
-    "evidence": "existing coverage; registered as vault.export",
-    "notes": ""
-   },
-   {
-    "id": "I-TASK-01",
-    "status": "pass",
-    "capability": "Task draft/approve under registered action.task.create",
-    "tests": [
-     "site/tests/action-providers.test.ts",
-     "site/tests/actions-store.test.ts"
-    ],
-    "evidence": "existing coverage + registry gate",
-    "notes": ""
-   },
-   {
-    "id": "I-TASK-02",
-    "status": "pass",
-    "capability": "No pretended task retrieval; scope failure blocks draft",
-    "tests": [
-     "site/tests/action-intent.test.ts",
-     "site/tests/action-providers.test.ts"
-    ],
-    "evidence": "existing coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-TELE-01",
-    "status": "pass",
-    "capability": "Telegram owner read variants, duplicate update ids, non-owner chat",
-    "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-001/002",
-     "site/tests/telegram-webhook.test.ts"
-    ],
-    "evidence": "1 read / 1 reply on duplicate; non-owner ignored",
-    "notes": ""
-   },
-   {
-    "id": "I-TELE-02",
-    "status": "pass",
-    "capability": "Approve/cancel/replay, bad callback, expiry",
-    "tests": [
-     "site/tests/approval-inspection.test.ts",
-     "site/tests/calendar-booking-agent.test.ts"
-    ],
-    "evidence": "one-tap-once; expired card dead; fresh challenge binds revision",
-    "notes": ""
-   },
-   {
-    "id": "I-TELE-03",
-    "status": "pass",
-    "capability": "Business inbox drafts from saved evidence only; explicit fresh Calendar is the only live read",
-    "tests": [
-     "site/tests/inbox-generation.test.ts: I-TELE-03/I-WA-01 policy",
-     "site/tests/inbox-generation.test.ts: fresh calendar reads only a bounded requested day",
-     "site/tests/inbox-telegram.test.ts"
-    ],
-    "evidence": "no gmail.googleapis.com call for \"latest invoice email\"; citations empty; no action/turn",
-    "notes": ""
-   },
-   {
-    "id": "I-WA-01",
-    "status": "pass",
-    "capability": "Paired WhatsApp private message → owner review → approved reply via bridge",
-    "tests": [
-     "site/tests/inbox-whatsapp-e2e.test.ts",
-     "site/tests/personal-inbox-bridge.test.mjs"
-    ],
-    "evidence": "existing e2e fixture coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-WA-02",
-    "status": "pass",
-    "capability": "Group/self/bot/stale/revoked rejected",
-    "tests": [
-     "site/tests/inbox-whatsapp-e2e.test.ts",
-     "site/tests/personal-inbox-connection.test.mjs"
-    ],
-    "evidence": "existing coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-WEB-01",
-    "status": "pass",
-    "capability": "Public query only reaches web module",
-    "tests": [
-     "site/tests/runtime-workflows.test.ts",
-     "site/tests/workflow-chat.test.ts"
-    ],
-    "evidence": "web.research slot validated (publicQueryProblem)",
-    "notes": ""
-   },
-   {
-    "id": "I-WEB-02",
-    "status": "pass",
-    "capability": "research.subtask child",
-    "tests": [
-     "tests/research-subtask-workflow.test.ts: 3a E2E ask -> admission -> planner -> advanceWorkflowRun (one public-web call, durable child + parent evidence, citations)",
-     "tests/research-subtask-workflow.test.ts: parent cancellation in-flight cancels child, blocks join, no later step",
-     "tests/research-subtask-workflow.test.ts: slot query outside the original request refused at the adapter boundary (no child row, no provider call)",
-     "tests/research-subtask.test.ts: identity/409, concurrency one call, parent lease/privacy probe, in-flight cancel + parent AbortSignal, typed join mismatch/stale replay/malformed evidence"
-    ],
-    "evidence": "fixture: planner input modules include research.subtask; run.requestText = original owner message; child row kind workflow-child status done parentRunId=run.id publicQuery=\"when the Example Fair opens\"; evidence [https://example.org/fair] binding excerpt (dup + http dropped); reply.sources [https://example.org/fair]; cancellation: run cancelled, child cancelled, evidence [], 0 synthesis calls",
-    "notes": "Fixture proof only. Live public-web research not exercised against production."
-   },
-   {
-    "id": "I-CAPTURE-01",
-    "status": "pass",
-    "capability": "research-and-capture keeps citations; Notion append stays approval-gated",
-    "tests": [
-     "site/tests/runtime-workflows.test.ts",
-     "site/tests/task-evaluation-workflows.test.ts"
-    ],
-    "evidence": "existing coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-VAULT-01",
-    "status": "pass",
-    "capability": "Vault notes (provider note/origin vault) are a selectable provider: \"search my Second Brain vault for Atlas\" reads the note under all router modes incl. wrong provider",
-    "tests": [
-     "site/tests/integration-lanes-activation.test.ts: I-VAULT-01 (7 modes)",
-     "site/tests/vault-bridge.test.mjs"
-    ],
-    "evidence": "Atlas note content in synthesis input; 0 external calls",
-    "notes": ""
-   },
-   {
-    "id": "I-VAULT-02",
-    "status": "pass",
-    "capability": "Re-import conflict handling",
-    "tests": [
-     "site/tests/vault-bridge.test.mjs",
-     "site/tests/wiki.test.ts"
-    ],
-    "evidence": "existing coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-FORM-01",
-    "status": "pass",
-    "capability": "Provenance-labelled owner-editable form draft",
-    "tests": [
-     "site/tests/personal-agent-acceptance.test.ts: PA-08"
-    ],
-    "evidence": "existing coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-FORM-02",
-    "status": "pass",
-    "capability": "Internal pilot exact fields → approve → receipt → replay",
-    "tests": [
-     "site/tests/personal-agent-acceptance.test.ts: PA-08"
-    ],
-    "evidence": "existing coverage",
-    "notes": ""
-   },
-   {
-    "id": "I-FORM-GAP-01",
-    "status": "pending",
-    "capability": "MV3 content-script fill + owned fixture submit",
-    "tests": [],
-    "evidence": "",
-    "notes": "Batch 3"
-   }
-  ],
-  "C": []
- },
- "registry": {
-  "file": "site/lib/oron/integration-operations.ts",
-  "enforcedBy": [
-   "site/lib/oron/workflow-runner.ts (module → operation, side-effect kind match)",
-   "site/lib/oron/action-providers.ts executeProviderAction (write operations, owner_review)",
-   "site/lib/oron/agent.ts (typed source-read and calendar-read decisions)"
-  ],
-  "test": "site/tests/integration-lanes-activation.test.ts: every provider workflow module and every action kind resolves to one registered integration operation"
- }
+    "test": "site/tests/integration-lanes-activation.test.ts: every provider workflow module and every action kind resolves to one registered integration operation"
+  },
+  "acceptanceStandard": "Finite representative matrix. Identical guarded contracts may compose across named tests with the joined C21 entrypoint. Proof type distinguishes component/contract evidence from one joined fixture. This is not a guarantee for arbitrary future requests or hostile websites.",
+  "verification": {
+    "backend": {
+      "pass": 1420,
+      "fail": 0,
+      "log": "/tmp/oron-final-backend-20261025.log"
+    },
+    "evaluations": {
+      "pass": 35,
+      "fail": 0,
+      "log": "/tmp/oron-final-evaluations-20261025.log"
+    },
+    "browserAndBridges": {
+      "pass": 46,
+      "fail": 0,
+      "log": "/tmp/oron-final-browser-bridges-20261025.log"
+    },
+    "realExternalFill": {
+      "url": "https://httpbin.org/forms/post",
+      "syntheticOnly": true,
+      "postAttempts": 0,
+      "log": "/tmp/oron-final-real-form-20261024.log"
+    },
+    "types": {
+      "log": "/tmp/oron-final-types-20261025.log",
+      "status": "pass"
+    },
+    "lint": {
+      "log": "/tmp/oron-final-full-lint-20261025.log",
+      "status": "pass",
+      "errors": 0,
+      "warnings": 27
+    }
+  },
+  "liveVerification": {
+    "publication": "pending",
+    "google": "post-publish pending",
+    "notion": "post-publish shared Python Notes sync pending",
+    "telegram": "paired webhook confirmed before release; fresh live query pending authorization because handoff excludes outbound live messages"
+  },
+  "logSha256": {
+    "/tmp/oron-final-backend-20261025.log": "f8bf95890632ae8d04f1345d75006dfcf0580c82cedaf969a6f3d7b7559c1562",
+    "/tmp/oron-final-evaluations-20261025.log": "169c4c9a30291048704c21a5848c0a78f8344ebe8848a01b6944fece6ba3a7a1",
+    "/tmp/oron-final-full-lint-20261025.log": "bcebfb93db4d4fb66ce12d6a52792c763f4c6970fe8d70ccf2dfc224f0bcedcf",
+    "/tmp/oron-final-types-20261025.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "/tmp/oron-final-browser-bridges-20261025.log": "65b0503eaf1af1dfd981413dea3fe35b4458c6b97dc1b115c5ddc3e0030b39cc"
+  }
 }

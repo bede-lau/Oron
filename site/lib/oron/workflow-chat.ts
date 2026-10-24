@@ -99,7 +99,7 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
     },
     webResearch: async (query, signal) => {
       const research = await researchWeb(query, signal);
-      return { status: 'ok', documents: research.citations.slice(0, 6).map((citation, index) => ({ id: `web-${index + 1}`, sourceId: null, title: citation.title, url: citation.url, content: research.content, provider: 'web' })) };
+      return { status: 'ok', documents: research.citations.slice(0, 6).map((citation, index) => ({ id: `web-${index + 1}`, sourceId: null, title: citation.title, url: citation.url, content: citation.modelClaimContext ? `Model claim context (not a fetched source quote): ${citation.modelClaimContext}` : 'Limited summary (not a fetched source quote; no usable citation span was supplied).', provider: 'web' })) };
     },
     researchSubtask: async (query, child, signal) => {
       // Authority: the immutable original owner request bound at admission (never run.plan.objective). The
@@ -109,7 +109,10 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
       if (!requestText || publicQueryProblem(publicQuery, requestText)) return { status: 'unavailable', reason: 'The research query is not authorised by your original request.' };
       const probe = async (parentRunId: string) => {
         const parent = await getRun(owner, parentRunId);
-        return parent && parent.conversationId === child.run.conversationId ? { fence: parent.lease.fence, status: parent.status, leaseUntil: parent.lease.until, privacyRevision: parent.privacyRevision } : null;
+        // The durable child watcher invokes this probe every 250ms. Read the current revision here,
+        // rather than replaying the value stored on the run, so a live privacy change aborts a blocked fetch.
+        const privacyRevision = await currentPrivacyRevision(owner);
+        return parent && parent.conversationId === child.run.conversationId ? { fence: parent.lease.fence, status: parent.status, leaseUntil: parent.lease.until, privacyRevision } : null;
       };
       let created;
       try { created = await createResearchChild(owner, { parentRunId: child.run.id, parentFence: child.run.lease.fence, parentPrivacyRevision: child.run.privacyRevision, stepId: child.stepId, publicQuery, requestText }); }
@@ -117,11 +120,11 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
       const adapter = async (childQuery: string, abort?: AbortSignal) => {
         const research = await researchWeb(childQuery, abort ?? signal);
         const retrievedAt = Date.parse(research.retrievedAt) || Date.now();
-        // Per-citation provenance comes only from the provider's validated url_citation span (exact quoted text of that output part).
-        // A citation without a valid span is an unbound limited summary: the aggregate model text, never presented as a source quote.
-        return research.citations.map(citation => citation.quote
-          ? { title: citation.title, url: citation.url, content: citation.quote, retrievedAt, binding: 'excerpt' as const }
-          : { title: citation.title, url: citation.url, content: `Limited summary (not a quote from this source): ${research.content}`, retrievedAt, binding: 'aggregate' as const });
+        // Citation offsets bind a marker, not fetched source text. Synthesis receives only bounded
+        // model claim context from that same output part; unbound citations keep an honest no-claim summary.
+        return research.citations.map(citation => citation.modelClaimContext
+          ? { title: citation.title, url: citation.url, content: `Model claim context (not a fetched source quote): ${citation.modelClaimContext}`, retrievedAt, binding: 'model_claim_context' as const }
+          : { title: citation.title, url: citation.url, content: 'Limited summary (not a fetched source quote; no usable citation span was supplied).', retrievedAt, binding: 'limited_summary' as const });
       };
       const done = await runResearchChild(owner, created.id, adapter, probe, { signal });
       const joined = await joinResearchChild(owner, done.id, probe, { parentRunId: child.run.id, stepId: child.stepId, parentFence: child.run.lease.fence });

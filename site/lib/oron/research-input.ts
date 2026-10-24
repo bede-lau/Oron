@@ -1,6 +1,8 @@
 import type {TrustedLinkSeed} from './link-exploration';
 export type LinkDocument={id:string;sourceId:string;title?:string;content?:string;url?:string};
 type ResearchTurn={role:string;content:unknown;id?:string;conversationId?:string;taskCaptureId?:string;sourceIds?:readonly string[];gmailMessageIds?:readonly string[];researchResourceUrls?:readonly string[]};
+type LegacyOutcome = { result?: unknown; taskCaptureId?: unknown; conversationId?: unknown; observableResult?: { messageId?: unknown }; sourceIds?: unknown; completion?: { checks?: unknown }; exploration?: { trace?: unknown } };
+type ExplorationTrace = { outcome?: unknown; status?: unknown; bytes?: unknown; truncated?: unknown; url?: unknown };
 function researchResourceUrl(value:string):string|null{
  let url:URL;try{url=new URL(value);}catch{return null;}
  const path=url.pathname.split('/').filter(Boolean),resource=path.slice(4).join('/');
@@ -16,12 +18,13 @@ export function readResearchResourceUrls(pages:readonly {url:string;content:stri
  * from the old reply's prose or an unverified search citation. */
 export function legacyResearchResourceUrls(turn:ResearchTurn,value:unknown):string[]{
  if(!value||typeof value!=='object')return [];
- const outcome=value as Record<string,any>;
+ const outcome=value as LegacyOutcome;
  if(!turn.id||!turn.taskCaptureId||outcome.result!=='answered'||outcome.taskCaptureId!==turn.taskCaptureId||outcome.conversationId!==turn.conversationId||outcome.observableResult?.messageId!==turn.id)return [];
- if(!Array.isArray(outcome.sourceIds)||!turn.sourceIds?.every(id=>outcome.sourceIds.includes(id)))return [];
- if(!Array.isArray(outcome.completion?.checks)||!outcome.completion.checks.some((check:Record<string,unknown>)=>check.id==='requested_configuration'&&check.status==='satisfied'))return [];
+ const outcomeSourceIds=Array.isArray(outcome.sourceIds)?outcome.sourceIds:null;
+ if(!outcomeSourceIds||!turn.sourceIds?.every(id=>outcomeSourceIds.includes(id)))return [];
+ if(!Array.isArray(outcome.completion?.checks)||!outcome.completion.checks.some((check:unknown)=>typeof check==='object'&&check!==null&&(check as Record<string,unknown>).id==='requested_configuration'&&(check as Record<string,unknown>).status==='satisfied'))return [];
  const trace=Array.isArray(outcome.exploration?.trace)?outcome.exploration.trace:[];
- return readResearchResourceUrls(trace.slice(0,32).filter((entry:Record<string,any>)=>entry.outcome==='fetched'&&entry.status>=200&&entry.status<300&&entry.bytes>0&&!entry.truncated&&typeof entry.url==='string').map((entry:Record<string,any>)=>({url:entry.url,content:'Recorded successful read',truncated:false})));
+ return readResearchResourceUrls(trace.slice(0,32).filter((entry:unknown):entry is ExplorationTrace=>typeof entry==='object'&&entry!==null).filter(entry=>entry.outcome==='fetched'&&typeof entry.status==='number'&&entry.status>=200&&entry.status<300&&typeof entry.bytes==='number'&&entry.bytes>0&&!entry.truncated&&typeof entry.url==='string').map(entry=>({url:entry.url as string,content:'Recorded successful read',truncated:false})));
 }
 /** Same-task citations are URL pointers, never reusable factual evidence. The
  * caller passes only current eligible turns; every returned URL is fetched anew. */
@@ -61,7 +64,6 @@ export function selectResearchLinks(documents:LinkDocument[],question:string,max
    const raw=match[0].replace(/[),.;\]}]+$/g,'').replace(/&amp;/g,'&');
    let url:URL;try{url=new URL(raw);}catch{continue;}
    if(url.username||url.password||url.port||PRIVATE_HOST.test(url.hostname)||DANGEROUS.test(url.pathname+' '+url.search))continue;
-   const nearby=content.slice(Math.max(0,(match.index||0)-100),Math.min(content.length,(match.index||0)+raw.length+80));
    const label=content.slice(Math.max(0,(match.index||0)-80),match.index).split('\n').at(-1)||'';
    if(DANGEROUS.test(label)||/\b(?:discord|sign up|create.{0,15}account|unsubscribe|view event|directions)\b/i.test(label))continue;
    const directResource=/\b(?:hack page|getting started|resources?|prepar\w*|guides?|overview|reference|documentation|example|config\w*|architecture|challenge|repo(?:sitory)?)\b/i.test(label);
@@ -71,7 +73,7 @@ export function selectResearchLinks(documents:LinkDocument[],question:string,max
    candidates.push({url:url.href,sourceId:doc.sourceId,documentId:doc.id,label:doc.title?.slice(0,120),score});
   }
  }
- const seen=new Set<string>();return candidates.sort((a,b)=>b.score-a.score).filter(c=>{if(seen.has(c.url))return false;seen.add(c.url);return true;}).slice(0,Math.max(0,Math.min(6,maxSeeds))).map(({score:_,...seed})=>seed);
+ const seen=new Set<string>();return candidates.sort((a,b)=>b.score-a.score).filter(c=>{if(seen.has(c.url))return false;seen.add(c.url);return true;}).slice(0,Math.max(0,Math.min(6,maxSeeds))).map(candidate=>({url:candidate.url,sourceId:candidate.sourceId,documentId:candidate.documentId,label:candidate.label}));
 }
 export function wantsLinkedResearch(question:string){return /\b(?:links?|resources?|repo(?:sitory)?|documentation|config(?:uration)?|which\s+(?:\w+\s+){0,2}model|what\s+(?:\w+\s+){0,3}model|model\s+to\s+use|setup|requirements?)\b/i.test(question);}
 /** Receipts retain origin/path only; opaque mail tracking identifiers are transient. */

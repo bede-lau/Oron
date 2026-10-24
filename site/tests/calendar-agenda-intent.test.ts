@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isHighConfidenceCalendarRead, looksLikeCalendarAgendaRequest, parseCalendarAgendaRequest, parseCalendarRange, type CalendarAgendaClarification, type CalendarAgendaRequest } from '../lib/oron/calendar-agenda-intent.ts';
+import { isCalendarAgendaFollowUp, isHighConfidenceCalendarRead, looksLikeCalendarAgendaRequest, parseCalendarAgendaRequest, parseCalendarRange, type CalendarAgendaClarification, type CalendarAgendaRequest } from '../lib/oron/calendar-agenda-intent.ts';
 
 const now = Date.parse('2026-10-20T12:00:00Z');
 const parse = (message: string, priorTurns?: { role: string; calendarAgenda?: unknown }[]) => parseCalendarAgendaRequest(message, { now, timeZone: 'Europe/London', priorTurns });
@@ -36,6 +36,41 @@ test('a short agenda follow-up reuses the prior date, or changes it when another
 test('a pending date clarification accepts the owner’s short date reply', () => {
   const prior = [{ role: 'assistant', calendarAgenda: { pending: true, request: "What's on my calendar?" } }];
   assert.deepEqual(parse('Friday', prior), { date: '2026-10-23', timeZone: 'Europe/London', label: 'Fri 23 Oct', followUp: true });
+});
+
+test('pending clarification retains its bounded owner context and only an exact missing answer resumes it', () => {
+  const calendars = [{ id: 'team@group.calendar.google.com', name: 'Team calendar' }];
+  const options = { now, timeZone: 'Europe/London', calendars };
+  const unknownCalendar = parseCalendarAgendaRequest('What is on my Work calendar Monday?', options) as CalendarAgendaClarification;
+  assert.deepEqual(unknownCalendar.pending, { pending: true, request: 'What is on my Work calendar Monday?', prompt: unknownCalendar.clarification, missing: 'calendar', date: '2026-10-26', timeZone: 'Europe/London' });
+  const team = parseCalendarAgendaRequest('Team', { ...options, priorTurns: [{ role: 'assistant', calendarAgenda: unknownCalendar.pending }] });
+  assert.deepEqual(team, { date: '2026-10-26', timeZone: 'Europe/London', label: 'Mon 26 Oct', followUp: true, calendarIds: ['team@group.calendar.google.com'] });
+  const invalid = parseCalendarAgendaRequest('Marketing', { ...options, priorTurns: [{ role: 'assistant', calendarAgenda: unknownCalendar.pending }] });
+  assert.deepEqual(invalid, unknownCalendar);
+
+  const unknownZone = parseCalendarAgendaRequest('What is on my Atlantis calendar Monday?', { now, timeZone: 'Europe/London' }) as CalendarAgendaClarification;
+  assert.equal(unknownZone.pending.missing, 'timeZone');
+  assert.equal(unknownZone.pending.request, 'What is on my Atlantis calendar Monday?');
+  assert.equal(unknownZone.pending.date, '2026-10-26');
+  const newYork = parseCalendarAgendaRequest('New York', { now, timeZone: 'Europe/London', priorTurns: [{ role: 'assistant', calendarAgenda: unknownZone.pending }] });
+  assert.deepEqual(newYork, { date: '2026-10-26', timeZone: 'America/New_York', label: 'Mon 26 Oct', followUp: true });
+});
+
+test('agenda follow-ups require an agenda-shaped continuation, while date clarification keeps named scope and zone', () => {
+  const prior = [{ role: 'assistant', calendarAgenda: { date: '2026-10-26', timeZone: 'Europe/London', label: 'Mon 26 Oct' } }];
+  for (const message of ['and Tuesday?', 'and next week?', 'and what time does it start?']) assert.equal(isCalendarAgendaFollowUp(message, prior), true, message);
+  for (const message of ['and email Sam Tuesday', 'and weather Tuesday']) {
+    assert.equal(isCalendarAgendaFollowUp(message, prior), false, message);
+    assert.equal(parse(message, prior), null, message);
+  }
+  const scoped = parseCalendarAgendaRequest('What is on my Team calendar?', { now, timeZone: 'Europe/London', calendars: [{ id: 'team@group.calendar.google.com', name: 'Team calendar' }] }) as CalendarAgendaClarification;
+  assert.deepEqual(scoped.pending.calendarIds, ['team@group.calendar.google.com']);
+  const scopedDate = parseCalendarAgendaRequest('Monday', { now, timeZone: 'Europe/London', calendars: [{ id: 'team@group.calendar.google.com', name: 'Team calendar' }], priorTurns: [{ role: 'assistant', calendarAgenda: scoped.pending }] });
+  assert.deepEqual(scopedDate && 'date' in scopedDate ? scopedDate.calendarIds : null, ['team@group.calendar.google.com']);
+  const zoned = parseCalendarAgendaRequest('What is on my America/New_York calendar?', { now, timeZone: 'Europe/London' }) as CalendarAgendaClarification;
+  assert.equal(zoned.pending.timeZone, 'America/New_York');
+  const zonedDate = parseCalendarAgendaRequest('Monday', { now, timeZone: 'Europe/London', priorTurns: [{ role: 'assistant', calendarAgenda: zoned.pending }] });
+  assert.equal(zonedDate && 'date' in zonedDate ? zonedDate.timeZone : null, 'America/New_York');
 });
 
 test('CAL-ACT retrieval verbs and nouns are admitted only with an owner-scoped calendar phrase', () => {

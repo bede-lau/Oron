@@ -56,6 +56,9 @@ import {maybeRunWorkflowTurn} from './workflow-chat';
 import {isSyntheticQaRecord} from './synthetic-qa';
 import type {Planner} from './workflow-planner';
 import {calendarBookingRequest,routeUserTurn,type TurnDispatch} from './turn-router';
+import {maybeRunComposedTurn} from './composition';
+import {rebindCompositionHead} from './composition-store';
+import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
 import {activePendingEvent,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
 import type {BookingDraft} from './calendar-booking';
@@ -204,6 +207,44 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
 
   return null;
  };
+ // A genuinely compound, positive owner request is admitted before the
+ // single-lane Calendar/source branches.  A one-lane calendar question still
+ // takes the zero-model deterministic path immediately below.
+ if(attachments.length===0&&!eventChain&&!options.generatedPrompt){
+  const composed=await maybeRunComposedTurn(owner,{conversationId:conversation.id,message,head:priorTurns.at(-1)?.id??null,requestId:options.turn?.id??options.workflowRequestId??null,continuation:false,selectedSourceIds:sourceIds??null,attachments:0});
+  if(composed){
+   const completed=composed.children.filter(child=>child.status==='succeeded').length;
+   const waiting=composed.children.filter(child=>child.status==='awaiting_approval').length;
+   const failed=composed.children.filter(child=>['partial','failed','paused_unknown','cancelled','stale'].includes(child.status)).length;
+   const evidenceChildren=composed.children.filter(child=>(child.status==='succeeded'||child.status==='partial')&&child.documents?.length);
+   const evidenceDocuments=evidenceChildren.flatMap(child=>child.documents!.map(document=>{const citation=child.evidence.find(item=>item.id===document.id);return {...document,title:citation?.title,url:citation?.url};}));
+   const findings=asksForEvidenceComparison(message)?compareLabelledEvidence(evidenceDocuments):[];
+   const conflicts=findings.filter(finding=>finding.conflicted);
+   const agreements=findings.filter(finding=>!finding.conflicted&&new Set(finding.values[0]?.claims.map(claim=>claim.id)).size>1);
+   const comparisonClaims=[...conflicts.flatMap(finding=>finding.values.flatMap(value=>value.claims)),...agreements.flatMap(finding=>finding.values.flatMap(value=>value.claims))];
+   const comparisonSources=[...new Map(comparisonClaims.filter(claim=>claim.url).map(claim=>[claim.url!,{title:claim.title,url:claim.url!}])).values()];
+   const sources=(comparisonSources.length?comparisonSources:[...new Map(composed.children.flatMap(child=>child.evidence).filter(item=>item.url).map(item=>[item.url,{title:item.title,url:item.url!}])).values()]).slice(0,replyLimits.sources);
+   const claimLabel=(claim:typeof comparisonClaims[number])=>{
+    const ambiguous=comparisonClaims.some(other=>other.id!==claim.id&&other.provider===claim.provider&&other.title===claim.title);
+    return `${claim.provider} · ${claim.title}${ambiguous||claim.title.toLowerCase()===claim.provider.toLowerCase()?` [${claim.id}]`:''}`;
+   };
+   const summary=conflicts.length?`Sources disagree on ${conflicts.map(finding=>finding.field).join(' and ')}.`:agreements.length?`Sources agree on ${agreements.map(finding=>finding.field).join(' and ')}.`:waiting?`Prepared ${waiting} item${waiting===1?'':'s'} for review. Open the combined task to continue.`:failed?`Completed ${completed} step${completed===1?'':'s'}; ${failed} step${failed===1?' needs':'s need'} attention.`:`Completed ${completed} requested step${completed===1?'':'s'}.`;
+   const sections=(conflicts.length||agreements.length)?[
+    ...conflicts.map(finding=>({title:`Sources disagree on ${finding.field}`,items:finding.values.flatMap(value=>value.claims.map(claim=>`${claimLabel(claim)}: ${claim.display}`)).slice(0,replyLimits.itemsPerSection)})),
+    ...agreements.map(finding=>({title:`Sources agree on ${finding.field}`,items:finding.values[0].claims.map(claim=>`${claimLabel(claim)}: ${finding.values[0].display}`).slice(0,replyLimits.itemsPerSection)})),
+   ].slice(0,replyLimits.sections):evidenceChildren.slice(0,4).map(child=>({title:child.lane==='private_reads'?'Connected sources':child.lane.replaceAll('_',' '),items:child.documents!.slice(0,2).map(doc=>doc.content.slice(0,900))}));
+   const verifiedSourceIds=new Set(evidenceChildren.flatMap(child=>child.documents!.map(doc=>doc.sourceId).filter((id):id is string=>!!id)));
+   const sourceRevisions=[...new Map(evidenceChildren.flatMap(child=>child.sourceRevisions).filter(ref=>verifiedSourceIds.has(ref.id)).map(ref=>[ref.id,ref])).values()];
+   const actionIds=composed.children.filter(child=>child.lane.startsWith('action_')).flatMap(child=>child.receiptRefs);
+   const completion={status:waiting?'needs_input' as const:failed?'incomplete' as const:'evidence_ready' as const,checks:composed.children.map(child=>({id:`composition_${child.lane}`,status:child.status==='succeeded'?'satisfied' as const:child.status==='awaiting_approval'?'missing' as const:'missing' as const,detail:child.detail||child.status})),limitations:composed.children.filter(child=>child.detail).map(child=>child.detail!).slice(0,8)};
+   const saved=await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections,sources,followUp:null}),completion,details:{compositionParentId:composed.parent.id,...(findings.length?{comparisonEvidence:findings}:{}),composition:{id:composed.parent.id,status:composed.parent.status,children:composed.children.map(child=>({id:child.id,lane:child.lane,status:child.status,receiptRefs:child.receiptRefs,evidence:child.evidence.map(item=>({id:item.id,fieldPaths:item.fieldPaths||[]}))}))}},reason:'composed_integration_request',sourceRevisions,actionIds,conflict:'This conversation changed. Reload it before continuing.'});
+   // The acknowledgement is part of this parent’s own causal chain, not a
+   // competing user turn.  This lets the review endpoint resume it; any later
+   // user message still invalidates the stored head.
+   await rebindCompositionHead(owner,composed.parent.id,composed.parent.head,saved.id);
+   return saved;
+  }
+ }
  if(deterministicCalendarRead){
   // No router, classifier or synthesis call: the owner's words alone admit one bounded Calendar read (or a clarification with zero reads).
   const agendaOwnerSettings=await settings(owner);

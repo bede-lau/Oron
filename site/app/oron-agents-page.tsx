@@ -45,6 +45,8 @@ export default function Agents({ active, state, onNavigate, onPrompt, requestRun
   const evidenceSequence = useRef(0);
   const runtimeRun = runtime.currentRun ? { ...runtime.currentRun, transport: "agent" as const } : undefined;
   const displayedRun = requestRun ?? runtimeRun;
+  const displayedRunId = displayedRun?.id;
+  const displayedRunStatus = displayedRun?.status;
   const currentRun = displayedRun?.status === "running" ? displayedRun : null;
   const attentionRun = displayedRun?.status === "failed" ? displayedRun : null;
   const sdkLive = !!currentRun && currentRun.transport === "agent" && runtime.currentRun?.status === "running" && runtime.currentRun.conversationId === currentRun.conversationId;
@@ -64,23 +66,31 @@ export default function Agents({ active, state, onNavigate, onPrompt, requestRun
     setBusy(false);
   }, []);
 
-  useEffect(() => { if (active) void refresh(); }, [active, refresh]);
   useEffect(() => {
-    const run = displayedRun;
-    if (active && run && ["succeeded", "failed", "cancelled"].includes(run.status)) void refresh();
-  }, [active, displayedRun?.id, displayedRun?.status, refresh]);
+    if (!active) return;
+    const timer = window.setTimeout(() => { void refresh(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [active, refresh]);
+  useEffect(() => {
+    if (!active || !displayedRunId || !displayedRunStatus || !["succeeded", "failed", "cancelled"].includes(displayedRunStatus)) return;
+    const timer = window.setTimeout(() => { void refresh(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [active, displayedRunId, displayedRunStatus, refresh]);
 
   const outcome = learning.outcomes.find(item => item.id === selectedTask) || learning.outcomes[0];
   const outcomePresentation = outcome ? taskPresentation(outcome) : null;
   useEffect(() => {
     const sequence = ++evidenceSequence.current;
     const id = outcome?.id;
-    if (!active || !id) { setEvidence(null); setEvidenceError(""); setEvidenceLoading(false); return; }
-    setEvidence(null); setEvidenceError(""); setEvidenceLoading(true);
-    void request<OutcomeEvidence>(`/api/learning/outcomes/${encodeURIComponent(id)}`)
-      .then(next => { if (sequence === evidenceSequence.current) setEvidence(next); })
-      .catch(reason => { if (sequence === evidenceSequence.current) setEvidenceError(reason instanceof Error ? reason.message : "Could not load this task's answer and sources."); })
-      .finally(() => { if (sequence === evidenceSequence.current) setEvidenceLoading(false); });
+    const timer = window.setTimeout(() => {
+      if (!active || !id) { setEvidence(null); setEvidenceError(""); setEvidenceLoading(false); return; }
+      setEvidence(null); setEvidenceError(""); setEvidenceLoading(true);
+      void request<OutcomeEvidence>(`/api/learning/outcomes/${encodeURIComponent(id)}`)
+        .then(next => { if (sequence === evidenceSequence.current) setEvidence(next); })
+        .catch(reason => { if (sequence === evidenceSequence.current) setEvidenceError(reason instanceof Error ? reason.message : "Could not load this task's answer and sources."); })
+        .finally(() => { if (sequence === evidenceSequence.current) setEvidenceLoading(false); });
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [active, learningRevision, outcome?.id]);
 
   const eligible = state.sources.filter(source => isSourceEligible(source));
@@ -111,12 +121,10 @@ export default function Agents({ active, state, onNavigate, onPrompt, requestRun
     ...evidence.stages.map((stage, index, stages) => ({ id: stage, title: stageLabels[stage], detail: stage === "validate" && outcome?.route ? outcome.route.web ? "Public web research was requested." : "Answering from permitted context." : undefined, status: index === stages.length - 1 && !answered(outcome!) ? "error" as const : "complete" as const })),
     { id: "recorded-result", title: answered(outcome!) ? "Answer saved" : "Request did not complete", detail: evidence.failureReason, status: answered(outcome!) ? "complete" as const : "error" as const },
   ] : flow;
-  let previewItemCount = 0;
-  const answerSections = (evidence?.reply?.sections || []).flatMap(section => {
-    const items = section.items.slice(0, Math.max(0, 5 - previewItemCount));
-    previewItemCount += items.length;
-    return items.length ? [{ title: section.title, items }] : [];
-  });
+  const answerSections = (evidence?.reply?.sections || []).reduce<{ count: number; sections: { title: string; items: string[] }[] }>((preview, section) => {
+    const items = section.items.slice(0, Math.max(0, 5 - preview.count));
+    return items.length ? { count: preview.count + items.length, sections: [...preview.sections, { title: section.title, items }] } : preview;
+  }, { count: 0, sections: [] }).sections;
   const dismissQuestion = useCallback(async () => {
     if (!evidence) return false;
     setQuestionBusy(true);

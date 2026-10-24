@@ -310,3 +310,18 @@ test('B2-4 typed Gmail request with a revoked mailbox and populated foreign evid
  assert.ok(!f.synthesisInputs.some(input=>/DRIVE_Q3|NOTION_RISKS|GITHUB_AUTH|VAULT_ATLAS|PLAIN_ATLAS/.test(input)),'foreign evidence never substitutes for the typed provider');
  assert.ok(!/MAIL_ACME/.test(outcome),'no fabricated mail');assert.equal(f.providerRequests(/drive\/v3/).length,0);assert.equal(f.actionCount(),0);
 });
+test('B2-5 an ambiguous named Drive file asks which Q3 Plan is intended, despite tempting foreign evidence',async t=>{
+ const f=fixture(t,{router:'foreign_providers'});await f.connect();seedAll(f);
+ f.drive.files=[
+  {id:'1Q3PlanProduct_abcdefghijklmnop',name:'Q3 Plan',mimeType:'application/vnd.google-apps.document',text:'Q3 Plan\nDRIVE_Q3_PRODUCT launch date: 12 November 2026.'},
+  {id:'1Q3PlanFinance_abcdefghijklmnop',name:'Q3 Plan',mimeType:'application/vnd.google-apps.document',text:'Q3 Plan\nDRIVE_Q3_FINANCE launch date: 19 November 2026.'},
+ ];
+ const result=await ask('owner','from my Drive file Q3 Plan what is the launch date',false,undefined,'conversation');
+ assert.match(result.reply.summary,/couple Drive files called “Q3 Plan”/i,'the reply states the target ambiguity');
+ assert.match(result.reply.followUp??'',/which one.*title or link/i,'the reply asks for a bounded disambiguator');
+ assert.deepEqual(result.reply.sources,[],'no unselected file is cited');
+ assert.deepEqual(result.actionIds,[]);assert.equal(f.actionCount(),0,'a read ambiguity never prepares an action');
+ assert.ok(!f.synthesisInputs.some(input=>/DRIVE_Q3_PRODUCT|DRIVE_Q3_FINANCE|MAIL_ACME|NOTION_RISKS|GITHUB_AUTH|VAULT_ATLAS|PLAIN_ATLAS/.test(input)),'no ambiguous or foreign content reaches synthesis');
+ assert.equal(f.providerRequests(/gmail\.googleapis\.com|api\.notion\.com|api\.github\.com/).length,0,'foreign providers are never substituted');
+ assert.equal(f.providerRequests(/\/drive\/v3\/files\/[^/]+\/export/).length,0,'neither ambiguous Drive file is read');
+});

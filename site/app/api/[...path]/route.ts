@@ -16,6 +16,8 @@ import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup
 import {ActionProviderError} from '@/lib/oron/action-providers';
 import {ownerActions,actionCapabilities,ActionError} from '@/lib/oron/actions';
 import {formsStore,FormError} from '@/lib/oron/forms';
+import {browserApi} from '@/lib/oron/browser-api';
+import {BrowserFormError} from '@/lib/oron/browser-forms';
 import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
@@ -48,6 +50,12 @@ async function multipartBody(request:Request){
 async function handle(request:Request){
  try{
   const path=new URL(request.url).pathname.replace(/^\/api\//,'').split('/');const method=request.method;
+  if(path[0]==='browser'&&(path[1]==='device'||path[1]==='fixture-submit')){
+   const owner=await keyGet('owner');if(!owner)throw new HttpError(409,'Open Oron to link the owner.');
+   const browser=browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin);
+   if(path[1]==='fixture-submit')return await browser.fixtureSubmit(owner,request);
+   return json(await browser.deviceRequest(owner,request,path[2]||''));
+  }
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
    if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));
@@ -92,6 +100,29 @@ async function handle(request:Request){
    throw new HttpError(404,'Not found.');
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
+  if(path[0]==='browser')return json(await browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).ownerRequest(owner,request,path[1]||''));
+  if(path[0]==='compositions'){
+   if(path[1]==='vault'&&path[2]){
+    const vault=await import('@/lib/oron/composition-vault'),reviewId=decodeURIComponent(path[2]);
+    const review=await vault.getCompositionVaultReview(owner,reviewId);if(!review)throw new HttpError(404,'Vault export review not found.');
+    if(method==='GET')return json({review,files:(await vaultStore(db()).export(owner)).files.map(file=>file.path).slice(0,50)});
+    if(method!=='POST')throw new HttpError(405,'Use the supported export review operation.');
+    const input=await jsonBody(request);
+    if(path[3]==='inspect')return json(await vault.inspectCompositionVault(owner,reviewId,input as {repository:string;branch:string;prefix?:string;path?:string}));
+    if(path[3]==='approve')return json(await vault.approveCompositionVault(owner,reviewId,input as {revision:number}));
+    if(path[3]==='execute')return json(await vault.executeCompositionVault(owner,reviewId));
+    if(path[3]==='reconcile')return json(await vault.reconcileCompositionVault(owner,reviewId));
+    throw new HttpError(404,'Vault export operation not found.');
+   }
+   const compositions=await import('@/lib/oron/composition');
+   if(method==='GET'&&!path[1]){const rows=await list(owner,'composition-parent',20);return json({compositions:await Promise.all(rows.map(row=>compositions.publicComposition(owner,row.id)))});}
+   const id=path[1]?decodeURIComponent(path[1]):'';
+   if(!id||!await compositions.publicComposition(owner,id))throw new HttpError(404,'Combined task not found.');
+   if(method==='GET')return json(await compositions.publicComposition(owner,id));
+   if(method==='POST'&&path[2]==='advance')return json(await compositions.advanceComposition(owner,id));
+   if(method==='POST'&&path[2]==='cancel')return json(await compositions.cancelComposedTurn(owner,id));
+   throw new HttpError(404,'Combined task operation not found.');
+  }
   if(path[0]==='copilotkit')return handleCopilotGateway(request,owner,path.slice(1));
   if(path[0]==='inbox'){const result=await (await import('@/lib/oron/inbox-api')).inboxOwnerRequest(owner,request,path);return result instanceof Response?result:json(result);}
   if(path[0]==='metrics'&&method==='GET')return json(aggregateMetrics(await list(owner,'task-outcome',100)));
@@ -440,7 +471,7 @@ async function handle(request:Request){
   if(path[0]==='history'&&method==='DELETE'){throw new HttpError(400,'Choose a conversation from History to delete it.');}
   throw new HttpError(404,'That page was not found.');
  }catch(error){
-  if(error instanceof HttpError||error instanceof FormError||error instanceof ActionError||error instanceof ActionProviderError||error instanceof MemoryProposalConflict)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
+  if(error instanceof HttpError||error instanceof FormError||error instanceof BrowserFormError||error instanceof ActionError||error instanceof ActionProviderError||error instanceof MemoryProposalConflict)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
   if(error instanceof TypeError||error instanceof RangeError)return json({error:error.message},400);
   console.error('Oron request failed',error instanceof Error?error.name:'unknown');return json({error:'Something went wrong. Please try again.'},500);
  }

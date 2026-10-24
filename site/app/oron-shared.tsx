@@ -129,6 +129,7 @@ export type Message = {
   conversationId?: string;
   questionDismissedAt?: number;
   actionIds?: string[];
+  compositionParentId?: string;
   attachments?: ChatAttachment[];
 };
 export type PendingAttachment = ChatAttachment & { file: File };

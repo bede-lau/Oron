@@ -1,4 +1,5 @@
 "use client";
+import Link from 'next/link';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isSourceEligible } from "@/lib/oron/knowledge";
@@ -1394,6 +1395,8 @@ function Chat({
       status: "waiting", privacyRevision: privacyRevisionRef.current ?? -1,
       privateContextAtSubmit: privateContextGeneration(),
       conversationMessageIds: new Set(state.messages.filter((entry) => entry.conversationId === conversationId).map((entry) => entry.id)),
+      // This callback is invoked by an explicit submit event, never during render.
+      // eslint-disable-next-line react-hooks/purity
       createdAt: Date.now(),
     };
     const accept = async () => {
@@ -1556,6 +1559,7 @@ function Chat({
             </BubbleContent>
           </Bubble>
           {item.role !== "user" && reply && <>
+            {item.compositionParentId&&<Link href="/compositions">Review combined task</Link>}
             {item.actionIds?.map(id => <ChatActionCard actionId={id} key={id} />)}
             <ExactSources sources={reply.sources || []} />
           </>}

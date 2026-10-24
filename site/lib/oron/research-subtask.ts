@@ -8,14 +8,15 @@ import { publicQueryProblem, WORKFLOW_LIMITS, sha256Hex, TERMINAL_RUN_STATUSES }
  * public-web adapter. The child never sees private context: its query is validated against the
  * immutable original owner request before a row or a provider call exists.
  */
-export type PublicEvidence = { title: string; url: string; snippet: string; fetchedAt: number; binding: 'excerpt' | 'aggregate' };
+/** `model_claim_context` is model output around a citation marker, not a fetched-source quote. */
+export type PublicEvidence = { title: string; url: string; snippet: string; fetchedAt: number; binding: 'model_claim_context' | 'limited_summary' };
 export type ResearchChildStatus = 'queued' | 'running' | 'done' | 'cancelled' | 'failed' | 'expired';
 export type ResearchChild = {
   id: string; owner: string; parentRunId: string; parentFence: number; parentPrivacyRevision: number; stepId: string; operation: 'research.subtask';
   publicQuery: string; budget: { deadlineAt: number; budgetMs: number; maxCitations: number }; status: ResearchChildStatus;
   evidence: PublicEvidence[]; detail?: string; attempts: number; createdAt: number; updatedAt: number;
 };
-export type ResearchChildResult = { title: string; url: string; content: string; retrievedAt?: number; binding?: 'excerpt' | 'aggregate' };
+export type ResearchChildResult = { title: string; url: string; content: string; retrievedAt?: number; binding?: 'model_claim_context' | 'limited_summary' };
 export type ResearchChildAdapter = (query: string, signal?: AbortSignal) => Promise<ResearchChildResult[]>;
 export const RESEARCH_CHILD_LIMITS = { maxCitations: 6, maxSnippetChars: 600, maxQueryChars: 200, defaultBudgetMs: 20_000, maxAttempts: 2 } as const;
 
@@ -76,7 +77,7 @@ export function validatePublicEvidence(results: ResearchChildResult[], maxCitati
     if (!snippet) continue;
     seen.add(key);
     const fetchedAt = Number.isFinite(result.retrievedAt) && (result.retrievedAt as number) <= now + 60_000 ? (result.retrievedAt as number) : now;
-    evidence.push({ title: String(result.title || parsed.hostname).replace(/\s+/g, ' ').trim().slice(0, 160), url: key, snippet, fetchedAt, binding: result.binding === 'excerpt' ? 'excerpt' : 'aggregate' });
+    evidence.push({ title: String(result.title || parsed.hostname).replace(/\s+/g, ' ').trim().slice(0, 160), url: key, snippet, fetchedAt, binding: result.binding === 'model_claim_context' ? 'model_claim_context' : 'limited_summary' });
     if (evidence.length >= maxCitations) break;
   }
   return evidence;

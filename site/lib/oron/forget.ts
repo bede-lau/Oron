@@ -8,7 +8,7 @@ type Row={id:string;kind:string;data:string};
 const nestedIds=(refs:unknown)=>Array.isArray(refs)?refs.map((ref:Data)=>ref?.id).filter((id:unknown):id is string=>typeof id==='string'):[];
 function recordReferences(data:Data){
  // Workflow runs keep reviewed-memory/wiki provenance nested in lineage; their derived plan/output joins the closure.
- return [...nestedIds(data.lineage?.memoryRevisions),...nestedIds(data.lineage?.wikiRevisions),...(Array.isArray(data.memoryIds)?data.memoryIds:[]),...(Array.isArray(data.wikiIds)?data.wikiIds:[]),...(Array.isArray(data.outcomeIds)?data.outcomeIds:[]),data.memoryId,data.approvedMemoryId,data.pageId,data.proposalId,data.skillId,data.draftId,data.taskCaptureId,data.outcomeId,data.messageId,data.conversationId].filter((ref):ref is string=>typeof ref==='string');
+ return [...nestedIds(data.lineage?.memoryRevisions),...nestedIds(data.lineage?.wikiRevisions),...(Array.isArray(data.fields)?data.fields.map((field:Data)=>field?.evidence?.kind!=='owner'?field?.evidence?.id:null):[]),...(Array.isArray(data.childIds)?data.childIds:[]),...(Array.isArray(data.receiptRefs)?data.receiptRefs:[]),...(Array.isArray(data.memoryIds)?data.memoryIds:[]),...(Array.isArray(data.wikiIds)?data.wikiIds:[]),...(Array.isArray(data.outcomeIds)?data.outcomeIds:[]),data.parentId,data.parentRunId,data.compositionParentId,data.memoryId,data.approvedMemoryId,data.pageId,data.proposalId,data.skillId,data.draftId,data.taskCaptureId,data.outcomeId,data.messageId,data.conversationId].filter((ref):ref is string=>typeof ref==='string');
 }
 
 /** Remove a private record, all declared copies and any chat rows carrying its context. */

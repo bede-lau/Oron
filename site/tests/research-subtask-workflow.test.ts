@@ -32,7 +32,7 @@ const MESSAGE='Search the web for when the Example Fair opens and then summarise
 const childPlan=(message:string,pq='when the Example Fair opens')=>({status:'plan',question:null,unsupported:[],family:'research-summary',objective:'MODEL OBJECTIVE: anything the model wrote',slots:[{name:'q',type:'request_text',value:message},{name:'pq',type:'public_query',value:pq}],steps:[
  {id:'research',module:'research.subtask',version:1,dependsOn:[],inputs:[slotIn('query','pq')],required:true},
  {id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[stepIn('evidence','research','evidence'),slotIn('question','q')],required:true}]});
-type Calls={planner:number;modules:string;capabilities:string[];web:number;webQueries:string[];synth:number;other:string[];onWeb?:()=>Promise<void>};
+type Calls={planner:number;modules:string;capabilities:string[];web:number;webQueries:string[];synth:number;synthInputs:string[];other:string[];onWeb?:()=>Promise<void>};
 function workflowFetch(calls:Calls){
  return (async(url:string|URL|Request,init?:RequestInit)=>{
   const target=new URL(String(url));
@@ -40,13 +40,13 @@ function workflowFetch(calls:Calls){
   const body=JSON.parse(String(init?.body));
   if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='classify_action_turn'))return Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'c',arguments:JSON.stringify({intent:'none',kind:null})}]});
   if(body.text?.format?.name==='oron_workflow_plan'){calls.planner++;const input=JSON.parse(body.input);calls.modules=JSON.stringify(input.modules??[]);return out(childPlan(input.request));}
-  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){calls.web++;calls.webQueries.push(String(body.input));assert.ok(!JSON.stringify(body).includes('PRIVATE'),'the child receives no private context');if(calls.onWeb)await calls.onWeb();const txt='The Example Fair opens on 14 March 2031 according to example.org. Tickets go on sale in January.';return Response.json({output:[{type:'message',content:[{type:'output_text',text:txt,annotations:[{type:'url_citation',url:'https://example.org/fair',title:'Example Fair',start_index:0,end_index:txt.indexOf('. ')+1},{type:'url_citation',url:'https://example.org/fair',title:'dup'},{type:'url_citation',url:'http://insecure.example/x',title:'insecure',start_index:0,end_index:3}]}]}]});}
-  if(body.text?.format?.name==='oron_workflow_synthesis'){calls.synth++;return out({abstained:false,summary:'The Example Fair opens on 14 March 2031.',points:[{text:'Opens 14 March 2031.',evidenceIds:['research-1']}]});}
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){calls.web++;calls.webQueries.push(String(body.input));assert.ok(!JSON.stringify(body).includes('PRIVATE'),'the child receives no private context');if(calls.onWeb)await calls.onWeb();const txt='The Example Fair opens on 14 March 2031. 【1†source】 Tickets go on sale in January.';const markerStart=txt.indexOf('【');return Response.json({output:[{type:'web_search_call',action:{sources:[{url:'https://example.org/fair'}]}},{type:'message',content:[{type:'output_text',text:txt,annotations:[{type:'url_citation',url:'https://example.org/fair',title:'Example Fair',start_index:markerStart,end_index:markerStart+'【1†source】'.length},{type:'url_citation',url:'https://unknown.example/ignored',title:'unknown',start_index:0,end_index:3},{type:'file_citation',url:'https://example.org/fair',title:'wrong type',start_index:0,end_index:3}]}]}]});}
+  if(body.text?.format?.name==='oron_workflow_synthesis'){calls.synth++;calls.synthInputs.push(JSON.stringify(body.input));return out({abstained:false,summary:'The Example Fair opens on 14 March 2031.',points:[{text:'Opens 14 March 2031.',evidenceIds:['research-1']}]});}
   if(body.text?.format?.name==='personal_memory_facts')return new Response('{}',{status:503});
   calls.other.push(body.text?.format?.name||'unknown-model-call');throw new Error('unexpected model call');
  }) as typeof fetch;
 }
-const newCalls=():Calls=>({planner:0,modules:'',capabilities:[],web:0,webQueries:[],synth:0,other:[]});
+const newCalls=():Calls=>({planner:0,modules:'',capabilities:[],web:0,webQueries:[],synth:0,synthInputs:[],other:[]});
 
 test('3a E2E: an owner request reaches the registered research.subtask child through ask -> admission -> planner -> advanceWorkflowRun; one public-web call, durable child + parent evidence, citations returned',async t=>{
  const f=fixture(t);const calls=newCalls();globalThis.fetch=workflowFetch(calls);
@@ -60,7 +60,8 @@ test('3a E2E: an owner request reaches the registered research.subtask child thr
  const children=f.rows('workflow-child');
  assert.equal(children.length,1);assert.equal(children[0].status,'done');assert.equal(children[0].parentRunId,run.id);assert.equal(children[0].stepId,'research');assert.equal(children[0].publicQuery,'when the Example Fair opens');
  assert.deepEqual(children[0].evidence.map((e:Data)=>e.url),['https://example.org/fair'],'duplicate and insecure citations dropped');
- assert.equal(children[0].evidence[0].binding,'excerpt');assert.match(children[0].evidence[0].snippet,/example\.org/);
+ assert.equal(children[0].evidence[0].binding,'model_claim_context');assert.match(children[0].evidence[0].snippet,/Model claim context \(not a fetched source quote\): The Example Fair opens on 14 March 2031/);
+ assert.match(calls.synthInputs[0],/The Example Fair opens on 14 March 2031/,'the marker-only citation retains the factual claim through child evidence into synthesis');
  assert.equal(run.steps.research.status,'succeeded');assert.equal(run.steps.research.verified,true);
  assert.ok(!JSON.stringify(children).includes('MODEL OBJECTIVE'),'the model objective never reaches the child');
 });
@@ -112,28 +113,30 @@ test('P3-1 real cancellation aborts a BLOCKED web fetch: cancelWorkflowRun from 
  assert.equal(again.status,'cancelled','no restart after cancellation');
  assert.equal(f.rows('workflow-run')[0].status,'cancelled');
 });
-test('P3-1 in-flight privacy-revision and fence changes (another worker) abort the blocked fetch through the durable watcher',async t=>{
+test('P3-1 in-flight privacy-revision and fence changes (another worker) abort the blocked fetch through the durable watcher before the outer request timeout',async t=>{
  for(const change of ['privacy','fence'] as const){
-  const f=fixture(t);const calls=newCalls();let aborted=false;
-  globalThis.fetch=deferredWebFetch(calls,{onStart:async signal=>{signal!.addEventListener('abort',()=>{aborted=true;},{once:true});setTimeout(()=>{
+  const f=fixture(t);const calls=newCalls();let abortedAt=0,changedAt=0;
+  globalThis.fetch=deferredWebFetch(calls,{onStart:async signal=>{signal!.addEventListener('abort',()=>{abortedAt=Date.now();},{once:true});setTimeout(()=>{
+   changedAt=Date.now();
    if(change==='privacy')f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('privacy','owner','privacy-revision',JSON.stringify({revision:9}),1,1);
    else f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.lease.fence',json_extract(data,'$.lease.fence')+1) WHERE kind='workflow-run'").run();
   },30);}});
   const result=await ask('owner',MESSAGE,false,undefined,'current').catch(error=>({workflow:{status:'error:'+String((error as Error).message).slice(0,40)}}));
-  assert.ok(aborted,`${change}: the blocked fetch was aborted`);assert.equal(calls.synth,0,`${change}: no synthesis`);
+  assert.ok(abortedAt>0&&changedAt>0&&abortedAt-changedAt<1_000,`${change}: blocked fetch aborts promptly after the live revision/fence change, before the outer timeout`);assert.equal(calls.synth,0,`${change}: no synthesis`);
   assert.notEqual(result.workflow?.status,'succeeded',change);
   const child=f.rows('workflow-child')[0];assert.equal(child.status,'cancelled',`${change}: child cancelled`);assert.deepEqual(child.evidence,[]);
  }
 });
-test('P3-2 citation binding from url_citation spans: quoted citations are excerpts; a citation without a valid span is a limited summary, not a source quote',async t=>{
+test('P3-2 integration: marker-only url_citation provenance supplies bounded model claim context; missing spans retain an honest limited summary',async t=>{
  const f=fixture(t);const calls=newCalls();const base=workflowFetch(calls);
- globalThis.fetch=(async(url,init)=>{const body=init?.body?JSON.parse(String(init.body)):{};if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){calls.web++;return Response.json({output:[{type:'message',content:[{type:'output_text',text:'The Example Fair opens on 14 March 2031.',annotations:[{type:'url_citation',url:'https://example.org/fair',title:'Example Fair',start_index:0,end_index:40}]},{type:'output_text',text:' Parking is limited.',annotations:[{type:'url_citation',url:'https://example.org/parking',title:'Parking',start_index:5,end_index:2}]}]}]});}return base(url,init);}) as typeof fetch;
+ globalThis.fetch=(async(url,init)=>{const body=init?.body?JSON.parse(String(init.body)):{};if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){calls.web++;const text='The Example Fair opens on 14 March 2031. 【1†source】';const markerStart=text.indexOf('【');return Response.json({output:[{type:'web_search_call',action:{sources:[{url:'https://example.org/fair'},{url:'https://example.org/parking'}]}},{type:'message',content:[{type:'output_text',text,annotations:[{type:'url_citation',url:'https://example.org/fair',title:'Example Fair',start_index:markerStart,end_index:text.length}]},{type:'output_text',text:' Parking is limited.',annotations:[{type:'url_citation',url:'https://example.org/parking',title:'Parking',start_index:5,end_index:2}]}]}]});}return base(url,init);}) as typeof fetch;
  const result=await ask('owner',MESSAGE,false,undefined,'current');
  assert.equal(result.workflow?.status,'succeeded');
  const evidence=f.rows('workflow-child')[0].evidence as Data[];
- assert.deepEqual(evidence.map(e=>[e.url,e.binding,e.snippet]),[['https://example.org/fair','excerpt','The Example Fair opens on 14 March 2031.'],['https://example.org/parking','aggregate','Limited summary (not a quote from this source): The Example Fair opens on 14 March 2031. Parking is limited.']]);
+ assert.deepEqual(evidence.map(e=>[e.url,e.binding,e.snippet]),[['https://example.org/fair','model_claim_context','Model claim context (not a fetched source quote): The Example Fair opens on 14 March 2031. 【1†source】'],['https://example.org/parking','limited_summary','Limited summary (not a fetched source quote; no usable citation span was supplied).']]);
+ assert.match(calls.synthInputs[0],/The Example Fair opens on 14 March 2031/,'bounded same-part claim context reaches synthesis');
 });
-test('P3-3 conservative recovery: a resumed run claims a new fence and a fresh child (one call); the crashed worker’s child is never re-dispatched and expires; a legacy run without requestText is refused',async t=>{
+test('P3-3 seeded-run integration: conservative recovery claims a new fence and a fresh child; a crashed child is never re-dispatched and a legacy run without requestText is refused',async t=>{
  const f=fixture(t);const calls=newCalls();globalThis.fetch=workflowFetch(calls);
  const {request}=await store.reserveWorkflowRequest('owner',{conversationId:'current',identity:'client',key:'seed-request-02',canonicalHash:'h',head:null});
  const planning=await store.claimPlanning('owner',request.id,0);

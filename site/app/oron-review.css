@@ -1,0 +1,34 @@
+.review-page {
+  background: var(--background, #fff);
+  color: var(--foreground, #24232a);
+  border: 1px solid var(--border, #e4e4e7);
+  border-radius: 20px;
+  min-height: calc(100vh - 48px);
+  font-family: var(--font-sans, system-ui);
+  line-height: 1.6;
+}
+.review-page h1 {font-size: clamp(26px, 4vw, 36px); font-weight: 650; letter-spacing: -.035em; margin: 14px 0 8px;}
+.review-page h2 {font-size: 20px; font-weight: 600; margin: 8px 0;}
+.review-page h3 {font-size: 17px; font-weight: 600;}
+.review-page p {margin: 8px 0 14px;}
+.review-page a {color: var(--primary, #5740aa); text-decoration: underline; text-underline-offset: 3px;}
+.review-page label {display: block; margin: 12px 0;}
+.review-page input:not([type=checkbox]), .review-page select, .review-page textarea {
+  display: block; width: 100%; max-width: 560px; padding: 10px 12px;
+  border: 1px solid var(--border, #d1d1d8); border-radius: 8px;
+  background: var(--background, #fff); color: var(--foreground, #24232a); margin-top: 5px;
+}
+.review-page button {
+  border: 1px solid var(--border, #d1d1d8); border-radius: 8px;
+  background: var(--secondary, #f4f3f7); color: var(--foreground, #24232a);
+  padding: 9px 14px; min-height: 40px; margin: 4px 4px 4px 0; cursor: pointer;
+}
+.review-page button:disabled {opacity: .5; cursor: default;}
+.review-page :is(button,input,select,textarea,a):focus-visible {outline: 2px solid var(--primary, #5740aa); outline-offset: 3px;}
+.review-page :is(code,pre,small) {overflow-wrap: anywhere;}
+.review-page [role=alert], .review-page [role=status]:not(:empty) {padding: 10px 12px; border-radius: 8px; background: var(--muted, #f4f3f7);}
+.review-page ul {padding-left: 20px;}
+@media (max-width: 640px) {
+  .review-page {margin: 12px !important; padding: 18px !important; border-radius: 12px;}
+  .review-page .page-header {display: block;}
+}

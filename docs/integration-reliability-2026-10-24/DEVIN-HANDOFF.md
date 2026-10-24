@@ -1,4 +1,12 @@
+> Current authorization: the owner approved Codex execution after Devin Cloud returned out_of_quota. No Cursor. The historical Devin packet below is retained for context; current status and release gates are in FINAL-EVIDENCE.md and RESUME-HANDOFF.md.
+
 # Devin Ultra Cloud — Oron integration reliability handoff
+
+> **Historical handoff.** This document records the original Cloud assignment.
+> It is superseded for current resumption by `STATUS.md`, `BATCH-STATUS.md` and
+> `FINAL-EVIDENCE.md`: C-21 fixture acceptance is complete locally and the
+> remaining work is final root-owned verification/release, not a new Devin
+> implementation batch.
 
 ## Assignment and ownership
 

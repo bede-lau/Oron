@@ -15,7 +15,21 @@ export type CalendarAgendaRequest = {
 export const MAX_AGENDA_RANGE_DAYS = 31;
 export type CalendarAgendaClarification = {
   clarification: string;
-  pending: { pending: true; request: string };
+  pending: CalendarAgendaPending;
+};
+/**
+ * The original bounded request is retained while asking for exactly one
+ * missing piece.  Never infer a replacement context from a bare reply.
+ */
+export type CalendarAgendaPending = {
+  pending: true;
+  request: string;
+  prompt: string;
+  missing: 'calendar' | 'timeZone' | 'date';
+  date?: string;
+  endDate?: string;
+  timeZone?: string;
+  calendarIds?: string[];
 };
 type PriorTurn = { role: string; calendarAgenda?: unknown };
 type ParseOptions = { now: number; timeZone: string; priorTurns?: PriorTurn[]; calendars?: { id: string; name: string }[]; /** Set on the re-parse after an explicit zone/named-calendar override: prior scope/zone must not be inherited. */ noInherit?: boolean };
@@ -78,7 +92,10 @@ export function explicitCalendarZone(message: string): { zone: string } | { unkn
   return { unknown: match[1].trim() };
 }
 
-const FOLLOW_UP = /^(?:(?:and|ok|okay|what\s+about|how\s+about|also|same\s+for)\b|what\s+(?:time|day|else)\b)/i;
+const FOLLOW_UP_LEAD = /^(?:(?:and|ok|okay|what\s+about|how\s+about|also|same\s+for)\b|what\s+(?:time|day|else)\b)/i;
+const AGENDA_DETAIL = /\b(?:what\s+(?:time|day|else)|when\s+(?:does|is)|(?:does|is)\s+(?:it|that|the\s+(?:event|meeting|appointment|standup))\s+(?:start|begin|end|finish)|(?:time|start|begin|end|finish)\b)/i;
+// Date words alone do not make an arbitrary continuation a Calendar request.
+const UNRELATED_CONTINUATION = /^(?:and\s+)?(?:email|weather|message|text|call|send|draft|search|find|book|create|add|remind)\b/i;
 function excluded(message: string) {
   return WRITE_REQUEST.test(message) || AVAILABILITY.test(message) || NEGATION.test(message) || HYPOTHETICAL.test(message) || THIRD_PARTY.test(message) || QUOTED_INSTRUCTION.test(message);
 }
@@ -112,13 +129,21 @@ function previousAgenda(priorTurns: PriorTurn[] | undefined): CalendarAgendaRequ
   }
   return null;
 }
-function hasPendingAgenda(priorTurns: PriorTurn[] | undefined) {
+function pendingAgenda(priorTurns: PriorTurn[] | undefined): CalendarAgendaPending | null {
   for (let i = (priorTurns?.length || 0) - 1; i >= 0; i--) {
     const turn = priorTurns![i];
     if (turn.role !== 'assistant') continue;
-    return isRecord(turn.calendarAgenda) && turn.calendarAgenda.pending === true;
+    const value = turn.calendarAgenda;
+    if (!isRecord(value) || value.pending !== true || typeof value.request !== 'string' || !value.request.trim()) return null;
+    const missing = value.missing === 'calendar' || value.missing === 'timeZone' || value.missing === 'date' ? value.missing : 'date';
+    const date = typeof value.date === 'string' && validDate(value.date) ? value.date : undefined;
+    const endDate = typeof value.endDate === 'string' && date && validDate(value.endDate) && value.endDate >= date ? value.endDate : undefined;
+    const timeZone = typeof value.timeZone === 'string' && validTimeZone(value.timeZone) ? value.timeZone : undefined;
+    const calendarIds = Array.isArray(value.calendarIds) && value.calendarIds.length && value.calendarIds.every(id => typeof id === 'string' && id.length <= 200) ? [...(value.calendarIds as string[])] : undefined;
+    const prompt = typeof value.prompt === 'string' && value.prompt.trim() ? value.prompt : missing === 'calendar' ? 'Which calendar should I check?' : missing === 'timeZone' ? 'Which city or time zone should I use?' : 'Which date should I check?';
+    return { pending: true, request: value.request, prompt, missing, ...(date ? { date } : {}), ...(endDate ? { endDate } : {}), ...(timeZone ? { timeZone } : {}), ...(calendarIds ? { calendarIds } : {}) };
   }
-  return false;
+  return null;
 }
 function dateFromText(text: string, today: string): { date: string | null; mismatch?: string } {
   const lower = text.toLowerCase();
@@ -226,25 +251,111 @@ export function looksLikeCalendarAgendaRequest(message: string): boolean {
 
 /**
  * Typed deterministic decision: a standalone owner agenda read with an explicit
- * day or bounded range. This is the high-confidence fallback a model route
- * cannot suppress; it still only authorizes a bounded read-only Calendar read.
+ * day, bounded range, or a safe missing-detail clarification. This is the
+ * high-confidence fallback a model route cannot suppress; it still only
+ * authorizes a bounded read-only Calendar read after parsing a scope.
  */
 export function isHighConfidenceCalendarRead(message: string): boolean {
   if (typeof message !== 'string' || message.length > 300) return false;
   if (!looksLikeCalendarAgendaRequest(message)) return false;
   if (!/\b(?:my|our|i)\b/i.test(message) && !/^(?:what(?:'s|’s|\s+is)\s+on\s+(?:the\s+)?(?:calendar|schedule|agenda)|(?:calendar|schedule|agenda|diary)\s+for\b)/i.test(message.trim())) return false;
-  return DATE_TOKEN.test(message) || RANGE_TOKEN.test(message);
+  return true;
 }
 
-/** Parse one read-only agenda date; store only the date and zone for a precise short follow-up. */
+function pendingContext(request: string, missing: CalendarAgendaPending['missing'], prompt: string, options: ParseOptions, known: Partial<CalendarAgendaPending> = {}): CalendarAgendaClarification {
+  const timeZone = known.timeZone || (missing === 'timeZone' ? undefined : validTimeZone(options.timeZone) ? options.timeZone : 'Europe/London');
+  const parseZone = timeZone || (validTimeZone(options.timeZone) ? options.timeZone : 'Europe/London');
+  let date = known.date, endDate = known.endDate;
+  if (!date) {
+    const range = parseCalendarRange(request, options.now, parseZone);
+    if (range && !('problem' in range)) { date = range.startDate; endDate = range.endDate; }
+    else {
+      const parsed = dateFromText(request, localDateTime(options.now, parseZone).date);
+      if (parsed.date) date = parsed.date;
+    }
+  }
+  return { clarification: prompt, pending: { pending: true, request, prompt, missing, ...(date ? { date } : {}), ...(endDate ? { endDate } : {}), ...(timeZone ? { timeZone } : {}), ...(known.calendarIds?.length ? { calendarIds: [...known.calendarIds] } : {}) } };
+}
+
+function repeatPending(pending: CalendarAgendaPending): CalendarAgendaClarification {
+  return { clarification: pending.prompt, pending };
+}
+
+function isAgendaFollowUpShape(message: string): boolean {
+  const text = message.trim();
+  if (!FOLLOW_UP_LEAD.test(text) || UNRELATED_CONTINUATION.test(text)) return false;
+  return DATE_TOKEN.test(text) || RANGE_TOKEN.test(text) || AGENDA_DETAIL.test(text);
+}
+
+function pendingAnswerCandidate(message: string, pending: CalendarAgendaPending): boolean {
+  const text = message.trim();
+  if (!text || text.length > 80 || UNRELATED_CONTINUATION.test(text) || /[\r\n]/.test(text)) return false;
+  if (pending.missing === 'date') return DATE_TOKEN.test(text) || RANGE_TOKEN.test(text);
+  if (pending.missing === 'calendar') return /^[\p{L}\p{N}][\p{L}\p{N}.&'’-]*(?:\s+[\p{L}\p{N}.&'’-]+){0,2}$/u.test(text);
+  return /^(?:[A-Za-z_]+\/[A-Za-z_]+|[A-Za-z][A-Za-z. ]{0,48})$/.test(text);
+}
+
+function pendingCalendarAnswer(message: string, calendars: ParseOptions['calendars']): { id?: string; name?: string } | null {
+  const wanted = message.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (/^(?:my|primary)(?: calendar)?$/.test(wanted)) return {};
+  const matches = (calendars || []).filter(item => {
+    const name = item.name.trim().toLowerCase().replace(/\s+/g, ' ');
+    return name === wanted || name.replace(/\s+calendar$/, '') === wanted;
+  });
+  return matches.length === 1 ? { id: matches[0].id, name: matches[0].name } : null;
+}
+
+function pendingZoneAnswer(message: string): string | null {
+  const text = message.trim();
+  if (validTimeZone(text)) return text;
+  const zone = CITY_ZONES[String(text).toLowerCase().replace(/\s+/g, ' ')];
+  return zone && validTimeZone(zone) ? zone : null;
+}
+
+function pendingScopeStillEligible(pending: CalendarAgendaPending, calendars: ParseOptions['calendars']): boolean {
+  if (!pending.calendarIds?.length) return true;
+  const configured = new Set((calendars || []).map(item => item.id));
+  return pending.calendarIds.every(id => configured.has(id));
+}
+
+function resolvePendingAgenda(message: string, pending: CalendarAgendaPending, options: ParseOptions): CalendarAgendaRequest | CalendarAgendaClarification | null {
+  if (!pendingScopeStillEligible(pending, options.calendars)) {
+    return pendingContext(pending.request, 'calendar', 'That calendar is no longer connected. Which calendar should I check?', options, { timeZone: pending.timeZone });
+  }
+  if (!pendingAnswerCandidate(message, pending)) return null;
+  let reconstructed = pending.request;
+  if (pending.missing === 'calendar') {
+    const answer = pendingCalendarAnswer(message, options.calendars);
+    if (!answer) return repeatPending(pending);
+    const calendarPhrase = answer.name ? `my ${/\s+calendar$/i.test(answer.name) ? answer.name : `${answer.name} calendar`}` : 'my calendar';
+    reconstructed = pending.request.replace(NAMED_CALENDAR, calendarPhrase);
+  } else if (pending.missing === 'timeZone') {
+    const zone = pendingZoneAnswer(message);
+    if (!zone) return repeatPending(pending);
+    reconstructed = pending.request.replace(ZONE_PHRASE, `my ${message.trim()} calendar`);
+    if (reconstructed === pending.request) return repeatPending(pending);
+  } else {
+    reconstructed = `${pending.request.replace(/\?\s*$/, '')} ${message.trim()}`;
+  }
+  const parsed = parseCalendarAgendaRequest(reconstructed, { ...options, priorTurns: undefined, noInherit: true });
+  return parsed && !('clarification' in parsed) ? { ...parsed, followUp: true } : repeatPending(pending);
+}
+
+/** Parse one read-only agenda date; retain bounded clarification context for a precise short reply. */
 export function parseCalendarAgendaRequest(message: string, options: ParseOptions): CalendarAgendaRequest | CalendarAgendaClarification | null {
   // The full exclusion policy (write, availability, negation, hypothetical, quoted, third-party) applies before any admission, standalone or contextual.
   if (typeof message !== 'string' || message.length > 600 || /[\r\n]/.test(message) || excluded(message)) return null;
   const text = message.trim();
   const standalone = looksLikeCalendarAgendaRequest(text);
   const prior = previousAgenda(options.priorTurns);
-  const pending = hasPendingAgenda(options.priorTurns);
-  const followUp = !standalone && (pending || (!!prior && text.length <= 120 && FOLLOW_UP.test(text)));
+  const pending = pendingAgenda(options.priorTurns);
+  if (!standalone && pending) {
+    const resolved = resolvePendingAgenda(text, pending, options);
+    if (resolved) return resolved;
+    if (pendingAnswerCandidate(text, pending)) return repeatPending(pending);
+    return null;
+  }
+  const followUp = !standalone && (!!prior && text.length <= 120 && isAgendaFollowUpShape(text));
   if (!standalone && !followUp) return null;
   // A genuine follow-up keeps the prior validated zone and named scope unless this message explicitly overrides them.
   const inherit = followUp && prior && !options.noInherit && !namedCalendarScope(text, options.calendars) && !explicitCalendarZone(text) ? prior : null;
@@ -253,34 +364,37 @@ export function parseCalendarAgendaRequest(message: string, options: ParseOption
   if (inherit?.calendarIds && options.calendars) {
     // Re-validate the inherited scope against the currently configured calendars; a removed calendar clarifies with zero reads.
     const configured = new Set(options.calendars.map(item => item.id));
-    if (!inherit.calendarIds.every(id => configured.has(id))) return { clarification: 'That calendar is no longer connected. Which calendar should I check?', pending: { pending: true, request: text } };
+    if (!inherit.calendarIds.every(id => configured.has(id))) return pendingContext(text, 'calendar', 'That calendar is no longer connected. Which calendar should I check?', options, { timeZone: inherit.timeZone });
   }
   const scope = inherit?.calendarIds ? { calendarIds: [...inherit.calendarIds] } : {};
   // A named calendar resolves to exactly one configured calendar, or asks (zero reads); a city/IANA name is a zone.
   // An exact configured name ("my Team calendar") wins over the generic shared-calendar clarification.
   const named = namedCalendarScope(text, options.calendars);
-  if (!(named && 'calendarIds' in named) && SHARED_CALENDAR.test(text)) return { clarification: 'Which connected calendar should I check? Name it, or say “my calendar”.', pending: { pending: true, request: text } };
-  if (named && 'unknown' in named) return { clarification: named.names.length ? `Which calendar should I check — ${named.names.slice(0, 6).join(', ')} or “my calendar”?` : `I don’t have a calendar called “${named.unknown}”. Say “my calendar” or name a connected one.`, pending: { pending: true, request: text } };
+  if (!(named && 'calendarIds' in named) && SHARED_CALENDAR.test(text)) return pendingContext(text, 'calendar', 'Which connected calendar should I check? Name it, or say “my calendar”.', options, { timeZone });
+  if (named && 'unknown' in named) return pendingContext(text, 'calendar', named.names.length ? `Which calendar should I check — ${named.names.slice(0, 6).join(', ')} or “my calendar”?` : `I don’t have a calendar called “${named.unknown}”. Say “my calendar” or name a connected one.`, options, { timeZone });
   if (named) {
     const scoped = text.replace(NAMED_CALENDAR, 'my calendar');
-    if (scoped === text || namedCalendarScope(scoped, options.calendars)) return { clarification: 'Which calendar should I check? Name one, or say “my calendar”.', pending: { pending: true, request: text } };
+    if (scoped === text || namedCalendarScope(scoped, options.calendars)) return pendingContext(text, 'calendar', 'Which calendar should I check? Name one, or say “my calendar”.', options, { timeZone });
     const inner = parseCalendarAgendaRequest(scoped, { ...options, calendars: undefined, noInherit: true });
-    return inner && !('clarification' in inner) ? { ...inner, calendarIds: named.calendarIds } : inner;
+    if (inner && !('clarification' in inner)) return { ...inner, calendarIds: named.calendarIds };
+    return inner && 'clarification' in inner ? pendingContext(text, inner.pending.missing, inner.clarification, options, { timeZone, calendarIds: named.calendarIds, date: inner.pending.date, endDate: inner.pending.endDate }) : inner;
   }
   const explicitZone = explicitCalendarZone(text);
-  if (explicitZone && 'unknown' in explicitZone) return { clarification: `I don’t know which time zone “${explicitZone.unknown}” is. Which city or time zone should I use?`, pending: { pending: true, request: text } };
+  if (explicitZone && 'unknown' in explicitZone) return pendingContext(text, 'timeZone', `I don’t know which time zone “${explicitZone.unknown}” is. Which city or time zone should I use?`, options);
   if (explicitZone) {
     const normalized = text.replace(ZONE_PHRASE, 'my calendar');
-    if (normalized === text || explicitCalendarZone(normalized)) return { clarification: 'Which time zone should I use? Name one city or zone.', pending: { pending: true, request: text } };
-    return parseCalendarAgendaRequest(normalized, { ...options, timeZone: explicitZone.zone, calendars: undefined, noInherit: true });
+    if (normalized === text || explicitCalendarZone(normalized)) return pendingContext(text, 'timeZone', 'Which time zone should I use? Name one city or zone.', options);
+    const inner = parseCalendarAgendaRequest(normalized, { ...options, timeZone: explicitZone.zone, calendars: undefined, noInherit: true });
+    if (inner && !('clarification' in inner)) return inner;
+    return inner && 'clarification' in inner ? pendingContext(text, inner.pending.missing, inner.clarification, options, { timeZone: explicitZone.zone, calendarIds: inner.pending.calendarIds, date: inner.pending.date, endDate: inner.pending.endDate }) : inner;
   }
   const range = parseCalendarRange(text, options.now, timeZone);
-  if (range && 'problem' in range) return { clarification: range.problem, pending: { pending: true, request: text } };
+  if (range && 'problem' in range) return pendingContext(text, 'date', range.problem, options, { timeZone, ...scope });
   if (range) return { date: range.startDate, endDate: range.endDate, timeZone, label: range.label, followUp, ...scope };
   const parsed = dateFromText(text, today);
-  if (parsed.mismatch) return { clarification: `I can’t match ${parsed.mismatch} with that date. Which one should I check?`, pending: { pending: true, request: text } };
+  if (parsed.mismatch) return pendingContext(text, 'date', `I can’t match ${parsed.mismatch} with that date. Which one should I check?`, options, { timeZone, ...scope });
   if (!parsed.date && followUp && prior && !DATE_TOKEN.test(text)) return { ...prior, followUp: true };
-  if (!parsed.date) return { clarification: `Which date should I check?`, pending: { pending: true, request: text } };
+  if (!parsed.date) return pendingContext(text, 'date', 'Which date should I check?', options, { timeZone, ...scope });
   // "Monday next week" is one day inside that week, not the whole week.
   const date = /\bnext\s+week\b/i.test(text) && !/\bnext\s+(?:sun|mon|tue|wed|thu|fri|sat)/i.test(text) ? addLocalDays(mondayOf(today), 7 + (weekdayIndex(parsed.date) + 6) % 7) : parsed.date;
   return { date, timeZone, label: calendarDayLabel(date, today), followUp, ...scope };
@@ -292,7 +406,8 @@ export function isCalendarAgendaFollowUp(message: string, priorTurns: PriorTurn[
   const text = message.trim();
   if (looksLikeCalendarAgendaRequest(text)) return false;
   const prior = previousAgenda(priorTurns);
-  return hasPendingAgenda(priorTurns) || (!!prior && FOLLOW_UP.test(text));
+  const pending = pendingAgenda(priorTurns);
+  return !!(pending && pendingAnswerCandidate(text, pending)) || (!!prior && isAgendaFollowUpShape(text));
 }
 
 export function calendarDayLabel(date: string, today: string) {

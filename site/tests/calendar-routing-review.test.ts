@@ -170,6 +170,7 @@ test('R9: a truncated list never yields an inferred target; ordinals over undisp
 });
 
 test('R1: every deterministic reply kind gets a guarded correction anchor',async t=>{
+ t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-24T12:00:00.000Z') });
  const {calendar,connect,outcomeFor}=fixture(t);await connect();
  calendar.events=[event('dinner-fri','Dinner with Kassandra',friday.date,'19:00','20:30')];
  const replies=[

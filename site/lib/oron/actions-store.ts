@@ -255,7 +255,17 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   delete data.approval;
   return update(owner,old,{...data,status:'draft',target:c.target,targetConnectionHash:c.fingerprint,targetInspectedAt:at,targetPayloadHash:payloadHash,revision:a.revision+1},c);
  }
- async function approve(owner:string,id:string,v:unknown){const old=await row(owner,id),a=record(old);revision(a,v);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action can no longer be approved.');const payload=normalizeAction(a.payload),connection=await bindLookupConnection(owner,a,await deps.connection(owner,payload));if(connection.target&&(!a.target||JSON.stringify(a.target)!==JSON.stringify(connection.target)))throw new ActionError(409,'Verify and review the exact destination before approving.');return update(owner,old,{...JSON.parse(old.data),payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash:await actionHash(payload),connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);}
+ async function approve(owner:string,id:string,v:unknown){
+  const old=await row(owner,id),a=record(old);revision(a,v);
+  if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action can no longer be approved.');
+  const payload=normalizeAction(a.payload),data=JSON.parse(old.data) as Record<string,unknown>,hash=await actionHash(payload),connection=await bindLookupConnection(owner,a,await deps.connection(owner,payload));
+  // Review authorizes the inspected connection as well as the destination.
+  // A credential/account change cannot silently become a fresh approval.
+  if(connection.target||a.target){
+   if(!connection.target||!a.target||JSON.stringify(a.target)!==JSON.stringify(connection.target)||data.targetConnectionHash!==connection.fingerprint||data.targetPayloadHash!==hash||typeof data.targetInspectedAt!=='number'||now()-data.targetInspectedAt>INSPECTION_WINDOW_MS)throw new ActionError(409,'Verify and review the exact destination again. The connected account or inspection changed.');
+  }
+  return update(owner,old,{...data,payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash,connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);
+ }
  async function execute(owner:string,id:string,v:unknown){
   const old=await row(owner,id),a=record(old),payload=normalizeAction(a.payload);revision(a,v);
   if(a.status!=='approved'||!a.approval||a.approval.expiresAt<=now()||a.approval.hash!==await actionHash(payload))throw new ActionError(409,'A current approval of this exact action is required.');

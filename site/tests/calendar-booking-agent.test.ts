@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
+import type {ActionPayload,CalendarAction} from '../lib/oron/action-types.ts';
 
 /**
  * Provider-free regression for the live failure of 20 Oct 2026: after a checked
@@ -94,6 +95,11 @@ function fixture(t:Context){
 }
 const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
 const expectedDraft={kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London',description:'',location:''};
+function calendarPayload(payload:ActionPayload):CalendarAction{
+ assert.equal(payload.kind,'calendar','the booking flow must create a Calendar action');
+ if(payload.kind!=='calendar')throw new Error('Expected a Calendar action');
+ return payload;
+}
 
 test('every chat turn is model-routed first, and a pending booking retains its title and venue in the approval-gated Calendar tool',async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
@@ -136,9 +142,10 @@ test('model-routed end-time follow-up keeps the title when the model returns onl
  assert.equal(f.modelCalls(),2,'the follow-up also starts with a required model tool call');
  assert.equal(completed.completion.status,'approval_required');
  const action=await ownerActions().get('owner',completed.actionIds[0]);
- assert.equal(action.payload.title,title,'the persisted pending title survives a model response that contains only the new end-time detail');
- assert.equal(action.payload.start,'2026-10-28T23:00:00.000Z');
- assert.equal(action.payload.end,'2026-10-29T00:00:00.000Z');
+ const payload=calendarPayload(action.payload);
+ assert.equal(payload.title,title,'the persisted pending title survives a model response that contains only the new end-time detail');
+ assert.equal(payload.start,'2026-10-28T23:00:00.000Z');
+ assert.equal(payload.end,'2026-10-29T00:00:00.000Z');
  assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'the model-selected booking tool still stops at owner review');
  assert.ok(JSON.stringify(f.routingRequests[1].input).includes(title),'the model receives the title in the pending booking context');
 });
@@ -170,11 +177,12 @@ test('a new named late-night booking cannot inherit a prior dinner title or venu
  assert.equal(drafted.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good');
  assert.deepEqual(drafted.actionIds.length,1);
  const action=await ownerActions().get('owner',drafted.actionIds[0]);
- assert.equal(action.payload.title,title);
- assert.equal(action.payload.start,'2026-10-23T22:00:00.000Z');
- assert.equal(action.payload.end,'2026-10-23T23:00:00.000Z');
- assert.equal(action.payload.location,'');
- assert.equal(action.payload.description,'');
+ const payload=calendarPayload(action.payload);
+ assert.equal(payload.title,title);
+ assert.equal(payload.start,'2026-10-23T22:00:00.000Z');
+ assert.equal(payload.end,'2026-10-23T23:00:00.000Z');
+ assert.equal(payload.location,'');
+ assert.equal(payload.description,'');
  assert.equal(action.status,'draft');
  assert.equal(f.inserted.length,0,'the regression only prepares a draft; it never writes to Calendar');
 });

@@ -488,3 +488,53 @@ test('B1-2 removed scope: after the Team calendar is disconnected, "and Tuesday?
  assert.equal(second.route.reason,'calendar_agenda_clarification');assert.match(second.reply.summary,/no longer connected/);
  assert.equal(f.calendarRequests.length,1,'no read against primary or all selected after the named scope vanished');
 });
+
+test('B1-3 a bare exact calendar answer rebuilds the original Monday request and reads only the eligible Team calendar once',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();seedTeamCalendar(f);
+ const first=await ask('owner','What is on my Work calendar Monday?');
+ assert.equal(first.route.reason,'calendar_agenda_clarification');assert.equal(f.calendarRequests.length,0);
+ const saved=await get('owner','message',first.id);
+ assert.deepEqual(saved?.calendarAgenda?.calendarIds,undefined);assert.equal(saved?.calendarAgenda?.missing,'calendar');assert.equal(saved?.calendarAgenda?.date,'2026-10-26');
+ const second=await ask('owner','Team');
+ assert.equal(second.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);
+ assert.match(decodeURIComponent(f.calendarRequests[0].pathname),/\/calendars\/team@group\.calendar\.google\.com\/events/);
+ assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax,f.bounds().timeZone],[MONDAY.timeMin,MONDAY.timeMax,'Europe/London']);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+});
+
+test('B1-3 a bare exact city answer rebuilds the original Monday request in that zone and reads once',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();
+ const first=await ask('owner','What is on my Atlantis calendar Monday?');
+ assert.equal(first.route.reason,'calendar_agenda_clarification');assert.equal(f.calendarRequests.length,0);
+ const second=await ask('owner','New York');
+ assert.equal(second.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);
+ assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax,f.bounds().timeZone],['2026-10-26T04:00:00.000Z','2026-10-27T04:00:00.000Z','America/New_York']);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+});
+
+test('B1-3 a date answer retains known calendar scope or zone; invalid answers repeat and unrelated continuations route normally',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();seedTeamCalendar(f);
+ const scoped=await ask('owner','What is on my Team calendar?');
+ assert.equal(scoped.route.reason,'calendar_agenda_clarification');assert.deepEqual((await get('owner','message',scoped.id))?.calendarAgenda?.calendarIds,['team@group.calendar.google.com']);
+ const monday=await ask('owner','Monday');
+ assert.equal(monday.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);assert.match(decodeURIComponent(f.calendarRequests[0].pathname),/team@group\.calendar\.google\.com/);
+ const zoned=await ask('owner','What is on my America/New_York calendar?');
+ assert.equal(zoned.route.reason,'calendar_agenda_clarification');assert.equal((await get('owner','message',zoned.id))?.calendarAgenda?.timeZone,'America/New_York');
+ const zonedMonday=await ask('owner','Monday');
+ assert.equal(zonedMonday.route.reason,'calendar_agenda');assert.deepEqual([f.bounds(1).timeMin,f.bounds(1).timeMax,f.bounds(1).timeZone],['2026-10-26T04:00:00.000Z','2026-10-27T04:00:00.000Z','America/New_York']);
+ const unknown=await ask('owner','What is on my Work calendar Monday?');
+ assert.equal(unknown.route.reason,'calendar_agenda_clarification');const before=f.calendarRequests.length;
+ const invalid=await ask('owner','Marketing');
+ assert.equal(invalid.route.reason,'calendar_agenda_clarification');assert.equal(invalid.reply.summary,unknown.reply.summary);assert.equal(f.calendarRequests.length,before);
+ const at=Date.now();f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('cal-team-duplicate','owner','source',JSON.stringify({provider:'calendar',title:'Team calendar',status:'ready',accessStatus:'available',revision:1,selection:{calendarId:'team-duplicate@group.calendar.google.com'},createdAt:at,updatedAt:at}),at,at);
+ const ambiguous=await ask('owner','What is on my Work calendar Monday?');
+ const ambiguousAnswer=await ask('owner','Team');
+ assert.equal(ambiguousAnswer.route.reason,'calendar_agenda_clarification');assert.equal(ambiguousAnswer.reply.summary,ambiguous.reply.summary);assert.equal(f.calendarRequests.length,before,'an ambiguous answer never reads');
+ f.sqlite.prepare('DELETE FROM records WHERE id IN (?,?)').run('cal-team','cal-team-duplicate');
+ const removedAnswer=await ask('owner','Team');
+ assert.equal(removedAnswer.route.reason,'calendar_agenda_clarification');assert.equal(removedAnswer.reply.summary,ambiguousAnswer.reply.summary);assert.equal(f.calendarRequests.length,before,'a removed answer never reads');
+ for(const message of ['and email Sam Tuesday','and weather Tuesday']){
+  const unrelated=await ask('owner',message).catch(()=>({route:{reason:'normal_routing_error'}}));
+  assert.notEqual(unrelated.route.reason,'calendar_agenda',message);assert.notEqual(unrelated.route.reason,'calendar_agenda_clarification',message);assert.equal(f.calendarRequests.length,before,message);
+ }
+});

@@ -1,0 +1,280 @@
+import { fieldHash, normalizeSnapshot, schemaHash } from "./protocol.mjs";
+
+const DEFAULT_ORIGIN = "https://oron-assistant-260929.bedelau59.chatgpt.site";
+const inspectionByTab = new Map();
+let relayTabId;
+const expiresAt = value => typeof value === "number" ? value : Date.parse(value);
+const inspectionKey = tabId => `oron-inspection-${tabId}`;
+const pausedKey = tabId => `oron-paused-${tabId}`;
+const networkRuleId = tabId => tabId + 1;
+const guardedResourceTypes = ["main_frame", "sub_frame", "stylesheet", "script", "image", "font", "object", "xmlhttprequest", "ping", "csp_report", "media", "websocket", "webtransport", "webbundle", "other"];
+
+const originFor = async () => {
+  const { siteOrigin } = await chrome.storage.local.get("siteOrigin");
+  if (siteOrigin) return new URL(siteOrigin).origin;
+  const host = chrome.runtime.getManifest().host_permissions?.[0];
+  return host ? new URL(host.replace(/\/$/, "").replace(/\/\*$/, "")).origin : DEFAULT_ORIGIN;
+};
+const deviceId = async () => {
+  const value = (await chrome.storage.local.get("deviceId")).deviceId;
+  if (value) return value;
+  const generated = crypto.randomUUID();
+  await chrome.storage.local.set({ deviceId: generated });
+  return generated;
+};
+const auth = async () => {
+  const values = await chrome.storage.local.get(["deviceId", "deviceToken"]);
+  if (!values.deviceId || !values.deviceToken) throw Error("Pair this browser companion first.");
+  return { Authorization: `Bearer ${values.deviceToken}`, "X-Oron-Device": values.deviceId };
+};
+const waitForTab = tabId => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => { chrome.tabs.onUpdated.removeListener(listener); reject(Error("Timed out opening the Oron relay tab.")); }, 15_000);
+  const listener = (id, info) => { if (id === tabId && info.status === "complete") { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(listener); resolve(); } };
+  chrome.tabs.onUpdated.addListener(listener);
+});
+const relayTab = async origin => {
+  if (relayTabId) {
+    try {
+      const tab = await chrome.tabs.get(relayTabId);
+      if (tab.url && new URL(tab.url).origin === origin && new URL(tab.url).pathname === "/browser") return tab;
+    } catch { relayTabId = undefined; }
+  }
+  const tabs = await chrome.tabs.query({ url: `${origin}/*` });
+  const existing = tabs.find(tab => tab.url && new URL(tab.url).pathname === "/browser");
+  if (existing?.id) { relayTabId = existing.id; return existing; }
+  const tab = await chrome.tabs.create({ url: `${origin}/browser`, active: false });
+  if (!tab.id) throw Error("Unable to open the Oron relay tab.");
+  await waitForTab(tab.id);
+  relayTabId = tab.id;
+  return tab;
+};
+
+// This runs in the paired site's main world so its existing same-origin SSO session
+// accompanies each request. The extension itself has no broad cross-origin access.
+const siteFetch = async (path, { method = "GET", body, headers = {} } = {}) => {
+  const origin = await originFor();
+  const tab = await relayTab(origin);
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id }, world: "MAIN",
+    func: async ({ url, requestMethod, requestBody, requestHeaders }) => {
+      const response = await fetch(url, { method: requestMethod, credentials: "include", headers: requestHeaders, body: requestBody ? JSON.stringify(requestBody) : undefined });
+      const text = await response.text(); let json;
+      try { json = text ? JSON.parse(text) : {}; } catch { json = { detail: text }; }
+      return { ok: response.ok, status: response.status, json };
+    },
+    args: [{ url: new URL(path, origin).href, requestMethod: method, requestBody: body, requestHeaders: { ...(body ? { "content-type": "application/json" } : {}), ...headers } }],
+  });
+  if (!result?.ok) throw Error(result?.json?.error || result?.json?.detail || `Oron request failed (${result?.status ?? "network"}).`);
+  return result.json;
+};
+const deviceFetch = async (path, options = {}) => siteFetch(path, { ...options, headers: { ...(await auth()), ...options.headers } });
+const persistInspection = async (tabId, record) => chrome.storage.session.set({ [inspectionKey(tabId)]: { snapshot: record.snapshot, schemaHash: record.schemaHash, inspectionId: record.inspectionId } });
+const recordFor = async tabId => {
+  const inMemory = inspectionByTab.get(tabId);
+  if (inMemory) return inMemory;
+  const stored = (await chrome.storage.session.get(inspectionKey(tabId)))[inspectionKey(tabId)];
+  if (!stored) return undefined;
+  const snapshot = normalizeSnapshot(stored.snapshot);
+  if (snapshot.tabId !== tabId || typeof stored.schemaHash !== "string" || typeof stored.inspectionId !== "string") return undefined;
+  const record = { snapshot, schemaHash: stored.schemaHash, inspectionId: stored.inspectionId };
+  inspectionByTab.set(tabId, record);
+  return record;
+};
+const pausedState = async tabId => (await chrome.storage.session.get(pausedKey(tabId)))[pausedKey(tabId)];
+
+const captureDocument = () => {
+  const allowedInputTypes = new Set(["text", "email", "tel", "date"]);
+  const sensitive = /(?:pass(?:word|code)?|credential|otp|one[ _-]?time|auth(?:entication|orization)?|cvc|cvv|card|cc-|payment|security.?code)/i;
+  const visible = element => { const style = getComputedStyle(element), rect = element.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0; };
+  const eligible = element => {
+    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || !visible(element) || element.disabled || element.readOnly) return false;
+    const description = `${element.name} ${element.id} ${element.autocomplete} ${element.getAttribute("aria-label") || ""}`;
+    if (sensitive.test(description) || element.autocomplete === "one-time-code") return false;
+    return !(element instanceof HTMLInputElement) || allowedInputTypes.has(element.type) || element.type === "checkbox";
+  };
+  const all = [...document.querySelectorAll("input, textarea, select")].filter(eligible);
+  const form = all.map(element => element.closest("form")).find(Boolean);
+  if (!(form instanceof HTMLFormElement)) throw Error("No supported visible form was found in this tab.");
+  const nonce = crypto.randomUUID().slice(0, 12);
+  if (!form.dataset.oronFormId) form.dataset.oronFormId = `oron-form-${nonce}`;
+  const fields = all.filter(element => element.closest("form") === form).map((element, index) => {
+    if (!element.dataset.oronFieldId) element.dataset.oronFieldId = `oron-field-${nonce}-${index}`;
+    const label = element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.name || element.id || "Field";
+    const type = element instanceof HTMLTextAreaElement ? "textarea" : element instanceof HTMLSelectElement ? "select" : element.type;
+    return { id: element.dataset.oronFieldId, name: element.name || "", label, type, autocomplete: element.autocomplete || "", disabled: false, readOnly: false, visible: true, ...(element instanceof HTMLSelectElement ? { options: [...element.options].map(option => ({ value: option.value, label: option.text })) } : {}) };
+  });
+  if (!fields.length) throw Error("The form has no supported fields to inspect.");
+  return { url: location.href, navigationId: `${location.href}#${performance.timeOrigin}`, form: { id: form.dataset.oronFormId, action: form.action, method: (form.method || "get").toLowerCase() }, fields };
+};
+const installSubmitGuard = () => {
+  if (window.__oronSubmitGuard) return true;
+  const originalSubmit = HTMLFormElement.prototype.submit, originalRequestSubmit = HTMLFormElement.prototype.requestSubmit;
+  const guard = { allow: false, originalSubmit, originalRequestSubmit };
+  document.addEventListener("submit", event => { if (!guard.allow) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
+  HTMLFormElement.prototype.submit = function () { if (guard.allow) return guard.originalSubmit.call(this); };
+  HTMLFormElement.prototype.requestSubmit = function (submitter) { if (guard.allow) return guard.originalRequestSubmit.call(this, submitter); };
+  window.__oronSubmitGuard = guard;
+  return true;
+};
+const fillDocument = ({ grant, expectedSnapshot }) => {
+ try {
+  const supportedInputTypes = new Set(["text", "email", "tel", "date"]);
+  const sensitive = /(?:pass(?:word|code)?|credential|otp|one[ _-]?time|auth(?:entication|orization)?|cvc|cvv|card|cc-|payment|security.?code)/i;
+  const visible = element => { const style = getComputedStyle(element), rect = element.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0; };
+  const eligible = element => {
+    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || !visible(element) || element.disabled || element.readOnly) return false;
+    const description = `${element.name} ${element.id} ${element.autocomplete} ${element.getAttribute("aria-label") || ""}`;
+    if (sensitive.test(description) || element.autocomplete === "one-time-code") return false;
+    return !(element instanceof HTMLInputElement) || supportedInputTypes.has(element.type) || element.type === "checkbox";
+  };
+  const descriptor = element => {
+    const label = element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.name || element.id || "Field";
+    const type = element instanceof HTMLTextAreaElement ? "textarea" : element instanceof HTMLSelectElement ? "select" : element.type;
+    return { id: element.dataset.oronFieldId || "", name: element.name || "", label, type, autocomplete: element.autocomplete || "", disabled: element.disabled, readOnly: element instanceof HTMLSelectElement ? false : element.readOnly, visible: visible(element), options: element instanceof HTMLSelectElement ? [...element.options].map(option => ({ value: option.value, label: option.text })) : [] };
+  };
+  const form = document.querySelector(`form[data-oron-form-id="${CSS.escape(expectedSnapshot.form.id)}"]`);
+  if (!(form instanceof HTMLFormElement)) throw Error("The inspected form is no longer present.");
+  if (location.href !== grant.binding.url || `${location.href}#${performance.timeOrigin}` !== grant.binding.navigationId || form.action !== expectedSnapshot.form.action || (form.method || "get").toLowerCase() !== expectedSnapshot.form.method) throw Error("The tab navigated or form changed after approval.");
+  const live = [...form.querySelectorAll("input, textarea, select")].filter(eligible).map(descriptor);
+  const sameDescriptor = (left, right) => ["id", "name", "label", "type", "autocomplete", "disabled", "readOnly", "visible"].every(key => left[key] === right[key]) && left.options.length === right.options.length && left.options.every((option, index) => option.value === right.options[index].value && option.label === right.options[index].label);
+  if (live.length !== expectedSnapshot.fields.length || live.some((field, index) => !sameDescriptor(field, expectedSnapshot.fields[index]))) throw Error("The live form schema changed after inspection.");
+  for (const expected of expectedSnapshot.fields) {
+    const matches = [...document.querySelectorAll(`[data-oron-field-id="${CSS.escape(expected.id)}"]`)];
+    if (matches.length !== 1 || matches[0].closest("form") !== form || !eligible(matches[0])) throw Error("An approved field moved or became unsafe after inspection.");
+  }
+  const changed = [];
+  for (const field of grant.fields) {
+    const element = document.querySelector(`[data-oron-field-id="${CSS.escape(field.id)}"]`);
+    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || element.closest("form") !== form || !eligible(element)) throw Error(`Approved field ${field.id} is no longer writable.`);
+    if (element instanceof HTMLInputElement && element.type === "checkbox") Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked").set.call(element, field.value === "true");
+    else {
+      const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, field.value);
+    }
+    element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: field.value }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+    const value = element instanceof HTMLInputElement && element.type === "checkbox" ? String(element.checked) : element.value;
+    if (value !== field.value) throw Error(`The page did not accept the approved value for ${field.id}.`);
+    changed.push({ id: field.id, value });
+  }
+  return { changed };
+ } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+};
+const execute = async (tabId, func, args = [], world) => {
+  const output = await chrome.scripting.executeScript({ target: { tabId }, func, args, ...(world ? { world } : {}) });
+  if (!output[0] || !("result" in output[0])) throw Error("The page script did not return a result.");
+  return output[0].result;
+};
+const verifyLiveRecord = async (tabId, record) => {
+  const raw = await execute(tabId, captureDocument);
+  const snapshot = normalizeSnapshot({ ...raw, tabId });
+  if (await schemaHash(snapshot) !== record.schemaHash || snapshot.navigationId !== record.snapshot.navigationId || snapshot.form.id !== record.snapshot.form.id) throw Error("The live form schema changed after inspection. Inspect and review it again.");
+  return snapshot;
+};
+const installNetworkGuard = async (tabId, grantId) => {
+  const id = networkRuleId(tabId);
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [id],
+    addRules: [{ id, priority: 1, action: { type: "block" }, condition: { tabIds: [tabId], resourceTypes: guardedResourceTypes } }],
+  });
+  await chrome.storage.session.set({ [pausedKey(tabId)]: { grantId, tabId } });
+};
+const removeNetworkGuard = async tabId => {
+  try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [networkRuleId(tabId)] }); }
+  finally { await chrome.storage.session.remove(pausedKey(tabId)); }
+};
+const receipt = async (grantId, status, hash, detail) => { try { await deviceFetch("/api/browser/device/receipt", { method: "POST", body: { grantId, status, fieldHash: hash, ...(detail ? { detail } : {}) } }); } catch (error) { console.warn("Oron receipt delivery failed", error); } };
+const bindingFor = record => ({ url: record.snapshot.url, tabId: record.snapshot.tabId, navigationId: record.snapshot.navigationId, schemaHash: record.schemaHash });
+
+const inspect = async tabId => {
+  const raw = await execute(tabId, captureDocument);
+  const snapshot = normalizeSnapshot({ ...raw, tabId });
+  const response = await deviceFetch("/api/browser/device/inspect", { method: "POST", body: { snapshot } });
+  const localHash = await schemaHash(snapshot);
+  if (response.schemaHash !== localHash) throw Error("The inspection schema hash does not match this document.");
+  const record = { snapshot, schemaHash: localHash, inspectionId: response.id };
+  inspectionByTab.set(tabId, record);
+  await persistInspection(tabId, record);
+  return { inspectionId: response.id, schemaHash: localHash, fields: snapshot.fields.length, tabId, recovering: Boolean(await pausedState(tabId)) };
+};
+const grants = async tabId => {
+  const record = await recordFor(tabId); if (!record) throw Error("Inspect this tab before checking approvals.");
+  const response = await deviceFetch("/api/browser/device/status");
+  return (response.grants || []).filter(grant => grant.status === "approved" && grant.binding?.url === record.snapshot.url && grant.binding?.tabId === tabId && grant.binding?.navigationId === record.snapshot.navigationId && grant.schemaHash === record.schemaHash && expiresAt(grant.expiresAt) > Date.now());
+};
+const runGrant = async (tabId, grantId) => {
+  const record = await recordFor(tabId); if (!record || !grantId) throw Error("Inspect this tab and select an approved grant first.");
+  await verifyLiveRecord(tabId, record);
+  const grant = await deviceFetch("/api/browser/device/claim", { method: "POST", body: { grantId, binding: bindingFor(record) } });
+  if (!Array.isArray(grant?.fields) || !grant.fields.length) throw Error("The claimed grant did not include reviewed fields.");
+  const hash = await fieldHash(grant.fields);
+  if (!grant || (grant.operation !== "browser.form.fill" && grant.operation !== "browser.form.submit_owned") || grant.schemaHash !== record.schemaHash || grant.fieldHash !== hash || grant.binding?.url !== record.snapshot.url || grant.binding?.tabId !== tabId || grant.binding?.navigationId !== record.snapshot.navigationId || grant.binding?.schemaHash !== record.schemaHash || expiresAt(grant.expiresAt) <= Date.now()) throw Error("The claimed grant is not bound to this exact inspection.");
+  const allowed = new Set(record.snapshot.fields.map(field => field.id));
+  if (!grant.fields.length || grant.fields.some(field => !allowed.has(field.id))) throw Error("The claimed grant contains fields outside this inspection.");
+  try {
+    await verifyLiveRecord(tabId, record);
+    await installNetworkGuard(tabId, grant.id);
+    await execute(tabId, installSubmitGuard, [], "MAIN");
+    const readback = await execute(tabId, fillDocument, [{ grant: { ...grant, binding: { ...grant.binding, formId: record.snapshot.form.id } }, expectedSnapshot: record.snapshot }]);
+    if (!readback || readback.error) throw Error(readback?.error || "The page did not return a readable fill result.");
+    if (!Array.isArray(readback.changed)) throw Error("The page did not return a readable fill result.");
+    if (await fieldHash(readback.changed) !== hash) throw Error("Read-back values differ from the approved grant.");
+    inspectionByTab.set(tabId, { ...record, grant, fieldHash: hash, filled: true });
+    await receipt(grant.id, "filled", hash);
+    return { operation: grant.operation, fields: readback.changed.length };
+  } catch (error) { await receipt(grant.id, "failed", hash, error instanceof Error ? error.message : String(error)); throw error; }
+};
+
+const submitOwnedFixture = async tabId => {
+  const record = await recordFor(tabId), grant = record?.grant, origin = await originFor();
+  if (!record?.grant && await pausedState(tabId)) throw Error("A prior claimed action remains paused after a companion restart. Reinspect it and obtain a fresh owner approval; it will not auto-submit.");
+  if (!record?.filled || grant?.operation !== "browser.form.submit_owned" || new URL(record.snapshot.url).origin !== origin || new URL(record.snapshot.url).pathname !== "/browser-fixture" || !grant.receiptNonce) throw Error("Only an explicitly approved owned fixture submission can be released.");
+  // A navigation after requestSubmit has no reliable browser acknowledgement. The server
+  // consumes this unknown device receipt and the owned fixture creates its own durable receipt.
+  await receipt(grant.id, "unknown", record.fieldHash, "Owned fixture submission released; navigation outcome is unknown.");
+  await removeNetworkGuard(tabId);
+  await execute(tabId, ({ grantId, receiptNonce }) => {
+    const guard = window.__oronSubmitGuard, form = document.querySelector("form[data-oron-form-id]");
+    if (!guard || !(form instanceof HTMLFormElement)) throw Error("The guarded form is no longer available.");
+    for (const [name, value] of [["grantId", grantId], ["receiptNonce", receiptNonce]]) {
+      let input = form.querySelector(`input[name="${CSS.escape(name)}"]`);
+      if (!(input instanceof HTMLInputElement)) { input = document.createElement("input"); input.type = "hidden"; input.name = name; form.append(input); }
+      input.value = value;
+    }
+    guard.allow = true;
+    try { guard.originalRequestSubmit.call(form); } finally { guard.allow = false; }
+  }, [{ grantId: grant.id, receiptNonce: grant.receiptNonce }], "MAIN");
+  return { submitted: true };
+};
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  if (relayTabId === tabId) relayTabId = undefined;
+  void removeNetworkGuard(tabId);
+  void chrome.storage.session.remove(inspectionKey(tabId));
+  inspectionByTab.delete(tabId);
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  (async () => {
+    if (message.type === "status") {
+      const id = await deviceId(), values = await chrome.storage.local.get("deviceToken");
+      sendResponse({ deviceId: id, extensionId: chrome.runtime.id, paired: Boolean(values.deviceToken), origin: await originFor() });
+      return;
+    }
+    if (message.type === "pair") {
+      const id = await deviceId();
+      const response = await siteFetch("/api/browser/device/connect", { method: "POST", body: { code: message.code, deviceId: id, extensionId: chrome.runtime.id } });
+      if (!response.token || response.deviceId !== id) throw Error("The pairing response did not bind this device.");
+      await chrome.storage.local.set({ deviceToken: response.token }); sendResponse({ paired: true }); return;
+    }
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (message.type === "inspect") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await inspect(active.id)); return; }
+    const tabId = Number.isSafeInteger(message.tabId) ? message.tabId : active?.id;
+    if (!tabId) throw Error("No inspected tab is available.");
+    if (message.type === "grants") { sendResponse({ grants: await grants(tabId) }); return; }
+    if (message.type === "apply") { sendResponse(await runGrant(tabId, message.grantId)); return; }
+    if (message.type === "submit-owned") { sendResponse(await submitOwnedFixture(tabId)); return; }
+    throw Error("Unknown companion action.");
+  })().catch(error => sendResponse({ error: error instanceof Error ? error.message : String(error) }));
+  return true;
+});

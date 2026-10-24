@@ -180,9 +180,9 @@ test('in-flight cancellation: cancelChildrenOf during the provider call wins; th
 test('typed join: parent/step mismatch, a superseded fence after completion (stale replay) and malformed stored evidence are unjoinable; duplicate/malformed citations are dropped',async t=>{
  const f=fixture(t);
  const child=await research.createResearchChild('owner',{...f.base,publicQuery:'Atlas launch coverage'});
- const messy=async()=>[{title:'A',url:'https://example.com/a',content:'first'},{title:'A again',url:'https://example.com/a#frag',content:'dup'},{title:'bad',url:'not a url',content:'x'},{title:'creds',url:'https://user:pw@example.com/b',content:'x'},{title:'empty',url:'https://example.com/empty',content:'   '},{title:'B',url:'https://example.com/b',content:'second',retrievedAt:NOW-5,binding:'excerpt' as const}];
+ const messy=async()=>[{title:'A',url:'https://example.com/a',content:'first'},{title:'A again',url:'https://example.com/a#frag',content:'dup'},{title:'bad',url:'not a url',content:'x'},{title:'creds',url:'https://user:pw@example.com/b',content:'x'},{title:'empty',url:'https://example.com/empty',content:'   '},{title:'B',url:'https://example.com/b',content:'second',retrievedAt:NOW-5,binding:'model_claim_context' as const}];
  const done=await research.runResearchChild('owner',child.id,messy,f.probe,{now:NOW+10});
- assert.deepEqual(done.evidence.map(item=>[item.url,item.binding]),[['https://example.com/a','aggregate'],['https://example.com/b','excerpt']]);
+ assert.deepEqual(done.evidence.map(item=>[item.url,item.binding]),[['https://example.com/a','limited_summary'],['https://example.com/b','model_claim_context']]);
  assert.equal(done.evidence[1].fetchedAt,NOW-5,'citation-specific retrieval time is retained');
  assert.equal((await research.joinResearchChild('owner',child.id,f.probe,{parentRunId:'wfrun-other',stepId:'research-1'})).status,'unavailable','parent mismatch');
  assert.equal((await research.joinResearchChild('owner',child.id,f.probe,{parentRunId:'wfrun-parent',stepId:'research-2'})).status,'unavailable','step mismatch');

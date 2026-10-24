@@ -1,5 +1,16 @@
 # Batch status — integration reliability (Devin, isolated branch)
 
+> **Current resume note — 2026-10-24.** The historical Devin checkpoint below
+> is retained as provenance, but it is no longer an active stop/blocked state.
+> Local work now lives on `codex/oron-integration-completion-20261024` in
+> `/Users/bedelau/Desktop/Oron-integration-reliability-20261024`. C-21 is
+> fixture-complete (8/8, one eight-child `ask()` parent, four independently
+> approved/read-back actions, exact WhatsApp/Telegram delivery, browser grants
+> and owned POST, plus vault PUT/GET). Vault has 12 focused regressions and
+> durability has 9. The remaining checkpoint is final aggregate verification,
+> reviewed commits/publish alignment and post-publish read-only live checks;
+> see `FINAL-EVIDENCE.md` and `MATRIX-RESULTS.json`.
+
 Branch: `codex/integration-reliability-20261024` (isolated Cloud clone; the owner's shared checkout is untouched). Start: `b61c6d0`.
 
 ## Batch 0 — baseline (complete)
@@ -118,3 +129,7 @@ Commands/counts: `npm run test:backend` → 1308 tests, 1308 pass, 0 fail (log o
 3. **Recovery (documented, conservative)** — a `running` child is never re-dispatched by any worker; it is cancelled by a fence change or expires at its deadline. A resumed run claims a new fence, so the step gets a fresh child identity (exactly one provider call) — this is the recovery contract, not a tested same-child retry. `P3-3` E2E (crash after claim → fresh child under new fence, stale child `expired` without re-dispatch; legacy run without `requestText` refused: step failed, no child row, no call). `requestText` follows the existing forget path: forgetting a memory recalled by the run purges the run and (new) its `workflow-child` rows; the owner's own chat message is retained by design (`P3-3 forget path`).
 
 Commands/counts: `npm run test:backend` → 1316 tests, 1316 pass, 0 fail (log oron-work/logs/p3-backend.log, sha256 prefix e8c3e2a5d37213ab); `npx tsc --noEmit` → 18 errors, all pre-existing (tests/calendar-booking-agent 8, tests/turn-router 10); `npx eslint` on lib/oron/web-research.ts, workflow-chat.ts, research-subtask.ts, forget.ts and the three research/web tests → 0 problems. Focused: tests/web-research.test.ts 2/2, tests/research-subtask.test.ts 12/12, tests/research-subtask-workflow.test.ts 8/8; workflow-chat + runtime-workflows + forget-records + forget-races + task-evaluation-workflows 100/100.
+
+## Final fixture gate —25 October 2026
+
+1420/1420 backend, 35/35 evaluations,46/46 browser/bridges. Calendar/integration/combined finite rows are accepted with explicit entrypoint/joined/contract proof types in MATRIX-RESULTS.json. Exact source publication and post-publish reads remain the release gate.
