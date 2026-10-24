@@ -5,6 +5,7 @@ import type {GoogleConnectionGuard} from './conversations';
 import {contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFence} from './turn-guard.ts';
 import {autoMemorySnapshots,filterEligibleAutoMemories} from './auto-memory.ts';
 import {evidenceAnchorScopeSql} from './evidence-anchor-sql.ts';
+import {isCalendarEventColorId} from './calendar-colors.ts';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
 /** Durable, content-free evidence refs persisted on a draft (no raw source snapshot). */
@@ -37,20 +38,23 @@ export function normalizeAction(value:unknown):ActionPayload{
   return {kind:'email',to,subject,body};
  }
  if(x.kind==='calendar'){
-  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay']);const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title,'an event title',200),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),location=text(x.location??'','a location',500,true);
+  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay','colorId']);
+  if(x.colorId!==undefined&&x.colorId!==null&&x.colorId!==''&&!isCalendarEventColorId(x.colorId))throw new ActionError(400,'Choose a supported Google Calendar event colour.');
+  const color=isCalendarEventColorId(x.colorId)?{colorId:x.colorId}:{};
+  const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title,'an event title',200),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),location=text(x.location??'','a location',500,true);
   if(x.allDay===true){
    const validDate=(value:string)=>{if(!/^\d{4}-\d\d-\d\d$/.test(value))return false;const parsed=new Date(`${value}T00:00:00.000Z`);return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;};
    if(!validDate(start)||!validDate(end)||end<=start||(Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))>31*86400000)throw new ActionError(400,'Use valid all-day dates with an exclusive end date after the start, within 31 days.');
    if(typeof x.timeZone!=='string'||!x.timeZone.trim())throw new ActionError(400,'Choose a valid IANA time zone.');
    try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
    if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-   return {kind:'calendar',calendarId,title,start,end,timeZone,description,location,allDay:true};
+   return {kind:'calendar',calendarId,title,start,end,timeZone,description,location,allDay:true,...color};
   }
   const explicit=/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
   if(!explicit.test(start)||!explicit.test(end)||!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end))||Date.parse(end)<=Date.parse(start)||Date.parse(end)-Date.parse(start)>31*86400000)throw new ActionError(400,'Use an end after the start, explicit UTC offsets, and a duration under 31 days.');
   try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
   if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location};
+  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location,...color};
  }
  if(x.kind==='calendar-update'){
   only(x,['kind','calendarId','eventId','title','timeZone','start','end','location','previous']);

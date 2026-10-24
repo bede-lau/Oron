@@ -242,19 +242,24 @@ function gmailPayloadMatches(action: EmailAction, sender: string, message: Json)
     && normalizeNewlines(gmailPlainText(message.payload) ?? "") === normalizeNewlines(action.body);
 }
 
+/** A requested event colour must read back exactly; an uncoloured draft keeps the calendar default. */
+function calendarColorMatches(event: Json, action: CalendarAction): boolean {
+  return !action.colorId || event.colorId === action.colorId;
+}
+
 async function calendar(action: CalendarAction, token: string, executionId: string): Promise<ActionProviderReceipt> {
   const id = `a${(await digest(executionId)).slice(0, 40)}`;
   const calendarId = encodeURIComponent(action.calendarId);
   const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events`);
   const allDay=action.allDay===true;
-  const inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title, description: action.description || undefined, location: action.location || undefined, start: allDay?{date:action.start}:{ dateTime: action.start, timeZone: action.timeZone }, end: allDay?{date:action.end}:{ dateTime: action.end, timeZone: action.timeZone } }) }, true);
+  const inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title, description: action.description || undefined, location: action.location || undefined, colorId: action.colorId || undefined, start: allDay?{date:action.start}:{ dateTime: action.start, timeZone: action.timeZone }, end: allDay?{date:action.end}:{ dateTime: action.end, timeZone: action.timeZone } }) }, true);
   const eventId = typeof inserted.id === "string" ? inserted.id : id;
   if (eventId !== id || !/^[a-v0-9]{5,1024}$/.test(eventId)) throw new ActionProviderError(502, "unknown", "Calendar returned an event identifier that could not be verified.");
   const get = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`);
   const event = await uncertainReadback(request("calendar", get, token), "Calendar may have created the event, but its details could not be confirmed.");
   const eventStart=object(event.start),eventEnd=object(event.end);
   const timeMatches=allDay?eventStart.date===action.start&&eventEnd.date===action.end:Date.parse(String(eventStart.dateTime))===Date.parse(action.start)&&eventStart.timeZone===action.timeZone&&Date.parse(String(eventEnd.dateTime))===Date.parse(action.end)&&eventEnd.timeZone===action.timeZone;
-  if (event.id !== id || event.summary !== action.title || !timeMatches || String(event.description ?? "") !== action.description || String(event.location ?? "") !== action.location) throw new ActionProviderError(502, "unknown", "Calendar created an event, but its details could not be verified.");
+  if (event.id !== id || event.summary !== action.title || !timeMatches || String(event.description ?? "") !== action.description || String(event.location ?? "") !== action.location || !calendarColorMatches(event, action)) throw new ActionProviderError(502, "unknown", "Calendar created an event, but its details could not be verified.");
   return receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event created and verified.");
 }
 
@@ -399,7 +404,7 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
     try {
       const event = await request("calendar", url, token);
       const start=object(event.start),end=object(event.end),timeMatches=action.allDay===true?start.date===action.start&&end.date===action.end:Date.parse(String(start.dateTime))===Date.parse(action.start)&&start.timeZone===action.timeZone&&Date.parse(String(end.dateTime))===Date.parse(action.end)&&end.timeZone===action.timeZone;
-      return event.id === id && event.summary === action.title && timeMatches && String(event.description ?? "") === action.description && String(event.location ?? "") === action.location ? receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event found and verified.") : null;
+      return event.id === id && event.summary === action.title && timeMatches && String(event.description ?? "") === action.description && String(event.location ?? "") === action.location && calendarColorMatches(event, action) ? receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event found and verified.") : null;
     } catch (error) { if (error instanceof ActionProviderError && error.status === 404) return null; throw error; }
   }
   if (action.kind === "calendar-update") {

@@ -8,6 +8,7 @@ import {ownerActions} from './actions';
 import {actionHash} from './actions-store';
 import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
+import {calendarColorLabel} from './calendar-colors';
 export class TelegramDeliveryError extends HttpError {uncertain:boolean;constructor(uncertain:boolean){super(502,'Telegram could not complete delivery.');this.uncertain=uncertain;}}
 class TelegramRequestError extends HttpError {telegramStatus:number;constructor(telegramStatus:number){super(502,'Telegram could not complete that request. Check the bot token and connection.');this.telegramStatus=telegramStatus;}}
 type NetworkErrorDetails={name?:unknown;code?:unknown;message?:unknown;cause?:unknown};
@@ -177,11 +178,12 @@ function calendarInterval(start:string,end:string,timeZone:string,allDay=false){
 /** Concise, human-readable review text for calendar drafts; provider identifiers stay internal. */
 export function renderTelegramCalendarReview(payload:Extract<ActionPayload,{kind:'calendar'|'calendar-update'}>){
  if(payload.kind==='calendar-update')return `Here’s the calendar update:\n\n“${payload.title}”\nWas: ${calendarInterval(payload.previous.start,payload.previous.end,payload.timeZone)}\nNow: ${calendarInterval(payload.start,payload.end,payload.timeZone)}${payload.previous.location!==payload.location?`\nLocation: ${payload.location||'none'}`:''}`;
- return `Here’s the calendar draft:\n\n“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${payload.description?`\nNote: ${payload.description}`:''}`;
+ return `Here’s the calendar draft:\n\n“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.description?`\nNote: ${payload.description}`:''}`;
 }
+function calendarColorLine(payload:Extract<ActionPayload,{kind:'calendar'}>){const label=calendarColorLabel(payload.colorId);return label?`\nColour: ${label}`:'';}
 function renderActionPayload(payload:ActionPayload){
  if(payload.kind==='email')return `To: ${payload.to}\nSubject: ${payload.subject}\n\nMessage:\n${payload.body}`;
- if(payload.kind==='calendar')return `“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${payload.description?`\nNote: ${payload.description}`:''}`;
+ if(payload.kind==='calendar')return `“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.description?`\nNote: ${payload.description}`:''}`;
  if(payload.kind==='calendar-update')return `“${payload.title}”\nWas: ${calendarInterval(payload.previous.start,payload.previous.end,payload.timeZone)}\nNow: ${calendarInterval(payload.start,payload.end,payload.timeZone)}${payload.previous.location!==payload.location?`\nLocation: ${payload.location||'none'}`:''}`;
  if(payload.kind==='task')return `Task: ${payload.title}\nGoogle Tasks list ID: ${payload.taskListId}\nDue: ${payload.due||'No due date'}${payload.notes?`\n\nNotes:\n${payload.notes}`:''}`;
  return `Notion page ID: ${payload.pageId}\n\nText to append:\n${payload.text}`;

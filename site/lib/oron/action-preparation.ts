@@ -127,7 +127,7 @@ export function parseRestaurantSearchTerm(clause:string):string|null{
  return phrase?phrase.slice(0,80):null;
 }
 
-function parseExplicitCalendarDate(message:string,now:string):string|null{
+export function parseExplicitCalendarDate(message:string,now:string):string|null{
  const today=localDateTime(Date.parse(now),'Europe/London').date;
  if(!today)return null;
  const weekdayNames=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
