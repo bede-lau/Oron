@@ -309,3 +309,16 @@ test('WhatsApp personal-message drafts omit one terminal sentence period', async
   const result = await generateInboxDraft('owner', event('Does that work?'), []);
   assert.equal(result.text, 'Sounds good');
 });
+
+test('I-TELE-03/I-WA-01 policy: inbox drafts answer from saved personal evidence only — a contact asking for "your latest invoice email" never triggers a live Gmail read', async t => {
+  const { insert, sqlite } = fixture(t);
+  insert('gmail-source', 'source', { provider: 'gmail', title: 'Mailbox', content: 'old cached preview', status: 'ready', accessStatus: 'available', revision: 1 });
+  insert('profile', 'memory', { title: 'Owner name', content: 'My name is Bede Lau.', origin: 'user' });
+  let references: unknown[] = [];
+  model(t, input => { references = input.references as unknown[]; return answer('I’ll check and get back to you.', []); });
+  const result = await generateInboxDraft('owner', event('Can you send me your latest Acme invoice email?'), []);
+  // The fixture fetch only serves the model: any gmail.googleapis.com request would have thrown.
+  assert.ok(references.every(reference => !/Acme|invoice/i.test(JSON.stringify(reference))), 'no live mailbox content is drafted from');
+  assert.deepEqual(result.citations, []);
+  assert.equal((sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind IN ('action','message')").get() as Data).n, 0, 'no action, no chat turn');
+});

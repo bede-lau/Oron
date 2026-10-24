@@ -17,7 +17,7 @@
  "batches": {
   "0": "complete",
   "1": "complete (pending commit/push at this checkpoint)",
-  "2": "pending",
+  "2": "complete (registry + source-read activation; I-WEB-02 and I-FORM-GAP-01 move to Batch 3)",
   "3": "pending",
   "4": "pending"
  },
@@ -29,9 +29,11 @@
     "capability": "Typed high-confidence agenda read (isHighConfidenceCalendarRead) overrides/bypasses router; one owner-local Monday [00:00,next 00:00) Events read",
     "tests": [
      "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 Telegram …",
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 web …"
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 web …",
+     "site/tests/calendar-agenda-activation.test.ts: REVIEW-1 (8 labels)",
+     "site/tests/calendar-agenda-activation.test.ts: REVIEW-2 no router + pending create"
     ],
-    "evidence": "provider request timeMin=2026-10-26T00:00:00.000Z timeMax=2026-10-27T00:00:00.000Z singleEvents=true timeZone=Europe/London; Telegram sendMessage text; 0 action rows; 1 router call overridden",
+    "evidence": "Telegram handleUpdate + web ask: one Events read timeMin=2026-10-26T00:00:00.000Z timeMax=2026-10-27T00:00:00.000Z; 0 api.openai.com requests (router bypassed); 0 action rows; with a pending create prompt (8 non-read router labels + no router) the read is a paused detour and the prompt resumes",
     "notes": ""
    },
    {
@@ -132,13 +134,14 @@
    },
    {
     "id": "CAL-ACT-011",
-    "status": "partial",
-    "capability": "Owner zone is used; explicit alternate-zone phrases are not mapped (safe default: owner zone)",
+    "status": "pass",
+    "capability": "Owner zone by default; explicit city zone (\"my New York calendar\") resolves to a validated IANA zone; unknown city clarifies with zero reads; team/shared/our calendars clarify with zero reads",
     "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018"
+     "site/tests/calendar-agenda-activation.test.ts: REVIEW-4 team/shared/our calendars clarify…",
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018 the owner time zone bounds the day"
     ],
-    "evidence": "Sydney owner zone bounds asserted",
-    "notes": "Explicit \"my New York calendar\" mapping not implemented; falls back to owner zone and states window label"
+    "evidence": "America/New_York bounds 2026-10-26T04:00Z–2026-10-27T04:00Z; Atlantis → clarification; 0 reads for shared/team",
+    "notes": ""
    },
    {
     "id": "CAL-ACT-012",
@@ -208,7 +211,9 @@
     "status": "pass",
     "capability": "Read detour pauses pending write (also with no router)",
     "tests": [
-     "site/tests/calendar-routing-feedback.test.ts: a stale unrelated create prompt is paused by the read"
+     "site/tests/calendar-routing-feedback.test.ts: a stale unrelated create prompt is paused by the read",
+     "site/tests/calendar-agenda-activation.test.ts: REVIEW-1",
+     "site/tests/calendar-agenda-activation.test.ts: REVIEW-2"
     ],
     "evidence": "pausedIntent=true; resume keeps original request (Batch 1a causal fix: zeroModelReadDetour)",
     "notes": ""
@@ -365,13 +370,14 @@
    },
    {
     "id": "CAL-REF-004",
-    "status": "pass",
-    "capability": "Idempotent Telegram/web turn replay",
+    "status": "partial",
+    "capability": "Telegram duplicate update deduplicated (one read, one reply); web replay idempotency is the turn ledger (executeTurn) covered by conversation-turns tests, not re-driven here",
     "tests": [
-     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-002"
+     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-002",
+     "site/tests/conversation-turns.test.ts"
     ],
-    "evidence": "duplicate update → 1 read, 1 reply",
-    "notes": ""
+    "evidence": "Telegram: 1 provider read for a repeated update_id",
+    "notes": "No web-channel replay test through ask in this batch"
    },
    {
     "id": "CAL-CHAN-001",
@@ -426,7 +432,284 @@
     "notes": ""
    }
   ],
-  "I": [],
+  "I": [
+   {
+    "id": "I-GMAIL-01",
+    "status": "pass",
+    "capability": "Owner mailbox search reaches searchGmailHistory with the owner term under answer_with_context/reply_directly/malformed/5xx/network/no-router",
+    "tests": [
+     "site/tests/integration-lanes-activation.test.ts: I-GMAIL-01 (6 router modes)"
+    ],
+    "evidence": "gmail.googleapis.com /messages?q=…acme… + message GET; mail body present in synthesis input; 0 actions",
+    "notes": ""
+   },
+   {
+    "id": "I-GMAIL-02",
+    "status": "partial",
+    "capability": "Expired/401 token fails closed (HttpError reconnect), no saved answer, no fabricated mail",
+    "tests": [
+     "site/tests/integration-lanes-activation.test.ts: I-GMAIL-02",
+     "site/tests/gmail-history.test.ts"
+    ],
+    "evidence": "assert.rejects /revoked|reconnect/; 0 message rows; 0 actions",
+    "notes": "0/1/100/>100 pagination cap covered by existing gmail-history unit tests; not re-driven through ask"
+   },
+   {
+    "id": "I-GMAIL-03",
+    "status": "pass",
+    "capability": "Email draft → approve → execute/retry under registered action.email.send (owner_review)",
+    "tests": [
+     "site/tests/actions-store.test.ts",
+     "site/tests/action-providers.test.ts",
+     "site/tests/outbox.test.ts"
+    ],
+    "evidence": "executeProviderAction now asserts registered write operation before any provider call",
+    "notes": "existing coverage; registry gate added"
+   },
+   {
+    "id": "I-DRIVE-01",
+    "status": "pass",
+    "capability": "Named Drive file resolved live within selected scope; export read; 6 router modes",
+    "tests": [
+     "site/tests/integration-lanes-activation.test.ts: I-DRIVE-01 (6 router modes)",
+     "site/tests/live-drive.test.ts"
+    ],
+    "evidence": "drive/v3/files?q=fullText contains \"Q3 Plan\"… + /export; file text in synthesis input",
+    "notes": ""
+   },
+   {
+    "id": "I-DRIVE-02",
+    "status": "pass",
+    "capability": "0/403/partial/415 handled fail-closed",
+    "tests": [
+     "site/tests/live-drive.test.ts",
+     "site/tests/drive-source-read.test.ts"
+    ],
+    "evidence": "existing unit coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-NOTION-01",
+    "status": "pass",
+    "capability": "Saved shared page section read for \"from my Notion Roadmap what does Risks say\" under all router modes",
+    "tests": [
+     "site/tests/integration-lanes-activation.test.ts: I-NOTION-01 (6 router modes)",
+     "site/tests/notion-page-section.test.ts",
+     "site/tests/live-notion.test.ts"
+    ],
+    "evidence": "Roadmap document content + notion.so URL in synthesis input; 0 api.notion.com calls",
+    "notes": ""
+   },
+   {
+    "id": "I-NOTION-02",
+    "status": "pass",
+    "capability": "Notion append under registered action.notion.append with target inspection",
+    "tests": [
+     "site/tests/action-providers.test.ts",
+     "site/tests/actions-store.test.ts"
+    ],
+    "evidence": "existing coverage + registry gate",
+    "notes": ""
+   },
+   {
+    "id": "I-GITHUB-01",
+    "status": "pass",
+    "capability": "Selected-repo saved documents searched for \"auth issues in the selected repo\" under all router modes",
+    "tests": [
+     "site/tests/integration-lanes-activation.test.ts: I-GITHUB-01 (6 router modes)",
+     "site/tests/github.test.ts"
+    ],
+    "evidence": "issue document + exact issue URL in synthesis input; 0 api.github.com calls",
+    "notes": ""
+   },
+   {
+    "id": "I-GITHUB-02",
+    "status": "pass",
+    "capability": "Empty/invalid/revoked repo conditions",
+    "tests": [
+     "site/tests/github.test.ts"
+    ],
+    "evidence": "existing unit coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-GITHUB-03",
+    "status": "pass",
+    "capability": "Vault export/re-import via GithubVaultBridge with SHA checks",
+    "tests": [
+     "site/tests/vault-bridge.test.mjs"
+    ],
+    "evidence": "existing coverage; registered as vault.export",
+    "notes": ""
+   },
+   {
+    "id": "I-TASK-01",
+    "status": "pass",
+    "capability": "Task draft/approve under registered action.task.create",
+    "tests": [
+     "site/tests/action-providers.test.ts",
+     "site/tests/actions-store.test.ts"
+    ],
+    "evidence": "existing coverage + registry gate",
+    "notes": ""
+   },
+   {
+    "id": "I-TASK-02",
+    "status": "pass",
+    "capability": "No pretended task retrieval; scope failure blocks draft",
+    "tests": [
+     "site/tests/action-intent.test.ts",
+     "site/tests/action-providers.test.ts"
+    ],
+    "evidence": "existing coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-TELE-01",
+    "status": "pass",
+    "capability": "Telegram owner read variants, duplicate update ids, non-owner chat",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-001/002",
+     "site/tests/telegram-webhook.test.ts"
+    ],
+    "evidence": "1 read / 1 reply on duplicate; non-owner ignored",
+    "notes": ""
+   },
+   {
+    "id": "I-TELE-02",
+    "status": "pass",
+    "capability": "Approve/cancel/replay, bad callback, expiry",
+    "tests": [
+     "site/tests/approval-inspection.test.ts",
+     "site/tests/calendar-booking-agent.test.ts"
+    ],
+    "evidence": "one-tap-once; expired card dead; fresh challenge binds revision",
+    "notes": ""
+   },
+   {
+    "id": "I-TELE-03",
+    "status": "pass",
+    "capability": "Business inbox drafts from saved evidence only; explicit fresh Calendar is the only live read",
+    "tests": [
+     "site/tests/inbox-generation.test.ts: I-TELE-03/I-WA-01 policy",
+     "site/tests/inbox-generation.test.ts: fresh calendar reads only a bounded requested day",
+     "site/tests/inbox-telegram.test.ts"
+    ],
+    "evidence": "no gmail.googleapis.com call for \"latest invoice email\"; citations empty; no action/turn",
+    "notes": ""
+   },
+   {
+    "id": "I-WA-01",
+    "status": "pass",
+    "capability": "Paired WhatsApp private message → owner review → approved reply via bridge",
+    "tests": [
+     "site/tests/inbox-whatsapp-e2e.test.ts",
+     "site/tests/personal-inbox-bridge.test.mjs"
+    ],
+    "evidence": "existing e2e fixture coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-WA-02",
+    "status": "pass",
+    "capability": "Group/self/bot/stale/revoked rejected",
+    "tests": [
+     "site/tests/inbox-whatsapp-e2e.test.ts",
+     "site/tests/personal-inbox-connection.test.mjs"
+    ],
+    "evidence": "existing coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-WEB-01",
+    "status": "pass",
+    "capability": "Public query only reaches web module",
+    "tests": [
+     "site/tests/runtime-workflows.test.ts",
+     "site/tests/workflow-chat.test.ts"
+    ],
+    "evidence": "web.research slot validated (publicQueryProblem)",
+    "notes": ""
+   },
+   {
+    "id": "I-WEB-02",
+    "status": "pending",
+    "capability": "research.subtask child",
+    "tests": [],
+    "evidence": "",
+    "notes": "Batch 3"
+   },
+   {
+    "id": "I-CAPTURE-01",
+    "status": "pass",
+    "capability": "research-and-capture keeps citations; Notion append stays approval-gated",
+    "tests": [
+     "site/tests/runtime-workflows.test.ts",
+     "site/tests/task-evaluation-workflows.test.ts"
+    ],
+    "evidence": "existing coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-VAULT-01",
+    "status": "pass",
+    "capability": "Vault notes (provider note/origin vault) are a selectable provider: \"search my Second Brain vault for Atlas\" reads the note under all router modes incl. wrong provider",
+    "tests": [
+     "site/tests/integration-lanes-activation.test.ts: I-VAULT-01 (7 modes)",
+     "site/tests/vault-bridge.test.mjs"
+    ],
+    "evidence": "Atlas note content in synthesis input; 0 external calls",
+    "notes": ""
+   },
+   {
+    "id": "I-VAULT-02",
+    "status": "pass",
+    "capability": "Re-import conflict handling",
+    "tests": [
+     "site/tests/vault-bridge.test.mjs",
+     "site/tests/wiki.test.ts"
+    ],
+    "evidence": "existing coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-FORM-01",
+    "status": "pass",
+    "capability": "Provenance-labelled owner-editable form draft",
+    "tests": [
+     "site/tests/personal-agent-acceptance.test.ts: PA-08"
+    ],
+    "evidence": "existing coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-FORM-02",
+    "status": "pass",
+    "capability": "Internal pilot exact fields → approve → receipt → replay",
+    "tests": [
+     "site/tests/personal-agent-acceptance.test.ts: PA-08"
+    ],
+    "evidence": "existing coverage",
+    "notes": ""
+   },
+   {
+    "id": "I-FORM-GAP-01",
+    "status": "pending",
+    "capability": "MV3 content-script fill + owned fixture submit",
+    "tests": [],
+    "evidence": "",
+    "notes": "Batch 3"
+   }
+  ],
   "C": []
+ },
+ "registry": {
+  "file": "site/lib/oron/integration-operations.ts",
+  "enforcedBy": [
+   "site/lib/oron/workflow-runner.ts (module → operation, side-effect kind match)",
+   "site/lib/oron/action-providers.ts executeProviderAction (write operations, owner_review)",
+   "site/lib/oron/agent.ts (typed source-read and calendar-read decisions)"
+  ],
+  "test": "site/tests/integration-lanes-activation.test.ts: every provider workflow module and every action kind resolves to one registered integration operation"
  }
 }

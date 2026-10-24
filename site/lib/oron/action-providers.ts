@@ -1,4 +1,5 @@
 import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
+import {assertOperation, operationForAction} from './integration-operations';
 
 const TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 1_048_576;
@@ -353,6 +354,8 @@ function tokenFor(action: ActionPayload, credentials: { googleAccessToken?: stri
 }
 
 export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string): Promise<ActionProviderReceipt> {
+  // Every provider write runs under its registered owner-review operation; an unregistered kind cannot execute.
+  assertOperation(operationForAction(action.kind).id, { kind: 'write', approval: 'owner_review', executor: 'action.provider' });
   const { token } = tokenFor(action, credentials);
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
   if (action.kind === "email") return gmail(action, token, executionId);

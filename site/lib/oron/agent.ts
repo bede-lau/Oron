@@ -32,7 +32,9 @@ import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
 import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
 import {KIND_DEFAULTS,answerAvailability,calendarsLabel,clockLabel,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability,readCalendarBusy,shortDate} from './calendar-availability';
-import {isHighConfidenceCalendarRead,looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaRequest} from './calendar-agenda-intent';
+import {isHighConfidenceCalendarRead,looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaClarification,type CalendarAgendaRequest} from './calendar-agenda-intent';
+import {isHighConfidenceSourceRead} from './source-read-intent';
+import {operationFor,sourceProviderFor} from './integration-operations';
 import {readCalendarAgenda} from './calendar-agenda';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
@@ -102,6 +104,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   return result;
  };
  /** Deterministic verified answers get the same capture, fenced append and correction anchor as synthesized ones. */
+ let operationModel='deterministic';
+ // Set once dialogue state is known: a read-only detour answer is marked so the pending event resumes after it.
+ let pausedEventMarker:{v:1;eventTurnId:string|null}|null=null;
+ const withPausedEvent=(details:Data):Data=>pausedEventMarker&&!details.actionIntent&&!details.calendarTask&&!(Array.isArray(details.actionIds)&&details.actionIds.length)?{...details,pausedEvent:pausedEventMarker}:details;
  const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[];autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string})=>{
   const route={tier:'fast' as const,model:operationModel,web:false,reason:args.reason,maxOutputTokens:0,maxToolCalls:0,timeoutMs:args.timeoutMs??0,estimatedMaxCostUsd:0};
   const reply=withoutRenderedTerminalPeriod(args.reply),contextMessageRefs=args.contextMessageRefs||[],actionIds=args.actionIds||[],sourceIds=args.sourceRevisions.map(ref=>ref.id);
@@ -133,15 +139,101 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // explicit day or bounded range is served from Calendar even when the router
  // is unreachable, times out, or labels the turn with an unrelated tool.
  const deterministicCalendarRead=sourceIds===undefined&&attachments.length===0&&isHighConfidenceCalendarRead(message);
+ // Typed read-only agenda answer. Hoisted so a high-confidence owner agenda request is admitted BEFORE the router,
+ // action classifier, status/cancel and event-continuation gates; a pending event is marked paused, never absorbed.
+ const answerCalendarAgenda=async(calendarAgenda:CalendarAgendaRequest|null,calendarAgendaClarification:CalendarAgendaClarification|null,pausedEvent:{v:1;eventTurnId:string|null}|null)=>{
+  const lastAssistantTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
+ if(calendarAgendaClarification){
+   const reply=withoutRenderedTerminalPeriod({summary:calendarAgendaClarification.clarification,sections:[],sources:[],followUp:null});
+   const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_agenda_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
+   const completion={status:'needs_input' as const,checks:[{id:'calendar_events_read',status:'missing' as const,detail:'A specific date is needed before reading the calendar.'}],limitations:[calendarAgendaClarification.clarification]};
+   return await saveDeterministicAnswer({reply,completion,details:{...(pausedEvent?{pausedEvent}:{}),calendarAgenda:calendarAgendaClarification.pending},reason:route.reason,sourceRevisions:[],conflict:'This conversation changed. Reload it before continuing.'});
+  }
+
+  if(calendarAgenda){
+   reportStage(options.onStage,enteredStages,'gather_context');
+   const calendarSources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
+   const calendarIds=['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')];
+   let connectionGuard:GoogleConnectionGuard|undefined;
+   const read=await latency.measure('document_retrieval',()=>readCalendarAgenda(owner,calendarIds,calendarAgenda.date,calendarAgenda.timeZone,{onConnectionGuard:guard=>{connectionGuard=guard;},...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{})}));
+   const label=calendarAgenda.label;
+   const sourceDateUrl=calendarAgenda.endDate?`https://calendar.google.com/calendar/u/0/r/week/${calendarAgenda.date.replace(/-/g,'/')}`:`https://calendar.google.com/calendar/u/0/r/day/${calendarAgenda.date.replace(/-/g,'/')}`;
+   const asksEventTime=calendarAgenda.followUp&&/\b(?:what\s+time|when|start|starts|begin|begins|end|ends|finish|finishes)\b/i.test(message);
+   const timedEvents=read.status==='complete'&&asksEventTime?read.events.filter(event=>!event.allDay):[];
+   const eventsForReply=read.status==='complete'?(timedEvents.length?timedEvents:read.events):[];
+   const sources=read.status==='complete'?(eventsForReply.length?eventsForReply.slice(0,5).map(event=>({title:event.title,url:event.url})).filter((source,index,all)=>all.findIndex(item=>item.url===source.url)===index):[{title:`Google Calendar — ${label}`,url:sourceDateUrl}]):[];
+   let summary:string;
+   if(read.status==='unavailable'){
+    summary=read.reason==='Google Calendar is not connected'?'Google Calendar isn’t connected yet. Connect it in Settings and I’ll check.':/reconnect|revoked|expired|denied/i.test(read.reason)?'I can’t read Google Calendar yet. Reconnect it in Settings and I’ll try again.':'I couldn’t load your calendar just now. Try again in a bit.';
+   }else if(!read.events.length){
+    summary=`ok, nothing on your connected calendar for ${label}.`;
+   }else{
+    const clockRange=(start:number,end:number)=>{const first=clockLabel(start,calendarAgenda.timeZone),last=clockLabel(end,calendarAgenda.timeZone);const firstMeridiem=/\s(am|pm)$/i.exec(first)?.[1],lastMeridiem=/\s(am|pm)$/i.exec(last)?.[1];return `${firstMeridiem&&firstMeridiem===lastMeridiem?first.replace(/\s(am|pm)$/i,''):first}–${last}`;};
+    if(asksEventTime&&eventsForReply.length===1){
+     const event=eventsForReply[0];
+     const startOnly=/\b(?:what\s+time\s+does|when\s+does)\b.{0,60}\b(?:start|starts|begin|begins)\b/i.test(message);
+     summary=event.start!==null&&event.end!==null&&startOnly?`ok, ${event.title} starts at ${clockLabel(event.start,calendarAgenda.timeZone)}.`:`ok, ${event.title}${event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:event.allDay?' · all day':''}.`;
+    }else if(calendarAgenda.endDate){
+     // A bounded range is grouped by local day; all-day events sit on their own day. Display is capped, never inferred.
+     const agendaToday=localDateTime(Date.now(),calendarAgenda.timeZone).date;
+     const dayOf=(event:typeof eventsForReply[number])=>event.start!==null?localDateTime(event.start,calendarAgenda.timeZone).date:event.day&&event.day>calendarAgenda.date?event.day:calendarAgenda.date;
+     const byDay=new Map<string,typeof eventsForReply>();
+     for(const event of eventsForReply){const day=dayOf(event);byDay.set(day,[...(byDay.get(day)||[]),event]);}
+     const days=[...byDay.keys()].sort();
+     const dayLines=days.slice(0,8).map(day=>{const items=byDay.get(day)!;const shown=items.slice(0,4).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}`);if(items.length>4)shown.push(`+ ${items.length-4} more`);return `${calendarDayLabel(day,agendaToday)}: ${shown.join(', ')}`;});
+     if(days.length>8)dayLines.push(`+ ${days.length-8} more days`);
+     summary=`ok, ${label}: ${dayLines.join('; ')}.`;
+    }else{
+     const lines=eventsForReply.slice(0,5).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}${event.location?` · ${event.location}`:''}`);
+     if(eventsForReply.length>5)lines.push(`+ ${eventsForReply.length-5} more`);
+     summary=`ok, ${label}: ${lines.join('; ')}.`;
+    }
+   }
+   const reply=withoutRenderedTerminalPeriod({summary:summary.slice(0,replyLimits.summary),sections:[],sources,followUp:null});
+   const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
+   const complete=read.status==='complete';
+   const completion={status:complete?'evidence_ready' as const:'incomplete' as const,checks:[{id:'calendar_events_read',status:complete?'satisfied' as const:'missing' as const,detail:complete?`Read ${read.events.length} calendar event${read.events.length===1?'':'s'} for ${label}.`:read.reason}],limitations:complete?[]:['The calendar read did not complete; no agenda was inferred.']};
+   const priorAgendaTurn=calendarAgenda.followUp?lastAssistantTurn:undefined;
+   const contextMessageRefs=priorAgendaTurn?[{id:priorAgendaTurn.id,conversationId:conversation.id}]:[];
+   return await saveDeterministicAnswer({reply,completion,details:complete?{...(pausedEvent?{pausedEvent}:{}),calendarAgenda:{date:calendarAgenda.date,...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{}),timeZone:calendarAgenda.timeZone,label,calendars:read.calendars}}:{},reason:'calendar_agenda',sourceRevisions:calendarSourceRevisions,contextMessageRefs,guard:connectionGuard,timeoutMs:20_000});
+  }
+
+  return null;
+ };
+ if(deterministicCalendarRead){
+  // No router, classifier or synthesis call: the owner's words alone admit one bounded Calendar read (or a clarification with zero reads).
+  const agendaOwnerSettings=await settings(owner);
+  const agendaOwnerZone=validTimeZone(agendaOwnerSettings.timeZone)?agendaOwnerSettings.timeZone as string:'Europe/London';
+  const earlyAgenda=parseCalendarAgendaRequest(message,{now:Date.now(),timeZone:agendaOwnerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}))});
+  if(earlyAgenda){
+   operationFor('calendar.agenda.read');
+   console.info('oron.integration.router_bypass',JSON.stringify({operation:'calendar.agenda.read',pendingEvent:!!eventChain}));
+   pausedEventMarker=eventChain?{v:1,eventTurnId:eventChain.turnId??null}:null;
+   const early=await answerCalendarAgenda('clarification' in earlyAgenda?null:earlyAgenda,'clarification' in earlyAgenda?earlyAgenda:null,pausedEventMarker);
+   if(early)return early;
+  }
+ }
+ // The same typed fallback covers a clear owner personal-source read (Gmail,
+ // Drive, Notion, selected repository, vault notes): the registered read
+ // operation runs even when the router is unreachable or labels the turn as
+ // a direct reply / contextless answer.
+ const sourceRead=!deterministicCalendarRead&&sourceIds===undefined&&attachments.length===0?isHighConfidenceSourceRead(message):null;
+ const deterministicRead=deterministicCalendarRead||!!sourceRead;
  let dispatch:TurnDispatch|null=null;
  if(modelFirst){
   try{dispatch=await latency.measure('intent_dispatch',()=>routeUserTurn(routeInput));}
   catch(error){
-   if(!deterministicCalendarRead)throw error;
-   console.info('oron.calendar.router_fallback',JSON.stringify({reason:error instanceof HttpError?`router_${error.status}`:'router_error'}));
+   if(!deterministicRead)throw error;
+   console.info('oron.integration.router_fallback',JSON.stringify({operation:sourceRead?.operation??'calendar.agenda.read',reason:error instanceof HttpError?`router_${error.status}`:'router_error'}));
   }
  }
- if(dispatch&&deterministicCalendarRead&&dispatch.tool!=='read_calendar_agenda')console.info('oron.calendar.router_override',JSON.stringify({routed:dispatch.tool}));
+ if(dispatch&&deterministicCalendarRead&&dispatch.tool!=='read_calendar_agenda')console.info('oron.integration.router_override',JSON.stringify({operation:'calendar.agenda.read',routed:dispatch.tool}));
+ if(dispatch&&sourceRead&&dispatch.tool!=='search_personal_sources'){
+  operationFor(sourceRead.operation);
+  console.info('oron.integration.router_override',JSON.stringify({operation:sourceRead.operation,routed:dispatch.tool}));
+  // A wrong read-only label is replaced by the typed source-read tool; action, calendar and cancel/status labels keep their own gates.
+  if(['reply_directly','answer_with_context','search_public_web'].includes(dispatch.tool))dispatch={tool:'search_personal_sources',arguments:{query:message,providers:[sourceRead.provider]},model:dispatch.model,usage:dispatch.usage};
+ }
  if(dispatch)tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
  // A short answer the router mislabels (a direct reply, a generic action) is
  // re-routed to the booking tool; read-only questions and status/cancel stay detours.
@@ -166,7 +258,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // marked so the next follow-up skips it (and its question) and resumes the
  // original event. The detour is never merged as event data.
  const pausedEvent=eventChain&&!eventChainActive&&(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):zeroModelReadDetour)?{v:1 as const,eventTurnId:eventChain.turnId??null}:null;
- const withPausedEvent=(details:Data):Data=>pausedEvent&&!details.actionIntent&&!details.calendarTask&&!(Array.isArray(details.actionIds)&&details.actionIds.length)?{...details,pausedEvent}:details;
+ pausedEventMarker=pausedEvent;
  const modelStartsNewCalendarEvent=!eventChainActive&&sourceIds===undefined&&attachments.length===0
   &&dispatch?.tool==='prepare_calendar_booking'&&dispatch.arguments.contextMode==='new_event';
  const currentNewEventText=message.trim().replace(/^make\s+it\s+a\s+separate\s+(?:test\s+)?draft\s+only\s*:\s*/i,'Schedule event ');
@@ -177,7 +269,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(decision.tool==='prepare_calendar_booking')return modelStartsNewCalendarEvent?currentNewEventText:calendarBookingRequest(args,message);
   return typeof args.request==='string'?args.request:message;
  };
- const requestText=dispatchRequest(dispatch);
+ // A typed source read keeps the owner's own words; a rewritten router request never changes the queried provider or artifact.
+ const requestText=sourceRead?message:dispatchRequest(dispatch);
  // The model still routes every message first. Its typed contextMode, with the
  // existing high-confidence fallback for older model responses, then forms a
  // hard boundary so a fresh event cannot inherit another task's fields.
@@ -185,7 +278,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   modelStartsNewCalendarEvent
   ||isFreshCalendarScheduleRequest(message)
  );
- const operationModel=dispatch?.model||'deterministic';
+ operationModel=dispatch?.model||'deterministic';
  if(dispatch?.tool==='search_public_web')web=true;
  // Merge only this turn's typed fields into the saved event state. Missing
  // required fields are asked for (and the merged state saved on that turn);
@@ -225,7 +318,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
   eventChainDraft=eventStateDraft(merged,chainRequest);
  }
- if(dispatch?.tool==='reply_directly'&&!deterministicCalendarRead){
+ if(dispatch?.tool==='reply_directly'&&!deterministicRead){
   const summary=typeof dispatch.arguments.reply==='string'?dispatch.arguments.reply.trim().slice(0,500):'';
   if(!summary)throw new HttpError(502,'Oron could not prepare that reply. Please try again.');
   const reply=withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null});
@@ -362,7 +455,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  }
  const actionModel=runtime().OPENAI_MODEL_FAST||'gpt-6-luna';
  const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(requestText.trim());
- const knownReadOnly=deterministicCalendarRead||(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):!continuation&&!requestsSupportedAction(requestText)&&(pureAcknowledgement||directSourceRequest(requestText)!==null||availabilityParse!==null||calendarAgendaParse!==null));
+ const knownReadOnly=deterministicRead||(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):!continuation&&!requestsSupportedAction(requestText)&&(pureAcknowledgement||directSourceRequest(requestText)!==null||availabilityParse!==null||calendarAgendaParse!==null));
  const pendingDraftResearch=continuation?.kind==='research';
  const pendingCalendarUpdateConfirmation=continuation?.kind==='calendar_update_location_confirmation';
  const dispatchIntent=dispatch?.tool==='prepare_external_action'?{intent:'prepare' as const,kind:(dispatch.arguments.kind==='email'||dispatch.arguments.kind==='calendar'||dispatch.arguments.kind==='task'||dispatch.arguments.kind==='notion'?dispatch.arguments.kind:null)}:dispatch?.tool==='check_action_status'?{intent:'status' as const,kind:null}:dispatch?.tool==='cancel_action'?{intent:'cancel' as const,kind:null}:null;
@@ -513,61 +606,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   return await saveDeterministicAnswer({reply,completion:answer.completion,details:{availability:answer.availability},reason:route.reason,sourceRevisions:calendarSourceRevisions,contextMessageRefs,guard:connectionGuard,timeoutMs:route.timeoutMs});
  }
 
- if(calendarAgendaClarification&&intent.intent==='none'){
-  const reply=withoutRenderedTerminalPeriod({summary:calendarAgendaClarification.clarification,sections:[],sources:[],followUp:null});
-  const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_agenda_clarification',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
-  const completion={status:'needs_input' as const,checks:[{id:'calendar_events_read',status:'missing' as const,detail:'A specific date is needed before reading the calendar.'}],limitations:[calendarAgendaClarification.clarification]};
-  return await saveDeterministicAnswer({reply,completion,details:{calendarAgenda:calendarAgendaClarification.pending},reason:route.reason,sourceRevisions:[],conflict:'This conversation changed. Reload it before continuing.'});
- }
-
- if(calendarAgenda&&intent.intent==='none'){
-  reportStage(options.onStage,enteredStages,'gather_context');
-  const calendarSources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
-  const calendarIds=['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')];
-  let connectionGuard:GoogleConnectionGuard|undefined;
-  const read=await latency.measure('document_retrieval',()=>readCalendarAgenda(owner,calendarIds,calendarAgenda.date,calendarAgenda.timeZone,{onConnectionGuard:guard=>{connectionGuard=guard;},...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{})}));
-  const label=calendarAgenda.label;
-  const sourceDateUrl=calendarAgenda.endDate?`https://calendar.google.com/calendar/u/0/r/week/${calendarAgenda.date.replace(/-/g,'/')}`:`https://calendar.google.com/calendar/u/0/r/day/${calendarAgenda.date.replace(/-/g,'/')}`;
-  const asksEventTime=calendarAgenda.followUp&&/\b(?:what\s+time|when|start|starts|begin|begins|end|ends|finish|finishes)\b/i.test(message);
-  const timedEvents=read.status==='complete'&&asksEventTime?read.events.filter(event=>!event.allDay):[];
-  const eventsForReply=read.status==='complete'?(timedEvents.length?timedEvents:read.events):[];
-  const sources=read.status==='complete'?(eventsForReply.length?eventsForReply.slice(0,5).map(event=>({title:event.title,url:event.url})).filter((source,index,all)=>all.findIndex(item=>item.url===source.url)===index):[{title:`Google Calendar — ${label}`,url:sourceDateUrl}]):[];
-  let summary:string;
-  if(read.status==='unavailable'){
-   summary=read.reason==='Google Calendar is not connected'?'Google Calendar isn’t connected yet. Connect it in Settings and I’ll check.':/reconnect|revoked|expired|denied/i.test(read.reason)?'I can’t read Google Calendar yet. Reconnect it in Settings and I’ll try again.':'I couldn’t load your calendar just now. Try again in a bit.';
-  }else if(!read.events.length){
-   summary=`ok, nothing on your connected calendar for ${label}.`;
-  }else{
-   const clockRange=(start:number,end:number)=>{const first=clockLabel(start,calendarAgenda.timeZone),last=clockLabel(end,calendarAgenda.timeZone);const firstMeridiem=/\s(am|pm)$/i.exec(first)?.[1],lastMeridiem=/\s(am|pm)$/i.exec(last)?.[1];return `${firstMeridiem&&firstMeridiem===lastMeridiem?first.replace(/\s(am|pm)$/i,''):first}–${last}`;};
-   if(asksEventTime&&eventsForReply.length===1){
-    const event=eventsForReply[0];
-    const startOnly=/\b(?:what\s+time\s+does|when\s+does)\b.{0,60}\b(?:start|starts|begin|begins)\b/i.test(message);
-    summary=event.start!==null&&event.end!==null&&startOnly?`ok, ${event.title} starts at ${clockLabel(event.start,calendarAgenda.timeZone)}.`:`ok, ${event.title}${event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:event.allDay?' · all day':''}.`;
-   }else if(calendarAgenda.endDate){
-    // A bounded range is grouped by local day; all-day events sit on their own day. Display is capped, never inferred.
-    const agendaToday=localDateTime(Date.now(),calendarAgenda.timeZone).date;
-    const dayOf=(event:typeof eventsForReply[number])=>event.start!==null?localDateTime(event.start,calendarAgenda.timeZone).date:event.day&&event.day>calendarAgenda.date?event.day:calendarAgenda.date;
-    const byDay=new Map<string,typeof eventsForReply>();
-    for(const event of eventsForReply){const day=dayOf(event);byDay.set(day,[...(byDay.get(day)||[]),event]);}
-    const days=[...byDay.keys()].sort();
-    const dayLines=days.slice(0,8).map(day=>{const items=byDay.get(day)!;const shown=items.slice(0,4).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}`);if(items.length>4)shown.push(`+ ${items.length-4} more`);return `${calendarDayLabel(day,agendaToday)}: ${shown.join(', ')}`;});
-    if(days.length>8)dayLines.push(`+ ${days.length-8} more days`);
-    summary=`ok, ${label}: ${dayLines.join('; ')}.`;
-   }else{
-    const lines=eventsForReply.slice(0,5).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}${event.location?` · ${event.location}`:''}`);
-    if(eventsForReply.length>5)lines.push(`+ ${eventsForReply.length-5} more`);
-    summary=`ok, ${label}: ${lines.join('; ')}.`;
-   }
-  }
-  const reply=withoutRenderedTerminalPeriod({summary:summary.slice(0,replyLimits.summary),sections:[],sources,followUp:null});
-  const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
-  const complete=read.status==='complete';
-  const completion={status:complete?'evidence_ready' as const:'incomplete' as const,checks:[{id:'calendar_events_read',status:complete?'satisfied' as const:'missing' as const,detail:complete?`Read ${read.events.length} calendar event${read.events.length===1?'':'s'} for ${label}.`:read.reason}],limitations:complete?[]:['The calendar read did not complete; no agenda was inferred.']};
-  const priorAgendaTurn=calendarAgenda.followUp?lastAssistantTurn:undefined;
-  const contextMessageRefs=priorAgendaTurn?[{id:priorAgendaTurn.id,conversationId:conversation.id}]:[];
-  return await saveDeterministicAnswer({reply,completion,details:complete?{calendarAgenda:{date:calendarAgenda.date,...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{}),timeZone:calendarAgenda.timeZone,label,calendars:read.calendars}}:{},reason:'calendar_agenda',sourceRevisions:calendarSourceRevisions,contextMessageRefs,guard:connectionGuard,timeoutMs:20_000});
- }
-
+ {const lateAgenda=await answerCalendarAgenda(calendarAgenda&&intent.intent==='none'?calendarAgenda:null,calendarAgendaClarification&&intent.intent==='none'?calendarAgendaClarification:null,null);if(lateAgenda)return lateAgenda;}
  if(bookingPlan){
   reportStage(options.onStage,enteredStages,'gather_context');
   const route={tier:'fast' as const,model:operationModel,web:false,reason:'calendar_booking_handoff',maxOutputTokens:0,maxToolCalls:0,timeoutMs:20_000,estimatedMaxCostUsd:0};
@@ -763,10 +802,12 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
  }
  if(!runtime().OPENAI_API_KEY)throw new HttpError(503,'The OpenAI connection needs an API key.');
- const retrieveKnowledge=dispatch?dispatch.tool==='search_personal_sources'||sourceIds!==undefined||attachments.length>0:shouldRetrieveKnowledge(message,{sourceIds,hasAttachments:attachments.length>0});
- const directRequest=sourceIds===undefined&&!attachments.length?(dispatch?dispatch.tool==='search_personal_sources'?directSourceRequest(requestText):null:directSourceRequest(message)):null;
- const selectedPersonalProviders=dispatch?.tool==='search_personal_sources'&&Array.isArray(dispatch.arguments.providers)?new Set((dispatch.arguments.providers as unknown[]).filter((provider):provider is string=>['gmail','drive','notion','github','memory','wiki'].includes(String(provider)))):null;
+ const retrieveKnowledge=sourceRead?true:dispatch?dispatch.tool==='search_personal_sources'||sourceIds!==undefined||attachments.length>0:shouldRetrieveKnowledge(message,{sourceIds,hasAttachments:attachments.length>0});
+ const directRequest=sourceRead?(sourceRead.direct??directSourceRequest(message)):sourceIds===undefined&&!attachments.length?(dispatch?dispatch.tool==='search_personal_sources'?directSourceRequest(requestText):null:directSourceRequest(message)):null;
+ // Vault notes are saved `note` sources (origin vault); the model's `vault` provider maps onto them.
+ const selectedPersonalProviders=dispatch?.tool==='search_personal_sources'&&Array.isArray(dispatch.arguments.providers)?new Set((dispatch.arguments.providers as unknown[]).filter((provider):provider is string=>['gmail','drive','notion','github','vault','memory','wiki'].includes(String(provider))).map(sourceProviderFor)):null;
  if(directRequest&&selectedPersonalProviders)selectedPersonalProviders.add(directRequest.provider);
+ if(sourceRead&&selectedPersonalProviders)selectedPersonalProviders.add(sourceProviderFor(sourceRead.provider));
  const providerSelected=(provider:string)=>sourceIds!==undefined||selectedPersonalProviders===null||selectedPersonalProviders.has(provider);
  reportStage(options.onStage,enteredStages,'gather_context');
  const [rawMemories,sources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([retrieveKnowledge&&!directRequest&&providerSelected('memory')?list(owner,'memory',200):Promise.resolve([]),retrieveKnowledge?loadChatSources(owner).then(rows=>rows.filter(source=>providerSelected(source.provider))):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),retrieveKnowledge&&providerSelected('wiki')?list(owner,'wiki-page',50):Promise.resolve([]),retrieveKnowledge&&providerSelected('memory')&&requestText.trim()?chats.search(owner,requestText.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));

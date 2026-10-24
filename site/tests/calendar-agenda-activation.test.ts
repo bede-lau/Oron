@@ -103,7 +103,7 @@ test('CAL-ACT-001 Telegram: the exact request reads Monday from Google Calendar 
  assert.deepEqual(f.bounds(),{...MONDAY,singleEvents:'true',timeZone:'Europe/London',calendar:'primary'});
  assert.equal(f.telegram.sent.length,1);assert.equal(f.telegram.sent[0],'ok, Mon 26 Oct: Team standup · 9–9:30 am');
  assert.equal(f.actionCount(),0,'a read never drafts or writes');
- assert.equal(f.modelCalls(),1,'the router was consulted once and overridden; no synthesis model call');
+ assert.equal(f.modelCalls(),0,'a high-confidence owner agenda read never calls OpenAI: the router is bypassed');
  const saved=f.sqlite.prepare("SELECT data FROM records WHERE kind='message' ORDER BY created_at DESC LIMIT 1").get() as {data:string};
  const turn=JSON.parse(saved.data) as Data;const agenda=turn.calendarAgenda as Data;
  assert.equal(agenda.date,'2026-10-26');assert.deepEqual(agenda.calendars,['primary']);assert.equal(turn.role,'assistant');
@@ -127,17 +127,17 @@ for(const [scenario,router,apiKey] of [['CAL-ERR-001 router returns no tool call
   const result=await ask('owner',EXACT);
   assert.equal(result.route.reason,'calendar_agenda',`${scenario}: ${result.reply.summary}`);
   // route.model records the router consulted (or 'deterministic' when none answered); the read itself is deterministic either way.
-  assert.equal(result.model,router==='reply_directly'&&apiKey?'gpt-6-luna':'deterministic');
+  assert.equal(result.model,'deterministic');
   assert.equal(result.reply.summary,'ok, Mon 26 Oct: Team standup · 9–9:30 am');
   assert.deepEqual(f.bounds(),{...MONDAY,singleEvents:'true',timeZone:'Europe/London',calendar:'primary'});
-  assert.equal(f.actionCount(),0);assert.ok(f.modelCalls()<=1,'at most the single failed router attempt');
+  assert.equal(f.actionCount(),0);assert.equal(f.modelCalls(),0,'zero api.openai.com requests on the deterministic path');
  });
 }
 
-test('CAL-ACT-003 a correct router label takes the same bounded read path once',async t=>{
+test('CAL-ACT-003 with the router enabled the typed read is admitted before it: one bounded read, zero OpenAI requests',async t=>{
  const f=fixture(t,{modelFirst:true,router:'read_calendar_agenda'});await f.connect();
  const result=await ask('owner',EXACT);
- assert.equal(result.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),1);
+ assert.equal(result.route.reason,'calendar_agenda');assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),0);
  assert.deepEqual(f.bounds(),{...MONDAY,singleEvents:'true',timeZone:'Europe/London',calendar:'primary'});
 });
 
@@ -307,4 +307,62 @@ test('CAL-CHAN-001 web and Telegram produce the same bounded read and equivalent
  assert.equal(f.calendarRequests.length,2);
  assert.deepEqual(f.bounds(0),f.bounds(1));
  assert.equal(f.telegram.sent[0],web.reply.summary);
+});
+
+const {conversationStore}=await import('../lib/oron/conversations.ts');
+const {activePendingEvent}=await import('../lib/oron/calendar-event-state.ts');
+const EXACT_NO_MARK='Can you return my schedule for monday';
+async function pendingCreate(){
+ const chats=conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never);
+ const conversation=await chats.defaultConversation('owner');
+ const request='Add Team lunch to my calendar';
+ await chats.append('owner',conversation.id,request,{summary:'What should I call the event?',sections:[],sources:[],followUp:null},{actionIntent:{request,status:'needs_input'},completion:{status:'needs_input',checks:[],limitations:[]},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[]});
+ return {conversation,request,chats};
+}
+const NON_READ_LABELS:[string,RouterMode|'prepare_external_action'|'check_action_status'|'cancel_action'|'prepare_calendar_booking'|'search_personal_sources'|'search_public_web'][]=[['prepare_external_action','prepare_external_action'],['check_action_status','check_action_status'],['cancel_action','cancel_action'],['prepare_calendar_booking','prepare_calendar_booking'],['reply_directly','reply_directly'],['answer_with_context','wrong_tool'],['search_personal_sources','search_personal_sources'],['search_public_web','search_public_web']];
+
+for(const [label,mode] of NON_READ_LABELS){
+ test(`REVIEW-1 (${label}) with a pending create prompt: the exact request (no question mark) is admitted before the router — one Monday read, zero OpenAI calls, the create prompt is paused not absorbed`,async t=>{
+  const f=fixture(t,{modelFirst:true,router:mode as RouterMode});await f.connect();
+  const {conversation,request}=await pendingCreate();
+  const result=await ask('owner',EXACT_NO_MARK,false,undefined,conversation.id);
+  assert.equal(result.route.reason,'calendar_agenda',label);
+  assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax],[MONDAY.timeMin,MONDAY.timeMax]);
+  assert.equal(f.modelCalls(),0,'the router/classifier are never consulted');assert.equal(f.actionCount(),0,'no draft, write or cancel happened');
+  const saved=await get('owner','message',result.id);
+  assert.equal(saved?.pausedEvent?.v,1,'the read is marked as a paused detour');assert.equal(saved?.actionIntent,undefined,'the read never becomes the event');
+  const turns=(await conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never).messages('owner',conversation.id,null,50))!.messages;
+  const chain=activePendingEvent(turns as Data[],'Europe/London',Date.now());
+  assert.ok(chain,'the create prompt is still active after the detour');assert.equal(chain!.request.split('\n')[0],request);assert.ok(!/schedule for monday/i.test(chain!.request),'the read question is not merged into the pending request');
+ });
+}
+
+test('REVIEW-2 no router + pending create: the exact request without a question mark is a detour, and the pending event resumes on the next answer',async t=>{
+ const f=fixture(t);await f.connect();
+const {conversation}=await pendingCreate();
+ const read=await ask('owner',EXACT_NO_MARK,false,undefined,conversation.id);
+ assert.equal(read.route.reason,'calendar_agenda');assert.equal(read.reply.summary,'ok, Mon 26 Oct: Team standup · 9–9:30 am');assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ const resumed=await ask('owner','Team lunch, Friday at noon for an hour',false,undefined,conversation.id);
+ assert.equal(f.modelCalls(),0);
+ assert.match(String(resumed.route.reason),/calendar/,'the next answer continues the calendar event, not the read');
+ const turns=(await conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never).messages('owner',conversation.id,null,50))!.messages as Data[];
+ const latest=turns.filter(turn=>turn.role==='assistant').at(-1)!;
+ assert.ok(/Team lunch/.test(JSON.stringify(latest.actionIntent??latest.booking??latest.content)),'the resumed event keeps the original request');
+ assert.ok(!/schedule for monday/i.test(JSON.stringify(latest.actionIntent??'')),'the read question never enters the event');
+ assert.equal(f.calendarRequests.length>=1,true);
+});
+
+test('REVIEW-4 team/shared/our calendars clarify with zero reads; a known city zone bounds the day in that zone; an unknown city clarifies',async t=>{
+ const f=fixture(t);await f.connect();
+ for(const message of ['show our team calendar Monday',"What's on the shared calendar Monday?",'Return our calendar for Monday']){
+  const result=await ask('owner',message);
+  assert.equal(result.route.reason,'calendar_agenda_clarification',message);assert.match(result.reply.summary,/Which connected calendar/);
+ }
+ assert.equal(f.calendarRequests.length,0,'no read before the calendar is named');
+ const ny=await ask('owner','What is on my New York calendar Monday?');
+ assert.equal(ny.route.reason,'calendar_agenda');
+ assert.deepEqual([f.bounds(0).timeMin,f.bounds(0).timeMax,f.bounds(0).timeZone],['2026-10-26T04:00:00.000Z','2026-10-27T04:00:00.000Z','America/New_York']);
+ const unknown=await ask('owner','What is on my Atlantis calendar Monday?');
+ assert.equal(unknown.route.reason,'calendar_agenda_clarification');assert.match(unknown.reply.summary,/time zone “Atlantis”/);
+ assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
 });

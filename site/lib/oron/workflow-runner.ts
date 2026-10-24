@@ -6,6 +6,7 @@
  * provider read-back.
  */
 import { normalizeAction } from './actions-store';
+import { IntegrationOperationError, operationForModule } from './integration-operations';
 import type { ActionPayload, ActionRecord } from './action-types';
 import { TERMINAL_RUN_STATUSES, WORKFLOW_LIMITS, WORKFLOW_MODULES, sha256Hex, type InputBinding, type RunStatus, type StepState, type WorkflowRun, type WorkflowStep } from './workflow-contracts';
 
@@ -139,6 +140,11 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
 
   const invoke = async (step: WorkflowStep): Promise<StepOutcome> => {
     const contract = WORKFLOW_MODULES[step.module]!;
+    // Provider modules run only under a registered integration operation whose
+    // side-effect kind matches the module contract; reasoning modules touch no provider.
+    const operation = operationForModule(step.module);
+    if (!operation && (contract.liveProvider || contract.sideEffect === 'external' || !contract.capability.startsWith('reasoning.'))) throw new IntegrationOperationError(`Workflow module ${step.module} has no registered integration operation`);
+    if (operation && (operation.kind === 'write') !== (contract.sideEffect === 'external')) throw new IntegrationOperationError(`Workflow module ${step.module} side effect does not match operation ${operation.id}`);
     const inputs: Record<string, unknown[]> = {};
     for (const binding of step.inputs) (inputs[binding.name] ??= []).push(await resolve(step, binding));
     const one = (name: string) => inputs[name]?.[0];

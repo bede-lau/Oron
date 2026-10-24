@@ -5,6 +5,7 @@ import {shortDate} from './calendar-availability';
 import {calendarColorIdFor,isCalendarEventColorId,CALENDAR_EVENT_COLORS,CALENDAR_COLOR_WORDS} from './calendar-colors';
 import {parseExplicitCalendarDate,requestsSupportedAction} from './action-preparation';
 import {isFreshCalendarScheduleRequest,isPausedReadDetour} from './action-continuation';
+import {isHighConfidenceCalendarRead} from './calendar-agenda-intent';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 
 /**
@@ -230,7 +231,7 @@ export function isSeparateEventRequest(message:string){
 /** A question routed to a read tool is a detour, not an answer to the pending event. */
 export function isQuestionDetour(message:string){
  const value=message.trim();
- return /\?\s*$/.test(value)||/^(?:what|when|where|who|why|how|which|is|are|do|does|did|can you (?:tell|check|find|show|look))\b/i.test(value);
+ return /\?\s*$/.test(value)||/^(?:what|when|where|who|why|how|which|is|are|do|does|did|can you (?:tell|check|find|show|look))\b/i.test(value)||isHighConfidenceCalendarRead(value);
 }
 
 /**

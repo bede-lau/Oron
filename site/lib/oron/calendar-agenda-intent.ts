@@ -44,6 +44,22 @@ const THIRD_PARTY = /\b(?:his|her|their|someone(?:'s|’s)?|somebody(?:'s|’s)?
 const QUOTED_INSTRUCTION = /["“”][^"“”]{0,200}\b(?:calendar|schedule|agenda)\b[^"“”]{0,200}["“”]/i;
 const RANGE_TOKEN = /\b(?:this\s+week|next\s+week|the\s+week|rest\s+of\s+(?:the|this)\s+week|(?:this\s+|next\s+|the\s+)?weekend|(?:this\s+|next\s+|the\s+)?work(?:ing)?\s+week|next\s+\w+\s+days|this\s+month|next\s+month|(?:from|between)\s+\S)/i;
 
+// A shared/team calendar is not the owner's primary: name a connected calendar or clarify, never read silently.
+const SHARED_CALENDAR = /\b(?:our|the\s+team(?:'s|’s)?|team|shared|company|office|group|family)\s+(?:google\s+)?(?:calendar|schedule|agenda|diary)\b/i;
+const CITY_ZONES: Record<string, string> = { 'new york': 'America/New_York', 'nyc': 'America/New_York', 'london': 'Europe/London', 'paris': 'Europe/Paris', 'berlin': 'Europe/Berlin', 'madrid': 'Europe/Madrid', 'rome': 'Europe/Rome', 'dublin': 'Europe/Dublin', 'lisbon': 'Europe/Lisbon', 'amsterdam': 'Europe/Amsterdam', 'zurich': 'Europe/Zurich', 'stockholm': 'Europe/Stockholm', 'dubai': 'Asia/Dubai', 'mumbai': 'Asia/Kolkata', 'delhi': 'Asia/Kolkata', 'singapore': 'Asia/Singapore', 'hong kong': 'Asia/Hong_Kong', 'shanghai': 'Asia/Shanghai', 'beijing': 'Asia/Shanghai', 'tokyo': 'Asia/Tokyo', 'seoul': 'Asia/Seoul', 'sydney': 'Australia/Sydney', 'melbourne': 'Australia/Melbourne', 'auckland': 'Pacific/Auckland', 'los angeles': 'America/Los_Angeles', 'san francisco': 'America/Los_Angeles', 'seattle': 'America/Los_Angeles', 'denver': 'America/Denver', 'chicago': 'America/Chicago', 'toronto': 'America/Toronto', 'vancouver': 'America/Vancouver', 'mexico city': 'America/Mexico_City', 'sao paulo': 'America/Sao_Paulo', 'johannesburg': 'Africa/Johannesburg', 'lagos': 'Africa/Lagos', 'nairobi': 'Africa/Nairobi', 'cairo': 'Africa/Cairo', 'utc': 'UTC', 'gmt': 'UTC' };
+const ZONE_PHRASE = /\bmy\s+(?!(?:google|full|whole|entire|work(?:ing)?|daily|weekly|complete|own|personal|primary|main|current|busy|free|next|this|last|today|tomorrow|tonight|weekend|week|month|day|evening|morning|afternoon|\w+day)\b)([A-Za-z][A-Za-z.]*(?:\s+[A-Za-z][A-Za-z.]*)?)\s+(?:calendar|schedule|agenda|diary|time)\b/i;
+/** An explicit zone phrase ("my New York calendar"): a validated IANA zone, an unknown city, or none. */
+export function explicitCalendarZone(message: string): { zone: string } | { unknown: string } | null {
+  const match = ZONE_PHRASE.exec(message);
+  if (!match) return null;
+  const city = match[1].trim().toLowerCase().replace(/\s+/g, ' ');
+  const zone = CITY_ZONES[city];
+  if (zone && validTimeZone(zone)) return { zone };
+  const iana = /\b([A-Z][A-Za-z_]+\/[A-Z][A-Za-z_]+)\b/.exec(message);
+  if (iana && validTimeZone(iana[1])) return { zone: iana[1] };
+  return { unknown: match[1].trim() };
+}
+
 function excluded(message: string) {
   return WRITE_REQUEST.test(message) || AVAILABILITY.test(message) || NEGATION.test(message) || HYPOTHETICAL.test(message) || THIRD_PARTY.test(message) || QUOTED_INSTRUCTION.test(message);
 }
@@ -196,7 +212,7 @@ export function looksLikeCalendarAgendaRequest(message: string): boolean {
 export function isHighConfidenceCalendarRead(message: string): boolean {
   if (typeof message !== 'string' || message.length > 300) return false;
   if (!looksLikeCalendarAgendaRequest(message)) return false;
-  if (!/\b(?:my|i)\b/i.test(message) && !/^(?:what(?:'s|’s|\s+is)\s+on\s+(?:the\s+)?(?:calendar|schedule|agenda)|(?:calendar|schedule|agenda|diary)\s+for\b)/i.test(message.trim())) return false;
+  if (!/\b(?:my|our|i)\b/i.test(message) && !/^(?:what(?:'s|’s|\s+is)\s+on\s+(?:the\s+)?(?:calendar|schedule|agenda)|(?:calendar|schedule|agenda|diary)\s+for\b)/i.test(message.trim())) return false;
   return DATE_TOKEN.test(message) || RANGE_TOKEN.test(message);
 }
 
@@ -211,6 +227,10 @@ export function parseCalendarAgendaRequest(message: string, options: ParseOption
   const pending = hasPendingAgenda(options.priorTurns);
   const followUp = !standalone && (pending || (!!prior && text.length <= 120 && /^(?:(?:and|ok|okay|what\s+about|how\s+about|also|same\s+for)\b|what\s+(?:time|day|else)\b)/i.test(text)));
   if (!standalone && !followUp) return null;
+  if (SHARED_CALENDAR.test(text)) return { clarification: 'Which connected calendar should I check? Name it, or say “my calendar”.', pending: { pending: true, request: text } };
+  const explicitZone = explicitCalendarZone(text);
+  if (explicitZone && 'unknown' in explicitZone) return { clarification: `I don’t know which time zone “${explicitZone.unknown}” is. Which city or time zone should I use?`, pending: { pending: true, request: text } };
+  if (explicitZone) return parseCalendarAgendaRequest(text.replace(ZONE_PHRASE, 'my calendar'), { ...options, timeZone: explicitZone.zone, priorTurns: [] });
   const range = parseCalendarRange(text, options.now, timeZone);
   if (range && 'problem' in range) return { clarification: range.problem, pending: { pending: true, request: text } };
   if (range) return { date: range.startDate, endDate: range.endDate, timeZone, label: range.label, followUp };
