@@ -291,6 +291,8 @@ export function activePendingEvent(turns:Turn[],timeZone:string,now:number):Acti
  const turn=history[index],intent=isRecord(turn.actionIntent)?turn.actionIntent:null;
  const needsInput=(isRecord(turn.completion)&&turn.completion.status==='needs_input')||intent?.status==='needs_input';
  if(!needsInput||!intent||typeof intent.request!=='string'||intent.pendingCalendarAction||intent.pendingCalendarUpdateLocation||isRecord(turn.calendarTask))return null;
+ // A link-based event (an Eventbrite or other URL) keeps its verified public-read path; it is never seeded into free-text event state.
+ if(!readPendingEvent(intent.pendingEvent)&&/https?:\/\//i.test(intent.request))return null;
  if(typeof turn.createdAt!=='number'||!Number.isFinite(turn.createdAt)||now-turn.createdAt>PENDING_EVENT_TTL_MS||turn.createdAt>now+60_000)return null;
  const booking=isRecord(turn.booking)&&turn.booking.pending===true?turn.booking:null;
  if(booking&&Array.isArray(booking.options)&&booking.options.length)return null;

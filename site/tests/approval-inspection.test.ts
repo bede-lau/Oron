@@ -88,7 +88,7 @@ function fixture(t:Context){
  return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount,telegram,get profileEmail(){return handle.profileEmail;},set profileEmail(value:string){handle.profileEmail=value;}};
 }
 const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
-const {handleUpdate}=await import('../lib/oron/telegram.ts');
+const {handleUpdate,renderTelegramCalendarReview}=await import('../lib/oron/telegram.ts');
 type Update={update_id:number;message?:unknown;callback_query?:unknown};
 const message=(update_id:number,text:string):Update=>({update_id,message:{message_id:update_id,text,date:Math.floor(Date.now()/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
 const tap=(update_id:number,button:{message_id:number;callback_data:string}):Update=>({update_id,callback_query:{id:'cb-'+update_id,data:button.callback_data,from:{id:9001,is_bot:false},message:{message_id:button.message_id,chat:{id:7001,type:'private'}}}});
@@ -181,8 +181,12 @@ test('/review re-presents the same pending draft after the card expired: fresh e
  const sentBefore=f.telegram.sent.length;
  await handleUpdate(message(4,'/review'));
  assert.equal(f.actionCount(),1,'no new draft');assert.equal(f.modelCalls(),0);assert.equal(f.inserted.length,0);
- const review=f.telegram.sent.slice(sentBefore).find(item=>item.text.startsWith('Review Calendar event'));
- assert.ok(review);assert.match(review.text,/Title: Bede <> Kassandra/);assert.doesNotMatch(review.text,/\bSources\b/);
+ // Current contract: the concise human review card renders the SAME saved payload (exact title and local time), with no internal identifiers or Sources.
+ const review=f.telegram.sent.slice(sentBefore).find(item=>item.text.startsWith('Here’s the calendar draft:'));
+ assert.ok(review);assert.match(review.text,/“Bede <> Kassandra”/);assert.doesNotMatch(review.text,/\bSources\b|Calendar ID|Verified account/);
+ const reopened=await ownerActions().get('owner',action.id);
+ assert.equal(review.text,renderTelegramCalendarReview(reopened.payload as Parameters<typeof renderTelegramCalendarReview>[0]),'the card is rendered from the exact stored payload');
+ assert.equal(reopened.payload.kind,'calendar');assert.equal(reopened.target?.type,'account');assert.equal(reopened.status,'draft');
  const fresh=f.telegram.buttons.at(-1)!;
  assert.notEqual(fresh.callback_data,button.callback_data);assert.equal(fresh.message_id,review.message_id);
  assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1,'an inspection older than the window is re-verified once; the fresh card binds that revision');
@@ -211,7 +215,10 @@ test('/review with nothing pending, with several pending drafts, with an exact i
  assert.equal(f.telegram.buttons.length,0,'no card while the choice is ambiguous');
  await handleUpdate(message(3,`/review ${second.actionIds[0]}`));
  const review=f.telegram.sent.at(-1)!.text;
- assert.match(review,/^Review Calendar event/);assert.match(review,/Title: Lunch with Sam/);assert.equal(f.telegram.buttons.length,1);
+ assert.match(review,/^Here’s the calendar draft:/);assert.match(review,/“Lunch with Sam”/);assert.equal(f.telegram.buttons.length,1);
+ const exact=await ownerActions().get('owner',second.actionIds[0]);
+ assert.equal(review,renderTelegramCalendarReview(exact.payload as Parameters<typeof renderTelegramCalendarReview>[0]),'/review <id> reopens exactly that stored draft');
+ assert.equal(exact.status,'draft');assert.equal(exact.target?.type,'account');
  await handleUpdate(message(4,'/review not-an-action'));
  assert.equal(f.telegram.sent.at(-1)!.text,"That draft’s no longer waiting. Send /review to see the current drafts.");
  assert.equal(f.inserted.length,0);assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),2);

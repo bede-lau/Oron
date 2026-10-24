@@ -219,7 +219,7 @@ test('compound durations are summed, late exact starts are read through their en
   const late=parsed('Am I free for dinner Friday at 11:30pm?',london);
   assert.equal(late.fixedStart,'23:30');
   const urls:URL[]=[];
-  const answer=await answerAvailability('owner',late,{calendarIds:['primary'],token,fetcher:async(input)=>{urls.push(new URL(String(input)));return page([timed('after-midnight','2026-10-24T00:30:00+01:00','2026-10-24T01:30:00+01:00')]);}});
+  const answer=await answerAvailability('owner',late,{calendarIds:['primary'],token,now:NOW,fetcher:async(input)=>{urls.push(new URL(String(input)));return page([timed('after-midnight','2026-10-24T00:30:00+01:00','2026-10-24T01:30:00+01:00')]);}});
   assert.equal(urls[0].searchParams.get('timeMax'),'2026-10-24T00:00:00.000Z');
   assert.match(answer.reply.summary,/^Fri 23 Oct 11:30 pm–1 am is taken\./);
   assert.equal(answer.availability.fixedStart,'23:30');

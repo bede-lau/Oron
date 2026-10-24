@@ -34,7 +34,7 @@ import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
 import {KIND_DEFAULTS,answerAvailability,calendarsLabel,clockLabel,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability,readCalendarBusy,shortDate} from './calendar-availability';
 import {looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaRequest} from './calendar-agenda-intent';
 import {readCalendarAgenda} from './calendar-agenda';
-import {decideCalendarTurn,fetchExactCalendarEvent,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
+import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
@@ -146,11 +146,14 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
  }
  // Without a router (MODEL_FIRST_ROUTER=false) the recovered chain still continues.
- const eventChainActive=!!eventChain&&(!dispatch||dispatch.tool==='prepare_calendar_booking');
+ // A clear read-only calendar question is a detour even with no router: it is
+ // answered from Calendar and the pending event resumes afterwards.
+ const zeroModelReadDetour=!dispatch&&isQuestionDetour(message)&&(isCalendarReadQuestion(message)||looksLikeCalendarAgendaRequest(message));
+ const eventChainActive=!!eventChain&&(dispatch?dispatch.tool==='prepare_calendar_booking':!zeroModelReadDetour);
  // A read-only question while the event waits is a paused detour: its answer is
  // marked so the next follow-up skips it (and its question) and resumes the
  // original event. The detour is never merged as event data.
- const pausedEvent=eventChain&&!eventChainActive&&dispatch&&['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool)?{v:1 as const,eventTurnId:eventChain.turnId??null}:null;
+ const pausedEvent=eventChain&&!eventChainActive&&(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):zeroModelReadDetour)?{v:1 as const,eventTurnId:eventChain.turnId??null}:null;
  const withPausedEvent=(details:Data):Data=>pausedEvent&&!details.actionIntent&&!details.calendarTask&&!(Array.isArray(details.actionIds)&&details.actionIds.length)?{...details,pausedEvent}:details;
  const modelStartsNewCalendarEvent=!eventChainActive&&sourceIds===undefined&&attachments.length===0
   &&dispatch?.tool==='prepare_calendar_booking'&&dispatch.arguments.contextMode==='new_event';
