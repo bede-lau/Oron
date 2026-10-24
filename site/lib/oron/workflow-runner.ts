@@ -23,6 +23,8 @@ export type WorkflowAdapters = {
   driveLookup: (name: string, signal?: AbortSignal) => Promise<ReadResult>;
   sourcesSearch: (query: string, signal?: AbortSignal) => Promise<ReadResult>;
   webResearch: (query: string, signal?: AbortSignal) => Promise<ReadResult>;
+  /** Bounded typed research child for this run/step: public query only, fenced to the parent lease. */
+  researchSubtask: (query: string, context: { run: WorkflowRun; stepId: string }, signal?: AbortSignal) => Promise<ReadResult>;
   linksRead: (seeds: EvidenceDoc[], signal?: AbortSignal) => Promise<ReadResult>;
   /** Structured, toolless model call returning parsed JSON (throws on timeout/invalid). */
   model: (request: ModelRequest) => Promise<unknown>;
@@ -192,6 +194,7 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
       case 'drive.lookup': return read(await bounded(signal => adapters.driveLookup(input.text('name') || '', signal)), 'Drive');
       case 'sources.search': return read(await bounded(signal => adapters.sourcesSearch(input.text('query') || '', signal)), 'Saved sources');
       case 'web.research': return read(await bounded(signal => adapters.webResearch(input.text('query') || '', signal)), 'Web research');
+      case 'research.subtask': return read(await bounded(signal => adapters.researchSubtask(input.text('query') || '', { run, stepId: step.id }, signal)), 'Research subtask');
       case 'links.read': return read(await bounded(signal => adapters.linksRead(input.docs('evidence'), signal)), 'Linked pages');
       case 'evidence.synthesize': {
         const docs = boundedEvidence(input.docs('evidence'));

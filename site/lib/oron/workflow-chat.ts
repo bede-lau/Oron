@@ -17,6 +17,7 @@ import { loadSourceDocuments } from './source-documents';
 import { sourceCitationUrl } from './source-links';
 import { exploreSourceLinks } from './link-exploration';
 import { researchWeb } from './web-research';
+import { createResearchChild, joinResearchChild, runResearchChild } from './research-subtask';
 import { ownerActions, actionCapabilities } from './actions';
 import { learningStore } from './learning';
 import { observeAndProposeBehavior } from './behavior-learning-store';
@@ -99,6 +100,15 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
     webResearch: async (query, signal) => {
       const research = await researchWeb(query, signal);
       return { status: 'ok', documents: research.citations.slice(0, 6).map((citation, index) => ({ id: `web-${index + 1}`, sourceId: null, title: citation.title, url: citation.url, content: research.content, provider: 'web' })) };
+    },
+    researchSubtask: async (query, child, signal) => {
+      const created = await createResearchChild(owner, { parentRunId: child.run.id, parentFence: child.run.lease.fence, stepId: child.stepId, publicQuery: query, requestText: child.run.plan.objective });
+      const probe = async (parentRunId: string) => { const parent = await getRun(owner, parentRunId); return parent ? { fence: parent.lease.fence, status: parent.status } : null; };
+      const adapter = async (publicQuery: string, abort?: AbortSignal) => { const research = await researchWeb(publicQuery, abort ?? signal); return research.citations.slice(0, 6).map(citation => ({ title: citation.title, url: citation.url, content: research.content })); };
+      const done = await runResearchChild(owner, created.id, adapter, probe);
+      const joined = await joinResearchChild(owner, done.id, probe);
+      if (joined.status !== 'ok') return { status: 'unavailable', reason: joined.reason };
+      return { status: 'ok', documents: joined.evidence.map((item, index) => ({ id: `research-${index + 1}`, sourceId: null, title: item.title, url: item.url, content: item.snippet, provider: 'research' })) };
     },
     linksRead: async seeds => {
       const urls = [...new Set(seeds.flatMap(doc => (doc.content.match(/https:\/\/[^\s<>()"']+/g) || []).map(url => ({ url: url.replace(/[.,;]+$/, ''), sourceId: doc.sourceId || 'web', documentId: doc.id }))).map(seed => JSON.stringify(seed)))].slice(0, 4).map(value => JSON.parse(value));
