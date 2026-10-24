@@ -44,3 +44,30 @@ Batch 2 (provider lanes through real `ask` with generic/wrong/malformed/unavaila
 3. `modelCalls()===0` asserted in `calendar-agenda-activation.test.ts` (was 1).
 4. `SHARED_CALENDAR` (our/team/shared/company/office/group/family) → clarification, zero reads; `explicitCalendarZone` city table → validated zone or clarification, zero reads.
 5. Evidence corrected: 1181 total after 1b; 0e5ddc8 was pushed; CAL-ACT-011 now pass with the explicit-zone test; CAL-REF-004 narrowed to Telegram dedupe (+ turn-ledger unit coverage), no web replay claim. Open for final: 18 pre-existing TS errors (two test files), behavior-semantic timing flake.
+
+## STOP CHECKPOINT — 2026-10-24 (usage guard 8% consumed; programme INCOMPLETE)
+
+Stopped on coordinator stop notice. No completion is claimed. Codex reviewers stopped.
+
+**HEAD at stop:** `228a0fb` (Batch 3a research.subtask) on `codex/integration-reliability-20261024`; previous `e5a1515` (review fixes + Batch 2), `0e5ddc8` (1b), `f82cb0c` (1a), base `b61c6d0`. Working tree clean before this checkpoint commit (docs only).
+
+**Last completed results (all fixture-based, nothing live-verified):**
+- `npm run test:backend` at e5a1515 → 1227/1227 (`oron-work/logs/after-review-backend.log` on the Devin VM).
+- After 228a0fb: `tests/research-subtask.test.ts` 6/6; `runtime-workflows` + `workflow-chat` + `task-evaluation-workflows` + `integration-lanes-activation` 115/115. Full backend NOT re-run after 228a0fb.
+- `npx tsc --noEmit` → 18 pre-existing errors (tests/calendar-booking-agent, tests/turn-router) only. eslint on changed files: 0 errors.
+- Not run in this programme: `npm run test:evaluations`, `npm run build`, scoped lint on 3a files.
+
+**UNVERIFIED review findings on e5a1515 (preserve; NOT fixed, NOT yet reproduced by implementer):**
+1. `agent.ts`: when `sourceRead` is admitted, wrong `prepare_external_action` / `check_action_status` / `cancel_action` dispatch is still retained (override only replaces reply_directly/answer_with_context/search_public_web).
+2. Pending-event continuation and the no-router fallback may still absorb non-calendar high-confidence reads (source reads are not part of the `isQuestionDetour` / early-admission path the way calendar reads are).
+3. `selectedPersonalProviders` adds the typed provider to the model's (wrong) provider list instead of narrowing to the typed provider alone.
+Review status: e5a1515 and 228a0fb NOT accepted. Batch 1 calendar closure still pending reviewer re-check of REVIEW-1/2/4 tests.
+
+**Incomplete work:**
+- Batch 3b: MV3 paired content-script browser companion + owned HTML fixture (fill + distinct owned submit, receipts/replay) — design only (oron-work/NOTES.md "Batch 3 DESIGN"), no code.
+- Batch 3c: C-21 parent ledger (WorkflowRun parent/children, typed joins, aggregate caps, cancel fences), C-01..C-20 combined tests — not started.
+- Batch 3d: research.subtask end-to-end through `runWorkflowTick`/real planner entry — only unit + module-contract coverage exists; `I-WEB-02` still pending in MATRIX-RESULTS.json.
+- Evidence split (fixture vs production), RELEASE-CHECKLIST/rollback artifacts, Batch 4 full verification, environment blueprint — not started.
+- MATRIX-RESULTS.json / this file not yet updated for 3a beyond this note.
+
+**Safe resume:** `git fetch origin && git checkout codex/integration-reliability-20261024` (HEAD = this checkpoint). Run `npm run install:ci`, then `npm run test:backend` to re-establish the aggregate after 228a0fb. Address the three unverified findings first (reproduce with pending-create + wrong-label fixtures in `tests/integration-lanes-activation.test.ts`), then continue Batch 3b/3c per the design notes. Do not merge main, publish, or touch live provider accounts.
