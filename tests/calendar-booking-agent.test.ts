@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
+import type {ActionPayload,CalendarAction} from '../lib/oron/action-types.ts';
 
 /**
  * Provider-free regression for the live failure of 20 Oct 2026: after a checked
@@ -94,6 +95,11 @@ function fixture(t:Context){
 }
 const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
 const expectedDraft={kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London',description:'',location:''};
+function calendarPayload(payload:ActionPayload):CalendarAction{
+ assert.equal(payload.kind,'calendar','the booking flow must create a Calendar action');
+ if(payload.kind!=='calendar')throw new Error('Expected a Calendar action');
+ return payload;
+}
 
 test('every chat turn is model-routed first, and a pending booking retains its title and venue in the approval-gated Calendar tool',async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
@@ -136,9 +142,10 @@ test('model-routed end-time follow-up keeps the title when the model returns onl
  assert.equal(f.modelCalls(),2,'the follow-up also starts with a required model tool call');
  assert.equal(completed.completion.status,'approval_required');
  const action=await ownerActions().get('owner',completed.actionIds[0]);
- assert.equal(action.payload.title,title,'the persisted pending title survives a model response that contains only the new end-time detail');
- assert.equal(action.payload.start,'2026-10-28T23:00:00.000Z');
- assert.equal(action.payload.end,'2026-10-29T00:00:00.000Z');
+ const payload=calendarPayload(action.payload);
+ assert.equal(payload.title,title,'the persisted pending title survives a model response that contains only the new end-time detail');
+ assert.equal(payload.start,'2026-10-28T23:00:00.000Z');
+ assert.equal(payload.end,'2026-10-29T00:00:00.000Z');
  assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'the model-selected booking tool still stops at owner review');
  assert.ok(JSON.stringify(f.routingRequests[1].input).includes(title),'the model receives the title in the pending booking context');
 });
@@ -170,11 +177,12 @@ test('a new named late-night booking cannot inherit a prior dinner title or venu
  assert.equal(drafted.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good');
  assert.deepEqual(drafted.actionIds.length,1);
  const action=await ownerActions().get('owner',drafted.actionIds[0]);
- assert.equal(action.payload.title,title);
- assert.equal(action.payload.start,'2026-10-23T22:00:00.000Z');
- assert.equal(action.payload.end,'2026-10-23T23:00:00.000Z');
- assert.equal(action.payload.location,'');
- assert.equal(action.payload.description,'');
+ const payload=calendarPayload(action.payload);
+ assert.equal(payload.title,title);
+ assert.equal(payload.start,'2026-10-23T22:00:00.000Z');
+ assert.equal(payload.end,'2026-10-23T23:00:00.000Z');
+ assert.equal(payload.location,'');
+ assert.equal(payload.description,'');
  assert.equal(action.status,'draft');
  assert.equal(f.inserted.length,0,'the regression only prepares a draft; it never writes to Calendar');
 });
@@ -398,7 +406,7 @@ test('an unguarded all-day calendar action is unaffected by the availability gua
 
 test('Telegram review path: message → draft with Approve & run → one tap runs once with verified read-back; a repeated tap never inserts again',async t=>{
  const f=fixture(t);await f.connect({telegram:true});
- const {handleUpdate}=await import('../lib/oron/telegram.ts');
+ const {handleUpdate,renderTelegramCalendarReview}=await import('../lib/oron/telegram.ts');
  const message=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
  await handleUpdate(message(1,'Am I free for dinner Friday at 7pm?'));
  assert.equal(f.telegram.sent.at(-1)!.text,'Yep, Fri 23 Oct 7 pm–8:30 pm is free (London time)');
@@ -407,10 +415,18 @@ test('Telegram review path: message → draft with Approve & run → one tap run
  assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0,'nothing is written before the tap');
  const reply=f.telegram.sent.find(item=>item.text.startsWith('Draft’s ready.'));
  assert.ok(reply);assert.doesNotMatch(reply.text,/\bSources\b/);
- const review=f.telegram.sent.find(item=>item.text.startsWith('Review Calendar event'));
- assert.ok(review,'the exact payload is shown for review in Telegram');
- assert.match(review.text,/Title: Bede <> Kassandra\nCalendar ID: primary\nWhen: 2026-10-23T18:00:00\.000Z – 2026-10-23T19:30:00\.000Z \(Europe\/London\)\n\nVerified account: owner@example\.com/);
- assert.doesNotMatch(review.text,/Location:|Description:/);
+ const review=f.telegram.sent.find(item=>item.text.startsWith('Here’s the calendar draft:'));
+ assert.ok(review,'the saved draft is shown for review in Telegram');
+ // Current contract: concise local-time card for people; the exact payload and verified target are asserted on the stored draft the card renders.
+ assert.equal(review.text,'Here’s the calendar draft:\n\n“Bede <> Kassandra”\nFri 23 Oct 2026, 7 pm–8:30 pm BST');
+ assert.doesNotMatch(review.text,/Calendar ID|Verified account|Europe\/London|2026-10-23T|Location:|Description:|Note:/);
+ const [draft]=await ownerActions().list('owner');
+ assert.equal(draft.status,'draft');assert.equal(draft.payload.kind,'calendar');
+ assert.equal(review.text,renderTelegramCalendarReview(draft.payload as Parameters<typeof renderTelegramCalendarReview>[0]),'the card is rendered from the exact stored payload');
+ assert.equal(draft.payload.kind==='calendar'?draft.payload.calendarId:null,'primary');
+ assert.equal(draft.payload.kind==='calendar'?draft.payload.start:null,'2026-10-23T18:00:00.000Z');assert.equal(draft.payload.kind==='calendar'?draft.payload.end:null,'2026-10-23T19:30:00.000Z');
+ assert.equal(draft.payload.kind==='calendar'?draft.payload.timeZone:null,'Europe/London');
+ assert.deepEqual([draft.target?.type,draft.target?.title],['account','owner@example.com'],'the verified target is bound before the card is offered');
  assert.deepEqual(f.telegram.buttons.map(button=>[button.message_id,button.label]),[[review.message_id,'Approve & run']]);
  const tap=(update_id:number)=>({update_id,callback_query:{id:'cb-'+update_id,data:f.telegram.buttons[0].callback_data,from:{id:9001,is_bot:false},message:{message_id:review.message_id,chat:{id:7001,type:'private'}}}});
  await handleUpdate(tap(3));

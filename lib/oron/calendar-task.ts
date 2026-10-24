@@ -9,7 +9,7 @@
 import {googleToken} from './google';
 import {settings} from './store';
 import {clockLabel} from './calendar-availability';
-import {looksLikeCalendarAgendaRequest,parseCalendarDay,hasCalendarDateToken} from './calendar-agenda-intent';
+import {looksLikeCalendarAgendaRequest,parseCalendarDay,hasCalendarDateToken,parseCalendarRange} from './calendar-agenda-intent';
 import {localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {AgendaEvent,AgendaRead} from './calendar-agenda';
 import type {CalendarUpdateAction} from './action-types';
@@ -89,7 +89,7 @@ const POLITE_EDGES=(text:string)=>text.replace(/[,\s]*\bplease[.!?]*$/i,'').repl
  * check/confirm request at a clause start. Requests for instructions ("explain
  * how to check my calendar") never reach the provider.
  */
-const READ_ADMISSION=/(?:^|[,;.!?]\s*)(?:(?:please|just)\s+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:check|confirm|verify|look\s+(?:at|in)|see|show\s+me|tell\s+me|list)\b|^(?:is|are)\s+there\b|^(?:do|did)\s+i\s+have\b|^have\s+i\s+got\b|^(?:got\s+)?anything\b|^what(?:'s|\s+is|\s+do\s+i\s+have|\s+have\s+i\s+got|\s+am\s+i\s+doing)\b|^when(?:'s|\s+is)\b/i;
+const READ_ADMISSION=/(?:^|[,;.!?]\s*)(?:(?:please|just)\s+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:check|confirm|verify|look\s+(?:at|in)|see|show\s+me|tell\s+me|list|return|get|give\s+me|fetch|pull(?:\s+up)?|read(?:\s+me|\s+out)?|grab|send\s+me|share|display|retrieve|bring\s+up)\b|^(?:is|are)\s+there\b|^(?:do|did)\s+i\s+have\b|^have\s+i\s+got\b|^(?:got\s+)?anything\b|^what(?:'s|\s+is|\s+do\s+i\s+have|\s+have\s+i\s+got|\s+am\s+i\s+doing)\b|^when(?:'s|\s+is)\b/i;
 const SELECTION_VERBS=/\b(?:send|search|find|look|write|draft|create|add|book|remind|schedule|tell|show|explain|call|text|e-?mail|change|move|edit|make|set|update|should|could|would|can|will|recommend|cancel|delete)\b/i;
 const answerText=(message:string)=>POLITE_EDGES((ownerDirectiveText(message)||'').replace(LEAD_IN,''));
 export function isChangeAnswer(message:string){const text=answerText(message);return !!text&&CHANGE_ANSWER.some(pattern=>pattern.test(text));}
@@ -207,7 +207,8 @@ export function decideCalendarTurn(message:string,context:CalendarTaskContext):C
   // A linked-event receipt/status question stays on its own verified path.
   if(context.eventbriteLinked&&!day&&!hasHint)return null;
   // With no task or pending prompt, plain agenda questions keep the existing agenda route and its follow-ups.
-  if(!task&&!context.continuation&&!context.legacyPending&&looksLikeCalendarAgendaRequest(text)&&!READ_EXISTENCE.test(text))return null;
+  // A bounded multi-day range is always the agenda route; the task reader is one day.
+  if(!task&&!context.continuation&&!context.legacyPending&&looksLikeCalendarAgendaRequest(text)&&(!READ_EXISTENCE.test(text)||parseCalendarRange(text,context.now,timeZone)!==null))return null;
   const inherited=!day&&!dateToken?(task?.date?{date:task.date,label:task.label}:activeUpdate?.date?{date:activeUpdate.date,label:activeUpdate.label}:null):null;
   const target=day??inherited;
   return {kind:'read',date:target?.date??null,label:target?.label??null,hint:hasHint?hint:(!day&&task?.hint)||hint,paused:activeUpdate,timeZone};

@@ -1,6 +1,7 @@
 import { HttpError } from './auth';
 import { db, runtime } from './store';
 import { sourceContextGuard } from './source-context-guard';
+import { assertOperation } from './integration-operations';
 import { forgottenContextGuard } from './private-context-guard';
 import type { GeneratedInboxDraft, InboxDraft, InboxEvent, InboxHistoryEntry, InboxProvider } from './inbox-types';
 
@@ -29,6 +30,12 @@ function fail(status: number, message: string): never { throw new HttpError(stat
 function text(value: unknown, label: string, max: number, empty = false): string {
   if (typeof value !== 'string' || value.length > max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value) || !empty && !value.trim()) fail(400, `Provide a valid ${label}.`);
   return value.trim();
+}
+/** Registered write operation for one inbox provider; an unknown provider has none and is refused. */
+export function inboxOperationFor(provider: unknown) {
+  const id = provider === 'whatsapp' ? 'inbox.reply.send' : provider === 'telegram' ? 'inbox.reply.send.telegram' : null;
+  if (!id) throw new HttpError(409, 'This inbox provider has no registered delivery operation.');
+  return assertOperation(id, { kind: 'write', approval: 'owner_review', executor: 'inbox.bridge', provider: provider as 'whatsapp' | 'telegram' });
 }
 export function privateInboxTarget(provider: unknown, accountId: unknown, chatId: unknown) {
   if (typeof accountId !== 'string' || !accountId || accountId.length > 200 || typeof chatId !== 'string') return false;
@@ -300,6 +307,7 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
   }
   async function approve(owner: string, id: string, rev: number, review?: Pick<Review, 'chatId' | 'userId' | 'messageId' | 'nonce'>) {
     const old = await row(owner, id), draft = decode(old); revision(draft, rev);
+    inboxOperationFor(draft.event.provider);
     if (draft.status !== 'draft' || draft.expiresAt <= now() || draft.needsInput || !draft.text.trim()) fail(409, 'This draft needs current information or a new review before sending.');
     if (review && (!draft.review || draft.review.expiresAt <= now() || review.chatId !== draft.review.chatId || review.userId !== draft.review.userId || review.messageId !== draft.review.messageId || review.nonce !== draft.review.nonce)) fail(409, 'This Telegram review is no longer valid.');
     if (deps.verify && !draft.ownerEdited && !await deps.verify(owner, draft)) fail(409, 'The live context changed. Refresh this draft before approving.');
@@ -315,6 +323,8 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
     return process(owner, id);
   }
   async function claimDelivery(owner: string, provider: InboxProvider, accountId: string) {
+    // The delivery boundary runs only under the registered operation of exactly this provider.
+    inboxOperationFor(provider);
     const drafts = ((await database.prepare(`SELECT * FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.event.provider')=? AND json_extract(data,'$.event.accountId')=? AND json_extract(data,'$.status') IN ('approved','sending') ORDER BY created_at ASC LIMIT 20`).bind(owner, KIND, provider, accountId).all<Row>()).results ?? []).map(decode);
     for (const draft of drafts) {
       if (draft.status === 'sending' && (draft.delivery?.startedAt ?? 0) < now() - 120_000) {
@@ -323,6 +333,7 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
       }
       if (draft.status !== 'approved') continue;
       if (draft.expiresAt <= now()) { const old = await row(owner, draft.id), current = decode(old); if (current.status === 'approved' && current.expiresAt <= now()) await update(owner, old, { ...current, status: 'superseded', detail: 'Reply approval expired.' }, false); continue; }
+      if (draft.event.provider !== provider || draft.event.accountId !== accountId) fail(409, 'This reply belongs to a different inbox provider or account.');
       if (!privateInboxTarget(provider, accountId, draft.event.chatId)) fail(409, 'The message destination is invalid.');
       const old = await row(owner, draft.id), token = crypto.randomUUID();
       const current = decode(old);

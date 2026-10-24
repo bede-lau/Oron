@@ -1,0 +1,15 @@
+# Oron Browser Companion
+
+This unpacked Manifest V3 extension requests `activeTab` for an explicitly inspected page and one host permission: the paired Oron site. It does not request `<all_urls>`, and never captures passwords, card/payment fields, OTPs, file controls, hidden controls, frames, shadow DOM, or custom widgets.
+
+The worker relays device API requests through an existing (or inactive newly opened) Oron-site tab. That page supplies its same-origin authenticated session; the extension does not store API keys or form values.
+
+For development, enable Developer mode at `chrome://extensions`, choose **Load unpacked**, and select this directory. No package is installed automatically. `manifest.json` permits only the production Oron origin; the disposable Chromium E2E creates a temporary copy with exact permissions for its loopback owner fixture and routed `https://example.test` external-form fixture. That copy must never be loaded into a personal profile.
+
+The companion only fills a claimed grant matching the active URL, navigation identity, inspection schema, exact fields, canonical value hash, and expiry. It uses native DOM setters followed by `input` and `change`, and reads each value back.
+
+Only the inspected snapshot (control descriptors, binding, and schema hash) is kept in session storage so a normal MV3 worker restart can recover a pending review. Claimed values and fixture receipt nonces are never persisted. If a claimed action was paused when the worker restarted, the form remains blocked; the owner must explicitly reinspect and obtain a fresh approval. It never resumes or submits automatically.
+
+Before changing fields, it installs a per-document main-world submit guard: capture-phase submit events plus native `form.submit()` and `form.requestSubmit()` are blocked. It also creates a session DNR block rule scoped to only that tab for every supported network resource type, including images and WebSockets, without an HTTP-only URL filter. The [Chrome DNR reference](https://developer.chrome.com/docs/extensions/reference/api/declarativeNetRequest) defines the matching semantics. The rule stays in place while values are reviewed. The sole automatic release path is a separately approved `browser.form.submit_owned` grant for exactly the paired site’s `/browser-fixture`; it removes that tab-only rule, adds the grant nonce, and triggers one native submit. External forms remain paused and are never submitted by Oron. This supported-control boundary is not a guarantee against every behavior of a hostile page or a pre-existing worker.
+
+Run the disposable test with `node --experimental-transform-types --experimental-loader ./tests/node-loader.mjs --test tests/browser-companion.e2e.mjs`. It uses an installed `playwright` package, the bundled Codex runtime when present, or the absolute module path supplied by `ORON_PLAYWRIGHT_MODULE`.

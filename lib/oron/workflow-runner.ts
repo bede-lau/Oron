@@ -6,6 +6,7 @@
  * provider read-back.
  */
 import { normalizeAction } from './actions-store';
+import { IntegrationOperationError, operationForModule } from './integration-operations';
 import type { ActionPayload, ActionRecord } from './action-types';
 import { TERMINAL_RUN_STATUSES, WORKFLOW_LIMITS, WORKFLOW_MODULES, sha256Hex, type InputBinding, type RunStatus, type StepState, type WorkflowRun, type WorkflowStep } from './workflow-contracts';
 
@@ -22,6 +23,8 @@ export type WorkflowAdapters = {
   driveLookup: (name: string, signal?: AbortSignal) => Promise<ReadResult>;
   sourcesSearch: (query: string, signal?: AbortSignal) => Promise<ReadResult>;
   webResearch: (query: string, signal?: AbortSignal) => Promise<ReadResult>;
+  /** Bounded typed research child for this run/step: public query only, fenced to the parent lease. */
+  researchSubtask: (query: string, context: { run: WorkflowRun; stepId: string }, signal?: AbortSignal) => Promise<ReadResult>;
   linksRead: (seeds: EvidenceDoc[], signal?: AbortSignal) => Promise<ReadResult>;
   /** Structured, toolless model call returning parsed JSON (throws on timeout/invalid). */
   model: (request: ModelRequest) => Promise<unknown>;
@@ -139,6 +142,11 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
 
   const invoke = async (step: WorkflowStep): Promise<StepOutcome> => {
     const contract = WORKFLOW_MODULES[step.module]!;
+    // Provider modules run only under a registered integration operation whose
+    // side-effect kind matches the module contract; reasoning modules touch no provider.
+    const operation = operationForModule(step.module);
+    if (!operation && (contract.liveProvider || contract.sideEffect === 'external' || !contract.capability.startsWith('reasoning.'))) throw new IntegrationOperationError(`Workflow module ${step.module} has no registered integration operation`);
+    if (operation && (operation.kind === 'write') !== (contract.sideEffect === 'external')) throw new IntegrationOperationError(`Workflow module ${step.module} side effect does not match operation ${operation.id}`);
     const inputs: Record<string, unknown[]> = {};
     for (const binding of step.inputs) (inputs[binding.name] ??= []).push(await resolve(step, binding));
     const one = (name: string) => inputs[name]?.[0];
@@ -186,6 +194,7 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
       case 'drive.lookup': return read(await bounded(signal => adapters.driveLookup(input.text('name') || '', signal)), 'Drive');
       case 'sources.search': return read(await bounded(signal => adapters.sourcesSearch(input.text('query') || '', signal)), 'Saved sources');
       case 'web.research': return read(await bounded(signal => adapters.webResearch(input.text('query') || '', signal)), 'Web research');
+      case 'research.subtask': return read(await bounded(signal => adapters.researchSubtask(input.text('query') || '', { run, stepId: step.id }, signal)), 'Research subtask');
       case 'links.read': return read(await bounded(signal => adapters.linksRead(input.docs('evidence'), signal)), 'Linked pages');
       case 'evidence.synthesize': {
         const docs = boundedEvidence(input.docs('evidence'));

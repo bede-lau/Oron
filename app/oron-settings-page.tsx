@@ -1,4 +1,5 @@
 "use client";
+import Link from 'next/link';
 import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -420,6 +421,10 @@ export default function Settings({
 
         <div className="settings-group settings-connections-group">
           <h2 id="settings-connections" tabIndex={-1}>Connections</h2>
+          <Card render={<section />} className="settings-card">
+            <div className="settings-title"><Monitor size={19} aria-hidden="true" /><div><h2>Browser and combined tasks</h2><p>Pair your browser, review form fields, and continue tasks after approving their actions.</p></div></div>
+            <div className="theme-choice"><Link href="/browser">Browser companion</Link><Link href="/compositions">Combined tasks</Link></div>
+          </Card>
           <Card className="settings-card integration-health-card">
             <div className="settings-title">
               <ShieldCheck size={19} aria-hidden="true" />

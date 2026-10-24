@@ -11,6 +11,7 @@
 @import "./oron-exact-cards.css";
 @import "./oron-agents.css";
 @import "./oron-inbox.css";
+@import "./oron-review.css";
 
 @custom-variant dark (&:is(.dark *));
 

@@ -5,6 +5,7 @@ import type {GoogleConnectionGuard} from './conversations';
 import {contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFence} from './turn-guard.ts';
 import {autoMemorySnapshots,filterEligibleAutoMemories} from './auto-memory.ts';
 import {evidenceAnchorScopeSql} from './evidence-anchor-sql.ts';
+import {isCalendarEventColorId} from './calendar-colors.ts';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
 /** Durable, content-free evidence refs persisted on a draft (no raw source snapshot). */
@@ -37,20 +38,23 @@ export function normalizeAction(value:unknown):ActionPayload{
   return {kind:'email',to,subject,body};
  }
  if(x.kind==='calendar'){
-  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay']);const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title,'an event title',200),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),location=text(x.location??'','a location',500,true);
+  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay','colorId']);
+  if(x.colorId!==undefined&&x.colorId!==null&&x.colorId!==''&&!isCalendarEventColorId(x.colorId))throw new ActionError(400,'Choose a supported Google Calendar event colour.');
+  const color=isCalendarEventColorId(x.colorId)?{colorId:x.colorId}:{};
+  const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title,'an event title',200),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),location=text(x.location??'','a location',500,true);
   if(x.allDay===true){
    const validDate=(value:string)=>{if(!/^\d{4}-\d\d-\d\d$/.test(value))return false;const parsed=new Date(`${value}T00:00:00.000Z`);return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;};
    if(!validDate(start)||!validDate(end)||end<=start||(Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))>31*86400000)throw new ActionError(400,'Use valid all-day dates with an exclusive end date after the start, within 31 days.');
    if(typeof x.timeZone!=='string'||!x.timeZone.trim())throw new ActionError(400,'Choose a valid IANA time zone.');
    try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
    if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-   return {kind:'calendar',calendarId,title,start,end,timeZone,description,location,allDay:true};
+   return {kind:'calendar',calendarId,title,start,end,timeZone,description,location,allDay:true,...color};
   }
   const explicit=/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
   if(!explicit.test(start)||!explicit.test(end)||!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end))||Date.parse(end)<=Date.parse(start)||Date.parse(end)-Date.parse(start)>31*86400000)throw new ActionError(400,'Use an end after the start, explicit UTC offsets, and a duration under 31 days.');
   try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
   if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location};
+  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location,...color};
  }
  if(x.kind==='calendar-update'){
   only(x,['kind','calendarId','eventId','title','timeZone','start','end','location','previous']);
@@ -251,7 +255,17 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   delete data.approval;
   return update(owner,old,{...data,status:'draft',target:c.target,targetConnectionHash:c.fingerprint,targetInspectedAt:at,targetPayloadHash:payloadHash,revision:a.revision+1},c);
  }
- async function approve(owner:string,id:string,v:unknown){const old=await row(owner,id),a=record(old);revision(a,v);if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action can no longer be approved.');const payload=normalizeAction(a.payload),connection=await bindLookupConnection(owner,a,await deps.connection(owner,payload));if(connection.target&&(!a.target||JSON.stringify(a.target)!==JSON.stringify(connection.target)))throw new ActionError(409,'Verify and review the exact destination before approving.');return update(owner,old,{...JSON.parse(old.data),payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash:await actionHash(payload),connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);}
+ async function approve(owner:string,id:string,v:unknown){
+  const old=await row(owner,id),a=record(old);revision(a,v);
+  if(!['draft','approved'].includes(a.status))throw new ActionError(409,'This action can no longer be approved.');
+  const payload=normalizeAction(a.payload),data=JSON.parse(old.data) as Record<string,unknown>,hash=await actionHash(payload),connection=await bindLookupConnection(owner,a,await deps.connection(owner,payload));
+  // Review authorizes the inspected connection as well as the destination.
+  // A credential/account change cannot silently become a fresh approval.
+  if(connection.target||a.target){
+   if(!connection.target||!a.target||JSON.stringify(a.target)!==JSON.stringify(connection.target)||data.targetConnectionHash!==connection.fingerprint||data.targetPayloadHash!==hash||typeof data.targetInspectedAt!=='number'||now()-data.targetInspectedAt>INSPECTION_WINDOW_MS)throw new ActionError(409,'Verify and review the exact destination again. The connected account or inspection changed.');
+  }
+  return update(owner,old,{...data,payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash,connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);
+ }
  async function execute(owner:string,id:string,v:unknown){
   const old=await row(owner,id),a=record(old),payload=normalizeAction(a.payload);revision(a,v);
   if(a.status!=='approved'||!a.approval||a.approval.expiresAt<=now()||a.approval.hash!==await actionHash(payload))throw new ActionError(409,'A current approval of this exact action is required.');

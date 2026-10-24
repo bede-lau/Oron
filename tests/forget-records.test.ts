@@ -31,6 +31,20 @@ test('wiki forgetting removes second-generation profile and draft/receipt copies
  await forgetPrivateRecord('owner','wiki-page','wiki');for(const id of ['wiki','profile','draft','receipt'])assert.equal(get(id),null,id);assert.equal(get('source').content,'Independent raw evidence');
 });
 
+test('forgetting purges browser field copies and the joined composition graph without exposing values in tombstones',async t=>{
+ const {insert,get}=fixture(t);
+ insert('private-memory','memory',{content:'Alex Private'});
+ insert('profile-child','composition-child',{parentId:'composed-parent',memoryIds:['private-memory'],documents:[{content:'Name: Alex Private'}]});
+ insert('form-child','composition-child',{parentId:'composed-parent',receiptRefs:['browser-proposal']});
+ insert('composed-parent','composition-parent',{childIds:['profile-child','form-child'],request:'Fill a form using my profile'});
+ insert('browser-proposal','browser-proposal',{compositionParentId:'composed-parent',fields:[{value:'Alex Private',evidence:{kind:'memory',id:'private-memory'}}]});
+ insert('browser-grant','browser-grant',{proposalId:'browser-proposal',compositionParentId:'composed-parent',fields:[{value:'Alex Private',evidence:{kind:'composition-child',id:'profile-child'}}]});
+ insert('independent','browser-proposal',{fields:[{value:'Owner supplied',evidence:{kind:'owner'}}]});
+ const receipt=await forgetPrivateRecord('owner','memory','private-memory');
+ for(const id of ['private-memory','profile-child','form-child','composed-parent','browser-proposal','browser-grant'])assert.equal(get(id),null,id);
+ assert.equal(get('independent').fields[0].value,'Owner supplied');assert.equal(JSON.stringify(receipt).includes('Alex Private'),false);
+});
+
 test('a retry resumes chat cleanup after private records were already deleted',async t=>{
  const {insert,get,database}=fixture(t);insert('memory','memory',{content:'Private fact'});insert('chat','conversation',{title:'Private fact',preview:'Private fact',messageCount:1});insert('message','message',{conversationId:'chat',memoryIds:['memory'],wikiIds:[],sourceIds:[],role:'assistant',content:'Private fact'});
  const runBatch=database.batch;let failOnce=true;database.batch=async statements=>{if(failOnce){failOnce=false;throw new Error('temporary chat cleanup failure');}return runBatch(statements);};

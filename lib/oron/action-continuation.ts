@@ -1,13 +1,18 @@
 import {requestsSupportedAction} from './action-preparation.ts';
 import type {PendingCalendarAction,PendingCalendarUpdateLocation} from './action-types.ts';
 
-export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number;calendarTask?:unknown};
+export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number;calendarTask?:unknown;pausedEvent?:unknown};
 const calendarTaskOf=(turn:{calendarTask?:unknown})=>turn.calendarTask&&typeof turn.calendarTask==='object'?turn.calendarTask as {v?:unknown;pausedIntent?:unknown}:null;
-/** An assistant calendar read that deliberately paused an older field prompt. */
-export function isPausedReadDetour(turn:{role?:unknown;calendarTask?:unknown}){const task=calendarTaskOf(turn);return turn.role==='assistant'&&task?.v===1&&task.pausedIntent===true;}
+/** An assistant read-only answer that deliberately paused an older field prompt
+ * (a calendar-task read, or `pausedEvent` while a Calendar event awaits details). */
+export function isPausedReadDetour(turn:{role?:unknown;calendarTask?:unknown;pausedEvent?:unknown}){
+ const task=calendarTaskOf(turn),paused=turn.pausedEvent&&typeof turn.pausedEvent==='object'?turn.pausedEvent as {v?:unknown}:null;
+ return turn.role==='assistant'&&(task?.v===1&&task.pausedIntent===true||paused?.v===1);
+}
 /** A question is never a missing-field value (e.g. "Is there a dinner Friday?" is not an event title). */
 function isQuestionTurn(message:string){const value=message.trim().replace(/^(?:ok(?:ay)?|so|um+|and)\b[,\s]*/i,'').replace(/^do\s?is\b/i,'is');return /^(?:is|are|was|were|do|does|did|have|has|what|when|where|why|how|which|who)\b/i.test(value)&&!isActionDetailAnswer(value);}
-export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation};
+/** `pendingEvent` is the typed Calendar dialogue state (see calendar-event-state.ts). */
+export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation;pendingEvent?:Record<string,unknown>};
 export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research'|'calendar_update_location_confirmation';anchorMessageId?:string;actionId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation;locationArea?:string;locationBranchName?:string;sourceTurn:ActionTurn};
 const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.content&&typeof turn.content==='object'&&'summary' in turn.content?String((turn.content as {summary:unknown}).summary):'';
 
@@ -163,6 +168,6 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
  return null;
 }
 
-export function actionIntentFor(request:string,status:ActionIntent['status'],actionId?:string,anchorMessageId?:string,pendingCalendarAction?:PendingCalendarAction,pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation):ActionIntent{
- return {request:request.slice(0,12000),status,...(actionId?{actionId}:{}),...(anchorMessageId?{anchorMessageId}:{}),...(status==='needs_input'&&pendingCalendarAction?{pendingCalendarAction}:{}),...(status==='needs_input'&&pendingCalendarUpdateLocation?{pendingCalendarUpdateLocation}:{})};
+export function actionIntentFor(request:string,status:ActionIntent['status'],actionId?:string,anchorMessageId?:string,pendingCalendarAction?:PendingCalendarAction,pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation,pendingEvent?:Record<string,unknown>):ActionIntent{
+ return {request:request.slice(0,12000),status,...(actionId?{actionId}:{}),...(anchorMessageId?{anchorMessageId}:{}),...(status==='needs_input'&&pendingCalendarAction?{pendingCalendarAction}:{}),...(status==='needs_input'&&pendingCalendarUpdateLocation?{pendingCalendarUpdateLocation}:{}),...(status==='needs_input'&&pendingEvent?{pendingEvent}:{})};
 }

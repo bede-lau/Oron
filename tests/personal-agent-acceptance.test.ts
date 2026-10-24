@@ -1562,6 +1562,8 @@ test('PA-51 mixed restaurant and Calendar wording keeps the user’s explicit ev
 });
 
 test('PA-52 Telegram wording keeps the complete event through city, restaurant confirmation, and a review-only draft',async t=>{
+ t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-24T12:00:00.000Z') });
+ const advanceAsk=async(...args:Parameters<typeof ask>)=>{t.mock.timers.tick(1_000);return ask(...args);};
  const {insert,sqlite}=fixture(t);environment.SITE_ORIGIN='https://oron.example';
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('oron-regression-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events'],googleConnectionId:'calendar-connection'}));
  insert('conversation','conversation',{title:'Oron composite scheduling regression',messageCount:0});
@@ -1597,7 +1599,7 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
   return model(input.includes('London')?{...emptyReply,summary:'A likely branch is Yakiniku Kappo, 12 Example Street, London.',sources:[{title:'Yakiniku Kappo location',url:candidate.url}],calendarLocationCandidate:candidate}:emptyReply);
  }) as typeof fetch;
 
- const asked=await ask('owner',request,false,undefined,'conversation');
+ const asked=await advanceAsk('owner',request,false,undefined,'conversation');
  assert.equal(asked.reply.summary,'What city or neighborhood should I search?');
  assert.equal(asked.completion.status,'needs_input');
  assert.equal(asked.route.model,'deterministic');assert.equal(asked.route.web,false);assert.equal(asked.performance.retrievalSkipped,true);
@@ -1605,7 +1607,7 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  const firstState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.deepEqual(firstState.actionIntent.pendingCalendarAction,{calendarId:'primary',title:'Oron live QA dinner',start:'2026-10-24T18:00:00.000Z',timeZone:'Europe/London',description:'',location:'',pendingEndTime:'2026-10-24T19:30:00.000Z',restaurantSearchTerm:'Yakiniku restaurant',pendingLocationArea:true});
 
- const researched=await ask('owner','London',false,undefined,'conversation');
+ const researched=await advanceAsk('owner','London',false,undefined,'conversation');
  assert.equal(researched.route.web,true);assert.equal(webSearches,1);
  assert.equal(researched.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
  assert.deepEqual(researched.reply.sources,[{title:'Yakiniku Kappo location',url:candidate.url}]);
@@ -1613,7 +1615,7 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  assert.equal(researchState.actionIntent.pendingCalendarAction.pendingEndTime,'2026-10-24T19:30:00.000Z');
  assert.deepEqual(researchState.actionIntent.pendingCalendarAction.locationCandidate,candidate,'the exact researched candidate must survive Telegram’s confirmation step');
 
- const confirmed=await ask('owner','Yes, that’s the one',false,undefined,'conversation');
+ const confirmed=await advanceAsk('owner','Yes, that’s the one',false,undefined,'conversation');
  assert.equal(confirmed.completion.status,'approval_required');
  const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action' ORDER BY created_at DESC LIMIT 1").get()?.data));
  assert.equal(action.status,'draft');assert.equal(action.payload.kind,'calendar');
@@ -1626,14 +1628,14 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
 
  insert('conversation-with-city','conversation',{title:'Oron explicit city regression',messageCount:0});
  const requestWithCity=request.replace('a Yakiniku restaurant for dinner','Yakiniku Kappo restaurant in London for dinner');
- const researchedWithCity=await ask('owner',requestWithCity,false,undefined,'conversation-with-city');
+ const researchedWithCity=await advanceAsk('owner',requestWithCity,false,undefined,'conversation-with-city');
  assert.equal(researchedWithCity.route.web,true,'an explicit city should start the lookup without another clarification');
  assert.equal(researchedWithCity.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
  assert.equal(webSearches,2);
 
  insert('conversation-unverified-city','conversation',{title:'Oron unresolved restaurant regression',messageCount:0});
  const requestWithUnverifiedCity=request.replace('restaurant for dinner','restaurant in Manchester for dinner');
- const noMatch=await ask('owner',requestWithUnverifiedCity,false,undefined,'conversation-unverified-city');
+ const noMatch=await advanceAsk('owner',requestWithUnverifiedCity,false,undefined,'conversation-unverified-city');
  assert.equal(noMatch.route.web,true);
  assert.equal(noMatch.reply.followUp,'Which restaurant or branch should I check?');
  assert.notEqual(noMatch.reply.followUp,'What city or neighborhood should I search?','a supplied area must not be requested again after an inconclusive search');
@@ -1641,11 +1643,11 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  assert.equal(noMatchState.actionIntent.pendingCalendarAction.pendingLocationBranch,true);
  assert.equal(noMatchState.actionIntent.pendingCalendarAction.pendingLocationArea,undefined);
  assert.equal(noMatchState.actionIntent.pendingCalendarAction.locationSearchArea,'Manchester');
- const branchMatch=await ask('owner','Yakiniku Kappo',false,undefined,'conversation-unverified-city');
+ const branchMatch=await advanceAsk('owner','Yakiniku Kappo',false,undefined,'conversation-unverified-city');
  assert.equal(branchMatch.route.web,true,'a bare branch name should continue the restaurant lookup');
  assert.equal(branchMatch.reply.summary,`ok, I found ${manchesterCandidate.name} at ${manchesterCandidate.address}. is that the one?`);
  assert.equal(branchMatch.reply.followUp,null);
- const rejected=await ask('owner','no',false,undefined,'conversation-unverified-city');
+ const rejected=await advanceAsk('owner','no',false,undefined,'conversation-unverified-city');
  assert.equal(rejected.completion.status,'needs_input');
  assert.equal(rejected.reply.summary,'ok, which restaurant or branch should I look for?');
  assert.equal(rejected.reply.followUp,null);
@@ -1654,11 +1656,11 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  assert.equal(rejectedState.actionIntent.pendingCalendarAction.locationSearchArea,'Manchester');
  assert.equal(rejectedState.actionIntent.pendingCalendarAction.pendingEndTime,'2026-10-24T19:30:00.000Z');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1,'rejecting a branch must not create a draft');
- const branchRetry=await ask('owner','Yakiniku Kappo',false,undefined,'conversation-unverified-city');
+ const branchRetry=await advanceAsk('owner','Yakiniku Kappo',false,undefined,'conversation-unverified-city');
  assert.equal(branchRetry.route.web,true);
  assert.equal(branchRetry.reply.summary,`ok, I found ${manchesterCandidate.name} at ${manchesterCandidate.address}. is that the one?`);
  assert.equal(webSearches,5);
- const branchConfirmed=await ask('owner','yes',false,undefined,'conversation-unverified-city');
+ const branchConfirmed=await advanceAsk('owner','yes',false,undefined,'conversation-unverified-city');
  assert.equal(branchConfirmed.completion.status,'approval_required');
  const branchAction=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action' ORDER BY created_at DESC LIMIT 1").get()?.data));
  assert.equal(branchAction.status,'draft');assert.equal(branchAction.payload.kind,'calendar');

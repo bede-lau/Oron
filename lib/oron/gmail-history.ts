@@ -1,5 +1,6 @@
 import {HttpError} from './auth';
 import {googleToken} from './google';
+import {assertOperation} from './integration-operations';
 import {isSourceEligible,knowledgeQueryTerms} from './knowledge';
 import {GoogleClient,ProviderApiError,type SourceDocument} from './providers';
 import {get,runtime,settings,type Data,type RecordItem} from './store';
@@ -289,6 +290,7 @@ function documentFrom(sourceId:string,document:SourceDocument,remaining:number):
  * mailbox. It does not write message content, queries, or credentials to D1/R2.
  */
 export async function searchGmailHistory(owner:string,question:string,sources:RecordItem[],options:GmailHistoryOptions={}):Promise<GmailHistorySearch>{
+ assertOperation('gmail.read',{kind:'read',provider:'gmail'});
  const timings=createLatencyTrace();
  const measured=async<T>(phase:LatencyPhase,run:()=>Promise<T>)=>{const before=timings.snapshot().phaseTimings[phase]||0;try{return await timings.measure(phase,run);}finally{try{options.onTiming?.(phase,(timings.snapshot().phaseTimings[phase]||0)-before);}catch{/* Diagnostics never change retrieval. */}}};
  if(Array.isArray(options.sourceIds))return {status:'skipped',documents:[],coverage:'A saved-source selection was supplied, so Oron kept this answer within that selected capture.'};

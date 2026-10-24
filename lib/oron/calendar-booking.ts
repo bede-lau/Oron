@@ -1,4 +1,5 @@
 import type {CalendarAction} from './action-types';
+import {isCalendarEventColorId} from './calendar-colors';
 import {localDateTime,zonedTimeToUtc,validTimeZone} from './schedule-time';
 import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseKind,parseScope,readIntent,shortDate,type AvailabilityIntent,type AvailabilityKind,type OfferedSlot} from './calendar-availability';
 
@@ -12,7 +13,7 @@ import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseK
 export type BookingTurn={id?:string;role:string;availability?:unknown;booking?:unknown;createdAt?:number};
 export type BookingSlot={start:number;end:number;timeZone:string;calendarId:string;kind:AvailabilityKind;from:'offered'|'fixed'|'explicit';durationMinutes?:number};
 export type OptionalField='location'|'description';
-export type PendingBooking={pending:true;request:string;slot:BookingSlot|null;options:BookingSlot[];title:string|null;location:string|null;description:string|null;omitted:OptionalField[];missing:'title'|'time'|'choice';token?:string;availabilityMessageId:string|null};
+export type PendingBooking={pending:true;request:string;slot:BookingSlot|null;options:BookingSlot[];title:string|null;location:string|null;description:string|null;omitted:OptionalField[];missing:'title'|'time'|'choice';token?:string;availabilityMessageId:string|null;colorId?:string|null};
 export type BookingDraft={kind:'draft';payload:CalendarAction;slot:BookingSlot;assumed:string[];availabilityMessageId:string|null;request:string;omitted:OptionalField[]};
 export type BookingClarification={kind:'clarify';question:string;pending:PendingBooking};
 export type BookingAck={kind:'ack';actionId:string;fields:OptionalField[]};
@@ -103,7 +104,7 @@ function readPending(value:unknown):PendingBooking|null{
  const omitted=Array.isArray(value.omitted)?value.omitted.filter((item):item is OptionalField=>item==='location'||item==='description'):[];
  const missing=value.missing==='title'||value.missing==='time'||value.missing==='choice'?value.missing:null;
  if(!missing)return null;
- return {pending:true,request:value.request,slot,options,title:text(value.title),location:text(value.location),description:text(value.description),omitted,missing,...(text(value.token)?{token:text(value.token)!}:{}),availabilityMessageId:text(value.availabilityMessageId)};
+ return {pending:true,request:value.request,slot,options,title:text(value.title),location:text(value.location),description:text(value.description),omitted,missing,...(text(value.token)?{token:text(value.token)!}:{}),availabilityMessageId:text(value.availabilityMessageId),...(isCalendarEventColorId(value.colorId)?{colorId:value.colorId}:{})};
 }
 function readSlot(value:unknown):BookingSlot|null{
  if(!isRecord(value)||typeof value.start!=='number'||typeof value.end!=='number'||value.end<=value.start||!validTimeZone(value.timeZone)||typeof value.calendarId!=='string')return null;
@@ -214,9 +215,9 @@ export function bookedInterval(slot:BookingSlot):BookingSlot{
  const wanted=(slot.durationMinutes||0)*60_000;
  return wanted&&slot.from==='offered'&&slot.end-slot.start>wanted?{...slot,end:slot.start+wanted}:slot;
 }
-function buildDraft(offered:BookingSlot,title:string,optional:Optional,assumed:string[],availabilityMessageId:string|null,request:string):BookingDraft{
+function buildDraft(offered:BookingSlot,title:string,optional:Optional,assumed:string[],availabilityMessageId:string|null,request:string,colorId?:string|null):BookingDraft{
  const slot=bookedInterval(offered);
- const payload:CalendarAction={kind:'calendar',calendarId:slot.calendarId,title,start:isoWithOffset(slot.start,slot.timeZone),end:isoWithOffset(slot.end,slot.timeZone),timeZone:slot.timeZone,description:optional.description??'',location:optional.location??''};
+ const payload:CalendarAction={kind:'calendar',calendarId:slot.calendarId,title,start:isoWithOffset(slot.start,slot.timeZone),end:isoWithOffset(slot.end,slot.timeZone),timeZone:slot.timeZone,description:optional.description??'',location:optional.location??'',...(isCalendarEventColorId(colorId)?{colorId}:{})};
  return {kind:'draft',payload,slot,assumed,availabilityMessageId,request,omitted:optional.omitted};
 }
 /** One short question for an unresolved selection; the pending state keeps every detail already given. */
@@ -310,7 +311,7 @@ function completePending(pending:PendingBooking,answer:string,now:number,timeZon
  if(!slot)return selectionQuestion({clarify:'date'},{...base,title},kind,false);
  slot=withDuration(slot,explicitDuration);
  if(!title)return {kind:'clarify',question:`What should I call it? (${slotLabel(bookedInterval(slot))})`,pending:{...base,slot,missing:'title'}};
- return buildDraft(slot,title,merged,assumed,pending.availabilityMessageId,pending.request);
+ return buildDraft(slot,title,merged,assumed,pending.availabilityMessageId,pending.request,pending.colorId);
 }
 function replaceToken(request:string,token:string,replacement:string):string|null{
  const index=request.toLowerCase().indexOf(token.toLowerCase());

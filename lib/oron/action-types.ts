@@ -1,7 +1,8 @@
 export type EmailAction={kind:'email';to:string;subject:string;body:string};
 /** A booking drafted from a checked free interval: its current interval is re-read right before the write. */
 export type AvailabilityCheck={calendars:string[];start:number;end:number;checkedAt:number};
-export type CalendarAction={kind:'calendar';calendarId:string;title:string;start:string;end:string;timeZone:string;description:string;location:string;allDay?:boolean};
+/** `colorId` is the Google Calendar event colour identifier ("1"–"11"; "9" is blue). */
+export type CalendarAction={kind:'calendar';calendarId:string;title:string;start:string;end:string;timeZone:string;description:string;location:string;allDay?:boolean;colorId?:string};
 /** A public venue candidate must be confirmed before it is applied to an event. */
 export type CalendarLocationCandidate={name:string;address:string;url:string};
 /** A researched venue awaiting confirmation for one existing, unapproved calendar update draft. */

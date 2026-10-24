@@ -26,9 +26,8 @@ function useBridge() {
 
 // Stable slots preserve the SDK's input ref, sizing and IME handling while
 // retaining Oron's authenticated transport and existing file-only sends.
-const ComposerTextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function ComposerTextArea({ onKeyDown, className: _className, ...props }, sdkRef) {
-  const bridge = useBridge();
-  const appRef = bridge.textareaRef;
+const ComposerTextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function ComposerTextArea({ onKeyDown, ...props }, sdkRef) {
+  const { textareaRef: appRef, hasAttachments, busy, onPaste, value, onSend } = useBridge();
   const setRef = useCallback((node: HTMLTextAreaElement | null) => {
     appRef.current = node;
     if (typeof sdkRef === "function") sdkRef(node);
@@ -37,27 +36,29 @@ const ComposerTextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<
 
   return <Textarea {...props} unstyled ref={setRef} rows={1}
     className="oron-copilot-textarea" aria-label="Message Oron" aria-describedby="composer-help"
-    placeholder={bridge.hasAttachments ? "Ask about these files…" : "Message Oron…"}
-    readOnly={bridge.busy} onPaste={bridge.onPaste}
+    placeholder={hasAttachments ? "Ask about these files…" : "Message Oron…"}
+    readOnly={busy} onPaste={onPaste}
     onKeyDown={event => {
       const composing = event.nativeEvent.isComposing || event.keyCode === 229;
-      if (bridge.busy) {
+      if (busy) {
         if (event.key === "Enter" && !event.shiftKey && !composing) event.preventDefault();
         return;
       }
-      if (event.key === "Enter" && !event.shiftKey && !composing && !bridge.value.trim() && bridge.hasAttachments) {
+      if (event.key === "Enter" && !event.shiftKey && !composing && !value.trim() && hasAttachments) {
         event.preventDefault();
-        void bridge.onSend("");
+        void onSend("");
         return;
       }
       onKeyDown?.(event);
     }} />;
 });
 
-function ComposerSendButton({ onClick, disabled: _disabled, children: _children, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
+function ComposerSendButton({ onClick, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
   const bridge = useBridge();
+  const { disabled: sdkDisabled, children: sdkChildren, ...buttonProps } = props;
+  void sdkDisabled; void sdkChildren;
   const label = "Send message";
-  return <Button {...props} type="button" variant="default" className="send-button"
+  return <Button {...buttonProps} type="button" variant="default" className="send-button"
     aria-label={label} title={bridge.busy ? "Please wait" : label}
     disabled={bridge.busy || (!bridge.value.trim() && !bridge.hasAttachments)}
     onClick={event => {

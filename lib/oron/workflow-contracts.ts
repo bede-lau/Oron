@@ -52,7 +52,9 @@ export type WorkflowRun = {
   /** Immutable learning identity snapshotted at initial request admission; learning writes require it unchanged. */
   learning?: WorkflowLearningIdentity;
   /** Direct client-ID runs: until their own answer commits, every claim/progress/draft requires this conversation head. */
-  headBinding?: { id: string | null }; summary?: string; citations?: Array<{ title: string; url: string }>; limitations: string[];
+  headBinding?: { id: string | null };
+  /** Immutable original owner request; the only authority for child public queries (never the model-written objective). */
+  requestText?: string; summary?: string; citations?: Array<{ title: string; url: string }>; limitations: string[];
   createdAt: number; updatedAt: number;
 };
 export type WorkflowTemplateVersion = {
@@ -90,6 +92,8 @@ export const WORKFLOW_MODULES: Record<string, ModuleContract> = {
   // Public research accepts only a validated public-query slot: never another step's
   // output, a mixed private-app request, or private/contact/sensitive wording.
   'web.research': { id: 'web.research', version: 1, label: 'Research the public web', capability: 'web.search', inputs: { query: { type: 'public_query', required: true, sources: ['slot'] } }, outputs: evidenceOut, sideEffect: 'none', liveProvider: true, selectedScopeAllowed: false, retry: 'transient_read', timeoutMs: 90_000, verifier: 'public_citations_returned@1' },
+  // A bounded read-only research child: public_query slot only, minimal context, deadline, cited public evidence.
+  'research.subtask': { id: 'research.subtask', version: 1, label: 'Research subtask (public web)', capability: 'research.subtask', inputs: { query: { type: 'public_query', required: true, sources: ['slot'] } }, outputs: evidenceOut, sideEffect: 'none', liveProvider: true, selectedScopeAllowed: false, retry: 'never', timeoutMs: 30_000, verifier: 'child_done_and_parent_current' },
   'links.read': { id: 'links.read', version: 1, label: 'Read linked public pages', capability: 'links.read', inputs: { evidence: fromStep('evidence') }, outputs: evidenceOut, sideEffect: 'none', liveProvider: true, selectedScopeAllowed: false, retry: 'transient_read', timeoutMs: 30_000, verifier: 'trusted_host_trace@1' },
   'evidence.synthesize': { id: 'evidence.synthesize', version: 1, label: 'Summarise the evidence', capability: 'reasoning.synthesize', inputs: { evidence: fromStep('evidence', true, true), question: read('request_text') }, outputs: { summary: 'text', citations: 'citations' }, sideEffect: 'none', liveProvider: false, selectedScopeAllowed: true, retry: 'never', timeoutMs: 60_000, verifier: 'grounded_citations_or_abstention@1' },
   'evidence.extract_event': { id: 'evidence.extract_event', version: 1, label: 'Extract event details', capability: 'reasoning.extract', inputs: { evidence: fromStep('evidence', true, true) }, outputs: { title: 'text', start: 'iso_datetime', end: 'iso_datetime', timeZone: 'timezone', location: 'text', sourceUrl: 'url' }, sideEffect: 'none', liveProvider: false, selectedScopeAllowed: true, retry: 'never', timeoutMs: 45_000, verifier: 'verbatim_quote_and_valid_datetime@1' },

@@ -47,6 +47,8 @@ const page=(items:unknown[])=>Response.json({items});
 const event=(start:string,end:string)=>({id:'e-'+start,status:'confirmed',start:{dateTime:start},end:{dateTime:end}});
 
 test('the exact Telegram request is answered from a fresh calendar read with zero model requests',async t=>{
+ // Frozen clock (Tue 20 Oct 2026): "this week" and "next week" are deterministic fixture scopes.
+ (t as unknown as {mock:{timers:{enable:(o:{apis:'Date'[];now:number})=>void}}}).mock.timers.enable({apis:['Date'],now:Date.UTC(2026,9,20,11,27)});
  const {sqlite,requests,mock}=fixture(t);
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000}));
  mock(url=>{
@@ -61,7 +63,7 @@ test('the exact Telegram request is answered from a fresh calendar read with zer
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no model request');
  assert.equal(requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events')).length,1);
  assert.ok(!requests.some(url=>/calendarList|freeBusy/.test(url)));
- assert.match(result.reply.summary,/^(?:[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}(?: \d{4})? [\d:]+ [ap]m–[\d:]+ [ap]m works for dinner \(London time\)\.|I couldn’t find a free 90-minute dinner this week)/);
+ assert.match(result.reply.summary,/^(?:[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}(?: \d{4})? [\d:]+ [ap]m–[\d:]+ [ap]m works for dinner \(London time\)(?:\.\s|$)|I couldn’t find a free 90-minute dinner this week)/);
  assert.doesNotMatch(result.reply.summary,/can’t see your calendar|could work|tentative/i);
  assert.equal(result.completion.checks[0].id,'calendar_availability_read');
  const saved=await get('owner','message',result.id);

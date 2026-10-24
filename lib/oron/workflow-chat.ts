@@ -17,12 +17,13 @@ import { loadSourceDocuments } from './source-documents';
 import { sourceCitationUrl } from './source-links';
 import { exploreSourceLinks } from './link-exploration';
 import { researchWeb } from './web-research';
+import { createResearchChild, joinResearchChild, runResearchChild, cancelChildrenOf, ResearchChildError } from './research-subtask';
 import { ownerActions, actionCapabilities } from './actions';
 import { learningStore } from './learning';
 import { observeAndProposeBehavior } from './behavior-learning-store';
 import { reconcileReplayFeedback } from './replay-feedback';
 import type { TurnFence } from './turn-guard';
-import { WORKFLOW_LIMITS, WORKFLOW_MODULES, instantiateTemplate, planHash, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
+import { WORKFLOW_LIMITS, WORKFLOW_MODULES, explicitPublicQuery, instantiateTemplate, planHash, publicQueryProblem, requestedActionKinds, sha256Hex, TERMINAL_RUN_STATUSES, validateWorkflowPlan, type ValidationContext, type WorkflowPlan, type WorkflowRun } from './workflow-contracts';
 import { detectFamily, openAiPlanner, planWithModel, routeWorkflow, workflowEligible, type Planner, type RouteCandidate } from './workflow-planner';
 import { executeRun, type EvidenceDoc, type ModelRequest, type WorkflowAdapters } from './workflow-runner';
 import { cancelRun, claimPlanning, claimRun, conversationHead, conversationHeadGuard, createRun, markStale, currentLearningIdentity, currentPrivacyRevision, getRequest, getRun, listTemplates, ownWorkflowResponse, releasePlanning, reserveWorkflowRequest, resumableRuns, sameLearningIdentity, unfinalizedTerminalRuns, markLearningRecorded, runLiveGuard, runsLinkedToAction, saveRun, templateLifecycle, WorkflowLeaseLost, WorkflowRequestConflict, type WorkflowRequest } from './workflow-store';
@@ -98,7 +99,37 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
     },
     webResearch: async (query, signal) => {
       const research = await researchWeb(query, signal);
-      return { status: 'ok', documents: research.citations.slice(0, 6).map((citation, index) => ({ id: `web-${index + 1}`, sourceId: null, title: citation.title, url: citation.url, content: research.content, provider: 'web' })) };
+      return { status: 'ok', documents: research.citations.slice(0, 6).map((citation, index) => ({ id: `web-${index + 1}`, sourceId: null, title: citation.title, url: citation.url, content: citation.modelClaimContext ? `Model claim context (not a fetched source quote): ${citation.modelClaimContext}` : 'Limited summary (not a fetched source quote; no usable citation span was supplied).', provider: 'web' })) };
+    },
+    researchSubtask: async (query, child, signal) => {
+      // Authority: the immutable original owner request bound at admission (never run.plan.objective). The
+      // explicit "search the web for X" clause wins; otherwise the slot query must validate against that request.
+      const requestText = typeof child.run.requestText === 'string' ? child.run.requestText : '';
+      const publicQuery = explicitPublicQuery(requestText) ?? query;
+      if (!requestText || publicQueryProblem(publicQuery, requestText)) return { status: 'unavailable', reason: 'The research query is not authorised by your original request.' };
+      const probe = async (parentRunId: string) => {
+        const parent = await getRun(owner, parentRunId);
+        // The durable child watcher invokes this probe every 250ms. Read the current revision here,
+        // rather than replaying the value stored on the run, so a live privacy change aborts a blocked fetch.
+        const privacyRevision = await currentPrivacyRevision(owner);
+        return parent && parent.conversationId === child.run.conversationId ? { fence: parent.lease.fence, status: parent.status, leaseUntil: parent.lease.until, privacyRevision } : null;
+      };
+      let created;
+      try { created = await createResearchChild(owner, { parentRunId: child.run.id, parentFence: child.run.lease.fence, parentPrivacyRevision: child.run.privacyRevision, stepId: child.stepId, publicQuery, requestText }); }
+      catch (error) { if (error instanceof ResearchChildError) return { status: 'unavailable', reason: error.message }; throw error; }
+      const adapter = async (childQuery: string, abort?: AbortSignal) => {
+        const research = await researchWeb(childQuery, abort ?? signal);
+        const retrievedAt = Date.parse(research.retrievedAt) || Date.now();
+        // Citation offsets bind a marker, not fetched source text. Synthesis receives only bounded
+        // model claim context from that same output part; unbound citations keep an honest no-claim summary.
+        return research.citations.map(citation => citation.modelClaimContext
+          ? { title: citation.title, url: citation.url, content: `Model claim context (not a fetched source quote): ${citation.modelClaimContext}`, retrievedAt, binding: 'model_claim_context' as const }
+          : { title: citation.title, url: citation.url, content: 'Limited summary (not a fetched source quote; no usable citation span was supplied).', retrievedAt, binding: 'limited_summary' as const });
+      };
+      const done = await runResearchChild(owner, created.id, adapter, probe, { signal });
+      const joined = await joinResearchChild(owner, done.id, probe, { parentRunId: child.run.id, stepId: child.stepId, parentFence: child.run.lease.fence });
+      if (joined.status !== 'ok') return { status: 'unavailable', reason: joined.reason };
+      return { status: 'ok', documents: joined.evidence.map((item, index) => ({ id: `research-${index + 1}`, sourceId: null, title: item.title, url: item.url, content: item.snippet, provider: 'research' })) };
     },
     linksRead: async seeds => {
       const urls = [...new Set(seeds.flatMap(doc => (doc.content.match(/https:\/\/[^\s<>()"']+/g) || []).map(url => ({ url: url.replace(/[.,;]+$/, ''), sourceId: doc.sourceId || 'web', documentId: doc.id }))).map(seed => JSON.stringify(seed)))].slice(0, 4).map(value => JSON.parse(value));
@@ -178,7 +209,7 @@ async function availableCapabilities(owner: string, sources: RecordItem[], selec
   const prefs = await settings(owner);
   if (!selected && prefs.googleAccessToken && scoped.some(source => source.provider === 'gmail')) caps.add('gmail.read');
   if (!selected && prefs.googleAccessToken && scoped.some(source => source.provider === 'drive')) caps.add('drive.read');
-  if (!selected && allowWeb) { caps.add('web.search'); caps.add('links.read'); }
+  if (!selected && allowWeb) { caps.add('web.search'); caps.add('links.read'); caps.add('research.subtask'); }
   if (!selected && caps.has('gmail.read')) caps.add('links.read');
   if (requested.length) {
     const live = await actionCapabilities(owner);
@@ -339,7 +370,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
     }
     if (plan) {
       // A client-ID request is admitted only at its original conversation head (atomically at insert).
-      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(request.identity === 'client' ? { head: { id: request.originalHead } } : {}) }); }
+      try { run = await createRun(owner, { requestId: request.id, conversationId: conversation.id, plan, planHash: await planHash(plan), requestText: message, lineage: { sourceRevisions: context.sourceRevisions, contextMessageRefs: context.contextMessageRefs, selectedSourceIds: selected, memoryRevisions: context.memoryRevisions, wikiRevisions: context.wikiRevisions }, privacyRevision, planningCalls, replans, realWorld: true, planningFence: planning.fence, learning: request.learning, ...(request.identity === 'client' ? { head: { id: request.originalHead } } : {}) }); }
       catch (error) { if (request.identity === 'client' && await conversationHead(owner, conversation.id) !== request.originalHead) throw new HttpError(409, HEAD_CHANGED); throw error; }
     }
     // A no-plan outcome keeps the planning lease until its answer commits, so a concurrent same-ID
@@ -436,7 +467,12 @@ async function reservePlanningCall(owner: string, requestId: string, fence: numb
     AND json_extract(data,'$.planning.fence')=? AND json_extract(data,'$.planning.leaseUntil')>? AND COALESCE(json_extract(data,'$.planning.attempts'),0)<?`).bind(Date.now(), owner, requestId, fence, Date.now(), WORKFLOW_LIMITS.maxPlanningCalls).run();
   return result.meta.changes > 0;
 }
-export async function cancelWorkflowRun(owner: string, runId: string) { return cancelRun(owner, runId); }
+export async function cancelWorkflowRun(owner: string, runId: string) {
+  const cancelled = await cancelRun(owner, runId);
+  // The parent fence advanced: every live research child is cancelled and any in-flight completion loses its write.
+  await cancelChildrenOf(owner, runId, 'The parent workflow run was cancelled.');
+  return cancelled;
+}
 export async function listWorkflowSummaries(owner: string) {
   return (await listTemplates(owner)).map(({ version, lifecycle }) => ({ id: version.id, name: version.label, family: version.family, state: lifecycle.state, successes: new Set(lifecycle.successRequestIds).size, lastResult: lifecycle.lastResult, updatedAt: lifecycle.updatedAt }));
 }

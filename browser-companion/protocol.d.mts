@@ -1,0 +1,12 @@
+export const PROTOCOL_VERSION: 1;
+export const MAX_FIELDS: number;
+export const SENSITIVE_CONTROL: RegExp;
+export type FormField = {id:string;name:string;label:string;type:string;autocomplete:string;disabled:boolean;readOnly:boolean;visible:boolean;options:{value:string;label:string}[]};
+export type FormSnapshot = {url:string;tabId:number;navigationId:string;form:{id:string;action:string;method:string};fields:FormField[]};
+export function canonicalJson(value:unknown):string;
+export function sha256(value:unknown):Promise<string>;
+export function normalUrl(value:unknown):string;
+export function normalizeSnapshot(value:unknown):FormSnapshot;
+export function schemaHash(value:unknown):Promise<string>;
+export function normalizeFieldMap(value:unknown):{id:string;value:string}[];
+export function fieldHash(value:unknown):Promise<string>;

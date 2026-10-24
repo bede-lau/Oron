@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, CalendarDays, CheckCircle2, ExternalLink, FileText, ListTodo, LoaderCircle, Mail, RefreshCw, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { ActionPayload, ActionRecord } from "@/lib/oron/action-types";
+import { calendarColorLabel } from "@/lib/oron/calendar-colors";
 import "./oron-actions.css";
 
 type ActionTarget = NonNullable<ActionRecord["target"]>;
@@ -37,7 +38,7 @@ function Icon({ kind }: { kind: ActionPayload["kind"] }) {
 
 function PayloadReview({ payload }: { payload: ActionPayload }) {
   if (payload.kind === "email") return <dl className="chat-action-payload"><div><dt>To</dt><dd>{payload.to}</dd></div><div><dt>Subject</dt><dd>{payload.subject}</dd></div><div className="chat-action-body"><dt>Message</dt><dd>{payload.body}</dd></div></dl>;
-  if (payload.kind === "calendar") return <dl className="chat-action-payload"><div><dt>When</dt><dd>{payload.allDay ? allDayLabel(payload.start,payload.end) : `${dateLabel(payload.start,payload.timeZone)} – ${dateLabel(payload.end,payload.timeZone)} · ${payload.timeZone}`}</dd></div><div><dt>Calendar</dt><dd>{payload.calendarId}</dd></div>{payload.location && <div><dt>Location</dt><dd>{payload.location}</dd></div>}{payload.description && <div className="chat-action-body"><dt>Description</dt><dd>{payload.description}</dd></div>}</dl>;
+  if (payload.kind === "calendar") return <dl className="chat-action-payload"><div><dt>When</dt><dd>{payload.allDay ? allDayLabel(payload.start,payload.end) : `${dateLabel(payload.start,payload.timeZone)} – ${dateLabel(payload.end,payload.timeZone)} · ${payload.timeZone}`}</dd></div><div><dt>Calendar</dt><dd>{payload.calendarId}</dd></div>{payload.location && <div><dt>Location</dt><dd>{payload.location}</dd></div>}{calendarColorLabel(payload.colorId) && <div><dt>Colour</dt><dd>{calendarColorLabel(payload.colorId)}</dd></div>}{payload.description && <div className="chat-action-body"><dt>Description</dt><dd>{payload.description}</dd></div>}</dl>;
   if (payload.kind === "calendar-update") return <dl className="chat-action-payload"><div><dt>Before</dt><dd>{`${dateLabel(payload.previous.start,payload.timeZone)} – ${dateLabel(payload.previous.end,payload.timeZone)}`}</dd></div><div><dt>After</dt><dd>{`${dateLabel(payload.start,payload.timeZone)} – ${dateLabel(payload.end,payload.timeZone)}`}</dd></div><div><dt>Time zone</dt><dd>{payload.timeZone}</dd></div><div><dt>Location</dt><dd>{`${payload.previous.location || "None"} → ${payload.location || "None"}`}</dd></div><div><dt>Calendar</dt><dd>{payload.calendarId}</dd></div></dl>;
   if (payload.kind === "task") return <dl className="chat-action-payload"><div><dt>List</dt><dd>{payload.taskListId}</dd></div><div><dt>Due</dt><dd>{payload.due || "No due date"}</dd></div>{payload.notes && <div className="chat-action-body"><dt>Notes</dt><dd>{payload.notes}</dd></div>}</dl>;
   return <dl className="chat-action-payload"><div><dt>Page ID</dt><dd>{payload.pageId}</dd></div><div className="chat-action-body"><dt>Text to append</dt><dd>{payload.text}</dd></div></dl>;

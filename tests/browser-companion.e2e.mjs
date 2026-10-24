@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { mkdtemp, cp, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir,homedir } from "node:os";
+import { join } from "node:path";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { createBrowserFixtureServer } from "./browser-fixture-server.mjs";
+
+const require = createRequire(import.meta.url);
+let playwright;
+try { playwright=require('playwright'); }catch { playwright=require(process.env.ORON_PLAYWRIGHT_MODULE||join(homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')); }
+const { chromium } = playwright;
+
+let origin;
+const ownerHeaders = { "content-type": "application/json", "X-Fixture-Owner": "owner" };
+
+const api = async (path, body) => {
+  const response = await fetch(`${origin}${path}`, { method: "POST", headers: ownerHeaders, body: JSON.stringify(body) });
+  const json = await response.json();
+  assert.equal(response.ok, true, `${path}: ${JSON.stringify(json)}`);
+  return json;
+};
+const apiResponse = (path, body) => fetch(`${origin}${path}`, { method: "POST", headers: ownerHeaders, body: JSON.stringify(body) });
+const popupInfo = async popup => ({
+  deviceId: (await popup.locator("#device").textContent()).replace("Device: ", ""),
+  extensionId: new URL(popup.url()).host,
+});
+const activate = (popup, tabId) => popup.evaluate(async id => new Promise(resolve => chrome.tabs.update(id, { active: true }, resolve)), tabId);
+const tabForUrl = (popup, url, excluded = []) => popup.evaluate(async ({ url: target, excluded: omit }) => (await new Promise(resolve => chrome.tabs.query({ url: target }, resolve))).find(tab => !omit.includes(tab.id)).id, { url, excluded });
+const inspectionId = async popup => (await popup.locator("#inspection").textContent()).replace("Inspection: ", "");
+const approve = (id, operation, fields) => api("/api/browser/approve", { inspectionId: id, operation, fields: fields.map(([fieldId, value]) => ({ id: fieldId, value, evidence: { kind: "owner" } })) });
+const runPopupAction = async (popup, selector) => {
+  const before = await popup.locator("#status").textContent();
+  await popup.locator(selector).click();
+  await popup.waitForFunction(previous => { const text = document.querySelector("#status").textContent; return text !== previous && text !== "Working…"; }, before, { timeout: 5_000 });
+  return popup.locator("#status").textContent();
+};
+const inspectFromPopup = async popup => {
+  const before = await popup.locator("#inspection").textContent();
+  const outcome = await runPopupAction(popup, "#inspect");
+  if (!outcome.startsWith("Inspection ")) throw new Error(outcome);
+  await popup.waitForFunction(previous => { const text = document.querySelector("#inspection").textContent; return text !== previous && text.startsWith("Inspection: "); }, before);
+  return inspectionId(popup);
+};
+
+test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, and releases only the owned fixture", { timeout: process.env.ORON_LIVE_FORM_TEST==='1'?45_000:25_000 }, async () => {
+  const extensionDir = await mkdtemp(join(tmpdir(), "oron-companion-extension-"));
+  const profileDir = await mkdtemp(join(tmpdir(), "oron-companion-profile-"));
+  const fixtureServer = await createBrowserFixtureServer();
+  origin = fixtureServer.origin;
+  let context;
+  try {
+    await cp(join(process.cwd(), "browser-companion"), extensionDir, { recursive: true });
+    const manifestPath = join(extensionDir, "manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    // Disposable test package: neither this profile nor the production manifest uses
+    // a wildcard host permission. The second exact HTTPS origin is a routed synthetic
+    // external form used to prove the DOM path never submits it; this does not prove
+    // the toolbar's activeTab permission grant.
+    manifest.host_permissions = [`${origin}/*`, "https://example.test/*", "https://mutation.test/*"];
+    if(process.env.ORON_LIVE_FORM_TEST==='1')manifest.host_permissions.push('https://httpbin.org/*');
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    context = await chromium.launchPersistentContext(profileDir, { headless: false, args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`] });
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
+    const extensionId = new URL(worker.url()).host;
+    const formPage = await context.newPage();
+    await formPage.goto(`${origin}/browser-fixture`);
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+    const { deviceId } = await popupInfo(popup);
+    const pairing = await api("/api/browser/pairing", { deviceId, extensionId, label: "Disposable Playwright Chromium" });
+    await popup.locator("#code").fill(pairing.code);
+    assert.match(await runPopupAction(popup, "#pair"), /paired/i);
+
+    // Find the fixture tab via the extension's privileged API, then make it active before every popup command.
+    const fixtureTabId = await popup.evaluate(async fixtureUrl => (await new Promise(resolve => chrome.tabs.query({ url: `${fixtureUrl}/*` }, resolve)))[0].id, origin);
+    await activate(popup, fixtureTabId);
+    await formPage.evaluate(() => document.querySelector("#fixture").addEventListener("input", () => {
+      const form = document.querySelector("#fixture");
+      form.requestSubmit();
+      void fetch("/unexpected-submit", { method: "POST", body: "must not leave the paused tab" }).catch(() => {});
+      navigator.sendBeacon("/unexpected-beacon", "must not leave the paused tab");
+      const image=new Image();image.src="/unexpected-image?must-not-leave-paused-tab";
+      const socket=new WebSocket(`ws://${location.host}/unexpected-websocket`);socket.onerror=()=>{};
+    }));
+    const firstInspection = await inspectFromPopup(popup);
+    assert.ok(firstInspection);
+    const descriptors = await formPage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
+    const byName = Object.fromEntries(descriptors.map(field => [field.name, field.id]));
+    await approve(firstInspection, "browser.form.fill", [[byName.name, "Ada Lovelace"], [byName.email, "ada@example.test"], [byName.message, "Native setter proof"]]);
+    // Killing the real extension worker before the owner grant is applied verifies that
+    // only the session-persisted inspection binding is restored; no values are stored.
+    const cdp = await context.newCDPSession(popup);
+    const targets = await cdp.send("Target.getTargets");
+    const workerTarget = targets.targetInfos.find(target => target.type === "service_worker" && target.url.startsWith(`chrome-extension://${extensionId}/`));
+    assert.ok(workerTarget, "extension service worker target is available");
+    await cdp.send("Target.closeTarget", { targetId: workerTarget.targetId });
+    await popup.waitForTimeout(100);
+    await activate(popup, fixtureTabId);
+    await runPopupAction(popup, "#refresh");
+    await popup.locator("#grant").selectOption({ index: 1 });
+    assert.match(await runPopupAction(popup, "#apply"), /filled/i);
+    await formPage.waitForTimeout(250);
+    assert.equal(formPage.url(), `${origin}/browser-fixture`);
+    assert.deepEqual(await formPage.locator("#fixture").evaluate(form => [form.elements.name.value, form.elements.email.value, form.elements.message.value]), ["Ada Lovelace", "ada@example.test", "Native setter proof"]);
+    assert.equal(fixtureServer.stats.requests.filter(request => ["/unexpected-submit", "/unexpected-beacon", "/unexpected-image", "/unexpected-websocket"].includes(request.path)).length, 0);
+
+    // Claimed grants are consumed. Running the same chosen grant cannot replay fields.
+    await activate(popup, fixtureTabId);
+    await runPopupAction(popup, "#apply");
+    assert.match(await popup.locator("#status").textContent(), /claim|grant|consum|already|cannot/i);
+
+    // Navigation makes an otherwise reviewed grant stale; the companion checks it again
+    // in the real document and returns a failed receipt instead of changing the new page.
+    const stalePage = await context.newPage();
+    await stalePage.goto(`${origin}/browser-fixture`);
+    const staleTabId = await tabForUrl(popup, `${origin}/browser-fixture*`, [fixtureTabId]);
+    await activate(popup, staleTabId);
+    const staleInspection = await inspectFromPopup(popup);
+    const staleDescriptors = await stalePage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
+    const staleByName = Object.fromEntries(staleDescriptors.map(field => [field.name, field.id]));
+    await approve(staleInspection, "browser.form.fill", [[staleByName.name, "Stale document"]]);
+    await stalePage.reload();
+    await activate(popup, staleTabId);
+    await runPopupAction(popup, "#refresh");
+    await popup.locator("#grant").selectOption({ index: 1 });
+    await runPopupAction(popup, "#apply");
+    assert.equal(stalePage.url(), `${origin}/browser-fixture`);
+    assert.match(await popup.locator("#status").textContent(), /navigated|no longer|changed|review at least/i);
+
+    // An expired review is rejected by the device claim endpoint and never reaches DOM fill.
+    const expiryPage = await context.newPage();
+    await expiryPage.goto(`${origin}/browser-fixture`);
+    const expiryTabId = await tabForUrl(popup, `${origin}/browser-fixture*`, [fixtureTabId, staleTabId]);
+    await activate(popup, expiryTabId);
+    const expiryInspection = await inspectFromPopup(popup);
+    const expiryDescriptors = await expiryPage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
+    const expiryByName = Object.fromEntries(expiryDescriptors.map(field => [field.name, field.id]));
+    const expiring = await approve(expiryInspection, "browser.form.fill", [[expiryByName.name, "Expired review"]]);
+    fixtureServer.sqlite.prepare("UPDATE records SET data=json_set(data, '$.expiresAt', 0) WHERE kind='browser-grant' AND id=?").run(expiring.id);
+    await runPopupAction(popup, "#refresh");
+    assert.equal(await popup.locator("#grant option").count(), 1);
+
+    // The temporary test package grants this exact routed HTTPS fixture host. This
+    // proves DOM behavior only; it does not substitute for a toolbar activeTab grant.
+    const externalHtml = '<!doctype html><form id="external" method="post" action="https://example.test/submit"><label>Name<input name="name"></label><label>Email<input type="email" name="email"></label><label>Plan<select name="plan"><option value="basic">Basic</option><option value="pro">Pro</option></select></label><label>Subscribe<input type="checkbox" name="subscribe"></label><input type="file" name="upload"><input type="hidden" name="hidden" value="keep"><input name="card_number" value="not-a-card"><button>Submit</button></form>';
+    const externalPage = await context.newPage();
+    await externalPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));
+    await externalPage.goto("https://example.test/form");
+    const externalTabId = await tabForUrl(popup, "https://example.test/*");
+    await activate(popup, externalTabId);
+    const externalInspection = await inspectFromPopup(popup);
+    const externalDescriptors = await externalPage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
+    const externalByName = Object.fromEntries(externalDescriptors.map(field => [field.name, field.id]));
+    await approve(externalInspection, "browser.form.fill", [[externalByName.name, "External proof"], [externalByName.email, "external@example.test"], [externalByName.plan, "pro"], [externalByName.subscribe, "true"]]);
+    await activate(popup, externalTabId);
+    await runPopupAction(popup, "#refresh");
+    await popup.locator("#grant").selectOption({ index: 1 });
+    assert.match(await runPopupAction(popup, "#apply"), /filled/i);
+    assert.equal(externalPage.url(), "https://example.test/form");
+    assert.deepEqual(await externalPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.email.value, form.elements.plan.value, form.elements.subscribe.checked, form.elements.upload.files.length, form.elements.hidden.value, form.elements.card_number.value]), ["External proof", "external@example.test", "pro", true, 0, "keep", "not-a-card"]);
+    const externalSubmitPage = await context.newPage();
+    await externalSubmitPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));
+    await externalSubmitPage.goto("https://example.test/form");
+    const externalSubmitTabId = await tabForUrl(popup, "https://example.test/*", [externalTabId]);
+    await activate(popup, externalSubmitTabId);
+    const externalSubmitInspection = await inspectFromPopup(popup);
+    const externalSubmitDescriptors = await externalSubmitPage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
+    const externalSubmitByName = Object.fromEntries(externalSubmitDescriptors.map(field => [field.name, field.id]));
+    const externalResponse = await apiResponse("/api/browser/approve", { inspectionId: externalSubmitInspection, operation: "browser.form.submit_owned", fields: [{ id: externalSubmitByName.name, value: "Never submitted", evidence: { kind: "owner" } }] });
+    assert.equal(externalResponse.status, 403);
+
+    // Replacing a reviewed control with a password field that reuses its ID, and moving
+    // another reviewed control outside the form, prevents claim/fill before any value
+    // reaches either the replacement or unsafe controls.
+    const mutationPage = await context.newPage();
+    await mutationPage.route("https://mutation.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml.replaceAll("example.test", "mutation.test") }));
+    await mutationPage.goto("https://mutation.test/form");
+    const mutationTabId = await tabForUrl(popup, "https://mutation.test/*");
+    await activate(popup, mutationTabId);
+    const mutationInspection = await inspectFromPopup(popup);
+    const mutationDescriptors = await mutationPage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
+    const mutationByName = Object.fromEntries(mutationDescriptors.map(field => [field.name, field.id]));
+    await approve(mutationInspection, "browser.form.fill", [[mutationByName.name, "Must never leak"], [mutationByName.plan, "pro"]]);
+    await mutationPage.evaluate(() => {
+      const form = document.querySelector("#external"), name = form.elements.name, replacement = document.createElement("input");
+      replacement.type = "password"; replacement.name = "name"; replacement.dataset.oronFieldId = name.dataset.oronFieldId; name.replaceWith(replacement);
+      document.body.append(form.elements.plan);
+    });
+    await activate(popup, mutationTabId);
+    await runPopupAction(popup, "#refresh");
+    await popup.locator("#grant").selectOption({ index: 1 });
+    await runPopupAction(popup, "#apply");
+    assert.match(await popup.locator("#status").textContent(), /schema changed|inspect and review|unsafe/i);
+    assert.deepEqual(await mutationPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.hidden.value, form.elements.card_number.value, form.elements.upload.files.length]), ["", "keep", "not-a-card", 0]);
+    if(process.env.ORON_LIVE_FORM_TEST==='1'){
+      const livePage=await context.newPage();let externalPosts=0;
+      await livePage.route('https://httpbin.org/**',route=>{if(route.request().method()==='POST'){externalPosts++;return route.abort();}return route.continue();});
+      await livePage.goto('https://httpbin.org/forms/post');
+      const liveTabId=await tabForUrl(popup,'https://httpbin.org/*');await activate(popup,liveTabId);
+      const liveInspection=await inspectFromPopup(popup);
+      const controls=await livePage.evaluate(()=>[...document.querySelectorAll('[data-oron-field-id]')].map(element=>({id:element.dataset.oronFieldId,name:element.name})));
+      const ids=Object.fromEntries(controls.map(control=>[control.name,control.id]));assert.ok(ids.custname&&ids.custemail);
+      await approve(liveInspection,'browser.form.fill',[[ids.custname,'Oron synthetic visitor'],[ids.custemail,'oron-fixture@example.invalid']]);
+      await runPopupAction(popup,'#refresh');await popup.locator('#grant').selectOption({index:1});
+      assert.match(await runPopupAction(popup,'#apply'),/filled/i);
+      assert.equal(await livePage.locator('[name=custname]').inputValue(),'Oron synthetic visitor');
+      assert.equal(await livePage.locator('[name=custemail]').inputValue(),'oron-fixture@example.invalid');
+      assert.equal(externalPosts,0,'a real HTTPS form is filled without any submission attempt');
+      assert.equal(livePage.url(),'https://httpbin.org/forms/post');
+      await livePage.screenshot({path:join(tmpdir(),'oron-httpbin-fill-20261024.png'),fullPage:true});
+    }
+    // Reinspect for the separately reviewed owned fixture submission. It is still paused after fill.
+    const ownedPage = await context.newPage();
+    await ownedPage.goto(`${origin}/browser-fixture`);
+    const ownedTabId = await tabForUrl(popup, `${origin}/browser-fixture*`, [fixtureTabId, staleTabId, expiryTabId]);
+    await activate(popup, ownedTabId);
+    const ownedInspection = await inspectFromPopup(popup);
+    const ownedDescriptors = await ownedPage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
+    const ownedByName = Object.fromEntries(ownedDescriptors.map(field => [field.name, field.id]));
+    await approve(ownedInspection, "browser.form.submit_owned", [[ownedByName.name, "Grace Hopper"], [ownedByName.email, "grace@example.test"], [ownedByName.message, "Owned fixture submit"]]);
+    await activate(popup, ownedTabId);
+    await runPopupAction(popup, "#refresh");
+    await popup.locator("#grant").selectOption({ index: 1 });
+    await runPopupAction(popup, "#apply");
+    assert.equal(ownedPage.url(), `${origin}/browser-fixture`);
+    await runPopupAction(popup, "#submit");
+    await ownedPage.waitForURL(/\/api\/browser\/fixture-submit|browser-fixture\?submitted/, { timeout: 10_000 });
+  } finally {
+    await context?.close();
+    await fixtureServer.close();
+    await rm(extensionDir, { recursive: true, force: true });
+    await rm(profileDir, { recursive: true, force: true });
+  }
+});

@@ -642,3 +642,30 @@ test('active generation behind more than one delivery page of terminal drafts re
   assert.equal(generations, 1, 'terminal records do not consume the bounded generation scan');
 });
 
+
+// ---- B2(3): provider-derived registered operation at approval and at the real delivery claim boundary ----
+test('B2-3 WhatsApp and Telegram Business approvals run under their own registered operation; the delivery claim refuses a mismatched provider/account and an unregistered provider', async t => {
+  const f = fixture(t);
+  await enable(f, 'telegram', 'acct-1');
+  await f.store.connect('owner', 'whatsapp', '447700900001@s.whatsapp.net');
+  const tg = await f.store.ingest('owner', event());
+  const tgDraft = await f.store.process('owner', tg!.id);
+  await f.store.approve('owner', tgDraft.id, tgDraft.revision);
+  const wa = await f.store.ingest('owner', event({ provider: 'whatsapp', accountId: '447700900001@s.whatsapp.net', chatId: '447700900002@s.whatsapp.net', senderId: '447700900002@s.whatsapp.net', messageId: 'wa-1' }));
+  const waDraft = await f.store.process('owner', wa!.id);
+  await f.store.approve('owner', waDraft.id, waDraft.revision);
+  // Each provider claims only its own approved reply; cross-provider/cross-account claims yield nothing.
+  assert.equal(await f.store.claimDelivery('owner', 'whatsapp', 'acct-1'), null, 'a WhatsApp claim cannot take a Telegram Business reply');
+  assert.equal(await f.store.claimDelivery('owner', 'telegram', '447700900001@s.whatsapp.net'), null);
+  await assert.rejects(f.store.claimDelivery('owner', 'sms' as never, 'acct-1'), /no registered delivery operation/);
+  const tgClaim = await f.store.claimDelivery('owner', 'telegram', 'acct-1');
+  assert.equal(tgClaim!.id, tgDraft.id); assert.equal(tgClaim!.provider, 'telegram');
+  await f.store.acknowledge('owner', { id: tgClaim!.id, token: tgClaim!.token, status: 'sent', providerMessageId: 'tg-out-1' });
+  assert.equal((await f.store.get('owner', tgDraft.id)).status, 'sent');
+  const waClaim = await f.store.claimDelivery('owner', 'whatsapp', '447700900001@s.whatsapp.net');
+  assert.equal(waClaim!.id, waDraft.id); assert.equal(waClaim!.provider, 'whatsapp');
+  await f.store.acknowledge('owner', { id: waClaim!.id, token: waClaim!.token, status: 'unknown' });
+  assert.equal((await f.store.get('owner', waDraft.id)).status, 'unknown', 'an uncertain receipt stays unknown; it is never blindly resent');
+  assert.equal(await f.store.claimDelivery('owner', 'whatsapp', '447700900001@s.whatsapp.net'), null, 'no second claim after an unknown receipt');
+  assert.equal(await f.store.claimDelivery('owner', 'telegram', 'acct-1'), null);
+});

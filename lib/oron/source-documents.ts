@@ -4,6 +4,7 @@ import type {SourceDocument} from './providers';
 import {isSourceEligible,knowledgeQueryTerms} from './knowledge';
 import {directSourceTitleKey,isCanonicalDirectSourceUrl} from './direct-source-identity';
 import type {DirectSourceProvider} from './direct-source-reply';
+import {assertOperation} from './integration-operations';
 
 const MAX_DOCUMENTS=200;
 const MAX_DOCUMENT_CHARS=60_000;
@@ -107,6 +108,7 @@ function loadedDocument(row:DocumentRow):LoadedSourceDocument{
  * and on the exact revision/nonce that produced the child record.
  */
 export async function loadSourceDocuments(owner:string,sources:RecordItem[],query:string):Promise<LoadedSourceDocument[]>{
+ assertOperation('sources.read',{kind:'read',provider:'sources'});
  const eligible=sources.filter(source=>['ready','stale'].includes(String(source.status))&&!['revoked','denied','disconnected','forgotten'].includes(String(source.accessStatus??''))).slice(0,200);
  if(!eligible.length)return [];
  const ids=eligible.map(source=>source.id);const terms=knowledgeQueryTerms(query).filter(term=>term.length<=80).slice(0,8);
@@ -169,6 +171,8 @@ export async function loadWikiSourceDocuments(owner:string,sources:RecordItem[])
 
 /** Resolve identity across guarded metadata before loading any named artifact bodies. */
 export async function loadNamedSourceDocuments(owner:string,sources:RecordItem[],request:{provider:DirectSourceProvider;artifactName:string}):Promise<{status:'resolved'|'missing'|'ambiguous'|'bounded';documents:LoadedSourceDocument[]}>{
+ // The named read runs only under its registered typed operation for exactly this provider.
+ assertOperation(`${request.provider}.read`,{kind:'read',provider:request.provider});
  const empty=(status:'missing'|'ambiguous'|'bounded')=>({status,documents:[]});
  const title=directSourceTitleKey(request.artifactName);
  if(!title)return empty('missing');
