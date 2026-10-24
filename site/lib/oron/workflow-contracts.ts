@@ -52,7 +52,9 @@ export type WorkflowRun = {
   /** Immutable learning identity snapshotted at initial request admission; learning writes require it unchanged. */
   learning?: WorkflowLearningIdentity;
   /** Direct client-ID runs: until their own answer commits, every claim/progress/draft requires this conversation head. */
-  headBinding?: { id: string | null }; summary?: string; citations?: Array<{ title: string; url: string }>; limitations: string[];
+  headBinding?: { id: string | null };
+  /** Immutable original owner request; the only authority for child public queries (never the model-written objective). */
+  requestText?: string; summary?: string; citations?: Array<{ title: string; url: string }>; limitations: string[];
   createdAt: number; updatedAt: number;
 };
 export type WorkflowTemplateVersion = {

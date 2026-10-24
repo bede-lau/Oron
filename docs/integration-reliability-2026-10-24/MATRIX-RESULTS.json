@@ -18,7 +18,7 @@
   "0": "complete",
   "1": "complete (pending commit/push at this checkpoint)",
   "2": "complete (registry + source-read activation; I-WEB-02 and I-FORM-GAP-01 move to Batch 3)",
-  "3": "pending",
+  "3": "in progress — 3a research.subtask complete (fixture proof); 3b MV3 companion + owned fixture and 3c C-21 pending",
   "4": "pending"
  },
  "scenarios": {
@@ -633,11 +633,16 @@
    },
    {
     "id": "I-WEB-02",
-    "status": "pending",
+    "status": "pass",
     "capability": "research.subtask child",
-    "tests": [],
-    "evidence": "",
-    "notes": "Batch 3"
+    "tests": [
+     "tests/research-subtask-workflow.test.ts: 3a E2E ask -> admission -> planner -> advanceWorkflowRun (one public-web call, durable child + parent evidence, citations)",
+     "tests/research-subtask-workflow.test.ts: parent cancellation in-flight cancels child, blocks join, no later step",
+     "tests/research-subtask-workflow.test.ts: slot query outside the original request refused at the adapter boundary (no child row, no provider call)",
+     "tests/research-subtask.test.ts: identity/409, concurrency one call, parent lease/privacy probe, in-flight cancel + parent AbortSignal, typed join mismatch/stale replay/malformed evidence"
+    ],
+    "evidence": "fixture: planner input modules include research.subtask; run.requestText = original owner message; child row kind workflow-child status done parentRunId=run.id publicQuery=\"when the Example Fair opens\"; evidence [https://example.org/fair] binding excerpt (dup + http dropped); reply.sources [https://example.org/fair]; cancellation: run cancelled, child cancelled, evidence [], 0 synthesis calls",
+    "notes": "Fixture proof only. Live public-web research not exercised against production."
    },
    {
     "id": "I-CAPTURE-01",
