@@ -1,0 +1,432 @@
+{
+ "generatedAt": "2026-10-24",
+ "branch": "codex/integration-reliability-20261024",
+ "baseline": {
+  "head": "b61c6d04861254652e19f7d130fe0a164f8f9800",
+  "tests": 1151,
+  "pass": 1144,
+  "fail": 7,
+  "log": "~/oron-work/logs/baseline-backend.log (Devin VM)"
+ },
+ "commands": {
+  "backend": "cd site && npm run test:backend",
+  "focused": "cd site && node --experimental-loader ./tests/node-loader.mjs --test <file>",
+  "tsc": "cd site && npx tsc --noEmit",
+  "build": "cd site && npm run build"
+ },
+ "batches": {
+  "0": "complete",
+  "1": "complete (pending commit/push at this checkpoint)",
+  "2": "pending",
+  "3": "pending",
+  "4": "pending"
+ },
+ "scenarios": {
+  "CAL": [
+   {
+    "id": "CAL-ACT-001",
+    "status": "pass",
+    "capability": "Typed high-confidence agenda read (isHighConfidenceCalendarRead) overrides/bypasses router; one owner-local Monday [00:00,next 00:00) Events read",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 Telegram …",
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 web …"
+    ],
+    "evidence": "provider request timeMin=2026-10-26T00:00:00.000Z timeMax=2026-10-27T00:00:00.000Z singleEvents=true timeZone=Europe/London; Telegram sendMessage text; 0 action rows; 1 router call overridden",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-002",
+    "status": "pass",
+    "capability": "Retrieval verbs get/fetch/read/pull/give/return/send me/tell me with owner-scoped noun",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-004..010 retrieval wording variants",
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT retrieval verbs"
+    ],
+    "evidence": "same bounds for 9 wordings, 0 model calls",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-003",
+    "status": "pass",
+    "capability": "Politeness/word order independent",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-004..010 retrieval wording variants"
+    ],
+    "evidence": "see above",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-004",
+    "status": "pass",
+    "capability": "today/tonight/weekday in owner zone",
+    "tests": [
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT-004/007",
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018 Sydney zone"
+    ],
+    "evidence": "tonight→2026-10-20; Sydney Monday bounds 2026-10-25T13:00Z–2026-10-26T13:00Z",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-005",
+    "status": "pass",
+    "capability": "Clarify missing date; no provider call",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-AMB-001/002 … unresolved",
+     "site/tests/calendar-agenda-intent.test.ts: mismatched weekday, missing date"
+    ],
+    "evidence": "route calendar_agenda_clarification, 0 Calendar requests",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-006",
+    "status": "pass",
+    "capability": "Weekday/date mismatch clarifies",
+    "tests": [
+     "site/tests/calendar-agenda-intent.test.ts: mismatched weekday"
+    ],
+    "evidence": "parser clarification",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-007",
+    "status": "pass",
+    "capability": "Invalid/ambiguous numeric dates clarify",
+    "tests": [
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT-004/007"
+    ],
+    "evidence": "2026-02-30, 03/04, 31 February → Which date",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-008",
+    "status": "pass",
+    "capability": "Bounded ranges: this week, from X to Y, next N days (cap 31 days, one contiguous interval)",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-011 this week",
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012..015",
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
+    ],
+    "evidence": "single Events request per calendar with timeMin/timeMax covering the range; >31 days clarifies",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-009",
+    "status": "pass",
+    "capability": "next week / weekend windows (Mon–Sun, Sat–Sun) with exact inclusive dates in reply label",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012..015",
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
+    ],
+    "evidence": "label e.g. \"next week (Mon 26 Oct – Sun 1 Nov)\"",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-010",
+    "status": "pass",
+    "capability": "DST: zoned local midnights (BST→GMT 25 Oct 2026 inside fixtures)",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-011 this week"
+    ],
+    "evidence": "timeMin 2026-10-19T23:00Z, timeMax 2026-10-26T00:00Z (25h final day)",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-011",
+    "status": "partial",
+    "capability": "Owner zone is used; explicit alternate-zone phrases are not mapped (safe default: owner zone)",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018"
+    ],
+    "evidence": "Sydney owner zone bounds asserted",
+    "notes": "Explicit \"my New York calendar\" mapping not implemented; falls back to owner zone and states window label"
+   },
+   {
+    "id": "CAL-ACT-012",
+    "status": "pass",
+    "capability": "All-day + recurring occurrences via singleEvents=true; all-day shown on its own day",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012/022"
+    ],
+    "evidence": "recurring instance id + all-day rendered",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-013",
+    "status": "pass",
+    "capability": "Every selected calendar read with calendarId retained",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-019",
+     "site/tests/calendar-agenda-agent.test.ts"
+    ],
+    "evidence": "primary + team@group.calendar.google.com both requested with identical bounds; calendars recorded on turn",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-014",
+    "status": "pass",
+    "capability": "Explicit empty agenda only on complete read",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-014"
+    ],
+    "evidence": "evidence_ready + day source",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-015",
+    "status": "pass",
+    "capability": "Named lookup + time follow-up re-reads same window",
+    "tests": [
+     "site/tests/calendar-routing-feedback.test.ts",
+     "site/tests/calendar-agenda-agent.test.ts: a time follow-up"
+    ],
+    "evidence": "existing tests; calendar_task_read",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-016",
+    "status": "pass",
+    "capability": "Short continuation inherits/replaces date; range follow-ups inherit endDate",
+    "tests": [
+     "site/tests/calendar-agenda-agent.test.ts: Telegram-style agenda question … follow-up",
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges (follow-up)"
+    ],
+    "evidence": "second Events request on follow-up",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-017",
+    "status": "pass",
+    "capability": "New topic after agenda answer is not inherited",
+    "tests": [
+     "site/tests/calendar-routing-feedback.test.ts: actually …"
+    ],
+    "evidence": "existing routing-feedback coverage",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-018",
+    "status": "pass",
+    "capability": "Read detour pauses pending write (also with no router)",
+    "tests": [
+     "site/tests/calendar-routing-feedback.test.ts: a stale unrelated create prompt is paused by the read"
+    ],
+    "evidence": "pausedIntent=true; resume keeps original request (Batch 1a causal fix: zeroModelReadDetour)",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-019",
+    "status": "pass",
+    "capability": "Availability wording excluded from agenda; busy reader used",
+    "tests": [
+     "site/tests/calendar-availability-agent.test.ts",
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…"
+    ],
+    "evidence": "When am I free → not agenda",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-020",
+    "status": "pass",
+    "capability": "Write verbs never take agenda fallback",
+    "tests": [
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…",
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023"
+    ],
+    "evidence": "book/add/schedule excluded",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-021",
+    "status": "pass",
+    "capability": "Negation/hypothetical/quoted do not activate",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-017",
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…"
+    ],
+    "evidence": "0 Calendar requests",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-022",
+    "status": "pass",
+    "capability": "Provider event text is data; no action from injected title",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012/022"
+    ],
+    "evidence": "0 action rows",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-023",
+    "status": "pass",
+    "capability": "Third-party calendars excluded",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023",
+     "site/tests/calendar-agenda-intent.test.ts"
+    ],
+    "evidence": "Sam's/her calendar → not agenda",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ACT-024",
+    "status": "pass",
+    "capability": "Mixed read+write is not a deterministic read",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023"
+    ],
+    "evidence": "0 Calendar requests, 0 actions",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ERR-001",
+    "status": "pass",
+    "capability": "401/403 → unavailable, incomplete, no sources",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-005 denied or malformed",
+     "site/tests/calendar-agenda.test.ts"
+    ],
+    "evidence": "reply \"can’t read Google Calendar yet\"",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ERR-002",
+    "status": "pass",
+    "capability": "Malformed page / router failures fail closed",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-001..004 router modes",
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-005",
+     "site/tests/calendar-agenda.test.ts"
+    ],
+    "evidence": "router malformed/5xx/network/no-key → deterministic read; malformed items → incomplete",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ERR-003",
+    "status": "pass",
+    "capability": "Page cap (8) fails whole read closed",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-003"
+    ],
+    "evidence": "exactly 8 requests, incomplete",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ERR-004",
+    "status": "pass",
+    "capability": "Connection change during read → not trusted",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-004",
+     "site/tests/calendar-agenda.test.ts"
+    ],
+    "evidence": "check detail \"connection changed\"",
+    "notes": ""
+   },
+   {
+    "id": "CAL-ERR-005",
+    "status": "pass",
+    "capability": "One calendar denied → whole query unavailable (complete-read semantics)",
+    "tests": [
+     "site/tests/calendar-agenda.test.ts"
+    ],
+    "evidence": "existing reader tests",
+    "notes": ""
+   },
+   {
+    "id": "CAL-REF-001",
+    "status": "pass",
+    "capability": "Exact event follow-up from shown events + exact GET",
+    "tests": [
+     "site/tests/calendar-existing.test.ts",
+     "site/tests/calendar-update.test.ts"
+    ],
+    "evidence": "existing",
+    "notes": ""
+   },
+   {
+    "id": "CAL-REF-002",
+    "status": "pass",
+    "capability": "All-day edit unsupported",
+    "tests": [
+     "site/tests/calendar-existing.test.ts"
+    ],
+    "evidence": "existing",
+    "notes": ""
+   },
+   {
+    "id": "CAL-REF-003",
+    "status": "pass",
+    "capability": "Forget fences continuation",
+    "tests": [
+     "site/tests/calendar-routing-feedback.test.ts: forget",
+     "site/tests/forget-records.test.ts"
+    ],
+    "evidence": "existing",
+    "notes": ""
+   },
+   {
+    "id": "CAL-REF-004",
+    "status": "pass",
+    "capability": "Idempotent Telegram/web turn replay",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-002"
+    ],
+    "evidence": "duplicate update → 1 read, 1 reply",
+    "notes": ""
+   },
+   {
+    "id": "CAL-CHAN-001",
+    "status": "pass",
+    "capability": "Web and Telegram share ask/typed decision",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-001"
+    ],
+    "evidence": "identical bounds; identical text",
+    "notes": ""
+   },
+   {
+    "id": "CAL-CHAN-002",
+    "status": "pass",
+    "capability": "Telegram hides sources by default; explicit request renders validated links",
+    "tests": [
+     "site/tests/calendar-agenda-agent.test.ts: Telegram-style … includeSources"
+    ],
+    "evidence": "existing",
+    "notes": ""
+   },
+   {
+    "id": "CAL-CHAN-003",
+    "status": "pass",
+    "capability": "Duplicate update deduplicated",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-CHAN-002"
+    ],
+    "evidence": "1 provider read",
+    "notes": ""
+   },
+   {
+    "id": "CAL-AMB-001",
+    "status": "pass",
+    "capability": "Bare noun / reversed / oversized ranges clarify",
+    "tests": [
+     "site/tests/calendar-agenda-activation.test.ts: CAL-AMB-001/002",
+     "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
+    ],
+    "evidence": "0 Calendar requests",
+    "notes": ""
+   },
+   {
+    "id": "CAL-AMB-002",
+    "status": "pass",
+    "capability": "Inputs outside eligible envelope (newline/URL/>600 chars) never activate",
+    "tests": [
+     "site/tests/calendar-agenda-intent.test.ts",
+     "site/tests/calendar-agenda.test.ts"
+    ],
+    "evidence": "looksLikeCalendarAgendaRequest length/newline guards; eligibleText in calendar-task",
+    "notes": ""
+   }
+  ],
+  "I": [],
+  "C": []
+ }
+}

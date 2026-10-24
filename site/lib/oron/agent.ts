@@ -32,7 +32,7 @@ import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
 import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
 import {KIND_DEFAULTS,answerAvailability,calendarsLabel,clockLabel,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability,readCalendarBusy,shortDate} from './calendar-availability';
-import {looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaRequest} from './calendar-agenda-intent';
+import {isHighConfidenceCalendarRead,looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaRequest} from './calendar-agenda-intent';
 import {readCalendarAgenda} from './calendar-agenda';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
@@ -129,7 +129,19 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const eventChain=sourceIds===undefined&&attachments.length===0&&!isActionCancellation(message)&&!isSeparateEventRequest(message)?activePendingEvent(priorTurns as Data[],routingZone,Date.now()):null;
  const activeCalendarEvent=eventChain?{knownFields:{title:eventChain.state.title,date:eventChain.state.date,startTime:eventChain.state.startTime,endTime:eventChain.state.endTime,durationMinutes:eventChain.state.durationMinutes,location:eventChain.state.location,description:eventChain.state.description,colorId:eventChain.state.colorId},originalHumanRequest:eventChain.request}:null;
  const routeInput={message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent};
- let dispatch:TurnDispatch|null=modelFirst?await latency.measure('intent_dispatch',()=>routeUserTurn(routeInput)):null;
+ // Typed deterministic calendar read: a clear owner agenda request with an
+ // explicit day or bounded range is served from Calendar even when the router
+ // is unreachable, times out, or labels the turn with an unrelated tool.
+ const deterministicCalendarRead=sourceIds===undefined&&attachments.length===0&&isHighConfidenceCalendarRead(message);
+ let dispatch:TurnDispatch|null=null;
+ if(modelFirst){
+  try{dispatch=await latency.measure('intent_dispatch',()=>routeUserTurn(routeInput));}
+  catch(error){
+   if(!deterministicCalendarRead)throw error;
+   console.info('oron.calendar.router_fallback',JSON.stringify({reason:error instanceof HttpError?`router_${error.status}`:'router_error'}));
+  }
+ }
+ if(dispatch&&deterministicCalendarRead&&dispatch.tool!=='read_calendar_agenda')console.info('oron.calendar.router_override',JSON.stringify({routed:dispatch.tool}));
  if(dispatch)tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
  // A short answer the router mislabels (a direct reply, a generic action) is
  // re-routed to the booking tool; read-only questions and status/cancel stay detours.
@@ -213,7 +225,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
   eventChainDraft=eventStateDraft(merged,chainRequest);
  }
- if(dispatch?.tool==='reply_directly'){
+ if(dispatch?.tool==='reply_directly'&&!deterministicCalendarRead){
   const summary=typeof dispatch.arguments.reply==='string'?dispatch.arguments.reply.trim().slice(0,500):'';
   if(!summary)throw new HttpError(502,'Oron could not prepare that reply. Please try again.');
   const reply=withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null});
@@ -273,7 +285,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // field prompt; receipt status stays on the exact-action path below.
  const latestTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
  const calendarTaskState=freshCalendarTask?null:parseCalendarTask((latestTurn as Data|undefined)?.calendarTask);
- const calendarTaskCapabilitySelected=!dispatch||['check_calendar_availability','read_calendar_agenda','prepare_calendar_booking','prepare_external_action','check_action_status','cancel_action'].includes(dispatch.tool);
+ const calendarTaskCapabilitySelected=!dispatch||deterministicCalendarRead||['check_calendar_availability','read_calendar_agenda','prepare_calendar_booking','prepare_external_action','check_action_status','cancel_action'].includes(dispatch.tool);
  if(!eventChainDraft&&sourceIds===undefined&&attachments.length===0&&calendarTaskCapabilitySelected&&mayBeCalendarTaskTurn(message,calendarTaskState)){
   const taskSettings=await settings(owner);
   const taskZone=validTimeZone(taskSettings.timeZone)?taskSettings.timeZone as string:'Europe/London';
@@ -319,10 +331,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // read-only route rather than the busy-interval availability reader.
  const lastAssistantTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
  const hasAgendaContext=!!lastAssistantTurn&&typeof (lastAssistantTurn as Data).calendarAgenda==='object'&&(lastAssistantTurn as Data).calendarAgenda!==null;
- const calendarAgendaCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(dispatch?dispatch.tool==='read_calendar_agenda':(looksLikeCalendarAgendaRequest(requestText)||hasAgendaContext));
+ const calendarAgendaCandidate=sourceIds===undefined&&attachments.length===0&&(deterministicCalendarRead||!continuation&&(dispatch?dispatch.tool==='read_calendar_agenda':(looksLikeCalendarAgendaRequest(requestText)||hasAgendaContext)));
  const agendaSettings=calendarAgendaCandidate?(ownerSettings??await settings(owner)):null;
  const agendaZone=validTimeZone(agendaSettings?.timeZone)?agendaSettings!.timeZone as string:'Europe/London';
- const calendarAgendaParse=calendarAgendaCandidate?parseCalendarAgendaRequest(requestText,{now:Date.now(),timeZone:agendaZone,priorTurns:priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}))}):null;
+ // The owner's own words are parsed for a deterministic read; a rewritten router request never widens or narrows the date scope.
+ const calendarAgendaParse=calendarAgendaCandidate?parseCalendarAgendaRequest(deterministicCalendarRead?message:requestText,{now:Date.now(),timeZone:agendaZone,priorTurns:priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}))}):null;
  const calendarAgendaClarification=calendarAgendaParse&&'clarification' in calendarAgendaParse?calendarAgendaParse:null;
  const calendarAgenda=calendarAgendaParse&&!('clarification' in calendarAgendaParse)?calendarAgendaParse as CalendarAgendaRequest:null;
  // "Book that slot" after a successful availability answer is a typed handoff: the
@@ -349,7 +362,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  }
  const actionModel=runtime().OPENAI_MODEL_FAST||'gpt-6-luna';
  const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(requestText.trim());
- const knownReadOnly=dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):!continuation&&!requestsSupportedAction(requestText)&&(pureAcknowledgement||directSourceRequest(requestText)!==null||availabilityParse!==null||calendarAgendaParse!==null);
+ const knownReadOnly=deterministicCalendarRead||(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):!continuation&&!requestsSupportedAction(requestText)&&(pureAcknowledgement||directSourceRequest(requestText)!==null||availabilityParse!==null||calendarAgendaParse!==null));
  const pendingDraftResearch=continuation?.kind==='research';
  const pendingCalendarUpdateConfirmation=continuation?.kind==='calendar_update_location_confirmation';
  const dispatchIntent=dispatch?.tool==='prepare_external_action'?{intent:'prepare' as const,kind:(dispatch.arguments.kind==='email'||dispatch.arguments.kind==='calendar'||dispatch.arguments.kind==='task'||dispatch.arguments.kind==='notion'?dispatch.arguments.kind:null)}:dispatch?.tool==='check_action_status'?{intent:'status' as const,kind:null}:dispatch?.tool==='cancel_action'?{intent:'cancel' as const,kind:null}:null;
@@ -512,9 +525,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const calendarSources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
   const calendarIds=['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')];
   let connectionGuard:GoogleConnectionGuard|undefined;
-  const read=await latency.measure('document_retrieval',()=>readCalendarAgenda(owner,calendarIds,calendarAgenda.date,calendarAgenda.timeZone,{onConnectionGuard:guard=>{connectionGuard=guard;}}));
+  const read=await latency.measure('document_retrieval',()=>readCalendarAgenda(owner,calendarIds,calendarAgenda.date,calendarAgenda.timeZone,{onConnectionGuard:guard=>{connectionGuard=guard;},...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{})}));
   const label=calendarAgenda.label;
-  const sourceDateUrl=`https://calendar.google.com/calendar/u/0/r/day/${calendarAgenda.date.replace(/-/g,'/')}`;
+  const sourceDateUrl=calendarAgenda.endDate?`https://calendar.google.com/calendar/u/0/r/week/${calendarAgenda.date.replace(/-/g,'/')}`:`https://calendar.google.com/calendar/u/0/r/day/${calendarAgenda.date.replace(/-/g,'/')}`;
   const asksEventTime=calendarAgenda.followUp&&/\b(?:what\s+time|when|start|starts|begin|begins|end|ends|finish|finishes)\b/i.test(message);
   const timedEvents=read.status==='complete'&&asksEventTime?read.events.filter(event=>!event.allDay):[];
   const eventsForReply=read.status==='complete'?(timedEvents.length?timedEvents:read.events):[];
@@ -530,6 +543,16 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
     const event=eventsForReply[0];
     const startOnly=/\b(?:what\s+time\s+does|when\s+does)\b.{0,60}\b(?:start|starts|begin|begins)\b/i.test(message);
     summary=event.start!==null&&event.end!==null&&startOnly?`ok, ${event.title} starts at ${clockLabel(event.start,calendarAgenda.timeZone)}.`:`ok, ${event.title}${event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:event.allDay?' · all day':''}.`;
+   }else if(calendarAgenda.endDate){
+    // A bounded range is grouped by local day; all-day events sit on their own day. Display is capped, never inferred.
+    const agendaToday=localDateTime(Date.now(),calendarAgenda.timeZone).date;
+    const dayOf=(event:typeof eventsForReply[number])=>event.start!==null?localDateTime(event.start,calendarAgenda.timeZone).date:event.day&&event.day>calendarAgenda.date?event.day:calendarAgenda.date;
+    const byDay=new Map<string,typeof eventsForReply>();
+    for(const event of eventsForReply){const day=dayOf(event);byDay.set(day,[...(byDay.get(day)||[]),event]);}
+    const days=[...byDay.keys()].sort();
+    const dayLines=days.slice(0,8).map(day=>{const items=byDay.get(day)!;const shown=items.slice(0,4).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}`);if(items.length>4)shown.push(`+ ${items.length-4} more`);return `${calendarDayLabel(day,agendaToday)}: ${shown.join(', ')}`;});
+    if(days.length>8)dayLines.push(`+ ${days.length-8} more days`);
+    summary=`ok, ${label}: ${dayLines.join('; ')}.`;
    }else{
     const lines=eventsForReply.slice(0,5).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}${event.location?` · ${event.location}`:''}`);
     if(eventsForReply.length>5)lines.push(`+ ${eventsForReply.length-5} more`);
@@ -542,7 +565,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const completion={status:complete?'evidence_ready' as const:'incomplete' as const,checks:[{id:'calendar_events_read',status:complete?'satisfied' as const:'missing' as const,detail:complete?`Read ${read.events.length} calendar event${read.events.length===1?'':'s'} for ${label}.`:read.reason}],limitations:complete?[]:['The calendar read did not complete; no agenda was inferred.']};
   const priorAgendaTurn=calendarAgenda.followUp?lastAssistantTurn:undefined;
   const contextMessageRefs=priorAgendaTurn?[{id:priorAgendaTurn.id,conversationId:conversation.id}]:[];
-  return await saveDeterministicAnswer({reply,completion,details:complete?{calendarAgenda:{date:calendarAgenda.date,timeZone:calendarAgenda.timeZone,label,calendars:read.calendars}}:{},reason:'calendar_agenda',sourceRevisions:calendarSourceRevisions,contextMessageRefs,guard:connectionGuard,timeoutMs:20_000});
+  return await saveDeterministicAnswer({reply,completion,details:complete?{calendarAgenda:{date:calendarAgenda.date,...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{}),timeZone:calendarAgenda.timeZone,label,calendars:read.calendars}}:{},reason:'calendar_agenda',sourceRevisions:calendarSourceRevisions,contextMessageRefs,guard:connectionGuard,timeoutMs:20_000});
  }
 
  if(bookingPlan){

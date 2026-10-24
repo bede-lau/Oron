@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { looksLikeCalendarAgendaRequest, parseCalendarAgendaRequest, type CalendarAgendaClarification, type CalendarAgendaRequest } from '../lib/oron/calendar-agenda-intent.ts';
+import { isHighConfidenceCalendarRead, looksLikeCalendarAgendaRequest, parseCalendarAgendaRequest, parseCalendarRange, type CalendarAgendaClarification, type CalendarAgendaRequest } from '../lib/oron/calendar-agenda-intent.ts';
 
 const now = Date.parse('2026-10-20T12:00:00Z');
 const parse = (message: string, priorTurns?: { role: string; calendarAgenda?: unknown }[]) => parseCalendarAgendaRequest(message, { now, timeZone: 'Europe/London', priorTurns });
@@ -36,4 +36,54 @@ test('a short agenda follow-up reuses the prior date, or changes it when another
 test('a pending date clarification accepts the owner’s short date reply', () => {
   const prior = [{ role: 'assistant', calendarAgenda: { pending: true, request: "What's on my calendar?" } }];
   assert.deepEqual(parse('Friday', prior), { date: '2026-10-23', timeZone: 'Europe/London', label: 'Fri 23 Oct', followUp: true });
+});
+
+test('CAL-ACT retrieval verbs and nouns are admitted only with an owner-scoped calendar phrase', () => {
+  for (const message of ['Can you return my schedule for monday', 'Get my calendar for tomorrow', 'Pull up my agenda Friday', 'Give me my schedule for Monday', 'Read me my appointments for Monday', 'Fetch my events for Monday', 'Send me my schedule for today', "What's my schedule Monday?", 'Tell me my plans for Monday', 'Show me my work week']) {
+    assert.equal(looksLikeCalendarAgendaRequest(message), true, message);
+    assert.equal(isHighConfidenceCalendarRead(message), true, message);
+  }
+  assert.equal(date('Can you return my schedule for monday').date, '2026-10-26');
+  for (const message of ['Find the event email resources.', 'Get the meeting notes from Drive', 'Return the document to Sam', 'Find my event ticket email', 'Give me the agenda doc link']) {
+    assert.equal(looksLikeCalendarAgendaRequest(message), false, message);
+  }
+});
+
+test('CAL-ACT negation, hypothetical, quoted, third-party, write and availability phrasings are excluded', () => {
+  for (const message of ["Don't check my calendar for Monday", 'If I asked you to return my schedule for Monday, what would you do?', 'He wrote "return my schedule for monday" in the doc', "Return Sam's schedule for Monday", 'Show me her calendar for Monday', 'Can you book my schedule for Monday with dinner', 'When am I free Monday?', 'Send Sam my schedule for Monday']) {
+    assert.equal(looksLikeCalendarAgendaRequest(message), false, message);
+    assert.equal(isHighConfidenceCalendarRead(message), false, message);
+  }
+});
+
+test('CAL-ACT bounded ranges resolve in the owner week (Monday start) and never exceed 31 days', () => {
+  const range = (message: string) => parseCalendarRange(message, now, 'Europe/London');
+  assert.deepEqual(range('this week'), { startDate: '2026-10-20', endDate: '2026-10-25', label: 'this week (Tue 20 Oct – Sun 25 Oct)' });
+  assert.deepEqual(range('next week'), { startDate: '2026-10-26', endDate: '2026-11-01', label: 'next week (Mon 26 Oct – Sun 1 Nov)' });
+  assert.deepEqual(range('this weekend'), { startDate: '2026-10-24', endDate: '2026-10-25', label: 'this weekend (Sat 24 Oct – Sun 25 Oct)' });
+  assert.deepEqual(range('next weekend'), { startDate: '2026-10-31', endDate: '2026-11-01', label: 'next weekend (Sat 31 Oct – Sun 1 Nov)' });
+  assert.deepEqual(range('the work week'), { startDate: '2026-10-20', endDate: '2026-10-23', label: 'this work week (Tue 20 Oct – Fri 23 Oct)' });
+  assert.deepEqual(range('from 3 November to 10 November'), { startDate: '2026-11-03', endDate: '2026-11-10', label: '3 November to 10 November (Tue 3 Nov – Tue 10 Nov)' });
+  assert.deepEqual(range('2026-11-02 - 2026-12-02'), { startDate: '2026-11-02', endDate: '2026-12-02', label: '2026-11-02 to 2026-12-02 (Mon 2 Nov – Wed 2 Dec)' });
+  assert.deepEqual(range('next 7 days'), { startDate: '2026-10-20', endDate: '2026-10-26', label: 'next 7 days (Tue 20 Oct – Mon 26 Oct)' });
+  assert.match((range('2026-11-01 to 2026-12-03') as { problem: string }).problem, /more than 31 days/);
+  assert.match((range('next 45 days') as { problem: string }).problem, /more than 31 days/);
+  assert.match((range('from 10 November to 3 November') as { problem: string }).problem, /ends before it starts/);
+  assert.match((range('from 31 February to 3 March') as { problem: string }).problem, /couldn’t read/);
+  assert.equal(range('Monday'), null);
+  const week = date("What's on my calendar this week?");
+  assert.deepEqual([week.date, week.endDate], ['2026-10-20', '2026-10-25']);
+  assert.deepEqual([date('What is on my calendar Wednesday next week?').date, date('What is on my calendar Wednesday next week?').endDate], ['2026-10-28', undefined]);
+  assert.match(clarification('Return my schedule from 1 November to 15 December').clarification, /more than 31 days/);
+  const followUp = parse('and next week?', [{ role: 'assistant', calendarAgenda: { date: '2026-10-20', endDate: '2026-10-25', timeZone: 'Europe/London', label: 'this week' } }]);
+  assert.deepEqual(followUp && 'date' in followUp ? [followUp.date, followUp.endDate] : null, ['2026-10-26', '2026-11-01']);
+});
+
+test('CAL-ACT-004/007 relative-day phrasings activate; invalid or locale-ambiguous numeric dates clarify without a read', () => {
+  for (const message of ['what do I have today?', 'anything planned tonight?', 'am I doing anything Sunday?']) assert.equal(looksLikeCalendarAgendaRequest(message), true, message);
+  assert.equal(date('anything planned tonight?').date, '2026-10-20');
+  assert.equal(date('am I doing anything Sunday?').date, '2026-10-25');
+  assert.match(clarification('what is on my schedule 2026-02-30?').clarification, /Which date/);
+  assert.match(clarification("what's on my calendar 03/04?").clarification, /Which date/);
+  assert.match(clarification('what is on my calendar 31 February?').clarification, /Which date/);
 });

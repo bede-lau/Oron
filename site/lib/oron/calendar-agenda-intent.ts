@@ -1,11 +1,16 @@
 import { addLocalDays, localDateTime, validTimeZone } from './schedule-time';
 
 export type CalendarAgendaRequest = {
+  /** First local day of the read. */
   date: string;
+  /** Last local day (inclusive) of a bounded range; absent for a single day. */
+  endDate?: string;
   timeZone: string;
   label: string;
   followUp: boolean;
 };
+/** Longest agenda range one deterministic read may cover. */
+export const MAX_AGENDA_RANGE_DAYS = 31;
 export type CalendarAgendaClarification = {
   clarification: string;
   pending: { pending: true; request: string };
@@ -16,9 +21,32 @@ type ParseOptions = { now: number; timeZone: string; priorTurns?: PriorTurn[] };
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const DATE_TOKEN = /\b(?:today|tonight|tomorrow|tmr|(?:next\s+)?(?:sun(?:day)?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?)|\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+\d{4})?|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)\b/i;
-const AGENDA_QUERY = /\b(?:what(?:'s|\s+is)\s+(?:on|in)|what\s+do\s+i\s+have|show(?:\s+me)?|list|check|look\s+at)\b.{0,100}\b(?:my\s+)?(?:google\s+)?(?:calendar|schedule|agenda|events?)\b|\b(?:calendar|schedule|agenda)\b.{0,100}\b(?:what|events?|on\s+\w+day)\b/i;
-const WRITE_REQUEST = /\b(?:book|create|add|invite|send|cancel|delete|reschedule|move|put\s+on|add\s+to)\b|\bschedule\s+(?:a|an|the|this|that|it|me|my|us)\b/i;
+const NOUN = "(?:calendar|schedule|agenda|events?|appointments?|meetings?|plans|diary|itinerary|work(?:ing)?\\s+week|week\\s+ahead)";
+const QUESTION_LEAD = "(?:what(?:'s|’s|\\s+is|\\s+are)\\s+(?:on|in)|what(?:'s|’s|\\s+is)\\s+my|what\\s+(?:do\\s+i\\s+have|have\\s+i\\s+got|am\\s+i\\s+doing)|(?:do|did)\\s+i\\s+have\\s+(?:anything|something|any)|(?:is|are)\\s+there\\s+anything|anything\\s+(?:on|in)|show(?:\\s+me)?|list|check|look\\s+at)";
+// Retrieval verbs ("return/get/pull my schedule") are admitted only with an owner-scoped noun phrase.
+const RETRIEVE_LEAD = "(?:return|get|give(?:\\s+me)?|fetch|pull(?:\\s+up)?|read(?:\\s+me|\\s+out)?|grab|tell\\s+me|send(?:\\s+me)?|share|display|print|see|view|find|retrieve|bring\\s+up|summari[sz]e|recap|run\\s+(?:me\\s+)?through|go\\s+through|walk\\s+me\\s+through|remind\\s+me\\s+(?:of|about))";
+const MODIFIER = "(?:google\\s+)?(?:full\\s+|whole\\s+|entire\\s+|work\\s+|daily\\s+|weekly\\s+|complete\\s+)?";
+const DATED_PLURAL = "(?:events|appointments|meetings|plans)\\s+(?:for|on|this|next|today|tomorrow|tonight|\\w+day)";
+const OWNER_NOUN = "(?:my\\s+" + MODIFIER + "(?:calendar|schedule|agenda|diary|itinerary|work(?:ing)?\\s+week|week\\s+ahead)|the\\s+(?:google\\s+)?calendar|my\\s+" + MODIFIER + DATED_PLURAL + "|(?:today(?:'s|’s)?|tomorrow(?:'s|’s)?|this\\s+week(?:'s|’s)?|next\\s+week(?:'s|’s)?|\\w+day(?:'s|’s)?)\\s+" + MODIFIER + "(?:calendar|schedule|agenda|diary|plans|events|appointments|meetings))";
+const AGENDA_QUERY = new RegExp(
+  `\\b${QUESTION_LEAD}\\b.{0,100}\\b(?:my\\s+)?(?:google\\s+)?${NOUN}\\b` +
+  `|\\b${RETRIEVE_LEAD}\\b.{0,60}\\b${OWNER_NOUN}\\b` +
+  `|\\b(?:calendar|schedule|agenda|diary)\\b.{0,100}\\b(?:what|events?|on\\s+\\w+day|for\\s+(?:today|tomorrow|tonight|\\w+day|this\\s+\\w+|next\\s+\\w+|the\\s+\\w+))\\b` +
+  `|^(?:my\\s+)?(?:calendar|schedule|agenda|diary|plans|events?|appointments?)\\s+(?:for|on)\\b` +
+  `|^(?:\\w+day|today|tomorrow|tonight)(?:'s|’s)?\\s+(?:calendar|schedule|agenda|plans|events|appointments)\\s*\\??$` +
+  `|\\b(?:anything|something)\\s+(?:planned|scheduled|on|happening|booked)\\b.{0,40}\\b(?:today|tonight|tomorrow|tmr|this\\s+(?:evening|afternoon|morning|week|weekend)|\\w+day)\\b|\\bam\\s+i\\s+doing\\s+anything\\b|\\bwhat\\s+(?:do\\s+i\\s+have|have\\s+i\\s+got|am\\s+i\\s+doing)\\s+(?:on\\s+)?(?:today|tonight|tomorrow|tmr|this\\s+(?:evening|afternoon|morning|week|weekend)|(?:next\\s+)?\\w+day)\\b`, 'i');
+const WRITE_REQUEST = /\b(?:book|create|add|invite|cancel|delete|reschedule|move|put\s+on|add\s+to)\b|\bsend\b(?!\s+me\s+(?:my|the|today|tomorrow|this|next))|\bschedule\s+(?:a|an|the|this|that|it|me|my|us)\b/i;
 const AVAILABILITY = /\b(?:free\s+(?:time|slot|slots|evening|evenings|day|days|window|windows|gap|gaps)?|availability|available|open\s+(?:slot|slots|time)|gaps?|slots?|when\s+(?:am|can|could|would)\s+i|do\s+i\s+have\s+(?:any\s+)?(?:time|room|space)|spare\s+time)\b/i;
+// A negated, quoted, hypothetical or third-party mention is not an instruction to read the owner's calendar.
+const NEGATION = /\b(?:don(?:'|’)?t|do\s+not|no\s+need\s+to|never|stop|without|rather\s+than|instead\s+of)\s+(?:\w+\s+){0,2}?(?:check(?:ing)?|read(?:ing)?|return(?:ing)?|show(?:ing)?|list(?:ing)?|look(?:ing)?|pull(?:ing)?|get(?:ting)?|giv(?:e|ing)|fetch(?:ing)?|tell(?:ing)?|open(?:ing)?)\b/i;
+const HYPOTHETICAL = /\b(?:if\s+i\s+(?:asked|said|were\s+to|ask|say|wanted)|imagine|suppose|supposing|hypothetically|for\s+(?:example|instance)|e\.g\.|what\s+would\s+happen\s+if|would\s+you\s+be\s+able\s+to|could\s+you\s+in\s+theory)\b/i;
+const THIRD_PARTY = /\b(?:his|her|their|someone(?:'s|’s)?|somebody(?:'s|’s)?|[A-Z][a-z]+(?:'s|’s))\s+(?:google\s+)?(?:calendar|schedule|agenda|diary|events?|appointments?|plans|meetings?)\b/;
+const QUOTED_INSTRUCTION = /["“”][^"“”]{0,200}\b(?:calendar|schedule|agenda)\b[^"“”]{0,200}["“”]/i;
+const RANGE_TOKEN = /\b(?:this\s+week|next\s+week|the\s+week|rest\s+of\s+(?:the|this)\s+week|(?:this\s+|next\s+|the\s+)?weekend|(?:this\s+|next\s+|the\s+)?work(?:ing)?\s+week|next\s+\w+\s+days|this\s+month|next\s+month|(?:from|between)\s+\S)/i;
+
+function excluded(message: string) {
+  return WRITE_REQUEST.test(message) || AVAILABILITY.test(message) || NEGATION.test(message) || HYPOTHETICAL.test(message) || THIRD_PARTY.test(message) || QUOTED_INSTRUCTION.test(message);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -43,7 +71,8 @@ function previousAgenda(priorTurns: PriorTurn[] | undefined): CalendarAgendaRequ
     if (turn.role !== 'assistant') continue;
     const value = turn.calendarAgenda;
     if (!isRecord(value) || typeof value.date !== 'string' || !validDate(value.date) || typeof value.timeZone !== 'string' || !validTimeZone(value.timeZone)) return null;
-    return { date: value.date, timeZone: value.timeZone, label: typeof value.label === 'string' ? value.label : value.date, followUp: false };
+    const endDate = typeof value.endDate === 'string' && validDate(value.endDate) && value.endDate >= value.date ? value.endDate : undefined;
+    return { date: value.date, ...(endDate ? { endDate } : {}), timeZone: value.timeZone, label: typeof value.label === 'string' ? value.label : value.date, followUp: false };
   }
   return null;
 }
@@ -91,10 +120,84 @@ function dateFromText(text: string, today: string): { date: string | null; misma
   return { date: addLocalDays(today, offset) };
 }
 
+type RangeParse = { startDate: string; endDate: string; label: string } | { problem: string } | null;
+const NUMBER_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, fourteen: 14, thirty: 30 };
+function daysBetween(start: string, end: string) { return Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000); }
+function weekdayIndex(date: string) { return new Date(`${date}T00:00:00Z`).getUTCDay(); }
+/** Monday of the local week containing `date`. */
+function mondayOf(date: string) { return addLocalDays(date, -((weekdayIndex(date) + 6) % 7)); }
+function shortLabel(date: string, today: string) { return calendarDayLabel(date, today); }
+function rangeLabel(phrase: string, start: string, end: string, today: string) { return `${phrase} (${shortLabel(start, today)} – ${shortLabel(end, today)})`; }
+/** One bounded local date range in a message; never longer than MAX_AGENDA_RANGE_DAYS. */
+export function parseCalendarRange(message: string, now: number, timeZone: string): RangeParse {
+  const zone = validTimeZone(timeZone) ? timeZone : 'Europe/London';
+  const today = localDateTime(now, zone).date;
+  const text = message.toLowerCase();
+  const bounded = (phrase: string, start: string, end: string): RangeParse => {
+    if (end < start) return { problem: `“${phrase}” ends before it starts. Which dates should I check?` };
+    if (daysBetween(start, end) + 1 > MAX_AGENDA_RANGE_DAYS) return { problem: `That’s more than ${MAX_AGENDA_RANGE_DAYS} days. Which dates should I check?` };
+    return { startDate: start, endDate: end, label: rangeLabel(phrase, start, end, today) };
+  };
+  const explicit = new RegExp(`\\b(?:from\\s+|between\\s+)?(${DATE_TOKEN.source})\\s*(?:to|through|thru|until|till|and|[-–])\\s*(${DATE_TOKEN.source})`, 'i').exec(message);
+  if (explicit) {
+    const first = dateFromText(explicit[1], today);
+    if (first.mismatch || !first.date) return { problem: `I couldn’t read “${explicit[1]}”. Which dates should I check?` };
+    const second = dateFromText(explicit[2], first.date);
+    if (second.mismatch || !second.date) return { problem: `I couldn’t read “${explicit[2]}”. Which dates should I check?` };
+    return bounded(`${explicit[1]} to ${explicit[2]}`, first.date, second.date);
+  }
+  const nextDays = /\bnext\s+(\d{1,3}|[a-z]+)\s+days\b/.exec(text);
+  if (nextDays) {
+    const count = /^\d+$/.test(nextDays[1]) ? Number(nextDays[1]) : NUMBER_WORDS[nextDays[1]];
+    if (!count || count < 1) return { problem: `I couldn’t read “${nextDays[0]}”. How many days should I check?` };
+    return bounded(nextDays[0], today, addLocalDays(today, count - 1));
+  }
+  const monday = mondayOf(today), sunday = addLocalDays(monday, 6);
+  if (/\bnext\s+week\b/.test(text) && !/\b(?:sun|mon|tue|wed|thu|fri|sat)\w*\s+next\s+week|next\s+week(?:'s|’s)?\s+(?:on\s+)?(?:sun|mon|tue|wed|thu|fri|sat)/.test(text)) return bounded('next week', addLocalDays(monday, 7), addLocalDays(sunday, 7));
+  if (/\b(?:rest\s+of\s+(?:the|this)\s+week|this\s+week|the\s+week\s+ahead|the\s+coming\s+week)\b/.test(text) && !/\b(?:sun|mon|tue|wed|thu|fri|sat)\w*\b/.test(text)) return bounded(/rest\s+of/.test(text) ? 'the rest of this week' : 'this week', today, sunday);
+  const weekend = /\b(this\s+|next\s+|the\s+)?weekend\b/.exec(text);
+  if (weekend) {
+    const saturday = addLocalDays(monday, 5);
+    if (/next/.test(weekend[1] || '')) return bounded('next weekend', addLocalDays(saturday, 7), addLocalDays(saturday, 8));
+    const start = today > saturday ? today : saturday;
+    return bounded('this weekend', start, addLocalDays(saturday, 1));
+  }
+  const workWeek = /\b(this\s+|next\s+|the\s+)?work(?:ing)?\s+week\b/.exec(text);
+  if (workWeek) {
+    const friday = addLocalDays(monday, 4);
+    if (/next/.test(workWeek[1] || '') || today > friday) return bounded('next work week', addLocalDays(monday, 7), addLocalDays(friday, 7));
+    return bounded('this work week', today, friday);
+  }
+  if (/\bnext\s+month\b/.test(text)) {
+    const [year, month] = today.split('-').map(Number);
+    const first = makeDate(month === 12 ? year + 1 : year, month === 12 ? 0 : month, 1)!;
+    const last = addLocalDays(makeDate(month >= 11 ? year + 1 : year, (month + 1) % 12, 1)!, -1);
+    return bounded('next month', first, last);
+  }
+  if (/\b(?:this\s+month|rest\s+of\s+(?:the|this)\s+month)\b/.test(text)) {
+    const [year, month] = today.split('-').map(Number);
+    const last = addLocalDays(makeDate(month === 12 ? year + 1 : year, month === 12 ? 0 : month, 1)!, -1);
+    return bounded('this month', today, last);
+  }
+  return null;
+}
+
 export function looksLikeCalendarAgendaRequest(message: string): boolean {
   if (typeof message !== 'string' || message.length > 600 || /[\r\n]/.test(message)) return false;
-  if (WRITE_REQUEST.test(message) || AVAILABILITY.test(message)) return false;
+  if (excluded(message)) return false;
   return AGENDA_QUERY.test(message);
+}
+
+/**
+ * Typed deterministic decision: a standalone owner agenda read with an explicit
+ * day or bounded range. This is the high-confidence fallback a model route
+ * cannot suppress; it still only authorizes a bounded read-only Calendar read.
+ */
+export function isHighConfidenceCalendarRead(message: string): boolean {
+  if (typeof message !== 'string' || message.length > 300) return false;
+  if (!looksLikeCalendarAgendaRequest(message)) return false;
+  if (!/\b(?:my|i)\b/i.test(message) && !/^(?:what(?:'s|’s|\s+is)\s+on\s+(?:the\s+)?(?:calendar|schedule|agenda)|(?:calendar|schedule|agenda|diary)\s+for\b)/i.test(message.trim())) return false;
+  return DATE_TOKEN.test(message) || RANGE_TOKEN.test(message);
 }
 
 /** Parse one read-only agenda date; store only the date and zone for a precise short follow-up. */
@@ -108,11 +211,15 @@ export function parseCalendarAgendaRequest(message: string, options: ParseOption
   const pending = hasPendingAgenda(options.priorTurns);
   const followUp = !standalone && (pending || (!!prior && text.length <= 120 && /^(?:(?:and|ok|okay|what\s+about|how\s+about|also|same\s+for)\b|what\s+(?:time|day|else)\b)/i.test(text)));
   if (!standalone && !followUp) return null;
+  const range = parseCalendarRange(text, options.now, timeZone);
+  if (range && 'problem' in range) return { clarification: range.problem, pending: { pending: true, request: text } };
+  if (range) return { date: range.startDate, endDate: range.endDate, timeZone, label: range.label, followUp };
   const parsed = dateFromText(text, today);
   if (parsed.mismatch) return { clarification: `I can’t match ${parsed.mismatch} with that date. Which one should I check?`, pending: { pending: true, request: text } };
   if (!parsed.date && followUp && prior && !DATE_TOKEN.test(text)) return { ...prior, followUp: true };
   if (!parsed.date) return { clarification: `Which date should I check?`, pending: { pending: true, request: text } };
-  const date = parsed.date;
+  // "Monday next week" is one day inside that week, not the whole week.
+  const date = /\bnext\s+week\b/i.test(text) && !/\bnext\s+(?:sun|mon|tue|wed|thu|fri|sat)/i.test(text) ? addLocalDays(mondayOf(today), 7 + (weekdayIndex(parsed.date) + 6) % 7) : parsed.date;
   return { date, timeZone, label: calendarDayLabel(date, today), followUp };
 }
 

@@ -183,7 +183,7 @@ test('/review re-presents the same pending draft after the card expired: fresh e
  assert.equal(f.actionCount(),1,'no new draft');assert.equal(f.modelCalls(),0);assert.equal(f.inserted.length,0);
  // Current contract: the concise human review card renders the SAME saved payload (exact title and local time), with no internal identifiers or Sources.
  const review=f.telegram.sent.slice(sentBefore).find(item=>item.text.startsWith('Here’s the calendar draft:'));
- assert.ok(review);assert.match(review.text,/“Bede <> Kassandra”/);assert.doesNotMatch(review.text,/\bSources\b|Calendar ID|Verified account/);
+ assert.ok(review);assert.match(review.text,/“Bede <> Kassandra”/);assert.match(review.text,/Fri 23 Oct 2026, 7 pm–8:30 pm BST/,'the fixture date and local time are in the transmitted card');assert.doesNotMatch(review.text,/\bSources\b|Calendar ID|Verified account/);
  const reopened=await ownerActions().get('owner',action.id);
  assert.equal(review.text,renderTelegramCalendarReview(reopened.payload as Parameters<typeof renderTelegramCalendarReview>[0]),'the card is rendered from the exact stored payload');
  assert.equal(reopened.payload.kind,'calendar');assert.equal(reopened.target?.type,'account');assert.equal(reopened.status,'draft');
@@ -215,7 +215,7 @@ test('/review with nothing pending, with several pending drafts, with an exact i
  assert.equal(f.telegram.buttons.length,0,'no card while the choice is ambiguous');
  await handleUpdate(message(3,`/review ${second.actionIds[0]}`));
  const review=f.telegram.sent.at(-1)!.text;
- assert.match(review,/^Here’s the calendar draft:/);assert.match(review,/“Lunch with Sam”/);assert.equal(f.telegram.buttons.length,1);
+ assert.match(review,/^Here’s the calendar draft:/);assert.match(review,/“Lunch with Sam”/);assert.match(review,/Sat 24 Oct 2026, 7 pm–8:30 pm BST/,'the fixture date and local time are in the transmitted card');assert.doesNotMatch(review,/\bAt\b|Note:/,'blank location and notes are not invented');assert.equal(f.telegram.buttons.length,1);
  const exact=await ownerActions().get('owner',second.actionIds[0]);
  assert.equal(review,renderTelegramCalendarReview(exact.payload as Parameters<typeof renderTelegramCalendarReview>[0]),'/review <id> reopens exactly that stored draft');
  assert.equal(exact.status,'draft');assert.equal(exact.target?.type,'account');

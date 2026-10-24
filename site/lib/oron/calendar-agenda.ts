@@ -9,11 +9,13 @@ import {settings} from './store';
 import type {GoogleConnectionGuard} from './conversations';
 
 /** etag/updated/recurringEventId identify the exact provider revision and occurrence; they never authorize a write. */
-export type AgendaEvent={id:string;calendarId:string;title:string;start:number|null;end:number|null;allDay:boolean;location:string|null;url:string;etag?:string;updated?:string;recurringEventId?:string};
+/** `day` is the local start date of an all-day event (timed events carry `start`). */
+export type AgendaEvent={id:string;calendarId:string;title:string;start:number|null;end:number|null;allDay:boolean;day?:string;location:string|null;url:string;etag?:string;updated?:string;recurringEventId?:string};
 export type AgendaRead={status:'complete';events:AgendaEvent[];calendars:string[]}|{status:'unavailable';reason:string;calendars:string[]};
-export type AgendaReadOptions={fetcher?:typeof fetch;token?:()=>Promise<string>;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void};
+/** `endDate` (inclusive local day) bounds a multi-day read; it is capped at MAX_RANGE_DAYS. */
+export type AgendaReadOptions={fetcher?:typeof fetch;token?:()=>Promise<string>;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void;endDate?:string};
 
-const MAX_CALENDARS=6,MAX_PAGES=8,MAX_PAGE_BYTES=512_000;
+const MAX_CALENDARS=6,MAX_PAGES=8,MAX_PAGE_BYTES=512_000,MAX_RANGE_DAYS=31;
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const validDate=(value:string)=>{
   if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
@@ -48,7 +50,7 @@ function readEvent(item:unknown,calendarId:string):AgendaEvent|null{
   if(!start||!end)throw new Error('invalid event');
   if(typeof start.date==='string'&&typeof end.date==='string'){
     if(!validDate(start.date)||!validDate(end.date)||end.date<start.date)throw new Error('invalid date');
-    return {id:item.id,calendarId,title,start:null,end:null,allDay:true,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300):null,url:eventUrl(item.htmlLink,item.id)};
+    return {id:item.id,calendarId,title,start:null,end:null,allDay:true,day:start.date,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300):null,url:eventUrl(item.htmlLink,item.id)};
   }
   const startMs=typeof start.dateTime==='string'?Date.parse(start.dateTime):NaN,endMs=typeof end.dateTime==='string'?Date.parse(end.dateTime):NaN;
   if(!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<startMs)throw new Error('invalid time');
@@ -56,10 +58,13 @@ function readEvent(item:unknown,calendarId:string):AgendaEvent|null{
   return {id:item.id,calendarId,title,start:startMs,end:endMs,allDay:false,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300):null,url:eventUrl(item.htmlLink,item.id),...revision};
 }
 
-/** Read every selected calendar for exactly one local day, or return no agenda. */
+/** Read every selected calendar for one local day (or a bounded inclusive range), or return no agenda. */
 export async function readCalendarAgenda(owner:string,calendarIds:string[],date:string,timeZone:string,options:AgendaReadOptions={}):Promise<AgendaRead>{
   const calendars=[...new Set(calendarIds.filter(id=>typeof id==='string'&&id.length>0&&id.length<=200&&!/[\r\n\0]/.test(id)))];
   if(!validDate(date)||!validTimeZone(timeZone))return {status:'unavailable',reason:'the requested calendar date or time zone is invalid',calendars};
+  const endDate=options.endDate??date;
+  if(!validDate(endDate)||endDate<date)return {status:'unavailable',reason:'the requested calendar range is invalid',calendars};
+  if(Math.round((Date.parse(endDate+'T00:00:00Z')-Date.parse(date+'T00:00:00Z'))/86_400_000)+1>MAX_RANGE_DAYS)return {status:'unavailable',reason:`the requested range is longer than ${MAX_RANGE_DAYS} days`,calendars};
   if(!calendars.length)return {status:'unavailable',reason:'no calendar is connected',calendars};
   if(calendars.length>MAX_CALENDARS)return {status:'unavailable',reason:`more calendars are connected (${calendars.length}) than one check can read`,calendars};
   const before=options.token?null:await settings(owner).catch(()=>null);
@@ -68,7 +73,7 @@ export async function readCalendarAgenda(owner:string,calendarIds:string[],date:
   try{token=await (options.token??(()=>googleToken(owner)))();}catch(error){return {status:'unavailable',reason:error instanceof Error&&/reconnect|expired|revoked/i.test(error.message)?'Google access needs reconnecting':'Google access could not be refreshed',calendars};}
   const initial=options.token?null:await settings(owner).catch(()=>null);
   if(before&&(!initial||identity(before)!==identity(initial)))return {status:'unavailable',reason:'the Google connection changed during the check',calendars};
-  const timeMin=zonedTimeToUtc(date,'00:00',timeZone),timeMax=zonedTimeToUtc(addLocalDays(date,1),'00:00',timeZone);
+  const timeMin=zonedTimeToUtc(date,'00:00',timeZone),timeMax=zonedTimeToUtc(addLocalDays(endDate,1),'00:00',timeZone);
   const fetcher=options.fetcher??fetch,deadline=AbortSignal.timeout(20_000),events:AgendaEvent[]=[];
   for(const calendarId of calendars){
     let pageToken:string|undefined;
