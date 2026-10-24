@@ -117,6 +117,7 @@ async function purgeWorkflowRunsUsingMessages(owner:string,messageIds:string[]){
  await database.batch([
   database.prepare(`DELETE FROM records WHERE ${answers}`).bind(owner,runs),
   database.prepare("DELETE FROM records WHERE owner=? AND kind='workflow-run' AND id IN (SELECT value FROM json_each(?))").bind(owner,runs),
+  database.prepare("DELETE FROM records WHERE owner=? AND kind='workflow-child' AND json_extract(data,'$.parentRunId') IN (SELECT value FROM json_each(?))").bind(owner,runs),
   database.prepare("UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'").bind(owner),
  ]);
  return answerIds;

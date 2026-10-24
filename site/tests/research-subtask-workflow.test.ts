@@ -40,7 +40,7 @@ function workflowFetch(calls:Calls){
   const body=JSON.parse(String(init?.body));
   if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.name==='classify_action_turn'))return Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'c',arguments:JSON.stringify({intent:'none',kind:null})}]});
   if(body.text?.format?.name==='oron_workflow_plan'){calls.planner++;const input=JSON.parse(body.input);calls.modules=JSON.stringify(input.modules??[]);return out(childPlan(input.request));}
-  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){calls.web++;calls.webQueries.push(String(body.input));assert.ok(!JSON.stringify(body).includes('PRIVATE'),'the child receives no private context');if(calls.onWeb)await calls.onWeb();return Response.json({output:[{type:'message',content:[{type:'output_text',text:'The Example Fair opens on 14 March 2031 according to example.org. Tickets go on sale in January.',annotations:[{url:'https://example.org/fair',title:'Example Fair'},{url:'https://example.org/fair',title:'dup'},{url:'http://insecure.example/x',title:'insecure'}]}]}]});}
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){calls.web++;calls.webQueries.push(String(body.input));assert.ok(!JSON.stringify(body).includes('PRIVATE'),'the child receives no private context');if(calls.onWeb)await calls.onWeb();const txt='The Example Fair opens on 14 March 2031 according to example.org. Tickets go on sale in January.';return Response.json({output:[{type:'message',content:[{type:'output_text',text:txt,annotations:[{type:'url_citation',url:'https://example.org/fair',title:'Example Fair',start_index:0,end_index:txt.indexOf('. ')+1},{type:'url_citation',url:'https://example.org/fair',title:'dup'},{type:'url_citation',url:'http://insecure.example/x',title:'insecure',start_index:0,end_index:3}]}]}]});}
   if(body.text?.format?.name==='oron_workflow_synthesis'){calls.synth++;return out({abstained:false,summary:'The Example Fair opens on 14 March 2031.',points:[{text:'Opens 14 March 2031.',evidenceIds:['research-1']}]});}
   if(body.text?.format?.name==='personal_memory_facts')return new Response('{}',{status:503});
   calls.other.push(body.text?.format?.name||'unknown-model-call');throw new Error('unexpected model call');
@@ -85,4 +85,95 @@ test('3a E2E: a plan slot query outside the original request is refused at the a
  const advanced=await chat.advanceWorkflowRun('owner',run.id);
  assert.equal(advanced?.steps.research.status,'failed');assert.match(String(advanced?.steps.research.detail),/not authorised by your original request|unavailable/);
  assert.equal(f.rows('workflow-child').length,0,'no child row for a refused authority');assert.equal(calls.web,0,'no provider call');assert.equal(calls.synth,0);
+});
+
+// ---- Packet 3: blocked-fetch cancellation, in-flight privacy/fence changes, citation binding, conservative recovery, legacy fail-closed ----
+function deferredWebFetch(calls:Calls,hooks:{onStart:(signal:AbortSignal|undefined)=>Promise<void>}){
+ const base=workflowFetch(calls);
+ return (async(url:string|URL|Request,init?:RequestInit)=>{
+  const body=init?.body?JSON.parse(String(init.body)):{};
+  if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){
+   calls.web++;const signal=init?.signal??undefined;
+   await hooks.onStart(signal);
+   // The real researchWeb forwards the child AbortSignal: a blocked provider call must end by abort, never by a late Response.
+   await new Promise<void>((_,reject)=>{if(signal?.aborted)return reject(new DOMException('aborted','AbortError'));signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true});});
+  }
+  return base(url,init);
+ }) as typeof fetch;
+}
+test('P3-1 real cancellation aborts a BLOCKED web fetch: cancelWorkflowRun from another caller while fetch awaits init.signal → prompt abort, child cancelled, no evidence/synthesis/restart',async t=>{
+ const f=fixture(t);const calls=newCalls();let abortedAt=0,cancelledAt=0;
+ globalThis.fetch=deferredWebFetch(calls,{onStart:async signal=>{assert.ok(signal,'the child signal reaches fetch');signal!.addEventListener('abort',()=>{abortedAt=Date.now();},{once:true});setTimeout(async()=>{const run=f.rows('workflow-run')[0];cancelledAt=Date.now();await chat.cancelWorkflowRun('owner',run.id);},30);}});
+ const result=await ask('owner',MESSAGE,false,undefined,'current');
+ assert.equal(result.workflow?.status,'cancelled');assert.equal(calls.web,1);assert.equal(calls.synth,0);
+ assert.ok(abortedAt>0&&abortedAt-cancelledAt<1_500,`abort observed promptly after cancel (${abortedAt-cancelledAt}ms)`);
+ const child=f.rows('workflow-child')[0];assert.equal(child.status,'cancelled');assert.deepEqual(child.evidence,[]);
+ const again=await research.runResearchChild('owner',child.id,async()=>{throw new Error('must not run');},async()=>null);
+ assert.equal(again.status,'cancelled','no restart after cancellation');
+ assert.equal(f.rows('workflow-run')[0].status,'cancelled');
+});
+test('P3-1 in-flight privacy-revision and fence changes (another worker) abort the blocked fetch through the durable watcher',async t=>{
+ for(const change of ['privacy','fence'] as const){
+  const f=fixture(t);const calls=newCalls();let aborted=false;
+  globalThis.fetch=deferredWebFetch(calls,{onStart:async signal=>{signal!.addEventListener('abort',()=>{aborted=true;},{once:true});setTimeout(()=>{
+   if(change==='privacy')f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('privacy','owner','privacy-revision',JSON.stringify({revision:9}),1,1);
+   else f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.lease.fence',json_extract(data,'$.lease.fence')+1) WHERE kind='workflow-run'").run();
+  },30);}});
+  const result=await ask('owner',MESSAGE,false,undefined,'current').catch(error=>({workflow:{status:'error:'+String((error as Error).message).slice(0,40)}}));
+  assert.ok(aborted,`${change}: the blocked fetch was aborted`);assert.equal(calls.synth,0,`${change}: no synthesis`);
+  assert.notEqual(result.workflow?.status,'succeeded',change);
+  const child=f.rows('workflow-child')[0];assert.equal(child.status,'cancelled',`${change}: child cancelled`);assert.deepEqual(child.evidence,[]);
+ }
+});
+test('P3-2 citation binding from url_citation spans: quoted citations are excerpts; a citation without a valid span is a limited summary, not a source quote',async t=>{
+ const f=fixture(t);const calls=newCalls();const base=workflowFetch(calls);
+ globalThis.fetch=(async(url,init)=>{const body=init?.body?JSON.parse(String(init.body)):{};if(Array.isArray(body.tools)&&body.tools.some((tool:Data)=>tool.type==='web_search')){calls.web++;return Response.json({output:[{type:'message',content:[{type:'output_text',text:'The Example Fair opens on 14 March 2031.',annotations:[{type:'url_citation',url:'https://example.org/fair',title:'Example Fair',start_index:0,end_index:40}]},{type:'output_text',text:' Parking is limited.',annotations:[{type:'url_citation',url:'https://example.org/parking',title:'Parking',start_index:5,end_index:2}]}]}]});}return base(url,init);}) as typeof fetch;
+ const result=await ask('owner',MESSAGE,false,undefined,'current');
+ assert.equal(result.workflow?.status,'succeeded');
+ const evidence=f.rows('workflow-child')[0].evidence as Data[];
+ assert.deepEqual(evidence.map(e=>[e.url,e.binding,e.snippet]),[['https://example.org/fair','excerpt','The Example Fair opens on 14 March 2031.'],['https://example.org/parking','aggregate','Limited summary (not a quote from this source): The Example Fair opens on 14 March 2031. Parking is limited.']]);
+});
+test('P3-3 conservative recovery: a resumed run claims a new fence and a fresh child (one call); the crashed worker’s child is never re-dispatched and expires; a legacy run without requestText is refused',async t=>{
+ const f=fixture(t);const calls=newCalls();globalThis.fetch=workflowFetch(calls);
+ const {request}=await store.reserveWorkflowRequest('owner',{conversationId:'current',identity:'client',key:'seed-request-02',canonicalHash:'h',head:null});
+ const planning=await store.claimPlanning('owner',request.id,0);
+ const plan=childPlan(MESSAGE);
+ const validated=validateWorkflowPlan({version:1,family:'research-summary',objective:plan.objective,scope:{selectedSourceIds:null},slots:plan.slots,capabilities:[],steps:plan.steps.map(step=>({...step,inputs:step.inputs.map(input=>Object.fromEntries(Object.entries(input).filter(([,value])=>value!==null)))})),gates:[],budgets:{},template:null} as never,{message:MESSAGE,selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:[]});
+ assert.ok(validated.ok,JSON.stringify(validated));
+ const run=await store.createRun('owner',{requestId:request.id,conversationId:'current',plan:(validated as Data).plan,planHash:'p',lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},privacyRevision:0,planningCalls:0,replans:0,realWorld:true,planningFence:planning!.fence,requestText:MESSAGE});
+ // Simulate a crash after the claim: the child row is `running` with an elapsed deadline and no worker.
+ const claimed=await store.claimRun('owner',run.id);
+ const child=await research.createResearchChild('owner',{parentRunId:run.id,parentFence:claimed!.fence,parentPrivacyRevision:0,stepId:'research',publicQuery:'when the Example Fair opens',requestText:MESSAGE,budgetMs:1_000,now:Date.now()-5_000});
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','running','$.attempts',1) WHERE id=?").run(child.id);
+ await store.saveRun('owner',claimed!.run,claimed!.fence,true);
+ const advanced=await chat.advanceWorkflowRun('owner',run.id);
+ // Recovery policy (documented, conservative): the resumed run claims a NEW fence, so the step gets a fresh child identity
+ // (one provider call); the crashed worker's child is never re-dispatched — it is cancelled by the fence change / expires.
+ assert.equal(calls.web,1,'exactly one fresh provider call under the new fence');
+ const stale=await research.runResearchChild('owner',child.id,async()=>{throw new Error('must not run');},async()=>({fence:claimed!.fence,status:'running',leaseUntil:Date.now()+60_000,privacyRevision:0}),{now:Date.now()});
+ assert.equal(stale.status,'expired','the interrupted child expires without re-dispatch');
+ assert.equal(advanced?.steps.research.status,'succeeded');assert.equal(f.rows('workflow-child').length,2);
+ // Legacy run (no requestText): the adapter has no authority and refuses before any row or call.
+ const {request:legacyRequest}=await store.reserveWorkflowRequest('owner',{conversationId:'current',identity:'client',key:'seed-request-03',canonicalHash:'h2',head:null});
+ const legacyPlanning=await store.claimPlanning('owner',legacyRequest.id,0);
+ const legacy=await store.createRun('owner',{requestId:legacyRequest.id,conversationId:'current',plan:(validated as Data).plan,planHash:'p',lineage:{sourceRevisions:[],contextMessageRefs:[],selectedSourceIds:null},privacyRevision:0,planningCalls:0,replans:0,realWorld:true,planningFence:legacyPlanning!.fence});
+ const legacyResult=await chat.advanceWorkflowRun('owner',legacy.id);
+ assert.equal(legacyResult?.steps.research.status,'failed');assert.equal(f.rows('workflow-child').length,2,'no child row for the legacy run');assert.equal(calls.web,1);
+});
+test('P3-3 requestText follows the existing forget path: forgetting a memory recalled by the run purges the run (with its requestText) and its research children',async t=>{
+ const f=fixture(t);const calls=newCalls();globalThis.fetch=workflowFetch(calls);
+ const result=await ask('owner',MESSAGE,false,undefined,'current');
+ assert.equal(result.workflow?.status,'succeeded');
+ const run=f.rows('workflow-run')[0];assert.equal(run.requestText,MESSAGE);assert.equal(f.rows('workflow-child').length,1);
+ const now=Date.now();
+ f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('m1','owner','memory',JSON.stringify({text:'PRIVATE preference',status:'active'}),now,now);
+ f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('recalled','owner','message',JSON.stringify({conversationId:'current',role:'assistant',content:{summary:'earlier answer',sections:[],sources:[],followUp:null},memoryIds:['m1']}),now,now);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.lineage.contextMessageRefs',json('[{\"id\":\"recalled\"}]')) WHERE kind='workflow-run'").run();
+ const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
+ const forgotten=await forgetPrivateRecord('owner','memory','m1');
+ assert.ok(forgotten.ok);
+ assert.equal(f.rows('workflow-run').length,0,'the run and its requestText are purged');
+ assert.equal(f.rows('workflow-child').length,0,'research children are purged with their parent');
+ // The owner's own chat message is theirs to keep; no derived record (run, child, capture) retains the request text.
+ assert.ok(!JSON.stringify(f.sqlite.prepare("SELECT data FROM records WHERE kind NOT IN ('message')").all()).includes('requestText'),'no derived record retains requestText');
 });

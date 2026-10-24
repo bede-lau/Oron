@@ -83,7 +83,8 @@ export function validatePublicEvidence(results: ResearchChildResult[], maxCitati
 }
 
 /** Run (or resume) one child: exactly one in-flight execution per child; the only tool is the public-web adapter. */
-export async function runResearchChild(owner: string, id: string, adapter: ResearchChildAdapter, probe: ParentProbe, options: { now?: number; signal?: AbortSignal } = {}): Promise<ResearchChild> {
+export const RESEARCH_WATCH_MS = 250;
+export async function runResearchChild(owner: string, id: string, adapter: ResearchChildAdapter, probe: ParentProbe, options: { now?: number; signal?: AbortSignal; watchMs?: number } = {}): Promise<ResearchChild> {
   const now = options.now ?? Date.now();
   let child = await load(owner, id);
   if (!child || child.owner !== owner) throw new ResearchChildError('Unknown research child.', 404);
@@ -102,6 +103,13 @@ export async function runResearchChild(owner: string, id: string, adapter: Resea
   const timer = setTimeout(() => controller.abort('budget'), Math.max(1, child.budget.deadlineAt - now));
   const onParentAbort = () => controller.abort('parent');
   if (options.signal?.aborted) onParentAbort(); else options.signal?.addEventListener('abort', onParentAbort, { once: true });
+  // Durable liveness watcher: another worker's cancel/stale/privacy change or a lost lease is observed through the
+  // stored parent and child rows (not only this worker's memory) and aborts the blocked provider call promptly.
+  let polling = false;
+  const watcher = setInterval(() => {
+    if (polling || controller.signal.aborted) return; polling = true;
+    Promise.all([parentCurrent(child!, probe), load(owner, id)]).then(([live, stored]) => { if (!live || !stored || stored.status !== 'running' || stored.updatedAt !== claimed) controller.abort('parent'); }).catch(() => undefined).finally(() => { polling = false; });
+  }, Math.max(50, options.watchMs ?? RESEARCH_WATCH_MS));
   try {
     if (controller.signal.aborted) throw new Error('aborted before dispatch');
     const results = await adapter(child.publicQuery, controller.signal);
@@ -112,7 +120,7 @@ export async function runResearchChild(owner: string, id: string, adapter: Resea
     if (controller.signal.reason === 'parent' || options.signal?.aborted) return finish({ status: 'cancelled', detail: 'The parent run was cancelled during research.' }, claimed);
     const expired = controller.signal.aborted || Date.now() >= child.budget.deadlineAt;
     return finish({ status: expired ? 'expired' : 'failed', detail: expired ? 'The research budget elapsed.' : 'Public research was unavailable.' }, claimed);
-  } finally { clearTimeout(timer); options.signal?.removeEventListener('abort', onParentAbort); }
+  } finally { clearTimeout(timer); clearInterval(watcher); options.signal?.removeEventListener('abort', onParentAbort); }
 }
 
 export async function cancelResearchChild(owner: string, id: string, reason = 'Cancelled by the parent run.') {

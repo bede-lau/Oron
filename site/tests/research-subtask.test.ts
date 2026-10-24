@@ -194,3 +194,16 @@ test('typed join: parent/step mismatch, a superseded fence after completion (sta
  assert.equal((await research.joinResearchChild('owner',child.id,f.probe)).status,'unavailable','tampered/malformed stored evidence fails validation');
  assert.equal((await research.joinResearchChild('other-owner',child.id,f.probe)).status,'unavailable');
 });
+test('P3-3 durable watcher: a cancellation written by another worker aborts the blocked adapter promptly; a stuck running child expires without re-dispatch',async t=>{
+ const f=fixture(t);
+ const child=await research.createResearchChild('owner',{...f.base,publicQuery:'Atlas launch coverage',budgetMs:30_000,now:Date.now()});
+ let abortedAt=0;const cancelledAt=Date.now()+40;
+ setTimeout(()=>{research.cancelChildrenOf('owner','wfrun-parent');},40);
+ const blocked=(_q:string,signal?:AbortSignal)=>new Promise<never>((_,reject)=>{signal?.addEventListener('abort',()=>{abortedAt=Date.now();reject(new Error('aborted'));},{once:true});});
+ const result=await research.runResearchChild('owner',child.id,blocked,f.probe,{now:Date.now(),watchMs:50});
+ assert.equal(result.status,'cancelled');assert.ok(abortedAt>0&&abortedAt-cancelledAt<1_000,'abort within one watcher interval');
+ const stuck=await research.createResearchChild('owner',{...f.base,stepId:'research-2',publicQuery:'Atlas launch coverage',budgetMs:1_000,now:NOW-5_000});
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','running','$.attempts',1) WHERE id=?").run(stuck.id);
+ const expired=await research.runResearchChild('owner',stuck.id,f.adapter,f.probe,{now:NOW});
+ assert.equal(expired.status,'expired');assert.equal(f.calls.length,0,'a crashed worker’s running child is never re-dispatched');
+});

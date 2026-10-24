@@ -117,13 +117,11 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
       const adapter = async (childQuery: string, abort?: AbortSignal) => {
         const research = await researchWeb(childQuery, abort ?? signal);
         const retrievedAt = Date.parse(research.retrievedAt) || Date.now();
-        // Per-citation provenance: the sentence(s) of the aggregate text that name this source; otherwise an honest aggregate binding.
-        const sentences = research.content.split(/(?<=[.!?])\s+/);
-        return research.citations.map(citation => {
-          const host = new URL(citation.url).hostname.replace(/^www\./, '');
-          const excerpt = sentences.filter(sentence => sentence.toLowerCase().includes(host) || (citation.title && sentence.toLowerCase().includes(citation.title.toLowerCase()))).join(' ').trim();
-          return { title: citation.title, url: citation.url, content: excerpt || research.content, retrievedAt, binding: excerpt ? 'excerpt' as const : 'aggregate' as const };
-        });
+        // Per-citation provenance comes only from the provider's validated url_citation span (exact quoted text of that output part).
+        // A citation without a valid span is an unbound limited summary: the aggregate model text, never presented as a source quote.
+        return research.citations.map(citation => citation.quote
+          ? { title: citation.title, url: citation.url, content: citation.quote, retrievedAt, binding: 'excerpt' as const }
+          : { title: citation.title, url: citation.url, content: `Limited summary (not a quote from this source): ${research.content}`, retrievedAt, binding: 'aggregate' as const });
       };
       const done = await runResearchChild(owner, created.id, adapter, probe, { signal });
       const joined = await joinResearchChild(owner, done.id, probe, { parentRunId: child.run.id, stepId: child.stepId, parentFence: child.run.lease.fence });
