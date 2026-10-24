@@ -9,3 +9,5 @@ Canonical original overlay is protected at /var/folders/sz/6kl9vb8j74b_tmlcv9xyg
 Finish exact-SHA Site build/push/private publication, outer GitHub snapshot alignment and post-publish Google/Notion reads. The saved handoff excludes outbound live messages; a fresh live Telegram query needs explicit authorization or owner execution. Existing Telegram pairing/webhook and owned handleUpdate/callback transports are independently verified. External third-party forms are fill-only; only the owned fixture may submit. The companion still needs owner installation/pairing in the desired browser.
 
 Usage guard:at 8% or less remaining, stop task-owned workers/processes first and checkpoint. Do not stop unrelated user applications.
+
+Publication is now complete: v125 / bc54a148fb7086f84e59f60bf478df888963516f. Canonical checkout is /Users/bedelau/Desktop/Oron. Original overlay is retained in named Git stash; do not reapply it over the integrated baseline. Fresh Google/Notion/web-calendar reads pass. Await approval/owner execution for one Monday query to @Oron_bot; no further source change is required unless that smoke exposes a defect.

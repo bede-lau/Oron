@@ -10,7 +10,7 @@ The finite matrix contains 38 calendar, 25 individual integration and 21 combine
 - Evaluations: 35/35 passing
 - Real Chromium owned browser fixture plus local bridges: 46/46 passing
 - TypeScript:clean; full-project ESLint: 0 errors, existing/style warnings retained
-- Exact source build/publication:pending
+- Exact source build/publication: succeeded, Site v125, source bc54a148fb7086f84e59f60bf478df888963516f
 
 Commands and SHA256 hashes of complete logs are in MATRIX-RESULTS.json. Two fixed-date restaurant fixtures were made deterministic after London crossed midnight; production date semantics were preserved.
 
@@ -30,4 +30,8 @@ The packaged companion matches all eight source files. Its archive SHA256 is 55c
 
 ## Release and live evidence
 
-Pending exact source SHA/private deployment, outer snapshot alignment and fresh Google/shared-Notion reads. Telegram pairing/webhook is confirmed; new live messages are excluded by the saved handoff unless explicitly authorized. Live account mutations are not inferred from fixture receipts.
+Site v125 published successfully from source bc54a148fb7086f84e59f60bf478df888963516f; deployment appgdep_6add4130336c8191af135b3744e907bd. Owner-only access is unchanged. The outer source snapshot has matching tree 04a5287958685d880983ef2e1716487310760f62. The build archive SHA256 and preserved original-overlay stash are recorded in RELEASE.json.
+
+Post-publish Gmail, Drive and Calendar reads work. The known shared Python Notes page freshly imported one saved item (bounded coverage) at00:39 London. The original Monday request in the same owner web conversation returned the live Monday26 October agenda at00:40; screenshot:/tmp/oron-live-calendar-20261025.png. No remote provider write was performed by these checks.
+
+The sole remaining live transport check is the fresh Telegram Monday query. Approval was requested because the saved handoff excludes outbound live messages; no permission is inferred from elapsed time. Existing bot pairing/webhook is confirmed and the complete owned Telegram entry/callback transport fixture passes. The personal-browser companion requires owner installation/pairing; only ephemeral test-browser pairing is claimed.

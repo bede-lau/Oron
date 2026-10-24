@@ -133,3 +133,7 @@ Commands/counts: `npm run test:backend` → 1316 tests, 1316 pass, 0 fail (log o
 ## Final fixture gate —25 October 2026
 
 1420/1420 backend, 35/35 evaluations,46/46 browser/bridges. Calendar/integration/combined finite rows are accepted with explicit entrypoint/joined/contract proof types in MATRIX-RESULTS.json. Exact source publication and post-publish reads remain the release gate.
+
+## Publication checkpoint
+
+Site v125, source bc54a148fb7086f84e59f60bf478df888963516f, deployment appgdep_6add4130336c8191af135b3744e907bd succeeded. Google service reads, shared Python Notes refresh and original Monday owner-web query pass. Fresh Telegram transport query remains owner authorization/execution pending; overall live closeout is not claimed complete.

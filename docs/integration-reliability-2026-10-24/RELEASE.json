@@ -1,0 +1,22 @@
+{
+  "publishedAt": "2026-10-24T23:37:41.989144Z",
+  "siteVersion": 125,
+  "sourceCommit": "bc54a148fb7086f84e59f60bf478df888963516f",
+  "outerImplementationCommit": "b283cabfefcd2d15d55cbd25e5a0990b0c882e7d",
+  "sourceTree": "04a5287958685d880983ef2e1716487310760f62",
+  "projectId": "appgprj_6abb1e9652448191a536aaedd345ff00",
+  "deploymentId": "appgdep_6add4130336c8191af135b3744e907bd",
+  "deploymentStatus": "succeeded",
+  "url": "https://oron-assistant-260929.bedelau59.chatgpt.site",
+  "ownerPrivate": true,
+  "archiveSha256": "f55b3e16388370d649c58ef66482ae06795e491d9f184af5f463b6b63c1a2c95",
+  "originalOverlayStash": "20843051e33e590f48d5a5ffdbaabc62e9ac9855",
+  "liveChecks": {
+    "connectionsCheckedAt": "2026-10-24T23:38:56.071Z",
+    "googleServiceReads": "Gmail, Drive and Calendar confirmed working",
+    "notion": "Known deliberately shared Python Notes refreshed 25 Oct 00:39 London; Ready,1 saved item within bounded recursive coverage",
+    "calendar": "Original Monday wording returned live Monday26 Oct agenda in the same owner web conversation at00:40 London; no provider mutation",
+    "telegram": "Bot token linked and webhook confirmed; fresh owner query awaiting explicit approval per saved handoff"
+  },
+  "remaining": "Only fresh Telegram transport smoke requires owner authorization/execution; browser companion needs owner installation/pairing in desired personal browser"
+}

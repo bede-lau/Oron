@@ -5,3 +5,5 @@ The finite calendar, integration and combined fixture batches are complete. Fina
 Exact-SHA publication and post-publish reads are pending. No Cursor was used. Codex execution was explicitly authorized after Devin Cloud returned out_of_quota; the existing local credential was reused. Production model routing and pricing were not changed.
 
 Stop work at 8% remaining quota, stopping task-owned processes and preserving a checkpoint first.
+
+Site v125 is deployed successfully from bc54a148fb7086f84e59f60bf478df888963516f. Fresh live Google reads, known shared Notion refresh and original Monday web query pass. The sole pending transport smoke is an owner-authorized Telegram query. See RELEASE.json.
