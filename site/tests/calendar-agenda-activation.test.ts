@@ -427,3 +427,64 @@ test('R-7 boundary: a follow-up after a non-agenda assistant turn or a source re
  assert.notEqual(result.route.reason,'calendar_agenda','a non-agenda turn is a context boundary');
  assert.equal(f.calendarRequests.length,before,'no re-read across the boundary');
 });
+
+// ---- B1: full exclusion policy before contextual admission; follow-ups keep validated scope/zone ----
+for(const [label,text] of [['negation','and never check my calendar Monday'],['hypothetical','if I asked, and what about Tuesday?'],['quoted sample','and she wrote "what is on my calendar Tuesday"'],['third party','and what about his calendar Tuesday?']] as const){
+ test(`B1-1 (${label}) after an agenda answer: no deterministic owner read, zero Calendar calls, zero actions`,async t=>{
+  const f=fixture(t,{modelFirst:false});await f.connect();
+  const first=await ask('owner',EXACT_NO_MARK,false,undefined,undefined);
+  assert.equal(first.route.reason,'calendar_agenda');
+  const before=f.calendarRequests.length;
+  const result=await ask('owner',text,false,undefined,undefined).catch(error=>({route:{reason:'error:'+String((error as Error).message).slice(0,60)}}));
+  assert.notEqual(result.route.reason,'calendar_agenda',label);
+  assert.equal(f.calendarRequests.length,before,'zero Calendar reads');assert.equal(f.actionCount(),0);
+ });
+}
+test('B1-2 follow-up with a NEW date keeps the named Team scope: "and Tuesday?" re-reads only team@group.calendar.google.com for Tuesday',async t=>{
+ const f=fixture(t,{modelFirst:false});await f.connect();seedTeamCalendar(f);
+ const first=await ask('owner','what is on my Team calendar Monday',false,undefined,undefined);
+ assert.equal(first.route.reason,'calendar_agenda');
+ const second=await ask('owner','and Wednesday?',false,undefined,undefined);
+ assert.equal(second.route.reason,'calendar_agenda');
+ assert.equal(f.calendarRequests.length,2);
+ assert.match(decodeURIComponent(f.calendarRequests[1].pathname),/\/calendars\/team@group\.calendar\.google\.com\/events/,'the follow-up reads the same exact calendar, not primary');
+ assert.deepEqual([f.bounds(1).timeMin,f.bounds(1).timeMax],['2026-10-20T23:00:00.000Z','2026-10-21T23:00:00.000Z'],'Wed 21 Oct in London (BST)');
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ const saved=await get('owner','message',second.id);
+ assert.deepEqual(saved?.calendarAgenda?.calendarIds,['team@group.calendar.google.com']);
+});
+test('B1-2 follow-up with a NEW date keeps the explicit America/New_York zone: "and Wednesday?" uses 04:00Z–04:00Z bounds',async t=>{
+ const f=fixture(t,{modelFirst:false});await f.connect();
+ const first=await ask('owner','show my America/New_York calendar Monday',false,undefined,undefined);
+ assert.equal(first.route.reason,'calendar_agenda');
+ const second=await ask('owner','and Wednesday?',false,undefined,undefined);
+ assert.equal(second.route.reason,'calendar_agenda');
+ assert.deepEqual([f.bounds(1).timeMin,f.bounds(1).timeMax],['2026-10-21T04:00:00.000Z','2026-10-22T04:00:00.000Z'],'Wed 21 Oct in New York (EDT)');
+ assert.equal((await get('owner','message',second.id))?.calendarAgenda?.timeZone,'America/New_York');
+});
+test('B1-2 follow-up with a NEW range keeps scope: Team Monday → "and next week?" reads the Team calendar for Mon 26 Oct – Sun 1 Nov',async t=>{
+ const f=fixture(t,{modelFirst:false});await f.connect();seedTeamCalendar(f);
+ await ask('owner','what is on my Team calendar Monday',false,undefined,undefined);
+ const second=await ask('owner','and next week?',false,undefined,undefined);
+ assert.equal(second.route.reason,'calendar_agenda');
+ assert.match(decodeURIComponent(f.calendarRequests[1].pathname),/team@group\.calendar\.google\.com/);
+ assert.deepEqual([f.bounds(1).timeMin,f.bounds(1).timeMax],['2026-10-26T00:00:00.000Z','2026-11-02T00:00:00.000Z']);
+ assert.equal((await get('owner','message',second.id))?.calendarAgenda?.endDate,'2026-11-01');
+});
+test('B1-2 explicit override on a follow-up: Team Monday → "and my America/New_York calendar Wednesday?" switches zone and drops the named scope deliberately',async t=>{
+ const f=fixture(t,{modelFirst:false});await f.connect();seedTeamCalendar(f);
+ await ask('owner','what is on my Team calendar Monday',false,undefined,undefined);
+ const second=await ask('owner','and my America/New_York calendar Wednesday?',false,undefined,undefined);
+ assert.equal(second.route.reason,'calendar_agenda');
+ assert.deepEqual([f.bounds(1).timeMin,f.bounds(1).timeMax],['2026-10-21T04:00:00.000Z','2026-10-22T04:00:00.000Z']);
+ assert.match(decodeURIComponent(f.calendarRequests[1].pathname),/\/calendars\/primary\/events/);
+ assert.equal((await get('owner','message',second.id))?.calendarAgenda?.calendarIds,undefined,'an explicit zone phrase is a deliberate override of the inherited scope');
+});
+test('B1-2 removed scope: after the Team calendar is disconnected, "and Tuesday?" clarifies with zero reads',async t=>{
+ const f=fixture(t,{modelFirst:false});await f.connect();seedTeamCalendar(f);
+ await ask('owner','what is on my Team calendar Monday',false,undefined,undefined);
+ f.sqlite.prepare('DELETE FROM records WHERE id=?').run('cal-team');
+ const second=await ask('owner','and Tuesday?',false,undefined,undefined);
+ assert.equal(second.route.reason,'calendar_agenda_clarification');assert.match(second.reply.summary,/no longer connected/);
+ assert.equal(f.calendarRequests.length,1,'no read against primary or all selected after the named scope vanished');
+});

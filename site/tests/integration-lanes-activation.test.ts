@@ -34,7 +34,7 @@ const {WORKFLOW_MODULES}=await import('../lib/oron/workflow-contracts.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
-type RouterMode='reply_directly'|'answer_with_context'|'malformed'|'server_error'|'network'|'wrong_provider'|'prepare_external_action'|'check_action_status'|'cancel_action'|'prepare_calendar_booking'|'foreign_providers';
+type RouterMode='reply_directly'|'answer_with_context'|'malformed'|'server_error'|'network'|'wrong_provider'|'prepare_external_action'|'check_action_status'|'cancel_action'|'prepare_calendar_booking'|'foreign_providers'|'personal_sources';
 const NOW=Date.UTC(2026,9,20,11,27);
 const reply={summary:'Evidence received.',sections:[],sources:[],followUp:null};
 const model=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:31,output_tokens:11}});
@@ -67,7 +67,7 @@ function fixture(t:Context,options:{router?:RouterMode;modelFirst?:boolean;apiKe
     if(mode==='network')throw new TypeError('fetch failed');
     if(mode==='server_error')return new Response('{}',{status:500});
     if(mode==='malformed')return Response.json({output:[{type:'message',content:'?'}]});
-    const call=mode==='prepare_external_action'?{name:'prepare_external_action',arguments:{kind:'email',request:'send the Acme invoice to Sam'}}:mode==='check_action_status'?{name:'check_action_status',arguments:{}}:mode==='cancel_action'?{name:'cancel_action',arguments:{}}:mode==='prepare_calendar_booking'?{name:'prepare_calendar_booking',arguments:{contextMode:'continue_event'}}:mode==='foreign_providers'?{name:'search_personal_sources',arguments:{query:'Atlas',providers:['gmail','drive','notion']}}:mode==='reply_directly'?{name:'reply_directly',arguments:{reply:'sure, here you go'}}:mode==='wrong_provider'?{name:'search_personal_sources',arguments:{query:'Atlas',providers:['gmail']}}:{name:'answer_with_context',arguments:{request:'Summarise what you know'}};
+    const call=mode==='prepare_external_action'?{name:'prepare_external_action',arguments:{kind:'email',request:'send the Acme invoice to Sam'}}:mode==='check_action_status'?{name:'check_action_status',arguments:{}}:mode==='cancel_action'?{name:'cancel_action',arguments:{}}:mode==='prepare_calendar_booking'?{name:'prepare_calendar_booking',arguments:{contextMode:'continue_event'}}:mode==='foreign_providers'?{name:'search_personal_sources',arguments:{query:'Atlas',providers:['gmail','drive','notion']}}:mode==='personal_sources'?{name:'search_personal_sources',arguments:{query:'Atlas scratch note'}}:mode==='reply_directly'?{name:'reply_directly',arguments:{reply:'sure, here you go'}}:mode==='wrong_provider'?{name:'search_personal_sources',arguments:{query:'Atlas',providers:['gmail']}}:{name:'answer_with_context',arguments:{request:'Summarise what you know'}};
     return Response.json({output:[{type:'function_call',name:call.name,arguments:JSON.stringify(call.arguments)}],usage:{input_tokens:9,output_tokens:3}});
    }
    if((body?.tool_choice as Data|undefined)?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent:'none',kind:null})}]});
@@ -283,4 +283,30 @@ test('R-3 narrow never union: model names gmail/drive/notion for a GitHub reques
  assert.equal(f.providerRequests(/googleapis/).length,0);
  assert.ok(f.synthesisInputs.some(input=>/GITHUB_AUTH/.test(input)));
  assert.ok(!f.synthesisInputs.some(input=>/MAIL_ACME|DRIVE_Q3|NOTION_RISKS|VAULT_ATLAS|PLAIN_ATLAS/.test(input)));
+});
+
+// ---- B2(4): ordinary notes stay available to normal search; a typed provider with zero/revoked evidence never falls back to foreign evidence ----
+test('B2-4 an ordinary origin:note remains available to a normal (non-vault) saved-sources search, with the model router and with no router',async t=>{
+ const f=fixture(t,{router:'personal_sources'});await f.connect();seedAll(f);
+ await ask('owner','what did I write in my Atlas scratch note?',false,undefined,'conversation');
+ assert.ok(f.synthesisInputs.some(input=>/PLAIN_ATLAS/.test(input)),'the plain note is normal saved evidence (router)');
+});
+test('B2-4 an ordinary origin:note remains available to a normal question with no router',async t=>{
+ const f=fixture(t,{modelFirst:false});await f.connect();seedAll(f);
+ await ask('owner','what did I write in my Atlas scratch note?',false,undefined,'conversation').catch(()=>null);
+ assert.ok(f.synthesisInputs.some(input=>/PLAIN_ATLAS/.test(input)),'the plain note is normal saved evidence (no router)');
+});
+test('B2-4 typed vault request with no vault-origin notes: zero evidence, no fallback to plain notes or foreign providers, no provider calls',async t=>{
+ const f=fixture(t,{router:'foreign_providers'});await f.connect();seedAll(f);
+ f.sqlite.prepare('DELETE FROM records WHERE id=?').run('vault-atlas');
+ await ask('owner','search my Second Brain vault for Atlas',false,undefined,'conversation');
+ assert.ok(!f.synthesisInputs.some(input=>/PLAIN_ATLAS|MAIL_ACME|DRIVE_Q3|NOTION_RISKS|GITHUB_AUTH/.test(input)),'no fabricated or foreign evidence');
+ assert.equal(f.providerRequests(/googleapis|notion|github/).length,0);assert.equal(f.actionCount(),0);
+});
+test('B2-4 typed Gmail request with a revoked mailbox and populated foreign evidence fails closed: no Drive/Notion/GitHub/vault fallback',async t=>{
+ const f=fixture(t,{router:'foreign_providers'});await f.connect();seedAll(f);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='gmail-source'").run();
+ const outcome=await ask('owner','return my latest Acme invoice email',false,undefined,'conversation').then(result=>result.reply.summary).catch(error=>'error:'+String((error as Error).message));
+ assert.ok(!f.synthesisInputs.some(input=>/DRIVE_Q3|NOTION_RISKS|GITHUB_AUTH|VAULT_ATLAS|PLAIN_ATLAS/.test(input)),'foreign evidence never substitutes for the typed provider');
+ assert.ok(!/MAIL_ACME/.test(outcome),'no fabricated mail');assert.equal(f.providerRequests(/drive\/v3/).length,0);assert.equal(f.actionCount(),0);
 });
