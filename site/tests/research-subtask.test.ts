@@ -20,9 +20,9 @@ registerHooks({resolve(specifier,context,nextResolve){
 const research=await import('../lib/oron/research-subtask');
 const contracts=await import('../lib/oron/workflow-contracts');
 const operations=await import('../lib/oron/integration-operations');
-type Context=Parameters<Parameters<typeof test>[1] extends infer F?F extends (t:infer T)=>unknown?(t:T)=>unknown:never:never>[0];
+type Context={after:(fn:()=>void)=>void};
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<unknown>;all:()=>Promise<{results:unknown[]}>;run:()=>Promise<{meta:{changes:number}}>};
-const NOW=Date.UTC(2026,9,24,9,0,0);
+const NOW=Date.now();
 function fixture(t:Context){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
@@ -38,17 +38,17 @@ function fixture(t:Context){
 }
 
 test('research.subtask is a registered read-only child operation with a public_query-only module contract',()=>{
- const module=contracts.WORKFLOW_MODULES['research.subtask'];
- assert.ok(module);assert.equal(module.sideEffect,'none');assert.equal(module.capability,'research.subtask');
- assert.deepEqual(Object.keys(module.inputs),['query']);assert.equal(module.inputs.query.type,'public_query');assert.deepEqual(module.inputs.query.sources,['slot']);
- assert.equal(module.selectedScopeAllowed,false,'a child never narrows into private selected sources');
+ const researchModule=contracts.WORKFLOW_MODULES['research.subtask'];
+ assert.ok(researchModule);assert.equal(researchModule.sideEffect,'none');assert.equal(researchModule.capability,'research.subtask');
+ assert.deepEqual(Object.keys(researchModule.inputs),['query']);assert.equal(researchModule.inputs.query.type,'public_query');assert.deepEqual(researchModule.inputs.query.sources,['slot']);
+ assert.equal(researchModule.selectedScopeAllowed,false,'a child never narrows into private selected sources');
  const operation=operations.operationForModule('research.subtask');
  assert.equal(operation?.id,'research.subtask');assert.equal(operation?.kind,'read');assert.equal(operation?.executor,'research.child');assert.equal(operation?.approval,'none');
 });
 
 test('validated public query only: words outside the request or private-app wording are refused before any adapter call',async t=>{
  const f=fixture(t);
- await assert.rejects(research.createResearchChild('owner',{...f.base,publicQuery:'Atlas competitor pricing'}),(error:Error)=>/only use words from your request/.test(error.message)&&(error as {status:number}).status===400);
+ await assert.rejects(research.createResearchChild('owner',{...f.base,publicQuery:'Atlas competitor pricing'}),(error:Error)=>/only use words from your request/.test(error.message)&&(error as unknown as {status:number}).status===400);
  await assert.rejects(research.createResearchChild('owner',{...f.base,publicQuery:'search my gmail for Atlas',requestText:'search my gmail for Atlas'}),/private app/);
  await assert.rejects(research.createResearchChild('owner',{...f.base,publicQuery:''}),/1–200 characters/);
  assert.equal(f.calls.length,0);assert.equal(f.rows().length,0,'no child row is written for a refused query');

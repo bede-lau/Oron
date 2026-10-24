@@ -13,7 +13,7 @@ import type {ActionKind} from './workflow-contracts';
 export type OperationKind='read'|'write';
 export type IntegrationProvider='gmail'|'drive'|'notion'|'github'|'vault'|'calendar'|'tasks'|'web'|'links'|'sources'|'telegram'|'whatsapp'|'browser'|'research';
 export type ApprovalClass='none'|'owner_review'|'owner_review_owned_fixture';
-export type OperationExecutor='agent.direct'|'workflow.module'|'action.provider'|'inbox.bridge'|'browser.companion'|'research.child';
+export type OperationExecutor='agent.direct'|'workflow.module'|'action.provider'|'inbox.bridge'|'browser.companion'|'research.child'|'forms.pilot';
 export type IntegrationOperation={
  id:string;
  provider:IntegrationProvider;
@@ -52,6 +52,7 @@ export const INTEGRATION_OPERATIONS:Readonly<Record<string,IntegrationOperation>
  op({id:'vault.export',provider:'vault',kind:'write',scope:'Export selected app-owned vault pages to the configured GitHub vault folder with base-SHA checks.',approval:'owner_review',idempotent:true,executor:'agent.direct',selectedScopeAllowed:true}),
  op({id:'telegram.reply',provider:'telegram',kind:'write',scope:'Reply only to the linked owner chat.',approval:'none',idempotent:true,executor:'inbox.bridge',selectedScopeAllowed:false}),
  op({id:'inbox.reply.send',provider:'whatsapp',kind:'write',scope:'One owner-approved reply to the exact original private message via the paired bridge.',approval:'owner_review',idempotent:true,executor:'inbox.bridge',selectedScopeAllowed:false}),
+ op({id:'form.receipt.pilot',provider:'browser',kind:'write',scope:'Internal receipt pilot for the inspected pilot field set; no live page, no third-party submit.',approval:'owner_review',idempotent:true,executor:'forms.pilot',selectedScopeAllowed:false}),
  op({id:'browser.form.fill',provider:'browser',kind:'write',scope:'Fill reviewed visible supported controls on the bound tab/origin; never submit or navigate.',approval:'owner_review',idempotent:true,executor:'browser.companion',selectedScopeAllowed:false}),
  op({id:'browser.form.submit_owned',provider:'browser',kind:'write',scope:'Submit only the temporary owner-owned fixture origin; distinct approval, idempotency and receipt.',approval:'owner_review_owned_fixture',idempotent:true,executor:'browser.companion',selectedScopeAllowed:false}),
 ]));

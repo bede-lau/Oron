@@ -366,3 +366,64 @@ test('REVIEW-4 team/shared/our calendars clarify with zero reads; a known city z
  assert.equal(unknown.route.reason,'calendar_agenda_clarification');assert.match(unknown.reply.summary,/time zone “Atlantis”/);
  assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
 });
+
+// ---- Planner packet: explicit IANA zone, exact named calendar scope, contextual range follow-up ----
+function seedTeamCalendar(f:ReturnType<typeof fixture>){
+ const at=Date.now();
+ f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('cal-team','owner','source',JSON.stringify({provider:'calendar',title:'Team calendar',status:'ready',accessStatus:'available',revision:1,selection:{calendarId:'team@group.calendar.google.com'},createdAt:at,updatedAt:at}),at,at);
+}
+test('R-5 explicit IANA zone with a slash: "my America/New_York calendar Monday" reads that local day (04:00Z–04:00Z), zero OpenAI calls; an invalid zone clarifies with zero reads',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();
+ const read=await ask('owner','show my America/New_York calendar Monday',false,undefined,undefined);
+ assert.equal(read.route.reason,'calendar_agenda');
+ assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax],['2026-10-26T04:00:00.000Z','2026-10-27T04:00:00.000Z']);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ const before=f.calendarRequests.length;
+ const bad=await ask('owner','show my Mars/Olympus_Mons calendar Monday',false,undefined,undefined);
+ assert.match(bad.reply.summary,/time zone “Mars\/Olympus_Mons”/);
+ assert.equal(f.calendarRequests.length,before,'an invalid zone never reads');
+});
+test('R-6 named calendar: "my Team calendar Monday" reads exactly the configured Team calendar (never primary); an unconfigured name clarifies with zero reads',async t=>{
+ const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect();seedTeamCalendar(f);
+ const read=await ask('owner','what is on my Team calendar Monday',false,undefined,undefined);
+ assert.equal(read.route.reason,'calendar_agenda');
+ assert.equal(f.calendarRequests.length,1,'one calendar read');
+ assert.match(decodeURIComponent(f.calendarRequests[0].pathname),/\/calendars\/team@group\.calendar\.google\.com\/events/);
+ assert.deepEqual([f.bounds().timeMin,f.bounds().timeMax],[MONDAY.timeMin,MONDAY.timeMax]);
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),0);
+ const saved=await get('owner','message',read.id);
+ assert.deepEqual(saved?.calendarAgenda?.calendarIds,['team@group.calendar.google.com'],'the exact scope is saved for follow-ups');
+ const ask2=await ask('owner','what is on my Work calendar Monday',false,undefined,undefined);
+ assert.match(ask2.reply.summary,/Which calendar should I check — Team calendar/);
+ assert.equal(f.calendarRequests.length,1,'an unconfigured calendar name never reads primary or all selected');
+ assert.equal(f.modelCalls(),0);
+});
+for(const [label,mode] of [...NON_READ_LABELS,['no router',null] as const]){
+ test(`R-7 (${label}) contextual follow-up: after the saved Monday read, "and what time is the standup" re-reads the same range with zero actions and the pending create still paused`,async t=>{
+  const f=fixture(t,mode===null?{modelFirst:false}:{modelFirst:true,router:mode as RouterMode});await f.connect();
+  const {conversation,request}=await pendingCreate();
+  const first=await ask('owner',EXACT_NO_MARK,false,undefined,conversation.id);
+  assert.equal(first.route.reason,'calendar_agenda');
+  const followUp=await ask('owner','and what time is the standup',false,undefined,conversation.id);
+  assert.equal(followUp.route.reason,'calendar_agenda',label);
+  assert.equal(f.calendarRequests.length,2,'the same range is freshly re-read');
+  assert.deepEqual([f.bounds(1).timeMin,f.bounds(1).timeMax],[MONDAY.timeMin,MONDAY.timeMax]);
+  assert.equal(f.modelCalls(),0,'no router/classifier call on the follow-up');assert.equal(f.actionCount(),0,'no draft, write or cancel happened');
+  const saved=await get('owner','message',followUp.id);
+  assert.equal(saved?.pausedEvent?.v,1,'the follow-up is still a paused detour');assert.equal(saved?.actionIntent,undefined);
+  const turns=(await conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never).messages('owner',conversation.id,null,50))!.messages;
+  const chain=activePendingEvent(turns as Data[],'Europe/London',Date.now());
+  assert.ok(chain,'the create prompt is still active');assert.equal(chain!.request.split('\n')[0],request);assert.ok(!/standup/i.test(chain!.request));
+ });
+}
+test('R-7 boundary: a follow-up after a non-agenda assistant turn or a source read is not an agenda re-read',async t=>{
+ const f=fixture(t,{modelFirst:false});await f.connect();
+ await ask('owner',EXACT_NO_MARK,false,undefined,undefined);
+ const chats=conversationStore((globalThis as unknown as Data).__oronActivationEnv.DB as never);
+ const conversation=await chats.defaultConversation('owner');
+ await chats.append('owner',conversation.id,'thanks',{summary:'Any time',sections:[],sources:[],followUp:null},{completion:{status:'complete',checks:[],limitations:[]},sourceIds:[],sourceRevisions:[]});
+ const before=f.calendarRequests.length;
+ const result=await ask('owner','and what time is the standup',false,undefined,conversation.id).catch(error=>({route:{reason:String((error as Error).message)}}));
+ assert.notEqual(result.route.reason,'calendar_agenda','a non-agenda turn is a context boundary');
+ assert.equal(f.calendarRequests.length,before,'no re-read across the boundary');
+});

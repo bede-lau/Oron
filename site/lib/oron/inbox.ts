@@ -1,6 +1,7 @@
 import { HttpError } from './auth';
 import { db, runtime } from './store';
 import { sourceContextGuard } from './source-context-guard';
+import { assertOperation } from './integration-operations';
 import { forgottenContextGuard } from './private-context-guard';
 import type { GeneratedInboxDraft, InboxDraft, InboxEvent, InboxHistoryEntry, InboxProvider } from './inbox-types';
 
@@ -299,6 +300,7 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
     return update(owner, old, { ...draft, status: 'rejected', review: undefined }, false);
   }
   async function approve(owner: string, id: string, rev: number, review?: Pick<Review, 'chatId' | 'userId' | 'messageId' | 'nonce'>) {
+    assertOperation('inbox.reply.send', { kind: 'write', approval: 'owner_review', executor: 'inbox.bridge' });
     const old = await row(owner, id), draft = decode(old); revision(draft, rev);
     if (draft.status !== 'draft' || draft.expiresAt <= now() || draft.needsInput || !draft.text.trim()) fail(409, 'This draft needs current information or a new review before sending.');
     if (review && (!draft.review || draft.review.expiresAt <= now() || review.chatId !== draft.review.chatId || review.userId !== draft.review.userId || review.messageId !== draft.review.messageId || review.nonce !== draft.review.nonce)) fail(409, 'This Telegram review is no longer valid.');

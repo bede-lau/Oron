@@ -8,6 +8,8 @@ export type CalendarAgendaRequest = {
   timeZone: string;
   label: string;
   followUp: boolean;
+  /** Exact configured calendar ids named by the owner; absent reads primary + selected. */
+  calendarIds?: string[];
 };
 /** Longest agenda range one deterministic read may cover. */
 export const MAX_AGENDA_RANGE_DAYS = 31;
@@ -16,7 +18,7 @@ export type CalendarAgendaClarification = {
   pending: { pending: true; request: string };
 };
 type PriorTurn = { role: string; calendarAgenda?: unknown };
-type ParseOptions = { now: number; timeZone: string; priorTurns?: PriorTurn[] };
+type ParseOptions = { now: number; timeZone: string; priorTurns?: PriorTurn[]; calendars?: { id: string; name: string }[] };
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
@@ -47,12 +49,28 @@ const RANGE_TOKEN = /\b(?:this\s+week|next\s+week|the\s+week|rest\s+of\s+(?:the|
 // A shared/team calendar is not the owner's primary: name a connected calendar or clarify, never read silently.
 const SHARED_CALENDAR = /\b(?:our|the\s+team(?:'s|’s)?|team|shared|company|office|group|family)\s+(?:google\s+)?(?:calendar|schedule|agenda|diary)\b/i;
 const CITY_ZONES: Record<string, string> = { 'new york': 'America/New_York', 'nyc': 'America/New_York', 'london': 'Europe/London', 'paris': 'Europe/Paris', 'berlin': 'Europe/Berlin', 'madrid': 'Europe/Madrid', 'rome': 'Europe/Rome', 'dublin': 'Europe/Dublin', 'lisbon': 'Europe/Lisbon', 'amsterdam': 'Europe/Amsterdam', 'zurich': 'Europe/Zurich', 'stockholm': 'Europe/Stockholm', 'dubai': 'Asia/Dubai', 'mumbai': 'Asia/Kolkata', 'delhi': 'Asia/Kolkata', 'singapore': 'Asia/Singapore', 'hong kong': 'Asia/Hong_Kong', 'shanghai': 'Asia/Shanghai', 'beijing': 'Asia/Shanghai', 'tokyo': 'Asia/Tokyo', 'seoul': 'Asia/Seoul', 'sydney': 'Australia/Sydney', 'melbourne': 'Australia/Melbourne', 'auckland': 'Pacific/Auckland', 'los angeles': 'America/Los_Angeles', 'san francisco': 'America/Los_Angeles', 'seattle': 'America/Los_Angeles', 'denver': 'America/Denver', 'chicago': 'America/Chicago', 'toronto': 'America/Toronto', 'vancouver': 'America/Vancouver', 'mexico city': 'America/Mexico_City', 'sao paulo': 'America/Sao_Paulo', 'johannesburg': 'Africa/Johannesburg', 'lagos': 'Africa/Lagos', 'nairobi': 'Africa/Nairobi', 'cairo': 'Africa/Cairo', 'utc': 'UTC', 'gmt': 'UTC' };
-const ZONE_PHRASE = /\bmy\s+(?!(?:google|full|whole|entire|work(?:ing)?|daily|weekly|complete|own|personal|primary|main|current|busy|free|next|this|last|today|tomorrow|tonight|weekend|week|month|day|evening|morning|afternoon|\w+day)\b)([A-Za-z][A-Za-z.]*(?:\s+[A-Za-z][A-Za-z.]*)?)\s+(?:calendar|schedule|agenda|diary|time)\b/i;
+const ZONE_PHRASE = /\bmy\s+(?!(?:google|full|whole|entire|work(?:ing)?|daily|weekly|complete|own|personal|primary|main|current|busy|free|next|this|last|today|tomorrow|tonight|weekend|week|month|day|evening|morning|afternoon|\w+day)\b)([A-Za-z][A-Za-z._/]*(?:\s+[A-Za-z][A-Za-z.]*)?)\s+(?:calendar|schedule|agenda|diary|time)\b/i;
+/** "my Work calendar": a named configured calendar (generic words and day names excluded). */
+const NAMED_CALENDAR = /\bmy\s+(?!(?:google|full|whole|entire|daily|weekly|complete|own|personal|primary|main|current|busy|free|next|this|last|today|tomorrow|tonight|weekend|week|month|day|evening|morning|afternoon|\w+day)\b)([A-Za-z][A-Za-z.&'’-]*(?:\s+[A-Za-z][A-Za-z.&'’-]*){0,2}?)\s+calendar\b/i;
+export function namedCalendarScope(message: string, calendars: { id: string; name: string }[] | undefined): { calendarIds: string[]; name: string } | { unknown: string; names: string[] } | null {
+  const match = NAMED_CALENDAR.exec(message);
+  if (!match || !calendars) return null;
+  const wanted = match[1].trim().toLowerCase().replace(/\s+/g, ' ');
+  const configured = calendars.filter(item => typeof item.id === 'string' && item.id && typeof item.name === 'string' && item.name.trim());
+  const exact = configured.filter(item => item.name.trim().toLowerCase() === wanted);
+  const partial = exact.length ? exact : configured.filter(item => item.name.toLowerCase().split(/\s+/).includes(wanted) || item.name.toLowerCase().replace(/\s*calendar$/, '') === wanted);
+  if (partial.length === 1) return { calendarIds: [partial[0].id], name: partial[0].name };
+  // With no configured calendars a non-city name falls through to the zone path, which clarifies with zero reads.
+  if (partial.length > 1 || (configured.length && !CITY_ZONES[wanted] && !wanted.includes('/'))) return { unknown: match[1].trim(), names: configured.map(item => item.name) };
+  return null;
+}
 /** An explicit zone phrase ("my New York calendar"): a validated IANA zone, an unknown city, or none. */
 export function explicitCalendarZone(message: string): { zone: string } | { unknown: string } | null {
   const match = ZONE_PHRASE.exec(message);
   if (!match) return null;
-  const city = match[1].trim().toLowerCase().replace(/\s+/g, ' ');
+  const token = match[1].trim();
+  if (token.includes('/')) return validTimeZone(token) ? { zone: token } : { unknown: token };
+  const city = token.toLowerCase().replace(/\s+/g, ' ');
   const zone = CITY_ZONES[city];
   if (zone && validTimeZone(zone)) return { zone };
   const iana = /\b([A-Z][A-Za-z_]+\/[A-Z][A-Za-z_]+)\b/.exec(message);
@@ -88,7 +106,8 @@ function previousAgenda(priorTurns: PriorTurn[] | undefined): CalendarAgendaRequ
     const value = turn.calendarAgenda;
     if (!isRecord(value) || typeof value.date !== 'string' || !validDate(value.date) || typeof value.timeZone !== 'string' || !validTimeZone(value.timeZone)) return null;
     const endDate = typeof value.endDate === 'string' && validDate(value.endDate) && value.endDate >= value.date ? value.endDate : undefined;
-    return { date: value.date, ...(endDate ? { endDate } : {}), timeZone: value.timeZone, label: typeof value.label === 'string' ? value.label : value.date, followUp: false };
+    const calendarIds = Array.isArray(value.calendarIds) && value.calendarIds.length && value.calendarIds.every(id => typeof id === 'string' && id.length <= 200) ? [...(value.calendarIds as string[])] : undefined;
+    return { date: value.date, ...(endDate ? { endDate } : {}), ...(calendarIds ? { calendarIds } : {}), timeZone: value.timeZone, label: typeof value.label === 'string' ? value.label : value.date, followUp: false };
   }
   return null;
 }
@@ -227,10 +246,24 @@ export function parseCalendarAgendaRequest(message: string, options: ParseOption
   const pending = hasPendingAgenda(options.priorTurns);
   const followUp = !standalone && (pending || (!!prior && text.length <= 120 && /^(?:(?:and|ok|okay|what\s+about|how\s+about|also|same\s+for)\b|what\s+(?:time|day|else)\b)/i.test(text)));
   if (!standalone && !followUp) return null;
-  if (SHARED_CALENDAR.test(text)) return { clarification: 'Which connected calendar should I check? Name it, or say “my calendar”.', pending: { pending: true, request: text } };
+  // A named calendar resolves to exactly one configured calendar, or asks (zero reads); a city/IANA name is a zone.
+  // An exact configured name ("my Team calendar") wins over the generic shared-calendar clarification.
+  const named = namedCalendarScope(text, options.calendars);
+  if (!(named && 'calendarIds' in named) && SHARED_CALENDAR.test(text)) return { clarification: 'Which connected calendar should I check? Name it, or say “my calendar”.', pending: { pending: true, request: text } };
+  if (named && 'unknown' in named) return { clarification: named.names.length ? `Which calendar should I check — ${named.names.slice(0, 6).join(', ')} or “my calendar”?` : `I don’t have a calendar called “${named.unknown}”. Say “my calendar” or name a connected one.`, pending: { pending: true, request: text } };
+  if (named) {
+    const scoped = text.replace(NAMED_CALENDAR, 'my calendar');
+    if (scoped === text || namedCalendarScope(scoped, options.calendars)) return { clarification: 'Which calendar should I check? Name one, or say “my calendar”.', pending: { pending: true, request: text } };
+    const inner = parseCalendarAgendaRequest(scoped, { ...options, priorTurns: [], calendars: undefined });
+    return inner && !('clarification' in inner) ? { ...inner, calendarIds: named.calendarIds } : inner;
+  }
   const explicitZone = explicitCalendarZone(text);
   if (explicitZone && 'unknown' in explicitZone) return { clarification: `I don’t know which time zone “${explicitZone.unknown}” is. Which city or time zone should I use?`, pending: { pending: true, request: text } };
-  if (explicitZone) return parseCalendarAgendaRequest(text.replace(ZONE_PHRASE, 'my calendar'), { ...options, timeZone: explicitZone.zone, priorTurns: [] });
+  if (explicitZone) {
+    const normalized = text.replace(ZONE_PHRASE, 'my calendar');
+    if (normalized === text || explicitCalendarZone(normalized)) return { clarification: 'Which time zone should I use? Name one city or zone.', pending: { pending: true, request: text } };
+    return parseCalendarAgendaRequest(normalized, { ...options, timeZone: explicitZone.zone, priorTurns: [], calendars: undefined });
+  }
   const range = parseCalendarRange(text, options.now, timeZone);
   if (range && 'problem' in range) return { clarification: range.problem, pending: { pending: true, request: text } };
   if (range) return { date: range.startDate, endDate: range.endDate, timeZone, label: range.label, followUp };
@@ -241,6 +274,15 @@ export function parseCalendarAgendaRequest(message: string, options: ParseOption
   // "Monday next week" is one day inside that week, not the whole week.
   const date = /\bnext\s+week\b/i.test(text) && !/\bnext\s+(?:sun|mon|tue|wed|thu|fri|sat)/i.test(text) ? addLocalDays(mondayOf(today), 7 + (weekdayIndex(parsed.date) + 6) % 7) : parsed.date;
   return { date, timeZone, label: calendarDayLabel(date, today), followUp };
+}
+
+/** A short follow-up ("and what time…") to the newest saved agenda answer; a non-agenda assistant turn is a boundary. */
+export function isCalendarAgendaFollowUp(message: string, priorTurns: PriorTurn[] | undefined): boolean {
+  if (typeof message !== 'string' || message.length > 120 || /[\r\n]/.test(message) || WRITE_REQUEST.test(message) || AVAILABILITY.test(message)) return false;
+  const text = message.trim();
+  if (looksLikeCalendarAgendaRequest(text)) return false;
+  const prior = previousAgenda(priorTurns);
+  return hasPendingAgenda(priorTurns) || (!!prior && /^(?:(?:and|ok|okay|what\s+about|how\s+about|also|same\s+for)\b|what\s+(?:time|day|else)\b)/i.test(text));
 }
 
 export function calendarDayLabel(date: string, today: string) {

@@ -34,7 +34,7 @@ const {WORKFLOW_MODULES}=await import('../lib/oron/workflow-contracts.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
-type RouterMode='reply_directly'|'answer_with_context'|'malformed'|'server_error'|'network'|'wrong_provider';
+type RouterMode='reply_directly'|'answer_with_context'|'malformed'|'server_error'|'network'|'wrong_provider'|'prepare_external_action'|'check_action_status'|'cancel_action'|'prepare_calendar_booking'|'foreign_providers';
 const NOW=Date.UTC(2026,9,20,11,27);
 const reply={summary:'Evidence received.',sections:[],sources:[],followUp:null};
 const model=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:31,output_tokens:11}});
@@ -67,7 +67,7 @@ function fixture(t:Context,options:{router?:RouterMode;modelFirst?:boolean;apiKe
     if(mode==='network')throw new TypeError('fetch failed');
     if(mode==='server_error')return new Response('{}',{status:500});
     if(mode==='malformed')return Response.json({output:[{type:'message',content:'?'}]});
-    const call=mode==='reply_directly'?{name:'reply_directly',arguments:{reply:'sure, here you go'}}:mode==='wrong_provider'?{name:'search_personal_sources',arguments:{query:'Atlas',providers:['gmail']}}:{name:'answer_with_context',arguments:{request:'Summarise what you know'}};
+    const call=mode==='prepare_external_action'?{name:'prepare_external_action',arguments:{kind:'email',request:'send the Acme invoice to Sam'}}:mode==='check_action_status'?{name:'check_action_status',arguments:{}}:mode==='cancel_action'?{name:'cancel_action',arguments:{}}:mode==='prepare_calendar_booking'?{name:'prepare_calendar_booking',arguments:{contextMode:'continue_event'}}:mode==='foreign_providers'?{name:'search_personal_sources',arguments:{query:'Atlas',providers:['gmail','drive','notion']}}:mode==='reply_directly'?{name:'reply_directly',arguments:{reply:'sure, here you go'}}:mode==='wrong_provider'?{name:'search_personal_sources',arguments:{query:'Atlas',providers:['gmail']}}:{name:'answer_with_context',arguments:{request:'Summarise what you know'}};
     return Response.json({output:[{type:'function_call',name:call.name,arguments:JSON.stringify(call.arguments)}],usage:{input_tokens:9,output_tokens:3}});
    }
    if((body?.tool_choice as Data|undefined)?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent:'none',kind:null})}]});
@@ -202,4 +202,85 @@ test('every provider workflow module and every action kind resolves to one regis
  assert.equal(INTEGRATION_OPERATIONS['browser.form.submit_owned'].approval,'owner_review_owned_fixture');
  assert.equal(INTEGRATION_OPERATIONS['browser.form.fill'].approval,'owner_review');
  assert.ok(Object.values(INTEGRATION_OPERATIONS).every(operation=>operation.kind==='read'?operation.approval==='none':operation.approval!=='none'||operation.id==='telegram.reply'));
+});
+
+// ---- Review findings on e5a1515 (R-1 admission before control labels, R-2 pending-event detour, R-3 narrowing) ----
+const {conversationStore}=await import('../lib/oron/conversations.ts');
+async function pendingLanesCreate(){
+ const chats=conversationStore((globalThis as unknown as Data).__oronLanesEnv.DB as never);
+ const conversation=await chats.defaultConversation('owner');
+ const request='Add Team lunch to my calendar';
+ await chats.append('owner',conversation.id,request,{summary:'What should I call the event?',sections:[],sources:[],followUp:null},{actionIntent:{request,status:'needs_input'},completion:{status:'needs_input',checks:[],limitations:[]},sourceIds:[],sourceRevisions:[]});
+ const pendingTurn=async()=>(await chats.messages('owner',conversation.id,null,50))!.messages.find((turn:Data)=>(turn.actionIntent as Data|undefined)?.request===request) as Data|undefined;
+ return {conversation,request,pendingTurn,chats};
+}
+function seedAll(f:ReturnType<typeof fixture>){
+ f.insert('gmail-source','source',{provider:'gmail',title:'Mailbox',content:'',status:'ready',accessStatus:'available',revision:1});
+ f.insert('drive-source','source',{provider:'drive',title:'Selected Drive files',content:'',status:'ready',accessStatus:'available',revision:1,docSyncToken:'drive-sync',indexTruncated:false,selection:{mimeTypes:['application/vnd.google-apps.document']}});
+ f.insert('notion-source','source',{provider:'notion',title:'Roadmap',status:'ready',accessStatus:'available',revision:1,docSyncToken:'nonce',indexTruncated:false,url:'https://www.notion.so/roadmap'});
+ f.insert('roadmap-document','source-document',{sourceId:'notion-source',parentRevision:1,syncToken:'nonce',provider:'notion',title:'Roadmap',url:'https://www.notion.so/roadmap',content:'Roadmap\n\nRisks\nNOTION_RISKS vendor delay on the Atlas sensor could slip the launch.'});
+ f.insert('github-source','source',{provider:'github',repo:'acme/platform',title:'acme/platform',url:'https://github.com/acme/platform',status:'ready',accessStatus:'available',revision:1,docSyncToken:'gh',indexTruncated:false});
+ f.insert('gh-issue-41','source-document',{sourceId:'github-source',parentRevision:1,syncToken:'gh',provider:'github',title:'Issue #41: auth middleware rejects refreshed tokens',url:'https://github.com/acme/platform/issues/41',content:'Issue #41 auth: GITHUB_AUTH the auth middleware rejects refreshed tokens after rotation (open).'});
+ f.insert('vault-atlas','source',{provider:'note',origin:'vault',reference:'vault:Atlas.md',title:'Atlas',content:'Atlas: VAULT_ATLAS the sensor vendor evaluation.',status:'ready',accessStatus:'available',revision:1,syncMode:'manual'});
+ f.insert('plain-note','source',{provider:'note',origin:'note',title:'Atlas scratch',content:'Atlas scratch: PLAIN_ATLAS not in the vault.',status:'ready',accessStatus:'available',revision:1});
+ f.mail.messages=[{id:'acme-inv-0042',subject:'Acme invoice #0042',body:'Invoice 0042: MAIL_ACME £1,200 due 30 October 2026.'}];
+ f.drive.files=[{id:'1Q3PlanFileId_abcdefghijklmnopqrstuv',name:'Q3 Plan',mimeType:'application/vnd.google-apps.document',text:'Q3 Plan\nLaunch date: DRIVE_Q3 12 November 2026.'}];
+}
+const PROBES:[string,string,RegExp,RegExp,RegExp|null][]=[
+ ['gmail','return my latest Acme invoice email',/MAIL_ACME/,/DRIVE_Q3|NOTION_RISKS|GITHUB_AUTH|VAULT_ATLAS|PLAIN_ATLAS/,/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/messages/],
+ ['drive','from my Drive file Q3 Plan what is the launch date',/DRIVE_Q3/,/MAIL_ACME|NOTION_RISKS|GITHUB_AUTH|VAULT_ATLAS|PLAIN_ATLAS/,/drive\/v3\/files\/1Q3PlanFileId_abcdefghijklmnopqrstuv\/export/],
+ ['notion','from my Notion Roadmap what does Risks say',/NOTION_RISKS/,/MAIL_ACME|DRIVE_Q3|GITHUB_AUTH|VAULT_ATLAS|PLAIN_ATLAS/,null],
+ ['github','auth issues in the selected repo',/GITHUB_AUTH/,/MAIL_ACME|DRIVE_Q3|NOTION_RISKS|VAULT_ATLAS|PLAIN_ATLAS/,null],
+ ['vault','search my Second Brain vault for Atlas',/VAULT_ATLAS/,/MAIL_ACME|DRIVE_Q3|NOTION_RISKS|GITHUB_AUTH|PLAIN_ATLAS/,null],
+];
+const CONTROL_LABELS:[string,RouterMode|null,boolean][]=[['prepare_external_action','prepare_external_action',true],['check_action_status','check_action_status',true],['cancel_action','cancel_action',true],['prepare_calendar_booking','prepare_calendar_booking',true],['malformed','malformed',true],['server_error','server_error',true],['no router',null,false]];
+for(const [provider,probe,own,foreign,request] of PROBES)for(const [label,router,modelFirst] of CONTROL_LABELS){
+ test(`R-1 ${provider} × ${label} with a pending create: exactly the typed ${provider} read, zero actions/control mutation, the create prompt stays paused and intact`,async t=>{
+  const f=fixture(t,{router:router??undefined,modelFirst});await f.connect();seedAll(f);
+  const {conversation,pendingTurn,chats}=await pendingLanesCreate();
+  const before=await pendingTurn();
+  const result=await ask('owner',probe,false,undefined,conversation.id);
+  assert.ok(f.synthesisInputs.some(input=>own.test(input)),`${provider} evidence handed to synthesis`);
+  assert.ok(!f.synthesisInputs.some(input=>foreign.test(input)),'no foreign provider evidence');
+  if(request)assert.equal(f.providerRequests(request).length>=1,true,'the provider adapter actually ran');
+  if(provider!=='gmail')assert.equal(f.providerRequests(/gmail\.googleapis\.com/).length,0,'Gmail is not read');
+  if(provider!=='drive')assert.equal(f.providerRequests(/drive\/v3/).length,0,'Drive is not read');
+  assert.equal(f.actionCount(),0,'no action/draft row');
+  const readTurn=(await chats.messages('owner',conversation.id,null,50))!.messages.filter((turn:Data)=>turn.role==='assistant').pop() as Data;
+  assert.equal(readTurn.id,result.id,'the read answer is the newest assistant turn');
+  assert.equal(readTurn.actionIntent,undefined,'the read never becomes the event');
+  assert.deepEqual(readTurn.pausedEvent,{v:1,eventTurnId:before?.id},'the read is a paused detour of the pending create');
+  assert.notEqual((readTurn.completion as Data|undefined)?.status,'needs_input','the read is not an action clarification');
+  const after=await pendingTurn();
+  assert.deepEqual(after?.actionIntent,before?.actionIntent,'the pending create prompt is unchanged');
+  assert.equal(f.providerRequests(/api\.openai\.com/).filter(item=>(item.body?.tool_choice as Data|undefined)?.name==='classify_action_turn').length,0,'no classifier/control call');
+ });
+}
+test('R-2 resume: after the paused Drive read the next plain answer continues the pending create (no new read, no second event)',async t=>{
+ const f=fixture(t,{modelFirst:false});await f.connect();seedAll(f);
+ const {conversation,pendingTurn,chats}=await pendingLanesCreate();
+ await ask('owner','from my Drive file Q3 Plan what is the launch date',false,undefined,conversation.id);
+ const exportsBefore=f.providerRequests(/drive\/v3\/files\/1Q3PlanFileId_abcdefghijklmnopqrstuv\/export/).length;
+ assert.equal(exportsBefore,1,'the Drive read ran once');
+ const resumed=await ask('owner','Team lunch, Friday at noon for an hour',false,undefined,conversation.id);
+ assert.equal(f.providerRequests(/drive\/v3\/files\/1Q3PlanFileId_abcdefghijklmnopqrstuv\/export/).length,exportsBefore,'no second Drive read on resumption');
+ assert.match(String(resumed.route.reason),/calendar/,'the next answer continues the calendar event, not the read');
+ const latest=(await chats.messages('owner',conversation.id,null,50))!.messages.filter((turn:Data)=>turn.role==='assistant').pop() as Data;
+ assert.ok(/Team lunch/.test(JSON.stringify(latest.actionIntent??latest.booking??latest.content)),'the resumed event keeps the original request');
+ assert.ok(!/Q3 Plan|launch date/i.test(JSON.stringify(latest.actionIntent??'')),'the read question never enters the event');
+ assert.ok(await pendingTurn(),'the original prompt turn is retained');
+});
+test('R-3 narrow never union: model names gmail/drive/notion for a vault request — only vault-origin notes, zero foreign calls, plain notes excluded',async t=>{
+ const f=fixture(t,{router:'foreign_providers'});await f.connect();seedAll(f);
+ await ask('owner','search my Second Brain vault for Atlas',false,undefined,'conversation');
+ assert.equal(f.providerRequests(/googleapis|notion|github/).length,0);
+ assert.ok(f.synthesisInputs.some(input=>/VAULT_ATLAS/.test(input)));
+ assert.ok(!f.synthesisInputs.some(input=>/MAIL_ACME|DRIVE_Q3|NOTION_RISKS|GITHUB_AUTH|PLAIN_ATLAS/.test(input)));
+});
+test('R-3 narrow never union: model names gmail/drive/notion for a GitHub request — selected repo evidence only, no Gmail/Drive request',async t=>{
+ const f=fixture(t,{router:'foreign_providers'});await f.connect();seedAll(f);
+ await ask('owner','auth issues in the selected repo',false,undefined,'conversation');
+ assert.equal(f.providerRequests(/googleapis/).length,0);
+ assert.ok(f.synthesisInputs.some(input=>/GITHUB_AUTH/.test(input)));
+ assert.ok(!f.synthesisInputs.some(input=>/MAIL_ACME|DRIVE_Q3|NOTION_RISKS|VAULT_ATLAS|PLAIN_ATLAS/.test(input)));
 });

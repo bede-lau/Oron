@@ -32,9 +32,9 @@ import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
 import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
 import {KIND_DEFAULTS,answerAvailability,calendarsLabel,clockLabel,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability,readCalendarBusy,shortDate} from './calendar-availability';
-import {isHighConfidenceCalendarRead,looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaClarification,type CalendarAgendaRequest} from './calendar-agenda-intent';
+import {isHighConfidenceCalendarRead,isCalendarAgendaFollowUp,looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaClarification,type CalendarAgendaRequest} from './calendar-agenda-intent';
 import {isHighConfidenceSourceRead} from './source-read-intent';
-import {operationFor,sourceProviderFor} from './integration-operations';
+import {assertOperation,operationFor,sourceProviderFor} from './integration-operations';
 import {readCalendarAgenda} from './calendar-agenda';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
@@ -138,7 +138,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Typed deterministic calendar read: a clear owner agenda request with an
  // explicit day or bounded range is served from Calendar even when the router
  // is unreachable, times out, or labels the turn with an unrelated tool.
- const deterministicCalendarRead=sourceIds===undefined&&attachments.length===0&&isHighConfidenceCalendarRead(message);
+ const agendaPriorTurns=()=>priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}));
+ // Configured calendars (id + display name) let "my Work calendar" resolve to exactly one calendar or ask, never widen.
+ const agendaCalendars=async()=>(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source)).map(source=>({id:typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary',name:String(source.title??'')}));
+ // A short follow-up to the newest saved agenda answer is the same deterministic read (never a source read).
+ const deterministicCalendarRead=sourceIds===undefined&&attachments.length===0&&(isHighConfidenceCalendarRead(message)||(isCalendarAgendaFollowUp(message,agendaPriorTurns())&&!isHighConfidenceSourceRead(message)));
  // Typed read-only agenda answer. Hoisted so a high-confidence owner agenda request is admitted BEFORE the router,
  // action classifier, status/cancel and event-continuation gates; a pending event is marked paused, never absorbed.
  const answerCalendarAgenda=async(calendarAgenda:CalendarAgendaRequest|null,calendarAgendaClarification:CalendarAgendaClarification|null,pausedEvent:{v:1;eventTurnId:string|null}|null)=>{
@@ -153,7 +157,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(calendarAgenda){
    reportStage(options.onStage,enteredStages,'gather_context');
    const calendarSources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
-   const calendarIds=['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')];
+   const calendarIds=calendarAgenda.calendarIds?.length?[...calendarAgenda.calendarIds]:['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')];
    let connectionGuard:GoogleConnectionGuard|undefined;
    const read=await latency.measure('document_retrieval',()=>readCalendarAgenda(owner,calendarIds,calendarAgenda.date,calendarAgenda.timeZone,{onConnectionGuard:guard=>{connectionGuard=guard;},...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{})}));
    const label=calendarAgenda.label;
@@ -195,7 +199,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const completion={status:complete?'evidence_ready' as const:'incomplete' as const,checks:[{id:'calendar_events_read',status:complete?'satisfied' as const:'missing' as const,detail:complete?`Read ${read.events.length} calendar event${read.events.length===1?'':'s'} for ${label}.`:read.reason}],limitations:complete?[]:['The calendar read did not complete; no agenda was inferred.']};
    const priorAgendaTurn=calendarAgenda.followUp?lastAssistantTurn:undefined;
    const contextMessageRefs=priorAgendaTurn?[{id:priorAgendaTurn.id,conversationId:conversation.id}]:[];
-   return await saveDeterministicAnswer({reply,completion,details:complete?{...(pausedEvent?{pausedEvent}:{}),calendarAgenda:{date:calendarAgenda.date,...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{}),timeZone:calendarAgenda.timeZone,label,calendars:read.calendars}}:{},reason:'calendar_agenda',sourceRevisions:calendarSourceRevisions,contextMessageRefs,guard:connectionGuard,timeoutMs:20_000});
+   return await saveDeterministicAnswer({reply,completion,details:complete?{...(pausedEvent?{pausedEvent}:{}),calendarAgenda:{date:calendarAgenda.date,...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{}),...(calendarAgenda.calendarIds?{calendarIds:calendarAgenda.calendarIds}:{}),timeZone:calendarAgenda.timeZone,label,calendars:read.calendars}}:{},reason:'calendar_agenda',sourceRevisions:calendarSourceRevisions,contextMessageRefs,guard:connectionGuard,timeoutMs:20_000});
   }
 
   return null;
@@ -204,7 +208,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   // No router, classifier or synthesis call: the owner's words alone admit one bounded Calendar read (or a clarification with zero reads).
   const agendaOwnerSettings=await settings(owner);
   const agendaOwnerZone=validTimeZone(agendaOwnerSettings.timeZone)?agendaOwnerSettings.timeZone as string:'Europe/London';
-  const earlyAgenda=parseCalendarAgendaRequest(message,{now:Date.now(),timeZone:agendaOwnerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}))});
+  const earlyAgenda=parseCalendarAgendaRequest(message,{now:Date.now(),timeZone:agendaOwnerZone,priorTurns:agendaPriorTurns(),calendars:await agendaCalendars()});
   if(earlyAgenda){
    operationFor('calendar.agenda.read');
    console.info('oron.integration.router_bypass',JSON.stringify({operation:'calendar.agenda.read',pendingEvent:!!eventChain}));
@@ -231,14 +235,15 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  if(dispatch&&sourceRead&&dispatch.tool!=='search_personal_sources'){
   operationFor(sourceRead.operation);
   console.info('oron.integration.router_override',JSON.stringify({operation:sourceRead.operation,routed:dispatch.tool}));
-  // A wrong read-only label is replaced by the typed source-read tool; action, calendar and cancel/status labels keep their own gates.
-  if(['reply_directly','answer_with_context','search_public_web'].includes(dispatch.tool))dispatch={tool:'search_personal_sources',arguments:{query:message,providers:[sourceRead.provider]},model:dispatch.model,usage:dispatch.usage};
+  // Every wrong label (direct reply, contextless answer, web, action, booking, status, cancel) is replaced by the typed
+  // source-read tool: the admitted wording contains no write, so no draft or control path may run instead of the read.
+  dispatch={tool:'search_personal_sources',arguments:{query:message,providers:[sourceRead.provider]},model:dispatch.model,usage:dispatch.usage};
  }
  if(dispatch)tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(dispatch.usage));
  // A short answer the router mislabels (a direct reply, a generic action) is
  // re-routed to the booking tool; read-only questions and status/cancel stay detours.
  const otherActionKind=dispatch?.tool==='prepare_external_action'&&['email','task','notion'].includes(String(dispatch.arguments.kind));
- if(eventChain&&dispatch&&dispatch.tool!=='prepare_calendar_booking'&&!otherActionKind&&!['cancel_action','check_action_status'].includes(dispatch.tool)&&!(dispatch.tool!=='reply_directly'&&isQuestionDetour(message))){
+ if(eventChain&&dispatch&&!sourceRead&&dispatch.tool!=='prepare_calendar_booking'&&!otherActionKind&&!['cancel_action','check_action_status'].includes(dispatch.tool)&&!(dispatch.tool!=='reply_directly'&&isQuestionDetour(message))){
   const first=dispatch;
   try{
    dispatch=await latency.measure('intent_dispatch',()=>routeUserTurn({...routeInput,forceTool:'prepare_calendar_booking'}));
@@ -252,8 +257,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Without a router (MODEL_FIRST_ROUTER=false) the recovered chain still continues.
  // A clear read-only calendar question is a detour even with no router: it is
  // answered from Calendar and the pending event resumes afterwards.
- const zeroModelReadDetour=!dispatch&&isQuestionDetour(message)&&(isCalendarReadQuestion(message)||looksLikeCalendarAgendaRequest(message));
- const eventChainActive=!!eventChain&&(dispatch?dispatch.tool==='prepare_calendar_booking':!zeroModelReadDetour);
+ const zeroModelReadDetour=!dispatch&&(!!sourceRead||(isQuestionDetour(message)&&(isCalendarReadQuestion(message)||looksLikeCalendarAgendaRequest(message))));
+ const eventChainActive=!!eventChain&&!sourceRead&&(dispatch?dispatch.tool==='prepare_calendar_booking':!zeroModelReadDetour);
  // A read-only question while the event waits is a paused detour: its answer is
  // marked so the next follow-up skips it (and its question) and resumes the
  // original event. The detour is never merged as event data.
@@ -356,13 +361,13 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // lookup. Keep its current-turn research handoff while excluding older turns.
  let continuation=restaurantCalendarDraft?.locationSearchArea
   ?{request:message,kind:'research' as const,pendingCalendarAction:restaurantCalendarDraft,locationArea:restaurantCalendarDraft.locationSearchArea,sourceTurn:{role:'user',content:message}}
-  :freshCalendarTask||eventChainDraft?null:resolveContinuation(priorTurns);
+  :freshCalendarTask||eventChainDraft||sourceRead?null:resolveContinuation(priorTurns);
  // A read detour that paused an older prompt is not that prompt's latest state.
  const latestAssistant=[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&!isPausedReadDetour(turn as Data));
  const latestAssistantText=typeof latestAssistant?.content==='object'&&latestAssistant.content&&'summary' in latestAssistant.content?String((latestAssistant.content as Data).summary||''):'';
  const latestAssistantNeedsInput=(latestAssistant?.completion as {status?:string}|undefined)?.status==='needs_input'||(latestAssistant as Data|undefined)?.actionIntent?.status==='needs_input'||/^(?:what should i draft, and where should it go|i couldn't pin that down\. what should it say, and where should it go)[.!]?$/i.test(latestAssistantText.trim());
  const shortFollowup=message.trim().length<=80&&!message.includes('?')&&!freshCalendarTask;
- const mayContinueOlderAction=!freshCalendarTask&&!eventChainDraft&&(isPendingActionResearchFollowup(message)||isActionStatusQuestion(message)||latestAssistantNeedsInput&&shortFollowup);
+ const mayContinueOlderAction=!freshCalendarTask&&!eventChainDraft&&!sourceRead&&(isPendingActionResearchFollowup(message)||isActionStatusQuestion(message)||latestAssistantNeedsInput&&shortFollowup);
  // Telegram can accumulate years of messages in its single default conversation.
  // Page backward only within this exact conversation until its latest anchored
  // action is found; never recover an action from another chat or from prose alone.
@@ -428,7 +433,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const agendaSettings=calendarAgendaCandidate?(ownerSettings??await settings(owner)):null;
  const agendaZone=validTimeZone(agendaSettings?.timeZone)?agendaSettings!.timeZone as string:'Europe/London';
  // The owner's own words are parsed for a deterministic read; a rewritten router request never widens or narrows the date scope.
- const calendarAgendaParse=calendarAgendaCandidate?parseCalendarAgendaRequest(deterministicCalendarRead?message:requestText,{now:Date.now(),timeZone:agendaZone,priorTurns:priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}))}):null;
+ const calendarAgendaParse=calendarAgendaCandidate?parseCalendarAgendaRequest(deterministicCalendarRead?message:requestText,{now:Date.now(),timeZone:agendaZone,priorTurns:agendaPriorTurns(),calendars:await agendaCalendars()}):null;
  const calendarAgendaClarification=calendarAgendaParse&&'clarification' in calendarAgendaParse?calendarAgendaParse:null;
  const calendarAgenda=calendarAgendaParse&&!('clarification' in calendarAgendaParse)?calendarAgendaParse as CalendarAgendaRequest:null;
  // "Book that slot" after a successful availability answer is a typed handoff: the
@@ -807,10 +812,14 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Vault notes are saved `note` sources (origin vault); the model's `vault` provider maps onto them.
  const selectedPersonalProviders=dispatch?.tool==='search_personal_sources'&&Array.isArray(dispatch.arguments.providers)?new Set((dispatch.arguments.providers as unknown[]).filter((provider):provider is string=>['gmail','drive','notion','github','vault','memory','wiki'].includes(String(provider))).map(sourceProviderFor)):null;
  if(directRequest&&selectedPersonalProviders)selectedPersonalProviders.add(directRequest.provider);
- if(sourceRead&&selectedPersonalProviders)selectedPersonalProviders.add(sourceProviderFor(sourceRead.provider));
- const providerSelected=(provider:string)=>sourceIds!==undefined||selectedPersonalProviders===null||selectedPersonalProviders.has(provider);
+ const typedProviders=sourceRead?new Set([sourceProviderFor(sourceRead.provider)]):selectedPersonalProviders;
+ // Vault reads use vault-origin notes only; a plain saved note is not the vault.
+ const vaultOnly=sourceRead?.provider==='vault';
+ // The vault read runs only under its registered typed operation; vault-origin notes are filtered at the source load below.
+ if(vaultOnly)assertOperation('vault.read',{kind:'read',provider:'vault'});
+ const providerSelected=(provider:string)=>sourceIds!==undefined||typedProviders===null||typedProviders.has(provider);
  reportStage(options.onStage,enteredStages,'gather_context');
- const [rawMemories,sources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([retrieveKnowledge&&!directRequest&&providerSelected('memory')?list(owner,'memory',200):Promise.resolve([]),retrieveKnowledge?loadChatSources(owner).then(rows=>rows.filter(source=>providerSelected(source.provider))):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),retrieveKnowledge&&providerSelected('wiki')?list(owner,'wiki-page',50):Promise.resolve([]),retrieveKnowledge&&providerSelected('memory')&&requestText.trim()?chats.search(owner,requestText.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));
+ const [rawMemories,sources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([retrieveKnowledge&&!directRequest&&providerSelected('memory')?list(owner,'memory',200):Promise.resolve([]),retrieveKnowledge?loadChatSources(owner).then(rows=>rows.filter(source=>providerSelected(source.provider)&&(!vaultOnly||source.provider!=='note'||source.origin==='vault'))):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),retrieveKnowledge&&providerSelected('wiki')?list(owner,'wiki-page',50):Promise.resolve([]),retrieveKnowledge&&providerSelected('memory')&&requestText.trim()?chats.search(owner,requestText.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));
  // Machine-flagged synthetic QA records never enter normal recall (legacy records without the flag are unaffected).
  const scopedMemoryCandidates=scopeKnowledgeContext({sources,memories:rawMemories.filter(memory=>!isSyntheticQaRecord(memory)),wiki:[],history:[],sourceIds}).memories;
  const memoryCandidates=rankKnowledgeRecords(scopedMemoryCandidates,message,CHAT_CONTEXT_LIMITS.memories.maxRecords*2,false);
@@ -854,7 +863,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const taskPlan=resolveTaskPlan({latestUserMessage:requestText,recentTurns:(retrieveKnowledge&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)&&eligibleTurnIds.has(m.id)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds,gmailMessageIds:m.gmailMessageIds}))});
  const retrievalQuestion=sourceIds===undefined&&taskPlan.sourceStrategy.mode==='requery'&&taskPlan.inheritedContext?'Search my Gmail for this active topic: '+taskPlan.sourceStrategy.queryTerms.join(' ')+'. Current request: '+requestText:requestText;
  const legacyMailboxOnly=(/\b(?:gmail|e-?mails?|inbox|mailbox)\b/i.test(message)||taskPlan.sourceStrategy.providers.includes('gmail'))&&!/\b(?:remember|memories|preferences|my preference|about me)\b/i.test(message)&&!/\b(?:from|using|check|search|and|with|compare)\s+(?:my\s+|the\s+)?(?:notion|(?:google\s+)?drive|obsidian|calendar|github|wiki)\b/i.test(message);
- const mailboxOnly=sourceIds===undefined&&(dispatch?selectedPersonalProviders?.size===1&&selectedPersonalProviders.has('gmail'):legacyMailboxOnly);
+ const mailboxOnly=sourceIds===undefined&&(dispatch||sourceRead?typedProviders?.size===1&&typedProviders.has('gmail'):legacyMailboxOnly);
  const memories=mailboxOnly?[]:scoped.memories;const wiki=mailboxOnly?[]:scoped.wiki;
  const allowedHistory=new Set(scoped.history.filter(m=>sourceIds===undefined||!m.attachments?.length).map(m=>m.id));
  const history=mailboxOnly?[]:(thread?.messages||[]).filter(m=>allowedHistory.has(m.id));

@@ -1,4 +1,5 @@
 import type {Data} from './store';
+import {assertOperation} from './integration-operations';
 import {normalizeDraft,hashDraft,createApproval,verifyDraftApproval,type DraftApproval} from './policy.ts';
 import {forgottenContextGuard} from './private-context-guard.ts';
 import {sourceContextGuard} from './source-context-guard.ts';
@@ -46,6 +47,7 @@ export function formsStore(database:D1Database){
   return {status:draft.approval?.state==='consumed'?'unknown':draft.status,receipt:null,reason:draft.approval?.state==='consumed'?'No verified receipt. Do not resubmit; the one-use authorization remains consumed.':null};
  }
  async function execute(owner:string,draftId:string,origin:string){
+  assertOperation('form.receipt.pilot',{kind:'write',approval:'owner_review',executor:'forms.pilot'});
   const old=await get(owner,'draft',draftId);if(!old)throw new FormError(404,'Draft not found.');
   const target=await inspect(owner,old.url,origin);
   if(!target.supported)throw new FormError(409,target.manualFallback!);
