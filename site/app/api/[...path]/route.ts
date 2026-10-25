@@ -24,6 +24,7 @@ import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
+import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {memoryLearningStatus,setMemoryLearning,refreshAutoMemory,resolveMemoryConflict} from '@/lib/oron/auto-memory';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {forgottenContextGuard} from '@/lib/oron/private-context-guard';
@@ -282,6 +283,18 @@ async function handle(request:Request){
    }
    if(outcome.kind==='unavailable')return json({error:'The brief’s context changed while it was being prepared. Generate it again.',status:'unavailable'},410);
    return json({error:new TurnUncertainError().message,status:'unknown'},409);
+  }
+  if(path[0]==='jobs'){
+   if(method==='GET'&&!path[1])return json({jobs:await listJobs(owner),summary:await jobsSummary(owner)});
+   if(method==='POST'&&!path[1])return json(await createJob(owner,{...await jsonBody(request),source:'web'}),201);
+   if(!path[1]||path[1].length>200)throw new HttpError(404,'Job not found.');
+   const id=decodeURIComponent(path[1]);
+   if(method==='GET'&&!path[2])return json(await jobDetail(owner,id));
+   if(method==='POST'&&path[2]==='pause'&&!path[3])return json(await pauseJob(owner,id));
+   if(method==='POST'&&path[2]==='resume'&&!path[3])return json(await resumeJob(owner,id));
+   if(method==='POST'&&path[2]==='cancel'&&!path[3])return json(await cancelJob(owner,id));
+   if(method==='POST'&&path[2]==='runs'&&path[3]&&path[4]==='acknowledge'&&!path[5]){const body=await jsonBody(request);if(typeof body.received!=='boolean')throw new HttpError(400,'Say whether the message arrived.');return json(await acknowledgeRun(owner,id,decodeURIComponent(path[3]),body.received));}
+   throw new HttpError(404,'Job not found.');
   }
   if(path[0]==='followups'){
    if(method==='GET')return json({followups:await listFollowups(owner)});
