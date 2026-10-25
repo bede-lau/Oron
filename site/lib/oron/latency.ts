@@ -3,7 +3,7 @@ export const LATENCY_PHASES = [
   'conversation', 'workspace_read', 'document_retrieval', 'gmail_token',
   'gmail_planner', 'gmail_search', 'gmail_retrieval', 'history_attachments',
   'capture', 'public_research', 'linked_research', 'synthesis', 'validation',
-  'append', 'outcome', 'action_intent', 'intent_dispatch',
+  'append', 'outcome', 'action_intent', 'intent_dispatch', 'continuation',
 ] as const;
 
 export type LatencyPhase = typeof LATENCY_PHASES[number];

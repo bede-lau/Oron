@@ -266,6 +266,7 @@ export function conversationStore(database: D1Database) {
       database.prepare("DELETE FROM records WHERE owner=? AND kind='behavior-semantic-claim' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.anchors'),'[]')) a WHERE json_extract(a.value,'$.conversationId')=?)").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run','outcome-outbox') AND json_extract(data,'$.conversationId')=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?").bind(owner, id),
+      database.prepare("DELETE FROM records WHERE owner=? AND kind='continuation-summary' AND json_extract(data,'$.conversationId')=?").bind(owner, id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id),
       // Every request key of the chat becomes a content-free, non-retryable
       // `cancelled` tombstone in the same batch: open turns lose their fence, and a

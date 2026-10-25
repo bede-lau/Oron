@@ -1,4 +1,5 @@
 import {conversationStore,PRIVACY_REVISION_KIND,privacyRevisionId} from '@/lib/oron/conversations';
+import {inspectContinuation} from '@/lib/oron/continuation';
 import {loadWorkspaceState} from '@/lib/oron/workspace';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
@@ -166,6 +167,7 @@ async function handle(request:Request){
   }
   if(path[0]==='conversations'){
    const chats=conversationStore(db());
+   if(path[2]==='continuation'){if(method!=='GET'||path.length!==3)throw new HttpError(404,'Conversation not found.');const conversationId=decodeURIComponent(path[1]);if(!await chats.get(owner,conversationId))throw new HttpError(404,'Conversation not found.');return json(await inspectContinuation(owner,conversationId));}
    if(path[2]==='messages'){
     if(method!=='GET'||path.length!==4)throw new HttpError(404,'That conversation receipt was not found.');
     const userId=new URL(request.url).searchParams.get('userId');if(!userId||userId.length>200)throw new HttpError(400,'A valid user message ID is required.');
