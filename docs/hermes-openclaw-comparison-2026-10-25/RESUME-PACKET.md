@@ -1,0 +1,30 @@
+# Resume packet: stop guard checkpoint (8% remaining), 2026-10-25
+
+Written when the owner's stop guard fired. This is a checkpoint, not a release claim: nothing is claimed green or deployed beyond the exact observations below.
+
+## Where the source is
+- Repository: github.com/bede-lau/Oron. Branch `codex/oron-hermes-openclaw-20261025` (pushed). Baseline `origin/main` = `926bdb1657f9975c91d06ab1bb2319ed03b66abf`, untouched.
+- Last code commit: `2072edfd447ea0763746c23fd0acff24dded3c8d` (fix(B5) registry approval class). Final ledger commit `dbca2fde74c882d164fc2bef0c9c7a4794ad490b`. This checkpoint commit follows and changes docs only, so `git rev-parse <tip>:site` stays `83d7af512d4071451b92e0ffc61412c5ae257622`.
+- Exact tested `site/` archive: `git archive --format=tar.gz --prefix=oron-site/ 2072edf:site`, sha256 `9b2f29f4b93ff4895d7948fa80918ec604a6cb531b14d851335b0ddb52953143`.
+
+## Completed batch commits (all on the branch, each followed by a ledger commit)
+B0 fff21d6 (docs/baseline), B1 8a07dbe, B2a/B2b (see ledger rows), B3a (ledger 9789d06), B3b (ledger 3acd1fd), B4 (ledger 50c2f65), B5 (ledger 4358eca) + fix 2072edf, B6 bcfa090, B7 caeeecb, B8 (ledger 2980af1). Full table: BATCH-LEDGER.md.
+
+## Last observed check results (Cloud VM, Node 22.23.4; logs hashed in the session's /home/ubuntu/oron-evidence/final/sha256.txt)
+- `npm run test:backend`: 1485 tests, 1485 pass, 0 fail (run after 2072edf).
+- Integration-registry regression: one failure was observed in the first final run (`integration-lanes-activation`: reads must carry approval `none`; `mcp.remote.read` had `owner_review`). Fixed in 2072edf (approval moved to the connection, op is `approval:'none'`); the three affected test files passed 86/86 and the full backend rerun passed. Treat as "fixed, last observed green", re-verify on resume.
+- `npm run test:evaluations` 35/35; `npx tsx --test tests/reply-summary-render.test.tsx` 2/2; `npx tsc --noEmit` exit 0; `npm run lint` 0 errors / 27 warnings; bridges (B0 command, 4 files) 45/45; `npm run build` exit 0; companion e2e 1/1 only with `ORON_E2E_TIMEOUT_MS=120000` (46.5 s on this VM; default 25 s budget still times out here).
+- Not run after the stop guard: nothing. No checks were started after the stop message.
+
+## Review state
+- Every batch had its own review/repair pass recorded in the ledger (duplicate-trace consumption and archived-rejection suppression in B3b; registry approval class in B5; stranger voice updates never queued in B6; final error status from the last failed attempt in B7; observation ordering by rowid in B8).
+- Not yet done: an independent end-to-end review of the whole branch diff against main, and a Settings UI for the new opt-ins (skillImprovementEnabled, generationFailover, MCP connection review, specialist profiles are API-only so far).
+
+## Blockers
+- Sites publication: this VM has no nested `site/.git`, no Sites source remote, no Site credentials or publish tooling. Release must be done from `~/Desktop/Oron` (steps in BATCH-LEDGER.md "Release handoff"). Live Site remains v129 / source `d7fc32bb...`.
+- No live Telegram message was sent; voice ingestion and job delivery are fixture-proven only.
+
+## To resume
+1. `git fetch origin && git checkout codex/oron-hermes-openclaw-20261025`, `cd site && npm run install:ci`.
+2. Re-run the final table above; confirm 1485/1485 and `integration-lanes-activation` passes.
+3. Independent diff review vs main, then the owner's Desktop release steps, then verify published source commit = outer `site/` tree `83d7af51...`.

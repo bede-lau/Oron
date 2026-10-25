@@ -70,3 +70,7 @@ Review finding fixed during the final pass: `mcp.remote.read` was registered as 
 - Owner steps in `~/Desktop/Oron` (the only checkout with the Sites source remote): `git fetch origin && git checkout codex/oron-hermes-openclaw-20261025` (or merge into main), then inside `site/`: `git status` clean, `git add -A && git commit -m "Hermes/OpenClaw capability batches B1-B8"`, `git push origin HEAD`, publish that exact source commit through the Sites flow, then push the outer repository. Verify the published version's source commit matches and that `git rev-parse HEAD:site` in the outer repo equals `83d7af51...`.
 - Rollback: republish Site source commit `d7fc32bb...` (v129) and reset the outer repo to `926bdb1657f9975c91d06ab1bb2319ed03b66abf`.
 - New optional environment settings (all off by default, nothing required for the existing behaviour): `OPENAI_TRANSCRIBE_MODEL`, `GENERATION_FALLBACK_API_KEY`, `GENERATION_FALLBACK_BASE_URL`, `GENERATION_FALLBACK_MODEL`, `GENERATION_FALLBACK_USD_PER_MILLION_OUTPUT`. Owner opt-ins live in Settings data: `skillImprovementEnabled`, `generationFailover.enabled` + `fallbackDataRoutes`.
+
+## Stop guard checkpoint (8% remaining)
+
+Owner stop rule applied on 2026-10-25 after the final regression above. All run-owned test/build/browser processes were stopped. Resume from `RESUME-PACKET.md`. Nothing here claims a deployment; the last observed check results are recorded as observations to re-verify on resume.
