@@ -34,7 +34,7 @@ Logs under the session's `/home/ubuntu/oron-evidence/b0/`, hashes in `sha256.txt
 | Batch | Status | Commit | Review | Notes |
 | --- | --- | --- | --- | --- |
 | B0 | done | fff21d6 (docs), ledger commit follows | pass (fresh counts match the v129 evidence) | baseline + docs + ledger |
-| B1 | pending | | | |
+| B1 | done | 8a07dbe | pass: tsc clean, eslint clean on touched files, continuation tests 7/7 + measurement 1/1, focused regression (agent-context, conversation-turns, conversations, forget-races, forget-records) 125/125 | `lib/oron/continuation.ts`, agent reference payload `continuation`, lineage guards, `GET /api/conversations/:id/continuation`. Measurement (synthetic held-out, 60-turn chat): window-only recall 0, window+digest recall 0.80 (12 quoted of 15 facts; cap maxQuotedTurns=12), digest 233 tokens vs 327 for replaying 44 covered turns, build 6.3 ms, extractive. Semantic indexing deferred: not needed to pass the gate |
 | B2a | pending | | | |
 | B2b | pending | | | |
 | B3a | pending | | | |
