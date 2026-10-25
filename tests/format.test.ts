@@ -30,6 +30,29 @@ test('Telegram keeps the answer conversational without showing its source list',
   assert.doesNotMatch(rendered.text, /Sources|Official guidance|example\.com/);
   assert.deepEqual(rendered.entities.filter(entity => entity.type === 'text_link'), []);
   assert.notDeepEqual(rendered, renderAssistantReply(valid));
+  assert.equal(rendered.text, 'The answer is ready.\n\nNext steps\n• Review it\n• Send it');
+});
+
+test('preserves summary paragraphs while keeping section headings and bullets compact', () => {
+  const input = {
+    ...valid,
+    summary: 'First paragraph.\n\nSecond **paragraph** with [plain link](https://example.com).',
+    sections: [{ title: 'Plan', items: ['One', 'Two'] }, { title: 'Later', items: ['Three'] }],
+    sources: [],
+  };
+  const normalized = normalizeAssistantReply(input);
+  assert.equal(normalized.summary, 'First paragraph.\n\nSecond paragraph with plain link.');
+  assert.equal(sameReplyText('first\n\nparagraph', 'first paragraph'), true);
+  assert.equal(renderTelegramReply(input).text,
+    'First paragraph.\n\nSecond paragraph with plain link.\n\nPlan\n• One\n• Two\n\nLater\n• Three');
+});
+
+test('summary paragraph normalization retains plain text and honors the existing summary cap', () => {
+  const normalized = normalizeAssistantReply({ ...valid, summary: `${'a'.repeat(200)}\n\n${'b'.repeat(300)}` });
+  assert.ok(normalized.summary.length <= 420);
+  assert.match(normalized.summary, /^a{200}\n\nb+/u);
+  assert.ok(normalized.summary.endsWith('…'));
+  assert.equal(normalizeAssistantReply({ ...valid, summary: 'first\nsecond' }).summary, 'first second');
 });
 
 test('Telegram adds exact linked sources only when the caller explicitly asks', () => {
@@ -37,6 +60,8 @@ test('Telegram adds exact linked sources only when the caller explicitly asks', 
   assert.match(rendered.text, /Sources/);
   assert.match(rendered.text, /Official guidance/);
   assert.ok(rendered.entities.some(entity => entity.type === 'text_link' && entity.url === valid.sources[0].url));
+  assert.equal(rendered.text.slice(rendered.text.indexOf('Sources')), 'Sources\nOfficial guidance');
+  assertEntitiesValid(rendered);
 });
 
 test('renders a follow-up only when it differs from the summary', () => {

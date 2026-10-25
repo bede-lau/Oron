@@ -44,7 +44,8 @@ test('Telegram-style agenda question reads exact event details and source, with 
  mock(url=>url.hostname==='www.googleapis.com'&&url.pathname.endsWith('/events')?page([event]):Response.json({output:[]}));
  const result=await ask('owner',"What's on my calendar Fri 23 Oct? include the exact source.");
  assert.equal(result.model,'deterministic');assert.equal(result.route.reason,'calendar_agenda');
- assert.equal(result.reply.summary,'ok, Fri 23 Oct: Bede <> Kassandra · 7–8:30 pm');
+ assert.equal(result.reply.summary,'ok, Fri 23 Oct: 1 event');
+ assert.deepEqual(result.reply.sections,[{title:'Fri 23 Oct',items:['7–8:30 pm · Bede <> Kassandra']}]);
  assert.deepEqual(result.reply.sources,[{title:'Bede <> Kassandra',url:event.htmlLink}]);
  assert.equal(result.completion.checks[0].id,'calendar_events_read');assert.equal(result.completion.status,'evidence_ready');
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no LLM call is needed');
@@ -65,7 +66,8 @@ test('a time follow-up returns only the single timed event and its exact source'
  const allDay={id:'hackathon-event',summary:'Encode London Hackathon',status:'confirmed',start:{date:'2026-10-23'},end:{date:'2026-10-24'},htmlLink:'https://calendar.google.com/calendar/event?eid=hackathon-event'};
  mock(url=>url.hostname==='www.googleapis.com'&&url.pathname.endsWith('/events')?page([allDay,event]):Response.json({output:[]}));
  const agenda=await ask('owner',"What's on my calendar Fri 23 Oct?");
- assert.match(agenda.reply.summary,/Encode London Hackathon/);
+ assert.equal(agenda.reply.summary,'ok, Fri 23 Oct: 2 events');
+ assert.deepEqual(agenda.reply.sections,[{title:'Fri 23 Oct',items:['all day · Encode London Hackathon','7–8:30 pm · Bede <> Kassandra']}]);
  const followUp=await ask('owner','and what time does the dinner start?',false,undefined,agenda.conversation.id);
  assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm');
  assert.deepEqual(followUp.reply.sources,[{title:'Bede <> Kassandra',url:event.htmlLink}]);
@@ -78,7 +80,7 @@ test('a missing date asks one short clarification and the answer completes it; d
  const clarification=await ask('owner',"What's on my calendar?");
  assert.equal(clarification.model,'deterministic');assert.equal(clarification.reply.summary,'Which date should I check?');assert.equal(requests.length,0);
  const answer=await ask('owner','Friday',false,undefined,clarification.conversation.id);
- assert.equal(answer.route.reason,'calendar_agenda');assert.match(answer.reply.summary,/Bede <> Kassandra/);assert.equal(requests.length,1);
+ assert.equal(answer.route.reason,'calendar_agenda');assert.match(answer.reply.summary,/^ok, Fri \d{1,2} Oct: 1 event$/);assert.ok(answer.reply.sections.some(section=>section.items.some(item=>item.includes('Bede <> Kassandra'))));assert.equal(requests.length,1);
 
  mock(()=>new Response(null,{status:403}));
  const failed=await ask('owner',"What's on my calendar Fri 23 Oct?");

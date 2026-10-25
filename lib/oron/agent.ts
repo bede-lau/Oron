@@ -36,6 +36,7 @@ import {isHighConfidenceCalendarRead,isCalendarAgendaFollowUp,looksLikeCalendarA
 import {isHighConfidenceSourceRead} from './source-read-intent';
 import {assertOperation,operationFor,sourceProviderFor} from './integration-operations';
 import {readCalendarAgenda} from './calendar-agenda';
+import {formatCalendarAgendaReply} from './calendar-agenda-reply';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,type BookingSlot} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
@@ -170,33 +171,17 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const eventsForReply=read.status==='complete'?(timedEvents.length?timedEvents:read.events):[];
    const sources=read.status==='complete'?(eventsForReply.length?eventsForReply.slice(0,5).map(event=>({title:event.title,url:event.url})).filter((source,index,all)=>all.findIndex(item=>item.url===source.url)===index):[{title:`Google Calendar — ${label}`,url:sourceDateUrl}]):[];
    let summary:string;
+   let sections:AssistantReply['sections']=[];
    if(read.status==='unavailable'){
     summary=read.reason==='Google Calendar is not connected'?'Google Calendar isn’t connected yet. Connect it in Settings and I’ll check.':/reconnect|revoked|expired|denied/i.test(read.reason)?'I can’t read Google Calendar yet. Reconnect it in Settings and I’ll try again.':'I couldn’t load your calendar just now. Try again in a bit.';
    }else if(!read.events.length){
     summary=`ok, nothing on your connected calendar for ${label}.`;
    }else{
-    const clockRange=(start:number,end:number)=>{const first=clockLabel(start,calendarAgenda.timeZone),last=clockLabel(end,calendarAgenda.timeZone);const firstMeridiem=/\s(am|pm)$/i.exec(first)?.[1],lastMeridiem=/\s(am|pm)$/i.exec(last)?.[1];return `${firstMeridiem&&firstMeridiem===lastMeridiem?first.replace(/\s(am|pm)$/i,''):first}–${last}`;};
-    if(asksEventTime&&eventsForReply.length===1){
-     const event=eventsForReply[0];
-     const startOnly=/\b(?:what\s+time\s+does|when\s+does)\b.{0,60}\b(?:start|starts|begin|begins)\b/i.test(message);
-     summary=event.start!==null&&event.end!==null&&startOnly?`ok, ${event.title} starts at ${clockLabel(event.start,calendarAgenda.timeZone)}.`:`ok, ${event.title}${event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:event.allDay?' · all day':''}.`;
-    }else if(calendarAgenda.endDate){
-     // A bounded range is grouped by local day; all-day events sit on their own day. Display is capped, never inferred.
-     const agendaToday=localDateTime(Date.now(),calendarAgenda.timeZone).date;
-     const dayOf=(event:typeof eventsForReply[number])=>event.start!==null?localDateTime(event.start,calendarAgenda.timeZone).date:event.day&&event.day>calendarAgenda.date?event.day:calendarAgenda.date;
-     const byDay=new Map<string,typeof eventsForReply>();
-     for(const event of eventsForReply){const day=dayOf(event);byDay.set(day,[...(byDay.get(day)||[]),event]);}
-     const days=[...byDay.keys()].sort();
-     const dayLines=days.slice(0,8).map(day=>{const items=byDay.get(day)!;const shown=items.slice(0,4).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}`);if(items.length>4)shown.push(`+ ${items.length-4} more`);return `${calendarDayLabel(day,agendaToday)}: ${shown.join(', ')}`;});
-     if(days.length>8)dayLines.push(`+ ${days.length-8} more days`);
-     summary=`ok, ${label}: ${dayLines.join('; ')}.`;
-    }else{
-     const lines=eventsForReply.slice(0,5).map(event=>`${event.title}${event.allDay?' · all day':event.start!==null&&event.end!==null?` · ${clockRange(event.start,event.end)}`:''}${event.location?` · ${event.location}`:''}`);
-     if(eventsForReply.length>5)lines.push(`+ ${eventsForReply.length-5} more`);
-     summary=`ok, ${label}: ${lines.join('; ')}.`;
-    }
+    const display=formatCalendarAgendaReply({events:eventsForReply,date:calendarAgenda.date,...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{}),label,timeZone:calendarAgenda.timeZone,message,asksEventTime:!!asksEventTime,today:localDateTime(Date.now(),calendarAgenda.timeZone).date,clockLabel,dayLabel:calendarDayLabel});
+    summary=display.summary;
+    sections=display.sections;
    }
-   const reply=withoutRenderedTerminalPeriod({summary:summary.slice(0,replyLimits.summary),sections:[],sources,followUp:null});
+   const reply=withoutRenderedTerminalPeriod({summary:summary.slice(0,replyLimits.summary),sections,sources,followUp:null});
    const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
    const complete=read.status==='complete';
    const completion={status:complete?'evidence_ready' as const:'incomplete' as const,checks:[{id:'calendar_events_read',status:complete?'satisfied' as const:'missing' as const,detail:complete?`Read ${read.events.length} calendar event${read.events.length===1?'':'s'} for ${label}.`:read.reason}],limitations:complete?[]:['The calendar read did not complete; no agenda was inferred.']};

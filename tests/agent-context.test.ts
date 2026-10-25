@@ -263,5 +263,5 @@ test('ordinary model replies keep earlier segments and trim the rendered follow-
  assert.equal(result.reply.summary,'The answer is ready.');
  assert.deepEqual(result.reply.sections[0].items,['First point.','Last point.']);
  assert.equal(result.reply.followUp,'What should we do next');
- assert.equal(renderAssistantReply(result.reply).text,'The answer is ready.\n\nDetails\n\n• First point.\n\n• Last point.\n\nWhat should we do next');
+ assert.equal(renderAssistantReply(result.reply).text,'The answer is ready.\n\nDetails\n• First point.\n• Last point.\n\nWhat should we do next');
 });

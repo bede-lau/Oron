@@ -278,9 +278,10 @@ export function Spinner({ size = 16 }: { size?: number }) {
 
 export function ReplyCard({ reply, showSources = true, showFollowUp = true }: { reply: Reply; showSources?: boolean; showFollowUp?: boolean }) {
   const duplicateQuestion = sameReplyText(reply.summary, reply.followUp);
+  const summaryParagraphs = reply.summary.split(/\n[ \t]*\n+/).map((paragraph) => paragraph.trim()).filter(Boolean);
   return (
     <div className="reply-card">
-      {(showFollowUp || !duplicateQuestion) && <p className="reply-summary">{reply.summary}</p>}
+      {(showFollowUp || !duplicateQuestion) && <div className="reply-summary">{summaryParagraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>}
       {reply.sections?.map((section, index) => (
         <section className={`reply-section${/source status|missing sources/i.test(section.title) ? " reply-source-status" : ""}`} key={`${section.title}-${index}`}>
           <h4>{/source status|missing sources/i.test(section.title) && <Archive size={14} aria-hidden="true" />}{section.title}</h4>

@@ -60,8 +60,18 @@ export function sameReplyText(a: string | null | undefined, b: string | null | u
   return normalizePlainText(a).toLowerCase() === normalizePlainText(b).toLowerCase();
 }
 
-function cleanText(value: string, maxUnits: number): string {
-  const normalized = normalizePlainText(value);
+function normalizeSummaryText(value: string): string {
+  return normalizeInlineMarkdown(value)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .replace(/\r\n?/gu, '\n')
+    .split(/\n\s*\n+/u)
+    .map(paragraph => paragraph.replace(/\s+/gu, ' ').trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function cleanText(value: string, maxUnits: number, preserveParagraphs = false): string {
+  const normalized = preserveParagraphs ? normalizeSummaryText(value) : normalizePlainText(value);
   let out = '';
   const truncated = normalized.length > maxUnits;
   for (const g of graphemes(normalized)) {
@@ -129,7 +139,7 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
   const value = parseInput(input);
   if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
   assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate'], 'reply');
-  const summary = cleanText(requireString(value.summary, 'summary'), MAX_SUMMARY);
+  const summary = cleanText(requireString(value.summary, 'summary'), MAX_SUMMARY, true);
   if (!summary) throw new TypeError('summary must not be empty');
   if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
   if (!Array.isArray(value.sources)) throw new TypeError('sources must be an array');
@@ -178,17 +188,17 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
   return { summary, sections, sources, followUp, ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}) };
 }
 
-type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }> };
+type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }>; separatorBefore?: string };
 
 /** Render a normalized reply to plain text plus Telegram entities (UTF-16 offsets). */
 function renderNormalizedReply(reply: AssistantReply, includeSources: boolean): RenderedReply {
-  const bodyLines: Line[] = [{ text: reply.summary, marks: [] }];
+  const bodyLines: Line[] = reply.summary.split('\n\n').map((text, index) => ({ text, marks: [], ...(index ? { separatorBefore: '\n\n' } : {}) }));
   for (const section of reply.sections) {
-    bodyLines.push({ text: section.title, marks: [{ type: 'bold' }] });
-    for (const item of section.items) bodyLines.push({ text: `• ${item}`, marks: [] });
+    bodyLines.push({ text: section.title, marks: [{ type: 'bold' }], separatorBefore: '\n\n' });
+    for (const item of section.items) bodyLines.push({ text: `• ${item}`, marks: [], separatorBefore: '\n' });
   }
   const sourceLines: Line[] = includeSources && reply.sources.length
-    ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...reply.sources.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }] }))]
+    ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...reply.sources.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }], separatorBefore: '\n' }))]
     : [];
   const sourceUnits = measureLines(sourceLines);
   const bodyBudget = includeSources ? Math.max(0, MAX_REPLY_UNITS - sourceUnits - (sourceLines.length ? 2 : 0)) : MAX_REPLY_UNITS;
@@ -198,7 +208,7 @@ function renderNormalizedReply(reply: AssistantReply, includeSources: boolean): 
 
   if (sourceLines.length) {
     const start = text.length + (text ? 2 : 0);
-    text += `${text ? '\n\n' : ''}${sourceLines.map(line => line.text).join('\n\n')}`;
+    text += `${text ? '\n\n' : ''}${sourceLines.map(line => line.text).join('\n')}`;
     let offset = start;
     for (let index = 0; index < sourceLines.length; index++) {
       const line = sourceLines[index];
@@ -206,7 +216,7 @@ function renderNormalizedReply(reply: AssistantReply, includeSources: boolean): 
         if (mark.type === 'bold') entities.push({ type: 'bold', offset, length: line.text.length });
         else if (mark.url) entities.push({ type: 'text_link', offset, length: line.text.length, url: mark.url });
       }
-      offset += line.text.length + (index < sourceLines.length - 1 ? 2 : 0);
+      offset += line.text.length + (index < sourceLines.length - 1 ? 1 : 0);
     }
   }
 
@@ -232,7 +242,7 @@ export function renderTelegramReply(input: unknown, options: { includeSources?: 
 }
 
 function measureLines(lines: Line[]): number {
-  return lines.reduce((total, line, index) => total + line.text.length + (index ? 2 : 0), 0);
+  return lines.reduce((total, line, index) => total + line.text.length + (index ? (line.separatorBefore ?? '\n\n').length : 0), 0);
 }
 
 function renderLines(lines: Line[], budget: number): { text: string; entities: TelegramEntity[] } {
@@ -240,7 +250,7 @@ function renderLines(lines: Line[], budget: number): { text: string; entities: T
   const entities: TelegramEntity[] = [];
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
-    const separator = text ? '\n\n' : '';
+    const separator = text ? (line.separatorBefore ?? '\n\n') : '';
     const room = budget - text.length - separator.length;
     if (room <= 0) break;
     const clipped = truncate(line.text, room);
