@@ -25,6 +25,8 @@ import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-prop
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
+import {healthView,redactEvent} from '@/lib/oron/health';
+import {listDeadLetters,dismissDeadLetter} from '@/lib/oron/events';
 import {memoryLearningStatus,setMemoryLearning,refreshAutoMemory,resolveMemoryConflict} from '@/lib/oron/auto-memory';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {forgottenContextGuard} from '@/lib/oron/private-context-guard';
@@ -283,6 +285,12 @@ async function handle(request:Request){
    }
    if(outcome.kind==='unavailable')return json({error:'The brief’s context changed while it was being prepared. Generate it again.',status:'unavailable'},410);
    return json({error:new TurnUncertainError().message,status:'unknown'},409);
+  }
+  if(path[0]==='health'){
+   if(method==='GET'&&!path[1])return json(await healthView(owner));
+   if(method==='GET'&&path[1]==='events'&&!path[2])return json({deadLetters:(await listDeadLetters(owner,50)).map(redactEvent)});
+   if(method==='POST'&&path[1]==='events'&&path[2]&&path[3]==='dismiss'&&!path[4]){const event=await dismissDeadLetter(owner,decodeURIComponent(path[2]));if(!event)throw new HttpError(404,'That event is not an open dead letter.');return json(redactEvent(event));}
+   throw new HttpError(404,'Not found.');
   }
   if(path[0]==='jobs'){
    if(method==='GET'&&!path[1])return json({jobs:await listJobs(owner),summary:await jobsSummary(owner)});

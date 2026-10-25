@@ -3075,3 +3075,16 @@ body { font-size: var(--fs-16); }
 @media (prefers-reduced-motion: reduce) {
   .chat-search-result,.brief-followup-item,.source-access-note { scroll-behavior: auto; transition: none; animation: none; }
 }
+
+/* Background health (Settings) */
+.oron-health__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.oron-health__header h3 { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+.oron-health__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px 20px; margin: 12px 0 0; }
+.oron-health__grid dt { font-size: 0.8rem; opacity: 0.7; }
+.oron-health__grid dd { margin: 2px 0 0; }
+.oron-health__issues, .oron-health__dead-letters { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
+.oron-health__issues li { display: grid; gap: 2px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, currentColor 6%, transparent); }
+.oron-health__issues li[data-severity="blocked"] { border-left: 3px solid #d14343; }
+.oron-health__issues li[data-severity="warning"] { border-left: 3px solid #d99a2b; }
+.oron-health__issues li span { font-size: 0.9rem; opacity: 0.85; }
+.oron-health__dead-letters li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

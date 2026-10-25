@@ -2,6 +2,7 @@ import {db,get,keyGet,list,put,runtime,settings,type Data,type RecordItem} from 
 import {HttpError} from './auth';
 import {sendPlainText,sendReply,TelegramDeliveryError} from './telegram';
 import {addLocalDays,isQuietTime,localDateTime,validClockTime,validTimeZone,zonedTimeToUtc,type QuietHours} from './schedule-time';
+import {emitEvent} from './events';
 
 /**
  * Durable typed jobs (B2a). One owner-reviewed record per job, one run record per
@@ -206,6 +207,7 @@ export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=
    if(!run)continue;
    await finishRun(owner,run,{status:'skipped',reason:'missed_tick'},now);
    await advance(owner,job,'skipped',scheduledFor,now);
+   await emitEvent(owner,{type:'job.run.skipped',key:run.id,now});
    report.skipped++;continue;
   }
   if(!canDeliver){report.deferred++;continue;}
@@ -215,6 +217,7 @@ export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=
    await executor(owner,job);
    await finishRun(owner,run,{status:'sent',sentAt:Date.now()},now);
    await advance(owner,job,'sent',scheduledFor,now);
+   await emitEvent(owner,{type:'job.run.sent',key:run.id,now});
    report.sent++;
   }catch(error){
    const uncertain=error instanceof TelegramDeliveryError&&error.uncertain;
@@ -222,6 +225,7 @@ export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=
    await finishRun(owner,run,{status:uncertain?'uncertain':'failed',error:message},now);
    // Uncertain: hold the schedule until the owner confirms, so one occurrence can never be sent twice.
    await advance(owner,job,uncertain?'uncertain':'failed',scheduledFor,now,uncertain);
+   await emitEvent(owner,{type:uncertain?'job.run.uncertain':'job.run.failed',key:run.id,note:message,now});
    if(uncertain)report.uncertain++;else report.failed++;
   }
  }

@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
+import OronHealth from "./oron-health";
 import OronInboxPanel from "./oron-inbox-panel";
 import { ArrowDownToLine, Bell, Cpu, KeyRound, Link2, MessageCircle, Monitor, Moon, Palette, RefreshCw, ShieldCheck, Sun } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
@@ -506,6 +507,7 @@ export default function Settings({
             </dl>
           </Card>
           <OronModelMetrics />
+          <OronHealth />
         </div>
 
         {dirty && <div className="settings-actions">
