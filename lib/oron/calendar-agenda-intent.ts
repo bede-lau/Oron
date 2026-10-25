@@ -371,7 +371,7 @@ export function parseCalendarAgendaRequest(message: string, options: ParseOption
   // An exact configured name ("my Team calendar") wins over the generic shared-calendar clarification.
   const named = namedCalendarScope(text, options.calendars);
   if (!(named && 'calendarIds' in named) && SHARED_CALENDAR.test(text)) return pendingContext(text, 'calendar', 'Which connected calendar should I check? Name it, or say “my calendar”.', options, { timeZone });
-  if (named && 'unknown' in named) return pendingContext(text, 'calendar', named.names.length ? `Which calendar should I check — ${named.names.slice(0, 6).join(', ')} or “my calendar”?` : `I don’t have a calendar called “${named.unknown}”. Say “my calendar” or name a connected one.`, options, { timeZone });
+  if (named && 'unknown' in named) return pendingContext(text, 'calendar', named.names.length ? `Which calendar should I check: ${named.names.slice(0, 6).join(', ')} or “my calendar”?` : `I don’t have a calendar called “${named.unknown}”. Say “my calendar” or name a connected one.`, options, { timeZone });
   if (named) {
     const scoped = text.replace(NAMED_CALENDAR, 'my calendar');
     if (scoped === text || namedCalendarScope(scoped, options.calendars)) return pendingContext(text, 'calendar', 'Which calendar should I check? Name one, or say “my calendar”.', options, { timeZone });

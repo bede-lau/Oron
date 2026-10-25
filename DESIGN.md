@@ -8,6 +8,8 @@ The app uses vendored Coss/Base UI primitives with an Oron token layer. The Chat
 
 Geist is locally served, preloaded before paint, and assigned to `--font-sans` and `--font-heading`. The workspace sets 15px body text and 16px inputs and chat reading text for legibility. The exact layer replaces the former room-and-glass treatment in the active workspace with a flat white/sage desktop rail, white content canvas, lightly shaded fields, and theme-aware dark equivalents. [layout.tsx](app/layout.tsx:30) [oron-exact-chat.css](app/oron-exact-chat.css:1)
 
+Reply reading typography uses one set of role tokens on `.reply-card`: body `1rem` with `1.7` leading, section headings `.875rem` with `1.45` leading and weight `650`, paragraph/block gaps `.75em`, and list item gaps `.5em`. Reply summaries, lists and follow-ups share the body role, including the exact and narrow-screen layers. Headings use workspace ink. The existing `72ch` reading measure, visible bullet markers, separate calendar title/time/location rows and compact source metadata stay in place. Relative sizes follow browser text scaling and the existing local Geist font delivery. [oron-app.css](app/oron-app.css) [oron-chat.css](app/oron-chat.css) [oron-exact-chat.css](app/oron-exact-chat.css)
+
 All seven sections share the exact workspace frame, live navigation, typography, spacing, and light/dark surfaces. Aurora, Tide, Citrus, and Slate remain persisted appearance preferences; they affect marks and focus accents, while animation timing remains tokenized separately. [oron-app.tsx](app/oron-app.tsx) [oron-exact-chat.css](app/oron-exact-chat.css)
 
 ### Active exact-layer tokens

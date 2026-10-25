@@ -36,6 +36,8 @@ test('the shortform dictionary covers the owner’s requested words and safeguar
   assert.match(ORON_PERSONA, /spell out the date and time/);
   assert.match(ORON_PERSONA, /Never change quoted source text or identifiers/);
   assert.match(ORON_PERSONA, /Don’t stack slang/);
+  assert.match(ORON_PERSONA, /do not use the em dash character/);
+  assert.match(ORON_PERSONA, /Preserve punctuation exactly in source titles, exact quotes, URLs, calendar facts, IDs, evidence and reviewed action payloads/);
 });
 
 test('shortforms stay conversational and never weaken a safety-critical error or source statement', () => {

@@ -341,7 +341,7 @@ export function completePendingCalendarEndTime(pending:PendingCalendarAction,ans
  const area=typeof pending?.locationSearchArea==='string'?pending.locationSearchArea.trim().replace(/\s+/g,' ').slice(0,80):'';
  const restaurantSearchTerm=typeof pending?.restaurantSearchTerm==='string'?pending.restaurantSearchTerm.trim().replace(/\s+/g,' ').slice(0,80):'';
  const saved=validated?{...validated,...(area?{locationSearchArea:area}:{}),...(restaurantSearchTerm?{restaurantSearchTerm}:{}),...(pending.pendingLocationArea===true?{pendingLocationArea:true}:{}),...(pending.pendingLocationBranch===true?{pendingLocationBranch:true}:{})}:null;
- if(!saved)return {payload:null,clarification:'I lost the event details—send the date and time again, pls.'};
+ if(!saved)return {payload:null,clarification:'I lost the event details. Send the date and time again, pls.'};
  const candidate=pending.locationCandidate&&validCalendarLocationCandidate(pending.locationCandidate)?pending.locationCandidate:undefined;
  const pendingEndTime=typeof pending.pendingEndTime==='string'&&Number.isFinite(Date.parse(pending.pendingEndTime))&&Date.parse(pending.pendingEndTime)>Date.parse(saved.start)?new Date(pending.pendingEndTime).toISOString():undefined;
  const normalizedAnswer=answer.trim().replace(/[’‘]/g,"'");

@@ -131,7 +131,8 @@
 .exact-ui .chat-thread [data-slot="message"][data-align="start"] [data-slot="bubble-content"] { padding: 1px 0; }
 .exact-ui .chat-thread [data-slot="message"][data-align="end"] [data-slot="bubble-content"] { border-color: var(--exact-line); background: var(--exact-field); box-shadow: none; }
 .exact-ui .chat-thread [data-slot="message-avatar"] { width: 28px; height: 28px; border: 0; }
-.exact-ui .chat-window .reply-summary,.exact-ui .chat-window .reply-section li { font-size: 15px; line-height: 1.65; }
+.exact-ui .chat-window .reply-summary,.exact-ui .chat-window .reply-section li,.exact-ui .chat-window .follow-up { font-size: var(--reply-body-size); line-height: var(--reply-body-leading); }
+.exact-ui .chat-window .reply-section h4 { color: var(--workspace-text); font-size: var(--reply-section-heading-size); line-height: var(--reply-section-heading-leading); font-weight: var(--reply-section-heading-weight); letter-spacing: normal; text-transform: none; }
 .exact-ui .chat-window .reply-summary-list { padding-inline-start: 1.4em; }
 .exact-ui .chat-window .reply-summary-list li::marker { color: var(--exact-muted); }
 .exact-ui .chat-window .reply-section ul { padding-inline-start: 1.35em; list-style: disc; }

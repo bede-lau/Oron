@@ -399,7 +399,7 @@ test('R-6 named calendar: "my Team calendar Monday" reads exactly the configured
  const saved=await get('owner','message',read.id);
  assert.deepEqual(saved?.calendarAgenda?.calendarIds,['team@group.calendar.google.com'],'the exact scope is saved for follow-ups');
  const ask2=await ask('owner','what is on my Work calendar Monday',false,undefined,undefined);
- assert.match(ask2.reply.summary,/Which calendar should I check — Team calendar/);
+ assert.match(ask2.reply.summary,/Which calendar should I check: Team calendar/);
  assert.equal(f.calendarRequests.length,1,'an unconfigured calendar name never reads primary or all selected');
  assert.equal(f.modelCalls(),0);
 });
