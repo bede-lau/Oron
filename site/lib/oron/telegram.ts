@@ -297,7 +297,8 @@ export async function ensureDeliveryReady(owner:string){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');
  const token=await resolveToken(owner,s);await call(token,'getMe');return true;
 }
-type HandleUpdateOptions={waitUntil?:(promise:Promise<unknown>)=>void};
+type HandleUpdateOptions={waitUntil?:(promise:Promise<unknown>)=>void;transcriptionAdapter?:import('./voice-input').TranscriptionAdapter};
+const voiceOf=(message:Data|undefined)=>message&&typeof message==='object'&&message.voice&&typeof message.voice==='object'&&typeof message.voice.file_id==='string'&&typeof message.voice.file_unique_id==='string'?message.voice as Data:null;
 class TelegramTurnState extends Error {busy:boolean;constructor(busy:boolean){super(busy?'Conversation busy.':'Turn outcome unavailable.');this.busy=busy;}}
 function telegramTurnReply(outcome:TurnOutcome<{reply:unknown;actionIds?:string[];userId?:string}>):{reply:unknown;actionIds?:string[];userId?:string}{
  if(outcome.kind==='completed')return {reply:outcome.result.reply,actionIds:outcome.result.actionIds,userId:outcome.result.userId};
@@ -313,7 +314,8 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  const owner=await keyGet('owner');if(!owner)return;
  if(await (await import('./inbox-telegram')).handleInboxTelegramUpdate(owner,update))return;
  const message=update.message,callback=callbackUpdate(update);
- if(!callback&&(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string'))return;
+ if(!callback&&(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||(typeof message.text!=='string'&&!voiceOf(message))))return;
+ let voiceDerived=false;
  let receiveMs=0,claimMs=0,askMs=0,sendMs=0,deliveredAt:number|undefined,deliveredReply=false;
  await enqueueUpdate(update);
  receiveMs=elapsedMs(receivedAt,monotonicNow());
@@ -325,6 +327,16 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
  const beginDelivery=async(reply:string)=>!!(await db().prepare('UPDATE telegram_updates SET reply=?,status=?,updated_at=? WHERE id=? AND status=? AND reply=?').bind(reply,'sending',Date.now(),update.update_id,'processing',claimId).run()).meta.changes;
  try{
   const s=await settings(owner);const token=await resolveToken(owner,s);
+  if(!callback&&typeof message.text!=='string'){
+   // Voice note: only from the linked chat, transcribed once per file, never an approval.
+   if(String(message.chat.id)!==s.telegramChatId||String(message.from.id)!==s.telegramUserId){await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();return;}
+   const voice=voiceOf(message)!;
+   const {ingestVoiceMessage,voicePromptFor,openaiTranscriptionAdapter}=await import('./voice-input');
+   const transcript=await ingestVoiceMessage(owner,{updateId:update.update_id,messageId:Number(message.message_id)||0,chatId:String(message.chat.id),fileId:String(voice.file_id),fileUniqueId:String(voice.file_unique_id),durationSec:Number(voice.duration)||0,mimeType:String(voice.mime_type||'audio/ogg'),fileSize:typeof voice.file_size==='number'?voice.file_size:null,caption:typeof message.caption==='string'?message.caption:null},{download:async(fileId,limit)=>{const file=await call(token,'getFile',{file_id:fileId}) as Data;return telegramFile(owner,String(file.file_path||''),limit);},adapter:options.transcriptionAdapter??openaiTranscriptionAdapter()});
+   const usable=voicePromptFor(transcript);
+   if(usable.kind!=='prompt'){if(!await beginDelivery('voice note notice'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:usable.kind==='approval_refused'?'Voice notes can’t approve or confirm anything. Tap the button on the review message instead':usable.reason});await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();return;}
+   message.text=usable.text;voiceDerived=true;
+  }
   if(callback){
    await processActionCallback(owner,token,callback,claimId,update.update_id,()=>{deliveryStarted=true;actionCallbackStarted=true;});
   }else if(message.text.startsWith('/start ')){
@@ -334,7 +346,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
-   if(reviewCommand.test(message.text.trim())){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
+   if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
    else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}
    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
@@ -415,8 +427,9 @@ export async function enqueueUpdate(update:unknown){
   if(String(callback.message.chat.id)!==cfg.telegramChatId||String(callback.from.id)!==cfg.telegramUserId)return;
   await db().prepare('INSERT OR IGNORE INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(update.update_id,'pending',JSON.stringify(update),Date.now()).run();return;
  }
- if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||typeof message.text!=='string')return;
+ if(!message?.from?.id||message.from.is_bot||message.chat?.type!=='private'||(typeof message.text!=='string'&&!voiceOf(message)))return;
  const isLinked=String(message.chat.id)===cfg.telegramChatId&&String(message.from.id)===cfg.telegramUserId;
+ if(!isLinked&&typeof message.text!=='string')return;
  if(!isLinked){const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;if(!message.text.startsWith('/start ')||!link||link.expiresAt<=Date.now()||!constantTimeEqual(message.text.slice(7).trim(),link.code))return;}
  await db().prepare('INSERT OR IGNORE INTO telegram_updates (id,status,payload,updated_at) VALUES (?,?,?,?)').bind(update.update_id,'pending',JSON.stringify(update),Date.now()).run();
 }
