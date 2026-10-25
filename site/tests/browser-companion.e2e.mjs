@@ -43,7 +43,7 @@ const inspectFromPopup = async popup => {
   return inspectionId(popup);
 };
 
-test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, and releases only the owned fixture", { timeout: process.env.ORON_LIVE_FORM_TEST==='1'?45_000:25_000 }, async () => {
+test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, and releases only the owned fixture", { timeout: Number(process.env.ORON_E2E_TIMEOUT_MS)||(process.env.ORON_LIVE_FORM_TEST==='1'?45_000:25_000) }, async () => {
   const extensionDir = await mkdtemp(join(tmpdir(), "oron-companion-extension-"));
   const profileDir = await mkdtemp(join(tmpdir(), "oron-companion-profile-"));
   const fixtureServer = await createBrowserFixtureServer();
