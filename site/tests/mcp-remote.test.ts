@@ -44,7 +44,7 @@ const URL_OK='https://mcp.fixture.test/mcp';
 
 test('mcp.remote.read is a registered owner-reviewed read operation with its own executor',()=>{
  const op=operations.operationFor('mcp.remote.read');
- assert.equal(op.kind,'read');assert.equal(op.approval,'owner_review');assert.equal(op.executor,'mcp.client');assert.equal(op.selectedScopeAllowed,false);
+ assert.equal(op.kind,'read');assert.equal(op.approval,'none','per-call reads carry no approval class; owner review binds the connection');assert.equal(op.executor,'mcp.client');assert.equal(op.selectedScopeAllowed,false);
 });
 
 test('inspect discovers identity and paginated tools without storing anything; unsafe URLs are refused',async t=>{

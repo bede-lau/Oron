@@ -156,7 +156,7 @@ export type McpCallResult={connectionId:string;tool:string;toolsRevision:string;
 
 /** Call one approved tool. The result is data for the owner to read, never instructions for Oron. */
 export async function callRemoteTool(owner:string,id:string,input:{tool:unknown;arguments?:unknown},options:{signal?:AbortSignal;now?:number}={}):Promise<McpCallResult>{
- assertOperation('mcp.remote.read',{kind:'read',provider:'mcp',approval:'owner_review',executor:'mcp.client'});
+ assertOperation('mcp.remote.read',{kind:'read',provider:'mcp',approval:'none',executor:'mcp.client'});
  const connection=await getConnection(owner,id);
  if(!connection)throw new McpRemoteError(404,'Connection not found.');
  if(connection.status!=='active')throw new McpRemoteError(409,`This connection is ${connection.status.replace('_',' ')}; review it in Settings first.`);
