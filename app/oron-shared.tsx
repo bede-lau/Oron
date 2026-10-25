@@ -1,5 +1,6 @@
 "use client";
 import { normalizeAssistantReply, sameReplyText } from "@/lib/oron/format";
+import { parseReplySummaryBlocks } from "@/lib/oron/reply-summary-blocks";
 import { Archive, BookOpen, ChevronRight, CircleAlert, FilePenLine, GitBranch } from "lucide-react";
 import { EmptyState } from "./oron-ui";
 import { SourceStatus } from "@/components/oron/source-status";
@@ -278,10 +279,14 @@ export function Spinner({ size = 16 }: { size?: number }) {
 
 export function ReplyCard({ reply, showSources = true, showFollowUp = true }: { reply: Reply; showSources?: boolean; showFollowUp?: boolean }) {
   const duplicateQuestion = sameReplyText(reply.summary, reply.followUp);
-  const summaryParagraphs = reply.summary.split(/\n[ \t]*\n+/).map((paragraph) => paragraph.trim()).filter(Boolean);
+  const summaryBlocks = parseReplySummaryBlocks(reply.summary);
   return (
     <div className="reply-card">
-      {(showFollowUp || !duplicateQuestion) && <div className="reply-summary">{summaryParagraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>}
+      {(showFollowUp || !duplicateQuestion) && <div className="reply-summary">{summaryBlocks.map((block, index) => {
+        if (block.type === "paragraph") return <p key={index}>{block.text}</p>;
+        if (block.type === "ordered-list") return <ol className="reply-summary-list reply-summary-list--ordered" start={block.start} key={index}>{block.items.map((item, itemIndex) => <li key={itemIndex}><span>{item}</span></li>)}</ol>;
+        return <ul className="reply-summary-list" key={index}>{block.items.map((item, itemIndex) => <li key={itemIndex}><span>{item}</span></li>)}</ul>;
+      })}</div>}
       {reply.sections?.map((section, index) => (
         <section className={`reply-section${/source status|missing sources/i.test(section.title) ? " reply-source-status" : ""}`} key={`${section.title}-${index}`}>
           <h4>{/source status|missing sources/i.test(section.title) && <Archive size={14} aria-hidden="true" />}{section.title}</h4>

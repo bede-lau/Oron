@@ -65,6 +65,11 @@
 .chat-message-time { display: block; flex: none; margin: 0; color: var(--chat-quiet); font-size: 11px; font-variant-numeric: tabular-nums; }
 .chat-window .reply-card { display: grid; min-width: 0; gap: 12px; }
 .chat-window .reply-summary { max-width: var(--chat-reading-measure); font-size: 16px; line-height: 1.72; }
+.chat-window .reply-summary-list { gap: 7px; padding-inline-start: 1.4em; list-style: disc; }
+.chat-window .reply-summary-list--ordered { list-style: decimal; }
+.chat-window .reply-summary-list li { min-width: 0; padding-inline-start: .2em; }
+.chat-window .reply-summary-list li::marker { color: var(--workspace-secondary); }
+.chat-window .reply-summary-list li > span { display: block; white-space: pre-line; overflow-wrap: anywhere; }
 .chat-window .reply-section { display: grid; min-width: 0; max-width: var(--chat-reading-measure); gap: 7px; padding-top: 12px; border-top: 1px solid var(--chat-line); }
 .chat-window .reply-section h4 { color: var(--workspace-secondary); font-size: 12px; font-weight: 650; letter-spacing: .015em; text-transform: none; }
 .chat-window .reply-section ul { display: grid; gap: 8px; min-width: 0; margin: 0; padding-inline-start: 1.35em; list-style: disc; }
