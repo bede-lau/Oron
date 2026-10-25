@@ -27,6 +27,7 @@ import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/servic
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {inspectPackage,importPackage,exportPackage,diffPackage,setSkillEnabled} from '@/lib/oron/skill-packages';
+import {recordSkillTrace,listTraces,proposeImprovement,verifyProposalBinding,rejectProposal,archiveProposal,restoreProposal} from '@/lib/oron/skill-improvement';
 import {listDeadLetters,dismissDeadLetter} from '@/lib/oron/events';
 import {memoryLearningStatus,setMemoryLearning,refreshAutoMemory,resolveMemoryConflict} from '@/lib/oron/auto-memory';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
@@ -353,6 +354,7 @@ async function handle(request:Request){
     if(!await dismissTaskOutcomeQuestion(owner,decodeURIComponent(path[2])))throw new HttpError(404,'Task question not found.');return json({ok:true});
    }
    if(method==='GET'&&path[1]==='skills'&&path[2]&&path[3]==='export'&&!path[4])return json(await exportPackage(owner,decodeURIComponent(path[2])));
+   if(method==='GET'&&path[1]==='skills'&&path[2]&&path[3]==='traces'&&!path[4])return json({traces:await listTraces(owner,decodeURIComponent(path[2]))});
    if(method==='GET')return json(await learning.state(owner));
    if(method==='POST'){
     const b=await jsonBody(request);
@@ -362,8 +364,13 @@ async function handle(request:Request){
     if(path[1]==='skills'&&(path[3]==='disable'||path[3]==='enable'))return json(await setSkillEnabled(owner,decodeURIComponent(path[2]),path[3]==='enable'));
     if(path[1]==='outcomes')return json(await learning.recordOutcome(owner,b),201);
     if(path[1]==='proposals'&&!path[2])return json(await learning.propose(owner,b),201);
-    if(path[1]==='proposals'&&path[3]==='evaluate')return json(await learning.evaluate(owner,path[2]));
-    if(path[1]==='proposals'&&['review','promote'].includes(path[3]))return json(await learning.promote(owner,path[2]));
+    if(path[1]==='proposals'&&path[3]==='evaluate'){await verifyProposalBinding(owner,path[2]);return json(await learning.evaluate(owner,path[2]));}
+    if(path[1]==='proposals'&&path[3]==='reject')return json(await rejectProposal(owner,path[2],b.reason));
+    if(path[1]==='proposals'&&path[3]==='archive')return json(await archiveProposal(owner,path[2]));
+    if(path[1]==='proposals'&&path[3]==='restore')return json(await restoreProposal(owner,path[2]));
+    if(path[1]==='skills'&&path[3]==='traces'&&!path[4])return json(await recordSkillTrace(owner,{skillId:decodeURIComponent(path[2]),input:b.input,output:b.output,outcome:b.outcome,correction:b.correction}),201);
+    if(path[1]==='skills'&&path[3]==='improve'&&!path[4])return json(await proposeImprovement(owner,decodeURIComponent(path[2])));
+    if(path[1]==='proposals'&&['review','promote'].includes(path[3])){await verifyProposalBinding(owner,path[2]);return json(await learning.promote(owner,path[2]));}
     if(path[1]==='skills'&&path[3]==='rollback')return json(await learning.rollback(owner,path[2],b.version));
     if(path[1]==='skills'&&path[3]==='execute')return json(await learning.execute(owner,path[2],b.input));
    }
