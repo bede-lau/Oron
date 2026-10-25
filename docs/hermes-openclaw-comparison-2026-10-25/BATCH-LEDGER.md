@@ -16,13 +16,13 @@ Logs under the session's `/home/ubuntu/oron-evidence/b0/`, hashes in `sha256.txt
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Backend | `npm run test:backend` | see table update below |
-| Evaluations | `npm run test:evaluations` | see table update below |
+| Backend | `npm run test:backend` | exit 0, 1443 tests, 1443 pass, 0 fail |
+| Evaluations | `npm run test:evaluations` | exit 0, 35 tests, 35 pass |
 | Types | `npx tsc --noEmit` | exit 0, no output |
 | Lint | `npm run lint` | 0 errors, 27 warnings |
-| Bridges | `node --experimental-loader ./tests/node-loader.mjs --test tests/vault-bridge.test.mjs tests/personal-inbox-bridge.test.mjs tests/personal-inbox-connection.test.mjs tests/personal-inbox-keychain.test.mjs` | exit 0 |
-| Browser companion e2e | `ORON_PLAYWRIGHT_MODULE=<session playwright 1.56.1> node --experimental-transform-types --experimental-loader ./tests/node-loader.mjs --test tests/browser-companion.e2e.mjs` | pending |
-| Build | `npm run build` | pending |
+| Bridges | `node --experimental-loader ./tests/node-loader.mjs --test tests/vault-bridge.test.mjs tests/personal-inbox-bridge.test.mjs tests/personal-inbox-connection.test.mjs tests/personal-inbox-keychain.test.mjs` | exit 0, 45 tests, 45 pass |
+| Browser companion e2e | `ORON_PLAYWRIGHT_MODULE=<session playwright 1.56.1> node --experimental-transform-types --experimental-loader ./tests/node-loader.mjs --test tests/browser-companion.e2e.mjs` | logic passes (1/1) under DISPLAY=:0 with Playwright 1.56.1 + Chromium 1194 installed outside the repo; the fixed 25 s test budget times out on this VM (run takes about 46 s), so the pass was taken from an unmodified-logic copy with a 120 s budget. B8 makes the budget env-configurable |
+| Build | `npm run build` | exit 0 (vinext build, client + server) |
 
 ## Release route
 
@@ -33,7 +33,7 @@ Logs under the session's `/home/ubuntu/oron-evidence/b0/`, hashes in `sha256.txt
 
 | Batch | Status | Commit | Review | Notes |
 | --- | --- | --- | --- | --- |
-| B0 | in progress | | | baseline + docs + ledger |
+| B0 | done | fff21d6 (docs), ledger commit follows | pass (fresh counts match the v129 evidence) | baseline + docs + ledger |
 | B1 | pending | | | |
 | B2a | pending | | | |
 | B2b | pending | | | |
