@@ -80,7 +80,7 @@ test('incident: incomplete edit, typo existence read and "confirm with my calend
  assert.doesNotMatch(first.reply.summary,/call the event|Eventbrite/i);
  const second=await ask('owner','DoIs there a dinner event for friday',false,undefined,first.conversation.id);
  assert.equal(second.route.reason,'calendar_task_read');
- assert.equal(second.reply.summary,`yes, Dinner with Kassandra · 7–8:30 pm on ${friday.label}`);
+ assert.equal(second.reply.summary,`Dinner with Kassandra · 7–8:30 pm on ${friday.label}`);
  assert.deepEqual(second.reply.sources,[{title:'Dinner with Kassandra',url:'https://calendar.google.com/calendar/event?eid=dinner-fri'}]);
  assert.equal(second.reply.followUp,'Is Dinner with Kassandra the one to edit?');
  const third=await ask('owner','Is it, can you confirm with my calendar',false,undefined,first.conversation.id);
@@ -107,7 +107,7 @@ test('a stale unrelated create prompt is paused by the read, not absorbed into i
  await chats.append('owner',conversation.id,request,{summary:'What should I call the event?',sections:[],sources:[],followUp:null},{actionIntent:{request,status:'needs_input'},completion:{status:'needs_input',checks:[],limitations:[]},sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[]});
  const read=await ask('owner','Do I have dinner Friday?',false,undefined,conversation.id);
  assert.equal(read.route.reason,'calendar_task_read');
- assert.equal(read.reply.summary,`nothing called dinner on ${friday.label}, but you’ve got Bede <> Kassandra · 7–8:30 pm that evening`);
+ assert.equal(read.reply.summary,`Nothing called dinner on ${friday.label}, but you’ve got Bede <> Kassandra · 7–8:30 pm that evening`);
  assert.doesNotMatch(read.reply.summary,/call the event/i);assert.equal(rows('action').length,0);
  const saved=rows('message').find(row=>row.id===read.id);assert.equal(saved?.calendarTask?.pausedIntent,true);
  // The paused prompt resumes with the original request; the read question is not concatenated into it.

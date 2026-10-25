@@ -314,7 +314,7 @@ const stripPaused=(task:CalendarTask):CalendarTask=>({...task,paused:null,paused
 export async function runCalendarTask(decision:CalendarTaskDecision,deps:CalendarTaskDeps,options:{pausedIntent?:boolean}={}):Promise<CalendarTaskResult>{
  const timeZone=decision.timeZone,now=deps.now();
  if(decision.kind==='mismatch')return {reply:reply(decision.text),completion:needs('calendar_events_read','The requested weekday and date disagree.',decision.text),task:{...blank(timeZone,'read'),phase:'needs_date'},actionIds:[],reason:'calendar_task_date_mismatch'};
- if(decision.kind==='cancel')return {reply:reply('ok, dropped that edit. nothing on your calendar was changed'),completion:{status:'evidence_ready',checks:[{id:'calendar_update_cancelled',status:'satisfied',detail:'The pending calendar edit was cancelled before any draft or change.'}],limitations:[]},task:{...stripPaused(decision.base),phase:'cancelled'},actionIds:[],reason:'calendar_task_cancelled'};
+ if(decision.kind==='cancel')return {reply:reply('I dropped that edit. Nothing on your calendar was changed'),completion:{status:'evidence_ready',checks:[{id:'calendar_update_cancelled',status:'satisfied',detail:'The pending calendar edit was cancelled before any draft or change.'}],limitations:[]},task:{...stripPaused(decision.base),phase:'cancelled'},actionIds:[],reason:'calendar_task_cancelled'};
  if(decision.kind==='read')return runRead(decision,deps,now,options.pausedIntent===true);
  return runUpdate(decision,deps,now);
 }
@@ -333,11 +333,11 @@ async function runRead(decision:Extract<CalendarTaskDecision,{kind:'read'}>,deps
  const possible=hasHint&&!matches.length&&window?events.filter(event=>{if(event.allDay||event.start===null)return false;const hour=Number(localDateTime(event.start,timeZone).time.slice(0,2));return hour>=window[0]&&hour<window[1];}):[];
  const what=hint.name?`${hint.type??'anything'} with ${hint.name}`:hint.type??'that';
  let summary:string,shown:CalendarTaskEvent[];
- if(!events.length){summary=`ok, nothing on your connected calendar for ${label}`;shown=[];}
- else if(!hasHint){summary=`ok, ${label}: ${lines(events,timeZone)}`;shown=events;}
- else if(matches.length){summary=matches.length===1?`yes, ${line(matches[0],timeZone)} on ${label}`:`yes, ${label}: ${lines(matches,timeZone)}`;shown=matches;}
- else if(possible.length){summary=`nothing called ${what} on ${label}, but you’ve got ${lines(possible,timeZone)} that ${window![2]}`;shown=possible;}
- else{summary=`nothing called ${what} on ${label}. you’ve got ${events.length} other event${events.length===1?'':'s'} that day`;shown=[];}
+ if(!events.length){summary=`Nothing on your connected calendar for ${label}`;shown=[];}
+ else if(!hasHint){summary=`${label}: ${lines(events,timeZone)}`;shown=events;}
+ else if(matches.length){summary=matches.length===1?`${line(matches[0],timeZone)} on ${label}`:`${label}: ${lines(matches,timeZone)}`;shown=matches;}
+ else if(possible.length){summary=`Nothing called ${what} on ${label}, but you’ve got ${lines(possible,timeZone)} that ${window![2]}`;shown=possible;}
+ else{summary=`Nothing called ${what} on ${label}. You’ve got ${events.length} other event${events.length===1?'':'s'} that day`;shown=[];}
  // Only displayed events are stored as selectable; anything beyond the display is counted, never inferred.
  const candidates=shown.slice(0,DISPLAY_LIMIT),truncated=Math.max(0,shown.length-DISPLAY_LIMIT);
  const editableShown=candidates.filter(event=>!event.allDay),editableHidden=truncated>0||editableShown.length<shown.filter(event=>!event.allDay).length;
@@ -377,7 +377,7 @@ async function runUpdate(decision:Extract<CalendarTaskDecision,{kind:'update'}>,
   if(!timed.length){
    const sources=sourcesFor([],day,label);
    task={...task,phase:'needs_date',date:null,label:null,candidates:[]};
-   return ask(`ok, I don’t see a timed event on ${label}. Which day is it on?`,'calendar_update_target','No editable timed event exists on the requested day.',null,sources);
+   return ask(`I don’t see a timed event on ${label}. Which day is it on?`,'calendar_update_target','No editable timed event exists on the requested day.',null,sources);
   }
   if(pool.length===1&&(narrowed||matched.length===1||!hasHint))target=pool[0];
   else{
@@ -396,7 +396,7 @@ async function runUpdate(decision:Extract<CalendarTaskDecision,{kind:'update'}>,
  }
  const selection=task.selection!;
  const occurrence=selection.recurringEventId?' (just this occurrence)':'';
- if(!task.change)return (task={...task,phase:'choose_change'},ask(`ok, ${line({...selection,allDay:false},timeZone)} on ${label}${occurrence}. What should I change, the time or the location?`,'calendar_update_change','The event is selected; the requested change is missing.',null,[{title:selection.title,url:selection.url}]));
+ if(!task.change)return (task={...task,phase:'choose_change'},ask(`${line({...selection,allDay:false},timeZone)} on ${label}${occurrence}. What should I change, the time or the location?`,'calendar_update_change','The event is selected; the requested change is missing.',null,[{title:selection.title,url:selection.url}]));
  // Re-read the exact selected revision immediately before drafting; any provider change fails closed.
  const fresh=await deps.readEvent(selection.calendarId,selection.eventId);
  if(fresh.status!=='ok')return failClosed(task,fresh,label);

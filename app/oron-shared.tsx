@@ -287,7 +287,7 @@ export function ReplyCard({ reply, showSources = true, showFollowUp = true }: { 
           <h4>{/source status|missing sources/i.test(section.title) && <Archive size={14} aria-hidden="true" />}{section.title}</h4>
           <ul>
             {section.items.map((item, itemIndex) => (
-              <li key={itemIndex}>{/source status|missing sources/i.test(section.title) && <CircleAlert size={14} aria-hidden="true" />}<span>{item}</span></li>
+              <li key={itemIndex}>{/source status|missing sources/i.test(section.title) && <CircleAlert size={14} aria-hidden="true" />}<span className="reply-item-text">{item}</span></li>
             ))}
           </ul>
         </section>

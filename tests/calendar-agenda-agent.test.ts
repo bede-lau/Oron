@@ -44,8 +44,8 @@ test('Telegram-style agenda question reads exact event details and source, with 
  mock(url=>url.hostname==='www.googleapis.com'&&url.pathname.endsWith('/events')?page([event]):Response.json({output:[]}));
  const result=await ask('owner',"What's on my calendar Fri 23 Oct? include the exact source.");
  assert.equal(result.model,'deterministic');assert.equal(result.route.reason,'calendar_agenda');
- assert.equal(result.reply.summary,'ok, Fri 23 Oct: 1 event');
- assert.deepEqual(result.reply.sections,[{title:'Fri 23 Oct',items:['7–8:30 pm · Bede <> Kassandra']}]);
+ assert.equal(result.reply.summary,'I found one event.');
+ assert.deepEqual(result.reply.sections,[{title:'Fri 23 Oct',items:['Bede <> Kassandra\n7–8:30 pm']}]);
  assert.deepEqual(result.reply.sources,[{title:'Bede <> Kassandra',url:event.htmlLink}]);
  assert.equal(result.completion.checks[0].id,'calendar_events_read');assert.equal(result.completion.status,'evidence_ready');
  assert.ok(!requests.some(url=>url.includes('api.openai.com')),'no LLM call is needed');
@@ -56,7 +56,7 @@ test('Telegram-style agenda question reads exact event details and source, with 
  assert.equal(result.actionIds.length,0);assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()?.n,0);
 
  const followUp=await ask('owner','and what time does it start?',false,undefined,result.conversation.id);
- assert.equal(followUp.model,'deterministic');assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm');
+ assert.equal(followUp.model,'deterministic');assert.equal(followUp.reply.summary,'Bede <> Kassandra starts at 7 pm');
  assert.equal(requests.filter(url=>url.includes('/calendar/v3/calendars/primary/events')).length,2,'follow-up rechecks the exact date');
 });
 
@@ -66,10 +66,10 @@ test('a time follow-up returns only the single timed event and its exact source'
  const allDay={id:'hackathon-event',summary:'Encode London Hackathon',status:'confirmed',start:{date:'2026-10-23'},end:{date:'2026-10-24'},htmlLink:'https://calendar.google.com/calendar/event?eid=hackathon-event'};
  mock(url=>url.hostname==='www.googleapis.com'&&url.pathname.endsWith('/events')?page([allDay,event]):Response.json({output:[]}));
  const agenda=await ask('owner',"What's on my calendar Fri 23 Oct?");
- assert.equal(agenda.reply.summary,'ok, Fri 23 Oct: 2 events');
- assert.deepEqual(agenda.reply.sections,[{title:'Fri 23 Oct',items:['all day · Encode London Hackathon','7–8:30 pm · Bede <> Kassandra']}]);
+ assert.equal(agenda.reply.summary,'I found 2 events.');
+ assert.deepEqual(agenda.reply.sections,[{title:'Fri 23 Oct',items:['Encode London Hackathon\nall day','Bede <> Kassandra\n7–8:30 pm']}]);
  const followUp=await ask('owner','and what time does the dinner start?',false,undefined,agenda.conversation.id);
- assert.equal(followUp.reply.summary,'ok, Bede <> Kassandra starts at 7 pm');
+ assert.equal(followUp.reply.summary,'Bede <> Kassandra starts at 7 pm');
  assert.deepEqual(followUp.reply.sources,[{title:'Bede <> Kassandra',url:event.htmlLink}]);
 });
 
@@ -80,11 +80,37 @@ test('a missing date asks one short clarification and the answer completes it; d
  const clarification=await ask('owner',"What's on my calendar?");
  assert.equal(clarification.model,'deterministic');assert.equal(clarification.reply.summary,'Which date should I check?');assert.equal(requests.length,0);
  const answer=await ask('owner','Friday',false,undefined,clarification.conversation.id);
- assert.equal(answer.route.reason,'calendar_agenda');assert.match(answer.reply.summary,/^ok, Fri \d{1,2} Oct: 1 event$/);assert.ok(answer.reply.sections.some(section=>section.items.some(item=>item.includes('Bede <> Kassandra'))));assert.equal(requests.length,1);
+ assert.equal(answer.route.reason,'calendar_agenda');assert.equal(answer.reply.summary,'I found one event.');assert.ok(answer.reply.sections.some(section=>section.items.some(item=>item.includes('Bede <> Kassandra'))));assert.equal(requests.length,1);
 
  mock(()=>new Response(null,{status:403}));
  const failed=await ask('owner',"What's on my calendar Fri 23 Oct?");
  assert.equal(failed.completion.status,'incomplete');assert.deepEqual(failed.reply.sources,[]);
  assert.equal(failed.reply.summary,'I can’t read Google Calendar yet. Reconnect it in Settings and I’ll try again');
  assert.ok(!failed.reply.summary.includes('receipt'));
+});
+
+test('long event titles and venue addresses survive Calendar reading and reply formatting intact',async t=>{
+ const {sqlite,mock}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000,timeZone:'Europe/London'}));
+ const title=`Quarterly planning workshop ${'for the full leadership team '.repeat(12)}`.trim();
+ const location=`Floor 4, ${'North Wing, Building 18, Example Street, London, United Kingdom, '.repeat(6)}14 Example Street, St.`;
+ const longEvent={...event,summary:title,location};
+ mock(url=>url.hostname==='www.googleapis.com'&&url.pathname.endsWith('/events')?page([longEvent]):Response.json({output:[]}));
+ const result=await ask('owner',"What's on my calendar Fri 23 Oct?");
+ assert.equal(result.reply.summary,'I found one event.');
+ assert.deepEqual(result.reply.sections,[{title:'Fri 23 Oct',items:[`${title}\n7–8:30 pm\n${location}`]}]);
+ assert.deepEqual(result.reply.sources,[{title,url:event.htmlLink}]);
+});
+
+test('an agenda that exceeds display bounds asks for a smaller range without partial events or sources',async t=>{
+ const {sqlite,mock}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000,timeZone:'Europe/London'}));
+ const oversized={...event,summary:'Event title '.repeat(800),location:null};
+ mock(url=>url.hostname==='www.googleapis.com'&&url.pathname.endsWith('/events')?page([oversized]):Response.json({output:[]}));
+ const result=await ask('owner',"What's on my calendar Fri 23 Oct?");
+ assert.equal(result.reply.summary,'That’s too much for one reply. Which day or week should I show?');
+ assert.deepEqual(result.reply.sections,[]);
+ assert.deepEqual(result.reply.sources,[]);
+ assert.equal(result.completion.status,'needs_input');
+ assert.deepEqual(result.completion.checks.at(-1),{id:'calendar_agenda_presented',status:'missing',detail:'Choose a smaller date range to display the complete agenda.'});
 });

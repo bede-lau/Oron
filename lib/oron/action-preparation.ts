@@ -350,13 +350,13 @@ export function completePendingCalendarEndTime(pending:PendingCalendarAction,ans
  if(pending.pendingConfirmation==='end_time'&&pendingEndTime){
   const revised=calendarEndTimeFor(saved,answer);
   if(revised.end){
-   if(candidate)return {payload:null,clarification:`ok, I’ve got ${formatUtcForCalendar(revised.end,saved.timeZone)}. Is ${candidate.name} at ${candidate.address} the right restaurant?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime:revised.end,pendingConfirmation:'location'}};
+   if(candidate)return {payload:null,clarification:`I’ve got ${formatUtcForCalendar(revised.end,saved.timeZone)}. Is ${candidate.name} at ${candidate.address} the right restaurant?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime:revised.end,pendingConfirmation:'location'}};
    return calendarActionWithEnd(saved,revised.end);
   }
   if(revised.confirmationEnd)return {payload:null,clarification:revised.clarification!,pendingCalendarAction:{...saved,pendingEndTime:revised.confirmationEnd,pendingConfirmation:'end_time'}};
  }
  if(affirmative&&pending.pendingConfirmation==='end_time'&&pendingEndTime){
-  if(candidate)return {payload:null,clarification:`ok, I’ve got ${formatUtcForCalendar(pendingEndTime,saved.timeZone)}. Is ${candidate.name} at ${candidate.address} the right restaurant?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime,pendingConfirmation:'location'}};
+  if(candidate)return {payload:null,clarification:`I’ve got ${formatUtcForCalendar(pendingEndTime,saved.timeZone)}. Is ${candidate.name} at ${candidate.address} the right restaurant?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime,pendingConfirmation:'location'}};
   return calendarActionWithEnd(saved,pendingEndTime);
  }
  if(candidate&&affirmative){
@@ -366,7 +366,7 @@ export function completePendingCalendarEndTime(pending:PendingCalendarAction,ans
   if(pendingEndTime)return calendarActionWithEnd(confirmed,pendingEndTime);
   const resolution=calendarEndTimeFor(confirmed,answer);
   if(resolution.end)return calendarActionWithEnd(confirmed,resolution.end);
-  return {payload:null,clarification:`ok, I’ll use ${candidate.name}. What time should it end?`,pendingCalendarAction:confirmed};
+  return {payload:null,clarification:`I’ll use ${candidate.name}. What time should it end?`,pendingCalendarAction:confirmed};
  }
  if(!candidate&&affirmative&&pendingEndTime)return calendarActionWithEnd(saved,pendingEndTime);
  if(candidate&&negative){
@@ -374,11 +374,11 @@ export function completePendingCalendarEndTime(pending:PendingCalendarAction,ans
   if(pendingEndTime)next.pendingEndTime=pendingEndTime;
   if(next.locationSearchArea)next.pendingLocationBranch=true;
   else next.pendingLocationArea=true;
-  return {payload:null,clarification:'ok, which restaurant or branch should I look for?',pendingCalendarAction:next};
+  return {payload:null,clarification:'Which restaurant or branch should I look for?',pendingCalendarAction:next};
  }
  const resolution=calendarEndTimeFor(saved,answer);
  if(candidate){
-  if(resolution.end)return {payload:null,clarification:`ok, I found ${candidate.name} at ${candidate.address}. Is that the one?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime:resolution.end,pendingConfirmation:'location'}};
+  if(resolution.end)return {payload:null,clarification:`I found ${candidate.name} at ${candidate.address}. Is that the one?`,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime:resolution.end,pendingConfirmation:'location'}};
   if(resolution.confirmationEnd)return {payload:null,clarification:resolution.clarification!,pendingCalendarAction:{...saved,locationCandidate:candidate,pendingEndTime:resolution.confirmationEnd,pendingConfirmation:'end_time'}};
   return {payload:null,clarification:resolution.clarification||`Is ${candidate.name} at ${candidate.address} the right one?`,pendingCalendarAction:{...saved,locationCandidate:candidate,...(pendingEndTime?{pendingEndTime}:{}),pendingConfirmation:'location'}};
  }

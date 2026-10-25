@@ -1082,6 +1082,7 @@ test('PA-45 calendar end-time clarification accepts conversational wording and r
  assert.deepEqual(savedVenue?.locationCandidate,candidate);
  assert.equal(savedVenue?.pendingEndTime,'2026-10-24T23:00:00.000Z');
  assert.equal(savedVenue?.pendingConfirmation,'location');
+ assert.equal(waitingForVenue.clarification, 'I found Yakiniku Kappo at 12 Example Street, London. Is that the one?');
  const confirmedVenue=completePendingCalendarEndTime(savedVenue!,'yes');
  assert.equal(confirmedVenue.clarification,null);
  assert.equal(confirmedVenue.payload?.kind,'calendar');
@@ -1091,6 +1092,13 @@ test('PA-45 calendar end-time clarification accepts conversational wording and r
   assert.match(confirmedVenue.payload.location,/Yakiniku Kappo/);
   assert.match(confirmedVenue.payload.location,/12 Example Street/);
  }
+
+ const pendingEnd={...lateDinner,locationCandidate:candidate,pendingEndTime:'2026-10-25T19:00:00.000Z',pendingConfirmation:'end_time' as const};
+ assert.equal(completePendingCalendarEndTime(pendingEnd,'yes').clarification,'I’ve got sun 7 pm. Is Yakiniku Kappo at 12 Example Street, London the right restaurant?');
+ assert.match(completePendingCalendarEndTime({...pendingEnd,pendingConfirmation:'end_time'},'8pm tomorrow').clarification||'',/^I’ve got .* Is Yakiniku Kappo at 12 Example Street, London the right restaurant\?$/);
+ assert.equal(completePendingCalendarEndTime({...lateDinner,locationCandidate:candidate},'yes').clarification,'I’ll use Yakiniku Kappo. What time should it end?');
+ assert.equal(completePendingCalendarEndTime(pendingEnd,'no').clarification,'Which restaurant or branch should I look for?');
+ assert.equal(completePendingCalendarEndTime({...lateDinner,locationCandidate:candidate},'Change the end time to 3pm').clarification,'That’d be 17 hours. Did you mean 3pm tomorrow?');
 });
 
 test('PA-46 the legacy generic scheduling prompt plus “Google calendar” resumes the exact original request',async t=>{
@@ -1354,7 +1362,7 @@ test('PA-48c confirming a cited venue revises the same Kassandra update draft wi
 
  const research=await ask('owner','Yes but find the location on google first, confirm with me is it the restaurant I’m looking at with that name',false,undefined,'conversation');
  assert.equal(research.completion.status,'needs_input');
- assert.equal(research.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.equal(research.reply.summary,`I found ${candidate.name} at ${candidate.address}. Is that the one?`);
  const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.equal(savedResearch.actionIntent.actionId,'draft-1');
 
@@ -1436,7 +1444,7 @@ test('PA-49 a cited restaurant candidate carries through confirmation and into t
  const research=await ask('owner','Go on the web and find it',false,undefined,'conversation');
  assert.equal(research.route.web,true);
  assert.equal(webSearches,1);
- assert.equal(research.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.equal(research.reply.summary,`I found ${candidate.name} at ${candidate.address}. Is that the one?`);
  assert.deepEqual(research.reply.sources,[{title:'Yakiniku Kappo location',url:candidate.url}]);
  assert.equal(calls.some(url=>url.includes('api.notion.com')),false);
  const savedResearch=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
@@ -1518,7 +1526,7 @@ test('PA-50 a city answer resumes the pending Yakiniku search and preserves the 
 
  const researched=await ask('owner','London',false,undefined,'conversation');
  assert.equal(researched.route.web,true);
- assert.equal(researched.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.equal(researched.reply.summary,`I found ${candidate.name} at ${candidate.address}. Is that the one?`);
  assert.equal(researched.completion.status,'needs_input');
  assert.deepEqual(researched.reply.sources,[{title:'Yakiniku Kappo location',url:candidate.url}]);
  const confirmed=await ask('owner','yes',false,undefined,'conversation');
@@ -1609,7 +1617,7 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
 
  const researched=await advanceAsk('owner','London',false,undefined,'conversation');
  assert.equal(researched.route.web,true);assert.equal(webSearches,1);
- assert.equal(researched.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.equal(researched.reply.summary,`I found ${candidate.name} at ${candidate.address}. Is that the one?`);
  assert.deepEqual(researched.reply.sources,[{title:'Yakiniku Kappo location',url:candidate.url}]);
  const researchState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.equal(researchState.actionIntent.pendingCalendarAction.pendingEndTime,'2026-10-24T19:30:00.000Z');
@@ -1630,7 +1638,7 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  const requestWithCity=request.replace('a Yakiniku restaurant for dinner','Yakiniku Kappo restaurant in London for dinner');
  const researchedWithCity=await advanceAsk('owner',requestWithCity,false,undefined,'conversation-with-city');
  assert.equal(researchedWithCity.route.web,true,'an explicit city should start the lookup without another clarification');
- assert.equal(researchedWithCity.reply.summary,`ok, I found ${candidate.name} at ${candidate.address}. is that the one?`);
+ assert.equal(researchedWithCity.reply.summary,`I found ${candidate.name} at ${candidate.address}. Is that the one?`);
  assert.equal(webSearches,2);
 
  insert('conversation-unverified-city','conversation',{title:'Oron unresolved restaurant regression',messageCount:0});
@@ -1645,11 +1653,11 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  assert.equal(noMatchState.actionIntent.pendingCalendarAction.locationSearchArea,'Manchester');
  const branchMatch=await advanceAsk('owner','Yakiniku Kappo',false,undefined,'conversation-unverified-city');
  assert.equal(branchMatch.route.web,true,'a bare branch name should continue the restaurant lookup');
- assert.equal(branchMatch.reply.summary,`ok, I found ${manchesterCandidate.name} at ${manchesterCandidate.address}. is that the one?`);
+ assert.equal(branchMatch.reply.summary,`I found ${manchesterCandidate.name} at ${manchesterCandidate.address}. Is that the one?`);
  assert.equal(branchMatch.reply.followUp,null);
  const rejected=await advanceAsk('owner','no',false,undefined,'conversation-unverified-city');
  assert.equal(rejected.completion.status,'needs_input');
- assert.equal(rejected.reply.summary,'ok, which restaurant or branch should I look for?');
+ assert.equal(rejected.reply.summary,'Which restaurant or branch should I look for?');
  assert.equal(rejected.reply.followUp,null);
  const rejectedState=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get()?.data));
  assert.equal(rejectedState.actionIntent.pendingCalendarAction.pendingLocationBranch,true);
@@ -1658,7 +1666,7 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='action'").get()?.count,1,'rejecting a branch must not create a draft');
  const branchRetry=await advanceAsk('owner','Yakiniku Kappo',false,undefined,'conversation-unverified-city');
  assert.equal(branchRetry.route.web,true);
- assert.equal(branchRetry.reply.summary,`ok, I found ${manchesterCandidate.name} at ${manchesterCandidate.address}. is that the one?`);
+ assert.equal(branchRetry.reply.summary,`I found ${manchesterCandidate.name} at ${manchesterCandidate.address}. Is that the one?`);
  assert.equal(webSearches,5);
  const branchConfirmed=await advanceAsk('owner','yes',false,undefined,'conversation-unverified-city');
  assert.equal(branchConfirmed.completion.status,'approval_required');

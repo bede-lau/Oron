@@ -1,21 +1,14 @@
-import {ASSISTANT_REPLY_LIMITS} from './format';
+import {ASSISTANT_REPLY_LIMITS, MAX_RENDERED_REPLY_UNITS} from './format';
 import type {AgendaEvent} from './calendar-agenda';
 
 type AgendaSection={title:string;items:string[]};
-export type CalendarAgendaDisplay={summary:string;sections:AgendaSection[]};
+export type CalendarAgendaDisplay={summary:string;sections:AgendaSection[];limited?:true};
 type Options={
  events:AgendaEvent[]; date:string; endDate?:string; label:string; timeZone:string; message:string; asksEventTime?:boolean; today:string;
  clockLabel:(instant:number,timeZone:string)=>string; dayLabel:(date:string,today:string)=>string;
 };
 
-const clean=(value:string)=>value.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim();
-function bounded(value:string,max:number):string{
- const text=clean(value);if(text.length<=max)return text;
- const Segmenter=(Intl as unknown as {Segmenter?:new(locale?:string,options?:{granularity:'grapheme'})=>{segment:(input:string)=>Iterable<{segment:string}>}}).Segmenter;
- const graphemes=Segmenter?Array.from(new Segmenter(undefined,{granularity:'grapheme'}).segment(text),part=>part.segment):Array.from(text);
- let out='';for(const point of graphemes){if(out.length+point.length>max-1)break;out+=point;}
- return `${out.trimEnd()}…`;
-}
+const clean=(value:string)=>value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007f]/g,' ').replace(/\s+/gu,' ').trim();
 function eventDay(event:AgendaEvent,timeZone:string,date:string):string{
  if(event.start!==null){
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(event.start);
@@ -35,23 +28,35 @@ function clockRange(start:number,end:number,clockLabel:Options['clockLabel'],tim
  const meridiem=/\s(am|pm)$/i.exec(first)?.[1],lastMeridiem=/\s(am|pm)$/i.exec(last)?.[1];
  return `${meridiem&&meridiem===lastMeridiem?first.replace(/\s(am|pm)$/i,''):first}–${last}`;
 }
-function eventItem(event:AgendaEvent,options:Options,includeLocation:boolean):string{
+function eventItem(event:AgendaEvent,options:Options):string{
  let when=event.allDay?'all day':'';
  if(!event.allDay&&event.start!==null&&event.end!==null){
   const startDay=localDate(event.start,options.timeZone),endDay=localDate(event.end,options.timeZone);
   when=startDay===endDay?clockRange(event.start,event.end,options.clockLabel,options.timeZone):`${options.dayLabel(startDay,options.today)} ${options.clockLabel(event.start,options.timeZone)}–${options.dayLabel(endDay,options.today)} ${options.clockLabel(event.end,options.timeZone)}`;
  }
- const title=bounded(event.title,120);
- const location=includeLocation&&event.location?` · ${bounded(event.location,45)}`:'';
- const item=[when,title].filter(Boolean).join(' · ')+location;
- return bounded(item,ASSISTANT_REPLY_LIMITS.item);
+ const title=clean(event.title);
+ const location=event.location?clean(event.location):'';
+ return [title,when,location].filter(Boolean).join('\n');
 }
-const plural=(count:number,word:string)=>`${count} ${word}${count===1?'':'s'}`;
+const limited=(summary='That’s too much for one reply. Which day or week should I show?'):CalendarAgendaDisplay=>({summary,sections:[],limited:true});
 
-/** Format a complete calendar read into a concise summary and bounded, day-grouped event bullets. */
+function exceedsAggregateLimit(summary:string,sections:AgendaSection[],events:AgendaEvent[]):boolean{
+ // Match the reply renderer's estimate, including bullet prefixes and citations.
+ let units=summary.length;
+ for(const section of sections){
+  units+=2+section.title.length;
+  for(const item of section.items)units+=1+item.length+2+Math.max(0,item.split('\n').length-1)*2;
+  if(units>MAX_RENDERED_REPLY_UNITS)return true;
+ }
+ const sources=events.slice(0,ASSISTANT_REPLY_LIMITS.sources).filter((event,index,all)=>all.findIndex(candidate=>candidate.url===event.url)===index);
+ if(sources.some(event=>event.title.length>ASSISTANT_REPLY_LIMITS.sourceTitle||event.url.length>2_048))return true;
+ if(sources.length)units+=2+'Sources'.length+sources.reduce((total,event)=>total+1+event.title.length+event.url.length,0);
+ return units>MAX_RENDERED_REPLY_UNITS;
+}
+
+/** Format a complete calendar read into a concise summary and complete, day-grouped event bullets. */
 export function formatCalendarAgendaReply(options:Options):CalendarAgendaDisplay{
- const {events,date,endDate,label}=options;
- const isRange=!!endDate;
+ const {events,date}=options;
  const asksEventTime=options.asksEventTime===true;
  const timed=asksEventTime?events.filter(event=>!event.allDay):[];
  const eventsForReply=timed.length?timed:events;
@@ -60,27 +65,34 @@ export function formatCalendarAgendaReply(options:Options):CalendarAgendaDisplay
   const event=eventsForReply[0];
   const startOnly=/\b(?:what\s+time\s+does|when\s+does)\b.{0,60}\b(?:start|starts|begin|begins)\b/i.test(options.message);
   const answer=event.start!==null&&event.end!==null
-   ?startOnly?`${event.title} starts at ${options.clockLabel(event.start,options.timeZone)}`:`${event.title} · ${clockRange(event.start,event.end,options.clockLabel,options.timeZone)}`
-   :`${event.title}${event.allDay?' · all day':''}`;
-  return {summary:`ok, ${answer}`,sections:[]};
+   ?startOnly?`${clean(event.title)} starts at ${options.clockLabel(event.start,options.timeZone)}`:`${clean(event.title)} · ${clockRange(event.start,event.end,options.clockLabel,options.timeZone)}`
+   :`${clean(event.title)}${event.allDay?' · all day':''}`;
+  return answer.length>ASSISTANT_REPLY_LIMITS.summary||exceedsAggregateLimit(answer,[],eventsForReply)?limited():{summary:answer,sections:[]};
  }
 
  const grouped=new Map<string,AgendaEvent[]>();
  for(const event of eventsForReply){const day=eventDay(event,options.timeZone,date);grouped.set(day,[...(grouped.get(day)||[]),event]);}
  const days=[...grouped.keys()].sort();
- const visibleDayCount=days.length>ASSISTANT_REPLY_LIMITS.sections?ASSISTANT_REPLY_LIMITS.sections-1:days.length;
- const sections:AgendaSection[]=days.slice(0,visibleDayCount).map(day=>{
+ const sections:AgendaSection[]=[];
+ const maxItems=ASSISTANT_REPLY_LIMITS.itemsPerSection;
+ const maxSections=ASSISTANT_REPLY_LIMITS.sections;
+ for(const day of days){
   const dayEvents=grouped.get(day)!;
-  const overflow=dayEvents.length>ASSISTANT_REPLY_LIMITS.itemsPerSection;
-  const visible=dayEvents.slice(0,overflow?ASSISTANT_REPLY_LIMITS.itemsPerSection-1:ASSISTANT_REPLY_LIMITS.itemsPerSection);
-  const items=visible.map(event=>eventItem(event,options,!isRange));
-  if(overflow)items.push(`+ ${plural(dayEvents.length-visible.length,'more event')}`);
-  return {title:bounded(options.dayLabel(day,options.today),ASSISTANT_REPLY_LIMITS.sectionTitle),items};
- });
- if(days.length>visibleDayCount){
-  const hiddenDays=days.slice(visibleDayCount),hiddenEvents=hiddenDays.reduce((count,day)=>count+grouped.get(day)!.length,0);
-  sections.push({title:'More days',items:[`${plural(hiddenDays.length,'day')} · ${plural(hiddenEvents,'event')} omitted`]});
+  const rows=dayEvents.map(event=>eventItem(event,options));
+  // Partition large days into additional headed sections without discarding an event.
+  const chunks=Math.ceil(rows.length/maxItems);
+  for(let chunk=0;chunk<chunks;chunk++){
+   const title=chunk===0?options.dayLabel(day,options.today):`${options.dayLabel(day,options.today)} · continued ${chunk+1}`;
+   if(title.length>ASSISTANT_REPLY_LIMITS.sectionTitle)return limited();
+   const items=rows.slice(chunk*maxItems,(chunk+1)*maxItems);
+   if(items.some(item=>!item||item.length>ASSISTANT_REPLY_LIMITS.item))return limited();
+   sections.push({title,items});
+   if(sections.length>maxSections)return limited();
+  }
  }
- const total=eventsForReply.length;
- return {summary:`ok, ${label}: ${plural(total,'event')}${eventsForReply.length!==events.length?' with times':''}`,sections};
+
+ const count=eventsForReply.length;
+ const summary=count===0?'No events found.':`I found ${count===1?'one':count} ${count===1?'event':'events'}${eventsForReply.length!==events.length?' with times':''}.`;
+ if(summary.length>ASSISTANT_REPLY_LIMITS.summary||exceedsAggregateLimit(summary,sections,eventsForReply))return limited();
+ return {summary,sections};
 }

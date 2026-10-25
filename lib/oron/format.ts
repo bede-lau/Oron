@@ -18,10 +18,11 @@ export type RenderedReply = {
   entities: TelegramEntity[];
 };
 
-const MAX_REPLY_UNITS = 1000;
+/** Maximum normalized/display text size, measured in JavaScript UTF-16 code units. */
+export const MAX_RENDERED_REPLY_UNITS = 64_000;
 export const ASSISTANT_REPLY_LIMITS = {
-  summary: 420, sections: 4, sectionTitle: 64, itemsPerSection: 5,
-  item: 180, sources: 5, sourceTitle: 100, followUp: 240, url: 2048,
+  summary: 8_000, sections: 32, sectionTitle: 1_000, itemsPerSection: 100,
+  item: 8_000, sources: 5, sourceTitle: 1_000, followUp: 2_000, url: 2_048,
 } as const;
 const MAX_SUMMARY = ASSISTANT_REPLY_LIMITS.summary;
 const MAX_SECTIONS = ASSISTANT_REPLY_LIMITS.sections;
@@ -64,25 +65,20 @@ function normalizeSummaryText(value: string): string {
   return normalizeInlineMarkdown(value)
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
     .replace(/\r\n?/gu, '\n')
-    .split(/\n\s*\n+/u)
-    .map(paragraph => paragraph.replace(/\s+/gu, ' ').trim())
-    .filter(Boolean)
-    .join('\n\n');
+    .split('\n')
+    .map(line => line.replace(/[\t\f\v ]+/gu, ' ').trim())
+    .join('\n')
+    .trim();
 }
 
-function cleanText(value: string, maxUnits: number, preserveParagraphs = false): string {
-  const normalized = preserveParagraphs ? normalizeSummaryText(value) : normalizePlainText(value);
-  let out = '';
-  const truncated = normalized.length > maxUnits;
-  for (const g of graphemes(normalized)) {
-    if (out.length + g.length > maxUnits - (truncated ? 1 : 0)) break;
-    out += g;
-  }
-  if (truncated) {
-    const trimmed = out.trimEnd();
-    out = trimmed ? `${trimmed.replace(/[.,;:!?\s]+$/u, '')}…` : '…';
-  }
-  return out;
+function normalizeMultilineText(value: string): string {
+  return normalizeSummaryText(value);
+}
+
+function boundedText(value: string, maxUnits: number, label: string, multiline = false): string {
+  const normalized = multiline ? normalizeMultilineText(value) : normalizePlainText(value);
+  if (normalized.length > maxUnits) throw new TypeError(`${label} exceeds the ${maxUnits}-unit limit`);
+  return normalized;
 }
 
 /** Remove common inline Markdown markers while keeping all content as plain text. */
@@ -98,6 +94,7 @@ function normalizeInlineMarkdown(value: string): string {
 
 function parseInput(input: unknown): unknown {
   if (typeof input !== 'string') return input;
+  if (input.length > MAX_RENDERED_REPLY_UNITS * 8) throw new TypeError('Assistant reply input is too large');
   try {
     return JSON.parse(input) as unknown;
   } catch {
@@ -139,7 +136,7 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
   const value = parseInput(input);
   if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
   assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate'], 'reply');
-  const summary = cleanText(requireString(value.summary, 'summary'), MAX_SUMMARY, true);
+  const summary = boundedText(requireString(value.summary, 'summary'), MAX_SUMMARY, 'summary', true);
   if (!summary) throw new TypeError('summary must not be empty');
   if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
   if (!Array.isArray(value.sources)) throw new TypeError('sources must be an array');
@@ -147,37 +144,42 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
     throw new TypeError('followUp must be a string or null');
   }
 
-  const sections = value.sections.slice(0, MAX_SECTIONS).map((section, index) => {
+  if (value.sections.length > MAX_SECTIONS) throw new TypeError(`sections must contain at most ${MAX_SECTIONS} entries`);
+  const sections = value.sections.map((section, index) => {
     if (!isRecord(section)) throw new TypeError(`sections[${index}] must be an object`);
     assertKeys(section, ['title', 'items'], `sections[${index}]`);
-    const title = cleanText(requireString(section.title, `sections[${index}].title`), MAX_SECTION_TITLE);
+    const title = boundedText(requireString(section.title, `sections[${index}].title`), MAX_SECTION_TITLE, `sections[${index}].title`);
     if (!title) throw new TypeError(`sections[${index}].title must not be empty`);
     if (!Array.isArray(section.items)) throw new TypeError(`sections[${index}].items must be an array`);
-    const items = section.items.slice(0, MAX_ITEMS_PER_SECTION).map((item, itemIndex) => {
-      const text = cleanText(requireString(item, `sections[${index}].items[${itemIndex}]`), MAX_ITEM);
+    if (section.items.length > MAX_ITEMS_PER_SECTION) {
+      throw new TypeError(`sections[${index}].items must contain at most ${MAX_ITEMS_PER_SECTION} entries`);
+    }
+    const items = section.items.map((item, itemIndex) => {
+      const text = boundedText(requireString(item, `sections[${index}].items[${itemIndex}]`), MAX_ITEM, `sections[${index}].items[${itemIndex}]`, true);
       if (!text) throw new TypeError(`sections[${index}].items[${itemIndex}] must not be empty`);
       return text;
     });
     return { title, items };
   });
 
-  const sources = value.sources.slice(0, MAX_SOURCES).map((source, index) => {
+  if (value.sources.length > MAX_SOURCES) throw new TypeError(`sources must contain at most ${MAX_SOURCES} entries`);
+  const sources = value.sources.map((source, index) => {
     if (!isRecord(source)) throw new TypeError(`sources[${index}] must be an object`);
     assertKeys(source, ['title', 'url'], `sources[${index}]`);
-    const title = cleanText(requireString(source.title, `sources[${index}].title`), MAX_SOURCE_TITLE);
+    const title = boundedText(requireString(source.title, `sources[${index}].title`), MAX_SOURCE_TITLE, `sources[${index}].title`);
     if (!title) throw new TypeError(`sources[${index}].title must not be empty`);
     return { title, url: safeHttpUrl(requireString(source.url, `sources[${index}].url`)) };
   });
 
   const followUp = value.followUp === null
     ? null
-    : cleanText(value.followUp as string, MAX_FOLLOW_UP) || null;
+    : boundedText(value.followUp as string, MAX_FOLLOW_UP, 'followUp') || null;
   let calendarLocationCandidate: AssistantReply['calendarLocationCandidate'];
   if (value.calendarLocationCandidate !== undefined && value.calendarLocationCandidate !== null) {
     if (!isRecord(value.calendarLocationCandidate)) throw new TypeError('calendarLocationCandidate must be an object or null');
     assertKeys(value.calendarLocationCandidate, ['name', 'address', 'url'], 'calendarLocationCandidate');
-    const name = cleanText(requireString(value.calendarLocationCandidate.name, 'calendarLocationCandidate.name'), 200);
-    const address = cleanText(requireString(value.calendarLocationCandidate.address, 'calendarLocationCandidate.address'), 300);
+    const name = boundedText(requireString(value.calendarLocationCandidate.name, 'calendarLocationCandidate.name'), 200, 'calendarLocationCandidate.name');
+    const address = boundedText(requireString(value.calendarLocationCandidate.address, 'calendarLocationCandidate.address'), 300, 'calendarLocationCandidate.address');
     if (!name || !address) throw new TypeError('calendarLocationCandidate name and address must not be empty');
     calendarLocationCandidate = {
       name,
@@ -185,24 +187,30 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
       url: safeHttpUrl(requireString(value.calendarLocationCandidate.url, 'calendarLocationCandidate.url')),
     };
   }
-  return { summary, sections, sources, followUp, ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}) };
+  const reply = { summary, sections, sources, followUp, ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}) };
+  if (estimateRenderedUnits(reply) > MAX_RENDERED_REPLY_UNITS) {
+    throw new TypeError(`Assistant reply exceeds the ${MAX_RENDERED_REPLY_UNITS}-unit display limit`);
+  }
+  return reply;
 }
 
 type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }>; separatorBefore?: string };
 
 /** Render a normalized reply to plain text plus Telegram entities (UTF-16 offsets). */
 function renderNormalizedReply(reply: AssistantReply, includeSources: boolean): RenderedReply {
-  const bodyLines: Line[] = reply.summary.split('\n\n').map((text, index) => ({ text, marks: [], ...(index ? { separatorBefore: '\n\n' } : {}) }));
+  const bodyLines: Line[] = [{ text: reply.summary, marks: [] }];
   for (const section of reply.sections) {
     bodyLines.push({ text: section.title, marks: [{ type: 'bold' }], separatorBefore: '\n\n' });
-    for (const item of section.items) bodyLines.push({ text: `• ${item}`, marks: [], separatorBefore: '\n' });
+    for (const item of section.items) {
+      item.split('\n').forEach((row, rowIndex) => {
+        bodyLines.push({ text: `${rowIndex === 0 ? '• ' : '  '}${row}`, marks: [], separatorBefore: '\n' });
+      });
+    }
   }
   const sourceLines: Line[] = includeSources && reply.sources.length
     ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...reply.sources.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }], separatorBefore: '\n' }))]
     : [];
-  const sourceUnits = measureLines(sourceLines);
-  const bodyBudget = includeSources ? Math.max(0, MAX_REPLY_UNITS - sourceUnits - (sourceLines.length ? 2 : 0)) : MAX_REPLY_UNITS;
-  const body = renderLines(bodyLines, bodyBudget);
+  const body = renderLines(bodyLines);
   let text = body.text;
   const entities = body.entities;
 
@@ -222,11 +230,7 @@ function renderNormalizedReply(reply: AssistantReply, includeSources: boolean): 
 
   if (reply.followUp && !sameReplyText(reply.summary, reply.followUp)) {
     const separator = text ? '\n\n' : '';
-    const room = MAX_REPLY_UNITS - text.length - separator.length;
-    if (room > 0) {
-      const followUp = truncate(reply.followUp, room);
-      if (followUp) text += separator + followUp;
-    }
+    text += separator + reply.followUp;
   }
   return { text, entities: entities.filter(e => e.length > 0) };
 }
@@ -241,61 +245,45 @@ export function renderTelegramReply(input: unknown, options: { includeSources?: 
   return renderNormalizedReply(normalizeAssistantReply(input), options.includeSources === true);
 }
 
-function measureLines(lines: Line[]): number {
-  return lines.reduce((total, line, index) => total + line.text.length + (index ? (line.separatorBefore ?? '\n\n').length : 0), 0);
-}
-
-function renderLines(lines: Line[], budget: number): { text: string; entities: TelegramEntity[] } {
+function renderLines(lines: Line[]): { text: string; entities: TelegramEntity[] } {
   let text = '';
   const entities: TelegramEntity[] = [];
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     const separator = text ? (line.separatorBefore ?? '\n\n') : '';
-    const room = budget - text.length - separator.length;
-    if (room <= 0) break;
-    const clipped = truncate(line.text, room);
-    if (!clipped) break;
     const start = text.length + separator.length;
-    text += separator + clipped;
+    text += separator + line.text;
     for (const mark of line.marks) {
-      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start, length: clipped.length });
-      else if (mark.url) entities.push({ type: 'text_link', offset: start, length: clipped.length, url: mark.url });
-    }
-    if (clipped.length < line.text.length) break;
-    if (index < lines.length - 1 && text.length + 2 >= budget) {
-      // Keep a visible truncation cue if following body lines have no room.
-      if (text.length < budget) text += '…';
-      else {
-        const previous = graphemes(text);
-        previous.pop();
-        text = `${previous.join('')}…`;
-        for (let i = entities.length - 1; i >= 0; i--) {
-          if (entities[i].offset + entities[i].length > text.length - 1) entities.splice(i, 1);
-        }
-      }
-      break;
+      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start, length: line.text.length });
+      else if (mark.url) entities.push({ type: 'text_link', offset: start, length: line.text.length, url: mark.url });
     }
   }
   return { text, entities };
 }
 
+function estimateRenderedUnits(reply: AssistantReply): number {
+  let units = reply.summary.length;
+  for (const section of reply.sections) {
+    units += 2 + section.title.length;
+    for (const item of section.items) {
+      const rows = item.split('\n');
+      units += 1 + item.length + 2 + Math.max(0, rows.length - 1) * 2;
+    }
+  }
+  if (reply.sources.length) {
+    units += 2 + 'Sources'.length;
+    for (const source of reply.sources) units += 1 + source.title.length + source.url.length;
+  }
+  if (reply.followUp && !sameReplyText(reply.summary, reply.followUp)) units += 2 + reply.followUp.length;
+  if (reply.calendarLocationCandidate) {
+    units += reply.calendarLocationCandidate.name.length + reply.calendarLocationCandidate.address.length + reply.calendarLocationCandidate.url.length;
+  }
+  return units;
+}
+
 /** Drop formatting metadata after a Telegram parse/entity rejection. */
 export function plainTextFallback(message: RenderedReply): string {
   return message.text;
-}
-
-function truncate(value: string, maxUnits: number): string {
-  if (value.length <= maxUnits) return value;
-  let result = '';
-  for (const g of graphemes(value)) {
-    if (result.length + g.length > maxUnits - 1) break;
-    result += g;
-  }
-  if (!result) return '';
-  result = result.trimEnd();
-  const lastSpace = result.lastIndexOf(' ');
-  if (lastSpace >= Math.floor(result.length * 0.72)) result = result.slice(0, lastSpace).trimEnd();
-  return `${result.replace(/[.,;:!?\s]+$/u, '')}…`;
 }
 
 /** Split text at paragraph/newline or grapheme boundaries and rebase entity ranges. */

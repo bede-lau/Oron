@@ -44,18 +44,18 @@ function eventUrl(value:unknown,id:string):string{
 function readEvent(item:unknown,calendarId:string):AgendaEvent|null{
   if(!record(item)||item.status==='cancelled')return null;
   if(typeof item.id!=='string'||!/^[a-zA-Z0-9_-]{1,1024}$/.test(item.id)||typeof item.summary!=='string'||!item.summary.trim())throw new Error('invalid event');
-  const title=item.summary.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300);
+  const title=item.summary.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim();
   if(!title)throw new Error('invalid event title');
   const start=record(item.start)?item.start:null,end=record(item.end)?item.end:null;
   if(!start||!end)throw new Error('invalid event');
   if(typeof start.date==='string'&&typeof end.date==='string'){
     if(!validDate(start.date)||!validDate(end.date)||end.date<start.date)throw new Error('invalid date');
-    return {id:item.id,calendarId,title,start:null,end:null,allDay:true,day:start.date,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300):null,url:eventUrl(item.htmlLink,item.id)};
+    return {id:item.id,calendarId,title,start:null,end:null,allDay:true,day:start.date,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim():null,url:eventUrl(item.htmlLink,item.id)};
   }
   const startMs=typeof start.dateTime==='string'?Date.parse(start.dateTime):NaN,endMs=typeof end.dateTime==='string'?Date.parse(end.dateTime):NaN;
   if(!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<startMs)throw new Error('invalid time');
   const revision={...(typeof item.etag==='string'&&item.etag.length<=500?{etag:item.etag}:{}),...(typeof item.updated==='string'&&item.updated.length<=80?{updated:item.updated}:{}),...(typeof item.recurringEventId==='string'&&/^[a-zA-Z0-9_-]{1,1024}$/.test(item.recurringEventId)?{recurringEventId:item.recurringEventId}:{})};
-  return {id:item.id,calendarId,title,start:startMs,end:endMs,allDay:false,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300):null,url:eventUrl(item.htmlLink,item.id),...revision};
+  return {id:item.id,calendarId,title,start:startMs,end:endMs,allDay:false,location:typeof item.location==='string'&&item.location.trim()?item.location.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim():null,url:eventUrl(item.htmlLink,item.id),...revision};
 }
 
 /** Read every selected calendar for one local day (or a bounded inclusive range), or return no agenda. */

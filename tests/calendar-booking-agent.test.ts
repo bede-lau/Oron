@@ -432,7 +432,7 @@ test('Telegram review path: message → draft with Approve & run → one tap run
  await handleUpdate(tap(3));
  assert.equal(f.inserted.length,1,'the tap executes exactly once');
  assert.equal(f.telegram.answers.at(-1),'Running once…');
- assert.equal(f.telegram.sent.at(-1)!.text,'Ok booked');
+ assert.equal(f.telegram.sent.at(-1)!.text,'Booked');
  const [action]=await ownerActions().list('owner');
  assert.equal(action.status,'succeeded');assert.equal(action.receipt?.verified,true);
  await handleUpdate(tap(4));
@@ -441,7 +441,7 @@ test('Telegram review path: message → draft with Approve & run → one tap run
  assert.equal(f.modelCalls(),0);
  const beforeStatus=f.telegram.sent.length;
  await handleUpdate(message(5,'Have you added the Bede <> Kassandra dinner to my calendar?'));
- assert.deepEqual(f.telegram.sent.slice(beforeStatus).map(item=>item.text),['Ok booked'],'a completed action gets one short reply without a redundant review message');
+ assert.deepEqual(f.telegram.sent.slice(beforeStatus).map(item=>item.text),['Booked'],'a completed action gets one short reply without a redundant review message');
  assert.equal(f.inserted.length,1,'asking for status never books it again');
 });
 
