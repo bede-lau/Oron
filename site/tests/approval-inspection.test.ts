@@ -117,7 +117,7 @@ test('passive re-inspection (web mount/focus) leaves the pending draft unchanged
  assert.equal(after!.targetPayloadHash,before!.targetPayloadHash);assert.deepEqual(after!.target,before!.target);
  await handleUpdate(tap(3,button));
  assert.equal(f.inserted.length,1,'the original exact-revision callback still runs once');
- assert.equal(f.telegram.sent.at(-1)!.text,'Ok booked');
+ assert.equal(f.telegram.sent.at(-1)!.text,'Booked');
  assert.equal((await actions.get('owner',action.id)).status,'succeeded');
  await handleUpdate(tap(4,button));
  assert.equal(f.inserted.length,1);assert.equal(f.modelCalls(),0);
@@ -193,7 +193,7 @@ test('/review re-presents the same pending draft after the card expired: fresh e
  await handleUpdate(tap(5,button));
  assert.equal(f.inserted.length,0,'the old card stays dead');
  await handleUpdate(tap(6,fresh));
- assert.equal(f.inserted.length,1);assert.equal(f.telegram.sent.at(-1)!.text,'Ok booked');
+ assert.equal(f.inserted.length,1);assert.equal(f.telegram.sent.at(-1)!.text,'Booked');
  await handleUpdate(tap(7,fresh));
  assert.equal(f.inserted.length,1,'a repeated tap never inserts again');
  // Telegram retrying the same update is deduplicated by the update row.

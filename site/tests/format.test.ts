@@ -47,12 +47,11 @@ test('preserves summary paragraphs while keeping section headings and bullets co
     'First paragraph.\n\nSecond paragraph with plain link.\n\nPlan\n• One\n• Two\n\nLater\n• Three');
 });
 
-test('summary paragraph normalization retains plain text and honors the existing summary cap', () => {
-  const normalized = normalizeAssistantReply({ ...valid, summary: `${'a'.repeat(200)}\n\n${'b'.repeat(300)}` });
-  assert.ok(normalized.summary.length <= 420);
-  assert.match(normalized.summary, /^a{200}\n\nb+/u);
-  assert.ok(normalized.summary.endsWith('…'));
-  assert.equal(normalizeAssistantReply({ ...valid, summary: 'first\nsecond' }).summary, 'first second');
+test('summary normalization preserves single line breaks and paragraphs', () => {
+  const summary = `${'a'.repeat(200)}\n\n${'b'.repeat(300)}`;
+  const normalized = normalizeAssistantReply({ ...valid, summary });
+  assert.equal(normalized.summary, summary);
+  assert.equal(normalizeAssistantReply({ ...valid, summary: ' first   line \n second\tline ' }).summary, 'first line\nsecond line');
 });
 
 test('Telegram adds exact linked sources only when the caller explicitly asks', () => {
@@ -110,22 +109,14 @@ test('rejects hostile or malformed URLs', () => {
   }
 });
 
-test('bounds oversized content and collection sizes naturally', () => {
-  const normalized = normalizeAssistantReply({
-    summary: 'a'.repeat(5000),
-    sections: Array.from({ length: 10 }, (_, i) => ({ title: `Section ${i}`, items: Array(10).fill('b'.repeat(1000)) })),
-    sources: Array.from({ length: 10 }, (_, i) => ({ title: `S${i}`, url: 'https://example.com/' })),
-    followUp: 'c'.repeat(1000)
-  });
-  assert.ok(normalized.summary.length <= 420);
-  assert.equal(normalized.sections.length, 4);
-  assert.equal(normalized.sections[0].items.length, 5);
-  assert.equal(normalized.sources.length, 5);
-  const rendered = renderAssistantReply(normalized);
-  assert.ok(rendered.text.length <= 1000);
-  assert.ok(rendered.text.includes('…'));
-  assert.equal(rendered.entities.filter(entity => entity.type === 'text_link').length, 5);
-  assertEntitiesValid(rendered);
+test('rejects content beyond hard field and collection bounds instead of silently clipping', () => {
+  assert.throws(() => normalizeAssistantReply({ ...valid, summary: 'a'.repeat(8_001) }), /summary exceeds/u);
+  assert.throws(() => normalizeAssistantReply({ ...valid, sections: Array(33).fill({ title: 'x', items: [] }) }), /sections must contain at most/u);
+  assert.throws(() => normalizeAssistantReply({ ...valid, sections: [{ title: 'x', items: Array(101).fill('x') }] }), /items must contain at most/u);
+  assert.throws(() => normalizeAssistantReply({ ...valid, sections: [{ title: 'x', items: ['x'.repeat(8_001)] }] }), /items\[0\] exceeds/u);
+  assert.throws(() => normalizeAssistantReply({ ...valid, sources: Array(6).fill({ title: 'source', url: 'https://example.com/' }) }), /sources must contain at most/u);
+  assert.throws(() => normalizeAssistantReply({ ...valid, sections: [{ title: 'x'.repeat(1_001), items: [] }] }), /title exceeds/u);
+  assert.throws(() => normalizeAssistantReply({ ...valid, followUp: 'x'.repeat(2_001) }), /followUp exceeds/u);
 });
 
 test('reserves room for every verbose citation and preserves UTF-16 link offsets', () => {
@@ -146,8 +137,8 @@ test('reserves room for every verbose citation and preserves UTF-16 link offsets
     followUp: 'Optional follow-up that should never displace source links. '.repeat(8)
   });
 
-  assert.ok(rendered.text.length <= 1000);
-  assert.ok(rendered.text.includes('…'));
+  assert.ok(rendered.text.length > 1000);
+  assert.ok(rendered.text.includes('Optional follow-up that should never displace source links.'));
   assert.ok(rendered.text.includes('Sources'));
   const links = rendered.entities.filter(entity => entity.type === 'text_link');
   assert.equal(links.length, titles.length);

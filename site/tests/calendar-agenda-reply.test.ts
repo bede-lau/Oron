@@ -15,69 +15,83 @@ const options=(events:AgendaEvent[],message='What is on my calendar Monday?',ran
  dayLabel:(date:string)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',weekday:'short',day:'numeric',month:'short'}).format(new Date(`${date}T12:00:00Z`)),
 });
 
-test('one event is a day section with a time, exact title, and optional location',()=>{
- const result=formatCalendarAgendaReply(options([base('one','Team standup','2026-10-26T09:00:00Z',{location:'Room 2'})]));
- assert.equal(result.summary,'ok, Mon 26 Oct: 1 event');
- assert.deepEqual(result.sections,[{title:'Mon 26 Oct',items:['9–9:30 · Team standup · Room 2']}]);
+test('agenda rows put the full title first, followed by time and optional full location',()=>{
+ const longTitle='A planning session with an exact title '.repeat(12).trim();
+ const longLocation='Room 204, 12 Example Street, London, Greater London, United Kingdom, EC1A 1AA';
+ const result=formatCalendarAgendaReply(options([base('one',longTitle,'2026-10-26T09:00:00Z',{location:longLocation})]));
+ assert.equal(result.summary,'I found one event.');
+ assert.deepEqual(result.sections,[{title:'Mon 26 Oct',items:[`${longTitle}\n9–9:30\n${longLocation}`]}]);
 });
 
-test('range reads group timed and all-day events under their owner-local day headings',()=>{
+test('range reads group timed and all-day events under owner-local day headings',()=>{
  const result=formatCalendarAgendaReply(options([
-  base('a','Planning','2026-10-26T13:00:00Z'),
+  base('a','Planning','2026-10-26T13:00:00Z',{location:'Room 3'}),
   {id:'b',calendarId:'primary',title:'Offsite',start:null,end:null,allDay:true,day:'2026-10-28',location:null,url:'https://calendar.google.com/calendar/event?eid=b'},
  ],'What is on my calendar this week?',true));
  assert.deepEqual(result.sections,[
-  {title:'Mon 26 Oct',items:['13–13:30 · Planning']},
-  {title:'Wed 28 Oct',items:['all day · Offsite']},
+  {title:'Mon 26 Oct',items:['Planning\n13–13:30\nRoom 3']},
+  {title:'Wed 28 Oct',items:['Offsite\nall day']},
  ]);
 });
 
-test('a direct time follow-up stays a short summary without agenda sections',()=>{
+test('a direct time follow-up is short and exact without a robotic acknowledgement',()=>{
  const result=formatCalendarAgendaReply(options([base('one','Team standup','2026-10-26T09:00:00Z')],'What time does the standup start?',false,true));
- assert.equal(result.summary,'ok, Team standup starts at 9');
+ assert.equal(result.summary,'Team standup starts at 9');
+ assert.deepEqual(result.sections,[]);
+});
+
+test('an empty agenda has a direct response and no fabricated section',()=>{
+ const result=formatCalendarAgendaReply(options([]));
+ assert.equal(result.summary,'No events found.');
  assert.deepEqual(result.sections,[]);
 });
 
 test('the word “when” in an initial agenda request does not filter out all-day events',()=>{
  const allDay:AgendaEvent={id:'holiday',calendarId:'primary',title:'Bank holiday',start:null,end:null,allDay:true,day:'2026-10-26',location:null,url:'https://calendar.google.com/calendar/event?eid=holiday'};
  const result=formatCalendarAgendaReply(options([allDay],'When is my calendar free on Monday?'));
- assert.deepEqual(result.sections,[{title:'Mon 26 Oct',items:['all day · Bank holiday']}]);
+ assert.deepEqual(result.sections,[{title:'Mon 26 Oct',items:['Bank holiday\nall day']}]);
 });
 
-test('overflow reports omitted events and days within the reply limits',()=>{
- const events:AgendaEvent[]=[];
- for(let day=26;day<=30;day++)for(let index=0;index<6;index++)events.push(base(`${day}-${index}`,`Event ${day}-${index}`,`2026-10-${day}T${String(8+index).padStart(2,'0')}:00:00Z`));
- const result=formatCalendarAgendaReply(options(events,'Show my calendar for this week',true));
- assert.equal(result.sections.length,ASSISTANT_REPLY_LIMITS.sections);
- assert.deepEqual(result.sections[0].items.slice(-1),['+ 2 more events']);
- assert.deepEqual(result.sections.at(-1),{title:'More days',items:['2 days · 12 events omitted']});
- for(const section of result.sections){
-  assert.ok(section.title.length<=ASSISTANT_REPLY_LIMITS.sectionTitle);
-  assert.ok(section.items.length<=ASSISTANT_REPLY_LIMITS.itemsPerSection);
-  for(const item of section.items)assert.ok(item.length<=ASSISTANT_REPLY_LIMITS.item);
- }
-});
-
-test('exactly five events fit, while a prior all-day date clamps to the requested range start',()=>{
- const five=Array.from({length:5},(_,index)=>base(String(index),`Event ${index}`,`2026-10-26T${String(8+index).padStart(2,'0')}:00:00Z`));
- const result=formatCalendarAgendaReply(options(five,'Show my calendar this week',true));
- assert.deepEqual(result.sections[0].items,['8–8:30 · Event 0','9–9:30 · Event 1','10–10:30 · Event 2','11–11:30 · Event 3','12–12:30 · Event 4']);
+test('more than 100 events on a day are partitioned with no hidden events',()=>{
+ const events=Array.from({length:205},(_,index)=>base(String(index),`Event ${index}`,`2026-10-26T08:00:00Z`));
+ const result=formatCalendarAgendaReply(options(events));
+ assert.equal(result.limited,undefined);
+ assert.deepEqual(result.sections.map(section=>section.items.length),[100,100,5]);
  assert.equal(result.sections[0].title,'Mon 26 Oct');
- const allDay:AgendaEvent={id:'multi',calendarId:'primary',title:'Multi-day offsite',start:null,end:null,allDay:true,day:'2026-10-20',location:null,url:'https://calendar.google.com/calendar/event?eid=multi'};
- const clamped=formatCalendarAgendaReply(options([allDay],'Show my calendar this week',true));
- assert.deepEqual(clamped.sections,[{title:'Mon 26 Oct',items:['all day · Multi-day offsite']}]);
+ assert.equal(result.sections[1].title,'Mon 26 Oct · continued 2');
+ assert.equal(result.sections[2].title,'Mon 26 Oct · continued 3');
+ assert.equal(result.sections.flatMap(section=>section.items).length,events.length);
 });
 
-test('an overnight event that starts before the requested day is grouped under that day with both actual dates',()=>{
+test('section and item hard bounds fail closed without claiming a complete agenda',()=>{
+ const overManyDays=Array.from({length:33},(_,index)=>base(String(index),`Event ${index}`,new Date(Date.UTC(2026,9,26+index,8)).toISOString()));
+ const limitedBySections=formatCalendarAgendaReply(options(overManyDays,'Show my calendar for this month',true));
+ assert.equal(limitedBySections.limited,true);
+ assert.match(limitedBySections.summary,/Which day or week/);
+ assert.deepEqual(limitedBySections.sections,[]);
+ const tooLong=base('long','x'.repeat(ASSISTANT_REPLY_LIMITS.item),'2026-10-26T08:00:00Z');
+ const limitedByItem=formatCalendarAgendaReply(options([tooLong]));
+ assert.equal(limitedByItem.limited,true);
+ assert.deepEqual(limitedByItem.sections,[]);
+});
+
+test('aggregate display overflow asks for a smaller scope rather than dropping facts',()=>{
+ const events=Array.from({length:10},(_,index)=>base(String(index),'A'.repeat(7_500),`2026-10-26T08:00:00Z`));
+ const result=formatCalendarAgendaReply(options(events));
+ assert.equal(result.limited,true);
+ assert.deepEqual(result.sections,[]);
+});
+
+test('events spanning midnight retain actual local dates and times in the time row',()=>{
  const overnight=base('overnight','Night shift','2026-10-26T23:30:00Z',{end:Date.parse('2026-10-27T01:00:00Z')});
  const config={...options([overnight],'Show my calendar Tuesday'),date:'2026-10-27',label:'Tue 27 Oct'};
  const result=formatCalendarAgendaReply(config);
- assert.deepEqual(result.sections,[{title:'Tue 27 Oct',items:['Mon 26 Oct 23:30–Tue 27 Oct 1 · Night shift']}]);
+ assert.deepEqual(result.sections,[{title:'Tue 27 Oct',items:['Night shift\nMon 26 Oct 23:30–Tue 27 Oct 1']}]);
 });
 
-test('a London event crossing midnight on the DST fallback day keeps local dates and actual clock readings',()=>{
+test('a London event crossing the DST fallback keeps its local day grouping and clocks',()=>{
  const acrossFallback=base('dst','Overnight cover','2026-10-24T22:30:00Z',{end:Date.parse('2026-10-25T01:30:00Z')});
  const config={...options([acrossFallback],'Show my calendar Sunday'),date:'2026-10-25',label:'Sun 25 Oct'};
  const result=formatCalendarAgendaReply(config);
- assert.deepEqual(result.sections,[{title:'Sun 25 Oct',items:['Sat 24 Oct 23:30–Sun 25 Oct 1:30 · Overnight cover']}]);
+ assert.deepEqual(result.sections,[{title:'Sun 25 Oct',items:['Overnight cover\nSat 24 Oct 23:30–Sun 25 Oct 1:30']}]);
 });

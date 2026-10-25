@@ -28,6 +28,8 @@ test('the shortform dictionary covers the owner’s requested words and safeguar
     assert.ok(ORON_SHORTFORM_GUIDE.includes(entry.use), `${entry.word} guidance comes from the dictionary`);
   }
   assert.match(ORON_PERSONA, /Write like a real text to this owner/);
+  assert.match(ORON_PERSONA, /answer with the useful content first/i);
+  assert.match(ORON_PERSONA, /do not add “ok”, “okay”, “yep” or another acknowledgement automatically/i);
   assert.ok(ORON_PERSONA.includes('“lol”: Use only when the user is joking'));
   assert.ok(ORON_PERSONA.includes('“mayb”: Use sparingly in low-stakes casual chat'));
   assert.ok(ORON_PERSONA.includes('“tmr”: Use in casual conversation when the date is obvious'));
@@ -37,8 +39,9 @@ test('the shortform dictionary covers the owner’s requested words and safeguar
 });
 
 test('shortforms stay conversational and never weaken a safety-critical error or source statement', () => {
-  assert.match(ORON_SHORTFORM_GUIDE, /relaxed contractions, natural fragments/);
-  assert.match(ORON_SHORTFORM_GUIDE, /Most routine replies should use one natural familiar shortform/);
+  assert.match(ORON_SHORTFORM_GUIDE, /relaxed contractions and direct, friendly sentences/);
+  assert.match(ORON_SHORTFORM_GUIDE, /do not add “ok”, “okay”, “yep” or another acknowledgement automatically/);
+  assert.doesNotMatch(ORON_SHORTFORM_GUIDE, /Most routine replies should use/);
   assert.match(ORON_SHORTFORM_GUIDE, /Use clear wording for important uncertainty, errors/);
   assert.match(ORON_SHORTFORM_GUIDE, /not in sourced facts, instructions, or action details/);
   assert.match(ORON_PERSONA, /Ask one precise question only when a missing detail blocks the result/);
@@ -49,7 +52,8 @@ test('action acknowledgements, drafts, errors, cancellations and receipts stay s
   for (const payload of payloads) {
     const verified = actionStatusReply(action(payload, 'succeeded', true));
     const unverified = actionStatusReply(action(payload, 'succeeded', false));
-    assert.equal(verified.summary, ({ email: 'Ok sent', calendar: 'Ok booked', 'calendar-update': 'Ok updated', task: 'Ok added', notion: 'Ok saved' } as const)[payload.kind]);
+    assert.equal(verified.summary, ({ email: 'Sent', calendar: 'Booked', 'calendar-update': 'Updated', task: 'Added', notion: 'Saved' } as const)[payload.kind]);
+    assert.doesNotMatch(verified.summary, /^(?:ok|okay|yep)[, ]/i, 'verified completion starts with the action result');
     assert.match(unverified.summary, /can’t confirm it yet/i);
     assert.equal(actionStatusReply(action(payload, 'draft')).summary, 'Draft’s ready. Have a look when you’re free.');
     assert.equal(actionStatusReply(action(payload, 'approved')).summary, 'Draft’s ready. Have a look when you’re free.');

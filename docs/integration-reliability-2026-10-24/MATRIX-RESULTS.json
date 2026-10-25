@@ -15,11 +15,11 @@
     "build": "cd site && npm run build"
   },
   "batches": {
-    "0": "complete — baseline preserved",
-    "1": "complete — calendar rules/activation/continuation fixtures",
-    "2": "complete — integration activation/provider contracts",
-    "3": "complete — finite fixture acceptance with explicit proof types",
-    "4": "complete — exact-source build/private publication, matching snapshot, fresh Google/Notion/web calendar reads and explicitly authorized Telegram live transport smoke"
+    "0": "complete \u2014 baseline preserved",
+    "1": "complete \u2014 calendar rules/activation/continuation fixtures",
+    "2": "complete \u2014 integration activation/provider contracts",
+    "3": "complete \u2014 finite fixture acceptance with explicit proof types",
+    "4": "complete \u2014 exact-source build/private publication, matching snapshot, fresh Google/Notion/web calendar reads and explicitly authorized Telegram live transport smoke"
   },
   "scenarios": {
     "CAL": [
@@ -28,8 +28,8 @@
         "status": "pass",
         "capability": "Typed high-confidence agenda read (isHighConfidenceCalendarRead) overrides/bypasses router; one owner-local Monday [00:00,next 00:00) Events read",
         "tests": [
-          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 Telegram …",
-          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 web …",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 Telegram \u2026",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-001 web \u2026",
           "site/tests/calendar-agenda-activation.test.ts: REVIEW-1 (8 labels)",
           "site/tests/calendar-agenda-activation.test.ts: REVIEW-2 no router + pending create"
         ],
@@ -65,7 +65,7 @@
           "site/tests/calendar-agenda-intent.test.ts: CAL-ACT-004/007",
           "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018 Sydney zone"
         ],
-        "evidence": "tonight→2026-10-20; Sydney Monday bounds 2026-10-25T13:00Z–2026-10-26T13:00Z",
+        "evidence": "tonight\u21922026-10-20; Sydney Monday bounds 2026-10-25T13:00Z\u20132026-10-26T13:00Z",
         "notes": ""
       },
       {
@@ -73,7 +73,7 @@
         "status": "pass",
         "capability": "Clarify missing date; no provider call",
         "tests": [
-          "site/tests/calendar-agenda-activation.test.ts: CAL-AMB-001/002 … unresolved",
+          "site/tests/calendar-agenda-activation.test.ts: CAL-AMB-001/002 \u2026 unresolved",
           "site/tests/calendar-agenda-intent.test.ts: mismatched weekday, missing date"
         ],
         "evidence": "route calendar_agenda_clarification, 0 Calendar requests",
@@ -96,7 +96,7 @@
         "tests": [
           "site/tests/calendar-agenda-intent.test.ts: CAL-ACT-004/007"
         ],
-        "evidence": "2026-02-30, 03/04, 31 February → Which date",
+        "evidence": "2026-02-30, 03/04, 31 February \u2192 Which date",
         "notes": ""
       },
       {
@@ -114,18 +114,18 @@
       {
         "id": "CAL-ACT-009",
         "status": "pass",
-        "capability": "next week / weekend windows (Mon–Sun, Sat–Sun) with exact inclusive dates in reply label",
+        "capability": "next week / weekend windows (Mon\u2013Sun, Sat\u2013Sun) with exact inclusive dates in reply label",
         "tests": [
           "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-012..015",
           "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges"
         ],
-        "evidence": "label e.g. \"next week (Mon 26 Oct – Sun 1 Nov)\"",
+        "evidence": "label e.g. \"next week (Mon 26 Oct \u2013 Sun 1 Nov)\"",
         "notes": ""
       },
       {
         "id": "CAL-ACT-010",
         "status": "pass",
-        "capability": "DST: zoned local midnights (BST→GMT 25 Oct 2026 inside fixtures)",
+        "capability": "DST: zoned local midnights (BST\u2192GMT 25 Oct 2026 inside fixtures)",
         "tests": [
           "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-011 this week"
         ],
@@ -137,10 +137,10 @@
         "status": "pass",
         "capability": "Owner zone by default; explicit city zone (\"my New York calendar\") resolves to a validated IANA zone; unknown city clarifies with zero reads; team/shared/our calendars clarify with zero reads",
         "tests": [
-          "site/tests/calendar-agenda-activation.test.ts: REVIEW-4 team/shared/our calendars clarify…",
+          "site/tests/calendar-agenda-activation.test.ts: REVIEW-4 team/shared/our calendars clarify\u2026",
           "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-018 the owner time zone bounds the day"
         ],
-        "evidence": "America/New_York bounds 2026-10-26T04:00Z–2026-10-27T04:00Z; Atlantis → clarification; 0 reads for shared/team",
+        "evidence": "America/New_York bounds 2026-10-26T04:00Z\u20132026-10-27T04:00Z; Atlantis \u2192 clarification; 0 reads for shared/team",
         "notes": ""
       },
       {
@@ -190,7 +190,7 @@
         "status": "pass",
         "capability": "Short continuation inherits/replaces date; range follow-ups inherit endDate",
         "tests": [
-          "site/tests/calendar-agenda-agent.test.ts: Telegram-style agenda question … follow-up",
+          "site/tests/calendar-agenda-agent.test.ts: Telegram-style agenda question \u2026 follow-up",
           "site/tests/calendar-agenda-intent.test.ts: CAL-ACT bounded ranges (follow-up)"
         ],
         "evidence": "second Events request on follow-up",
@@ -201,7 +201,7 @@
         "status": "pass",
         "capability": "New topic after agenda answer is not inherited",
         "tests": [
-          "site/tests/calendar-routing-feedback.test.ts: actually …"
+          "site/tests/calendar-routing-feedback.test.ts: actually \u2026"
         ],
         "evidence": "existing routing-feedback coverage",
         "notes": ""
@@ -224,9 +224,9 @@
         "capability": "Availability wording excluded from agenda; busy reader used",
         "tests": [
           "site/tests/calendar-availability-agent.test.ts",
-          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…"
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation\u2026"
         ],
-        "evidence": "When am I free → not agenda",
+        "evidence": "When am I free \u2192 not agenda",
         "notes": ""
       },
       {
@@ -234,7 +234,7 @@
         "status": "pass",
         "capability": "Write verbs never take agenda fallback",
         "tests": [
-          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…",
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation\u2026",
           "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023"
         ],
         "evidence": "book/add/schedule excluded",
@@ -246,7 +246,7 @@
         "capability": "Negation/hypothetical/quoted do not activate",
         "tests": [
           "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-017",
-          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation…"
+          "site/tests/calendar-agenda-intent.test.ts: CAL-ACT negation\u2026"
         ],
         "evidence": "0 Calendar requests",
         "notes": ""
@@ -269,7 +269,7 @@
           "site/tests/calendar-agenda-activation.test.ts: CAL-ACT-024/023",
           "site/tests/calendar-agenda-intent.test.ts"
         ],
-        "evidence": "Sam's/her calendar → not agenda",
+        "evidence": "Sam's/her calendar \u2192 not agenda",
         "notes": ""
       },
       {
@@ -285,12 +285,12 @@
       {
         "id": "CAL-ERR-001",
         "status": "pass",
-        "capability": "401/403 → unavailable, incomplete, no sources",
+        "capability": "401/403 \u2192 unavailable, incomplete, no sources",
         "tests": [
           "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-005 denied or malformed",
           "site/tests/calendar-agenda.test.ts"
         ],
-        "evidence": "reply \"can’t read Google Calendar yet\"",
+        "evidence": "reply \"can\u2019t read Google Calendar yet\"",
         "notes": ""
       },
       {
@@ -302,7 +302,7 @@
           "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-005",
           "site/tests/calendar-agenda.test.ts"
         ],
-        "evidence": "router malformed/5xx/network/no-key → deterministic read; malformed items → incomplete",
+        "evidence": "router malformed/5xx/network/no-key \u2192 deterministic read; malformed items \u2192 incomplete",
         "notes": ""
       },
       {
@@ -318,7 +318,7 @@
       {
         "id": "CAL-ERR-004",
         "status": "pass",
-        "capability": "Connection change during read → not trusted",
+        "capability": "Connection change during read \u2192 not trusted",
         "tests": [
           "site/tests/calendar-agenda-activation.test.ts: CAL-ERR-004",
           "site/tests/calendar-agenda.test.ts"
@@ -329,7 +329,7 @@
       {
         "id": "CAL-ERR-005",
         "status": "pass",
-        "capability": "One calendar denied → whole query unavailable (complete-read semantics)",
+        "capability": "One calendar denied \u2192 whole query unavailable (complete-read semantics)",
         "tests": [
           "site/tests/calendar-agenda.test.ts"
         ],
@@ -395,7 +395,7 @@
         "status": "pass",
         "capability": "Telegram hides sources by default; explicit request renders validated links",
         "tests": [
-          "site/tests/calendar-agenda-agent.test.ts: Telegram-style … includeSources"
+          "site/tests/calendar-agenda-agent.test.ts: Telegram-style \u2026 includeSources"
         ],
         "evidence": "existing",
         "notes": ""
@@ -441,7 +441,7 @@
         "tests": [
           "site/tests/integration-lanes-activation.test.ts: I-GMAIL-01 (6 router modes)"
         ],
-        "evidence": "gmail.googleapis.com /messages?q=…acme… + message GET; mail body present in synthesis input; 0 actions",
+        "evidence": "gmail.googleapis.com /messages?q=\u2026acme\u2026 + message GET; mail body present in synthesis input; 0 actions",
         "notes": ""
       },
       {
@@ -459,7 +459,7 @@
       {
         "id": "I-GMAIL-03",
         "status": "pass",
-        "capability": "Email draft → approve → execute/retry under registered action.email.send (owner_review)",
+        "capability": "Email draft \u2192 approve \u2192 execute/retry under registered action.email.send (owner_review)",
         "tests": [
           "site/tests/actions-store.test.ts",
           "site/tests/action-providers.test.ts",
@@ -476,7 +476,7 @@
           "site/tests/integration-lanes-activation.test.ts: I-DRIVE-01 (6 router modes)",
           "site/tests/live-drive.test.ts"
         ],
-        "evidence": "drive/v3/files?q=fullText contains \"Q3 Plan\"… + /export; file text in synthesis input",
+        "evidence": "drive/v3/files?q=fullText contains \"Q3 Plan\"\u2026 + /export; file text in synthesis input",
         "notes": ""
       },
       {
@@ -603,7 +603,7 @@
       {
         "id": "I-WA-01",
         "status": "pass",
-        "capability": "Paired WhatsApp private message → owner review → approved reply via bridge",
+        "capability": "Paired WhatsApp private message \u2192 owner review \u2192 approved reply via bridge",
         "tests": [
           "site/tests/inbox-whatsapp-e2e.test.ts",
           "site/tests/personal-inbox-bridge.test.mjs"
@@ -692,7 +692,7 @@
       {
         "id": "I-FORM-02",
         "status": "pass",
-        "capability": "Internal pilot exact fields → approve → receipt → replay",
+        "capability": "Internal pilot exact fields \u2192 approve \u2192 receipt \u2192 replay",
         "tests": [
           "site/tests/personal-agent-acceptance.test.ts: PA-08"
         ],
@@ -1017,7 +1017,7 @@
           "site/tests/composition-request-identity.test.ts",
           "site/tests/composition-c21.test.ts"
         ],
-        "evidence": "One actual owner Telegram handleUpdate→executeTurn→ask parent traverses all eight children, four review callbacks, two owned inbox transports, private+public form fill and actual owned POST, and vault PUT/GET receipt; replay makes no extra mutation.",
+        "evidence": "One actual owner Telegram handleUpdate\u2192executeTurn\u2192ask parent traverses all eight children, four review callbacks, two owned inbox transports, private+public form fill and actual owned POST, and vault PUT/GET receipt; replay makes no extra mutation.",
         "notes": "Owned fixtures; no live messages or third-party mutations.",
         "proofType": "joined"
       }
@@ -1026,7 +1026,7 @@
   "registry": {
     "file": "site/lib/oron/integration-operations.ts",
     "enforcedBy": [
-      "site/lib/oron/workflow-runner.ts (module → operation, side-effect kind match)",
+      "site/lib/oron/workflow-runner.ts (module \u2192 operation, side-effect kind match)",
       "site/lib/oron/action-providers.ts executeProviderAction (write operations, owner_review)",
       "site/lib/oron/agent.ts (typed source-read and calendar-read decisions)"
     ],
@@ -1035,14 +1035,14 @@
   "acceptanceStandard": "Finite representative matrix. Identical guarded contracts may compose across named tests with the joined C21 entrypoint. Proof type distinguishes component/contract evidence from one joined fixture. This is not a guarantee for arbitrary future requests or hostile websites.",
   "verification": {
     "backend": {
-      "pass": 1430,
+      "pass": 1443,
       "fail": 0,
-      "log": "/tmp/oron-text-backend-20261025.log"
+      "log": "/tmp/oron-declutter-backend-20261025.log"
     },
     "evaluations": {
       "pass": 35,
       "fail": 0,
-      "log": "/tmp/oron-text-evaluations-20261025.log"
+      "log": "/tmp/oron-declutter-evaluations-20261025.log"
     },
     "browserAndBridges": {
       "pass": 46,
@@ -1057,27 +1057,34 @@
     },
     "types": {
       "status": "pass",
-      "log": "/tmp/oron-text-types-20261025.log"
+      "log": "/tmp/oron-declutter-types-20261025.log"
     },
     "lint": {
       "status": "pass",
       "errors": 0,
       "warnings": 27,
-      "log": "/tmp/oron-text-lint-20261025.log"
+      "log": "/tmp/oron-declutter-lint-20261025.log"
     },
     "build": {
       "status": "pass",
-      "proof": "/tmp/oron-text-build-20261025.json",
-      "sourceCommit": "06b43ccea6022770f14b843cad0101cf49682fc9",
-      "archiveSha256": "f32c12a1d32a9a52cf29d8c5cf301bfb264a83f9e767c6d2ee4c1676ab5d78a5"
+      "proof": "/tmp/oron-declutter-build-20261025.json",
+      "sourceCommit": "78705ac7b4408c77a9198df1f5ff365b14d3533f",
+      "archiveSha256": "96b52866035b6670304e727f929b19b8de3f3e4bb39fcf79cda020a97204f340"
+    },
+    "summaryRender": {
+      "pass": 2,
+      "fail": 0,
+      "command": "npx tsx --test tests/reply-summary-render.test.tsx",
+      "log": "/tmp/oron-declutter-summary-ssr-20261025.log"
     }
   },
   "liveVerification": {
-    "connectionsCheckedAt": "2026-10-25T00:05:18.789Z",
-    "googleServiceReads": "Gmail, Drive and Calendar working on v126",
-    "notion": "Known shared Python Notes refreshed 25 Oct 01:06 Europe/London; Ready,1 saved item within bounded coverage",
-    "calendar": "New owner-web Monday request on v126 returned a day heading and event bullet with verified source",
-    "telegram": "Owner explicitly authorized one query to @Oron_bot; sent once at25 Oct00:49 Europe/London and read the matching live Monday agenda reply on v125. New renderer layout verified in local tests; no second live Telegram message sent."
+    "connectionsCheckedAt": "2026-10-25T02:24:10.940Z",
+    "googleServiceReads": "Gmail, Drive and Calendar read access working on v128",
+    "notion": "Known shared Python Notes refreshed 25 Oct 02:24 Europe/London on v128; Ready, 1 saved item within bounded recursive coverage",
+    "calendar": "Live Monday and Wednesday agenda replies have visible bullets, separate title/time/full-address rows and no automatic ok prefix; previously clipped Wednesday address is complete",
+    "longReply": "Live v128 model reply: 12 semantic bullets, 1250 rendered characters, END_OF_REPLY intact, no initial ok; the prior 8-item summary list also displays as semantic bullets after reload",
+    "telegram": "The single owner-approved query was sent once to @Oron_bot at 25 Oct 00:49 Europe/London on v125. Token and owner pairing rechecked on v128. Current long-format delivery is verified through actual sendReply with owned mocked HTTP; no second live Telegram message sent."
   },
   "logSha256": {
     "/tmp/oron-final-backend-20261025.log": "f8bf95890632ae8d04f1345d75006dfcf0580c82cedaf969a6f3d7b7559c1562",
@@ -1090,38 +1097,46 @@
     "/tmp/oron-text-evaluations-20261025.log": "37c8f5e24f3748ad424ccb65c93ea215a57af840a9e500f83eb6913bdaef7a4d",
     "/tmp/oron-text-types-20261025.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "/tmp/oron-text-lint-20261025.log": "f62efd465f218561ce5757d84c2edd48082fcbc2e1efbf7c907c37f32758f163",
-    "/tmp/oron-text-build-20261025.json": "a484c489ddd73c4e3544eb99c7661f9b02d1631f992fe2b876fd6ff0e1153794"
+    "/tmp/oron-text-build-20261025.json": "a484c489ddd73c4e3544eb99c7661f9b02d1631f992fe2b876fd6ff0e1153794",
+    "/tmp/oron-declutter-backend-20261025.log": "bede9ccd968b13f6561119c3d973c05c25e5a17a0e665d580f7d07941eb811c8",
+    "/tmp/oron-declutter-evaluations-20261025.log": "546d2f1c7bb1d1f01315a928e8e12f01fbd2e7cdef23e320b44a8dbc1ee722aa",
+    "/tmp/oron-declutter-types-20261025.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "/tmp/oron-declutter-lint-20261025.log": "f62efd465f218561ce5757d84c2edd48082fcbc2e1efbf7c907c37f32758f163",
+    "/tmp/oron-declutter-summary-ssr-20261025.log": "a17fa5225dbb051c16947e9547b09f5acf0157726861152dfa904195a60f3606",
+    "/tmp/oron-declutter-build-20261025.json": "62eb356897bd2835e253134799e935ef9e1d5b5f832bd62230e43c457836b0cd"
   },
   "release": {
-    "publishedAt": "2026-10-25T00:04:37.256913Z",
-    "siteVersion": 126,
-    "sourceCommit": "06b43ccea6022770f14b843cad0101cf49682fc9",
-    "sourceTree": "75cd190131354f56f1557587669eabca787cdcc8",
+    "publishedAt": "2026-10-25T02:23:29.940931Z",
+    "siteVersion": 128,
+    "sourceCommit": "78705ac7b4408c77a9198df1f5ff365b14d3533f",
+    "sourceTree": "c83cb1c0970c714d6e8fff50613293c6b1ad4a15",
     "projectId": "appgprj_6abb1e9652448191a536aaedd345ff00",
-    "deploymentId": "appgdep_6add477734a48191855d4b284654cce6",
+    "deploymentId": "appgdep_6add680b4d38819185da2dfc6f827ed8",
     "deploymentStatus": "succeeded",
     "url": "https://oron-assistant-260929.bedelau59.chatgpt.site",
     "ownerPrivate": true,
-    "archiveSha256": "f32c12a1d32a9a52cf29d8c5cf301bfb264a83f9e767c6d2ee4c1676ab5d78a5",
+    "archiveSha256": "96b52866035b6670304e727f929b19b8de3f3e4bb39fcf79cda020a97204f340",
     "originalOverlayStash": "20843051e33e590f48d5a5ffdbaabc62e9ac9855",
     "liveChecks": {
-      "connectionsCheckedAt": "2026-10-25T00:05:18.789Z",
-      "googleServiceReads": "Gmail, Drive and Calendar working on v126",
-      "notion": "Known shared Python Notes refreshed 25 Oct 01:06 Europe/London; Ready,1 saved item within bounded coverage",
-      "calendar": "New owner-web Monday request on v126 returned a day heading and event bullet with verified source",
-      "telegram": "Owner explicitly authorized one query to @Oron_bot; sent once at25 Oct00:49 Europe/London and read the matching live Monday agenda reply on v125. New renderer layout verified in local tests; no second live Telegram message sent."
+      "connectionsCheckedAt": "2026-10-25T02:24:10.940Z",
+      "googleServiceReads": "Gmail, Drive and Calendar read access working on v128",
+      "notion": "Known shared Python Notes refreshed 25 Oct 02:24 Europe/London on v128; Ready, 1 saved item within bounded recursive coverage",
+      "calendar": "Live Monday and Wednesday agenda replies have visible bullets, separate title/time/full-address rows and no automatic ok prefix; previously clipped Wednesday address is complete",
+      "longReply": "Live v128 model reply: 12 semantic bullets, 1250 rendered characters, END_OF_REPLY intact, no initial ok; the prior 8-item summary list also displays as semantic bullets after reload",
+      "telegram": "The single owner-approved query was sent once to @Oron_bot at 25 Oct 00:49 Europe/London on v125. Token and owner pairing rechecked on v128. Current long-format delivery is verified through actual sendReply with owned mocked HTTP; no second live Telegram message sent."
     },
     "remaining": "No task execution gates remain. Personal-browser companion installation/pairing remains owner setup if desired.",
     "previousRelease": {
-      "siteVersion": 125,
-      "sourceCommit": "bc54a148fb7086f84e59f60bf478df888963516f",
-      "deploymentId": "appgdep_6add4130336c8191af135b3744e907bd"
+      "siteVersion": 127,
+      "sourceCommit": "d9b76bd6f5be4ba59a163542188933c6cd0e6035",
+      "deploymentId": "appgdep_6add66b375388191b22307ab8b9531c9"
     },
     "formattingQA": {
-      "implementationAgents": "Three gpt-6-luna workers, medium reasoning",
+      "implementationAgents": "Three gpt-6-luna workers; medium/high scoped reasoning",
       "qaOwner": "Root Codex",
-      "backend": 1430,
+      "backend": 1443,
       "evaluations": 35,
+      "summaryRenderTests": 2,
       "types": "pass",
       "lint": {
         "errors": 0,
@@ -1131,10 +1146,17 @@
         780,
         390
       ],
-      "visualProof": "/tmp/oron-text-formatting-qa-20261025.png",
-      "liveProof": "/tmp/oron-text-live-20261025.png",
+      "visualProof": "/tmp/oron-declutter-qa-20261025.png",
+      "summaryVisualProof": "/tmp/oron-declutter-summary-qa-20261025.png",
+      "liveProof": "/tmp/oron-declutter-live-final-20261025.png",
+      "fullAddressProof": "/tmp/oron-declutter-full-address-20261025.png",
       "telegramProof": "/tmp/oron-live-telegram-20261025.png"
     },
-    "integrationBaselineCommit": "b283cabfefcd2d15d55cbd25e5a0990b0c882e7d"
+    "integrationBaselineCommit": "b283cabfefcd2d15d55cbd25e5a0990b0c882e7d",
+    "formattingBaselineRelease": {
+      "siteVersion": 126,
+      "sourceCommit": "06b43ccea6022770f14b843cad0101cf49682fc9",
+      "deploymentId": "appgdep_6add477734a48191855d4b284654cce6"
+    }
   }
 }

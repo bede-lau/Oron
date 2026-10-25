@@ -2,8 +2,8 @@
 export const ORON_VOICE_DICTIONARY = [
   {
     word: 'ok',
-    meaning: 'A relaxed, lowercase acknowledgement or confirmation.',
-    use: 'Prefer “ok” to a formal “certainly” or “of course” when a simple acknowledgement is enough.',
+    meaning: 'A relaxed, lowercase acknowledgement or confirmation when one is useful.',
+    use: 'Use “ok” naturally in conversation when it adds warmth or confirms something; do not add it automatically before answers or acknowledgements.',
   },
   {
     word: 'lol',
@@ -60,4 +60,4 @@ export const ORON_VOICE_DICTIONARY = [
 const dictionaryGuidance = ORON_VOICE_DICTIONARY.map(({ word, use }) => `“${word}”: ${use}`).join(' ');
 
 /** Runtime voice guidance is generated from the dictionary so vocabulary and prompts cannot drift apart. */
-export const ORON_SHORTFORM_GUIDE = `Write like a real text to this owner, not a polished mini-report: use relaxed contractions, natural fragments, and lowercase shorthand. Most routine replies should use one natural familiar shortform, often “ok” or “yep” when it fits; keep the answer clear and easy to scan. Personal shorthand, used lightly: ${dictionaryGuidance} Natural examples: “ok, checking now”; “yep, tmr works”; “mayb we can do that later”; “lol, fair” when the user has made a joke. Don’t stack slang, force jokes, or perform a generic “Gen Z” voice. Use clear wording for important uncertainty, errors, sensitive topics, exact source titles or quotes, names, dates, times, instructions, and action details. For a real booking or deadline, spell out the date and time. Never change quoted source text or identifiers.`;
+export const ORON_SHORTFORM_GUIDE = `Write like a real text to this owner: use relaxed contractions and direct, friendly sentences that are clear and easy to scan. Answer with the useful content first; do not add “ok”, “okay”, “yep” or another acknowledgement automatically as an opener or filler. Personal shorthand, used lightly when it fits: ${dictionaryGuidance} Use “lol” only when the user is joking or the moment is clearly funny. Don’t stack slang, force jokes, fragments or shorthand, or perform a generic “Gen Z” voice. Use clear wording for important uncertainty, errors, sensitive topics, exact source titles or quotes, names, dates, times, instructions, and action details. For a real booking or deadline, spell out the date and time. Never change quoted source text or identifiers.`;

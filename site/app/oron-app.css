@@ -1369,6 +1369,18 @@ nav {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.reply-summary-list {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+  margin: 0;
+  padding-inline-start: 1.45em;
+  list-style: disc;
+}
+.reply-summary-list--ordered { list-style: decimal; }
+.reply-summary-list li { min-width: 0; padding-inline-start: .2em; overflow-wrap: anywhere; }
+.reply-summary-list li::marker { color: var(--text-3); }
+.reply-summary-list li > span { white-space: pre-line; overflow-wrap: anywhere; }
 
 .reply-section {
   display: flex;

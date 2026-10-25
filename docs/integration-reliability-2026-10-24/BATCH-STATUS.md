@@ -1,15 +1,6 @@
 # Batch status — integration reliability (Devin, isolated branch)
 
-> **Current resume note — 2026-10-24.** The historical Devin checkpoint below
-> is retained as provenance, but it is no longer an active stop/blocked state.
-> Local work now lives on `codex/oron-integration-completion-20261024` in
-> `/Users/bedelau/Desktop/Oron-integration-reliability-20261024`. C-21 is
-> fixture-complete (8/8, one eight-child `ask()` parent, four independently
-> approved/read-back actions, exact WhatsApp/Telegram delivery, browser grants
-> and owned POST, plus vault PUT/GET). Vault has 12 focused regressions and
-> durability has 9. The remaining checkpoint is final aggregate verification,
-> reviewed commits/publish alignment and post-publish read-only live checks;
-> see `FINAL-EVIDENCE.md` and `MATRIX-RESULTS.json`.
+> **Current closeout — 25 October 2026.** All finite gates and the owner-approved Telegram smoke are complete. Canonical source is `/Users/bedelau/Desktop/Oron`; the temporary integration worktree is removed. Site v128 is live from 78705ac7b4408c77a9198df1f5ff365b14d3533f. The older Devin checkpoints below are historical provenance. Current counts, source alignment and live proof are in `RELEASE.json`, `FINAL-EVIDENCE.md` and `MATRIX-RESULTS.json`.
 
 Branch: `codex/integration-reliability-20261024` (isolated Cloud clone; the owner's shared checkout is untouched). Start: `b61c6d0`.
 
@@ -141,3 +132,7 @@ Site v125, source bc54a148fb7086f84e59f60bf478df888963516f, deployment appgdep_6
 ## Closed live gate and formatting update — 25 October 2026
 
 Owner-authorized single Telegram query verified the live agenda. Formatting release v126 preserves paragraphs and structures Calendar lists; 1430 backend tests,35 evaluations, TypeScript/full lint/build and 780px/390px visual QA pass. See RELEASE.json and docs/text-formatting-2026-10-25.md. No task execution gate remains.
+
+## Reply readability closeout
+
+Site v128 fixes hidden bullets, separate event rows, routine ok prefixes and silent reply clipping. 1443 backend tests, 35 evaluations, two SSR checks, TypeScript, full lint/build and desktop/mobile visual QA pass. A live 12-item answer retains all 1,250 characters and its final marker. Full Wednesday event address is preserved. Current Telegram chunking is tested through owned HTTP; the previously authorized live message is not repeated.
