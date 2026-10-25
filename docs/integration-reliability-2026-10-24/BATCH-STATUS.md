@@ -1,6 +1,6 @@
 # Batch status — integration reliability (Devin, isolated branch)
 
-> **Current closeout — 25 October 2026.** All finite gates and the owner-approved Telegram smoke are complete. Canonical source is `/Users/bedelau/Desktop/Oron`; the temporary integration worktree is removed. Site v128 is live from 78705ac7b4408c77a9198df1f5ff365b14d3533f. The older Devin checkpoints below are historical provenance. Current counts, source alignment and live proof are in `RELEASE.json`, `FINAL-EVIDENCE.md` and `MATRIX-RESULTS.json`.
+> **Current closeout — 25 October 2026.** All finite gates and the owner-approved Telegram smoke are complete. Canonical source is `/Users/bedelau/Desktop/Oron`; the temporary integration worktree is removed. Site v129 is live from d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c. The older Devin checkpoints below are historical provenance. Current counts, source alignment and live proof are in `RELEASE.json`, `FINAL-EVIDENCE.md` and `MATRIX-RESULTS.json`.
 
 Branch: `codex/integration-reliability-20261024` (isolated Cloud clone; the owner's shared checkout is untouched). Start: `b61c6d0`.
 
@@ -136,3 +136,7 @@ Owner-authorized single Telegram query verified the live agenda. Formatting rele
 ## Reply readability closeout
 
 Site v128 fixes hidden bullets, separate event rows, routine ok prefixes and silent reply clipping. 1443 backend tests, 35 evaluations, two SSR checks, TypeScript, full lint/build and desktop/mobile visual QA pass. A live 12-item answer retains all 1,250 characters and its final marker. Full Wednesday event address is preserved. Current Telegram chunking is tested through owned HTTP; the previously authorized live message is not repeated.
+
+## Typography and punctuation refinement
+
+Site v129 source d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c is live. Research-backed relative text roles and shared no-em-dash authoring instructions pass root code, regression, visual and live QA. See docs/output-typography-2026-10-25.md and RELEASE.json.

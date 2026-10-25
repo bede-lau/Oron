@@ -56,7 +56,7 @@ test('public profile reply uses exact saved evidence and a configured cheap, no-
   const { insert, sqlite } = fixture(t);
   insert('profile', 'memory', { title: 'Owner name and LinkedIn profile', content: 'My name is Bede Lau. My LinkedIn is https://www.linkedin.com/in/bede-lau/', origin: 'user' });
   insert('other-owner', 'memory', { title: 'Owner name', content: 'OTHER_OWNER_SECRET' }, 'someone-else');
-  model(t, input => { assert.equal(input.references.length, 1); assert.doesNotMatch(JSON.stringify(input), /OTHER_OWNER_SECRET/); return answer('I’m Bede Lau — https://www.linkedin.com/in/bede-lau/', ['memory:profile']); });
+  model(t, (input, request) => { assert.match(request.instructions, /do not use the em dash character/); assert.match(request.instructions, /Preserve punctuation exactly in source titles/); assert.equal(input.references.length, 1); assert.doesNotMatch(JSON.stringify(input), /OTHER_OWNER_SECRET/); return answer('I’m Bede Lau — https://www.linkedin.com/in/bede-lau/', ['memory:profile']); });
   // The only outgoing link must be a saved reference URL, never an unverified model URL.
   sqlite.prepare("UPDATE records SET data=json_set(data,'$.url','https://www.linkedin.com/in/bede-lau/') WHERE id='profile'").run();
   const result = await generateInboxDraft('owner', event('What is your name and LinkedIn profile?'), []);

@@ -46,7 +46,7 @@ test('compiler uses indexed bodies, balances provider evidence, appends exact UR
  ];
  const {sqlite}=fixture(t,sources);let calls=0;let received:Data|undefined;
  globalThis.fetch=(async(_url,init)=>{
-  calls++;const request=JSON.parse(String(init?.body));received=JSON.parse(request.input);
+  calls++;const request=JSON.parse(String(init?.body));assert.match(request.instructions,/do not use the em dash character/);assert.match(request.instructions,/Preserve punctuation exactly in source titles/);received=JSON.parse(request.input);
   const ids=received!.evidence.map((item:Data)=>item.evidenceId);
   return modelResponse({pages:[{title:'Cross-source guide',content:'Use the three documented steps.',evidenceIds:ids,relatedTitles:[]}]});
  }) as typeof fetch;

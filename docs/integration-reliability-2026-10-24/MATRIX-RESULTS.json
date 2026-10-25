@@ -1037,12 +1037,12 @@
     "backend": {
       "pass": 1443,
       "fail": 0,
-      "log": "/tmp/oron-declutter-backend-20261025.log"
+      "log": "/tmp/oron-type-backend-20261025.log"
     },
     "evaluations": {
       "pass": 35,
       "fail": 0,
-      "log": "/tmp/oron-declutter-evaluations-20261025.log"
+      "log": "/tmp/oron-type-evaluations-20261025.log"
     },
     "browserAndBridges": {
       "pass": 46,
@@ -1057,34 +1057,34 @@
     },
     "types": {
       "status": "pass",
-      "log": "/tmp/oron-declutter-types-20261025.log"
+      "log": "/tmp/oron-type-types-20261025.log"
     },
     "lint": {
       "status": "pass",
       "errors": 0,
       "warnings": 27,
-      "log": "/tmp/oron-declutter-lint-20261025.log"
+      "log": "/tmp/oron-type-lint-20261025.log"
     },
     "build": {
       "status": "pass",
-      "proof": "/tmp/oron-declutter-build-20261025.json",
-      "sourceCommit": "78705ac7b4408c77a9198df1f5ff365b14d3533f",
-      "archiveSha256": "96b52866035b6670304e727f929b19b8de3f3e4bb39fcf79cda020a97204f340"
+      "proof": "/tmp/oron-type-build-20261025.json",
+      "sourceCommit": "d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c",
+      "archiveSha256": "e3bc3853beb5e06ad734e451866e706265bcc2c48149fd73574a4090cd2d027f"
     },
     "summaryRender": {
       "pass": 2,
       "fail": 0,
-      "command": "npx tsx --test tests/reply-summary-render.test.tsx",
-      "log": "/tmp/oron-declutter-summary-ssr-20261025.log"
+      "log": "/tmp/oron-type-ssr-20261025.log"
     }
   },
   "liveVerification": {
-    "connectionsCheckedAt": "2026-10-25T02:24:10.940Z",
-    "googleServiceReads": "Gmail, Drive and Calendar read access working on v128",
-    "notion": "Known shared Python Notes refreshed 25 Oct 02:24 Europe/London on v128; Ready, 1 saved item within bounded recursive coverage",
-    "calendar": "Live Monday and Wednesday agenda replies have visible bullets, separate title/time/full-address rows and no automatic ok prefix; previously clipped Wednesday address is complete",
+    "connectionsCheckedAt": "2026-10-25T08:51:07.673Z",
+    "googleServiceReads": "Gmail, Drive and Calendar read access working on v129",
+    "notion": "Known shared Python Notes refreshed 25 Oct 08:51 Europe/London on v129; Ready, 1 saved item within bounded recursive coverage",
+    "calendar": "Earlier live Monday and Wednesday agenda replies retain separate title/time/full-address rows; current Calendar read access passes on v129",
     "longReply": "Live v128 model reply: 12 semantic bullets, 1250 rendered characters, END_OF_REPLY intact, no initial ok; the prior 8-item summary list also displays as semantic bullets after reload",
-    "telegram": "The single owner-approved query was sent once to @Oron_bot at 25 Oct 00:49 Europe/London on v125. Token and owner pairing rechecked on v128. Current long-format delivery is verified through actual sendReply with owned mocked HTTP; no second live Telegram message sent."
+    "telegram": "The single owner-approved query was sent once to @Oron_bot at 25 Oct 00:49 Europe/London on v125. Token and owner pairing rechecked on v129. Current backend fixtures exercise actual sendReply with owned HTTP; no second live Telegram message sent.",
+    "typography": "Fresh v129 reply: 2 paragraphs, 3 semantic bullets, 16px body/27.2px leading, 14px heading, no em dashes, no overflow. Historical replies retain their original wording."
   },
   "logSha256": {
     "/tmp/oron-final-backend-20261025.log": "f8bf95890632ae8d04f1345d75006dfcf0580c82cedaf969a6f3d7b7559c1562",
@@ -1103,33 +1103,42 @@
     "/tmp/oron-declutter-types-20261025.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "/tmp/oron-declutter-lint-20261025.log": "f62efd465f218561ce5757d84c2edd48082fcbc2e1efbf7c907c37f32758f163",
     "/tmp/oron-declutter-summary-ssr-20261025.log": "a17fa5225dbb051c16947e9547b09f5acf0157726861152dfa904195a60f3606",
-    "/tmp/oron-declutter-build-20261025.json": "62eb356897bd2835e253134799e935ef9e1d5b5f832bd62230e43c457836b0cd"
+    "/tmp/oron-declutter-build-20261025.json": "62eb356897bd2835e253134799e935ef9e1d5b5f832bd62230e43c457836b0cd",
+    "/tmp/oron-type-backend-20261025.log": "0616c2615a7ca3d06e1075f3f879a32845e9c29447067d7df752f9e04ef3583b",
+    "/tmp/oron-type-evaluations-20261025.log": "a62834d2382afaba1cecdc4c0f674f5d68521b72194eadd0b7ff924dfb89b972",
+    "/tmp/oron-type-types-20261025.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "/tmp/oron-type-lint-20261025.log": "f62efd465f218561ce5757d84c2edd48082fcbc2e1efbf7c907c37f32758f163",
+    "/tmp/oron-type-ssr-20261025.log": "eb974b2a63c88e2492b197df51d7c52f97057f07b1f27a6372554cec9603fbde",
+    "/tmp/oron-typography-qa-20261025.json": "6696aa26536e1b22b23657a61f07daf74e947f866f303551d5994cb08c487104",
+    "/tmp/oron-typography-stress-20261025.json": "2a52f30bfeb5631c2875c09f14b7ac04f505983f89a79a03e280f57d3cf8cb56",
+    "/tmp/oron-type-build-20261025.json": "8355c818e74e601e928f740278e0fb9e0cf76e0ab03ba2a6e4259fb93f6f14d4"
   },
   "release": {
-    "publishedAt": "2026-10-25T02:23:29.940931Z",
-    "siteVersion": 128,
-    "sourceCommit": "78705ac7b4408c77a9198df1f5ff365b14d3533f",
-    "sourceTree": "c83cb1c0970c714d6e8fff50613293c6b1ad4a15",
+    "publishedAt": "2026-10-25T08:50:28.001981Z",
+    "siteVersion": 129,
+    "sourceCommit": "d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c",
+    "sourceTree": "9528e5f645339742ef585b5c05ec08e8dad5a43d",
     "projectId": "appgprj_6abb1e9652448191a536aaedd345ff00",
-    "deploymentId": "appgdep_6add680b4d38819185da2dfc6f827ed8",
+    "deploymentId": "appgdep_6addc2bec7688191a3a78bd2ecedf1f7",
     "deploymentStatus": "succeeded",
     "url": "https://oron-assistant-260929.bedelau59.chatgpt.site",
     "ownerPrivate": true,
-    "archiveSha256": "96b52866035b6670304e727f929b19b8de3f3e4bb39fcf79cda020a97204f340",
+    "archiveSha256": "e3bc3853beb5e06ad734e451866e706265bcc2c48149fd73574a4090cd2d027f",
     "originalOverlayStash": "20843051e33e590f48d5a5ffdbaabc62e9ac9855",
     "liveChecks": {
-      "connectionsCheckedAt": "2026-10-25T02:24:10.940Z",
-      "googleServiceReads": "Gmail, Drive and Calendar read access working on v128",
-      "notion": "Known shared Python Notes refreshed 25 Oct 02:24 Europe/London on v128; Ready, 1 saved item within bounded recursive coverage",
-      "calendar": "Live Monday and Wednesday agenda replies have visible bullets, separate title/time/full-address rows and no automatic ok prefix; previously clipped Wednesday address is complete",
+      "connectionsCheckedAt": "2026-10-25T08:51:07.673Z",
+      "googleServiceReads": "Gmail, Drive and Calendar read access working on v129",
+      "notion": "Known shared Python Notes refreshed 25 Oct 08:51 Europe/London on v129; Ready, 1 saved item within bounded recursive coverage",
+      "calendar": "Earlier live Monday and Wednesday agenda replies retain separate title/time/full-address rows; current Calendar read access passes on v129",
       "longReply": "Live v128 model reply: 12 semantic bullets, 1250 rendered characters, END_OF_REPLY intact, no initial ok; the prior 8-item summary list also displays as semantic bullets after reload",
-      "telegram": "The single owner-approved query was sent once to @Oron_bot at 25 Oct 00:49 Europe/London on v125. Token and owner pairing rechecked on v128. Current long-format delivery is verified through actual sendReply with owned mocked HTTP; no second live Telegram message sent."
+      "telegram": "The single owner-approved query was sent once to @Oron_bot at 25 Oct 00:49 Europe/London on v125. Token and owner pairing rechecked on v129. Current backend fixtures exercise actual sendReply with owned HTTP; no second live Telegram message sent.",
+      "typography": "Fresh v129 reply: 2 paragraphs, 3 semantic bullets, 16px body/27.2px leading, 14px heading, no em dashes, no overflow. Historical replies retain their original wording."
     },
     "remaining": "No task execution gates remain. Personal-browser companion installation/pairing remains owner setup if desired.",
     "previousRelease": {
-      "siteVersion": 127,
-      "sourceCommit": "d9b76bd6f5be4ba59a163542188933c6cd0e6035",
-      "deploymentId": "appgdep_6add66b375388191b22307ab8b9531c9"
+      "siteVersion": 128,
+      "sourceCommit": "78705ac7b4408c77a9198df1f5ff365b14d3533f",
+      "deploymentId": "appgdep_6add680b4d38819185da2dfc6f827ed8"
     },
     "formattingQA": {
       "implementationAgents": "Three gpt-6-luna workers; medium/high scoped reasoning",
@@ -1157,6 +1166,45 @@
       "siteVersion": 126,
       "sourceCommit": "06b43ccea6022770f14b843cad0101cf49682fc9",
       "deploymentId": "appgdep_6add477734a48191855d4b284654cce6"
+    },
+    "typographyQA": {
+      "research": "docs/output-typography-2026-10-25.md",
+      "implementationAgents": "Scoped gpt-6-luna research, typography and prompt workers",
+      "qaOwner": "Root Codex",
+      "backend": 1443,
+      "evaluations": 35,
+      "summarySSR": 2,
+      "types": "pass",
+      "lint": {
+        "errors": 0,
+        "warnings": 27
+      },
+      "visualFrameWidths": [
+        780,
+        390
+      ],
+      "body": {
+        "sizePx": 16,
+        "lineHeightPx": 27.2
+      },
+      "headingSizePx": 14,
+      "paragraphGapPx": 12,
+      "itemGapPx": 8,
+      "contrast": {
+        "light": 12.79,
+        "dark": 13.52
+      },
+      "textScaling": {
+        "containerPx": 320,
+        "rootPercent": 200,
+        "font": "system-ui fallback",
+        "bodyPx": 32,
+        "overflow": false
+      },
+      "detectorFindings": 0,
+      "visualProof": "/tmp/oron-typography-qa-20261025.png",
+      "liveProof": "/tmp/oron-typography-live-reply-20261025.png",
+      "noEmDashInstruction": "all Oron-authored output prose; exact source and reviewed-payload punctuation preserved"
     }
   }
 }

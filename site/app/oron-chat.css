@@ -63,20 +63,20 @@
 .chat-message-footer { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; padding: 0; }
 .chat-thread [data-align="end"] .chat-message-footer { justify-content: flex-end; }
 .chat-message-time { display: block; flex: none; margin: 0; color: var(--chat-quiet); font-size: 11px; font-variant-numeric: tabular-nums; }
-.chat-window .reply-card { display: grid; min-width: 0; gap: 12px; }
-.chat-window .reply-summary { max-width: var(--chat-reading-measure); font-size: 16px; line-height: 1.72; }
-.chat-window .reply-summary-list { gap: 7px; padding-inline-start: 1.4em; list-style: disc; }
+.chat-window .reply-card { display: grid; min-width: 0; gap: var(--reply-block-gap); }
+.chat-window .reply-summary { max-width: var(--chat-reading-measure); font-size: var(--reply-body-size); line-height: var(--reply-body-leading); }
+.chat-window .reply-summary-list { gap: var(--reply-item-gap); padding-inline-start: 1.4em; list-style: disc; }
 .chat-window .reply-summary-list--ordered { list-style: decimal; }
 .chat-window .reply-summary-list li { min-width: 0; padding-inline-start: .2em; }
 .chat-window .reply-summary-list li::marker { color: var(--workspace-secondary); }
 .chat-window .reply-summary-list li > span { display: block; white-space: pre-line; overflow-wrap: anywhere; }
-.chat-window .reply-section { display: grid; min-width: 0; max-width: var(--chat-reading-measure); gap: 7px; padding-top: 12px; border-top: 1px solid var(--chat-line); }
-.chat-window .reply-section h4 { color: var(--workspace-secondary); font-size: 12px; font-weight: 650; letter-spacing: .015em; text-transform: none; }
-.chat-window .reply-section ul { display: grid; gap: 8px; min-width: 0; margin: 0; padding-inline-start: 1.35em; list-style: disc; }
-.chat-window .reply-section li { min-width: 0; padding-inline-start: .2em; font-size: 15px; line-height: 1.55; }
+.chat-window .reply-section { display: grid; min-width: 0; max-width: var(--chat-reading-measure); gap: var(--reply-item-gap); padding-top: 12px; border-top: 1px solid var(--chat-line); }
+.chat-window .reply-section h4 { color: var(--workspace-text); font-size: var(--reply-section-heading-size); line-height: var(--reply-section-heading-leading); font-weight: var(--reply-section-heading-weight); letter-spacing: normal; text-transform: none; }
+.chat-window .reply-section ul { display: grid; gap: var(--reply-item-gap); min-width: 0; margin: 0; padding-inline-start: 1.35em; list-style: disc; }
+.chat-window .reply-section li { min-width: 0; padding-inline-start: .2em; font-size: var(--reply-body-size); line-height: var(--reply-body-leading); }
 .chat-window .reply-section li::marker { color: var(--workspace-secondary); font-size: .8em; }
 .chat-window .reply-item-text { display: block; white-space: pre-line; overflow-wrap: anywhere; }
-.chat-window .follow-up { padding-top: 2px; color: var(--workspace-secondary); font-size: 15px; line-height: 1.6; }
+.chat-window .follow-up { padding-top: 2px; color: var(--workspace-secondary); font-size: var(--reply-body-size); line-height: var(--reply-body-leading); }
 
 /* Real citations collect into one quiet source shelf instead of competing with an answer. */
 .agent-source-shelf { display: grid; gap: 6px; max-width: var(--chat-reading-measure); margin: 0; padding-top: 10px; border-top: 1px solid var(--chat-line); }
@@ -177,7 +177,8 @@
   .chat-thread [data-slot="message"] { margin-bottom: 24px; }
   .chat-thread [data-slot="message"][data-turn-group="first"],.chat-thread [data-slot="message"][data-turn-group="middle"] { margin-bottom: -12px; }
   .chat-thread [data-slot="message-avatar"] { width: 28px; height: 28px; }
-  .chat-thread [data-slot="bubble-content"],.chat-window .reply-summary { font-size: 16px; }
+  .chat-thread [data-slot="bubble-content"] { font-size: 16px; }
+  .chat-window .reply-summary { font-size: var(--reply-body-size); }
   .agent-prompt-cards { grid-template-columns: 1fr; margin-top: 18px; }
   .agent-prompt-card__button { min-height: 64px; }
   .composer-wrap { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }

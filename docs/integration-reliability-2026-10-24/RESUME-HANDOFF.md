@@ -1,6 +1,6 @@
 # Current handoff — completed
 
-Canonical checkout: /Users/bedelau/Desktop/Oron. Site v128 source 78705ac7b4408c77a9198df1f5ff365b14d3533f, app tree c83cb1c0970c714d6e8fff50613293c6b1ad4a15, deployment appgdep_6add680b4d38819185da2dfc6f827ed8 succeeded. Do not redeploy the same source.
+Canonical checkout: /Users/bedelau/Desktop/Oron. Site v129 source d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c, app tree 9528e5f645339742ef585b5c05ec08e8dad5a43d, deployment appgdep_6addc2bec7688191a3a78bd2ecedf1f7 succeeded. Do not redeploy the same source.
 
 All finite calendar/integration/combined gates are accepted with explicit proof types. The owner approved one Telegram Monday query; it was sent once and the matching live calendar reply was read. That authorization has been used: no further live Telegram test is pending or required. Fresh Google/shared-Notion/web-calendar checks pass.
 
@@ -12,3 +12,5 @@ Original overlay is preserved in the named Git stash and /var/folders/sz/6kl9vb8
 
 
 Reply readability closeout: visible bullets and separate event rows; automatic ok prefixes removed from routine replies; full validated text survives persistence and Telegram chunking. Explicit summary lists render semantically. Root verified the 12-item live model reply beyond the old 1,000-unit cap, complete address tails, and owned sendReply multi-chunk transport. Additional summary SSR checks pass 2/2. Hard bounds are explicit validation; an oversized agenda asks for a smaller range with no partial event rows. Existing clipped historical messages cannot recover omitted text and require regeneration. See docs/text-formatting-2026-10-25.md.
+
+Typography research and no-em-dash closeout: reviewed current Open WebUI, assistant-ui and AI Elements references. Shared relative reply roles now give 16px body, 14px headings and coherent spacing at the default root size. Desktop/mobile, dark contrast and 200% text with fallback-font narrow-container checks pass. The fresh live reply contains two paragraphs, three bullets and no em dashes. Source facts and historical wording are preserved. Current evidence is in docs/output-typography-2026-10-25.md and RELEASE.json.

@@ -10,7 +10,7 @@ The finite matrix contains 38 calendar, 25 individual integration and 21 combine
 - Evaluations: 35/35 passing
 - Real Chromium owned browser fixture plus local bridges: 46/46 passing
 - TypeScript:clean; full-project ESLint: 0 errors, existing/style warnings retained
-- Exact source build/publication: succeeded, Site v128, source 78705ac7b4408c77a9198df1f5ff365b14d3533f
+- Exact source build/publication: succeeded, Site v129, source d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c
 
 Commands and SHA256 hashes of complete logs are in MATRIX-RESULTS.json. Two fixed-date restaurant fixtures were made deterministic after London crossed midnight; production date semantics were preserved.
 
@@ -30,9 +30,9 @@ The packaged companion matches all eight source files. Its archive SHA256 is 55c
 
 ## Release and live evidence
 
-Site v128 published successfully from 78705ac7b4408c77a9198df1f5ff365b14d3533f, deployment appgdep_6add680b4d38819185da2dfc6f827ed8. Owner-private access is unchanged; app source tree c83cb1c0970c714d6e8fff50613293c6b1ad4a15 matches the outer staged source snapshot. RELEASE.json records the archive hash and preserved original-overlay stash.
+Site v129 published successfully from d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c, deployment appgdep_6addc2bec7688191a3a78bd2ecedf1f7. Owner-private access is unchanged; app source tree 9528e5f645339742ef585b5c05ec08e8dad5a43d matches the outer staged source snapshot. RELEASE.json records the archive hash and preserved original-overlay stash.
 
-Fresh Google service reads work. The known shared Python Notes page refreshed at 02:24 Europe/London. A new Monday owner-web request on v128 displayed the correct day heading, event bullet and source link; screenshot: /tmp/oron-declutter-live-final-20261025.png.
+Fresh Google service reads work on v129. The known shared Python Notes page refreshed at 08:51 Europe/London. Earlier live Monday/Wednesday agenda proof remains valid as historical transport evidence; current Calendar read access passes. The fresh v129 owner-web reply has two paragraphs, three bullets, the new typography and no em dashes; screenshot: /tmp/oron-typography-live-reply-20261025.png.
 
 The formerly pending Telegram smoke is complete: the owner explicitly approved one query to @Oron_bot; it was sent once at 00:49 Europe/London on 25 October and its live agenda reply matched the web result. Screenshot:/tmp/oron-live-telegram-20261025.png. That proof was on v125 before formatting changes; the new Telegram layout/entity offsets are verified by formatter and webhook tests, without sending a second live message.
 
@@ -40,3 +40,5 @@ Three gpt-6-luna workers implemented paragraph preservation, web layout and stru
 
 
 Reply readability closeout: visible bullets and separate event rows; automatic ok prefixes removed from routine replies; full validated text survives persistence and Telegram chunking. Explicit summary lists render semantically. Root verified the 12-item live model reply beyond the old 1,000-unit cap, complete address tails, and owned sendReply multi-chunk transport. Additional summary SSR checks pass 2/2. Hard bounds are explicit validation; an oversized agenda asks for a smaller range with no partial event rows. Existing clipped historical messages cannot recover omitted text and require regeneration. See docs/text-formatting-2026-10-25.md.
+
+Typography research and no-em-dash closeout: reviewed current Open WebUI, assistant-ui and AI Elements references. Shared relative reply roles now give 16px body, 14px headings and coherent spacing at the default root size. Desktop/mobile, dark contrast and 200% text with fallback-font narrow-container checks pass. The fresh live reply contains two paragraphs, three bullets and no em dashes. Source facts and historical wording are preserved. Current evidence is in docs/output-typography-2026-10-25.md and RELEASE.json.

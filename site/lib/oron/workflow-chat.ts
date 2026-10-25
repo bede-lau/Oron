@@ -218,7 +218,7 @@ async function availableCapabilities(owner: string, sources: RecordItem[], selec
   return caps;
 }
 
-const PRODUCT_STATUS: Record<string, string> = { pending: 'Not started', running: 'In progress', succeeded: 'Done', failed: 'Could not complete', blocked: 'Skipped because an earlier step did not complete', awaiting_approval: 'Waiting for your approval', paused_unknown: 'Result unknown — checking, not resending', needs_input: 'Needs one detail', skipped: 'Skipped' };
+const PRODUCT_STATUS: Record<string, string> = { pending: 'Not started', running: 'In progress', succeeded: 'Done', failed: 'Could not complete', blocked: 'Skipped because an earlier step did not complete', awaiting_approval: 'Waiting for your approval', paused_unknown: 'Result unknown, checking, not resending', needs_input: 'Needs one detail', skipped: 'Skipped' };
 
 /** Short plan with progress, honest limitations and only verified completion claims. */
 export function presentRun(run: WorkflowRun): { reply: AssistantReply; completion: { status: 'evidence_ready' | 'approval_required' | 'needs_input' | 'incomplete'; checks: Array<{ id: string; status: 'satisfied' | 'missing'; detail: string }>; limitations: string[] } } {
