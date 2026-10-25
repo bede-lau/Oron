@@ -35,7 +35,7 @@ Logs under the session's `/home/ubuntu/oron-evidence/b0/`, hashes in `sha256.txt
 | --- | --- | --- | --- | --- |
 | B0 | done | fff21d6 (docs), ledger commit follows | pass (fresh counts match the v129 evidence) | baseline + docs + ledger |
 | B1 | done | 8a07dbe | pass: tsc clean, eslint clean on touched files, continuation tests 7/7 + measurement 1/1, focused regression (agent-context, conversation-turns, conversations, forget-races, forget-records) 125/125 | `lib/oron/continuation.ts`, agent reference payload `continuation`, lineage guards, `GET /api/conversations/:id/continuation`. Measurement (synthetic held-out, 60-turn chat): window-only recall 0, window+digest recall 0.80 (12 quoted of 15 facts; cap maxQuotedTurns=12), digest 233 tokens vs 327 for replaying 44 covered turns, build 6.3 ms, extractive. Semantic indexing deferred: not needed to pass the gate |
-| B2a | pending | | | |
+| B2a | done | a8f9596 | pass: tsc clean, eslint clean on touched files, jobs tests 6/6, focused regression (jobs, runtime-workflows, schedule-time) 26/26 | `lib/oron/jobs.ts` (job + job-run records, leased claims, quiet hours, missed policy, uncertain hold + acknowledge), service tick hook, `/api/jobs` routes, `scheduled-job` turn channel. Review fixes: json_patch dropped null fields (switched to json_set), API ignores caller-supplied source, fixture Telegram mock must ignore getUpdates polling |
 | B2b | pending | | | |
 | B3a | pending | | | |
 | B3b | pending | | | |
