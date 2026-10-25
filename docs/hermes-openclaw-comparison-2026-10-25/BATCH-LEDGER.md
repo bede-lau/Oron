@@ -44,3 +44,29 @@ Logs under the session's `/home/ubuntu/oron-evidence/b0/`, hashes in `sha256.txt
 | B6 | done | bcfa090 | pass: tsc clean, eslint clean on touched files, voice-input tests 2/2 (fixture Telegram + fixture transcription adapter, no live Telegram message), focused regression (conversation-turns, agent-context, runtime-workflows) 104/104 | `lib/oron/voice-input.ts`, telegram.ts voice acceptance from the linked chat only, service purge. Review fixes: stranger voice updates are never queued; Telegram rendering drops the final full stop |
 | B7 | done | caeeecb | pass: tsc clean, eslint clean on touched files, generation-failover tests 3/3 incl. real `ask` path with fixture providers | `lib/oron/generation-failover.ts`, agent synthesis hook (disabled by default, request path unchanged), env typing for GENERATION_FALLBACK_*. Review fix: final error status derived from the last failed attempt, not a skipped receipt |
 | B8 | done | 104caec | pass: tsc clean, eslint clean on touched files, browser-observation tests 2/2, browser regression (browser-forms, browser-suggestions, browser-observation) 29/29, companion e2e 1/1 in 46.5 s with ORON_E2E_TIMEOUT_MS=120000 (default 25 s budget is tuned to the owner's Mac) | `browserForms.observe/observations`, `/api/browser/observe` and `/api/browser/observations`; fill-only and owner-reviewed grant boundaries untouched. Fixture-only: no live site visited |
+
+## Final regression (branch tip before the final ledger commit: 2072edfd447ea0763746c23fd0acff24dded3c8d)
+
+Logs under the session's `/home/ubuntu/oron-evidence/final/`, hashes in `sha256.txt`.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Backend | `npm run test:backend` | exit 0, 1485 tests, 1485 pass, 0 fail (B0: 1443; +42 new fixture tests) |
+| Evaluations | `npm run test:evaluations` | exit 0, 35 tests, 35 pass |
+| SSR render | `npx tsx --test tests/reply-summary-render.test.tsx` | exit 0, 2 tests, 2 pass |
+| Types | `npx tsc --noEmit` | exit 0, no output |
+| Lint | `npm run lint` | 0 errors, 27 warnings (unchanged from B0) |
+| Bridges | B0 command (vault-bridge, personal-inbox-bridge, personal-inbox-connection, personal-inbox-keychain) | exit 0, 45 tests, 45 pass |
+| Browser companion e2e | B0 command + `ORON_E2E_TIMEOUT_MS=120000` | exit 0, 1/1 in 46.5 s (B8 made the budget env-configurable; default 25 s unchanged) |
+| Build | `npm run build` | exit 0 (vinext build, client + server) |
+
+Review finding fixed during the final pass: `mcp.remote.read` was registered as a read with `approval:'owner_review'`, which broke the registry invariant that reads carry no approval class (`integration-lanes-activation`). Owner review binds the MCP connection and tool subset in Settings, so the per-call operation is now `approval:'none'` (commit 2072edf).
+
+## Release handoff (Cloud cannot publish the Site)
+
+- Branch `codex/oron-hermes-openclaw-20261025`, pushed to GitHub `bede-lau/Oron`. Tested source = branch tip; `site/` tree hash at that tip: `83d7af512d4071451b92e0ffc61412c5ae257622`.
+- Archive of `HEAD:site` (exact tested app source): `oron-site-2072edfd447e.tar.gz`, sha256 `9b2f29f4b93ff4895d7948fa80918ec604a6cb531b14d851335b0ddb52953143` (kept in the session evidence folder; reproducible with `git archive --format=tar.gz --prefix=oron-site/ HEAD:site`).
+- Live Site today: v129 from Site source commit `d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c` (outer tree `9528e5f6...`). Nothing was deployed from this run.
+- Owner steps in `~/Desktop/Oron` (the only checkout with the Sites source remote): `git fetch origin && git checkout codex/oron-hermes-openclaw-20261025` (or merge into main), then inside `site/`: `git status` clean, `git add -A && git commit -m "Hermes/OpenClaw capability batches B1-B8"`, `git push origin HEAD`, publish that exact source commit through the Sites flow, then push the outer repository. Verify the published version's source commit matches and that `git rev-parse HEAD:site` in the outer repo equals `83d7af51...`.
+- Rollback: republish Site source commit `d7fc32bb...` (v129) and reset the outer repo to `926bdb1657f9975c91d06ab1bb2319ed03b66abf`.
+- New optional environment settings (all off by default, nothing required for the existing behaviour): `OPENAI_TRANSCRIBE_MODEL`, `GENERATION_FALLBACK_API_KEY`, `GENERATION_FALLBACK_BASE_URL`, `GENERATION_FALLBACK_MODEL`, `GENERATION_FALLBACK_USD_PER_MILLION_OUTPUT`. Owner opt-ins live in Settings data: `skillImprovementEnabled`, `generationFailover.enabled` + `fallbackDataRoutes`.
