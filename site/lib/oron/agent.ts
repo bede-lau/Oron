@@ -6,6 +6,7 @@ import {HttpError} from './auth';
 import {buildKnowledgeContext,CHAT_CONTEXT_LIMITS,rankKnowledgeRecords,scopeKnowledgeContext,provenanceIds,isSourceEligible} from './knowledge';
 import {planRoute} from './router';
 import {continuationForTurn,continuationReference} from './continuation';
+import {failoverSettings,generateWithFailover,GenerationFailoverError} from './generation-failover';
 import {learningStore} from './learning';
 import {saveWikiProposals} from './wiki';
 import {boundModelInput} from './task-budget';
@@ -1068,7 +1069,15 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  reportStage(options.onStage,enteredStages,'synthesize');
  const synthesisStart=performance.now();
  let response:Response;
- try{response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${runtime().OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(route.timeoutMs)});}catch{latency.add('synthesis',performance.now()-synthesisStart);await recordFailure('private_synthesis_timeout_or_network_failure');throw new HttpError(504,'Oron took too long to answer. Please try again.');}
+ const failover=await failoverSettings(owner);
+ try{
+  if(failover.enabled){
+   // Opt-in failover: personal context travels only to providers the owner allowed for the private route.
+   const dataRoute=(context.length||memoryContext.length||wikiContext.length||history.length||previousSessions.length||gmailSearch.documents.length)?'private':'public';
+   const generated=await generateWithFailover({owner,body,dataRoute,deadlineMs:route.timeoutMs,costBudgetUsd:route.estimatedMaxCostUsd,maxOutputTokens:route.maxOutputTokens,idempotencyKey:options.turn?`${options.turn.conversationId}:${String((options.turn as unknown as Data).requestId??(options.turn as unknown as Data).fence??'turn')}`:crypto.randomUUID()});
+   response=generated.response;if(generated.failedOver)route.reason+=`; failover_${generated.provider.id}`;
+  }else response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${runtime().OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(route.timeoutMs)});
+ }catch(error){latency.add('synthesis',performance.now()-synthesisStart);await recordFailure('private_synthesis_timeout_or_network_failure');if(error instanceof GenerationFailoverError)throw new HttpError(error.status,error.message);throw new HttpError(504,'Oron took too long to answer. Please try again.');}
  let result:Data;
  try{result=await response.json() as Data;}catch{latency.add('synthesis',performance.now()-synthesisStart);await recordFailure('private_synthesis_invalid_response');throw new HttpError(502,'The model returned an unreadable response. Please try again.');}
  latency.add('synthesis',performance.now()-synthesisStart);
