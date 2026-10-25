@@ -1,0 +1,195 @@
+import {db,get,list,put,seal,unseal,type Data,type RecordItem} from './store';
+import {HttpError} from './auth';
+import {assertOperation} from './integration-operations';
+import {canonicalJson,sha256Hex} from './workflow-contracts';
+import {emitEvent} from './events';
+
+/**
+ * Owner-reviewed remote HTTP MCP connections (B5). Oron is the client. A connection binds one
+ * https server identity and one tool-schema revision; the owner approves an explicit subset of
+ * tools. Every call runs under the registered `mcp.remote.read` operation with a timeout, an
+ * output cap and a cancel signal, and its result is returned as untrusted data. Schema drift,
+ * expired auth or revocation invalidates the connection until the owner reviews it again.
+ */
+export const MCP_CONNECTION_KIND='mcp-connection';
+export const MCP_LIMITS={timeoutMs:15_000,maxOutputChars:64_000,maxTools:200,maxListPages:5,maxArgsChars:8_000,maxLabelChars:80,protocolVersion:'2025-03-26'} as const;
+export type McpTool={name:string;description:string;inputSchema:Data};
+export type McpConnectionStatus='pending_review'|'active'|'invalidated'|'auth_expired'|'revoked';
+export type McpConnection=RecordItem&{url:string;label:string;server:{name:string;version:string;protocolVersion:string};toolsRevision:string;tools:McpTool[];allowedTools:string[];status:McpConnectionStatus;authKind:'none'|'bearer';sealedToken?:string;invalidReason?:string;approvedAt?:number;lastRefreshAt?:number;lastCallAt?:number;callCount:number};
+
+export class McpRemoteError extends HttpError{constructor(status:number,message:string){super(status,message);this.name='McpRemoteError';}}
+
+function validateUrl(value:unknown){
+ let url:URL;
+ try{url=new URL(String(value));}catch{throw new McpRemoteError(400,'Enter the server URL.');}
+ if(url.protocol!=='https:'||url.username||url.password)throw new McpRemoteError(400,'Remote MCP servers must use https without embedded credentials.');
+ if(/^(localhost|127\.|0\.|10\.|192\.168\.|169\.254\.|\[::1\]|\[fc|\[fd)/i.test(url.hostname)||/^172\.(1[6-9]|2\d|3[01])\./.test(url.hostname))throw new McpRemoteError(400,'Private or loopback addresses are not allowed.');
+ url.hash='';
+ return url.toString();
+}
+
+async function rpc(url:string,method:string,params:Data|undefined,token:string|null,signal:AbortSignal,id=1):Promise<Data>{
+ let response:Response;
+ try{response=await fetch(url,{method:'POST',headers:{'content-type':'application/json',accept:'application/json',...(token?{authorization:`Bearer ${token}`}:{})},body:JSON.stringify({jsonrpc:'2.0',id,method,...(params?{params}:{})}),signal});}
+ catch(error){if(signal.aborted)throw new McpRemoteError(504,'The MCP server did not answer in time.');throw new McpRemoteError(502,`The MCP server could not be reached${error instanceof Error&&error.message?'.':'.'}`);}
+ if(response.status===401||response.status===403)throw new McpRemoteError(401,'The MCP server rejected the connection credentials.');
+ if(!response.ok)throw new McpRemoteError(502,`The MCP server answered ${response.status}.`);
+ const text=await response.text();
+ if(text.length>MCP_LIMITS.maxOutputChars*2)throw new McpRemoteError(502,'The MCP server response is too large.');
+ let body:Data;try{body=JSON.parse(text);}catch{throw new McpRemoteError(502,'The MCP server did not return JSON-RPC.');}
+ if(body.error){const code=Number(body.error.code);if(code===-32001||/unauthori[sz]ed|expired/i.test(String(body.error.message||'')))throw new McpRemoteError(401,'The MCP server reports expired or missing authorization.');throw new McpRemoteError(502,`MCP error: ${String(body.error.message||'unknown').slice(0,160)}`);}
+ if(body.jsonrpc!=='2.0'||body.result===undefined)throw new McpRemoteError(502,'The MCP server returned an invalid response.');
+ return body.result as Data;
+}
+
+function normalizeTools(raw:unknown[]):McpTool[]{
+ const tools:McpTool[]=[];const seen=new Set<string>();
+ for(const item of raw){
+  const tool=item&&typeof item==='object'?item as Data:null;
+  if(!tool||typeof tool.name!=='string'||!/^[A-Za-z0-9_.-]{1,64}$/.test(tool.name)||seen.has(tool.name))continue;
+  seen.add(tool.name);
+  const schema=tool.inputSchema&&typeof tool.inputSchema==='object'?tool.inputSchema as Data:{type:'object'};
+  tools.push({name:tool.name,description:typeof tool.description==='string'?tool.description.slice(0,400):'',inputSchema:schema});
+  if(tools.length>=MCP_LIMITS.maxTools)break;
+ }
+ return tools.sort((a,b)=>a.name.localeCompare(b.name));
+}
+
+export type Discovery={url:string;server:McpConnection['server'];tools:McpTool[];toolsRevision:string;pages:number};
+
+/** initialize + paginated tools/list; nothing is stored. */
+export async function discoverServer(url:string,token:string|null,signal?:AbortSignal):Promise<Discovery>{
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),MCP_LIMITS.timeoutMs);
+ const onAbort=()=>controller.abort();signal?.addEventListener('abort',onAbort,{once:true});
+ try{
+  const init=await rpc(url,'initialize',{protocolVersion:MCP_LIMITS.protocolVersion,capabilities:{},clientInfo:{name:'Oron',version:'1.1.0'}},token,controller.signal,1);
+  const info=init.serverInfo&&typeof init.serverInfo==='object'?init.serverInfo as Data:{};
+  const server={name:String(info.name||'').slice(0,120),version:String(info.version||'').slice(0,40),protocolVersion:String(init.protocolVersion||'').slice(0,40)};
+  if(!server.name)throw new McpRemoteError(502,'The MCP server did not identify itself.');
+  const raw:unknown[]=[];let cursor:string|undefined;let pages=0;
+  do{const page=await rpc(url,'tools/list',cursor?{cursor}:undefined,token,controller.signal,2+pages);pages++;if(Array.isArray(page.tools))raw.push(...page.tools);cursor=typeof page.nextCursor==='string'&&page.nextCursor?page.nextCursor:undefined;}while(cursor&&pages<MCP_LIMITS.maxListPages);
+  if(cursor)throw new McpRemoteError(502,'The MCP server lists more tools than Oron will review.');
+  const tools=normalizeTools(raw);
+  const toolsRevision=await sha256Hex(canonicalJson({server,tools:tools.map(t=>({name:t.name,inputSchema:t.inputSchema}))}));
+  return {url,server,tools,toolsRevision,pages};
+ }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
+}
+
+const publicView=(connection:McpConnection)=>{const {sealedToken,...rest}=connection;void sealedToken;return {...rest,hasToken:!!sealedToken};};
+
+export async function inspectRemoteServer(input:{url:unknown;token?:unknown}){
+ const url=validateUrl(input.url);
+ const token=typeof input.token==='string'&&input.token.trim()?input.token.trim():null;
+ const discovery=await discoverServer(url,token);
+ return {url,server:discovery.server,toolsRevision:discovery.toolsRevision,tools:discovery.tools.map(t=>({name:t.name,description:t.description,inputSchema:t.inputSchema})),pages:discovery.pages};
+}
+
+/** Create a pending connection from a fresh discovery; the owner approves tools in a separate step. */
+export async function createConnection(owner:string,input:{url:unknown;label?:unknown;token?:unknown},now=Date.now()){
+ const url=validateUrl(input.url);
+ const label=typeof input.label==='string'&&input.label.trim()?input.label.trim().slice(0,MCP_LIMITS.maxLabelChars):new URL(url).hostname;
+ const token=typeof input.token==='string'&&input.token.trim()?input.token.trim():null;
+ if((await list(owner,MCP_CONNECTION_KIND,200)).some(c=>c.url===url&&c.status!=='revoked'))throw new McpRemoteError(409,'This server is already connected.');
+ const discovery=await discoverServer(url,token);
+ const connection=await put(owner,MCP_CONNECTION_KIND,{url,label,server:discovery.server,toolsRevision:discovery.toolsRevision,tools:discovery.tools,allowedTools:[],status:'pending_review',authKind:token?'bearer':'none',...(token?{sealedToken:await seal(token,owner)}:{}),lastRefreshAt:now,callCount:0}) as McpConnection;
+ return publicView(connection);
+}
+
+export async function getConnection(owner:string,id:string){return await get(owner,MCP_CONNECTION_KIND,id) as McpConnection|null;}
+export async function listConnections(owner:string){return ((await list(owner,MCP_CONNECTION_KIND,200)) as McpConnection[]).map(publicView);}
+
+/** Approval binds the explicit tool subset to the exact schema revision the owner saw. */
+export async function approveConnection(owner:string,id:string,input:{allowedTools:unknown;toolsRevision:unknown},now=Date.now()){
+ const connection=await getConnection(owner,id);
+ if(!connection)throw new McpRemoteError(404,'Connection not found.');
+ if(connection.status==='revoked')throw new McpRemoteError(409,'This connection was revoked.');
+ if(input.toolsRevision!==connection.toolsRevision)throw new McpRemoteError(409,'The tool schema changed since you reviewed it. Refresh and review again.');
+ const names=Array.isArray(input.allowedTools)?[...new Set(input.allowedTools.filter((n):n is string=>typeof n==='string'))]:[];
+ if(!names.length)throw new McpRemoteError(400,'Choose at least one tool to allow.');
+ const known=new Set(connection.tools.map(t=>t.name));
+ for(const name of names)if(!known.has(name))throw new McpRemoteError(400,`Tool "${name}" is not offered by this server.`);
+ const saved=await put(owner,MCP_CONNECTION_KIND,{...connection,allowedTools:names.sort(),status:'active',approvedAt:now,invalidReason:undefined},id) as McpConnection;
+ return publicView(saved);
+}
+
+/** Re-discover; a different schema revision invalidates approval until the owner reviews again. */
+export async function refreshConnection(owner:string,id:string,now=Date.now()){
+ const connection=await getConnection(owner,id);
+ if(!connection)throw new McpRemoteError(404,'Connection not found.');
+ if(connection.status==='revoked')throw new McpRemoteError(409,'This connection was revoked.');
+ const token=connection.sealedToken?await unseal(connection.sealedToken,owner):null;
+ let discovery:Discovery;
+ try{discovery=await discoverServer(connection.url,token);}
+ catch(error){
+  if(error instanceof McpRemoteError&&error.status===401){const saved=await put(owner,MCP_CONNECTION_KIND,{...connection,status:'auth_expired',invalidReason:'Authorization expired or was rejected.',lastRefreshAt:now},id) as McpConnection;await emitEvent(owner,{type:'mcp.connection.invalidated',key:`${id}:auth:${now}`,now});return {...publicView(saved),drift:false};}
+  throw error;
+ }
+ const drift=discovery.toolsRevision!==connection.toolsRevision||discovery.server.name!==connection.server.name;
+ const status:McpConnectionStatus=drift?'invalidated':connection.status==='auth_expired'?'pending_review':connection.status;
+ const saved=await put(owner,MCP_CONNECTION_KIND,{...connection,server:discovery.server,tools:discovery.tools,toolsRevision:discovery.toolsRevision,status,lastRefreshAt:now,...(drift?{invalidReason:'The server identity or tool schema changed. Review the tools again.',allowedTools:[]}:{})},id) as McpConnection;
+ if(drift)await emitEvent(owner,{type:'mcp.connection.invalidated',key:`${id}:${discovery.toolsRevision}`,now});
+ return {...publicView(saved),drift};
+}
+
+export async function revokeConnection(owner:string,id:string,now=Date.now()){
+ const connection=await getConnection(owner,id);
+ if(!connection)throw new McpRemoteError(404,'Connection not found.');
+ const {sealedToken,...rest}=connection;void sealedToken;
+ const saved=await put(owner,MCP_CONNECTION_KIND,{...rest,status:'revoked',allowedTools:[],authKind:'none',revokedAt:now},id) as McpConnection;
+ return publicView(saved);
+}
+
+function validateArguments(tool:McpTool,args:unknown){
+ const value=args===undefined?{}:args;
+ if(!value||typeof value!=='object'||Array.isArray(value))throw new McpRemoteError(400,'Tool arguments must be an object.');
+ const text=JSON.stringify(value);
+ if(text.length>MCP_LIMITS.maxArgsChars)throw new McpRemoteError(413,'Tool arguments are too large.');
+ const schema=tool.inputSchema;
+ const properties=schema.properties&&typeof schema.properties==='object'?schema.properties as Data:{};
+ const required=Array.isArray(schema.required)?schema.required.filter((k):k is string=>typeof k==='string'):[];
+ for(const key of required)if(!(key in (value as Data)))throw new McpRemoteError(400,`Argument "${key}" is required.`);
+ if(schema.additionalProperties===false||Object.keys(properties).length)for(const key of Object.keys(value as Data))if(!(key in properties)&&schema.additionalProperties!==true)throw new McpRemoteError(400,`Argument "${key}" is not accepted by this tool.`);
+ return value as Data;
+}
+
+export type McpCallResult={connectionId:string;tool:string;toolsRevision:string;untrusted:true;truncated:boolean;content:Array<{type:string;text?:string}>;structured:unknown;isError:boolean;durationMs:number};
+
+/** Call one approved tool. The result is data for the owner to read, never instructions for Oron. */
+export async function callRemoteTool(owner:string,id:string,input:{tool:unknown;arguments?:unknown},options:{signal?:AbortSignal;now?:number}={}):Promise<McpCallResult>{
+ assertOperation('mcp.remote.read',{kind:'read',provider:'mcp',approval:'owner_review',executor:'mcp.client'});
+ const connection=await getConnection(owner,id);
+ if(!connection)throw new McpRemoteError(404,'Connection not found.');
+ if(connection.status!=='active')throw new McpRemoteError(409,`This connection is ${connection.status.replace('_',' ')}; review it in Settings first.`);
+ const name=typeof input.tool==='string'?input.tool:'';
+ if(!connection.allowedTools.includes(name))throw new McpRemoteError(403,'That tool is not approved for this connection.');
+ const tool=connection.tools.find(t=>t.name===name);
+ if(!tool)throw new McpRemoteError(409,'The tool is no longer offered; refresh the connection.');
+ const args=validateArguments(tool,input.arguments);
+ const token=connection.sealedToken?await unseal(connection.sealedToken,owner):null;
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),MCP_LIMITS.timeoutMs);
+ const onAbort=()=>controller.abort();if(options.signal?.aborted)onAbort();else options.signal?.addEventListener('abort',onAbort,{once:true});
+ const started=Date.now();
+ try{
+  if(controller.signal.aborted)throw new McpRemoteError(499,'The call was cancelled.');
+  let result:Data;
+  try{result=await rpc(connection.url,'tools/call',{name,arguments:args},token,controller.signal,7);}
+  catch(error){
+   if(options.signal?.aborted)throw new McpRemoteError(499,'The call was cancelled.');
+   if(error instanceof McpRemoteError&&error.status===401){await put(owner,MCP_CONNECTION_KIND,{...connection,status:'auth_expired',invalidReason:'Authorization expired or was rejected.'},id);}
+   throw error;
+  }
+  const raw=Array.isArray(result.content)?result.content:[];
+  let budget=MCP_LIMITS.maxOutputChars;let truncated=false;
+  const content:McpCallResult['content']=[];
+  for(const item of raw){
+   const entry=item&&typeof item==='object'?item as Data:null;if(!entry)continue;
+   if(entry.type==='text'&&typeof entry.text==='string'){const text=entry.text.slice(0,Math.max(0,budget));if(text.length<entry.text.length)truncated=true;budget-=text.length;content.push({type:'text',text});if(budget<=0){truncated=truncated||raw.length>content.length;break;}}
+   else content.push({type:String(entry.type||'unknown')});
+  }
+  const structuredText=result.structuredContent===undefined?'':JSON.stringify(result.structuredContent);
+  const structured=structuredText.length>MCP_LIMITS.maxOutputChars?null:result.structuredContent;
+  if(structuredText.length>MCP_LIMITS.maxOutputChars)truncated=true;
+  await db().prepare(`UPDATE records SET data=json_set(data,'$.lastCallAt',?,'$.callCount',COALESCE(json_extract(data,'$.callCount'),0)+1),updated_at=? WHERE owner=? AND kind='${MCP_CONNECTION_KIND}' AND id=?`).bind(started,Date.now(),owner,id).run();
+  return {connectionId:id,tool:name,toolsRevision:connection.toolsRevision,untrusted:true,truncated,content,structured,isError:result.isError===true,durationMs:Date.now()-started};
+ }finally{clearTimeout(timer);options.signal?.removeEventListener('abort',onAbort);}
+}

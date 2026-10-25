@@ -27,6 +27,7 @@ import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/servic
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {specialistProfilesData} from '@/lib/oron/specialists';
+import {inspectRemoteServer,createConnection,listConnections,getConnection,approveConnection,refreshConnection,revokeConnection,callRemoteTool} from '@/lib/oron/mcp-remote';
 import {inspectPackage,importPackage,exportPackage,diffPackage,setSkillEnabled} from '@/lib/oron/skill-packages';
 import {recordSkillTrace,listTraces,proposeImprovement,verifyProposalBinding,rejectProposal,archiveProposal,restoreProposal} from '@/lib/oron/skill-improvement';
 import {listDeadLetters,dismissDeadLetter} from '@/lib/oron/events';
@@ -290,6 +291,19 @@ async function handle(request:Request){
    return json({error:new TurnUncertainError().message,status:'unknown'},409);
   }
   if(path[0]==='specialists'&&method==='GET'&&!path[1])return json({profiles:specialistProfilesData()});
+  if(path[0]==='mcp-connections'){
+   if(method==='GET'&&!path[1])return json({connections:await listConnections(owner)});
+   if(method==='POST'&&path[1]==='inspect'&&!path[2])return json(await inspectRemoteServer(await jsonBody(request)));
+   if(method==='POST'&&!path[1])return json(await createConnection(owner,await jsonBody(request)),201);
+   if(!path[1]||path[1].length>200)throw new HttpError(404,'Connection not found.');
+   const id=decodeURIComponent(path[1]);
+   if(method==='GET'&&!path[2]){const connection=await getConnection(owner,id);if(!connection)throw new HttpError(404,'Connection not found.');const {sealedToken,...rest}=connection;void sealedToken;return json({...rest,hasToken:!!sealedToken});}
+   if(method==='POST'&&path[2]==='approve'&&!path[3])return json(await approveConnection(owner,id,await jsonBody(request)));
+   if(method==='POST'&&path[2]==='refresh'&&!path[3])return json(await refreshConnection(owner,id));
+   if(method==='POST'&&path[2]==='revoke'&&!path[3])return json(await revokeConnection(owner,id));
+   if(method==='POST'&&path[2]==='call'&&!path[3])return json(await callRemoteTool(owner,id,await jsonBody(request),{signal:request.signal}));
+   throw new HttpError(404,'Connection not found.');
+  }
   if(path[0]==='health'){
    if(method==='GET'&&!path[1])return json(await healthView(owner));
    if(method==='GET'&&path[1]==='events'&&!path[2])return json({deadLetters:(await listDeadLetters(owner,50)).map(redactEvent)});
