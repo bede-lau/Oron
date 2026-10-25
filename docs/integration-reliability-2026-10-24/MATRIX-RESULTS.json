@@ -19,7 +19,7 @@
     "1": "complete — calendar rules/activation/continuation fixtures",
     "2": "complete — integration activation/provider contracts",
     "3": "complete — finite fixture acceptance with explicit proof types",
-    "4": "Source build/push and private publication complete; Google/Notion/original-calendar live reads pass. Fresh Telegram transport query awaits owner approval/execution."
+    "4": "complete — exact-source build/private publication, matching snapshot, fresh Google/Notion/web calendar reads and explicitly authorized Telegram live transport smoke"
   },
   "scenarios": {
     "CAL": [
@@ -1035,14 +1035,14 @@
   "acceptanceStandard": "Finite representative matrix. Identical guarded contracts may compose across named tests with the joined C21 entrypoint. Proof type distinguishes component/contract evidence from one joined fixture. This is not a guarantee for arbitrary future requests or hostile websites.",
   "verification": {
     "backend": {
-      "pass": 1420,
+      "pass": 1430,
       "fail": 0,
-      "log": "/tmp/oron-final-backend-20261025.log"
+      "log": "/tmp/oron-text-backend-20261025.log"
     },
     "evaluations": {
       "pass": 35,
       "fail": 0,
-      "log": "/tmp/oron-final-evaluations-20261025.log"
+      "log": "/tmp/oron-text-evaluations-20261025.log"
     },
     "browserAndBridges": {
       "pass": 46,
@@ -1056,28 +1056,28 @@
       "log": "/tmp/oron-final-real-form-20261024.log"
     },
     "types": {
-      "log": "/tmp/oron-final-types-20261025.log",
-      "status": "pass"
+      "status": "pass",
+      "log": "/tmp/oron-text-types-20261025.log"
     },
     "lint": {
-      "log": "/tmp/oron-final-full-lint-20261025.log",
       "status": "pass",
       "errors": 0,
-      "warnings": 27
+      "warnings": 27,
+      "log": "/tmp/oron-text-lint-20261025.log"
     },
     "build": {
       "status": "pass",
-      "proof": "/tmp/oron-final-build-20261025.json",
-      "sourceCommit": "bc54a148fb7086f84e59f60bf478df888963516f",
-      "archiveSha256": "f55b3e16388370d649c58ef66482ae06795e491d9f184af5f463b6b63c1a2c95"
+      "proof": "/tmp/oron-text-build-20261025.json",
+      "sourceCommit": "06b43ccea6022770f14b843cad0101cf49682fc9",
+      "archiveSha256": "f32c12a1d32a9a52cf29d8c5cf301bfb264a83f9e767c6d2ee4c1676ab5d78a5"
     }
   },
   "liveVerification": {
-    "connectionsCheckedAt": "2026-10-24T23:38:56.071Z",
-    "googleServiceReads": "Gmail, Drive and Calendar confirmed working",
-    "notion": "Known deliberately shared Python Notes refreshed 25 Oct 00:39 London; Ready,1 saved item within bounded recursive coverage",
-    "calendar": "Original Monday wording returned live Monday26 Oct agenda in the same owner web conversation at00:40 London; no provider mutation",
-    "telegram": "Bot token linked and webhook confirmed; fresh owner query awaiting explicit approval per saved handoff"
+    "connectionsCheckedAt": "2026-10-25T00:05:18.789Z",
+    "googleServiceReads": "Gmail, Drive and Calendar working on v126",
+    "notion": "Known shared Python Notes refreshed 25 Oct 01:06 Europe/London; Ready,1 saved item within bounded coverage",
+    "calendar": "New owner-web Monday request on v126 returned a day heading and event bullet with verified source",
+    "telegram": "Owner explicitly authorized one query to @Oron_bot; sent once at25 Oct00:49 Europe/London and read the matching live Monday agenda reply on v125. New renderer layout verified in local tests; no second live Telegram message sent."
   },
   "logSha256": {
     "/tmp/oron-final-backend-20261025.log": "f8bf95890632ae8d04f1345d75006dfcf0580c82cedaf969a6f3d7b7559c1562",
@@ -1085,28 +1085,56 @@
     "/tmp/oron-final-full-lint-20261025.log": "bcebfb93db4d4fb66ce12d6a52792c763f4c6970fe8d70ccf2dfc224f0bcedcf",
     "/tmp/oron-final-types-20261025.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "/tmp/oron-final-browser-bridges-20261025.log": "65b0503eaf1af1dfd981413dea3fe35b4458c6b97dc1b115c5ddc3e0030b39cc",
-    "/tmp/oron-final-build-20261025.json": "b0adbac62f2cb55b859a2af1c06ae43abe42d1efd50cfd7a01497ce48ae1a993"
+    "/tmp/oron-final-build-20261025.json": "b0adbac62f2cb55b859a2af1c06ae43abe42d1efd50cfd7a01497ce48ae1a993",
+    "/tmp/oron-text-backend-20261025.log": "764347c323ca2368fb37f5b5e96b2b7deb667a8da6c7ca24a664b41f1bc7af2c",
+    "/tmp/oron-text-evaluations-20261025.log": "37c8f5e24f3748ad424ccb65c93ea215a57af840a9e500f83eb6913bdaef7a4d",
+    "/tmp/oron-text-types-20261025.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "/tmp/oron-text-lint-20261025.log": "f62efd465f218561ce5757d84c2edd48082fcbc2e1efbf7c907c37f32758f163",
+    "/tmp/oron-text-build-20261025.json": "a484c489ddd73c4e3544eb99c7661f9b02d1631f992fe2b876fd6ff0e1153794"
   },
   "release": {
-    "publishedAt": "2026-10-24T23:37:41.989144Z",
-    "siteVersion": 125,
-    "sourceCommit": "bc54a148fb7086f84e59f60bf478df888963516f",
-    "outerImplementationCommit": "b283cabfefcd2d15d55cbd25e5a0990b0c882e7d",
-    "sourceTree": "04a5287958685d880983ef2e1716487310760f62",
+    "publishedAt": "2026-10-25T00:04:37.256913Z",
+    "siteVersion": 126,
+    "sourceCommit": "06b43ccea6022770f14b843cad0101cf49682fc9",
+    "sourceTree": "75cd190131354f56f1557587669eabca787cdcc8",
     "projectId": "appgprj_6abb1e9652448191a536aaedd345ff00",
-    "deploymentId": "appgdep_6add4130336c8191af135b3744e907bd",
+    "deploymentId": "appgdep_6add477734a48191855d4b284654cce6",
     "deploymentStatus": "succeeded",
     "url": "https://oron-assistant-260929.bedelau59.chatgpt.site",
     "ownerPrivate": true,
-    "archiveSha256": "f55b3e16388370d649c58ef66482ae06795e491d9f184af5f463b6b63c1a2c95",
+    "archiveSha256": "f32c12a1d32a9a52cf29d8c5cf301bfb264a83f9e767c6d2ee4c1676ab5d78a5",
     "originalOverlayStash": "20843051e33e590f48d5a5ffdbaabc62e9ac9855",
     "liveChecks": {
-      "connectionsCheckedAt": "2026-10-24T23:38:56.071Z",
-      "googleServiceReads": "Gmail, Drive and Calendar confirmed working",
-      "notion": "Known deliberately shared Python Notes refreshed 25 Oct 00:39 London; Ready,1 saved item within bounded recursive coverage",
-      "calendar": "Original Monday wording returned live Monday26 Oct agenda in the same owner web conversation at00:40 London; no provider mutation",
-      "telegram": "Bot token linked and webhook confirmed; fresh owner query awaiting explicit approval per saved handoff"
+      "connectionsCheckedAt": "2026-10-25T00:05:18.789Z",
+      "googleServiceReads": "Gmail, Drive and Calendar working on v126",
+      "notion": "Known shared Python Notes refreshed 25 Oct 01:06 Europe/London; Ready,1 saved item within bounded coverage",
+      "calendar": "New owner-web Monday request on v126 returned a day heading and event bullet with verified source",
+      "telegram": "Owner explicitly authorized one query to @Oron_bot; sent once at25 Oct00:49 Europe/London and read the matching live Monday agenda reply on v125. New renderer layout verified in local tests; no second live Telegram message sent."
     },
-    "remaining": "Only fresh Telegram transport smoke requires owner authorization/execution; browser companion needs owner installation/pairing in desired personal browser"
+    "remaining": "No task execution gates remain. Personal-browser companion installation/pairing remains owner setup if desired.",
+    "previousRelease": {
+      "siteVersion": 125,
+      "sourceCommit": "bc54a148fb7086f84e59f60bf478df888963516f",
+      "deploymentId": "appgdep_6add4130336c8191af135b3744e907bd"
+    },
+    "formattingQA": {
+      "implementationAgents": "Three gpt-6-luna workers, medium reasoning",
+      "qaOwner": "Root Codex",
+      "backend": 1430,
+      "evaluations": 35,
+      "types": "pass",
+      "lint": {
+        "errors": 0,
+        "warnings": 27
+      },
+      "visualWidths": [
+        780,
+        390
+      ],
+      "visualProof": "/tmp/oron-text-formatting-qa-20261025.png",
+      "liveProof": "/tmp/oron-text-live-20261025.png",
+      "telegramProof": "/tmp/oron-live-telegram-20261025.png"
+    },
+    "integrationBaselineCommit": "b283cabfefcd2d15d55cbd25e5a0990b0c882e7d"
   }
 }

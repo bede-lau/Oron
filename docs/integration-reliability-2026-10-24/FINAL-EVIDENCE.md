@@ -6,11 +6,11 @@ The finite matrix contains 38 calendar, 25 individual integration and 21 combine
 
 ## Final local gates
 
-- Backend: 1420/1420 passing
+- Backend: 1430/1430 passing
 - Evaluations: 35/35 passing
 - Real Chromium owned browser fixture plus local bridges: 46/46 passing
 - TypeScript:clean; full-project ESLint: 0 errors, existing/style warnings retained
-- Exact source build/publication: succeeded, Site v125, source bc54a148fb7086f84e59f60bf478df888963516f
+- Exact source build/publication: succeeded, Site v126, source 06b43ccea6022770f14b843cad0101cf49682fc9
 
 Commands and SHA256 hashes of complete logs are in MATRIX-RESULTS.json. Two fixed-date restaurant fixtures were made deterministic after London crossed midnight; production date semantics were preserved.
 
@@ -30,8 +30,10 @@ The packaged companion matches all eight source files. Its archive SHA256 is 55c
 
 ## Release and live evidence
 
-Site v125 published successfully from source bc54a148fb7086f84e59f60bf478df888963516f; deployment appgdep_6add4130336c8191af135b3744e907bd. Owner-only access is unchanged. The outer source snapshot has matching tree 04a5287958685d880983ef2e1716487310760f62. The build archive SHA256 and preserved original-overlay stash are recorded in RELEASE.json.
+Site v126 published successfully from 06b43ccea6022770f14b843cad0101cf49682fc9, deployment appgdep_6add477734a48191855d4b284654cce6. Owner-private access is unchanged; app source tree 75cd190131354f56f1557587669eabca787cdcc8 matches the outer staged source snapshot. RELEASE.json records the archive hash and preserved original-overlay stash.
 
-Post-publish Gmail, Drive and Calendar reads work. The known shared Python Notes page freshly imported one saved item (bounded coverage) at00:39 London. The original Monday request in the same owner web conversation returned the live Monday26 October agenda at00:40; screenshot:/tmp/oron-live-calendar-20261025.png. No remote provider write was performed by these checks.
+Fresh Google service reads work. The known shared Python Notes page refreshed at 01:06 Europe/London. A new Monday owner-web request on v126 displayed the correct day heading, event bullet and source link; screenshot: /tmp/oron-text-live-20261025.png.
 
-The sole remaining live transport check is the fresh Telegram Monday query. Approval was requested because the saved handoff excludes outbound live messages; no permission is inferred from elapsed time. Existing bot pairing/webhook is confirmed and the complete owned Telegram entry/callback transport fixture passes. The personal-browser companion requires owner installation/pairing; only ephemeral test-browser pairing is claimed.
+The formerly pending Telegram smoke is complete: the owner explicitly approved one query to @Oron_bot; it was sent once at 00:49 Europe/London on 25 October and its live agenda reply matched the web result. Screenshot:/tmp/oron-live-telegram-20261025.png. That proof was on v125 before formatting changes; the new Telegram layout/entity offsets are verified by formatter and webhook tests, without sending a second live message.
+
+Three gpt-6-luna workers implemented paragraph preservation, web layout and structured calendar replies. Root reviewed all diffs, caught/fixed boundary cases via delegated revisions, visually checked 780px/390px layouts, and ran the 1430-test aggregate. See docs/text-formatting-2026-10-25.md. Personal-browser companion pairing remains an owner setup step; fixture scope and existing browser boundary remain unchanged.

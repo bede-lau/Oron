@@ -137,3 +137,7 @@ Commands/counts: `npm run test:backend` → 1316 tests, 1316 pass, 0 fail (log o
 ## Publication checkpoint
 
 Site v125, source bc54a148fb7086f84e59f60bf478df888963516f, deployment appgdep_6add4130336c8191af135b3744e907bd succeeded. Google service reads, shared Python Notes refresh and original Monday owner-web query pass. Fresh Telegram transport query remains owner authorization/execution pending; overall live closeout is not claimed complete.
+
+## Closed live gate and formatting update — 25 October 2026
+
+Owner-authorized single Telegram query verified the live agenda. Formatting release v126 preserves paragraphs and structures Calendar lists; 1430 backend tests,35 evaluations, TypeScript/full lint/build and 780px/390px visual QA pass. See RELEASE.json and docs/text-formatting-2026-10-25.md. No task execution gate remains.

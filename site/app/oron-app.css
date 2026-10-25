@@ -1355,9 +1355,18 @@ nav {
 }
 
 .reply-summary {
+  display: grid;
+  min-width: 0;
+  gap: var(--s-4);
   margin: 0;
   line-height: var(--lh-relaxed);
   font-size: var(--fs-14);
+  overflow-wrap: anywhere;
+}
+.reply-summary > p {
+  min-width: 0;
+  margin: 0;
+  white-space: pre-line;
   overflow-wrap: anywhere;
 }
 
@@ -1373,6 +1382,7 @@ nav {
   letter-spacing: var(--tracking-wide);
   font-weight: var(--fw-bold);
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .reply-section ul {
   padding-left: var(--s-6);
@@ -1385,6 +1395,8 @@ nav {
   line-height: var(--lh-normal);
   font-size: var(--fs-13);
   color: var(--text-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .reply-section li::marker {
   color: var(--text-4);

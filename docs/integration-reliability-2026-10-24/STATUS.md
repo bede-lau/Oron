@@ -1,9 +1,9 @@
 # Oron reliability status
 
-Version 125 is deployed successfully from Site source bc54a148fb7086f84e59f60bf478df888963516f. The outer GitHub source snapshot matches its app tree. Calendar, individual integration and combined finite fixture batches are complete with explicit proof types in MATRIX-RESULTS.json.
+Complete within the finite documented fixture scope. Site v126 is live from 06b43ccea6022770f14b843cad0101cf49682fc9; deployment appgdep_6add477734a48191855d4b284654cce6 succeeded. Source alignment is recorded in RELEASE.json.
 
-Final gates: 1420/1420 backend tests, 35/35 evaluations, 46/46 browser/bridge checks, clean TypeScript, full ESLint 0 errors/27 warnings, successful exact-source build/private publication. Fresh live Gmail/Drive/Calendar reads, deliberately shared Python Notes refresh and the original Monday owner-web query pass.
+QA: 1430/1430 backend tests, 35/35 evaluations, 46/46 retained browser/bridge checks, clean TypeScript, full ESLint 0 errors/27 warnings and successful exact-source build. Fresh Google/Notion/web-calendar reads pass. The owner-approved single Telegram query returned its live agenda, closing the final transport gate.
 
-The sole pending live transport smoke is one owner-authorized Monday query to @Oron_bot. Approval was requested; no outbound Telegram test was sent. The companion requires owner installation/pairing in the desired personal browser; only ephemeral test-browser pairing is claimed. No Cursor was used. The owner approved Codex execution after Devin Cloud ran out of quota. Production model routing/pricing was preserved.
+Web and Telegram reply formatting now preserves paragraphs, groups headings/lists compactly and structures schedules by day/event. Three cheaper gpt-6-luna workers implemented; root performed code, test and desktop/mobile visual QA. No Cursor was used; production model routing/pricing was unchanged.
 
-Original local overlay is retained in a named Git stash and the baseline snapshot. Task workers, preview server and temporary worktree have been stopped/removed. Stop threshold remains 8% remaining usage; checkpoint and stop task-owned processes first. See RELEASE.json and FINAL-EVIDENCE.md.
+Original overlay remains in its named Git stash and baseline snapshot. Temporary workers and QA servers are stopped. Stop threshold remains 8% remaining usage; checkpoint and stop task-owned processes first. Companion installation/pairing in a personal browser remains owner setup.
