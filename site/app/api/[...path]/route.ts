@@ -26,6 +26,7 @@ import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {healthView,redactEvent} from '@/lib/oron/health';
+import {inspectPackage,importPackage,exportPackage,diffPackage,setSkillEnabled} from '@/lib/oron/skill-packages';
 import {listDeadLetters,dismissDeadLetter} from '@/lib/oron/events';
 import {memoryLearningStatus,setMemoryLearning,refreshAutoMemory,resolveMemoryConflict} from '@/lib/oron/auto-memory';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
@@ -351,9 +352,14 @@ async function handle(request:Request){
    if(method==='POST'&&path[1]==='outcomes'&&path[2]&&path[3]==='question'&&path[4]==='dismiss'){
     if(!await dismissTaskOutcomeQuestion(owner,decodeURIComponent(path[2])))throw new HttpError(404,'Task question not found.');return json({ok:true});
    }
+   if(method==='GET'&&path[1]==='skills'&&path[2]&&path[3]==='export'&&!path[4])return json(await exportPackage(owner,decodeURIComponent(path[2])));
    if(method==='GET')return json(await learning.state(owner));
    if(method==='POST'){
     const b=await jsonBody(request);
+    if(path[1]==='skills'&&path[2]==='inspect'&&!path[3])return json(await inspectPackage(b.package));
+    if(path[1]==='skills'&&path[2]==='import'&&!path[3]){const imported=await importPackage(owner,b.package);return json(imported,imported.duplicate?200:201);}
+    if(path[1]==='skills'&&path[3]==='diff')return json(await diffPackage(owner,decodeURIComponent(path[2]),b.package));
+    if(path[1]==='skills'&&(path[3]==='disable'||path[3]==='enable'))return json(await setSkillEnabled(owner,decodeURIComponent(path[2]),path[3]==='enable'));
     if(path[1]==='outcomes')return json(await learning.recordOutcome(owner,b),201);
     if(path[1]==='proposals'&&!path[2])return json(await learning.propose(owner,b),201);
     if(path[1]==='proposals'&&path[3]==='evaluate')return json(await learning.evaluate(owner,path[2]));
