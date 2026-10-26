@@ -66,3 +66,12 @@ The primary models and their price configuration remain unchanged. The chosen Op
 To disable fallback, turn off Provider failover in Settings. To stop scheduled wakeups, stop or disable the dedicated Railway worker; keep Site receipts and existing paused AI automations intact. Secrets remain in private deployment configuration, never this report or Git.
 
 Background health retains one older uncertain Telegram update. It was not regenerated or resent. The current reminder has an authoritative sent receipt and one run; scheduler health is tracked separately from that old uncertainty.
+
+
+## Final current release alignment
+
+A concurrent narrow static-assets repair was published as private v140 while the final evidence was being saved. Its source a9d84ab480453e091335f4634088c42c27ed6147 is a fast-forward from this batch's 1476e5c source. The scheduler, failover, chat wiring, owner routes and UI files are byte-for-byte unchanged. The six-file delta adds an explicit static asset binding and four focused tests, preserving all current fixes. This checkout was fast-forwarded to that published commit, without republishing. The final shared tree is recorded below.
+
+The combined final-source validation log from the concurrent release contains 1,574 backend tests passed and zero failed; its types, lint and production build also passed. The static-asset tests are rechecked in this task. Native v140 deployment appgdep_6adfd82df6708191846f444437867d9a succeeded with environment revision 7. Final archive: sha256:0001797cda503e08c4fc1a909a4d8c93e7560f5d23cc4ea86b8ea5d7a52d5873. No duplicate deployment was created.
+
+Final shared app tree: 4cd977223aeea41601c1367508127baa8200f81e. Fresh v140 UI readback confirmed both failover routes enabled, the expected backup model configured and the reminder still completed with exactly one sent run. The four static-asset tests also passed in this task.
