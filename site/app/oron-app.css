@@ -3075,3 +3075,47 @@ body { font-size: var(--fs-16); }
 @media (prefers-reduced-motion: reduce) {
   .chat-search-result,.brief-followup-item,.source-access-note { scroll-behavior: auto; transition: none; animation: none; }
 }
+
+/* Background health (Settings) */
+.oron-health__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.oron-health__header h3 { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+.oron-health__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px 20px; margin: 12px 0 0; }
+.oron-health__grid dt { font-size: 0.8rem; opacity: 0.7; }
+.oron-health__grid dd { margin: 2px 0 0; }
+.oron-health__issues, .oron-health__dead-letters { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
+.oron-health__issues li { display: grid; gap: 2px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, currentColor 6%, transparent); }
+.oron-health__issues li[data-severity="blocked"] { border-left: 3px solid #d14343; }
+.oron-health__issues li[data-severity="warning"] { border-left: 3px solid #d99a2b; }
+.oron-health__issues li span { font-size: 0.9rem; opacity: 0.85; }
+.oron-health__dead-letters li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* Automation and skills cards (Settings) */
+.capability-card h3 { margin: 18px 0 8px; font-size: 0.95rem; font-weight: 600; }
+.capability-title { align-items: flex-start; }
+.capability-title > button { margin-left: auto; }
+.capability-form { display: grid; gap: 10px; margin: 12px 0 6px; }
+.capability-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.capability-row > * { flex: 1 1 160px; min-width: 0; }
+.capability-row > button { flex: 0 0 auto; }
+.capability-row select, .capability-tools label { font: inherit; }
+.capability-row select { height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--border, rgba(0,0,0,0.12)); background: var(--card, transparent); color: inherit; }
+.capability-toggle { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border, rgba(0,0,0,0.08)); }
+.capability-toggle span { font-size: 0.95rem; }
+.capability-notice { margin: 8px 0 0; font-size: 0.9rem; }
+.capability-notice--error { color: var(--destructive, #b42318); }
+.capability-empty { opacity: 0.72; font-size: 0.92rem; margin: 8px 0; }
+.capability-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.capability-list li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border, rgba(0,0,0,0.08)); border-radius: 12px; }
+.capability-list li > div { display: grid; gap: 2px; min-width: 0; }
+.capability-list li > div span, .capability-list li > div small { opacity: 0.8; font-size: 0.88rem; overflow-wrap: anywhere; }
+.capability-list li[data-status="paused"], .capability-list li[data-status="disabled"], .capability-list li[data-status="rejected"], .capability-list li[data-status="archived"], .capability-list li[data-status="revoked"], .capability-list li[data-status="uncertain"] { opacity: 0.75; }
+.capability-list--attention li { border-color: var(--warning, #d98f00); }
+.capability-list--stacked li { flex-direction: column; }
+.capability-list--stacked li .capability-actions { align-self: flex-end; }
+.capability-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; flex: 0 0 auto; }
+.capability-inspection { display: grid; gap: 4px; padding: 10px 12px; border-radius: 12px; background: var(--muted, rgba(0,0,0,0.04)); font-size: 0.9rem; }
+.capability-inspection ul { margin: 4px 0 0; padding-left: 18px; }
+.capability-tools { border: 0; padding: 6px 0 0; margin: 6px 0 0; display: grid; gap: 4px; }
+.capability-tools legend { font-size: 0.85rem; font-weight: 600; padding: 0; margin-bottom: 4px; }
+.capability-tools label { display: flex; gap: 8px; align-items: baseline; font-size: 0.9rem; }
+.capability-tools label span { opacity: 0.8; }

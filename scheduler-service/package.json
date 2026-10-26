@@ -1,0 +1,9 @@
+{
+  "name": "oron-scheduler-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal opt-in authenticated wakeup service for the Oron Site: signs and sends bounded tick requests on an interval.",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node index.mjs", "test": "node --test tests/*.test.mjs" }
+}

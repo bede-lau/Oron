@@ -1,0 +1,87 @@
+// Oron scheduler service (B2a): a separate, minimal deployable that wakes the Site on an interval.
+// It owns no data and sends no user notifications; it only signs and POSTs an empty tick to the
+// Site's authenticated scheduler ingress. The Site decides what, if anything, is due and still
+// applies its own opt-ins, quiet hours, pause/cancel and uncertain-delivery rules.
+// Opt-in: nothing runs unless ENABLED=true and both ORON_SITE_URL and ORON_SCHEDULER_SECRET are set.
+import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {createServer} from 'node:http';
+import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {dirname} from 'node:path';
+
+export const TICK_PATH='/api/scheduler/tick';
+export const LIMITS={minIntervalMs:15_000,maxIntervalMs:3_600_000,requestTimeoutMs:20_000,maxBodyChars:4_000,backoffMaxMs:600_000};
+
+export function signTick(secret,{timestamp,nonce,path=TICK_PATH}){
+ return createHmac('sha256',secret).update(`${timestamp}.${nonce}.${path}`).digest('hex');
+}
+export function tickHeaders(secret,now=Date.now()){
+ const timestamp=String(Math.floor(now/1000));const nonce=randomBytes(16).toString('hex');
+ return {'content-type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:`Oron-HMAC ${signTick(secret,{timestamp,nonce})}`};
+}
+export function safeEqual(a,b){const x=Buffer.from(String(a));const y=Buffer.from(String(b));return x.length===y.length&&timingSafeEqual(x,y);}
+
+export function readConfig(env=process.env){
+ const enabled=env.ENABLED==='true';
+ const siteUrl=String(env.ORON_SITE_URL||'').replace(/\/+$/,'');
+ const secret=String(env.ORON_SCHEDULER_SECRET||'');
+ const interval=Math.min(LIMITS.maxIntervalMs,Math.max(LIMITS.minIntervalMs,Number(env.ORON_TICK_INTERVAL_MS)||60_000));
+ const problems=[];
+ if(!enabled)problems.push('ENABLED is not true');
+ if(!/^https:\/\//.test(siteUrl)&&!(env.ORON_ALLOW_HTTP_FIXTURE==='true'&&/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(siteUrl)))problems.push('ORON_SITE_URL must be https (loopback http only with ORON_ALLOW_HTTP_FIXTURE=true for owned fixtures)');
+ if(secret.length<32)problems.push('ORON_SCHEDULER_SECRET must be at least 32 characters');
+ return {enabled,siteUrl,secret,interval,stateFile:String(env.ORON_STATE_FILE||'./state/scheduler-state.json'),port:Number(env.PORT)||8787,problems};
+}
+
+export async function loadState(file){try{const parsed=JSON.parse(await readFile(file,'utf8'));return {ticks:Number(parsed.ticks)||0,lastTickAt:Number(parsed.lastTickAt)||null,lastStatus:String(parsed.lastStatus||'never'),failures:Number(parsed.failures)||0,startedRuns:Number(parsed.startedRuns)||0};}catch{return {ticks:0,lastTickAt:null,lastStatus:'never',failures:0,startedRuns:0};}}
+export async function saveState(file,state){await mkdir(dirname(file),{recursive:true});await writeFile(file,JSON.stringify(state),'utf8');}
+
+/** One signed tick. Returns a content-free summary; the Site's response body is bounded and never logged verbatim. */
+export async function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now()){
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),LIMITS.requestTimeoutMs);
+ try{
+  const response=await fetchImpl(config.siteUrl+TICK_PATH,{method:'POST',headers:tickHeaders(config.secret,now),body:'{}',redirect:'error',signal:controller.signal});
+  const text=(await response.text()).slice(0,LIMITS.maxBodyChars);
+  let body=null;try{body=JSON.parse(text);}catch{body=null;}
+  return {ok:response.ok,status:response.status,accepted:!!(body&&body.ok),duplicate:!!(body&&body.duplicate),at:now};
+ }catch(error){return {ok:false,status:0,accepted:false,duplicate:false,at:now,error:controller.signal.aborted?'timeout':'unreachable'};}
+ finally{clearTimeout(timer);}
+}
+
+export function createService(config,{fetchImpl=globalThis.fetch,log=console.log,now=Date.now}={}){
+ let state=null;let timer=null;let stopped=false;let backoff=0;
+ async function tickOnce(){
+  const result=await sendTick(config,fetchImpl,now());
+  state.ticks+=1;state.lastTickAt=result.at;state.lastStatus=result.ok?(result.duplicate?'duplicate':'ok'):`failed:${result.error||result.status}`;
+  state.failures=result.ok?0:state.failures+1;
+  await saveState(config.stateFile,state);
+  backoff=result.ok?0:Math.min(LIMITS.backoffMaxMs,(backoff||config.interval)*2);
+  log(JSON.stringify({event:'tick',status:state.lastStatus,ticks:state.ticks}));
+  return result;
+ }
+ function schedule(){if(stopped)return;timer=setTimeout(async()=>{try{await tickOnce();}catch(error){state.failures+=1;log(JSON.stringify({event:'tick_error'}));}schedule();},backoff||config.interval);timer.unref?.();}
+ return {
+  async start(){state=await loadState(config.stateFile);state.startedRuns+=1;await saveState(config.stateFile,state);schedule();return state;},
+  async stop(){stopped=true;if(timer)clearTimeout(timer);},
+  tickOnce,
+  health(){return {ok:true,enabled:config.enabled,interval:config.interval,ticks:state?.ticks??0,lastTickAt:state?.lastTickAt??null,lastStatus:state?.lastStatus??'never',failures:state?.failures??0,startedRuns:state?.startedRuns??0};},
+ };
+}
+
+/** Health endpoint only: GET /healthz. There is no public ingress into the Site from here; the service only calls out. */
+export function startHealthServer(service,port,host='127.0.0.1'){
+ const server=createServer((req,res)=>{
+  if(req.method==='GET'&&req.url==='/healthz'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify(service.health()));}
+  res.writeHead(404);res.end();
+ });
+ return new Promise(resolve=>server.listen(port,host,()=>resolve(server)));
+}
+
+if(process.argv[1]&&import.meta.url.endsWith('/'+process.argv[1].split('/').pop())){
+ const config=readConfig();
+ if(config.problems.length){console.log(JSON.stringify({event:'disabled',problems:config.problems}));process.exit(config.enabled?1:0);}
+ const service=createService(config);
+ await service.start();
+ await startHealthServer(service,config.port,process.env.HOST||'0.0.0.0');
+ console.log(JSON.stringify({event:'started',interval:config.interval}));
+ for(const signal of ['SIGINT','SIGTERM'])process.on(signal,async()=>{await service.stop();process.exit(0);});
+}

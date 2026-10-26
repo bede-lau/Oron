@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
+import {registerHooks} from 'node:module';
+import type {Data} from '../lib/oron/store';
+const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',SITE_OWNER_PRIVATE:'true',TELEGRAM_BOT_TOKEN:'fixture-telegram-token',SERVICE_TICKS_ENABLED:'true',SCHEDULER_SECRET:'s'.repeat(40)};(globalThis as unknown as Data).__oronSchedulerEnv=environment;(globalThis as unknown as Data).__oronHealthUser={userId:'owner'};
+registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-scheduler:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-scheduler:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-scheduler:env')return {format:'module',source:'export const env=globalThis.__oronSchedulerEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-scheduler:identity')return {format:'module',source:'export const getChatGPTUser=async()=>globalThis.__oronHealthUser;',shortCircuit:true};return next(url,context);}});
+
+
+type TestStatement={bind:(...values:SQLInputValue[])=>TestStatement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+function fixture(t:{after:(fn:()=>void)=>void}){
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates (id INTEGER PRIMARY KEY, status TEXT, attempts INTEGER DEFAULT 0, payload TEXT, created_at INTEGER, updated_at INTEGER)');
+ const prepare=(sql:string,values:SQLInputValue[]=[]):TestStatement=>({bind:(...bound:SQLInputValue[])=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)||null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ environment.DB={prepare,batch:async(statements:TestStatement[])=>{const results=[];for(const stmt of statements)results.push(await stmt.run());return results;}};
+ const insert=(id:string,kind:string,data:unknown,at=1)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner',kind,JSON.stringify(data),at,at);
+ return {sqlite,insert};
+}const {POST:ROUTE_POST}=await import('../app/api/[...path]/route.ts');
+const {verifySchedulerRequest,signSchedulerRequest,withTickLock,SCHEDULER_LIMITS}=await import('../lib/oron/scheduler-ingress.ts');
+const service=await import('../../scheduler-service/index.mjs');
+const SECRET='s'.repeat(40);
+
+async function tick(headers:Record<string,string>){
+ const response=await ROUTE_POST(new Request('http://localhost/api/scheduler/tick',{method:'POST',headers,body:'{}'}));
+ return {status:response.status,body:await response.json() as Record<string,unknown>};
+}
+
+test('a tick signed by the real scheduler service is accepted once; its replay, a bad signature, skew and a missing secret are refused',async t=>{
+ const {sqlite}=fixture(t);
+ sqlite.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('owner','owner',0)").run();
+ const headers=service.tickHeaders(SECRET) as Record<string,string>;
+ const first=await tick(headers);
+ assert.equal(first.status,200);assert.equal(first.body.ok,true);assert.equal(first.body.duplicate,false);
+ assert.equal('tick' in first.body,false,'the tick response carries no service detail');
+ const replay=await tick(headers);
+ assert.equal(replay.status,401,'the same nonce is refused');
+ const forged={...service.tickHeaders(SECRET),authorization:'Oron-HMAC '+'0'.repeat(64)} as Record<string,string>;
+ assert.equal((await tick(forged)).status,401);
+ const skewed=service.tickHeaders(SECRET,Date.now()-(SCHEDULER_LIMITS.skewSeconds+60)*1000) as Record<string,string>;
+ assert.equal((await tick(skewed)).status,401);
+ assert.equal((await tick({authorization:'Bearer whatever'})).status,401);
+ environment.SCHEDULER_SECRET='';
+ assert.equal((await tick(service.tickHeaders(SECRET) as Record<string,string>)).status,403,'ingress is opt-in; no secret means no ingress');
+ environment.SCHEDULER_SECRET='short';
+ assert.equal((await tick(service.tickHeaders('short') as Record<string,string>)).status,403,'short secrets never enable it');
+ environment.SCHEDULER_SECRET=SECRET;
+});
+
+test('the Site signature matches the service signature byte for byte and headers are validated strictly',async t=>{
+ fixture(t);
+ const timestamp=String(Math.floor(Date.now()/1000));const nonce='ab'.repeat(16);
+ assert.equal(await signSchedulerRequest(SECRET,timestamp,nonce),service.signTick(SECRET,{timestamp,nonce}));
+ await assert.rejects(verifySchedulerRequest(new Headers({'x-oron-timestamp':timestamp,'x-oron-nonce':'not-hex','authorization':'Oron-HMAC '+'a'.repeat(64)})),/Unauthorized/);
+ await assert.rejects(verifySchedulerRequest(new Headers({'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'authorization':'Oron-HMAC '+(await signSchedulerRequest(SECRET,timestamp,nonce,'/api/other'))})),/Unauthorized/,'the path is part of the signature');
+ const ok=await verifySchedulerRequest(new Headers({'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'authorization':'Oron-HMAC '+(await signSchedulerRequest(SECRET,timestamp,nonce))}));
+ assert.equal(ok.nonce,nonce);
+});
+
+test('overlapping ticks collapse to one unit of work and a crashed holder releases the lock after the window',async t=>{
+ fixture(t);
+ let runs=0;
+ const slow=withTickLock(Date.now(),async()=>{runs++;await new Promise(r=>setTimeout(r,120));return 'done';});
+ await new Promise(r=>setTimeout(r,20));
+ const duplicate=await withTickLock(Date.now(),async()=>{runs++;return 'second';});
+ assert.deepEqual(duplicate,{duplicate:true});
+ assert.deepEqual(await slow,{duplicate:false,result:'done'});
+ assert.equal(runs,1);
+ const stale=await withTickLock(Date.now()+SCHEDULER_LIMITS.lockMs+1,async()=>'after');
+ assert.deepEqual(stale,{duplicate:false,result:'after'});
+});
+
+test('two truly concurrent ticks collapse to one and a replayed nonce is refused under concurrency',async t=>{
+ fixture(t);
+ let runs=0;
+ const work=async()=>{runs++;await new Promise(r=>setTimeout(r,30));return runs;};
+ const now=Date.now();
+ const results=await Promise.all([withTickLock(now,work),withTickLock(now,work),withTickLock(now,work)]);
+ assert.equal(runs,1,'exactly one caller acquired the lock');
+ assert.equal(results.filter(r=>r.duplicate).length,2);
+ const secret='s'.repeat(40);environment.SCHEDULER_SECRET=secret;
+ const timestamp=String(Math.floor(now/1000));const nonce='ab'.repeat(12);
+ const headers=new Headers({'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:`Oron-HMAC ${await signSchedulerRequest(secret,timestamp,nonce)}`});
+ const outcomes=await Promise.all([0,1,2].map(()=>verifySchedulerRequest(headers,undefined,now).then(()=>'ok',e=>`refused:${(e as {status?:number}).status}`)));
+ assert.deepEqual(outcomes.sort(),['ok','refused:401','refused:401']);
+});

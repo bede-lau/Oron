@@ -170,6 +170,8 @@ export type State = {
     telegramMode?: "private-polling" | "webhook";
     models: { fast: string; default: string };
     briefTime: string;
+    skillImprovementEnabled?: boolean;
+    generationFailover?: { enabled: boolean; fallbackDataRoutes: Array<"public" | "private"> };
     timeZone?: string;
     quietHours?: { start: string; end: string };
   };

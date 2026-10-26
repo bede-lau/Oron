@@ -97,6 +97,8 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  try{
   const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt});
   const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(enqueue);}catch{void enqueue;}
+  // Only changed content is an event: an unchanged scheduled sync must not churn digests or cancel in-flight analysts.
+  if(String(current.content??'')!==content){try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${source.id}:${revision}`,note:'content changed'});}catch{/* telemetry never blocks a refresh */}}
   return {...indexed.parent,updatedAt:syncedAt};
  }catch(error){
   if(captureKey)await runtime().BUCKET?.delete(captureKey);
@@ -145,6 +147,7 @@ export async function invalidateSource(owner:string,id:string,reason='Source acc
  const clean:Data={...source,status:'revoked',accessStatus:'revoked',content:'',links:[],documents:[],captureKey:null,revision:Number(source.revision||0)+1,error:reason,syncError:reason,syncAttemptAt:Date.now()};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
  await db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=?").bind(JSON.stringify(clean),Date.now(),owner,id).run();
  await purgeSourceDependents(owner,[id]);await deleteCaptures(owner,id);
+ try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${id}:${clean.revision}`,note:'revoked'});}catch{/* telemetry never blocks revocation */}
 }
 export async function forgetSource(owner:string,id:string){
  const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');

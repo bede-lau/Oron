@@ -6,6 +6,7 @@ export function browserApi(database:D1Database,siteOrigin:string){
  const forms=browserForms(database,{siteOrigin});
  async function ownerRequest(owner:string,request:Request,action:string){
   if(request.method==='GET'&&action==='state')return forms.state(owner);
+  if(request.method==='GET'&&action==='observations')return {observations:await forms.observations(owner)};
   if(request.method!=='POST')throw new BrowserFormError(405,'Use the supported browser operation.');
   const input=await body(request);
   if(action==='pairing')return forms.pairing(owner,input);
@@ -36,6 +37,7 @@ export function browserApi(database:D1Database,siteOrigin:string){
   if(request.method!=='POST')throw new BrowserFormError(405,'Use the supported browser operation.');
   const input=await body(request);
   if(action==='inspect')return forms.inspect(owner,id,input.snapshot);
+  if(action==='observe')return forms.observe(owner,id,input.page);
   if(action==='claim')return forms.claim(owner,id,input);
   if(action==='receipt')return forms.receipt(owner,id,input);
   throw new BrowserFormError(404,'Browser operation not found.');

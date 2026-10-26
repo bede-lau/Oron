@@ -2,9 +2,9 @@
 
 ## Agent cost and quality
 
-- Prefer cheaper subagents for bounded research, repository mapping, execution and focused QA. Keep the primary agent responsible for integration and consequential decisions; do not reduce its model or reasoning settings.
+- Use Devin exclusively for implementation, fixes, migrations, automated test execution, builds and packaging. Codex and cheaper Codex subagents may research, plan and perform read-only review; do not use them as fallback builders. Keep the primary agent responsible for planning, review and consequential decisions; do not reduce its model or reasoning settings.
 - Check consequential findings against source code or independent evidence before relying on them. Escalate ambiguous or failed work when needed, and preserve the required tests and live verification.
-- When the user requests Devin, delegate implementation through its verified signed-in interface. Prefer the user-selected Cloud runtime to avoid unnecessary load on the Mac. Do not change Oron's production model routing or pricing tier without evidence and the user's authorization.
+- Dispatch build work through Devin's verified signed-in interface. Preserve the owner-selected Ultra Cloud preference and verify the model, runtime, repository and branch before dispatch. If Devin is unavailable or out of quota, checkpoint and report it; do not substitute Codex, Cursor or a local API executor. Preserve Oron's production model routing and pricing unless the owner explicitly authorizes a change.
 
 ## Keep local source and the live Site aligned
 

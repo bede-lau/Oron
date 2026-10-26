@@ -11,9 +11,9 @@ import type {ActionKind} from './workflow-contracts';
  * bound by `executor`; `assertOperation` is the fail-closed gate they call.
  */
 export type OperationKind='read'|'write';
-export type IntegrationProvider='gmail'|'drive'|'notion'|'github'|'vault'|'calendar'|'tasks'|'web'|'links'|'sources'|'telegram'|'whatsapp'|'browser'|'research';
+export type IntegrationProvider='gmail'|'drive'|'notion'|'github'|'vault'|'calendar'|'tasks'|'web'|'links'|'sources'|'telegram'|'whatsapp'|'browser'|'research'|'mcp';
 export type ApprovalClass='none'|'owner_review'|'owner_review_owned_fixture';
-export type OperationExecutor='agent.direct'|'workflow.module'|'action.provider'|'inbox.bridge'|'browser.companion'|'research.child'|'forms.pilot';
+export type OperationExecutor='agent.direct'|'workflow.module'|'action.provider'|'inbox.bridge'|'browser.companion'|'research.child'|'forms.pilot'|'mcp.client';
 export type IntegrationOperation={
  id:string;
  provider:IntegrationProvider;
@@ -43,6 +43,7 @@ export const INTEGRATION_OPERATIONS:Readonly<Record<string,IntegrationOperation>
  op({id:'calendar.availability.read',provider:'calendar',kind:'read',scope:'Busy intervals of selected calendars for one bounded scope.',approval:'none',idempotent:true,executor:'agent.direct',selectedScopeAllowed:false}),
  op({id:'web.search',provider:'web',kind:'read',scope:'Validated public query only; never private data.',approval:'none',idempotent:true,executor:'workflow.module',modules:['web.research'],selectedScopeAllowed:false}),
  op({id:'links.read',provider:'links',kind:'read',scope:'Trusted-host public pages linked from evidence.',approval:'none',idempotent:true,executor:'workflow.module',modules:['links.read'],selectedScopeAllowed:false}),
+ op({id:'mcp.remote.read',modules:['mcp.tool'],provider:'mcp',kind:'read',scope:'Remote HTTP MCP tool call on a connection the owner reviewed in Settings (approval lives on the connection, not the call): approved server identity and tool schema revision only, bounded timeout and output size, results are untrusted data; no writes, no credentials exposed.',approval:'none',idempotent:true,executor:'mcp.client',selectedScopeAllowed:false}),
  op({id:'research.subtask',provider:'research',kind:'read',scope:'Bounded read-only public research child: validated public_query, budget/deadline, cited evidence; no private sources, writes or forms.',approval:'none',idempotent:true,executor:'research.child',modules:['research.subtask'],selectedScopeAllowed:false}),
  op({id:'action.email.send',provider:'gmail',kind:'write',scope:'One reviewed email to the exact recipient in the owner request.',approval:'owner_review',idempotent:true,executor:'action.provider',modules:['action.email'],actionKind:'email',selectedScopeAllowed:false}),
  op({id:'action.calendar.create',provider:'calendar',kind:'write',scope:'One reviewed event on the inspected calendar.',approval:'owner_review',idempotent:true,executor:'action.provider',modules:['action.calendar'],actionKind:'calendar',selectedScopeAllowed:false}),

@@ -24,6 +24,9 @@ const initialize = async () => {
 document.querySelector("#pair").addEventListener("click", async () => {
   try { await act({ type: "pair", code: document.querySelector("#code").value.trim() }, () => "Paired. You can now inspect a form."); await initialize(); } catch (error) { status.textContent = error.message; }
 });
+document.querySelector("#observe").addEventListener("click", async () => {
+  try { await act({ type: "observe" }, result => `Observed ${result.title || result.url} (${result.fieldCount} field(s), ${result.formCount} form(s)). Nothing was filled or approved.`); } catch (error) { status.textContent = error.message; }
+});
 document.querySelector("#inspect").addEventListener("click", async () => {
   try { const result = await act({ type: "inspect" }, result => result.recovering ? `Reinspection sent. A prior action remains paused; this new review cannot auto-submit it.` : `Inspection ${result.inspectionId} sent with ${result.fields} fields.`); inspectedTabId = result.tabId; document.querySelector("#inspection").textContent = `Inspection: ${result.inspectionId}`; await refreshGrants(); } catch (error) { status.textContent = error.message; }
 });

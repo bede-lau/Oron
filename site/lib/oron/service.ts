@@ -26,6 +26,10 @@ export async function serviceTick(owner:string){
  const cursor=await keyGet('automation-sync-cursor:'+owner);
  try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch{result.sources={error:'Source refresh needs attention in Sources.'};}
  result.delivery=await tickScheduled(owner);
+ try{result.jobs=await (await import('./jobs')).tickJobs(owner);}catch{result.jobs={error:'Scheduled jobs need attention.'};}
+ try{result.events=await (await import('./event-consumer')).consumeEvents(owner);}catch{result.events={error:'Background events need attention.'};}
+ try{result.voiceTranscriptsPurged=await (await import('./voice-input')).purgeExpiredTranscripts(owner);}catch{result.voiceTranscriptsPurged=null;}
+ try{result.skillTracesPurged=await (await import('./skill-improvement')).purgeExpiredTraces(owner);}catch{result.skillTracesPurged=null;}
  try{result.personalInbox=await (await import('./inbox')).ownerInbox().drain(owner);await (await import('./inbox-telegram')).deliverTelegramInbox(owner);}catch{result.personalInbox={error:'Personal reply drafts need attention in Settings.'};}
  try{result.workflows=await (await import('./workflow-chat')).tickWorkflows(owner);}catch{result.workflows={error:'Workflow progress needs attention.'};}
  try{const {refreshAutoMemory}=await import('./auto-memory');result.memoryLearning=await refreshAutoMemory(owner,{limit:4,budgetMs:15000});}catch{result.memoryLearning={error:'Memory learning needs attention.'};}

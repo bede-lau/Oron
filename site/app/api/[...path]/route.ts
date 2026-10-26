@@ -1,4 +1,5 @@
 import {conversationStore,PRIVACY_REVISION_KIND,privacyRevisionId} from '@/lib/oron/conversations';
+import {inspectContinuation} from '@/lib/oron/continuation';
 import {loadWorkspaceState} from '@/lib/oron/workspace';
 import {exportObsidian} from '@/lib/oron/wiki';
 import {googleStart,googleCallback} from '@/lib/oron/google';
@@ -23,6 +24,15 @@ import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
+import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
+import {healthView,redactEvent} from '@/lib/oron/health';
+import {specialistProfilesData} from '@/lib/oron/specialists';
+import {failoverSettings,configuredProviders,providerCooldown,recentReceipts} from '@/lib/oron/generation-failover';
+import {listVoiceTranscripts} from '@/lib/oron/voice-input';
+import {inspectRemoteServer,createConnection,listConnections,getConnection,approveConnection,refreshConnection,revokeConnection,callRemoteTool} from '@/lib/oron/mcp-remote';
+import {inspectPackage,importPackage,exportPackage,diffPackage,setSkillEnabled} from '@/lib/oron/skill-packages';
+import {recordSkillTrace,listTraces,proposeImprovement,verifyProposalBinding,rejectProposal,archiveProposal,restoreProposal} from '@/lib/oron/skill-improvement';
+import {listDeadLetters,dismissDeadLetter} from '@/lib/oron/events';
 import {memoryLearningStatus,setMemoryLearning,refreshAutoMemory,resolveMemoryConflict} from '@/lib/oron/auto-memory';
 import {forgetPrivateRecord} from '@/lib/oron/forget';
 import {forgottenContextGuard} from '@/lib/oron/private-context-guard';
@@ -55,6 +65,14 @@ async function handle(request:Request){
    const browser=browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin);
    if(path[1]==='fixture-submit')return await browser.fixtureSubmit(owner,request);
    return json(await browser.deviceRequest(owner,request,path[2]||''));
+  }
+  if(path[0]==='scheduler'&&path[1]==='tick'&&method==='POST'){
+   // Separate scheduler service ingress (B2a): HMAC-authenticated, replay/skew fenced, overlapping ticks collapse to one.
+   const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
+   await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
+   const owner=await serviceOwner();
+   const outcome=await withTickLock(Date.now(),()=>serviceTick(owner));
+   return json({ok:true,duplicate:outcome.duplicate});
   }
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
@@ -166,6 +184,7 @@ async function handle(request:Request){
   }
   if(path[0]==='conversations'){
    const chats=conversationStore(db());
+   if(path[2]==='continuation'){if(method!=='GET'||path.length!==3)throw new HttpError(404,'Conversation not found.');const conversationId=decodeURIComponent(path[1]);if(!await chats.get(owner,conversationId))throw new HttpError(404,'Conversation not found.');return json(await inspectContinuation(owner,conversationId));}
    if(path[2]==='messages'){
     if(method!=='GET'||path.length!==4)throw new HttpError(404,'That conversation receipt was not found.');
     const userId=new URL(request.url).searchParams.get('userId');if(!userId||userId.length>200)throw new HttpError(400,'A valid user message ID is required.');
@@ -281,6 +300,49 @@ async function handle(request:Request){
    if(outcome.kind==='unavailable')return json({error:'The brief’s context changed while it was being prepared. Generate it again.',status:'unavailable'},410);
    return json({error:new TurnUncertainError().message,status:'unknown'},409);
   }
+  if(path[0]==='specialists'){
+   const tasks=await import('@/lib/oron/specialist-tasks');
+   if(method==='GET'&&!path[1])return json({profiles:[...tasks.analystProfilesData(),...specialistProfilesData().filter(p=>!(p.id in tasks.ANALYST_PROFILES))]});
+   if(method==='GET'&&path[1]==='tasks'&&!path[2])return json({tasks:(await tasks.listTasks(owner)).map(tasks.taskView)});
+   if(method==='GET'&&path[1]==='tasks'&&path[2]){const task=await tasks.getTask(owner,path[2]);if(!task)throw new HttpError(404,'Unknown specialist task.');return json({task:tasks.taskView(task)});}
+   if(method==='POST'&&path[1]==='tasks'&&!path[2]){const b=await jsonBody(request);return json({task:tasks.taskView(await tasks.runJoinedTask(owner,{requestText:b.requestText,specialists:b.specialists,budgetMs:b.budgetMs}))});}
+   if(method==='POST'&&path[1]==='tasks'&&path[2]&&path[3]==='cancel')return json({task:tasks.taskView(await tasks.cancelTask(owner,path[2]))});
+  }
+  if(path[0]==='notices'&&method==='POST'&&path[1]&&path[2]==='dismiss'){const {dismissNotice}=await import('@/lib/oron/event-consumer');return json({ok:await dismissNotice(owner,path[1])});}
+  if(path[0]==='events'&&method==='POST'&&path[1]==='consume'){const {consumeEvents}=await import('@/lib/oron/event-consumer');return json(await consumeEvents(owner));}
+  if(path[0]==='failover'&&method==='GET'&&!path[1]){const prefs=await failoverSettings(owner);return json({settings:prefs,providers:configuredProviders({...prefs,enabled:true}).map(p=>({id:p.id,model:p.model||'(configured default)',dataRoutes:p.dataRoutes,active:p.id==='openai'||prefs.enabled,host:new URL(p.baseUrl).hostname})),cooldowns:await Promise.all(configuredProviders({...prefs,enabled:true}).map(async p=>({provider:p.id,until:await providerCooldown(owner,p.id)}))),receipts:await recentReceipts(owner,20)});}
+  if(path[0]==='voice-transcripts'&&method==='GET'&&!path[1])return json({transcripts:await listVoiceTranscripts(owner)});
+  if(path[0]==='mcp-connections'){
+   if(method==='GET'&&!path[1])return json({connections:await listConnections(owner)});
+   if(method==='POST'&&path[1]==='inspect'&&!path[2])return json(await inspectRemoteServer(await jsonBody(request)));
+   if(method==='POST'&&!path[1])return json(await createConnection(owner,await jsonBody(request)),201);
+   if(!path[1]||path[1].length>200)throw new HttpError(404,'Connection not found.');
+   const id=decodeURIComponent(path[1]);
+   if(method==='GET'&&!path[2]){const connection=await getConnection(owner,id);if(!connection)throw new HttpError(404,'Connection not found.');const {sealedToken,...rest}=connection;void sealedToken;return json({...rest,hasToken:!!sealedToken});}
+   if(method==='POST'&&path[2]==='approve'&&!path[3])return json(await approveConnection(owner,id,await jsonBody(request)));
+   if(method==='POST'&&path[2]==='refresh'&&!path[3])return json(await refreshConnection(owner,id));
+   if(method==='POST'&&path[2]==='revoke'&&!path[3])return json(await revokeConnection(owner,id));
+   if(method==='POST'&&path[2]==='call'&&!path[3])return json(await callRemoteTool(owner,id,await jsonBody(request),{signal:request.signal}));
+   throw new HttpError(404,'Connection not found.');
+  }
+  if(path[0]==='health'){
+   if(method==='GET'&&!path[1])return json(await healthView(owner));
+   if(method==='GET'&&path[1]==='events'&&!path[2])return json({deadLetters:(await listDeadLetters(owner,50)).map(redactEvent)});
+   if(method==='POST'&&path[1]==='events'&&path[2]&&path[3]==='dismiss'&&!path[4]){const event=await dismissDeadLetter(owner,decodeURIComponent(path[2]));if(!event)throw new HttpError(404,'That event is not an open dead letter.');return json(redactEvent(event));}
+   throw new HttpError(404,'Not found.');
+  }
+  if(path[0]==='jobs'){
+   if(method==='GET'&&!path[1])return json({jobs:await listJobs(owner),summary:await jobsSummary(owner)});
+   if(method==='POST'&&!path[1])return json(await createJob(owner,{...await jsonBody(request),source:'web'}),201);
+   if(!path[1]||path[1].length>200)throw new HttpError(404,'Job not found.');
+   const id=decodeURIComponent(path[1]);
+   if(method==='GET'&&!path[2])return json(await jobDetail(owner,id));
+   if(method==='POST'&&path[2]==='pause'&&!path[3])return json(await pauseJob(owner,id));
+   if(method==='POST'&&path[2]==='resume'&&!path[3])return json(await resumeJob(owner,id));
+   if(method==='POST'&&path[2]==='cancel'&&!path[3])return json(await cancelJob(owner,id));
+   if(method==='POST'&&path[2]==='runs'&&path[3]&&path[4]==='acknowledge'&&!path[5]){const body=await jsonBody(request);if(typeof body.received!=='boolean')throw new HttpError(400,'Say whether the message arrived.');return json(await acknowledgeRun(owner,id,decodeURIComponent(path[3]),body.received));}
+   throw new HttpError(404,'Job not found.');
+  }
   if(path[0]==='followups'){
    if(method==='GET')return json({followups:await listFollowups(owner)});
    if(method==='POST'&&!path[1])return json(await createFollowup(owner,await jsonBody(request)),201);
@@ -328,13 +390,24 @@ async function handle(request:Request){
    if(method==='POST'&&path[1]==='outcomes'&&path[2]&&path[3]==='question'&&path[4]==='dismiss'){
     if(!await dismissTaskOutcomeQuestion(owner,decodeURIComponent(path[2])))throw new HttpError(404,'Task question not found.');return json({ok:true});
    }
+   if(method==='GET'&&path[1]==='skills'&&path[2]&&path[3]==='export'&&!path[4])return json(await exportPackage(owner,decodeURIComponent(path[2])));
+   if(method==='GET'&&path[1]==='skills'&&path[2]&&path[3]==='traces'&&!path[4])return json({traces:await listTraces(owner,decodeURIComponent(path[2]))});
    if(method==='GET')return json(await learning.state(owner));
    if(method==='POST'){
     const b=await jsonBody(request);
+    if(path[1]==='skills'&&path[2]==='inspect'&&!path[3])return json(await inspectPackage(b.package));
+    if(path[1]==='skills'&&path[2]==='import'&&!path[3]){const imported=await importPackage(owner,b.package);return json(imported,imported.duplicate?200:201);}
+    if(path[1]==='skills'&&path[3]==='diff')return json(await diffPackage(owner,decodeURIComponent(path[2]),b.package));
+    if(path[1]==='skills'&&(path[3]==='disable'||path[3]==='enable'))return json(await setSkillEnabled(owner,decodeURIComponent(path[2]),path[3]==='enable'));
     if(path[1]==='outcomes')return json(await learning.recordOutcome(owner,b),201);
     if(path[1]==='proposals'&&!path[2])return json(await learning.propose(owner,b),201);
-    if(path[1]==='proposals'&&path[3]==='evaluate')return json(await learning.evaluate(owner,path[2]));
-    if(path[1]==='proposals'&&['review','promote'].includes(path[3]))return json(await learning.promote(owner,path[2]));
+    if(path[1]==='proposals'&&path[3]==='evaluate'){await verifyProposalBinding(owner,path[2]);return json(await learning.evaluate(owner,path[2]));}
+    if(path[1]==='proposals'&&path[3]==='reject')return json(await rejectProposal(owner,path[2],b.reason));
+    if(path[1]==='proposals'&&path[3]==='archive')return json(await archiveProposal(owner,path[2]));
+    if(path[1]==='proposals'&&path[3]==='restore')return json(await restoreProposal(owner,path[2]));
+    if(path[1]==='skills'&&path[3]==='traces'&&!path[4])return json(await recordSkillTrace(owner,{skillId:decodeURIComponent(path[2]),input:b.input,output:b.output,outcome:b.outcome,correction:b.correction}),201);
+    if(path[1]==='skills'&&path[3]==='improve'&&!path[4])return json(await proposeImprovement(owner,decodeURIComponent(path[2])));
+    if(path[1]==='proposals'&&['review','promote'].includes(path[3])){await verifyProposalBinding(owner,path[2]);return json(await learning.promote(owner,path[2]));}
     if(path[1]==='skills'&&path[3]==='rollback')return json(await learning.rollback(owner,path[2],b.version));
     if(path[1]==='skills'&&path[3]==='execute')return json(await learning.execute(owner,path[2],b.input));
    }
@@ -371,6 +444,7 @@ async function handle(request:Request){
    if(method==='DELETE'&&path[1])return json(await forgetPrivateRecord(owner,'memory',path[1]));
   }
   if(path[0]==='sources'){
+   if(method==='GET'&&!path[1]){const {listSourceMetadata}=await import('@/lib/oron/store');return json({sources:(await listSourceMetadata(owner,200)).map(s=>({id:s.id,title:typeof s.title==='string'?s.title:'',provider:s.provider??null,status:s.status??null,accessStatus:s.accessStatus??null}))});}
    if(method==='POST'&&!path[1])return json(await createSource(owner,await jsonBody(request)));
    if(method==='POST'&&path[1]==='sync-all'){
     const body=await jsonBody(request);if(!body||typeof body!=='object'||Array.isArray(body))throw new HttpError(400,'Invalid source sync request.');if(body.cursor!==undefined&&(typeof body.cursor!=='string'||body.cursor.length>200))throw new HttpError(400,'Invalid source sync cursor.');
@@ -394,6 +468,14 @@ async function handle(request:Request){
    for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');s[k]=await seal(b[k],owner);}
    if(typeof b.googleClientId==='string'&&b.googleClientId)s.googleClientId=b.googleClientId.slice(0,300);
    if(b.briefTime!==undefined){if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(b.briefTime))throw new HttpError(400,'Choose a valid time.');s.briefTime=b.briefTime;}
+   if(b.skillImprovementEnabled!==undefined){if(typeof b.skillImprovementEnabled!=='boolean')throw new HttpError(400,'Choose whether skill improvement proposals are on.');s.skillImprovementEnabled=b.skillImprovementEnabled;}
+   if(b.generationFailover!==undefined){
+    const f=b.generationFailover;
+    if(!f||typeof f!=='object'||typeof f.enabled!=='boolean')throw new HttpError(400,'Choose whether provider failover is on.');
+    const routes=Array.isArray(f.fallbackDataRoutes)?[...new Set((f.fallbackDataRoutes as unknown[]).filter((r):r is 'public'|'private'=>r==='public'||r==='private'))]:['public'];
+    if(!routes.length)throw new HttpError(400,'Allow at least the public route for the fallback provider.');
+    s.generationFailover={enabled:f.enabled,fallbackDataRoutes:routes};
+   }
    await saveSettings(owner,s);if(b.telegramToken)await saveBot(owner,b.telegramToken);return json({ok:true});
   }
   if(path[0]==='telegram'&&method==='POST'){
