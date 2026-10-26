@@ -1,0 +1,238 @@
+import {db,get,settings,type Data} from './store';
+import {HttpError} from './auth';
+import {assertOperation} from './integration-operations';
+import {emitEvent,redactNote} from './events';
+import {sha256Hex} from './workflow-contracts';
+
+/**
+ * Joined specialist tasks (B4). One parent task runs a few independent read-only specialists in
+ * parallel, each with ONLY its own context slice: a public query, a fixed list of selected
+ * sources, or one bounded calendar range. The parent owns reconciliation and the final
+ * synthesis; a child's output is evidence for the owner to read, never an approval and never an
+ * instruction. Cancellation, a privacy revision change or revocation of a sliced source aborts
+ * the active calls; partial failures stay labelled; the total budget is fenced by the parent.
+ */
+export const SPECIALIST_TASK_KIND='specialist-task';
+export const SPECIALIST_CHILD_KIND='specialist-child';
+export const TASK_LIMITS={maxSpecialists:4,maxTotalMs:60_000,maxChildMs:20_000,minChildMs:1_000,maxSources:6,maxCalendarDays:7,maxEvidence:16,maxSnippetChars:400,maxRequestChars:600,maxQueryChars:200,watchMs:250 as number,listLimit:20} as const;
+
+export type SliceSpec={kind:'public';query:string}|{kind:'selected_sources';sourceIds:string[];query:string}|{kind:'calendar_agenda';date:string;endDate?:string;timeZone:string};
+export type AnalystProfile={id:string;label:string;purpose:string;operation:'research.subtask'|'sources.read'|'calendar.agenda.read';slice:SliceSpec['kind'];maxChildren:number;budgetMs:number;maxCitations:number};
+export const ANALYST_PROFILES:Readonly<Record<string,AnalystProfile>>=Object.freeze({
+ 'public-researcher':{id:'public-researcher',label:'Public researcher',purpose:'Parallel public web reads for a research step.',operation:'research.subtask',slice:'public',maxChildren:4,budgetMs:20_000,maxCitations:8},
+ 'document-analyst':{id:'document-analyst',label:'Document analyst',purpose:'Reads only the documents you select for this task and reports what they say.',operation:'sources.read',slice:'selected_sources',maxChildren:3,budgetMs:15_000,maxCitations:8},
+ 'calendar-analyst':{id:'calendar-analyst',label:'Calendar analyst',purpose:'Reads one bounded range of your connected calendars; never creates or changes events.',operation:'calendar.agenda.read',slice:'calendar_agenda',maxChildren:1,budgetMs:15_000,maxCitations:12},
+});
+export function validateAnalystProfile(profile:AnalystProfile){
+ const op=assertOperation(profile.operation,{kind:'read',approval:'none'});
+ if((op as {kind?:string}).kind&&(op as {kind:string}).kind!=='read')throw new HttpError(403,'Specialists are read-only.');
+ if(!Number.isInteger(profile.maxChildren)||profile.maxChildren<1||profile.maxChildren>4)throw new HttpError(400,'A specialist profile allows 1 to 4 children.');
+ if(profile.budgetMs<TASK_LIMITS.minChildMs||profile.budgetMs>TASK_LIMITS.maxChildMs)throw new HttpError(400,'Specialist budgets are out of range.');
+ return profile;
+}
+for(const profile of Object.values(ANALYST_PROFILES))validateAnalystProfile(profile);
+
+export type Evidence={id:string;specialist:string;title:string;reference:string;snippet:string;kind:'public'|'document'|'calendar';fetchedAt:number};
+export type ChildStatus='queued'|'running'|'done'|'failed'|'cancelled'|'expired';
+export type SpecialistChild={id:string;owner:string;taskId:string;profileId:string;slice:SliceSpec;status:ChildStatus;evidence:Evidence[];budget:{budgetMs:number;deadlineAt:number};privacyRevision:number;detail?:string;createdAt:number;updatedAt:number};
+export type TaskStatus='queued'|'running'|'complete'|'partial'|'failed'|'cancelled';
+export type SpecialistTask={id:string;owner:string;requestText:string;parentRunId?:string;fence:number;privacyRevision:number;status:TaskStatus;childIds:string[];budget:{totalMs:number;deadlineAt:number};synthesis?:{summary:string;evidence:Evidence[];limitations:string[];perSpecialist:Array<{childId:string;profileId:string;status:ChildStatus;evidence:number;detail?:string}>};evidenceOnly:true;approval:false;createdAt:number;updatedAt:number};
+
+type Row={id:string;data:string;created_at:number;updated_at:number};
+const decode=<T,>(row:Row):T=>({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at}) as T;
+async function load<T>(owner:string,kind:string,id:string){const row=await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<Row>();return row?decode<T>(row):null;}
+async function save<T extends {id:string;owner:string;createdAt:number;updatedAt:number}>(kind:string,item:T,expected:number|null):Promise<T>{
+ const {id,owner,createdAt,updatedAt,...body}=item as unknown as Data;void updatedAt;const now=Date.now();
+ const result=expected===null
+  ?await db().prepare('INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(id,owner,kind,JSON.stringify({...body,owner}),createdAt,now).run()
+  :await db().prepare('UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND updated_at=?').bind(JSON.stringify({...body,owner}),now,owner,kind,id,expected).run();
+ if(!result.meta.changes)throw new HttpError(409,'The specialist record changed concurrently.');
+ return {...item,updatedAt:now};
+}
+export const getTask=(owner:string,id:string)=>load<SpecialistTask>(owner,SPECIALIST_TASK_KIND,id);
+export const getChild=(owner:string,id:string)=>load<SpecialistChild>(owner,SPECIALIST_CHILD_KIND,id);
+export async function listTasks(owner:string,limit=TASK_LIMITS.listLimit){
+ const rows=(await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY created_at DESC LIMIT ?').bind(owner,SPECIALIST_TASK_KIND,Math.min(limit,TASK_LIMITS.listLimit)).all<Row>()).results||[];
+ return rows.map(row=>decode<SpecialistTask>(row));
+}
+async function privacyRevision(owner:string){const row=await db().prepare("SELECT json_extract(data,'$.revision') AS revision FROM records WHERE owner=? AND kind='privacy-revision' LIMIT 1").bind(owner).first<{revision:number|null}>();return Number(row?.revision??0);}
+
+export type SpecialistRequest={profileId:string;query?:unknown;sourceIds?:unknown;date?:unknown;endDate?:unknown};
+const DATE=/^\d{4}-\d{2}-\d{2}$/;
+function dayCount(date:string,endDate?:string){if(!endDate)return 1;return Math.round((Date.parse(endDate+'T00:00:00Z')-Date.parse(date+'T00:00:00Z'))/86_400_000)+1;}
+function cleanText(value:unknown,max:number,label:string){const text=String(value??'').replace(/\s+/g,' ').trim();if(!text||text.length>max)throw new HttpError(400,`${label} must be 1 to ${max} characters.`);return text;}
+
+/** Validate every slice before any row or provider call; a source outside the owner's ready sources is rejected, not silently dropped. */
+export async function planSlices(owner:string,requestText:string,specialists:SpecialistRequest[],timeZone:string):Promise<Array<{profile:AnalystProfile;slice:SliceSpec}>>{
+ if(!Array.isArray(specialists)||!specialists.length||specialists.length>TASK_LIMITS.maxSpecialists)throw new HttpError(400,`Choose 1 to ${TASK_LIMITS.maxSpecialists} specialists.`);
+ const planned:Array<{profile:AnalystProfile;slice:SliceSpec}>=[];
+ for(const item of specialists){
+  const profile=ANALYST_PROFILES[String(item?.profileId)];
+  if(!profile)throw new HttpError(404,'Unknown specialist profile.');
+  validateAnalystProfile(profile);
+  if(planned.filter(p=>p.profile.id===profile.id).length>=profile.maxChildren)throw new HttpError(429,`The ${profile.label} profile allows ${profile.maxChildren} specialist${profile.maxChildren===1?'':'s'} per task.`);
+  if(profile.slice==='public'){
+   const query=cleanText(item.query??requestText,TASK_LIMITS.maxQueryChars,'The public query');
+   const {publicQueryProblem}=await import('./workflow-contracts');
+   const problem=publicQueryProblem(query,requestText);if(problem)throw new HttpError(400,problem);
+   planned.push({profile,slice:{kind:'public',query}});
+  }else if(profile.slice==='selected_sources'){
+   const ids=[...new Set((Array.isArray(item.sourceIds)?item.sourceIds:[]).map(id=>String(id)))];
+   if(!ids.length||ids.length>TASK_LIMITS.maxSources)throw new HttpError(400,`Select 1 to ${TASK_LIMITS.maxSources} sources for the document analyst.`);
+   for(const id of ids){const source=await get(owner,'source',id);if(!source||!['ready','stale'].includes(String(source.status))||['revoked','denied','disconnected','forgotten'].includes(String(source.accessStatus??'')))throw new HttpError(409,'A selected source is not available to read.');}
+   planned.push({profile,slice:{kind:'selected_sources',sourceIds:ids,query:cleanText(item.query??requestText,TASK_LIMITS.maxQueryChars,'The document question')}});
+  }else{
+   const date=String(item.date??'');const endDate=item.endDate===undefined||item.endDate===null||item.endDate===''?undefined:String(item.endDate);
+   if(!DATE.test(date)||endDate!==undefined&&!DATE.test(endDate))throw new HttpError(400,'Give the calendar analyst a date as YYYY-MM-DD.');
+   const days=dayCount(date,endDate);if(days<1||days>TASK_LIMITS.maxCalendarDays)throw new HttpError(400,`The calendar analyst reads 1 to ${TASK_LIMITS.maxCalendarDays} days.`);
+   planned.push({profile,slice:{kind:'calendar_agenda',date,...(endDate?{endDate}:{}),timeZone}});
+  }
+ }
+ return planned;
+}
+
+export type SpecialistAdapters={
+ public:(query:string,signal:AbortSignal)=>Promise<Array<{title:string;url:string;snippet:string}>>;
+ sources:(owner:string,sourceIds:string[],query:string,signal:AbortSignal)=>Promise<Array<{id:string;sourceId:string;title:string;url:string|null;snippet:string}>>;
+ calendar:(owner:string,slice:{date:string;endDate?:string;timeZone:string},signal:AbortSignal)=>Promise<Array<{id:string;title:string;when:string;url:string}>>;
+};
+
+/** Production adapters: each receives exactly the slice named on the child and nothing else. */
+export async function defaultAdapters():Promise<SpecialistAdapters>{
+ return {
+  public:async(query,signal)=>{const {researchWeb}=await import('./web-research');const research=await researchWeb(query,signal);return research.citations.slice(0,8).map(c=>({title:c.title,url:c.url,snippet:c.modelClaimContext?`Model claim context (not a fetched source quote): ${c.modelClaimContext}`:'Limited summary (no usable citation span was supplied).'}));},
+  sources:async(owner,sourceIds,query)=>{
+   const {loadSourceDocuments}=await import('./source-documents');const {rankKnowledgeRecords}=await import('./knowledge');const {sourceCitationUrl}=await import('./source-links');const {runtime}=await import('./store');
+   const scoped=(await Promise.all(sourceIds.map(id=>get(owner,'source',id)))).filter((s):s is NonNullable<typeof s>=>!!s);
+   const documents=await loadSourceDocuments(owner,scoped,query);
+   const ranked=rankKnowledgeRecords(documents as Array<typeof documents[number]&{id:string}>,query,8,true);
+   return ranked.filter(doc=>sourceIds.includes(String(doc.sourceId))).map(doc=>({id:doc.id,sourceId:String(doc.sourceId),title:String(doc.title||scoped.find(s=>s.id===doc.sourceId)?.title||'Saved source'),url:sourceCitationUrl({id:String(doc.sourceId),url:doc.url},runtime().SITE_ORIGIN),snippet:String(doc.content||'').slice(0,TASK_LIMITS.maxSnippetChars)}));
+  },
+  calendar:async(owner,slice)=>{
+   const {readCalendarAgenda}=await import('./calendar-agenda');const {list}=await import('./store');
+   const sources=(await list(owner,'source',200)).filter(s=>s.provider==='calendar');
+   const calendarIds=[...new Set(['primary',...sources.map(s=>typeof s.selection?.calendarId==='string'?String(s.selection.calendarId):'primary')])];
+   const read=await readCalendarAgenda(owner,calendarIds,slice.date,slice.timeZone,slice.endDate?{endDate:slice.endDate}:{});
+   if(read.status!=='complete')throw new Error(read.reason);
+   const format=(value:number|null)=>value===null?'':new Date(value).toLocaleString('en-GB',{timeZone:slice.timeZone,dateStyle:'medium',timeStyle:'short'});
+   return read.events.slice(0,TASK_LIMITS.maxEvidence).map(e=>({id:e.id,title:e.title,when:e.allDay?`${e.day||slice.date} (all day)`:`${format(e.start)} to ${format(e.end)}`,url:e.url}));
+  },
+ };
+}
+
+const terminal=(status:ChildStatus)=>['done','failed','cancelled','expired'].includes(status);
+const CANCEL_DETAIL='Cancelled by the owner.';
+
+async function childStillLive(owner:string,child:SpecialistChild,task:SpecialistTask){
+ const current=await getTask(owner,task.id);
+ if(!current||current.status==='cancelled')return false;
+ if(await privacyRevision(owner)!==child.privacyRevision)return false;
+ const stored=await getChild(owner,child.id);
+ if(!stored||!['queued','running'].includes(stored.status))return false;
+ if(child.slice.kind==='selected_sources'){for(const id of child.slice.sourceIds){const source=await get(owner,'source',id);if(!source||['revoked','denied','disconnected','forgotten'].includes(String(source.accessStatus??''))||source.status==='revoked')return false;}}
+ return true;
+}
+
+async function runChild(owner:string,task:SpecialistTask,childId:string,adapters:SpecialistAdapters,signal?:AbortSignal,watchMs=TASK_LIMITS.watchMs):Promise<SpecialistChild>{
+ let child=await getChild(owner,childId);
+ if(!child||terminal(child.status))return child!;
+ const now=Date.now();
+ const finish=async(patch:Partial<SpecialistChild>,expected:number)=>{try{return await save(SPECIALIST_CHILD_KIND,{...child!,...patch},expected) as SpecialistChild;}catch{return (await getChild(owner,childId))??child!;}};
+ if(now>=child.budget.deadlineAt)return finish({status:'expired',detail:'The specialist budget elapsed before it started.'},child.updatedAt);
+ if(!(await childStillLive(owner,{...child,status:'running'},task)))return finish({status:'cancelled',detail:'The task, privacy state or a selected source changed before the read.'},child.updatedAt);
+ try{child=await save(SPECIALIST_CHILD_KIND,{...child,status:'running'},child.updatedAt) as SpecialistChild;}catch{return (await getChild(owner,childId))??child;}
+ const claimed=child.updatedAt;
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort('budget'),Math.max(1,child.budget.deadlineAt-Date.now()));
+ const onParentAbort=()=>controller.abort(signal?.reason==='budget'?'budget':'parent');
+ if(signal?.aborted)onParentAbort();else signal?.addEventListener('abort',onParentAbort,{once:true});
+ let polling=false;
+ const watcher=setInterval(()=>{if(polling||controller.signal.aborted)return;polling=true;childStillLive(owner,child!,task).then(live=>{if(!live)controller.abort('parent');}).catch(()=>undefined).finally(()=>{polling=false;});},Math.max(50,watchMs));
+ try{
+  if(controller.signal.aborted)throw new Error('aborted before dispatch');
+  const fetchedAt=Date.now();let evidence:Evidence[]=[];
+  if(child.slice.kind==='public'){const results=await adapters.public(child.slice.query,controller.signal);evidence=results.filter(r=>/^https:\/\//.test(String(r.url))).map((r,i)=>({id:`${child!.id}:${i}`,specialist:child!.profileId,title:String(r.title).slice(0,160),reference:String(r.url),snippet:String(r.snippet).slice(0,TASK_LIMITS.maxSnippetChars),kind:'public' as const,fetchedAt}));}
+  else if(child.slice.kind==='selected_sources'){const allowed=new Set(child.slice.sourceIds);const results=await adapters.sources(owner,[...child.slice.sourceIds],child.slice.query,controller.signal);evidence=results.filter(r=>allowed.has(String(r.sourceId))).map((r,i)=>({id:`${child!.id}:${i}`,specialist:child!.profileId,title:String(r.title).slice(0,160),reference:String(r.url||r.sourceId),snippet:String(r.snippet).slice(0,TASK_LIMITS.maxSnippetChars),kind:'document' as const,fetchedAt}));}
+  else{const slice=child.slice;const results=await adapters.calendar(owner,{date:slice.date,...(slice.endDate?{endDate:slice.endDate}:{}),timeZone:slice.timeZone},controller.signal);evidence=results.map((r,i)=>({id:`${child!.id}:${i}`,specialist:child!.profileId,title:String(r.title).slice(0,160),reference:String(r.url||r.id),snippet:String(r.when).slice(0,TASK_LIMITS.maxSnippetChars),kind:'calendar' as const,fetchedAt}));}
+  const profile=ANALYST_PROFILES[child.profileId];
+  evidence=evidence.slice(0,profile?.maxCitations??8);
+  if(controller.signal.aborted||!(await childStillLive(owner,child,task)))return finish({status:'cancelled',detail:'The task changed during the read; its result was discarded.'},claimed);
+  return finish({status:'done',evidence},claimed);
+ }catch(error){
+  if(controller.signal.reason==='parent')return finish({status:'cancelled',detail:'The read was cancelled.'},claimed);
+  const expired=controller.signal.aborted||Date.now()>=child.budget.deadlineAt;
+  return finish({status:expired?'expired':'failed',detail:expired?'The specialist budget elapsed.':`The read was unavailable${error instanceof Error&&error.message?': '+(redactNote(error.message.replace(/[\u0000-\u001f]/g,' '))||'').slice(0,120):'.'}`},claimed);
+ }finally{clearTimeout(timer);clearInterval(watcher);signal?.removeEventListener('abort',onParentAbort);}
+}
+
+/** Parent synthesis: deterministic, cited, labelled; never a claim beyond what the children returned. */
+export function synthesize(task:SpecialistTask,children:SpecialistChild[]):NonNullable<SpecialistTask['synthesis']>{
+ const evidence:Evidence[]=[];const seen=new Set<string>();
+ const perSpecialist=children.map(child=>{let count=0;for(const item of child.status==='done'?child.evidence:[]){const key=`${item.kind}:${item.reference}`;if(seen.has(key)||evidence.length>=TASK_LIMITS.maxEvidence)continue;seen.add(key);evidence.push(item);count++;}return {childId:child.id,profileId:child.profileId,status:child.status,evidence:count,...(child.detail?{detail:child.detail}:{})};});
+ const done=children.filter(c=>c.status==='done').length;
+ const limitations:string[]=[];
+ if(done&&done<children.length)limitations.push(`${children.length-done} of ${children.length} specialists did not complete, so this evidence is partial`);
+ if(!done)limitations.push('No specialist completed, so there is no evidence to report');
+ if(children.some(c=>c.status==='cancelled'))limitations.push('Cancelled reads were discarded and are not reflected here');
+ limitations.push('Specialist output is evidence for you to read. It cannot approve, send or change anything');
+ const label=(id:string)=>ANALYST_PROFILES[id]?.label??id;
+ const parts=children.map(child=>{const n=perSpecialist.find(p=>p.childId===child.id)!.evidence;return child.status==='done'?`${label(child.profileId)} found ${n} item${n===1?'':'s'}`:`${label(child.profileId)} ${child.status}`;});
+ const summary=`${parts.join(', ')}${evidence.length?`. Top: ${evidence.slice(0,3).map(e=>e.title).join('; ')}`:''}`;
+ return {summary,evidence,limitations,perSpecialist};
+}
+
+/** Create and run one joined task; children run in parallel, each inside its own slice and budget. */
+export async function runJoinedTask(owner:string,input:{requestText:unknown;specialists:unknown;budgetMs?:unknown;parentRunId?:string;fence?:number;now?:number},options:{adapters?:SpecialistAdapters;signal?:AbortSignal;watchMs?:number}={}):Promise<SpecialistTask>{
+ const requestText=cleanText(input.requestText,TASK_LIMITS.maxRequestChars,'The request');
+ const prefs=await settings(owner);
+ const timeZone=typeof prefs.timeZone==='string'&&prefs.timeZone?String(prefs.timeZone):'Europe/London';
+ const planned=await planSlices(owner,requestText,(Array.isArray(input.specialists)?input.specialists:[]) as SpecialistRequest[],timeZone);
+ const totalMs=Math.min(Math.max(TASK_LIMITS.minChildMs,Number(input.budgetMs)||TASK_LIMITS.maxTotalMs),TASK_LIMITS.maxTotalMs);
+ const now=input.now??Date.now();
+ const revision=await privacyRevision(owner);
+ const id=`sptask-${(await sha256Hex(`${owner}\u0000${now}\u0000${requestText}\u0000${JSON.stringify(planned.map(p=>p.slice))}`)).slice(0,40)}`;
+ // Parallel children share the wall-clock budget; each child's own cap is the smaller of its profile budget and the task budget.
+ const children:SpecialistChild[]=[];
+ for(const [index,{profile,slice}] of planned.entries()){
+  const budgetMs=Math.min(profile.budgetMs,totalMs);
+  const child:SpecialistChild={id:`${id}:${index}:${profile.id}`,owner,taskId:id,profileId:profile.id,slice,status:'queued',evidence:[],budget:{budgetMs,deadlineAt:now+budgetMs},privacyRevision:revision,createdAt:now,updatedAt:now};
+  children.push(await save(SPECIALIST_CHILD_KIND,child,null) as SpecialistChild);
+ }
+ let task:SpecialistTask={id,owner,requestText,...(input.parentRunId?{parentRunId:input.parentRunId}:{}),fence:Number(input.fence)||0,privacyRevision:revision,status:'running',childIds:children.map(c=>c.id),budget:{totalMs,deadlineAt:now+totalMs},evidenceOnly:true,approval:false,createdAt:now,updatedAt:now};
+ task=await save(SPECIALIST_TASK_KIND,task,null) as SpecialistTask;
+ const adapters=options.adapters??await defaultAdapters();
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort('budget'),Math.max(1,task.budget.deadlineAt-Date.now()));
+ const onAbort=()=>controller.abort('parent');
+ if(options.signal?.aborted)onAbort();else options.signal?.addEventListener('abort',onAbort,{once:true});
+ try{await Promise.all(children.map(child=>runChild(owner,task,child.id,adapters,controller.signal,options.watchMs).catch(()=>null)));}
+ finally{clearTimeout(timer);options.signal?.removeEventListener('abort',onAbort);}
+ return finalizeTask(owner,id);
+}
+
+export async function finalizeTask(owner:string,id:string):Promise<SpecialistTask>{
+ const task=await getTask(owner,id);
+ if(!task)throw new HttpError(404,'Unknown specialist task.');
+ const children=(await Promise.all(task.childIds.map(childId=>getChild(owner,childId)))).filter((c):c is SpecialistChild=>!!c);
+ const synthesis=synthesize(task,children);
+ const done=children.filter(c=>c.status==='done').length;
+ const status:TaskStatus=task.status==='cancelled'||(children.length>0&&children.every(c=>c.status==='cancelled'))?'cancelled':done===children.length&&children.length?'complete':done>0?'partial':'failed';
+ const saved=await (async()=>{try{return await save(SPECIALIST_TASK_KIND,{...task,status,synthesis},task.updatedAt) as SpecialistTask;}catch{return (await getTask(owner,id))??task;}})();
+ await emitEvent(owner,{type:'specialist.completed',key:`${id}:${status}`,note:status});
+ return saved;
+}
+
+/** Owner cancellation: the task and every live child flip to cancelled; active watchers abort their calls. */
+export async function cancelTask(owner:string,id:string,reason=CANCEL_DETAIL){
+ const task=await getTask(owner,id);
+ if(!task)throw new HttpError(404,'Unknown specialist task.');
+ if(task.status!=='cancelled'){try{await save(SPECIALIST_TASK_KIND,{...task,status:'cancelled'},task.updatedAt);}catch{/* a concurrent finalize is overwritten below */}}
+ await db().prepare(`UPDATE records SET data=json_set(data,'$.status','cancelled','$.detail',?),updated_at=? WHERE owner=? AND kind='${SPECIALIST_CHILD_KIND}' AND json_extract(data,'$.taskId')=? AND json_extract(data,'$.status') IN ('queued','running')`).bind(reason,Date.now(),owner,id).run();
+ await db().prepare(`UPDATE records SET data=json_set(data,'$.status','cancelled'),updated_at=? WHERE owner=? AND kind='${SPECIALIST_TASK_KIND}' AND id=?`).bind(Date.now(),owner,id).run();
+ return (await getTask(owner,id))!;
+}
+
+export function taskView(task:SpecialistTask){
+ const {owner,...rest}=task;void owner;return {...rest,profiles:task.childIds.map(id=>id.split(':').at(-1))};
+}
+export function analystProfilesData():Data[]{return Object.values(ANALYST_PROFILES).map(p=>({id:p.id,label:p.label,purpose:p.purpose,operation:p.operation,privacySlice:p.slice,maxChildren:p.maxChildren,budgetMs:p.budgetMs,maxCitations:p.maxCitations,writes:false}));}

@@ -200,6 +200,31 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // A genuinely compound, positive owner request is admitted before the
  // single-lane Calendar/source branches.  A one-lane calendar question still
  // takes the zero-model deterministic path immediately below.
+ // Explicit owner delegation ("specialists: ...") runs a joined read-only task (B4): one document analyst per
+ // selected source slice, a calendar analyst when a day is named, a public researcher when web is on.
+ const specialistCommand=/^\s*(?:ask|run)?\s*specialists?\s*:\s*(\S[\s\S]*)$/i.exec(message);
+ if(specialistCommand&&attachments.length===0&&!eventChain&&!options.generatedPrompt){
+  const {runJoinedTask,TASK_LIMITS,ANALYST_PROFILES}=await import('./specialist-tasks');
+  const requestText=specialistCommand[1].replace(/\s+/g,' ').trim().slice(0,TASK_LIMITS.maxRequestChars);
+  const ownerPrefs=await (await import('./store')).settings(owner);
+  const zone=(()=>{try{Intl.DateTimeFormat(undefined,{timeZone:String(ownerPrefs.timeZone||'')});return String(ownerPrefs.timeZone||'Europe/London');}catch{return 'Europe/London';}})();
+  const agenda=parseCalendarAgendaRequest(requestText,{now:Date.now(),timeZone:zone});
+  const specialists:Array<Record<string,unknown>>=[];
+  for(const id of (sourceIds??[]).slice(0,ANALYST_PROFILES['document-analyst'].maxChildren))specialists.push({profileId:'document-analyst',sourceIds:[id],query:requestText});
+  if(agenda&&!('clarification' in agenda))specialists.push({profileId:'calendar-analyst',date:agenda.date,...(agenda.endDate?{endDate:agenda.endDate}:{})});
+  if(web)specialists.push({profileId:'public-researcher',query:requestText});
+  const limitationsBase=['Specialist output is evidence for you to read; nothing was sent, approved or changed'];
+  if(!specialists.length){
+   return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:'Specialists need something to read: select a source, name a calendar day, or turn web on',sections:[],sources:[],followUp:null}),completion:{status:'incomplete' as const,checks:[],limitations:limitationsBase},details:{specialistTask:null},reason:'specialists',sourceRevisions:[]});
+  }
+  const task=await runJoinedTask(owner,{requestText,specialists:specialists.slice(0,TASK_LIMITS.maxSpecialists)});
+  const synthesis=task.synthesis!;
+  const sections=synthesis.perSpecialist.filter(p=>p.evidence>0).slice(0,replyLimits.sections).map(p=>({title:ANALYST_PROFILES[p.profileId]?.label??p.profileId,items:synthesis.evidence.filter(e=>e.id.startsWith(p.childId+':')).slice(0,replyLimits.itemsPerSection).map(e=>`${e.title}: ${e.snippet}`.slice(0,900))}));
+  const sources=synthesis.evidence.filter(e=>/^https:\/\//.test(e.reference)).slice(0,replyLimits.sources).map(e=>({title:e.title,url:e.reference}));
+  const checks=synthesis.perSpecialist.map(p=>({id:`specialist_${p.childId}`,status:p.status==='done'?'passed':'failed',detail:p.detail??`${p.evidence} item${p.evidence===1?'':'s'}`}));
+  const completion={status:task.status==='complete'||task.status==='partial'?'evidence_ready' as const:'incomplete' as const,checks,limitations:[...synthesis.limitations.filter(l=>!/cannot approve/.test(l)),...limitationsBase]};
+  return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:synthesis.summary,sections,sources,followUp:null}),completion,details:{specialistTaskId:task.id,specialistTaskStatus:task.status,evidenceOnly:true},reason:'specialists',sourceRevisions:[]});
+ }
  if(attachments.length===0&&!eventChain&&!options.generatedPrompt){
   const composed=await maybeRunComposedTurn(owner,{conversationId:conversation.id,message,head:priorTurns.at(-1)?.id??null,requestId:options.turn?.id??options.workflowRequestId??null,continuation:false,selectedSourceIds:sourceIds??null,attachments:0});
   if(composed){

@@ -292,7 +292,14 @@ async function handle(request:Request){
    if(outcome.kind==='unavailable')return json({error:'The brief’s context changed while it was being prepared. Generate it again.',status:'unavailable'},410);
    return json({error:new TurnUncertainError().message,status:'unknown'},409);
   }
-  if(path[0]==='specialists'&&method==='GET'&&!path[1])return json({profiles:specialistProfilesData()});
+  if(path[0]==='specialists'){
+   const tasks=await import('@/lib/oron/specialist-tasks');
+   if(method==='GET'&&!path[1])return json({profiles:[...tasks.analystProfilesData(),...specialistProfilesData().filter(p=>!(p.id in tasks.ANALYST_PROFILES))]});
+   if(method==='GET'&&path[1]==='tasks'&&!path[2])return json({tasks:(await tasks.listTasks(owner)).map(tasks.taskView)});
+   if(method==='GET'&&path[1]==='tasks'&&path[2]){const task=await tasks.getTask(owner,path[2]);if(!task)throw new HttpError(404,'Unknown specialist task.');return json({task:tasks.taskView(task)});}
+   if(method==='POST'&&path[1]==='tasks'&&!path[2]){const b=await jsonBody(request);return json({task:tasks.taskView(await tasks.runJoinedTask(owner,{requestText:b.requestText,specialists:b.specialists,budgetMs:b.budgetMs}))});}
+   if(method==='POST'&&path[1]==='tasks'&&path[2]&&path[3]==='cancel')return json({task:tasks.taskView(await tasks.cancelTask(owner,path[2]))});
+  }
   if(path[0]==='notices'&&method==='POST'&&path[1]&&path[2]==='dismiss'){const {dismissNotice}=await import('@/lib/oron/event-consumer');return json({ok:await dismissNotice(owner,path[1])});}
   if(path[0]==='events'&&method==='POST'&&path[1]==='consume'){const {consumeEvents}=await import('@/lib/oron/event-consumer');return json(await consumeEvents(owner));}
   if(path[0]==='failover'&&method==='GET'&&!path[1]){const prefs=await failoverSettings(owner);return json({settings:prefs,providers:configuredProviders({...prefs,enabled:true}).map(p=>({id:p.id,model:p.model||'(configured default)',dataRoutes:p.dataRoutes,active:p.id==='openai'||prefs.enabled,host:new URL(p.baseUrl).hostname})),cooldowns:await Promise.all(configuredProviders({...prefs,enabled:true}).map(async p=>({provider:p.id,until:await providerCooldown(owner,p.id)}))),receipts:await recentReceipts(owner,20)});}
