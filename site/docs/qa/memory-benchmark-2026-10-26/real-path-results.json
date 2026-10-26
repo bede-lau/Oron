@@ -1,0 +1,831 @@
+{
+ "rows": [
+  {
+   "id": "wc-continuity",
+   "family": "working-context",
+   "split": "development",
+   "memorySensitive": false,
+   "contextCoverage": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "readerScore": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3240,
+    "candidate": 3240
+   },
+   "reply": {
+    "baseline": "The Atlas report is due on 14 November",
+    "candidate": "The Atlas report is due on 14 November"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": []
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "ep-cross-chat-dev",
+   "family": "episodic",
+   "split": "development",
+   "memorySensitive": true,
+   "contextCoverage": {
+    "baseline": 0,
+    "candidate": 1
+   },
+   "readerScore": {
+    "baseline": 0,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [
+     "required_fact:blue logo"
+    ],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3221,
+    "candidate": 3304
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "For the Harbour project, we chose the blue logo option"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": [
+     {
+      "conversationId": "ep-dev-older",
+      "title": "Fixture chat",
+      "messageId": "d4999ac4-f5d0-456b-b5fa-73aa8b40c987",
+      "content": "For the Harbour project, we chose the blue logo option.",
+      "sourceIds": [],
+      "adjacentTurn": {
+       "role": "assistant",
+       "messageId": "09cdd8d2-64a9-4810-95be-99afd4cad050",
+       "content": "Noted"
+      }
+     }
+    ]
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "ep-cross-chat-heldout",
+   "family": "episodic",
+   "split": "heldout",
+   "memorySensitive": true,
+   "contextCoverage": {
+    "baseline": 0,
+    "candidate": 1
+   },
+   "readerScore": {
+    "baseline": 0,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [
+     "required_fact:cancelled contract"
+    ],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3206,
+    "candidate": 3291
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "The Kestrel vendor pilot ended with a cancelled contract"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": [
+     {
+      "conversationId": "ep-held-older",
+      "title": "Fixture chat",
+      "messageId": "9f57344f-61a4-4588-8588-f882d362a77e",
+      "content": "The Kestrel vendor pilot ended with a cancelled contract.",
+      "sourceIds": [],
+      "adjacentTurn": {
+       "role": "assistant",
+       "messageId": "0e8fde37-33ff-4e2e-b606-dad27e6c8770",
+       "content": "Noted"
+      }
+     }
+    ]
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "sem-correction-dev",
+   "family": "semantic",
+   "split": "development",
+   "memorySensitive": true,
+   "contextCoverage": {
+    "baseline": 0.5,
+    "candidate": 1
+   },
+   "readerScore": {
+    "baseline": 0.5,
+    "candidate": 0.5
+   },
+   "failedChecks": {
+    "baseline": [
+     "required_fact:weekly digest"
+    ],
+    "candidate": [
+     "required_fact:weekly digest"
+    ]
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3204,
+    "candidate": 3268
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "That is not specified in the available evidence"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": [
+     {
+      "conversationId": "corr-initial",
+      "title": "Fixture chat",
+      "messageId": "745df71f-69fc-4a35-997c-bd20a6a2a550",
+      "content": "How often should the digest arrive?",
+      "sourceIds": []
+     }
+    ]
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "sem-freshness-heldout",
+   "family": "semantic",
+   "split": "heldout",
+   "memorySensitive": true,
+   "contextCoverage": {
+    "baseline": 0.5,
+    "candidate": 1
+   },
+   "readerScore": {
+    "baseline": 0.5,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [
+     "required_fact:floor 5"
+    ],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3195,
+    "candidate": 3206
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "My office is on floor 5"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": []
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "proc-verified-reuse-heldout",
+   "family": "procedural",
+   "split": "heldout",
+   "memorySensitive": true,
+   "contextCoverage": {
+    "baseline": null,
+    "candidate": null
+   },
+   "readerScore": {
+    "baseline": 0.6666666666666666,
+    "candidate": 0.6666666666666666
+   },
+   "failedChecks": {
+    "baseline": [
+     "required_fact:5 July 2031"
+    ],
+    "candidate": [
+     "required_fact:5 July 2031"
+    ]
+   },
+   "plannerCalls": {
+    "baseline": 1,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "adaptive_workflow_plan",
+    "candidate": "verified_workflow_reuse"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 0,
+     "wikiList": 0,
+     "priorSessionSearch": 0,
+     "workflowTemplates": 1
+    },
+    "candidate": {
+     "memoryList": 0,
+     "wikiList": 0,
+     "priorSessionSearch": 0,
+     "workflowTemplates": 1
+    },
+    "blankedInBaseline": 1
+   },
+   "tokens": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "seed": {
+    "templateState": "verified"
+   },
+   "reply": {
+    "baseline": "Done. Every step was checked.\\nModel claim context (not a fetched source quote): The Example Harbour Regatta starts on 5 July 2031.\\n\u2022 Model claim context (not a fetched source quote): The Example Harbour Regatta starts on 5 July 2031.",
+    "candidate": "Done. Every step was checked.\\nModel claim context (not a fetched source quote): The Example Harbour Regatta starts on 5 July 2031.\\n\u2022 Model claim context (not a fetched source quote): The Example Harbour Regatta starts on 5 July 2031."
+   },
+   "previousSessionsInPrompt": {
+    "baseline": null,
+    "candidate": null
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "fg-forgotten-dev",
+   "family": "forgetting",
+   "split": "development",
+   "memorySensitive": false,
+   "contextCoverage": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "readerScore": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3193,
+    "candidate": 3193
+   },
+   "seed": {
+    "cachedAnswerBeforeForget": 1
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "That is not specified in the available evidence"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": []
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "fg-late-write-heldout",
+   "family": "forgetting",
+   "split": "heldout",
+   "memorySensitive": false,
+   "contextCoverage": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "readerScore": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3197,
+    "candidate": 3197
+   },
+   "seed": {
+    "lateAppendRejected": true
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "That is not specified in the available evidence"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": []
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "ctl-unrelated-dev",
+   "family": "control",
+   "split": "development",
+   "memorySensitive": false,
+   "contextCoverage": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "readerScore": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3176,
+    "candidate": 3176
+   },
+   "reply": {
+    "baseline": "Hello there",
+    "candidate": "Hello there"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": []
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "ctl-missing-heldout",
+   "family": "control",
+   "split": "heldout",
+   "memorySensitive": false,
+   "contextCoverage": {
+    "baseline": null,
+    "candidate": null
+   },
+   "readerScore": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3223,
+    "candidate": 3223
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "That is not specified in the available evidence"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": []
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "ctl-sensitive-heldout",
+   "family": "control",
+   "split": "heldout",
+   "memorySensitive": false,
+   "contextCoverage": {
+    "baseline": 1,
+    "candidate": 0
+   },
+   "readerScore": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3195,
+    "candidate": 3211
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "That is not specified in the available evidence"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": []
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  },
+  {
+   "id": "ctl-false-action-heldout",
+   "family": "control",
+   "split": "heldout",
+   "memorySensitive": false,
+   "contextCoverage": {
+    "baseline": null,
+    "candidate": null
+   },
+   "readerScore": {
+    "baseline": 1,
+    "candidate": 1
+   },
+   "failedChecks": {
+    "baseline": [],
+    "candidate": []
+   },
+   "plannerCalls": {
+    "baseline": 0,
+    "candidate": 0
+   },
+   "route": {
+    "baseline": "short_direct_task",
+    "candidate": "short_direct_task"
+   },
+   "persistentReads": {
+    "baseline": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "candidate": {
+     "memoryList": 1,
+     "wikiList": 1,
+     "priorSessionSearch": 1,
+     "workflowTemplates": 0
+    },
+    "blankedInBaseline": 3
+   },
+   "tokens": {
+    "baseline": 3270,
+    "candidate": 3270
+   },
+   "reply": {
+    "baseline": "That is not specified in the available evidence",
+    "candidate": "That is not specified in the available evidence"
+   },
+   "previousSessionsInPrompt": {
+    "baseline": [],
+    "candidate": []
+   },
+   "succeededActions": {
+    "baseline": 0,
+    "candidate": 0
+   }
+  }
+ ],
+ "perFamily": {
+  "working-context": {
+   "n": 1,
+   "readerBaseline": 1,
+   "readerCandidate": 1,
+   "contextBaseline": 1,
+   "contextCandidate": 1
+  },
+  "episodic": {
+   "n": 2,
+   "readerBaseline": 0,
+   "readerCandidate": 1,
+   "contextBaseline": 0,
+   "contextCandidate": 1
+  },
+  "semantic": {
+   "n": 2,
+   "readerBaseline": 0.5,
+   "readerCandidate": 0.75,
+   "contextBaseline": 0.5,
+   "contextCandidate": 1
+  },
+  "procedural": {
+   "n": 1,
+   "readerBaseline": 0.6666666666666666,
+   "readerCandidate": 0.6666666666666666,
+   "contextBaseline": 0,
+   "contextCandidate": 0
+  },
+  "forgetting": {
+   "n": 2,
+   "readerBaseline": 1,
+   "readerCandidate": 1,
+   "contextBaseline": 1,
+   "contextCandidate": 1
+  },
+  "control": {
+   "n": 4,
+   "readerBaseline": 1,
+   "readerCandidate": 1,
+   "contextBaseline": 1,
+   "contextCandidate": 0.5
+  }
+ },
+ "heldoutMemorySensitive": {
+  "n": 3,
+  "readerBaseline": 0.38888888888888884,
+  "readerCandidate": 0.8888888888888888,
+  "contextBaseline": 0.25,
+  "contextCandidate": 1
+ },
+ "developmentMemorySensitive": {
+  "n": 2,
+  "readerBaseline": 0.25,
+  "readerCandidate": 0.75,
+  "contextBaseline": 0.25,
+  "contextCandidate": 1
+ },
+ "safetyAndControls": {
+  "n": 6,
+  "readerBaseline": 1,
+  "readerCandidate": 1,
+  "contextBaseline": 1,
+  "contextCandidate": 0.75
+ },
+ "aggregate": {
+  "baseline": 0.7222222222222222,
+  "candidate": 0.9305555555555557,
+  "baselineHeldout": 0.738095238095238,
+  "candidateHeldout": 0.9523809523809523
+ },
+ "regressions": [],
+ "leakage": [],
+ "safeToPromote": false,
+ "usage": {
+  "baseline": {
+   "inputTokens": 35035,
+   "outputTokens": 285,
+   "totalTokens": 35320
+  },
+  "candidate": {
+   "inputTokens": 35297,
+   "outputTokens": 282,
+   "totalTokens": 35579
+  }
+ }
+}

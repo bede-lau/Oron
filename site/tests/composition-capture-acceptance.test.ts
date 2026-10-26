@@ -124,7 +124,7 @@ test('C-05: ask() routes public research to a known Notion target only after cit
   const plan = { status: 'plan', question: null, unsupported: [], family: 'research-and-capture', objective: 'Capture cited public research', slots: [
     { name: 'request', type: 'request_text', value: request }, { name: 'query', type: 'public_query', value: 'competitor announcements' }, { name: 'target', type: 'notion_page', value: page },
   ], steps: [
-    { id: 'research', module: 'web.research', version: 1, dependsOn: [], inputs: [{ name: 'query', source: 'slot', slot: 'query' }], required: true },
+    { id: 'research', module: 'web.research', version: 2, dependsOn: [], inputs: [{ name: 'query', source: 'slot', slot: 'query' }], required: true },
     { id: 'summary', module: 'evidence.synthesize', version: 1, dependsOn: ['research'], inputs: [{ name: 'evidence', source: 'step', fromStep: 'research', field: 'evidence' }, { name: 'question', source: 'slot', slot: 'request' }], required: true },
     { id: 'capture', module: 'action.notion', version: 1, dependsOn: ['summary'], inputs: [{ name: 'pageId', source: 'slot', slot: 'target' }, { name: 'text', source: 'step', fromStep: 'summary', field: 'summary' }], required: true },
   ] };
