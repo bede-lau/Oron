@@ -11,6 +11,7 @@ export const EVENT_TYPES=[
  'job.run.sent','job.run.failed','job.run.uncertain','job.run.skipped',
  'continuation.rebuilt','telegram.delivery.uncertain','followup.delivery.failed',
  'skill.imported','skill.proposal.created','specialist.completed','mcp.connection.invalidated','voice.transcript.received','provider.failover','browser.observation.recorded',
+ 'source.revision.changed',
 ] as const;
 export type EventType=typeof EVENT_TYPES[number];
 export type EventStatus='recorded'|'handled'|'failed'|'dead_letter';

@@ -293,6 +293,8 @@ async function handle(request:Request){
    return json({error:new TurnUncertainError().message,status:'unknown'},409);
   }
   if(path[0]==='specialists'&&method==='GET'&&!path[1])return json({profiles:specialistProfilesData()});
+  if(path[0]==='notices'&&method==='POST'&&path[1]&&path[2]==='dismiss'){const {dismissNotice}=await import('@/lib/oron/event-consumer');return json({ok:await dismissNotice(owner,path[1])});}
+  if(path[0]==='events'&&method==='POST'&&path[1]==='consume'){const {consumeEvents}=await import('@/lib/oron/event-consumer');return json(await consumeEvents(owner));}
   if(path[0]==='failover'&&method==='GET'&&!path[1]){const prefs=await failoverSettings(owner);return json({settings:prefs,providers:configuredProviders({...prefs,enabled:true}).map(p=>({id:p.id,model:p.model||'(configured default)',dataRoutes:p.dataRoutes,active:p.id==='openai'||prefs.enabled,host:new URL(p.baseUrl).hostname})),cooldowns:await Promise.all(configuredProviders({...prefs,enabled:true}).map(async p=>({provider:p.id,until:await providerCooldown(owner,p.id)}))),receipts:await recentReceipts(owner,20)});}
   if(path[0]==='voice-transcripts'&&method==='GET'&&!path[1])return json({transcripts:await listVoiceTranscripts(owner)});
   if(path[0]==='mcp-connections'){
