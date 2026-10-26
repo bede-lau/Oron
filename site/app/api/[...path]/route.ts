@@ -66,6 +66,14 @@ async function handle(request:Request){
    if(path[1]==='fixture-submit')return await browser.fixtureSubmit(owner,request);
    return json(await browser.deviceRequest(owner,request,path[2]||''));
   }
+  if(path[0]==='scheduler'&&path[1]==='tick'&&method==='POST'){
+   // Separate scheduler service ingress (B2a): HMAC-authenticated, replay/skew fenced, overlapping ticks collapse to one.
+   const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
+   await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
+   const owner=await serviceOwner();
+   const outcome=await withTickLock(Date.now(),()=>serviceTick(owner));
+   return json(outcome.duplicate?{ok:true,duplicate:true}:{ok:true,duplicate:false,tick:outcome.result});
+  }
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
    if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));

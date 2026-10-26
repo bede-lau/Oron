@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {mkdtemp,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHmac} from 'node:crypto';
+import {readConfig,signTick,tickHeaders,sendTick,createService,startHealthServer,TICK_PATH,LIMITS} from '../index.mjs';
+
+const SECRET='s'.repeat(40);
+
+function fixtureSite({secret=SECRET,status=200,hang=false}={}){
+ const seen=[];const nonces=new Set();
+ const server=createServer((req,res)=>{
+  let body='';req.on('data',c=>{body+=c;});
+  req.on('end',()=>{
+   const ts=req.headers['x-oron-timestamp'];const nonce=req.headers['x-oron-nonce'];
+   const expected=createHmac('sha256',secret).update(`${ts}.${nonce}.${TICK_PATH}`).digest('hex');
+   const authorized=req.headers.authorization===`Oron-HMAC ${expected}`&&Math.abs(Math.floor(Date.now()/1000)-Number(ts))<=300&&!nonces.has(nonce);
+   nonces.add(nonce);
+   seen.push({path:req.url,authorized,body});
+   if(hang)return;
+   if(!authorized){res.writeHead(401,{'content-type':'application/json'});return res.end('{"error":"Unauthorized"}');}
+   res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify({ok:true,duplicate:seen.filter(s=>s.authorized).length>1&&false}));
+  });
+ });
+ return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({server,seen,url:`http://127.0.0.1:${server.address().port}`,close:()=>new Promise(d=>{server.closeAllConnections?.();server.close(()=>d());})})));
+}
+
+test('config is opt-in: disabled, non-https or short secrets never start a run',()=>{
+ assert.ok(readConfig({}).problems.length>=3);
+ assert.ok(readConfig({ENABLED:'true',ORON_SITE_URL:'http://example.com',ORON_SCHEDULER_SECRET:SECRET}).problems.some(p=>/https/.test(p)));
+ assert.ok(readConfig({ENABLED:'true',ORON_SITE_URL:'https://site.example',ORON_SCHEDULER_SECRET:'short'}).problems.some(p=>/32/.test(p)));
+ const good=readConfig({ENABLED:'true',ORON_SITE_URL:'https://site.example/',ORON_SCHEDULER_SECRET:SECRET,ORON_TICK_INTERVAL_MS:'1'});
+ assert.deepEqual(good.problems,[]);assert.equal(good.siteUrl,'https://site.example');assert.equal(good.interval,LIMITS.minIntervalMs);
+ const fixture=readConfig({ENABLED:'true',ORON_SITE_URL:'http://127.0.0.1:9',ORON_SCHEDULER_SECRET:SECRET,ORON_ALLOW_HTTP_FIXTURE:'true'});
+ assert.deepEqual(fixture.problems,[]);
+});
+
+test('ticks are signed with timestamp, nonce and path; a wrong secret or replayed nonce is rejected by the owned Site fixture',async t=>{
+ const site=await fixtureSite();t.after(()=>site.close());
+ const headers=tickHeaders(SECRET);
+ assert.equal(headers.authorization,`Oron-HMAC ${signTick(SECRET,{timestamp:headers['x-oron-timestamp'],nonce:headers['x-oron-nonce']})}`);
+ const config={siteUrl:site.url,secret:SECRET};
+ const first=await sendTick(config);
+ assert.ok(first.ok&&first.accepted);
+ const wrong=await sendTick({siteUrl:site.url,secret:'x'.repeat(40)});
+ assert.equal(wrong.status,401);assert.equal(wrong.accepted,false);
+ const replay=await fetch(site.url+TICK_PATH,{method:'POST',headers,body:'{}'});
+ const replayAgain=await fetch(site.url+TICK_PATH,{method:'POST',headers,body:'{}'});
+ assert.equal(replay.status,200);assert.equal(replayAgain.status,401);
+ assert.ok(site.seen.every(s=>s.path===TICK_PATH&&s.body==='{}'),'ticks carry no owner data');
+});
+
+test('a hanging Site is abandoned after the request timeout without crashing the loop',async t=>{
+ const site=await fixtureSite({hang:true});t.after(()=>site.close());
+ const original=LIMITS.requestTimeoutMs;LIMITS.requestTimeoutMs=300;t.after(()=>{LIMITS.requestTimeoutMs=original;});
+ const result=await sendTick({siteUrl:site.url,secret:SECRET});
+ assert.equal(result.ok,false);assert.equal(result.error,'timeout');
+});
+
+test('process restart durability: state survives a stop/start cycle and the health endpoint reports it',async t=>{
+ const site=await fixtureSite();t.after(()=>site.close());
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-'));
+ const config={...readConfig({ENABLED:'true',ORON_SITE_URL:site.url,ORON_SCHEDULER_SECRET:SECRET,ORON_ALLOW_HTTP_FIXTURE:'true',ORON_STATE_FILE:join(dir,'state.json')}),interval:50};
+ const logs=[];
+ const first=createService(config,{log:line=>logs.push(line)});
+ await first.start();
+ await first.tickOnce();await first.tickOnce();
+ await first.stop();
+ const persisted=JSON.parse(await readFile(config.stateFile,'utf8'));
+ assert.equal(persisted.ticks,2);assert.equal(persisted.lastStatus,'ok');assert.equal(persisted.startedRuns,1);
+ const second=createService(config,{log:line=>logs.push(line)});
+ const restored=await second.start();
+ assert.equal(restored.ticks,2,'closed-app state is read back on restart');
+ assert.equal(restored.startedRuns,2);
+ await second.tickOnce();
+ const health=await startHealthServer(second,0);t.after(()=>new Promise(d=>health.close(()=>d())));
+ const reply=await (await fetch(`http://127.0.0.1:${health.address().port}/healthz`)).json();
+ assert.equal(reply.ticks,3);assert.equal(reply.startedRuns,2);assert.equal(reply.lastStatus,'ok');
+ await second.stop();
+ assert.ok(logs.every(line=>!line.includes(SECRET)),'logs never contain the secret');
+ assert.equal(site.seen.filter(s=>s.authorized).length,3);
+});
