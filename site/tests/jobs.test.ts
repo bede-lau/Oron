@@ -144,7 +144,7 @@ test('an uncertain delivery holds the job until the owner acknowledges, and a de
  const flaky=(await getJob('owner',failing.id))!;
  assert.equal(flaky.status,'completed');assert.equal(flaky.lastRunStatus,'failed');
  const summary=await jobsSummary('owner',Date.parse('2026-03-06T09:00:05Z'));
- assert.equal(summary.uncertainRuns,1);assert.equal(summary.active,1);
+ assert.equal(summary.uncertainRuns,0,'the lease-expired run was acknowledged above');assert.equal(summary.active,1);
 });
 
 test('the service tick runs jobs and the API exposes owner-only control',async t=>{
