@@ -77,9 +77,10 @@ export function JobsCard() {
   const [date, setDate] = useState("");
   const [time, setTime] = useState("09:00");
   const [weekday, setWeekday] = useState(1);
+  const [respectQuietHours, setRespectQuietHours] = useState(true);
   const schedule = type === "once" ? { type, date, time } : type === "daily" ? { type, time } : { type, weekday, time };
   const create = () => run(async () => {
-    await request("/api/jobs", { method: "POST", body: JSON.stringify({ title: title.trim() || text.trim().slice(0, 60), schedule, action: { type: "reminder", text: text.trim() }, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, respectQuietHours: true, missedPolicy: "catch_up_once" }) });
+    await request("/api/jobs", { method: "POST", body: JSON.stringify({ title: title.trim() || text.trim().slice(0, 60), schedule, action: { type: "reminder", text: text.trim() }, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, respectQuietHours, missedPolicy: "catch_up_once" }) });
     setTitle(""); setText(""); setDate("");
     return "Reminder scheduled";
   });
@@ -88,7 +89,7 @@ export function JobsCard() {
   const describe = (job: Job) => job.schedule.type === "once" ? `Once on ${job.schedule.date} at ${job.schedule.time}` : job.schedule.type === "daily" ? `Daily at ${job.schedule.time}` : `Every ${WEEKDAYS[job.schedule.weekday ?? 0]} at ${job.schedule.time}`;
   return (
     <Card render={<section />} className="settings-card capability-card" data-testid="jobs-card">
-      <CardHeader icon={CalendarClock} title="Scheduled jobs" text="Reminders and prompts that run on a schedule, in your time zone, with quiet hours respected." onRefresh={refresh} />
+      <CardHeader icon={CalendarClock} title="Scheduled jobs" text="Reminders and prompts that run on a schedule, in your time zone. Quiet hours are on by default." onRefresh={refresh} />
       <div className="capability-form">
         <Input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title (optional)" aria-label="Job title" maxLength={120} />
         <Textarea value={text} onChange={e => setText(e.target.value)} placeholder="What should Oron send?" aria-label="Reminder text" rows={2} maxLength={2000} />
@@ -99,6 +100,7 @@ export function JobsCard() {
           {type === "once" && <Input type="date" aria-label="Date" value={date} onChange={e => setDate(e.target.value)} />}
           {type === "weekly" && <select aria-label="Weekday" value={weekday} onChange={e => setWeekday(Number(e.target.value))}>{WEEKDAYS.map((name, index) => <option key={name} value={index}>{name}</option>)}</select>}
           <Input type="time" aria-label="Time" value={time} onChange={e => setTime(e.target.value)} />
+          <label className="capability-toggle"><span>Respect quiet hours</span><Switch checked={respectQuietHours} onCheckedChange={setRespectQuietHours} aria-label="Respect quiet hours" /></label>
           <Button type="button" variant="default" size="sm" disabled={busy || !text.trim() || (type === "once" && !date)} onClick={create}>Schedule</Button>
         </div>
       </div>
@@ -393,6 +395,8 @@ export function FailoverCard({ onSave }: { onSave: (next: { enabled: boolean; fa
   const { busy, notice, run } = useAction(refresh);
   const save = (next: { enabled: boolean; fallbackDataRoutes: Array<"public" | "private"> }) => run(async () => { await onSave(next); return next.enabled ? "Failover on" : "Failover off"; });
   const fallbackConfigured = state.status === "ready" && state.data.providers.some(p => p.id !== "openai");
+  const [probeMode, setProbeMode] = useState("server_error");
+  const check = () => run(async () => { const result = await request<{ ok: boolean; model: string }>("/api/failover/probe", { method: "POST", body: JSON.stringify({ mode: probeMode }) }); if (!result.ok) throw new Error("The failover check did not pass"); return probeMode === "auth" ? "Authorization errors stop safely without a retry" : `${probeMode === "primary" ? "Primary" : "Backup"} check passed (${result.model})`; });
   return (
     <Card render={<section />} className="settings-card capability-card" data-testid="failover-card">
       <CardHeader icon={Shuffle} title="Provider failover" text="Off by default. When on, a slow or failing primary model can hand the same request to a fallback you configured, within the turn's deadline and budget." onRefresh={refresh} />
@@ -409,6 +413,7 @@ export function FailoverCard({ onSave }: { onSave: (next: { enabled: boolean; fa
             <span>Allow private context (your sources and chats) to reach the fallback</span>
             <Switch checked={state.data.settings.fallbackDataRoutes.includes("private")} disabled={busy || !fallbackConfigured} onCheckedChange={next => void save({ enabled: state.data.settings.enabled, fallbackDataRoutes: next ? ["public", "private"] : ["public"] })} aria-label="Allow private data on the fallback provider" />
           </div>
+          {fallbackConfigured && <div className="capability-form"><label>Failover check<select aria-label="Failover check" value={probeMode} onChange={event => setProbeMode(event.target.value)} disabled={busy}><option value="server_error">Primary unavailable</option><option value="timeout">Primary timeout</option><option value="primary">Healthy primary</option><option value="auth">Authorization error</option></select></label><Button type="button" variant="outline" disabled={busy || !state.data.settings.enabled} onClick={() => void check()}>Run failover check</Button><p className="field-hint">Uses a short synthetic prompt. Fault checks simulate a failure for this check only, then contact the real backup model.</p></div>}
           <Notice notice={notice} />
           <ul className="capability-list" aria-label="Providers">
             {state.data.providers.map(provider => {

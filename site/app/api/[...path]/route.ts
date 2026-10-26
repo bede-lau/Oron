@@ -27,7 +27,7 @@ import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/servic
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {specialistProfilesData} from '@/lib/oron/specialists';
-import {failoverSettings,configuredProviders,providerCooldown,recentReceipts} from '@/lib/oron/generation-failover';
+import {failoverSettings,configuredProviders,providerCooldown,recentReceipts,probeFailover} from '@/lib/oron/generation-failover';
 import {listVoiceTranscripts} from '@/lib/oron/voice-input';
 import {inspectRemoteServer,createConnection,listConnections,getConnection,approveConnection,refreshConnection,revokeConnection,callRemoteTool} from '@/lib/oron/mcp-remote';
 import {inspectPackage,importPackage,exportPackage,diffPackage,setSkillEnabled} from '@/lib/oron/skill-packages';
@@ -310,6 +310,7 @@ async function handle(request:Request){
   }
   if(path[0]==='notices'&&method==='POST'&&path[1]&&path[2]==='dismiss'){const {dismissNotice}=await import('@/lib/oron/event-consumer');return json({ok:await dismissNotice(owner,path[1])});}
   if(path[0]==='events'&&method==='POST'&&path[1]==='consume'){const {consumeEvents}=await import('@/lib/oron/event-consumer');return json(await consumeEvents(owner));}
+  if(path[0]==='failover'&&method==='POST'&&path[1]==='probe'){const b=await jsonBody(request);return json(await probeFailover(owner,b.mode));}
   if(path[0]==='failover'&&method==='GET'&&!path[1]){const prefs=await failoverSettings(owner);return json({settings:prefs,providers:configuredProviders({...prefs,enabled:true}).map(p=>({id:p.id,model:p.model||'(configured default)',dataRoutes:p.dataRoutes,active:p.id==='openai'||prefs.enabled,host:new URL(p.baseUrl).hostname})),cooldowns:await Promise.all(configuredProviders({...prefs,enabled:true}).map(async p=>({provider:p.id,until:await providerCooldown(owner,p.id)}))),receipts:await recentReceipts(owner,20)});}
   if(path[0]==='voice-transcripts'&&method==='GET'&&!path[1])return json({transcripts:await listVoiceTranscripts(owner)});
   if(path[0]==='mcp-connections'){
