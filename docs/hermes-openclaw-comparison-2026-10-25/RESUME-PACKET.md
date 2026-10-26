@@ -33,3 +33,11 @@ B0 fff21d6 (docs/baseline), B1 8a07dbe, B2a/B2b (see ledger rows), B3a (ledger 9
 ## Superseded 2026-10-26
 
 The owner revoked the 8% stop guard and the remaining work was completed in the resumed run: Settings Automation UI, companion read-only observation, independent review and repairs F01-F14, regression round at f584eed83543dec05cbe007c994f646b95a3798b (site tree 09506f5c4e01ed3751651d7292ae9956fcde3831). See BATCH-LEDGER.md "Resume round 2026-10-26" for counts, log hashes, artifacts and the remaining disclosed gaps. Publication from Cloud is still not possible; the owning chat publishes the deployment archive.
+
+
+## Functional-gap round 2026-10-26 (supersedes the checkpoint above)
+- Branch tip (code) d212558d477c216117def36ee822390999bd9589, site tree c4786e46e969dc59f71ed1db3acb2d1d82537a7b; origin/main untouched at 926bdb1657f9975c91d06ab1bb2319ed03b66abf. PR #1 carries the branch.
+- Closed: B2b consumer wired into serviceTick; B4 joined document/calendar/public specialists with chat, API and Settings paths; B5 reviewed MCP tools in the planner/chat pipeline with a real-HTTP owned fixture; B2a separate scheduler deployable plus authenticated Site ingress. Independent review round 3 (16 findings) repaired in 6e95165/d212558.
+- Checks at d212558: backend 1511/1511, evaluations 35/35, bridges 45/45, SSR 2/2, tsc 0, lint 0 errors / 27 warnings, scheduler-service 4/4, build 0.
+- Artifacts: oron-site-source-d212558d.tar.gz, oron-deployment-d212558d.tar.gz (official Sites helper), source-manifest-c4786e46.txt, SHA256SUMS.txt (hashes in BATCH-LEDGER.md).
+- Still owner-side only: Site publication through the native Sites connector (Cloud has no Sites credentials). Still fixture-only: Telegram delivery, calendar/MCP production servers.
