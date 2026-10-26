@@ -444,6 +444,7 @@ async function handle(request:Request){
    if(method==='DELETE'&&path[1])return json(await forgetPrivateRecord(owner,'memory',path[1]));
   }
   if(path[0]==='sources'){
+   if(method==='GET'&&!path[1]){const {listSourceMetadata}=await import('@/lib/oron/store');return json({sources:(await listSourceMetadata(owner,200)).map(s=>({id:s.id,title:typeof s.title==='string'?s.title:'',provider:s.provider??null,status:s.status??null,accessStatus:s.accessStatus??null}))});}
    if(method==='POST'&&!path[1])return json(await createSource(owner,await jsonBody(request)));
    if(method==='POST'&&path[1]==='sync-all'){
     const body=await jsonBody(request);if(!body||typeof body!=='object'||Array.isArray(body))throw new HttpError(400,'Invalid source sync request.');if(body.cursor!==undefined&&(typeof body.cursor!=='string'||body.cursor.length>200))throw new HttpError(400,'Invalid source sync cursor.');
