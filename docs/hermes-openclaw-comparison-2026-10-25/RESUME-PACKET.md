@@ -28,3 +28,8 @@ B0 fff21d6 (docs/baseline), B1 8a07dbe, B2a/B2b (see ledger rows), B3a (ledger 9
 1. `git fetch origin && git checkout codex/oron-hermes-openclaw-20261025`, `cd site && npm run install:ci`.
 2. Re-run the final table above; confirm 1485/1485 and `integration-lanes-activation` passes.
 3. Independent diff review vs main, then the owner's Desktop release steps, then verify published source commit = outer `site/` tree `83d7af51...`.
+
+
+## Superseded 2026-10-26
+
+The owner revoked the 8% stop guard and the remaining work was completed in the resumed run: Settings Automation UI, companion read-only observation, independent review and repairs F01-F14, regression round at f584eed83543dec05cbe007c994f646b95a3798b (site tree 09506f5c4e01ed3751651d7292ae9956fcde3831). See BATCH-LEDGER.md "Resume round 2026-10-26" for counts, log hashes, artifacts and the remaining disclosed gaps. Publication from Cloud is still not possible; the owning chat publishes the deployment archive.
