@@ -1,3 +1,4 @@
+import {memoryIndexDeleteStatement,memoryIndexTablePresent} from './memory-index';
 import {conversationStore} from './conversations';
 import {db,get,type Data} from './store';
 import {HttpError} from './auth';
@@ -93,8 +94,13 @@ export async function forgetPrivateRecord(owner:string,kind:'memory'|'wiki-page'
 
  const fencedTargets=(await database.prepare(`SELECT json_extract(data,'$.targetKind') AS targetKind,json_extract(data,'$.targetId') AS targetId
    FROM records WHERE owner=? AND kind='forget-tombstone' AND json_extract(data,'$.operationId')=?`).bind(owner,operationId).all<{targetKind:string;targetId:string}>()).results||[];
- const deleteResult=await database.prepare(`DELETE FROM records WHERE owner=? AND kind<>'forget-tombstone' AND EXISTS (
-   SELECT 1 FROM json_each(?) target WHERE json_extract(target.value,'$.targetKind')=records.kind AND json_extract(target.value,'$.targetId')=records.id)`).bind(owner,JSON.stringify(fencedTargets)).run();
+ const deleteStatement=database.prepare(`DELETE FROM records WHERE owner=? AND kind<>'forget-tombstone' AND EXISTS (
+   SELECT 1 FROM json_each(?) target WHERE json_extract(target.value,'$.targetKind')=records.kind AND json_extract(target.value,'$.targetId')=records.id)`).bind(owner,JSON.stringify(fencedTargets));
+ // Derived index rows (Pilot A) leave in the same transaction as the canonical rows whenever the
+ // index table exists, whether or not the retrieval switch is on, so erased text cannot linger.
+ const deleteResult=await memoryIndexTablePresent(database)
+  ?(await database.batch([deleteStatement,memoryIndexDeleteStatement(database,owner,fencedTargets.map(target=>target.targetId))]))[0]!
+  :await deleteStatement.run();
  const memoryIds=fencedTargets.filter(target=>target.targetKind==='memory').map(target=>target.targetId);
  const wikiIds=fencedTargets.filter(target=>target.targetKind==='wiki-page').map(target=>target.targetId);
  const chats=conversationStore(database);

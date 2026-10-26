@@ -1,4 +1,5 @@
 import {selectMemoriesOnLexicalMiss} from './memory-select';
+import {recallMemoryCandidates,type MemoryRecall} from './memory-recall';
 import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
 import {normalizeAssistantReply,ASSISTANT_REPLY_LIMITS as replyLimits,type AssistantReply} from './format';
@@ -952,8 +953,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // The router may restate the request abstractly; prior-chat recall for answer_with_context matches the owner's own words.
  const recallQuery=contextOnly?message:requestText;
  const providerSelected=(provider:string)=>sourceIds!==undefined||(contextOnly?provider==='memory'||provider==='wiki':typedProviders===null||typedProviders.has(provider));
+ // Pilot A (ORON_MEMORY_PILOT_RETRIEVAL=fts) proposes BM25 candidates rehydrated from canonical rows; otherwise the v140 recency list.
+ let memoryRecall:MemoryRecall|null=null;
  reportStage(options.onStage,enteredStages,'gather_context');
- const [rawMemories,metadataSources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([recallPersonal&&!directRequest&&providerSelected('memory')?list(owner,'memory',200):Promise.resolve([]),recallPersonal?loadChatSources(owner).then(rows=>rows.filter(source=>!vaultOnly||source.provider!=='note'||source.origin==='vault')):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),recallPersonal&&providerSelected('wiki')?list(owner,'wiki-page',50):Promise.resolve([]),recallPersonal&&providerSelected('memory')&&recallQuery.trim()?chats.search(owner,recallQuery.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));
+ const [rawMemories,metadataSources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([recallPersonal&&!directRequest&&providerSelected('memory')?recallMemoryCandidates(owner,recallQuery,{waitUntil:options.waitUntil}).then(recall=>{memoryRecall=recall;return recall.memories;}):Promise.resolve([]),recallPersonal?loadChatSources(owner).then(rows=>rows.filter(source=>!vaultOnly||source.provider!=='note'||source.origin==='vault')):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),recallPersonal&&providerSelected('wiki')?list(owner,'wiki-page',50):Promise.resolve([]),recallPersonal&&providerSelected('memory')&&recallQuery.trim()?chats.search(owner,recallQuery.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));
  // Same-chat recall: once the recent window is full, older turns of this conversation are found by the same
  // bounded lexical search as prior chats (at most 4) and pass the same scope and history validity checks below.
  const recentIds=(thread?.messages||[]).map(m=>m.id);

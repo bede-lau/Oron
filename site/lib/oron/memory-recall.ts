@@ -1,0 +1,50 @@
+import { list, get, type RecordItem } from './store';
+import { MEMORY_INDEX_INLINE_CATCHUP, MEMORY_INDEX_BACKFILL_BATCH, backfillMemoryIndex, memoryIndexEnabled, memoryIndexFreshness, memoryIndexTablePresent, searchMemoryIndex } from './memory-index';
+
+export type MemoryRecallMode = 'v140' | 'fts' | 'fts-stale-fallback' | 'fts-unavailable-fallback' | 'fts-error-fallback';
+export type MemoryRecall = { memories: RecordItem[]; mode: MemoryRecallMode; indexCandidates: number; hydrated: number; droppedRevision: number };
+type Options = { waitUntil?: (work: Promise<unknown>) => void; hydrate?: (owner: string, kind: string, id: string) => Promise<RecordItem | null>; recencyLimit?: number };
+const HYDRATE_CONCURRENCY = 8;
+
+/**
+ * Memory candidate generation. v140: the 200 most recently updated memories. Pilot A (switch `fts`):
+ * BM25 candidates from the derived index, rehydrated one by one from canonical rows at the indexed
+ * revision, fused ahead of the v140 recency list. Every returned row is a canonical record, so the
+ * caller's synthetic, scope, eligibility and ranking checks apply unchanged.
+ */
+export async function recallMemoryCandidates(owner: string, query: string, options: Options = {}): Promise<MemoryRecall> {
+  const recency = () => list(owner, 'memory', options.recencyLimit ?? 200);
+  const fallback = async (mode: MemoryRecallMode): Promise<MemoryRecall> => ({ memories: await recency(), mode, indexCandidates: 0, hydrated: 0, droppedRevision: 0 });
+  if (!memoryIndexEnabled()) return fallback('v140');
+  try {
+    if (!await memoryIndexTablePresent()) return fallback('fts-unavailable-fallback');
+    let freshness = await memoryIndexFreshness(owner);
+    if (!freshness.fresh) {
+      // Small backlogs are indexed inline (one bounded batch); larger ones run after the answer.
+      const step = await backfillMemoryIndex(owner, MEMORY_INDEX_INLINE_CATCHUP);
+      freshness = step.complete ? await memoryIndexFreshness(owner) : freshness;
+      if (!freshness.fresh) {
+        const work = backfillMemoryIndex(owner, MEMORY_INDEX_BACKFILL_BATCH).catch(() => undefined);
+        if (options.waitUntil) { try { options.waitUntil(work); } catch { await work; } } else await work;
+        return fallback('fts-stale-fallback');
+      }
+    }
+    const candidates = await searchMemoryIndex(owner, query, ['memory']);
+    const hydrate = options.hydrate ?? get;
+    const hydrated: RecordItem[] = [];
+    let droppedRevision = 0;
+    for (let start = 0; start < candidates.length; start += HYDRATE_CONCURRENCY) {
+      const rows = await Promise.all(candidates.slice(start, start + HYDRATE_CONCURRENCY).map(candidate => hydrate(owner, candidate.kind, candidate.id).then(row => ({ candidate, row }))));
+      for (const { candidate, row } of rows) {
+        if (!row) continue;
+        if (row.updatedAt !== candidate.revision) { droppedRevision++; continue; }
+        hydrated.push(row);
+      }
+    }
+    const recent = await recency();
+    const seen = new Set(hydrated.map(row => row.id));
+    return { memories: [...hydrated, ...recent.filter(row => !seen.has(row.id))], mode: 'fts', indexCandidates: candidates.length, hydrated: hydrated.length, droppedRevision };
+  } catch {
+    return fallback('fts-error-fallback');
+  }
+}
