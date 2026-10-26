@@ -122,6 +122,16 @@ function event(overrides: Partial<InboxEvent> = {}): InboxEvent {
   };
 }
 
+test('maintenance handles long opaque owner IDs and literal wildcard characters under D1 pattern limits',async t=>{
+ const f=fixture(t);const owner='owner_'+ 'x'.repeat(80)+'_%';
+ f.sqlite.function('like',{varargs:true},(pattern)=>{assert.ok(new TextEncoder().encode(String(pattern)).length<=50,'D1 LIKE patterns are limited to 50 bytes');return 0;});
+ const prefix=`inbox-review:${owner}:`;
+ for(const [key,value] of [[prefix+'expired',JSON.stringify({expiresAt:0})],[`inbox-edit:${owner}:expired`,JSON.stringify({expiresAt:0})],[prefix+'future',JSON.stringify({expiresAt:999999})],[prefix+'legacy','not json'],[`inbox-review:${owner}other:expired`,JSON.stringify({expiresAt:0})]])f.sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run(key,value);
+ await f.store.maintain(owner);
+ const keys=(f.sqlite.prepare('SELECT key FROM keys ORDER BY key').all() as {key:string}[]).map(row=>row.key);
+ assert.deepEqual(keys.sort(),[prefix+'future',prefix+'legacy',`inbox-review:${owner}other:expired`].sort());
+});
+
 async function enable(f: ReturnType<typeof fixture>, provider: InboxEvent['provider'] = 'telegram', accountId = 'acct-1') {
   await f.store.connect('owner', provider, accountId);
   await f.store.configure('owner', true);

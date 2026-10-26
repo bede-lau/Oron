@@ -13,6 +13,7 @@ import { Spinner as CossSpinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
 import { useState, useSyncExternalStore, type FormEvent } from "react";
+import { googleConnectionView } from "@/lib/oron/google-connection";
 import {
   ChevronRight,
   FileText,
@@ -21,6 +22,8 @@ import {
 
 type GoogleSettings = {
   googleConnected?: boolean;
+  googleLiveStatus?: "connected" | "needs_attention" | "unverified" | "not_connected";
+  googleLiveDetail?: string;
   googleConfigured?: boolean;
   googleClientId?: string;
   googleRedirectUri?: string;
@@ -122,6 +125,7 @@ export function GoogleConnection({
     }
   }
 
+  const googleView = googleConnectionView(!!settings.googleConnected, settings.googleLiveStatus === "connected" || settings.googleLiveStatus === "needs_attention" ? { status: settings.googleLiveStatus, detail: settings.googleLiveDetail } : null);
   return (
     <Card render={<section />} className="settings-card connection-card" aria-labelledby="google-connection-title" onKeyDown={(event) => {
       // Credentials have their own save action inside the larger settings form.
@@ -135,13 +139,9 @@ export function GoogleConnection({
         <GoogleMark />
         <div>
           <h2 id="google-connection-title">Google</h2>
-          <p>
-            {settings.googleConnected
-              ? "Google read access is saved. Enable email and calendar actions from Drafts → Action review."
-              : "Connect Gmail, Drive and Calendar with read-only access."}
-          </p>
+          <p>{googleView.detail}</p>
         </div>
-        <SourceStatus status={settings.googleConnected ? "connected" : "idle"} />
+        <SourceStatus status={googleView.badge} label={googleView.status === "unverified" ? "Not verified" : undefined} />
       </div>
 
       {settings.googleClientId && <p className="field-hint google-client-id-status">Configured OAuth client ID: <code>{settings.googleClientId}</code></p>}

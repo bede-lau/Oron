@@ -50,19 +50,68 @@ function validateUrl(value:unknown){
  return url.toString();
 }
 
-async function rpc(url:string,method:string,params:Data|undefined,token:string|null,signal:AbortSignal,id=1):Promise<Data>{
+type RpcSession={id?:string;protocolVersion?:string};
+function transportHeaders(token:string|null,session:RpcSession){return {'content-type':'application/json',accept:'application/json, text/event-stream','mcp-protocol-version':session.protocolVersion||MCP_LIMITS.protocolVersion,...(session.id?{'mcp-session-id':session.id}:{}),...(token?{authorization:`Bearer ${token}`}:{})};}
+async function rpc(url:string,method:string,params:Data|undefined,token:string|null,signal:AbortSignal,id=1,session:RpcSession={}):Promise<Data>{
  let response:Response;
- // JSON-RPC over POST has no legitimate redirect; following one could leak the token to another host.
- try{response=await fetch(url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',accept:'application/json',...(token?{authorization:`Bearer ${token}`}:{})},body:JSON.stringify({jsonrpc:'2.0',id,method,...(params?{params}:{})}),signal});}
+ // Workers supports manual/follow, not error. Return redirects unchanged and
+ // reject them below so credentials can never follow a different destination.
+ try{response=await fetch(url,{method:'POST',redirect:'manual',headers:transportHeaders(token,session),body:JSON.stringify({jsonrpc:'2.0',id,method,...(params?{params}:{})}),signal});}
  catch(error){if(signal.aborted)throw new McpRemoteError(504,'The MCP server did not answer in time.');throw new McpRemoteError(502,`The MCP server could not be reached${error instanceof Error&&error.message?'.':'.'}`);}
  if(response.status===401||response.status===403)throw new McpRemoteError(401,'The MCP server rejected the connection credentials.');
  if(!response.ok)throw new McpRemoteError(502,`The MCP server answered ${response.status}.`);
- const text=await response.text();
- if(text.length>MCP_LIMITS.maxOutputChars*2)throw new McpRemoteError(502,'The MCP server response is too large.');
- let body:Data;try{body=JSON.parse(text);}catch{throw new McpRemoteError(502,'The MCP server did not return JSON-RPC.');}
+ const body=await readRpcResponse(response,id);
  if(body.error){const code=Number(body.error.code);if(code===-32001||/unauthori[sz]ed|expired/i.test(String(body.error.message||'')))throw new McpRemoteError(401,'The MCP server reports expired or missing authorization.');throw new McpRemoteError(502,`MCP error: ${String(body.error.message||'unknown').replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,160)}`);}
- if(body.jsonrpc!=='2.0'||body.result===undefined)throw new McpRemoteError(502,'The MCP server returned an invalid response.');
+ if(body.jsonrpc!=='2.0'||body.id!==id||body.result===undefined)throw new McpRemoteError(502,'The MCP server returned an invalid response.');
+ if(method==='initialize'){
+  const sessionId=response.headers.get('mcp-session-id');
+  if(sessionId){if(sessionId.length>1024||/[^\x21-\x7e]/.test(sessionId))throw new McpRemoteError(502,'The MCP server returned an invalid session.');session.id=sessionId;}
+  const version=(body.result as Data)?.protocolVersion;if(typeof version==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(version))session.protocolVersion=version;
+ }
  return body.result as Data;
+}
+
+async function startSession(url:string,token:string|null,signal:AbortSignal,session:RpcSession){
+ const init=await rpc(url,'initialize',{protocolVersion:MCP_LIMITS.protocolVersion,capabilities:{},clientInfo:{name:'Oron',version:'1.1.0'}},token,signal,1,session);
+ let response:Response;
+ try{response=await fetch(url,{method:'POST',redirect:'manual',headers:transportHeaders(token,session),body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'}),signal});}
+ catch{throw new McpRemoteError(signal.aborted?504:502,'The MCP session could not be initialized.');}
+ void response.body?.cancel().catch(()=>undefined);
+ if(response.status===401||response.status===403)throw new McpRemoteError(401,'The MCP server rejected the connection credentials.');
+ if(!response.ok)throw new McpRemoteError(502,`The MCP server answered ${response.status}.`);
+ return init;
+}
+async function closeSession(url:string,token:string|null,session:RpcSession){
+ if(!session.id)return;
+ try{const response=await fetch(url,{method:'DELETE',redirect:'manual',headers:transportHeaders(token,session),signal:AbortSignal.timeout(1000)});void response.body?.cancel().catch(()=>undefined);}catch{/* Bounded best-effort session cleanup; no tool is called. */}
+}
+
+/** Streamable HTTP may answer a POST with JSON or SSE. Stop at this request's
+ * response, ignore unrelated notifications, and cap bytes before buffering. */
+async function readRpcResponse(response:Response,id:number):Promise<Data>{
+ const reader=response.body?.getReader();
+ if(!reader)throw new McpRemoteError(502,'The MCP server did not return JSON-RPC.');
+ const streaming=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='text/event-stream';
+ const decoder=new TextDecoder();let buffered='',size=0;
+ const parse=(text:string):Data=>{try{const value=JSON.parse(text);if(value&&typeof value==='object'&&!Array.isArray(value))return value;}catch{}throw new McpRemoteError(502,'The MCP server did not return JSON-RPC.');};
+ try{
+  while(true){
+   const {done,value}=await reader.read();
+   if(value){size+=value.byteLength;if(size>MCP_LIMITS.maxOutputChars*2)throw new McpRemoteError(502,'The MCP server response is too large.');buffered+=decoder.decode(value,{stream:true});}
+   if(done)buffered+=decoder.decode();
+   if(streaming){
+    let boundary:RegExpExecArray|null;
+    while((boundary=/\r?\n\r?\n/.exec(buffered))){
+     const event=buffered.slice(0,boundary.index);buffered=buffered.slice(boundary.index+boundary[0].length);
+     const data=event.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).replace(/^ /,'')).join('\n');
+     if(!data)continue;
+     const message=parse(data);
+     if(message.id===id)return message;
+    }
+   }else if(done)return parse(buffered);
+   if(done)throw new McpRemoteError(502,'The MCP server returned no matching JSON-RPC response.');
+  }
+ }finally{void reader.cancel().catch(()=>undefined);}
 }
 
 function normalizeTools(raw:unknown[]):McpTool[]{
@@ -86,19 +135,20 @@ export type Discovery={url:string;server:McpConnection['server'];tools:McpTool[]
 /** initialize + paginated tools/list; nothing is stored. */
 export async function discoverServer(url:string,token:string|null,signal?:AbortSignal):Promise<Discovery>{
  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),MCP_LIMITS.timeoutMs);
+ const session:RpcSession={};
  const onAbort=()=>controller.abort();signal?.addEventListener('abort',onAbort,{once:true});
  try{
-  const init=await rpc(url,'initialize',{protocolVersion:MCP_LIMITS.protocolVersion,capabilities:{},clientInfo:{name:'Oron',version:'1.1.0'}},token,controller.signal,1);
+  const init=await startSession(url,token,controller.signal,session);
   const info=init.serverInfo&&typeof init.serverInfo==='object'?init.serverInfo as Data:{};
   const server={name:String(info.name||'').slice(0,120),version:String(info.version||'').slice(0,40),protocolVersion:String(init.protocolVersion||'').slice(0,40)};
   if(!server.name)throw new McpRemoteError(502,'The MCP server did not identify itself.');
   const raw:unknown[]=[];let cursor:string|undefined;let pages=0;
-  do{const page=await rpc(url,'tools/list',cursor?{cursor}:undefined,token,controller.signal,2+pages);pages++;if(Array.isArray(page.tools))raw.push(...page.tools);cursor=typeof page.nextCursor==='string'&&page.nextCursor?page.nextCursor:undefined;}while(cursor&&pages<MCP_LIMITS.maxListPages);
+  do{const page=await rpc(url,'tools/list',cursor?{cursor}:undefined,token,controller.signal,2+pages,session);pages++;if(Array.isArray(page.tools))raw.push(...page.tools);cursor=typeof page.nextCursor==='string'&&page.nextCursor?page.nextCursor:undefined;}while(cursor&&pages<MCP_LIMITS.maxListPages);
   if(cursor)throw new McpRemoteError(502,'The MCP server lists more tools than Oron will review.');
   const tools=normalizeTools(raw);
   const toolsRevision=await sha256Hex(canonicalJson({server,tools:tools.map(t=>({name:t.name,inputSchema:t.inputSchema}))}));
   return {url,server,tools,toolsRevision,pages};
- }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
+ }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);await closeSession(url,token,session);}
 }
 
 /** A stored URL that no longer passes validation (for example a loopback fixture outside the test runner) fences the connection. */
@@ -207,10 +257,11 @@ export async function callRemoteTool(owner:string,id:string,input:{tool:unknown;
  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),MCP_LIMITS.timeoutMs);
  const onAbort=()=>controller.abort();if(options.signal?.aborted)onAbort();else options.signal?.addEventListener('abort',onAbort,{once:true});
  const started=Date.now();
+ const session:RpcSession={};
  try{
   if(controller.signal.aborted)throw new McpRemoteError(499,'The call was cancelled.');
   let result:Data;
-  try{result=await rpc(connection.url,'tools/call',{name,arguments:args},token,controller.signal,7);}
+  try{await startSession(connection.url,token,controller.signal,session);result=await rpc(connection.url,'tools/call',{name,arguments:args},token,controller.signal,7,session);}
   catch(error){
    if(options.signal?.aborted)throw new McpRemoteError(499,'The call was cancelled.');
    if(error instanceof McpRemoteError&&error.status===401){await put(owner,MCP_CONNECTION_KIND,{...connection,status:'auth_expired',invalidReason:'Authorization expired or was rejected.'},id);await emitEvent(owner,{type:'mcp.connection.invalidated',key:`${id}:auth:${connection.toolsRevision}`,note:'auth expired during a call'});}
@@ -232,5 +283,5 @@ export async function callRemoteTool(owner:string,id:string,input:{tool:unknown;
   if(structuredText.length>MCP_LIMITS.maxOutputChars)truncated=true;
   await db().prepare(`UPDATE records SET data=json_set(data,'$.lastCallAt',?,'$.callCount',COALESCE(json_extract(data,'$.callCount'),0)+1),updated_at=? WHERE owner=? AND kind='${MCP_CONNECTION_KIND}' AND id=?`).bind(started,Date.now(),owner,id).run();
   return {connectionId:id,tool:name,toolsRevision:connection.toolsRevision,untrusted:true,truncated,content,structured,isError:result.isError===true,durationMs:Date.now()-started};
- }finally{clearTimeout(timer);options.signal?.removeEventListener('abort',onAbort);}
+ }finally{clearTimeout(timer);options.signal?.removeEventListener('abort',onAbort);await closeSession(connection.url,token,session);}
 }

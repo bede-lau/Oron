@@ -162,6 +162,8 @@ export default function Sources({
       onError(e instanceof Error ? e.message : "Source could not be removed.");
     }
   };
+  const googleLiveBlocked = state.settings.googleLiveStatus === "needs_attention";
+  const googleImportReady = !!state.settings.googleConnected && !googleLiveBlocked;
   return (
     <section className="page sources-page">
       <header className="page-header">
@@ -252,7 +254,7 @@ export default function Sources({
                 <FieldLabel htmlFor="source-gmail-days">Look back days</FieldLabel>
                 <Input id="source-gmail-days" type="number" inputMode="numeric" min={1} max={3650} value={gmailDays} onChange={(event) => setGmailDays(event.target.value)} />
               </Field>
-              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Gmail.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
+              {!googleImportReady && <div className="source-access-note"><p>{googleLiveBlocked ? "Live Google access failed. Reconnect Google before importing Gmail." : "Connect or reconnect Google before importing Gmail."}</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
             </div>
           ) : provider === "drive" ? (
             <div className="source-selection-fields">
@@ -261,7 +263,7 @@ export default function Sources({
                 <Input id="source-drive-folder" value={driveFolderId} onChange={(event) => setDriveFolderId(event.target.value)} placeholder="Folder ID from its Drive URL" autoFocus />
                 <small className="field-hint">Google Docs, text, Markdown, CSV and JSON files are included.</small>
               </Field>
-              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Drive files.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
+              {!googleImportReady && <div className="source-access-note"><p>{googleLiveBlocked ? "Live Google access failed. Reconnect Google before importing Drive files." : "Connect or reconnect Google before importing Drive files."}</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
             </div>
           ) : provider === "calendar" ? (
             <div className="source-selection-fields">
@@ -274,7 +276,7 @@ export default function Sources({
                 <Input id="source-calendar-days" type="number" inputMode="numeric" min={1} max={365} value={calendarDays} onChange={(event) => setCalendarDays(event.target.value)} />
               </Field>
               <p className="field-hint">Calendar access is read-only. Existing Google connections must reconnect to grant Calendar access.</p>
-              {!state.settings.googleConnected && <div className="source-access-note"><p>Connect or reconnect Google before importing Calendar events.</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
+              {!googleImportReady && <div className="source-access-note"><p>{googleLiveBlocked ? "Live Google access failed. Reconnect Google before importing Calendar." : "Connect or reconnect Google before importing Calendar events."}</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
             </div>
           ) : (
             <>
@@ -327,7 +329,7 @@ export default function Sources({
           <Button variant="default" size="default"
             className={`primary-button${saving ? " is-busy" : ""}`}
             type="submit"
-            disabled={saving || (provider === "note" ? !title.trim() || !content.trim() : provider === "github" || provider === "notion" ? !repo.trim() : provider === "gmail" ? !gmailQuery.trim() || !state.settings.googleConnected : !state.settings.googleConnected)}
+            disabled={saving || (provider === "note" ? !title.trim() || !content.trim() : provider === "github" || provider === "notion" ? !repo.trim() : provider === "gmail" ? !gmailQuery.trim() || !googleImportReady : !googleImportReady)}
           >
             {saving && <Spinner />} Add source
           </Button>
@@ -337,7 +339,7 @@ export default function Sources({
       <aside className="sources-connect">
 {state.sources.length > 0 && <div className="source-browser"><h2>Browse your library</h2><Suspense fallback={<p className="text-xs text-muted-foreground" role="status">Loading source browser…</p>}><SourceBrowser sources={state.sources} /></Suspense></div>}
       <GoogleSources
-        connected={!!state.settings.googleConnected}
+        connected={googleImportReady}
         onAddSource={(nextProvider) => { setProvider(nextProvider); setOpen(true); }}
         onConnect={() => onNavigate("settings", "settings-connections")}
       />

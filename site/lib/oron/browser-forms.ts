@@ -204,7 +204,10 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
  async function fixtureSubmit(owner:string,input:{grantId:string;receiptNonce:string;values:Record<string,string>}){
   const old=await row(owner,'browser-grant',input.grantId);if(!old)fail(404,'Approval not found.');const g=JSON.parse(old!.data) as BrowserGrant;
   const inspection=await load<Inspection>(owner,'browser-inspection',g.inspectionId);
-  if(g.operation!=='browser.form.submit_owned'||!inspection||!owned(inspection.snapshot)||g.status!=='claimed'||!g.receiptNonceHash||!equal(g.receiptNonceHash,await sha256(String(input.receiptNonce))))fail(403,'No current owned-fixture submission approval.');
+  // The companion records uncertainty immediately before navigation. Only
+  // the owned endpoint's exact nonce + field readback may resolve it; this
+  // never permits another device claim or an automatic submission retry.
+  if(g.operation!=='browser.form.submit_owned'||!inspection||!owned(inspection.snapshot)||!['claimed','unknown'].includes(g.status)||!g.receiptNonceHash||!equal(g.receiptNonceHash,await sha256(String(input.receiptNonce))))fail(403,'No current owned-fixture submission approval.');
   await live(owner,g);
   const values=g.fields.map(f=>{const control=inspection.snapshot.fields.find(c=>c.id===f.id);if(!control?.name||input.values[control.name]!==f.value)fail(409,'Submitted fields differ from the reviewed values.');return{id:f.id,value:input.values[control.name]};});
   const allowed=new Set(g.fields.map(f=>inspection.snapshot.fields.find(c=>c.id===f.id)!.name));if(Object.entries(input.values).some(([k,v])=>v&&!allowed.has(k)))fail(409,'The form contains unreviewed values.');

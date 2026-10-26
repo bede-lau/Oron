@@ -28,6 +28,15 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 }
 function document(id:string,title:string,url:string,content:string){return {id,title,url,content,updatedAt:null,metadata:{}};}
 
+test('long and multibyte literal search terms work within D1 LIKE pattern limits',async t=>{
+ const {sqlite,insert,record}=fixture(t);
+ sqlite.function('like',{varargs:true},(pattern)=>{assert.ok(new TextEncoder().encode(String(pattern)).length<=50,'D1 LIKE pattern limit');return 0;});
+ const terms=['identifier'+ 'x'.repeat(55),'日'.repeat(20)];
+ insert('drive','source',{provider:'drive',status:'ready',revision:1});const source=record('drive')!;
+ await indexSourceDocuments({owner:'owner',source,documents:[document('long','Long tokens','https://example.com/long',terms.join(' ')),document('other','Other','https://example.com/other','unrelated')],parentData:{...source,status:'ready',accessStatus:'available'},syncedAt:10});
+ for(const term of terms){const found=await loadSourceDocuments('owner',[record('drive')!],term);assert.equal(found.length,1);assert.equal(found[0].documentId,'long');}
+});
+
 test('indexes documents beyond the aggregate preview and returns the exact matching document URL',async t=>{
  const {insert,record}=fixture(t);insert('gmail','source',{provider:'gmail',status:'ready',revision:1,content:'old'});
  const source=record('gmail')!;const parentData={...source,content:'a'.repeat(60_000),status:'ready',accessStatus:'available'};

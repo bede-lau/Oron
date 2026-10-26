@@ -83,6 +83,21 @@ test('owned submit is distinct: exact body/nonce makes one durable receipt; exte
 for(const unsafe of [{type:'password'},{visible:false},{disabled:true},{readOnly:true},{type:'file'},{autocomplete:'one-time-code'},{name:'credit_card'}])test(`unsafe DOM property refused ${JSON.stringify(unsafe)}`,async t=>{
  const f=await fixture(t);await rejects(f.store.inspect(OWNER,f.deviceId,{...f.snapshot,fields:[{...f.snapshot.fields[0],...unsafe}]}),400);
 });
+
+test('the owned endpoint resolves a pre-navigation unknown receipt exactly once with the original nonce and reviewed values',async t=>{
+ const f=await fixture(t),g=await f.store.approve(OWNER,{inspectionId:f.inspection.id,operation:'browser.form.submit_owned',fields:f.fields});
+ const claim=await f.store.claim(OWNER,f.deviceId,{grantId:g.id,binding:f.binding});
+ await f.store.receipt(OWNER,f.deviceId,{grantId:g.id,status:'unknown',fieldHash:g.fieldHash,detail:'Owned fixture submission released; navigation outcome is unknown.'});
+ await rejects(f.store.claim(OWNER,f.deviceId,{grantId:g.id,binding:f.binding}),409);
+ const values={name:'Alex Example',email:'alex@example.test'};
+ await rejects(f.store.fixtureSubmit(OWNER,{grantId:g.id,receiptNonce:'wrong',values}),403);
+ await rejects(f.store.fixtureSubmit(OWNER,{grantId:g.id,receiptNonce:claim.receiptNonce!,values:{...values,name:'Unreviewed'}}),409);
+ const submit=()=>fetch(f.origin+'/api/browser/fixture-submit',{method:'POST',body:new URLSearchParams({grantId:g.id,receiptNonce:claim.receiptNonce!,...values})});
+ const response=await submit();assert.equal(response.status,200);assert.match(await response.text(),/Test submission received/);
+ const receipt=await grantStatus(f,g.id);assert.equal(receipt.status,'submitted');assert.ok(receipt.receiptId);assert.equal(f.stats.submissions,1);
+ assert.equal((await submit()).status,403);assert.equal(f.stats.submissions,1);
+ assert.equal((await grantStatus(f,g.id)).receiptId,receipt.receiptId);
+});
 test('device HTTP endpoints require paired token; owner pairing endpoint has no unauthenticated test bypass',async t=>{
  const f=await fixture(t);
  const denied=await fetch(f.origin+'/api/browser/state');assert.equal(denied.status,401);

@@ -21,8 +21,8 @@ registerHooks({
   },
 });
 
-const { checkIntegrations } = await import("../lib/oron/integrations.ts");
-const { saveSettings } = await import("../lib/oron/store.ts");
+const { checkIntegrations, googleConnectionView } = await import("../lib/oron/integrations.ts");
+const { saveSettings, seal } = await import("../lib/oron/store.ts");
 type Statement = {
   bind: (...values: SQLInputValue[]) => Statement;
   first: () => Promise<Data | null>;
@@ -100,3 +100,60 @@ test("Google health distinguishes missing client credentials from missing consen
   for (const result of [missingBoth, consent, reconnect]) assert.doesNotMatch(result.detail, /PRIVATE_/);
   assert.deepEqual(methods, [], "Missing Google consent must not trigger external requests");
 });
+
+test("a saved Google token that fails the live refresh is recorded separately from token presence", async t => {
+  const { sqlite } = fixture(t);
+  await saveSettings("owner", { googleAccessToken: "sealed-fixture-token", googleClientId: "PRIVATE_SAVED_CLIENT_ID", googleLive: { status: "connected", detail: "stale success", checkedAt: "2000-01-01T00:00:00.000Z" } });
+  const failed = (await checkIntegrations("owner")).integrations.find(item => item.provider === "google")!;
+  assert.equal(failed.status, "needs_attention");
+  assert.match(failed.detail, /Reconnect Google/);
+  const stored = JSON.parse(String(sqlite.prepare("SELECT value FROM keys WHERE key=?").get("settings:owner")?.value)) as Data;
+  assert.equal(stored.googleAccessToken, "sealed-fixture-token");
+  assert.equal((stored.googleLive as Data).status, "needs_attention");
+  assert.match(String((stored.googleLive as Data).detail), /Reconnect Google/);
+  assert.doesNotMatch(JSON.stringify(stored.googleLive), /sealed-fixture-token|PRIVATE_/);
+  const view = googleConnectionView(true, stored.googleLive);
+  assert.equal(view.status, "needs_attention");
+  assert.equal(view.badge, "error");
+  assert.equal(googleConnectionView(true, null).status, "unverified");
+  assert.equal(googleConnectionView(false, stored.googleLive).status, "not_connected");
+  await saveSettings("owner", { googleClientId: "PRIVATE_SAVED_CLIENT_ID", googleLive: stored.googleLive });
+  await checkIntegrations("owner");
+  const cleared = JSON.parse(String(sqlite.prepare("SELECT value FROM keys WHERE key=?").get("settings:owner")?.value)) as Data;
+  assert.equal(cleared.googleLive, undefined);
+});
+
+for (const status of [200, 401]) {
+  test(`a delayed Google health response (${status}) cannot overwrite a replacement connection`, { timeout: 5000 }, async t => {
+    const { sqlite } = fixture(t);
+    testEnv.TOKEN_ENCRYPTION_KEY = btoa("\0".repeat(32));
+    const oldToken = await seal("old-access-token", "owner");
+    await saveSettings("owner", { googleAccessToken: oldToken, googleExpires: Date.now() + 3_600_000, googleConnectionId: "old-connection" });
+    let started!: () => void;
+    let release!: () => void;
+    const requested = new Promise<void>(resolve => { started = resolve; });
+    const responseGate = new Promise<void>(resolve => { release = resolve; });
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      assert.ok(["https://gmail.googleapis.com", "https://www.googleapis.com"].includes(url.origin));
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer old-access-token");
+      started();
+      await responseGate;
+      return Response.json(status === 200 ? { kind: "verified" } : { error: { message: "Old access expired" } }, { status });
+    }) as typeof fetch;
+    const pending = checkIntegrations("owner");
+    await requested;
+    const replacement = await seal("replacement-access-token", "owner");
+    const newerLive = { status: "connected", detail: "The replacement was independently checked.", checkedAt: "2026-10-26T20:00:00.000Z" };
+    await saveSettings("owner", { googleAccessToken: replacement, googleExpires: Date.now() + 3_600_000, googleConnectionId: "replacement-connection", googleLive: newerLive, theme: "dark" });
+    release();
+    const result = (await pending).integrations.find(item => item.provider === "google")!;
+    const stored = JSON.parse(String(sqlite.prepare("SELECT value FROM keys WHERE key=?").get("settings:owner")?.value)) as Data;
+    assert.equal(stored.googleConnectionId, "replacement-connection");
+    assert.equal(stored.googleAccessToken, replacement);
+    assert.deepEqual(stored.googleLive, newerLive);
+    assert.equal(stored.theme, "dark");
+    assert.equal(result.status, "needs_attention");
+    assert.match(result.detail, /connection changed during this check/);
+  });
+}
