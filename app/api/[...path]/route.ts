@@ -559,7 +559,8 @@ async function handle(request:Request){
   // bindings, credentials or arbitrary exception text from private requests.
   const failure=error instanceof Error?error.message:'';
   const diagnostic=/malformed JSON|JSON path error/i.test(failure)?'database_json':/no such (?:table|column)/i.test(failure)?'database_schema':/too many (?:SQL variables|arguments)|SQLITE_TOOBIG/i.test(failure)?'database_limit':/bind|parameter/i.test(failure)&&/D1_|SQLITE_/i.test(failure)?'database_binding':/D1_|SQLITE_/i.test(failure)?'database_other':'unknown';
-  console.error('Oron request failed',error instanceof Error?error.name:'unknown',diagnostic);return json({error:'Something went wrong. Please try again.'},500);
+  const databaseReason=diagnostic.startsWith('database')?failure.match(/^(?:D1_|SQLITE_)[A-Z_]+:\s*([^:\n]{1,180})/)?.[1]?.replace(/(['"`]).*?\1/g,'[redacted]').replace(/https?:\/\/\S+|[A-Za-z0-9_/-]{32,}|\d{6,}/g,'[redacted]'):undefined;
+  console.error('Oron request failed',error instanceof Error?error.name:'unknown',diagnostic,...(databaseReason?[databaseReason]:[]));return json({error:'Something went wrong. Please try again.'},500);
  }
 }
 export const GET=handle;export const POST=handle;export const DELETE=handle;export const PATCH=handle;
