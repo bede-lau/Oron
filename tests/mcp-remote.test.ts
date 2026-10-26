@@ -30,6 +30,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
   if(server.requireToken&&auth!==`Bearer ${server.requireToken}`)return new Response('unauthorized',{status:401});
   const ok=(result:unknown)=>Response.json({jsonrpc:'2.0',id:body.id,result});
   if(body.method==='initialize')return ok({protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:server.name,version:server.version}});
+  if(body.method==='notifications/initialized')return new Response(null,{status:202});
   if(body.method==='tools/list'){const cursor=body.params?.cursor;if(!cursor)return ok({tools:[server.tools[0]],nextCursor:'page2'});return ok({tools:server.tools.slice(1)});}
   if(body.method==='tools/call'){
    if(server.hang)await new Promise((resolve,reject)=>{init?.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')));});
@@ -42,15 +43,41 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 }
 const URL_OK='https://mcp.fixture.test/mcp';
 
+test('stateful Streamable HTTP keeps session identity through discovery and calls, then terminates each transient session',async t=>{
+ fixture(t);let issued=0,terminated=0;const active=new Map<string,boolean>();const callSessions:string[]=[];
+ globalThis.fetch=(async(_url,init)=>{
+  const headers=new Headers(init?.headers),session=headers.get('mcp-session-id');
+  if(init?.method==='DELETE'){assert.ok(session&&active.has(session));active.delete(session!);terminated++;return new Response(null,{status:204});}
+  const body=JSON.parse(String(init?.body));
+  const reply=(result:unknown,extra:Record<string,string>={})=>Response.json({jsonrpc:'2.0',id:body.id,result},{headers:extra});
+  if(body.method==='initialize'){
+   assert.equal(session,null);const next=`opaque-session-${++issued}`;active.set(next,false);
+   return reply({protocolVersion:'2025-03-26',serverInfo:{name:'Stateful docs',version:'1'},capabilities:{tools:{}}},{'Mcp-Session-Id':next});
+  }
+  assert.ok(session&&active.has(session),'every subsequent request needs the session returned by initialize');
+  assert.equal(headers.get('mcp-protocol-version'),'2025-03-26');
+  if(body.method==='notifications/initialized'){active.set(session!,true);return new Response(null,{status:202});}
+  assert.equal(active.get(session!),true,'initialized notification precedes reads');
+  if(body.method==='tools/list')return reply({tools:[{name:'search',description:'Read public docs',inputSchema:{type:'object'}}]});
+  assert.equal(body.method,'tools/call');callSessions.push(session!);return reply({content:[{type:'text',text:'Live protocol shape'}],isError:false});
+ }) as typeof fetch;
+ const connection=await createConnection('owner',{url:URL_OK,label:'Stateful docs'});
+ assert.equal(active.size,0);await approveConnection('owner',connection.id,{allowedTools:['search'],toolsRevision:connection.toolsRevision});
+ const result=await callRemoteTool('owner',connection.id,{tool:'search',arguments:{}});
+ assert.equal(result.content[0].text,'Live protocol shape');assert.deepEqual(callSessions,['opaque-session-2']);assert.equal(active.size,0);assert.equal(terminated,2);
+ assert.ok(!JSON.stringify(await getConnection('owner',connection.id)).includes('opaque-session'),'session tokens never persist in the connection');
+});
+
 test('Streamable HTTP negotiates SSE and reads chunked matching responses without waiting for stream closure',async t=>{
  fixture(t);let cancelled=0;
  globalThis.fetch=(async(_url,init)=>{
   const headers=new Headers(init?.headers);assert.equal(headers.get('accept'),'application/json, text/event-stream');
   const body=JSON.parse(String(init?.body));
+  if(body.method==='notifications/initialized')return new Response(null,{status:202});
   const result=body.method==='initialize'?{protocolVersion:'2025-03-26',serverInfo:{name:'Streamed docs',version:'1'},capabilities:{tools:{}}}:{tools:[{name:'search',description:'Read public docs',inputSchema:{type:'object'}}]};
   const text=`: keepalive\r\n\r\nevent: message\r\ndata: ${JSON.stringify({jsonrpc:'2.0',method:'notifications/progress',params:{}})}\r\n\r\nevent: message\r\ndata: ${JSON.stringify({jsonrpc:'2.0',id:body.id,result})}\r\n\r\n`;
   const bytes=new TextEncoder().encode(text);
-  return new Response(new ReadableStream({start(controller){controller.enqueue(bytes.slice(0,17));controller.enqueue(bytes.slice(17));},cancel(){cancelled++;}}),{headers:{'content-type':'text/event-stream; charset=utf-8'}});
+  return new Response(new ReadableStream({start(controller){controller.enqueue(bytes.slice(0,17));controller.enqueue(bytes.slice(17));},cancel(){cancelled++;}}),{headers:{'content-type':'Text/Event-Stream; charset=utf-8'}});
  }) as typeof fetch;
  const inspected=await inspectRemoteServer({url:URL_OK});assert.equal(inspected.server.name,'Streamed docs');assert.equal(inspected.tools[0].name,'search');assert.equal(cancelled,2);
 });
@@ -61,6 +88,12 @@ test('Streamable HTTP caps bytes and rejects mismatched response IDs before acce
  await assert.rejects(inspectRemoteServer({url:URL_OK}),/too large/);
  globalThis.fetch=(async()=>Response.json({jsonrpc:'2.0',id:999,result:{serverInfo:{name:'wrong'}}})) as typeof fetch;
  await assert.rejects(inspectRemoteServer({url:URL_OK}),/invalid response/);
+});
+
+test('Workers-compatible redirect mode rejects redirects without forwarding credentials',async t=>{
+ fixture(t);let calls=0;
+ globalThis.fetch=(async(url,init)=>{calls++;assert.equal(String(url),URL_OK);assert.equal(init?.redirect,'manual','Cloudflare Workers rejects redirect:error before sending');assert.equal(new Headers(init?.headers).get('authorization'),'Bearer private-test-token');return new Response(null,{status:307,headers:{location:'https://other.example/mcp'}});}) as typeof fetch;
+ await assert.rejects(inspectRemoteServer({url:URL_OK,token:'private-test-token'}),/307/);assert.equal(calls,1,'no redirected request is sent');
 });
 
 test('mcp.remote.read is a registered owner-reviewed read operation with its own executor',()=>{
@@ -74,7 +107,7 @@ test('inspect discovers identity and paginated tools without storing anything; u
  assert.deepEqual(inspected.server,{name:'Fixture Docs',version:'1.0.0',protocolVersion:'2025-03-26'});
  assert.deepEqual(inspected.tools.map(t=>t.name),['docs.read','docs.search']);
  assert.equal(inspected.pages,2);assert.match(inspected.toolsRevision,/^[0-9a-f]{64}$/);
- assert.deepEqual(requests.map(r=>r.method),['initialize','tools/list','tools/list']);
+ assert.deepEqual(requests.map(r=>r.method),['initialize','notifications/initialized','tools/list','tools/list']);
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM records').get()!.n,0);
  for(const url of ['http://mcp.fixture.test/mcp','https://user:pw@mcp.fixture.test/mcp','https://localhost/mcp','https://127.0.0.1/mcp','https://192.168.1.5/mcp','https://10.0.0.2/mcp','https://172.16.0.1/mcp','not a url'])await assert.rejects(inspectRemoteServer({url}),/https|Private|server URL/);
 });

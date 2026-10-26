@@ -103,7 +103,7 @@ test('a malformed tool schema is refused before any connection exists',async t=>
 
 test('auth expiry fences the connection and queued pipeline use until the owner re-reviews it',async t=>{
  fixture(t);
- const server=await startFixture({expireAfter:3});t.after(()=>{void server.close();});
+ const server=await startFixture({expireAfter:4});t.after(()=>{void server.close();});
  const connection=await createConnection('owner',{url:server.url+'/expiring',label:'Expiring',token:FIXTURE_TOKEN});
  const approved=await approveConnection('owner',connection.id,{allowedTools:['echo'],toolsRevision:connection.toolsRevision});
  assert.equal(approved.status,'active');

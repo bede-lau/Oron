@@ -119,6 +119,13 @@ test('saved counts do not expose stale, revoked or missing counts as current tot
  assert.doesNotMatch(JSON.stringify(result.reply),/100|73/);assert.equal(result.reply.sources.length,0);
 });
 
+test('a leading date survives a compound saved-count question',async t=>{
+ const f=fixture(t,{modelFirst:true});await f.connect();
+ f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('mail','owner','source',JSON.stringify({provider:'gmail',title:'Selected Gmail messages',documentCount:100,status:'ready',accessStatus:'available',revision:2}),NOW,NOW);
+ const result=await ask('owner','Tomorrow, how many calendar events do I have and how many saved Gmail messages are in my capture?');
+ assert.equal(result.completion.status,'evidence_ready');assert.equal(f.calendarRequests.length,1);assert.equal(f.modelCalls(),0);assert.equal(result.reply.sections[0].items[0],'Wed 21 Oct: 1 event');
+});
+
 test('CAL-ACT-001 Telegram: the exact request reads Monday from Google Calendar although the router picked an unrelated tool',async t=>{
  const f=fixture(t,{modelFirst:true,router:'wrong_tool'});await f.connect({telegram:true});
  await handleUpdate(telegramMessage(1,EXACT));

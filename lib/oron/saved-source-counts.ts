@@ -10,7 +10,7 @@ export function savedSourceCountRequest(message:string):{providers:Provider[];ca
  if(/\b(?:gmail|inbox)\b/i.test(message))providers.push('gmail');
  if(/\b(?:google\s+)?drive\b/i.test(message))providers.push('drive');
  if(!providers.length)return null;
- const calendarClause=message.split(/[,;.!?]/).find(clause=>/\b(?:calendar|agenda)\b/i.test(clause))?.trim()??null;
+ const calendarClause=/\b(?:calendar|agenda)\b/i.test(message)?message:null;
  return {providers,calendarClause};
 }
 
@@ -24,13 +24,15 @@ export function savedSourceCountRows(sources:RecordItem[],providers:Provider[]){
   const named=selected.filter(source=>source.title===defaultTitle);
   const candidates=named.length?named:selected;
   if(!candidates.length){items.push(`${provider==='gmail'?'Gmail':'Drive'}: no available saved capture`);complete=false;continue;}
-  for(const source of candidates){
+  for(const source of candidates.slice(0,2)){
    const count=source.documentCount;
    if(source.status!=='ready'||source.accessStatus!=='available'||!Number.isSafeInteger(count)||count<0){items.push(`${String(source.title||defaultTitle)}: saved count unavailable, refresh this source`);complete=false;continue;}
    used.push(source);
-   const captured=source.syncedAt?new Date(source.syncedAt).toISOString():null;
+   const timestamp=source.syncedAt?new Date(source.syncedAt).getTime():NaN;
+   const captured=Number.isFinite(timestamp)?new Date(timestamp).toISOString():null;
    items.push(`${String(source.title||defaultTitle)}: ${count} saved ${provider==='gmail'?'messages':'items'}${source.partial===true||source.indexTruncated===true?' (partial capture)':''}${captured?`\nCaptured: ${captured}`:''}`);
   }
+  if(candidates.length>2){items.push(`${candidates.length-2} more ${provider==='gmail'?'Gmail':'Drive'} captures aren’t shown. Name a capture to check it`);complete=false;}
  }
  return {items,used,complete};
 }

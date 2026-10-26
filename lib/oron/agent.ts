@@ -234,7 +234,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
     }
    }
   }
-  return saveDeterministicAnswer({reply:{summary:'Here are the counts. Saved captures aren’t whole-mailbox or whole-Drive totals.',sections,sources:citations,followUp:null},completion:{status:complete?'evidence_ready':'incomplete',checks,limitations:['Saved captures reflect their last successful sync; overlapping captures are not added together.']},details:{savedSourceCounts:true},reason:'saved_source_counts',sourceRevisions:revisions,guard});
+  return saveDeterministicAnswer({reply:normalizeAssistantReply({summary:'Here are the counts. Saved captures aren’t whole-mailbox or whole-Drive totals.',sections,sources:citations,followUp:null}),completion:{status:complete?'evidence_ready':'incomplete',checks,limitations:['Saved captures reflect their last successful sync; overlapping captures are not added together.']},details:{savedSourceCounts:true},reason:'saved_source_counts',sourceRevisions:revisions,guard});
  }
  // A genuinely compound, positive owner request is admitted before the
  // single-lane Calendar/source branches.  A one-lane calendar question still
