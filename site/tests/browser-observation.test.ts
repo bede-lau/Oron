@@ -15,7 +15,7 @@ test('observe records a bounded read-only page view for a paired device and neve
  const f=await fixture(t);
  const page={url:'https://docs.example.test/pricing?plan=team#top',title:'  Pricing   plans  ',headings:['Team','Enterprise','',42,'x'.repeat(400)],fieldCount:3,formCount:1};
  const observation=await f.store.observe(OWNER,f.deviceId,page);
- assert.equal(observation.readOnly,true);assert.equal(observation.url,'https://docs.example.test/pricing?plan=team');assert.equal(observation.origin,'https://docs.example.test');
+ assert.equal(observation.readOnly,true);assert.equal(observation.url,'https://docs.example.test/pricing','query strings never land in observations');assert.equal(observation.origin,'https://docs.example.test');
  assert.equal(observation.title,'Pricing plans');assert.deepEqual(observation.headings,['Team','Enterprise','x'.repeat(160)]);assert.equal(observation.fieldCount,3);
  const kinds=(await f.database.prepare("SELECT kind,COUNT(*) AS n FROM records WHERE owner=? GROUP BY kind").bind(OWNER).all()).results as unknown as {kind:string;n:number}[];
  assert.ok(kinds.some(k=>k.kind==='browser-observation'&&k.n===1));

@@ -12,7 +12,7 @@ import {emitEvent} from './events';
 export type GenerationFailureCode='timeout'|'rate_limited'|'server_error'|'network'|'auth'|'invalid_request'|'budget'|'unknown';
 export type DataRoute='public'|'private';
 export type GenerationProvider={id:string;baseUrl:string;apiKey:string;model:string;dataRoutes:DataRoute[];usdPerMillionOutputTokens:number|null};
-export const FAILOVER_LIMITS={cooldownMs:5*60_000,maxAttempts:3,minRemainingMs:3_000,maxProviders:3} as const;
+export const FAILOVER_LIMITS={cooldownMs:45_000,maxAttempts:3,minRemainingMs:3_000,maxProviders:3,maxReceipts:200} as const;
 export const RECEIPT_KIND='provider-receipt';
 export type ProviderReceipt={provider:string;model:string;attempt:number;status:'ok'|'failed'|'skipped';failure?:GenerationFailureCode;httpStatus?:number;durationMs:number;dataRoute:DataRoute;reason?:string};
 
@@ -68,11 +68,13 @@ export async function generateWithFailover(input:GenerateInput):Promise<Generate
  const providers=configuredProviders(prefs);
  if(!providers.length)throw new GenerationFailoverError(503,'No generation provider is configured.',[]);
  const receipts:ProviderReceipt[]=[];let spentUsd=0;
- const record=async(receipt:ProviderReceipt)=>{receipts.push(receipt);try{await put(input.owner,RECEIPT_KIND,{...receipt,idempotencyKey:input.idempotencyKey,at:clock()});}catch{/* receipts never block an answer */}};
+ const record=async(receipt:ProviderReceipt)=>{receipts.push(receipt);try{await put(input.owner,RECEIPT_KIND,{...receipt,idempotencyKey:input.idempotencyKey,at:clock()});await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${RECEIPT_KIND}' AND id NOT IN (SELECT id FROM records WHERE owner=? AND kind='${RECEIPT_KIND}' ORDER BY created_at DESC,rowid DESC LIMIT ${FAILOVER_LIMITS.maxReceipts})`).bind(input.owner,input.owner).run();}catch{/* receipts never block an answer */}};
  for(const [index,provider] of providers.entries()){
   if(receipts.filter(r=>r.status!=='skipped').length>=FAILOVER_LIMITS.maxAttempts)break;
   if(!provider.dataRoutes.includes(input.dataRoute)){await record({provider:provider.id,model:provider.model||String(input.body.model),attempt:index+1,status:'skipped',durationMs:0,dataRoute:input.dataRoute,reason:'data_route_not_allowed'});continue;}
-  const cooldown=await providerCooldown(input.owner,provider.id,clock());
+  // Cooldown is an ordering hint, never a fence: the only provider allowed for this data route is always tried.
+  const alternatives=providers.filter(p=>p.id!==provider.id&&p.dataRoutes.includes(input.dataRoute));
+  const cooldown=alternatives.length?await providerCooldown(input.owner,provider.id,clock()):null;
   if(cooldown){await record({provider:provider.id,model:provider.model||String(input.body.model),attempt:index+1,status:'skipped',durationMs:0,dataRoute:input.dataRoute,reason:'cooldown'});continue;}
   const remaining=deadlineAt-clock();
   if(remaining<FAILOVER_LIMITS.minRemainingMs){await record({provider:provider.id,model:provider.model||String(input.body.model),attempt:index+1,status:'skipped',durationMs:0,dataRoute:input.dataRoute,reason:'deadline'});break;}

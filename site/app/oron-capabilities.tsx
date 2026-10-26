@@ -144,8 +144,8 @@ export function JobsCard() {
   );
 }
 
-type Skill = { id: string; name?: string; version: number; status?: string; definition?: { name?: string }; packageMeta?: { name?: string; version?: string } };
-type Proposal = { id: string; status: string; baseSkillId?: string | null; baseVersion?: number; lesson?: string; origin?: string; evaluation?: { passed?: boolean; passRate?: number } | null; definition?: { name?: string }; templateChangeNeeded?: boolean; archivedFrom?: string };
+type Skill = { id: string; name?: string; version: number; status?: string; definition?: { name?: string; title?: string }; packageMeta?: { name?: string; version?: string } };
+type Proposal = { id: string; status: string; baseSkillId?: string | null; baseVersion?: number; lesson?: string; origin?: string; evaluation?: { passed?: boolean; passRate?: number } | null; definition?: { name?: string; title?: string }; templateChangeNeeded?: boolean; archivedFrom?: string };
 type LearningState = { skills: Skill[]; proposals: Proposal[] };
 
 export function SkillsCard({ improvementEnabled, onImprovementEnabled }: { improvementEnabled: boolean; onImprovementEnabled: (next: boolean) => Promise<void> }) {
@@ -163,7 +163,7 @@ export function SkillsCard({ improvementEnabled, onImprovementEnabled }: { impro
     const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = `${String(pkg.name || id)}.skill.json`; a.click(); URL.revokeObjectURL(url);
   });
-  const skillName = (skill: Skill) => skill.packageMeta?.name || skill.definition?.name || skill.name || skill.id;
+  const skillName = (skill: Skill) => skill.definition?.title || skill.packageMeta?.name || skill.definition?.name || skill.name || skill.id;
   const findings = inspection && Array.isArray(inspection.findings) ? inspection.findings as Array<{ severity: string; message: string }> : [];
   const errors = findings.filter(f => f.severity === "error").map(f => f.message);
   const warnings = findings.filter(f => f.severity !== "error").map(f => f.message);
@@ -217,7 +217,7 @@ export function SkillsCard({ improvementEnabled, onImprovementEnabled }: { impro
               {state.data.proposals.map(proposal => (
                 <li key={proposal.id} data-status={proposal.status}>
                   <div>
-                    <strong>{proposal.definition?.name || proposal.id}</strong>
+                    <strong>{proposal.definition?.title || proposal.definition?.name || proposal.id}</strong>
                     <span>{proposal.status}{proposal.origin ? ` · ${proposal.origin}` : ""}{proposal.baseSkillId ? ` · revises v${proposal.baseVersion ?? "?"}` : ""}{proposal.evaluation ? ` · replay ${proposal.evaluation.passed ? "passed" : "failed"}` : ""}</span>
                     {proposal.lesson && <small>{proposal.lesson}</small>}
                   </div>

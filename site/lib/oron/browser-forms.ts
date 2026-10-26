@@ -57,7 +57,7 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   if(!input||typeof input.url!=='string'||input.url.length>2048)fail(400,'Send the page URL to observe.');
   let url:URL;try{url=new URL(input.url as string);}catch{return fail(400,'The page URL is invalid.');}
   if(url.protocol!=='https:'&&!(url.origin===site&&url.pathname==='/browser-fixture'))fail(400,'HTTP is supported only for the owned local fixture.');
-  url.hash='';url.username='';url.password='';
+  url.hash='';url.username='';url.password='';url.search='';
   const title=typeof input.title==='string'?input.title.replace(/\s+/g,' ').trim().slice(0,200):'';
   const headings=Array.isArray(input.headings)?(input.headings as unknown[]).filter((h):h is string=>typeof h==='string').map(h=>h.replace(/\s+/g,' ').trim().slice(0,160)).filter(Boolean).slice(0,12):[];
   const fieldCount=Number.isInteger(input.fieldCount)&&(input.fieldCount as number)>=0?Math.min(input.fieldCount as number,500):0;

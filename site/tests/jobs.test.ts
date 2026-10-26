@@ -37,7 +37,7 @@ test('next occurrence handles once, daily, weekly and DST in the owner time zone
  assert.equal(nextOccurrence({type:'daily',time:'09:00'},'Europe/London',Date.parse('2026-03-29T00:30:00Z')),Date.parse('2026-03-29T08:00:00Z'));
  assert.throws(()=>validateJobInput({title:'x',schedule:{type:'hourly',time:'09:00'},action:{type:'reminder',text:'y'}},'Europe/London'),/once, daily or weekly/);
  assert.throws(()=>validateJobInput({title:'x',schedule:{type:'daily',time:'9am'},action:{type:'reminder',text:'y'}},'Europe/London'),/HH:MM/);
- assert.throws(()=>validateJobInput({title:'x',schedule:{type:'daily',time:'09:00'},action:{type:'shell',command:'rm'}},'Europe/London'),/reminder or run a prompt/);
+ assert.throws(()=>validateJobInput({title:'x',schedule:{type:'daily',time:'09:00'},action:{type:'shell',command:'rm'}},'Europe/London'),/reminder, run a prompt/);
  assert.throws(()=>validateJobInput({title:'x',schedule:{type:'daily',time:'09:00'},action:{type:'reminder',text:'y'},timeZone:'Mars/Olympus'},'Europe/London'),/time zone/);
  assert.throws(()=>validateJobInput({title:'x',schedule:{type:'daily',time:'09:00'},action:{type:'reminder',text:'y'},source:'caption'},'Europe/London'),/Unknown job source/);
 });

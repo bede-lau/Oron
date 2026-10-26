@@ -19,25 +19,34 @@ export type McpConnection=RecordItem&{url:string;label:string;server:{name:strin
 
 export class McpRemoteError extends HttpError{constructor(status:number,message:string){super(status,message);this.name='McpRemoteError';}}
 
+export function isPrivateHost(hostname:string){
+ const host=hostname.replace(/^\[|\]$/g,'').toLowerCase();
+ if(host==='localhost'||host.endsWith('.localhost')||host.endsWith('.local')||host.endsWith('.internal')||!host.includes('.')&&!host.includes(':'))return true;
+ const v4=host.match(/^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+ if(v4){const [a,b]=[Number(v4[1]),Number(v4[2])];return a===0||a===10||a===127||(a===169&&b===254)||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===100&&b>=64&&b<=127)||a>=224;}
+ if(host.includes(':')){if(host==='::'||host==='::1'||host.startsWith('fc')||host.startsWith('fd')||host.startsWith('fe80')||host.startsWith('::ffff:'))return true;}
+ return false;
+}
 function validateUrl(value:unknown){
  let url:URL;
  try{url=new URL(String(value));}catch{throw new McpRemoteError(400,'Enter the server URL.');}
  if(url.protocol!=='https:'||url.username||url.password)throw new McpRemoteError(400,'Remote MCP servers must use https without embedded credentials.');
- if(/^(localhost|127\.|0\.|10\.|192\.168\.|169\.254\.|\[::1\]|\[fc|\[fd)/i.test(url.hostname)||/^172\.(1[6-9]|2\d|3[01])\./.test(url.hostname))throw new McpRemoteError(400,'Private or loopback addresses are not allowed.');
+ if(isPrivateHost(url.hostname))throw new McpRemoteError(400,'Private or loopback addresses are not allowed.');
  url.hash='';
  return url.toString();
 }
 
 async function rpc(url:string,method:string,params:Data|undefined,token:string|null,signal:AbortSignal,id=1):Promise<Data>{
  let response:Response;
- try{response=await fetch(url,{method:'POST',headers:{'content-type':'application/json',accept:'application/json',...(token?{authorization:`Bearer ${token}`}:{})},body:JSON.stringify({jsonrpc:'2.0',id,method,...(params?{params}:{})}),signal});}
+ // JSON-RPC over POST has no legitimate redirect; following one could leak the token to another host.
+ try{response=await fetch(url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',accept:'application/json',...(token?{authorization:`Bearer ${token}`}:{})},body:JSON.stringify({jsonrpc:'2.0',id,method,...(params?{params}:{})}),signal});}
  catch(error){if(signal.aborted)throw new McpRemoteError(504,'The MCP server did not answer in time.');throw new McpRemoteError(502,`The MCP server could not be reached${error instanceof Error&&error.message?'.':'.'}`);}
  if(response.status===401||response.status===403)throw new McpRemoteError(401,'The MCP server rejected the connection credentials.');
  if(!response.ok)throw new McpRemoteError(502,`The MCP server answered ${response.status}.`);
  const text=await response.text();
  if(text.length>MCP_LIMITS.maxOutputChars*2)throw new McpRemoteError(502,'The MCP server response is too large.');
  let body:Data;try{body=JSON.parse(text);}catch{throw new McpRemoteError(502,'The MCP server did not return JSON-RPC.');}
- if(body.error){const code=Number(body.error.code);if(code===-32001||/unauthori[sz]ed|expired/i.test(String(body.error.message||'')))throw new McpRemoteError(401,'The MCP server reports expired or missing authorization.');throw new McpRemoteError(502,`MCP error: ${String(body.error.message||'unknown').slice(0,160)}`);}
+ if(body.error){const code=Number(body.error.code);if(code===-32001||/unauthori[sz]ed|expired/i.test(String(body.error.message||'')))throw new McpRemoteError(401,'The MCP server reports expired or missing authorization.');throw new McpRemoteError(502,`MCP error: ${String(body.error.message||'unknown').replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,160)}`);}
  if(body.jsonrpc!=='2.0'||body.result===undefined)throw new McpRemoteError(502,'The MCP server returned an invalid response.');
  return body.result as Data;
 }
@@ -103,6 +112,7 @@ export async function approveConnection(owner:string,id:string,input:{allowedToo
  const connection=await getConnection(owner,id);
  if(!connection)throw new McpRemoteError(404,'Connection not found.');
  if(connection.status==='revoked')throw new McpRemoteError(409,'This connection was revoked.');
+ if(connection.status==='auth_expired')throw new McpRemoteError(409,'Refresh the connection first so the server can be reached with current credentials.');
  if(input.toolsRevision!==connection.toolsRevision)throw new McpRemoteError(409,'The tool schema changed since you reviewed it. Refresh and review again.');
  const names=Array.isArray(input.allowedTools)?[...new Set(input.allowedTools.filter((n):n is string=>typeof n==='string'))]:[];
  if(!names.length)throw new McpRemoteError(400,'Choose at least one tool to allow.');
@@ -178,6 +188,9 @@ export async function callRemoteTool(owner:string,id:string,input:{tool:unknown;
    if(error instanceof McpRemoteError&&error.status===401){await put(owner,MCP_CONNECTION_KIND,{...connection,status:'auth_expired',invalidReason:'Authorization expired or was rejected.'},id);}
    throw error;
   }
+  // Revocation or invalidation during the call fences the result: it is discarded, never returned.
+  const after=await getConnection(owner,id);
+  if(!after||after.status!=='active'||after.toolsRevision!==connection.toolsRevision)throw new McpRemoteError(409,'The connection changed while the tool was running; the result was discarded.');
   const raw=Array.isArray(result.content)?result.content:[];
   let budget=MCP_LIMITS.maxOutputChars;let truncated=false;
   const content:McpCallResult['content']=[];

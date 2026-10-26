@@ -46,9 +46,9 @@ export type ContinuationSummary=ContinuationBody&{id:string;createdAt:number;upd
 
 export type ContinuationSummarizer=(input:{turns:{role:string;text:string}[];maxChars:number;signal:AbortSignal})=>Promise<{summary:string;model?:string}|null>;
 
-export const continuationId=(conversationId:string)=>`continuation:${conversationId}`;
+export const continuationId=(conversationId:string,owner?:string)=>owner?`continuation:${owner}:${conversationId}`:`continuation:${conversationId}`;
 
-const SECRET_PATTERN=/(?:sk|rk|ghp|gho|xox[baprs]|AIza)[A-Za-z0-9_-]{12,}|\b\d{6,}:[A-Za-z0-9_-]{30,}\b|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b(?:bearer|token|password|secret|api[_ -]?key)\b\s*[:=]\s*\S+/gi;
+const SECRET_PATTERN=/\b(?:sk|rk)-[A-Za-z0-9_-]{20,}|\bghp_[A-Za-z0-9]{20,}|\bgho_[A-Za-z0-9]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[A-Za-z0-9_-]{30,}|\b\d{6,}:[A-Za-z0-9_-]{30,}\b|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b(?:bearer|token|password|secret|api[_ -]?key)\b\s*[:=]\s*\S+/gi;
 
 export function turnText(message:Pick<Message,'role'|'content'>):string{
  const content=message.content;
@@ -137,7 +137,7 @@ export async function buildContinuation(owner:string,conversationId:string,optio
   privacyRevision,builtAt:now,
  };
  const hash=await sha256Hex(canonicalJson(record));
- const id=continuationId(conversationId);
+ const id=continuationId(conversationId,owner);
  // Replace only while the conversation still exists; a deleted chat never regains a digest.
  await db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'${CONTINUATION_KIND}',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='conversation' AND id=?)
   ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner`).bind(id,owner,JSON.stringify({...record,hash}),now,now,owner,conversationId).run();
@@ -167,7 +167,7 @@ export async function checkContinuation(owner:string,record:ContinuationSummary,
 }
 
 export async function readContinuation(owner:string,conversationId:string):Promise<ContinuationSummary|null>{
- return (await get(owner,CONTINUATION_KIND,continuationId(conversationId))) as ContinuationSummary|null;
+ return (await get(owner,CONTINUATION_KIND,continuationId(conversationId,owner))) as ContinuationSummary|null;
 }
 
 /**
@@ -194,5 +194,6 @@ export async function inspectContinuation(owner:string,conversationId:string,now
  const record=await readContinuation(owner,conversationId);
  if(!record)return {status:'missing' as const,record:null};
  const check=await checkContinuation(owner,record,{now});
- return {status:check.status,...(check.status==='invalid'?{reason:check.reason}:{}),record:{id:record.id,conversationId:record.conversationId,summary:record.summary,method:record.method,model:record.model,coveredCount:record.coveredCount,quotedTurns:record.messageRefs.length,messageRefs:record.messageRefs,sourceIds:record.sourceIds,memoryIds:record.memoryIds,privacyRevision:record.privacyRevision,hash:record.hash,builtAt:record.builtAt}};
+ if(check.status==='invalid'){await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${CONTINUATION_KIND}' AND id=?`).bind(owner,record.id).run();return {status:'invalid' as const,reason:check.reason,record:null};}
+ return {status:check.status,record:{id:record.id,conversationId:record.conversationId,summary:record.summary,method:record.method,model:record.model,coveredCount:record.coveredCount,quotedTurns:record.messageRefs.length,messageRefs:record.messageRefs,sourceIds:record.sourceIds,memoryIds:record.memoryIds,privacyRevision:record.privacyRevision,hash:record.hash,builtAt:record.builtAt}};
 }

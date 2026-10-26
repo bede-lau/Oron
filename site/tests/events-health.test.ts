@@ -90,6 +90,9 @@ test('job runs emit typed events and the health view reports issues with recover
  await keySet('last-service-tick:owner',new Date(T0-20*60_000).toISOString());
  sqlite.prepare("INSERT INTO telegram_updates VALUES(1,'uncertain','{}',NULL,3,?)").run(T0);
  sqlite.prepare("INSERT INTO telegram_updates VALUES(2,'pending','{}',NULL,0,?)").run(T0);
+ sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('f1','owner','followup',JSON.stringify({text:'ping',status:'active'}),T0,T0);
+ sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('f-other','someone-else','followup',JSON.stringify({text:'theirs',status:'active'}),T0,T0);
+ await keySet('followup-delivery:f-other',JSON.stringify({status:'failed',startedAt:T0}));
  await keySet('followup-delivery:f1',JSON.stringify({status:'failed',startedAt:T0}));
  insert('wf1','workflow-run',{status:'paused_unknown'});insert('wf2','workflow-run',{status:'needs_input'});insert('wf3','workflow-run',{status:'succeeded'});
  insert('pair-1','browser-pairing',{deviceId:'d',extensionId:'a'.repeat(32),used:false,expiresAt:T0+60_000});insert('dev-1','browser-device',{deviceId:'d'});

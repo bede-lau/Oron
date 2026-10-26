@@ -35,7 +35,8 @@ export async function healthView(owner:string,now=Date.now()){
  if(brief.today==='failed')issues.push({code:'brief_failed',severity:'warning',message:'Today\'s brief failed.',recovery:'The next tick retries it. If it keeps failing, check Telegram and source connections in Settings.'});
  if(brief.today==='uncertain')issues.push({code:'brief_uncertain',severity:'warning',message:'Today\'s brief delivery is unconfirmed.',recovery:'Check Telegram for the brief; it is not resent automatically.'});
 
- const followups=await countBy(`SELECT json_extract(value,'$.status') AS bucket,COUNT(*) AS n FROM keys WHERE key LIKE 'followup-delivery:%' GROUP BY bucket`);
+ // Delivery keys carry no owner column: join them to this owner's follow-up records so the view never counts another owner's rows.
+ const followups=await countBy(`SELECT json_extract(k.value,'$.status') AS bucket,COUNT(*) AS n FROM keys k JOIN records r ON r.owner=? AND r.kind='followup' AND k.key='followup-delivery:'||r.id GROUP BY bucket`,owner);
  if((followups.failed||0)>0)issues.push({code:'followups_failed',severity:'warning',message:`${followups.failed} follow-up reminder${followups.failed===1?'':'s'} failed to send.`,recovery:'Open Follow-ups to resend or dismiss them once Telegram is healthy.'});
  if((followups.uncertain||0)>0)issues.push({code:'followups_uncertain',severity:'info',message:`${followups.uncertain} follow-up delivery is unconfirmed.`,recovery:'Check Telegram; the reminder stays visible in Follow-ups until you dismiss it.'});
 

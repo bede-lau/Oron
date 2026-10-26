@@ -10,12 +10,13 @@ import {emitEvent} from './events';
  * skill version; a rejected hash is never proposed again; archived proposals can be restored.
  */
 export const SKILL_TRACE_KIND='skill-trace';
-export const IMPROVEMENT_LIMITS={maxTraceInput:4_000,maxTraceOutput:12_000,maxTracesScanned:100,maxNewFixtures:6,maxFixtures:20} as const;
+export const IMPROVEMENT_LIMITS={maxTraceInput:4_000,maxTraceOutput:12_000,maxTracesScanned:100,maxNewFixtures:6,maxFixtures:20,traceRetentionMs:30*24*60*60_000} as const;
 export type SkillTrace=RecordItem&{skillId:string;version:number;input:string;output:string;outcome:'success'|'failure'|'corrected';correction?:string;consumedBy?:string};
 
 export async function improvementEnabled(owner:string){return (await settings(owner)).skillImprovementEnabled===true;}
 
 export async function recordSkillTrace(owner:string,input:{skillId:string;input:unknown;output?:unknown;outcome:unknown;correction?:unknown;now?:number}){
+ if(!await improvementEnabled(owner))throw new TypeError('Skill improvement is off; turn it on in Settings before recording traces.');
  const skill=await get(owner,'skill',input.skillId);
  if(!skill)throw new TypeError('Skill not found.');
  if(typeof input.input!=='string'||!input.input.trim()||input.input.length>IMPROVEMENT_LIMITS.maxTraceInput)throw new TypeError('Record the bounded skill input.');
@@ -29,7 +30,13 @@ export async function recordSkillTrace(owner:string,input:{skillId:string;input:
 }
 
 export async function listTraces(owner:string,skillId:string):Promise<SkillTrace[]>{
- return ((await list(owner,SKILL_TRACE_KIND,IMPROVEMENT_LIMITS.maxTracesScanned)) as SkillTrace[]).filter(trace=>trace.skillId===skillId);
+ const rows=(await db().prepare(`SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='${SKILL_TRACE_KIND}' AND json_extract(data,'$.skillId')=? ORDER BY created_at DESC LIMIT ?`).bind(owner,skillId,IMPROVEMENT_LIMITS.maxTracesScanned).all<{id:string;data:string;created_at:number;updated_at:number}>()).results||[];
+ return rows.map(row=>({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at}) as SkillTrace);
+}
+/** Traces are owner content: unconsumed ones expire after the retention window; the service tick calls this. */
+export async function purgeExpiredTraces(owner:string,now=Date.now()){
+ const result=await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${SKILL_TRACE_KIND}' AND json_extract(data,'$.consumedBy') IS NULL AND created_at<=?`).bind(owner,now-IMPROVEMENT_LIMITS.traceRetentionMs).run();
+ return result.meta.changes;
 }
 
 export const evaluationHashOf=(definition:SkillDefinition,baseVersion:number)=>sha256Hex(canonicalJson({engine:'deterministic-reply-template-v1',baseVersion,definition}));
@@ -49,7 +56,10 @@ export async function proposeImprovement(owner:string,skillId:string,now=Date.no
  const skill=await get(owner,'skill',skillId);
  if(!skill)throw new TypeError('Skill not found.');
  const current=validateSkill(skill.definition);
- const traces=(await listTraces(owner,skillId)).filter(trace=>trace.version===skill.version&&!trace.consumedBy&&trace.outcome!=='failure');
+ const all=(await listTraces(owner,skillId)).filter(trace=>trace.version===skill.version&&!trace.consumedBy);
+ const traces=all.filter(trace=>trace.outcome!=='failure');
+ // Failed examples stay in the proposal as evidence of what went wrong; they never become replay fixtures.
+ const failures=all.filter(trace=>trace.outcome==='failure');
  if(!traces.length)return {status:'no_traces'};
  const existingIds=new Set(current.fixtures.map(f=>f.id));
  const existingInputs=new Set(current.fixtures.map(f=>f.input));
@@ -74,7 +84,7 @@ export async function proposeImprovement(owner:string,skillId:string,now=Date.no
  const open=proposals.find(p=>p.evaluationHash===evaluationHash&&!['promoted','archived','rejected'].includes(p.status));
  if(open)return {status:'existing',proposal:open};
  const traceIds=traces.filter(trace=>additions.some(f=>f.input===trace.input)).map(trace=>trace.id);
- const proposal=await put(owner,'skill-proposal',{definition,outcomeIds:[],sourceIds:[],memoryIds:[],wikiIds:[],baseSkillId:skill.id,baseVersion:skill.version,status:'proposed',version:1,lesson:templateChangeNeeded?'Corrected traces do not match the current template; the owner must edit the template before this can pass replay.':'Adds held-out replay fixtures from reviewed traces.',evaluation:null,origin:'improvement',evaluationHash,traceIds,templateChangeNeeded,proposedAt:now});
+ const proposal=await put(owner,'skill-proposal',{definition,outcomeIds:[],sourceIds:[],memoryIds:[],wikiIds:[],baseSkillId:skill.id,baseVersion:skill.version,status:'proposed',version:1,failureTraceIds:failures.map(t=>t.id),failureExamples:failures.slice(0,IMPROVEMENT_LIMITS.maxNewFixtures).map(t=>({input:t.input.slice(0,220),output:t.output.slice(0,220)})),lesson:templateChangeNeeded?'Corrected traces do not match the current template; the owner must edit the template before this can pass replay.':'Adds held-out replay fixtures from reviewed traces.',evaluation:null,origin:'improvement',evaluationHash,traceIds,templateChangeNeeded,proposedAt:now});
  for(const id of traceIds)await db().prepare(`UPDATE records SET data=json_set(data,'$.consumedBy',?),updated_at=? WHERE owner=? AND kind='${SKILL_TRACE_KIND}' AND id=?`).bind(proposal.id,now,owner,id).run();
  await emitEvent(owner,{type:'skill.proposal.created',key:proposal.id,now});
  return {status:'proposed',proposal,evaluationHash,templateChangeNeeded};

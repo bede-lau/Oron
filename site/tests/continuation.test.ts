@@ -155,7 +155,7 @@ test('chat turns receive the digest as bounded reference state and record its li
  const response=await ROUTE_GET(new Request('https://oron.test/api/conversations/long/continuation'));
  assert.equal(response.status,200);
  const body=await response.json() as Data;
- assert.equal(body.record.hash,stored.hash);assert.equal(body.status,'invalid');
+ assert.equal(body.status,'missing','the invalid digest was removed by the inspection above, so the API no longer shows it');assert.equal(body.record,null);void stored;
  const missing=await ROUTE_GET(new Request('https://oron.test/api/conversations/nope/continuation'));
  assert.equal(missing.status,404);
 });

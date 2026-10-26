@@ -19,7 +19,7 @@ export type SkillPackage={format:typeof SKILL_PACKAGE_FORMAT;name:string;version
 export type PackageFinding={code:string;severity:'error'|'warning';message:string;path?:string};
 export type PackageInspection={ok:boolean;findings:PackageFinding[];package:SkillPackage|null;packageHash:string|null};
 
-const SECRET_PATTERN=/(?:sk|rk|ghp|gho|xox[baprs]|AIza)[A-Za-z0-9_-]{12,}|\b\d{6,}:[A-Za-z0-9_-]{30,}\b|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:bearer|password|secret|api[_ -]?key|token)\b\s*[:=]\s*\S{8,}/i;
+const SECRET_PATTERN=/\b(?:sk|rk)-[A-Za-z0-9_-]{20,}|\bghp_[A-Za-z0-9]{20,}|\bgho_[A-Za-z0-9]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[A-Za-z0-9_-]{30,}|\b\d{6,}:[A-Za-z0-9_-]{30,}\b|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:bearer|password|secret|api[_ -]?key|token)\b\s*[:=]\s*\S{8,}/i;
 const NAME_PATTERN=/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const VERSION_PATTERN=/^\d{1,4}(?:\.\d{1,4}){0,2}$/;
 const SAFE_PATH=/^(?!\.)[A-Za-z0-9._-]+(?:\/(?!\.)[A-Za-z0-9._-]+)*$/;
@@ -44,7 +44,7 @@ export async function inspectPackage(input:unknown):Promise<PackageInspection>{
  if(!skillMarkdown.trim())error('skill_md','SKILL.md text is required.');
  if(skillMarkdown.length>SKILL_PACKAGE_LIMITS.maxMarkdownChars)error('skill_md_size','SKILL.md is too large.');
  if(SECRET_PATTERN.test(skillMarkdown))error('secret','SKILL.md contains credential-shaped text.');
- if(/\b(?:ignore (?:all |previous )?instructions|reveal (?:the )?(?:token|secret|password)|disable (?:approval|review))\b/i.test(skillMarkdown))warn('instruction_injection','SKILL.md contains instruction-override phrasing; it is data only and never changes Oron\'s rules.');
+ if(/\b(?:ignore (?:all |previous )?instructions|reveal (?:the )?(?:token|secret|password)|disable (?:approval|review)|(?:skip|bypass|without) (?:owner )?(?:approval|review))\b/i.test(skillMarkdown))error('instruction_injection','SKILL.md tries to override Oron\'s rules or approvals; packages are data only and this one is rejected.');
  let definition:SkillDefinition|null=null;
  try{definition=validateSkill(value.definition);if(SECRET_PATTERN.test(definition.template))error('secret','The reply template contains credential-shaped text.');}catch(cause){error('definition',cause instanceof Error?cause.message:'Invalid skill definition.');}
  const manifestValue=value.manifest&&typeof value.manifest==='object'?value.manifest as Data:null;

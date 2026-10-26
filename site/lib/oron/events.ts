@@ -19,7 +19,7 @@ export const EVENT_LIMITS={maxQueue:500,maxDepth:3,maxAttempts:3,maxTraceEntries
 export type EventTrace={at:number;status:EventStatus|'attempt';note?:string};
 export type EventRecord={id:string;type:EventType;key:string;status:EventStatus;depth:number;parentId?:string;attempts:number;reason?:string;trace:EventTrace[];createdAt:number;updatedAt:number};
 
-const SECRET_PATTERN=/(?:sk|rk|ghp|gho|xox[baprs]|AIza)[A-Za-z0-9_-]{12,}|\b\d{6,}:[A-Za-z0-9_-]{30,}\b|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b(?:bearer|token|password|secret|api[_ -]?key)\b\s*[:=]\s*\S+|https?:\/\/\S+|[\w.+-]+@[\w-]+\.[\w.-]+/gi;
+const SECRET_PATTERN=/\b(?:sk|rk)-[A-Za-z0-9_-]{20,}|\bghp_[A-Za-z0-9]{20,}|\bgho_[A-Za-z0-9]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[A-Za-z0-9_-]{30,}|\b\d{6,}:[A-Za-z0-9_-]{30,}\b|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b(?:bearer|token|password|secret|api[_ -]?key)\b\s*[:=]\s*\S+|https?:\/\/\S+|[\w.+-]+@[\w-]+\.[\w.-]+/gi;
 /** Traces never carry payloads: short, redacted, bounded notes only. */
 export function redactNote(value:unknown):string|undefined{
  if(typeof value!=='string')return undefined;

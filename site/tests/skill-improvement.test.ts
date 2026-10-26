@@ -28,7 +28,7 @@ async function installedSkill(){return put('owner','skill',{definition,version:1
 test('improvement is opt-in, consumes traces into a hash-bound proposal and never promotes',async t=>{
  const {sqlite}=fixture(t);
  const skill=await installedSkill();
- await recordSkillTrace('owner',{skillId:skill.id,input:'the slides',output:'Thanks for this: the slides',outcome:'success'});
+ await assert.rejects(recordSkillTrace('owner',{skillId:skill.id,input:'the slides',output:'Thanks for this: the slides',outcome:'success'}),/off/,'traces are not recorded until the owner opts in');
  assert.deepEqual(await proposeImprovement('owner',skill.id),{status:'disabled'});
  await saveSettings('owner',{skillImprovementEnabled:true});
  await recordSkillTrace('owner',{skillId:skill.id,input:'the slides',output:'Thanks for this: the slides',outcome:'success'});
@@ -44,7 +44,7 @@ test('improvement is opt-in, consumes traces into a hash-bound proposal and neve
  assert.equal(result.proposal.definition.fixtures[3].heldOut,true);
  assert.equal(result.evaluationHash,await evaluationHashOf(result.proposal.definition,1));
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='skill' AND json_extract(data,'$.version')=1").get()!.n,1,'the installed skill is untouched');
- assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='skill-trace' AND json_extract(data,'$.consumedBy') IS NOT NULL").get()!.n,2,'both identical success traces are consumed');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='skill-trace' AND json_extract(data,'$.consumedBy') IS NOT NULL").get()!.n,1,'the recorded success trace is consumed (the pre-opt-in trace was refused)');
  assert.equal((await proposeImprovement('owner',skill.id)).status,'no_traces','failure traces alone never produce a proposal');
  const learning=learningStore(environment.DB);
  const bound=await verifyProposalBinding('owner',result.proposal.id);
