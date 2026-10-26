@@ -75,6 +75,15 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     // Find the fixture tab via the extension's privileged API, then make it active before every popup command.
     const fixtureTabId = await popup.evaluate(async fixtureUrl => (await new Promise(resolve => chrome.tabs.query({ url: `${fixtureUrl}/*` }, resolve)))[0].id, origin);
     await activate(popup, fixtureTabId);
+    // B8 read-only observation: the popup can record what the page is without creating an inspection, proposal or grant.
+    assert.match(await runPopupAction(popup, "#observe"), /Observed .*Nothing was filled or approved/);
+    const observed = await fetch(`${origin}/api/browser/observations`, { headers: ownerHeaders }).then(response => response.json());
+    assert.equal(observed.observations.length, 1);
+    assert.equal(observed.observations[0].readOnly, true);
+    assert.equal(observed.observations[0].url, `${origin}/browser-fixture`);
+    assert.ok(observed.observations[0].fieldCount >= 3, "the fixture form fields are counted, not captured");
+    const stateBeforeInspect = await fetch(`${origin}/api/browser/state`, { headers: ownerHeaders }).then(response => response.json());
+    assert.equal(stateBeforeInspect.inspections.length, 0, "observation never creates an inspection");
     await formPage.evaluate(() => document.querySelector("#fixture").addEventListener("input", () => {
       const form = document.querySelector("#fixture");
       form.requestSubmit();

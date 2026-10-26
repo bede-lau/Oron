@@ -186,6 +186,17 @@ const removeNetworkGuard = async tabId => {
 const receipt = async (grantId, status, hash, detail) => { try { await deviceFetch("/api/browser/device/receipt", { method: "POST", body: { grantId, status, fieldHash: hash, ...(detail ? { detail } : {}) } }); } catch (error) { console.warn("Oron receipt delivery failed", error); } };
 const bindingFor = record => ({ url: record.snapshot.url, tabId: record.snapshot.tabId, navigationId: record.snapshot.navigationId, schemaHash: record.schemaHash });
 
+// Read-only page observation: what the page is, never what it may fill. Nothing is stored locally and no grant can derive from it.
+const captureObservation = () => {
+  const headings = [...document.querySelectorAll("h1, h2, h3")].map(node => (node.textContent || "").replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 12);
+  const fields = [...document.querySelectorAll("input, select, textarea")].filter(node => !(node instanceof HTMLInputElement && node.type === "hidden")).length;
+  return { url: location.href, title: document.title || "", headings, fieldCount: fields, formCount: document.forms.length };
+};
+const observe = async tabId => {
+  const page = await execute(tabId, captureObservation);
+  const response = await deviceFetch("/api/browser/device/observe", { method: "POST", body: { page } });
+  return { observationId: response.id, url: response.url, title: response.title, headings: response.headings?.length || 0, fieldCount: response.fieldCount, formCount: response.formCount, tabId };
+};
 const inspect = async tabId => {
   const raw = await execute(tabId, captureDocument);
   const snapshot = normalizeSnapshot({ ...raw, tabId });
@@ -269,6 +280,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (message.type === "inspect") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await inspect(active.id)); return; }
+    if (message.type === "observe") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await observe(active.id)); return; }
     const tabId = Number.isSafeInteger(message.tabId) ? message.tabId : active?.id;
     if (!tabId) throw Error("No inspected tab is available.");
     if (message.type === "grants") { sendResponse({ grants: await grants(tabId) }); return; }
