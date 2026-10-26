@@ -233,7 +233,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:'Specialists need something to read: select a source, name a calendar day, or turn web on',sections:[],sources:[],followUp:null}),completion:{status:'incomplete' as const,checks:[],limitations:limitationsBase},details:{specialistTask:null},reason:'specialists',sourceRevisions:[]});
   }
   const task=await runJoinedTask(owner,{requestText,specialists:specialists.slice(0,TASK_LIMITS.maxSpecialists)});
-  const synthesis=task.synthesis!;
+  const synthesis=task.synthesis;
+  if(!synthesis){return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:'The specialist task was cancelled before it finished',sections:[],sources:[],followUp:null}),completion:{status:'incomplete' as const,checks:[],limitations:limitationsBase},details:{specialistTaskId:task.id,specialistTaskStatus:task.status,evidenceOnly:true},reason:'specialists',sourceRevisions:[]});}
   const sections=synthesis.perSpecialist.filter(p=>p.evidence>0).slice(0,replyLimits.sections).map(p=>({title:ANALYST_PROFILES[p.profileId]?.label??p.profileId,items:synthesis.evidence.filter(e=>e.id.startsWith(p.childId+':')).slice(0,replyLimits.itemsPerSection).map(e=>`${e.title}: ${e.snippet}`.slice(0,900))}));
   const sources=synthesis.evidence.filter(e=>/^https:\/\//.test(e.reference)).slice(0,replyLimits.sources).map(e=>({title:e.title,url:e.reference}));
   const checks=synthesis.perSpecialist.map(p=>({id:`specialist_${p.childId}`,status:p.status==='done'?'passed':'failed',detail:p.detail??`${p.evidence} item${p.evidence===1?'':'s'}`}));

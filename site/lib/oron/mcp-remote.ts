@@ -13,7 +13,15 @@ import {emitEvent} from './events';
  */
 export const MCP_CONNECTION_KIND='mcp-connection';
 export const MCP_LIMITS={timeoutMs:15_000,maxOutputChars:64_000,maxTools:200,maxListPages:5,maxArgsChars:8_000,maxLabelChars:80,protocolVersion:'2025-03-26'} as const;
-export type McpTool={name:string;description:string;inputSchema:Data};
+export type McpToolAnnotations={readOnlyHint?:boolean;destructiveHint?:boolean;idempotentHint?:boolean;openWorldHint?:boolean};
+/** effect is Oron's classification, never the server's claim alone: a write-looking name or a non-read annotation makes the tool a write, which Oron does not run. */
+export type McpTool={name:string;description:string;inputSchema:Data;annotations?:McpToolAnnotations;effect:'read'|'write'};
+const WRITE_NAME=/(^|[_.\-\s])(delete|remove|destroy|drop|purge|erase|create|add|insert|update|edit|modify|patch|put|post|send|write|set|rename|move|copy|upload|publish|deploy|exec|execute|run|invoke|trigger|start|stop|restart|kill|install|uninstall|grant|revoke|approve|pay|transfer|order|book|schedule|cancel|submit|mark|reply|forward|notify|email|message|tweet|commit|push|merge)([_.\-\s]|$)/i;
+export function classifyToolEffect(name:string,annotations:McpToolAnnotations|undefined):'read'|'write'{
+ if(annotations?.destructiveHint===true||annotations?.readOnlyHint===false)return 'write';
+ if(WRITE_NAME.test(name))return 'write';
+ return 'read';
+}
 export type McpConnectionStatus='pending_review'|'active'|'invalidated'|'auth_expired'|'revoked';
 export type McpConnection=RecordItem&{url:string;label:string;server:{name:string;version:string;protocolVersion:string};toolsRevision:string;tools:McpTool[];allowedTools:string[];status:McpConnectionStatus;authKind:'none'|'bearer';sealedToken?:string;invalidReason?:string;approvedAt?:number;lastRefreshAt?:number;lastCallAt?:number;callCount:number};
 
@@ -30,8 +38,10 @@ export function isPrivateHost(hostname:string){
 function validateUrl(value:unknown){
  let url:URL;
  try{url=new URL(String(value));}catch{throw new McpRemoteError(400,'Enter the server URL.');}
- // Owned loopback fixture over plain HTTP, only when the test runtime sets the flag explicitly; production never sets it.
- const localFixture=runtime().ORON_MCP_ALLOW_LOCAL_FIXTURE==='true'&&url.protocol==='http:'&&(url.hostname==='127.0.0.1'||url.hostname==='localhost');
+ // Owned loopback fixture over plain HTTP: only inside the Node test runner (NODE_TEST_CONTEXT is set by node --test) with the explicit
+ // process flag. The Worker runtime has neither, so no Site setting or env var can enable it.
+ const testProcess=(globalThis as {process?:{env?:Record<string,string|undefined>}}).process?.env;
+ const localFixture=!!testProcess?.NODE_TEST_CONTEXT&&testProcess?.ORON_MCP_ALLOW_LOCAL_FIXTURE==='true'&&url.protocol==='http:'&&(url.hostname==='127.0.0.1'||url.hostname==='localhost');
  if(!localFixture){
   if(url.protocol!=='https:'||url.username||url.password)throw new McpRemoteError(400,'Remote MCP servers must use https without embedded credentials.');
   if(isPrivateHost(url.hostname))throw new McpRemoteError(400,'Private or loopback addresses are not allowed.');
@@ -64,7 +74,8 @@ function normalizeTools(raw:unknown[]):McpTool[]{
   if(tool.inputSchema!==undefined&&(!tool.inputSchema||typeof tool.inputSchema!=='object'||Array.isArray(tool.inputSchema)))throw new McpRemoteError(502,`The MCP server offered tool "${tool.name}" with a malformed schema; Oron will not review it.`);
   const schema=tool.inputSchema&&typeof tool.inputSchema==='object'?tool.inputSchema as Data:{type:'object'};
   if(schema.properties!==undefined&&(!schema.properties||typeof schema.properties!=='object'||Array.isArray(schema.properties)))throw new McpRemoteError(502,`The MCP server offered tool "${tool.name}" with a malformed schema; Oron will not review it.`);
-  tools.push({name:tool.name,description:typeof tool.description==='string'?tool.description.slice(0,400):'',inputSchema:schema});
+  const annotations=tool.annotations&&typeof tool.annotations==='object'&&!Array.isArray(tool.annotations)?Object.fromEntries(Object.entries(tool.annotations as Data).filter(([k,v])=>['readOnlyHint','destructiveHint','idempotentHint','openWorldHint'].includes(k)&&typeof v==='boolean')) as McpToolAnnotations:undefined;
+  tools.push({name:tool.name,description:typeof tool.description==='string'?tool.description.slice(0,400):'',inputSchema:schema,...(annotations?{annotations}:{}),effect:classifyToolEffect(tool.name,annotations)});
   if(tools.length>=MCP_LIMITS.maxTools)break;
  }
  return tools.sort((a,b)=>a.name.localeCompare(b.name));
@@ -88,6 +99,12 @@ export async function discoverServer(url:string,token:string|null,signal?:AbortS
   const toolsRevision=await sha256Hex(canonicalJson({server,tools:tools.map(t=>({name:t.name,inputSchema:t.inputSchema}))}));
   return {url,server,tools,toolsRevision,pages};
  }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
+}
+
+/** A stored URL that no longer passes validation (for example a loopback fixture outside the test runner) fences the connection. */
+async function revalidateUrl(owner:string,connection:McpConnection,id:string,now:number){
+ try{validateUrl(connection.url);}
+ catch{await put(owner,MCP_CONNECTION_KIND,{...connection,status:'invalidated',allowedTools:[],invalidReason:'The server URL is no longer allowed.',lastRefreshAt:now},id);throw new McpRemoteError(409,'The server URL is no longer allowed; the connection was invalidated.');}
 }
 
 const publicView=(connection:McpConnection)=>{const {sealedToken,...rest}=connection;void sealedToken;return {...rest,hasToken:!!sealedToken};};
@@ -124,6 +141,7 @@ export async function approveConnection(owner:string,id:string,input:{allowedToo
  if(!names.length)throw new McpRemoteError(400,'Choose at least one tool to allow.');
  const known=new Set(connection.tools.map(t=>t.name));
  for(const name of names)if(!known.has(name))throw new McpRemoteError(400,`Tool "${name}" is not offered by this server.`);
+ for(const name of names){const tool=connection.tools.find(t=>t.name===name);if(!tool||tool.effect!=='read')throw new McpRemoteError(400,`Tool "${name}" declares or names a write; Oron only runs read-only remote tools.`);}
  const saved=await put(owner,MCP_CONNECTION_KIND,{...connection,allowedTools:names.sort(),status:'active',approvedAt:now,invalidReason:undefined},id) as McpConnection;
  return publicView(saved);
 }
@@ -133,6 +151,7 @@ export async function refreshConnection(owner:string,id:string,now=Date.now()){
  const connection=await getConnection(owner,id);
  if(!connection)throw new McpRemoteError(404,'Connection not found.');
  if(connection.status==='revoked')throw new McpRemoteError(409,'This connection was revoked.');
+ await revalidateUrl(owner,connection,id,now);
  const token=connection.sealedToken?await unseal(connection.sealedToken,owner):null;
  let discovery:Discovery;
  try{discovery=await discoverServer(connection.url,token);}
@@ -177,10 +196,12 @@ export async function callRemoteTool(owner:string,id:string,input:{tool:unknown;
  const connection=await getConnection(owner,id);
  if(!connection)throw new McpRemoteError(404,'Connection not found.');
  if(connection.status!=='active')throw new McpRemoteError(409,`This connection is ${connection.status.replace('_',' ')}; review it in Settings first.`);
+ await revalidateUrl(owner,connection,id,options.now??Date.now());
  const name=typeof input.tool==='string'?input.tool:'';
  if(!connection.allowedTools.includes(name))throw new McpRemoteError(403,'That tool is not approved for this connection.');
  const tool=connection.tools.find(t=>t.name===name);
  if(!tool)throw new McpRemoteError(409,'The tool is no longer offered; refresh the connection.');
+ if(classifyToolEffect(tool.name,tool.annotations)!=='read'||tool.effect!=='read')throw new McpRemoteError(403,'That tool declares or names a write; Oron only runs read-only remote tools.');
  const args=validateArguments(tool,input.arguments);
  const token=connection.sealedToken?await unseal(connection.sealedToken,owner):null;
  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),MCP_LIMITS.timeoutMs);
@@ -192,7 +213,7 @@ export async function callRemoteTool(owner:string,id:string,input:{tool:unknown;
   try{result=await rpc(connection.url,'tools/call',{name,arguments:args},token,controller.signal,7);}
   catch(error){
    if(options.signal?.aborted)throw new McpRemoteError(499,'The call was cancelled.');
-   if(error instanceof McpRemoteError&&error.status===401){await put(owner,MCP_CONNECTION_KIND,{...connection,status:'auth_expired',invalidReason:'Authorization expired or was rejected.'},id);}
+   if(error instanceof McpRemoteError&&error.status===401){await put(owner,MCP_CONNECTION_KIND,{...connection,status:'auth_expired',invalidReason:'Authorization expired or was rejected.'},id);await emitEvent(owner,{type:'mcp.connection.invalidated',key:`${id}:auth:${connection.toolsRevision}`,note:'auth expired during a call'});}
    throw error;
   }
   // Revocation or invalidation during the call fences the result: it is discarded, never returned.

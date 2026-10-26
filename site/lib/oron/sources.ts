@@ -97,7 +97,8 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  try{
   const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt});
   const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(enqueue);}catch{void enqueue;}
-  try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${source.id}:${revision}`,note:'refreshed'});}catch{/* telemetry never blocks a refresh */}
+  // Only changed content is an event: an unchanged scheduled sync must not churn digests or cancel in-flight analysts.
+  if(String(current.content??'')!==content){try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${source.id}:${revision}`,note:'content changed'});}catch{/* telemetry never blocks a refresh */}}
   return {...indexed.parent,updatedAt:syncedAt};
  }catch(error){
   if(captureKey)await runtime().BUCKET?.delete(captureKey);

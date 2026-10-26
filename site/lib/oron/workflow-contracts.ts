@@ -14,9 +14,9 @@ export const WORKFLOW_LIMITS = {
 
 export const WORKFLOW_FAMILIES = ['research-summary', 'mail-digest', 'cross-source-brief', 'research-and-capture'] as const;
 export type WorkflowFamily = typeof WORKFLOW_FAMILIES[number];
-export const SLOT_TYPES = ['request_text', 'public_query', 'text', 'email_address', 'notion_page', 'iso_date'] as const;
+export const SLOT_TYPES = ['request_text', 'public_query', 'text', 'email_address', 'notion_page', 'iso_date', 'tool_arguments'] as const;
 export type SlotType = typeof SLOT_TYPES[number];
-export type FieldType = 'evidence' | 'text' | 'citations' | 'iso_datetime' | 'timezone' | 'url' | 'iso_date' | 'email_address' | 'notion_page' | 'request_text' | 'public_query';
+export type FieldType = 'evidence' | 'text' | 'citations' | 'iso_datetime' | 'timezone' | 'url' | 'iso_date' | 'email_address' | 'notion_page' | 'request_text' | 'public_query' | 'tool_arguments';
 export type ActionKind = 'email' | 'calendar' | 'task' | 'notion';
 
 export type InputBinding =
@@ -95,7 +95,7 @@ export const WORKFLOW_MODULES: Record<string, ModuleContract> = {
   // A bounded read-only research child: public_query slot only, minimal context, deadline, cited public evidence.
   'research.subtask': { id: 'research.subtask', version: 1, label: 'Research subtask (public web)', capability: 'research.subtask', inputs: { query: { type: 'public_query', required: true, sources: ['slot'] } }, outputs: evidenceOut, sideEffect: 'none', liveProvider: true, selectedScopeAllowed: false, retry: 'never', timeoutMs: 30_000, verifier: 'child_done_and_parent_current' },
   // A reviewed remote MCP tool: exact connection + tool from the owner-approved set, arguments as a bounded JSON text slot; output is untrusted evidence.
-  'mcp.tool': { id: 'mcp.tool', version: 1, label: 'Call a reviewed MCP tool', capability: 'mcp.remote.read', inputs: { connection: { type: 'text', required: true, sources: ['slot'] }, tool: { type: 'text', required: true, sources: ['slot'] }, arguments: { type: 'text', required: false, sources: ['slot'] } }, outputs: evidenceOut, sideEffect: 'none', liveProvider: true, selectedScopeAllowed: false, retry: 'transient_read', timeoutMs: 20_000, verifier: 'untrusted_tool_evidence@1' },
+  'mcp.tool': { id: 'mcp.tool', version: 1, label: 'Call a reviewed MCP tool', capability: 'mcp.remote.read', inputs: { connection: { type: 'text', required: true, sources: ['slot'] }, tool: { type: 'text', required: true, sources: ['slot'] }, arguments: { type: 'tool_arguments', required: false, sources: ['slot'] } }, outputs: evidenceOut, sideEffect: 'none', liveProvider: true, selectedScopeAllowed: false, retry: 'never', timeoutMs: 20_000, verifier: 'untrusted_tool_evidence@1' },
   'links.read': { id: 'links.read', version: 1, label: 'Read linked public pages', capability: 'links.read', inputs: { evidence: fromStep('evidence') }, outputs: evidenceOut, sideEffect: 'none', liveProvider: true, selectedScopeAllowed: false, retry: 'transient_read', timeoutMs: 30_000, verifier: 'trusted_host_trace@1' },
   'evidence.synthesize': { id: 'evidence.synthesize', version: 1, label: 'Summarise the evidence', capability: 'reasoning.synthesize', inputs: { evidence: fromStep('evidence', true, true), question: read('request_text') }, outputs: { summary: 'text', citations: 'citations' }, sideEffect: 'none', liveProvider: false, selectedScopeAllowed: true, retry: 'never', timeoutMs: 60_000, verifier: 'grounded_citations_or_abstention@1' },
   'evidence.extract_event': { id: 'evidence.extract_event', version: 1, label: 'Extract event details', capability: 'reasoning.extract', inputs: { evidence: fromStep('evidence', true, true) }, outputs: { title: 'text', start: 'iso_datetime', end: 'iso_datetime', timeZone: 'timezone', location: 'text', sourceUrl: 'url' }, sideEffect: 'none', liveProvider: false, selectedScopeAllowed: true, retry: 'never', timeoutMs: 45_000, verifier: 'verbatim_quote_and_valid_datetime@1' },
@@ -159,6 +159,15 @@ export function validateSlotValue(slot: WorkflowSlot, ctx: Pick<ValidationContex
     return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? null : 'invalid date';
   }
   if (slot.type === 'public_query') return publicQueryProblem(value, ctx.message);
+  if (slot.type === 'tool_arguments') {
+    // Remote tool arguments leave the owner's trust boundary: a JSON object whose every string value is made only of the request's own non-private words.
+    let parsed: unknown; try { parsed = JSON.parse(value); } catch { return 'tool arguments must be a JSON object'; }
+    if (!isObject(parsed)) return 'tool arguments must be a JSON object';
+    const strings: string[] = []; const walk = (node: unknown, depth: number) => { if (depth > 3) { strings.push('\0'); return; } if (typeof node === 'string') strings.push(node); else if (Array.isArray(node)) node.forEach(item => walk(item, depth + 1)); else if (isObject(node)) Object.values(node).forEach(item => walk(item, depth + 1)); };
+    walk(parsed, 0);
+    for (const text of strings) { if (text.includes('\0')) return 'tool arguments are too deep'; if (text.trim()) { const problem = publicQueryProblem(text, ctx.message); if (problem) return `tool argument: ${problem}`; } }
+    return null;
+  }
   return null;
 }
 

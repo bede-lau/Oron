@@ -68,7 +68,7 @@ test('a joined task runs independent specialists on isolated slices and the pare
  assert.ok(task.synthesis!.limitations.some(l=>/cannot approve, send or change/.test(l)));
  assert.ok(!JSON.stringify(task).includes('\u2014'));
  assert.equal((await listTasks('owner')).length,1);
- assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='event' AND id LIKE 'event:specialist.completed:%'").get()!.n,1);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='event' AND id LIKE 'event:owner:specialist.completed:%'").get()!.n,1);
  const otherTask=await getTask('other',task.id);assert.equal(otherTask,null,'tasks are owner scoped');
 });
 
@@ -137,4 +137,28 @@ test('the owner API runs, lists and cancels joined tasks with evidence-only outp
  assert.equal(bad.status,409);
  const listed=await call('GET','specialists/tasks');
  assert.deepEqual(listed.body.tasks,[],'a rejected plan creates no task');
+});
+
+test('the production sources adapter reads only the selected documents and reports them even when the request shares no words',async t=>{
+ const {insert}=fixture(t);
+ insert('src-a','source',{provider:'notebook',title:'Launch notes',status:'ready',accessStatus:'available',content:'## Launch notes\nOwned QA fixture. The launch review is on Friday at 10:00. Maya owns the checklist.',revision:1,documentCount:1});
+ insert('src-b','source',{provider:'notebook',title:'Private diary',status:'ready',accessStatus:'available',content:'## Private diary\nSecret plans for the Friday launch party.',revision:1,documentCount:1});
+ const {defaultAdapters}=await import('../lib/oron/specialist-tasks.ts');
+ const adapters=await defaultAdapters();
+ const hits=await adapters.sources('owner',['src-a'],'what do my documents say',new AbortController().signal);
+ assert.ok(hits.length>=1,'the chosen document is reported');
+ assert.ok(hits.every(h=>h.sourceId==='src-a'),'nothing from an unselected source leaks into the slice');
+ assert.match(hits.map(h=>h.snippet).join(' '),/launch review/i);
+ assert.doesNotMatch(JSON.stringify(hits),/Secret plans/);
+});
+
+test('the chat commands run through ask(): specialists need a slice, tool calls need an approved connection, and neither creates an action',async t=>{
+ const {sqlite}=fixture(t);
+ const {ask}=await import('../lib/oron/agent.ts');
+ const none=await ask('owner','specialists: what is on my plate',false,[]);
+ assert.match(String(none.reply.summary),/Specialists need something to read/);
+ assert.doesNotMatch(String(none.reply.summary),/[.]$|—/);
+ const tool=await ask('owner','tool: echo {"text":"hi"}',false,[]);
+ assert.match(String(tool.reply.summary),/not approved/);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()!.n,0,'no action draft was created');
 });

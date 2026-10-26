@@ -28,7 +28,8 @@ export function redactNote(value:unknown):string|undefined{
  return text?text.slice(0,EVENT_LIMITS.maxNoteChars):undefined;
 }
 export const isEventType=(value:unknown):value is EventType=>typeof value==='string'&&(EVENT_TYPES as readonly string[]).includes(value);
-export const eventId=(type:EventType,key:string)=>`event:${type}:${key}`;
+/** Ids carry the owner: records.id is a global primary key, so two owners' identical (type,key) must never collide. */
+export const eventId=(owner:string,type:EventType,key:string)=>`event:${owner}:${type}:${key}`;
 
 function decode(row:{id:string;data:string;created_at:number;updated_at:number}):EventRecord{return {...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at};}
 
@@ -46,7 +47,7 @@ export async function recordEvent(owner:string,input:{type:EventType;key:string;
  const key=String(input.key).slice(0,EVENT_LIMITS.maxKeyChars);
  if(!key)throw new TypeError('An event needs a key.');
  const now=input.now??Date.now();
- const id=eventId(input.type,key);
+ const id=eventId(owner,input.type,key);
  const parent=input.parentId?await readEvent(owner,input.parentId):null;
  const depth=parent?parent.depth+1:0;
  const bounded=depth>EVENT_LIMITS.maxDepth;

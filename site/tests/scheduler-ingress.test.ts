@@ -31,7 +31,7 @@ test('a tick signed by the real scheduler service is accepted once; its replay, 
  const headers=service.tickHeaders(SECRET) as Record<string,string>;
  const first=await tick(headers);
  assert.equal(first.status,200);assert.equal(first.body.ok,true);assert.equal(first.body.duplicate,false);
- assert.ok(first.body.tick&&typeof first.body.tick==='object','the existing serviceTick ran');
+ assert.equal('tick' in first.body,false,'the tick response carries no service detail');
  const replay=await tick(headers);
  assert.equal(replay.status,401,'the same nonce is refused');
  const forged={...service.tickHeaders(SECRET),authorization:'Oron-HMAC '+'0'.repeat(64)} as Record<string,string>;
@@ -67,4 +67,19 @@ test('overlapping ticks collapse to one unit of work and a crashed holder releas
  assert.equal(runs,1);
  const stale=await withTickLock(Date.now()+SCHEDULER_LIMITS.lockMs+1,async()=>'after');
  assert.deepEqual(stale,{duplicate:false,result:'after'});
+});
+
+test('two truly concurrent ticks collapse to one and a replayed nonce is refused under concurrency',async t=>{
+ fixture(t);
+ let runs=0;
+ const work=async()=>{runs++;await new Promise(r=>setTimeout(r,30));return runs;};
+ const now=Date.now();
+ const results=await Promise.all([withTickLock(now,work),withTickLock(now,work),withTickLock(now,work)]);
+ assert.equal(runs,1,'exactly one caller acquired the lock');
+ assert.equal(results.filter(r=>r.duplicate).length,2);
+ const secret='s'.repeat(40);environment.SCHEDULER_SECRET=secret;
+ const timestamp=String(Math.floor(now/1000));const nonce='ab'.repeat(12);
+ const headers=new Headers({'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:`Oron-HMAC ${await signSchedulerRequest(secret,timestamp,nonce)}`});
+ const outcomes=await Promise.all([0,1,2].map(()=>verifySchedulerRequest(headers,undefined,now).then(()=>'ok',e=>`refused:${(e as {status?:number}).status}`)));
+ assert.deepEqual(outcomes.sort(),['ok','refused:401','refused:401']);
 });

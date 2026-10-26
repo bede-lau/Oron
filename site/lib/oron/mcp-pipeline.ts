@@ -18,7 +18,7 @@ export async function reviewedTools(owner:string):Promise<ReviewedTool[]>{
  for(const connection of connections){
   if(connection.status!=='active')continue;
   for(const name of connection.allowedTools||[]){
-   const tool=(connection.tools||[]).find(t=>t.name===name);if(!tool)continue;
+   const tool=(connection.tools||[]).find(t=>t.name===name);if(!tool||tool.effect!=='read')continue;
    out.push({connectionId:connection.id,connection:String(connection.label||connection.server?.name||connection.id).slice(0,MCP_LIMITS.maxLabelChars),tool:name,description:String(tool.description||'').replace(/\s+/g,' ').slice(0,200)});
    if(out.length>=PIPELINE_LIMITS.maxTools)return out;
   }

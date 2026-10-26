@@ -7,7 +7,7 @@ import {listNotices} from './event-consumer';
  * Owner health view (B2b): one read-only snapshot of every background surface with explicit
  * recovery guidance. Numbers and statuses only; no prompts, payloads, tokens or message text.
  */
-export const HEALTH_LIMITS={schedulerStaleMs:15*60_000,deadLetters:10} as const;
+export const HEALTH_LIMITS={schedulerStaleMs:15*60_000,deadLetters:10,notices:10} as const;
 export type HealthIssue={code:string;severity:'info'|'warning'|'blocked';message:string;recovery:string};
 
 async function countBy(sql:string,...values:unknown[]):Promise<Record<string,number>>{
@@ -62,7 +62,7 @@ export async function healthView(owner:string,now=Date.now()){
  const deadLetters=(await listDeadLetters(owner,HEALTH_LIMITS.deadLetters)).map(redactEvent);
  if(events.counts.dead_letter>0)issues.push({code:'events_dead_letter',severity:'warning',message:`${events.counts.dead_letter} background event${events.counts.dead_letter===1?'':'s'} could not be handled.`,recovery:'Review the dead letters below. Dismiss each once you have checked the underlying job, delivery or connection.'});
 
- const notices=await listNotices(owner,HEALTH_LIMITS.deadLetters);
+ const notices=await listNotices(owner,HEALTH_LIMITS.notices);
  if(notices.length)issues.push({code:'notices_open',severity:'info',message:`${notices.length} background notice${notices.length===1?'':'s'} await${notices.length===1?'s':''} your review.`,recovery:'Read each notice below and dismiss it once you have checked the job, delivery or connection it names.'});
  const status:'ok'|'attention'|'blocked'=issues.some(i=>i.severity==='blocked')?'blocked':issues.some(i=>i.severity==='warning')?'attention':'ok';
  return {status,checkedAt:new Date(now).toISOString(),scheduler,jobs,brief,followups,telegram,workflows:{...workflows,waiting:blockedWorkflows} as Record<string,number>&{waiting:number},browser,events,deadLetters,notices,issues};

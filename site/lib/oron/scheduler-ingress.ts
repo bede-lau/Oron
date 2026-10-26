@@ -1,4 +1,4 @@
-import {db,keyGet,keySet,runtime} from './store';
+import {db,keySet,runtime} from './store';
 import {HttpError} from './auth';
 
 /**
@@ -8,7 +8,7 @@ import {HttpError} from './auth';
  * The ingress only wakes the existing serviceTick; it never chooses what runs or who is notified.
  */
 export const SCHEDULER_PATH='/api/scheduler/tick';
-export const SCHEDULER_LIMITS={skewSeconds:300,nonceTtlSeconds:900,lockMs:45_000,minSecretChars:32} as const;
+export const SCHEDULER_LIMITS={skewSeconds:300,nonceTtlSeconds:900,lockMs:90_000,minSecretChars:32} as const;
 const NONCE_PREFIX='scheduler:nonce:';
 const LOCK_KEY='scheduler:lock';
 
@@ -39,9 +39,9 @@ export async function verifySchedulerRequest(headers:Headers,path=SCHEDULER_PATH
  if(!constantTimeEqual(expected,presented))throw new HttpError(401,'Unauthorized');
  const skew=Math.abs(Math.floor(now/1000)-Number(timestamp));
  if(skew>SCHEDULER_LIMITS.skewSeconds)throw new HttpError(401,'Unauthorized');
- const nonceKey=NONCE_PREFIX+nonce;
- if(await keyGet(nonceKey))throw new HttpError(401,'Unauthorized');
- await keySet(nonceKey,String(now));
+ // One statement claims the nonce; a concurrent replay sees changes===0 and is refused.
+ const claimed=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(NONCE_PREFIX+nonce,String(now),now).run();
+ if(!claimed.meta.changes)throw new HttpError(401,'Unauthorized');
  await pruneNonces(now);
  return {timestamp:Number(timestamp),nonce};
 }
@@ -50,11 +50,10 @@ async function pruneNonces(now:number){
  try{await db().prepare('DELETE FROM keys WHERE key LIKE ? AND updated_at<?').bind(NONCE_PREFIX+'%',now-SCHEDULER_LIMITS.nonceTtlSeconds*1000).run();}catch{/* pruning is best-effort */}
 }
 
-/** Collapse overlapping ticks: the second caller within the lock window gets a duplicate marker and does no work. */
+/** Collapse overlapping ticks: acquisition is one conditional upsert, so of two truly concurrent callers exactly one sees changes===1; the other gets a duplicate marker and does no work. */
 export async function withTickLock<T>(now:number,work:()=>Promise<T>):Promise<{duplicate:true}|{duplicate:false;result:T}>{
- const held=Number(await keyGet(LOCK_KEY))||0;
- if(held&&now-held<SCHEDULER_LIMITS.lockMs)return {duplicate:true};
- await keySet(LOCK_KEY,String(now));
+ const acquired=await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE CAST(keys.value AS INTEGER)=0 OR ?-CAST(keys.value AS INTEGER)>=?").bind(LOCK_KEY,String(now),now,now,SCHEDULER_LIMITS.lockMs).run();
+ if(!acquired.meta.changes)return {duplicate:true};
  try{return {duplicate:false,result:await work()};}
  finally{await keySet(LOCK_KEY,'0');}
 }

@@ -124,8 +124,3 @@ export async function cancelChildrenForSource(owner:string,sourceId:string,reaso
  let n=0;for(const row of rows){const result=await db().prepare(`UPDATE records SET data=json_set(data,'$.status','cancelled','$.detail',?),updated_at=? WHERE owner=? AND kind='specialist-child' AND id=? AND json_extract(data,'$.status') IN ('queued','running')`).bind(reason,Date.now(),owner,row.id).run();n+=result.meta.changes;}
  return n;
 }
-/** Specialist children bound to an MCP connection that was invalidated or revoked. */
-export async function cancelChildrenForConnection(owner:string,connectionId:string,reason:string){
- const result=await db().prepare(`UPDATE records SET data=json_set(data,'$.status','cancelled','$.detail',?),updated_at=? WHERE owner=? AND kind='specialist-child' AND json_extract(data,'$.status') IN ('queued','running') AND json_extract(data,'$.slice.connectionId')=?`).bind(reason,Date.now(),owner,connectionId).run();
- return result.meta.changes;
-}

@@ -14,7 +14,7 @@ import {sha256Hex} from './workflow-contracts';
  */
 export const SPECIALIST_TASK_KIND='specialist-task';
 export const SPECIALIST_CHILD_KIND='specialist-child';
-export const TASK_LIMITS={maxSpecialists:4,maxTotalMs:60_000,maxChildMs:20_000,minChildMs:1_000,maxSources:6,maxCalendarDays:7,maxEvidence:16,maxSnippetChars:400,maxRequestChars:600,maxQueryChars:200,watchMs:250 as number,listLimit:20} as const;
+export const TASK_LIMITS={maxSpecialists:4,maxTotalMs:60_000,maxChildMs:20_000,minChildMs:1_000,maxSources:6,maxCalendarDays:7,maxEvidence:16,maxSnippetChars:400,maxRequestChars:600,maxQueryChars:200,watchMs:1000 as number,listLimit:20} as const;
 
 export type SliceSpec={kind:'public';query:string}|{kind:'selected_sources';sourceIds:string[];query:string}|{kind:'calendar_agenda';date:string;endDate?:string;timeZone:string};
 export type AnalystProfile={id:string;label:string;purpose:string;operation:'research.subtask'|'sources.read'|'calendar.agenda.read';slice:SliceSpec['kind'];maxChildren:number;budgetMs:number;maxCitations:number};
@@ -104,9 +104,13 @@ export async function defaultAdapters():Promise<SpecialistAdapters>{
   sources:async(owner,sourceIds,query)=>{
    const {loadSourceDocuments}=await import('./source-documents');const {rankKnowledgeRecords}=await import('./knowledge');const {sourceCitationUrl}=await import('./source-links');const {runtime}=await import('./store');
    const scoped=(await Promise.all(sourceIds.map(id=>get(owner,'source',id)))).filter((s):s is NonNullable<typeof s>=>!!s);
-   const documents=await loadSourceDocuments(owner,scoped,query);
+   // The owner chose these exact documents: when the request shares no words with them, report what they say instead of nothing.
+   let documents=await loadSourceDocuments(owner,scoped,query);
+   if(!documents.length)documents=await loadSourceDocuments(owner,scoped,'');
+   if(!documents.length)documents=scoped.filter(s=>typeof s.content==='string'&&String(s.content).trim()).map(s=>({id:`source:${s.id}`,sourceId:s.id,documentId:s.id,title:String(s.title||'Saved source'),url:typeof s.url==='string'?s.url:'',content:String(s.content).slice(0,4000),provider:String(s.provider||'source'),updatedAt:null,sourceRevision:Number(s.revision||0)} as unknown as typeof documents[number]));
    const ranked=rankKnowledgeRecords(documents as Array<typeof documents[number]&{id:string}>,query,8,true);
-   return ranked.filter(doc=>sourceIds.includes(String(doc.sourceId))).map(doc=>({id:doc.id,sourceId:String(doc.sourceId),title:String(doc.title||scoped.find(s=>s.id===doc.sourceId)?.title||'Saved source'),url:sourceCitationUrl({id:String(doc.sourceId),url:doc.url},runtime().SITE_ORIGIN),snippet:String(doc.content||'').slice(0,TASK_LIMITS.maxSnippetChars)}));
+   const chosen=(ranked.length?ranked:documents.slice(0,8)) as Array<typeof documents[number]&{id:string}>;
+   return chosen.filter(doc=>sourceIds.includes(String(doc.sourceId))).map(doc=>({id:doc.id,sourceId:String(doc.sourceId),title:String(doc.title||scoped.find(s=>s.id===doc.sourceId)?.title||'Saved source'),url:sourceCitationUrl({id:String(doc.sourceId),url:doc.url},runtime().SITE_ORIGIN),snippet:String(doc.content||'').slice(0,TASK_LIMITS.maxSnippetChars)}));
   },
   calendar:async(owner,slice)=>{
    const {readCalendarAgenda}=await import('./calendar-agenda');const {list}=await import('./store');
@@ -217,7 +221,8 @@ export async function finalizeTask(owner:string,id:string):Promise<SpecialistTas
  const synthesis=synthesize(task,children);
  const done=children.filter(c=>c.status==='done').length;
  const status:TaskStatus=task.status==='cancelled'||(children.length>0&&children.every(c=>c.status==='cancelled'))?'cancelled':done===children.length&&children.length?'complete':done>0?'partial':'failed';
- const saved=await (async()=>{try{return await save(SPECIALIST_TASK_KIND,{...task,status,synthesis},task.updatedAt) as SpecialistTask;}catch{return (await getTask(owner,id))??task;}})();
+ // A concurrent cancel wins the row; the caller still gets a synthesis so the reply can say what was read before the stop.
+ const saved=await (async()=>{try{return await save(SPECIALIST_TASK_KIND,{...task,status,synthesis},task.updatedAt) as SpecialistTask;}catch{const current=(await getTask(owner,id))??task;return {...current,synthesis:current.synthesis??synthesis};}})();
  await emitEvent(owner,{type:'specialist.completed',key:`${id}:${status}`,note:status});
  return saved;
 }

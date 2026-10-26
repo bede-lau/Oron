@@ -72,7 +72,7 @@ async function handle(request:Request){
    await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
    const owner=await serviceOwner();
    const outcome=await withTickLock(Date.now(),()=>serviceTick(owner));
-   return json(outcome.duplicate?{ok:true,duplicate:true}:{ok:true,duplicate:false,tick:outcome.result});
+   return json({ok:true,duplicate:outcome.duplicate});
   }
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();

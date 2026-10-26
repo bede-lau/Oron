@@ -10,7 +10,7 @@ import {EVENT_KIND,EVENT_LIMITS,handleEvent,readEvent,emitEvent,redactNote,type 
  * failing parks the event as a dead letter, and events raised from handlers carry parent/depth.
  */
 export const NOTICE_KIND='notice';
-export const CONSUMER_LIMITS={perTick:20,maxNotices:50,maxNoticeChars:200} as const;
+export const CONSUMER_LIMITS={perTick:20,maxNotices:50,maxNoticeChars:EVENT_LIMITS.maxNoteChars} as const;
 export type EventHandler=(owner:string,event:EventRecord,now:number)=>Promise<string|void>;
 type Registry=Partial<Record<EventType,EventHandler>>;
 
@@ -24,7 +24,7 @@ const noticeText:Partial<Record<EventType,string>>={
 
 /** One bounded, deduplicated owner notice per event; dismissing it is the owner's review, not a repair. */
 export async function recordNotice(owner:string,event:EventRecord,text:string,now:number){
- const id=`notice:${event.id}`;
+ const id=`notice:${owner}:${event.id}`;
  const body:Omit<Notice,'id'|'createdAt'|'updatedAt'>={eventId:event.id,type:event.type,text:(redactNote(text)||'').slice(0,CONSUMER_LIMITS.maxNoticeChars),status:'open'};
  const inserted=await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'${NOTICE_KIND}',?,?,?)`).bind(id,owner,JSON.stringify(body),now,now).run();
  if(inserted.meta.changes){
@@ -55,13 +55,10 @@ const sourceChanged:EventHandler=async(owner,event)=>{
  return `digests ${digests.meta.changes}, children ${cancelled}`;
 };
 
-/** An invalidated or auth-expired connection fences queued specialist/tool work that named it. */
+/** An invalidated or auth-expired connection raises an owner notice; in-flight tool calls are fenced by callRemoteTool's revision check, and no specialist slice names a connection. */
 const connectionInvalidated:EventHandler=async(owner,event,now)=>{
  await recordNotice(owner,event,noticeText['mcp.connection.invalidated']!,now);
- const connectionId=event.key.split(':')[0];
- let cancelled=0;
- try{const {cancelChildrenForConnection}=await import('./specialists');cancelled=await cancelChildrenForConnection(owner,connectionId,'The MCP connection changed during the read.');}catch{/* optional */}
- return `notice, children ${cancelled}`;
+ return 'notice';
 };
 
 /** The selected inputs. Adding a type here is a reviewed code change, never a runtime setting. */
@@ -98,9 +95,3 @@ export async function consumeEvents(owner:string,options:{now?:number;limit?:num
  return result;
 }
 
-/** Emit, then consume immediately when the caller can afford it (ticks); errors never propagate. */
-export async function emitAndConsume(owner:string,input:Parameters<typeof emitEvent>[1]){
- const emitted=await emitEvent(owner,input);
- if(emitted&&!emitted.duplicate&&isSelectedEvent(input.type)){try{await consumeEvents(owner,{limit:1});}catch{/* the tick retries */}}
- return emitted;
-}

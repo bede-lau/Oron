@@ -73,9 +73,9 @@ test('the registry stays bounded, dropping handled events before open ones',asyn
  for(let i=0;i<EVENT_LIMITS.maxQueue;i++){const {event}=await recordEvent('owner',{type:'job.run.sent',key:`k${i}`,now:T0+i});if(i<10)await handleEvent('owner',event.id,async()=>{},T0+i);}
  await recordEvent('owner',{type:'job.run.sent',key:'overflow',now:T0+10_000});
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='event'").get()!.n,EVENT_LIMITS.maxQueue);
- assert.equal(await readEvent('owner','event:job.run.sent:k0'),null,'the oldest handled event went first');
- assert.ok(await readEvent('owner','event:job.run.sent:k10'),'open events survive');
- assert.ok(await readEvent('owner','event:job.run.sent:overflow'));
+ assert.equal(await readEvent('owner','event:owner:job.run.sent:k0'),null,'the oldest handled event went first');
+ assert.ok(await readEvent('owner','event:owner:job.run.sent:k10'),'open events survive');
+ assert.ok(await readEvent('owner','event:owner:job.run.sent:overflow'));
 });
 
 test('job runs emit typed events and the health view reports issues with recovery guidance',async t=>{
@@ -134,4 +134,13 @@ test('the health API is owner-scoped, read-only and lets the owner dismiss dead 
  const repeat=await ROUTE_POST(new Request(`https://oron.test/api/health/events/${encodeURIComponent(dead.event.id)}/dismiss`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'}));
  assert.equal(repeat.status,404);
  assert.equal((await ROUTE_GET(new Request('https://oron.test/api/health/other'))).status,404);
+});
+
+test('event ids carry the owner: two owners with the same type and key each get their own event',async t=>{
+ fixture(t);
+ const a=await recordEvent('alice',{type:'job.run.uncertain',key:'job-run:shared:1',now:T0});
+ const b=await recordEvent('bob',{type:'job.run.uncertain',key:'job-run:shared:1',now:T0});
+ assert.equal(a.duplicate,false);assert.equal(b.duplicate,false);
+ assert.notEqual(a.event.id,b.event.id);assert.ok(b.event,'the second owner gets a real event, not null');
+ assert.equal((await recordEvent('bob',{type:'job.run.uncertain',key:'job-run:shared:1',now:T0+1})).duplicate,true);
 });

@@ -38,7 +38,7 @@ test('a replayed selected event triggers exactly once and an unselected event tr
  assert.equal(again.considered,0,'a handled event is never consumed again');
  const notices=await listNotices('owner');
  assert.equal(notices.length,1);assert.equal(notices[0].eventId,first.event.id);assert.match(notices[0].text,/nothing is resent/);
- assert.equal((await readEvent('owner','event:skill.imported:pkg-1'))!.status,'recorded','unselected events stay inspectable records');
+ assert.equal((await readEvent('owner','event:owner:skill.imported:pkg-1'))!.status,'recorded','unselected events stay inspectable records');
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='notice'").get()!.n,1);
  // Re-recording the same event after it was handled is still a duplicate: no second notice, no second handling.
  await recordEvent('owner',{type:'job.run.uncertain',key:'run-1',now:T0+30});
@@ -63,7 +63,7 @@ test('a changed or revoked source invalidates the digests that quoted it and can
  assert.ok(sqlite.prepare("SELECT id FROM records WHERE id='continuation:owner:c2'").get());
  const status=(id:string)=>JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(id)!.data)).status;
  assert.equal(status('child-1'),'cancelled');assert.equal(status('child-2'),'queued');assert.equal(status('child-3'),'done');assert.equal(status('child-4'),'running','another owner is untouched');
- const event=await readEvent('owner','event:source.revision.changed:src-a:3');
+ const event=await readEvent('owner','event:owner:source.revision.changed:src-a:3');
  assert.equal(event!.status,'handled');assert.match(event!.trace.map(e=>e.note||'').join(' '),/digests 1, children 1/);
  // An event about a source that no longer exists still triggers nothing harmful: no digest matches, no child matches.
  await recordEvent('owner',{type:'source.revision.changed',key:'src-missing:1',now:T0+2});
@@ -76,7 +76,7 @@ test('recursion stays bounded and a failing handler dead-letters after bounded a
  let fetched=0;const original=globalThis.fetch;globalThis.fetch=(async()=>{fetched++;throw new Error('no network');}) as typeof fetch;t.after(()=>{globalThis.fetch=original;});
  let parentId:string|undefined;
  for(let depth=0;depth<=EVENT_LIMITS.maxDepth+1;depth++){const {event}=await recordEvent('owner',{type:'telegram.delivery.uncertain',key:`chain-${depth}`,parentId,now:T0+depth});parentId=event.id;}
- const deep=await readEvent('owner',`event:telegram.delivery.uncertain:chain-${EVENT_LIMITS.maxDepth+1}`);
+ const deep=await readEvent('owner',`event:owner:telegram.delivery.uncertain:chain-${EVENT_LIMITS.maxDepth+1}`);
  assert.equal(deep!.status,'dead_letter');assert.equal(deep!.reason,'recursion_bound');
  const consumed=await consumeEvents('owner',{now:T0+10});
  assert.equal(consumed.handled,EVENT_LIMITS.maxDepth+1,'only events within the depth bound are handled');
@@ -86,7 +86,7 @@ test('recursion stays bounded and a failing handler dead-letters after bounded a
  let last;
  for(let attempt=1;attempt<=EVENT_LIMITS.maxAttempts;attempt++)last=await consumeEvents('owner',{now:T0+20+attempt,handlers:{'mcp.connection.invalidated':failing}});
  assert.equal(last!.deadLetters,1);
- const dead=await readEvent('owner','event:mcp.connection.invalidated:conn-1:drift');
+ const dead=await readEvent('owner','event:owner:mcp.connection.invalidated:conn-1:drift');
  assert.equal(dead!.status,'dead_letter');assert.equal(dead!.attempts,EVENT_LIMITS.maxAttempts);
  assert.ok(!JSON.stringify(dead).includes('sk-abcdefghijklmnopqrstuvwxyz'),'traces redact secrets');
  assert.equal((await consumeEvents('owner',{now:T0+40,handlers:{'mcp.connection.invalidated':failing}})).considered,0,'dead letters are not retried automatically');
@@ -99,17 +99,15 @@ test('the service tick consumes events and health shows notices with a recovery 
  await saveSettings('owner',{schedulerConnected:true});
  sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('owner','owner',1);
  insert('conn-9','mcp-connection',{url:'https://mcp.example/mcp',status:'invalidated',tools:[],allowedTools:[]});
- insert('child-9','specialist-child',{status:'queued',slice:{kind:'mcp_tool',connectionId:'conn-9'}});
  await recordEvent('owner',{type:'mcp.connection.invalidated',key:'conn-9:rev2',now:T0});
  const tick=await serviceTick('owner') as {events:{handled:number}};
  assert.equal(tick.events.handled,1);
- assert.equal(JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE id='child-9'").get()!.data)).status,'cancelled');
  const health=await healthView('owner',T0+5) as {notices:Array<{type:string}>;issues:Array<{code:string;recovery:string}>};
  assert.equal(health.notices.length,1);assert.equal(health.notices[0].type,'mcp.connection.invalidated');
  const issue=health.issues.find(i=>i.code==='notices_open');
  assert.ok(issue);assert.match(issue!.recovery,/dismiss/i);
  assert.ok(!JSON.stringify(health).includes('\u2014'),'no em dashes in owner text');
  const {event}=await recordEvent('owner',{type:'job.run.uncertain',key:'run-x',now:T0});
- for(let i=0;i<60;i++)await recordNotice('owner',{...event,id:`event:job.run.uncertain:bulk-${i}`},'bulk',T0+i);
+ for(let i=0;i<60;i++)await recordNotice('owner',{...event,id:`event:owner:job.run.uncertain:bulk-${i}`},'bulk',T0+i);
  assert.ok(Number(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='notice'").get()!.n)<=50,'notices stay bounded');
 });
