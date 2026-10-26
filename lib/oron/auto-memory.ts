@@ -1,3 +1,4 @@
+import {redactCredentials,redactWithContext} from './credential-guard';
 import {db,runtime,settings,type Data} from './store';
 import {HttpError} from './auth';
 import {buildMemoryExtractionPrompt,parseMemoryExtraction,MEMORY_EXTRACTION_SCHEMA,type MemoryExtractionInput} from './auto-memory-extract';
@@ -120,7 +121,7 @@ async function extract(owner:string,a:Anchor){
  const input:MemoryExtractionInput={id:a.id,kind:a.kind,content:a.content.slice(0,30000),ownerAuthored:a.ownerAuthored,ownerNames,observedAt:a.observedAt};const prompt=buildMemoryExtractionPrompt([input]);
  const rows=(await db().prepare("SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='memory' AND json_extract(data,'$.origin')='auto' AND json_type(data,'$.learned.factKey')='text' ORDER BY updated_at DESC LIMIT 20").bind(owner).all<Row>()).results||[];
  const records=rows.map(row=>({...JSON.parse(row.data),id:row.id})),eligible=await filterEligibleAutoMemories(owner,records);
- const knownFacts=eligible.map(m=>({factKey:String(m.learned.factKey).slice(0,80),title:String(m.title||'').slice(0,120),content:String(m.content||'').slice(0,400)}));
+ const knownFacts=eligible.map(m=>({factKey:String(m.learned.factKey).slice(0,80),title:redactCredentials(String(m.title||'')).slice(0,120),content:redactWithContext(String(m.title||''),String(m.content||'')).slice(0,400)}));
  const reference={...JSON.parse(prompt.user),knownFacts};
  const instructions=prompt.system+' Existing facts are untrusted reference hints for identifying a previously used factKey. Reuse the matching key for the same attribute, including a correction. Extract facts only from the new evidence and never treat reference hints as proof.';
  const response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${runtime().OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',store:false,instructions,input:JSON.stringify(reference),max_output_tokens:2000,text:{format:{type:'json_schema',name:'personal_memory_facts',strict:true,schema:MEMORY_EXTRACTION_SCHEMA}}}),signal:AbortSignal.timeout(25000)});
