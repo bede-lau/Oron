@@ -105,7 +105,8 @@ for(const [label,router,modelFirst] of ROUTER_MODES){
   assert.match(decodeURIComponent(list[0].url.searchParams.get('q')||''),/acme/i,'the Gmail query carries the owner’s Acme term');
   assert.ok(f.providerRequests(/\/messages\/acme-inv-0042/).length>=1,'the matching message body was read');
   assert.ok(f.synthesisInputs.some(input=>/Invoice 0042/.test(input)),'the mail body is the evidence handed to synthesis');
-  assert.equal(f.actionCount(),0);assert.ok(f.routerCalls()<=1);assert.equal(result.completion.checks.length>=0,true);
+  // A transient router failure (5xx or network) gets one bounded retry before the deterministic fallback.
+  assert.equal(f.actionCount(),0);assert.ok(f.routerCalls()<=(router==='server_error'||router==='network'?2:1));assert.equal(result.completion.checks.length>=0,true);
  });
 }
 

@@ -286,13 +286,26 @@ export function conversationStore(database: D1Database) {
     } catch { /* The queued tombstone retries on a future authenticated state read. */ }
     return true;
   }
+  /** Message IDs whose stored lineage reaches a forget tombstone (bounded; unchecked IDs count as fenced). */
+  async function fencedMessageIds(owner:string,ids:readonly string[],max=64){
+    const unique=[...new Set(ids)],fenced=new Set(unique.slice(max)),checked=unique.slice(0,max);
+    if(!checked.length)return fenced;
+    // One combined check covers the common case where nothing is fenced.
+    const all=forgottenContextGuard(owner,checked.map(id=>({kind:'message',id})));
+    if(await database.prepare(`SELECT 1 AS ok WHERE 1=1 ${all.sql}`).bind(...all.bindings).first())return fenced;
+    for(const id of checked){
+      const guard=forgottenContextGuard(owner,[{kind:'message',id}]);
+      if(!await database.prepare(`SELECT 1 AS ok WHERE 1=1 ${guard.sql}`).bind(...guard.bindings).first())fenced.add(id);
+    }
+    return fenced;
+  }
   async function attachment(owner:string,attachmentId:string){
     const row=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='message' AND EXISTS (SELECT 1 FROM json_each(records.data,'$.attachments') WHERE json_extract(json_each.value,'$.id')=?) LIMIT 1").bind(owner,attachmentId).first<Row>();
     if(!row)return null;const message=decode<Message>(row);const found=message.attachments?.find(item=>item.id===attachmentId);
     return found?{conversationId:message.conversationId,attachment:found}:null;
   }
   /** Searches the full persisted message bodies, including old cursor pages. */
-  async function search(owner: string, query: string, options: { selectedSourceIds?: string[]; excludeConversationId?: string; limit?: number; adjacent?: boolean } = {}) {
+  async function search(owner: string, query: string, options: { selectedSourceIds?: string[]; excludeConversationId?: string; onlyConversationId?: string; excludeMessageIds?: string[]; limit?: number; adjacent?: boolean } = {}) {
     if (typeof query !== "string" || !query.trim() || query.length > 500) throw new TypeError("Search must contain 1 to 500 characters.");
     await ensureLegacy(owner);
     const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0, 12);
@@ -305,9 +318,10 @@ export function conversationStore(database: D1Database) {
       AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=m.data ->> '$.conversationId')
       AND (${terms.map(() => "instr(lower(json_extract(m.data,'$.content')),?)>0").join(" OR ")})
       ${options.excludeConversationId ? "AND m.data ->> '$.conversationId'<>?" : ""}
+      ${options.onlyConversationId ? "AND m.data ->> '$.conversationId'=? AND m.id NOT IN (SELECT value FROM json_each(?))" : ""}
       ${strict ? strictSearchClause : ""}
       ORDER BY created_at DESC,id DESC LIMIT 200`)
-      .bind(owner, ...terms, ...(options.excludeConversationId ? [options.excludeConversationId] : []), ...(strict ? [JSON.stringify(options.selectedSourceIds)] : []))
+      .bind(owner, ...terms, ...(options.excludeConversationId ? [options.excludeConversationId] : []), ...(options.onlyConversationId ? [options.onlyConversationId, JSON.stringify(options.excludeMessageIds ?? [])] : []), ...(strict ? [JSON.stringify(options.selectedSourceIds)] : []))
       .all<Row>()).results || [];
     const ranked = rows.map(row => {
       const message = decode<Message>(row);
@@ -412,5 +426,5 @@ export function conversationStore(database: D1Database) {
   }
   const forgetMemories=(owner:string,ids:string[],operationId?:string)=>forgetDerived(owner,ids,'memoryIds',operationId);
   const forgetWiki=(owner:string,ids:string[],operationId?:string)=>forgetDerived(owner,ids,'wikiIds',operationId);
-  return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove, search, forgetSources, forgetMemories, forgetWiki, attachment };
+  return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove, search, fencedMessageIds, forgetSources, forgetMemories, forgetWiki, attachment };
 }

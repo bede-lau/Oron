@@ -38,7 +38,7 @@ const stepIn=(name:string,fromStep:string,field:string)=>({name,source:'step',va
 const litIn=(name:string,value:string)=>({name,source:'literal',value,slot:null,fromStep:null,field:null});
 const publicQueryOf=(message:string)=>message.replace(/^(?:search the web for|look it up online:|research the web for)\s*/i,'').split(/\s+(?:and\s+)?then\b|[.?]/i)[0]!.trim();
 const researchPlan=(message:string)=>({status:'plan',question:null,unsupported:[],family:'research-summary',objective:'Summarise public research',slots:[{name:'q',type:'request_text',value:message},{name:'pq',type:'public_query',value:publicQueryOf(message)}],steps:[
- {id:'research',module:'web.research',version:1,dependsOn:[],inputs:[slotIn('query','pq')],required:true},
+ {id:'research',module:'web.research',version:2,dependsOn:[],inputs:[slotIn('query','pq')],required:true},
  {id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[stepIn('evidence','research','evidence'),slotIn('question','q')],required:true}]});
 
 type Calls={planner:number;plannerInputs:Data[];web:number;synth:number;other:string[]};
@@ -60,7 +60,7 @@ const newCalls=():Calls=>({planner:0,plannerInputs:[],web:0,synth:0,other:[]});
 test('unit: validator rejects cyclic, unknown, invalid-reference, unrequested-write, private-to-web and over-budget plans',()=>{
  const ctx={message:'Search the web for the fair and then summarise it.',selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:[] as never[]};
  const base=(steps:unknown[],extra:Data={})=>({version:1,family:'research-summary',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'fair'},{name:'pq',type:'public_query',value:'the fair'}],capabilities:[],steps,gates:[],budgets:{},template:null,...extra});
- const web={id:'research',module:'web.research',version:1,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true};
+ const web={id:'research',module:'web.research',version:2,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true};
  const synth={id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[{name:'evidence',source:'step',fromStep:'research',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true};
  assert.equal(validateWorkflowPlan(base([web,synth]),ctx).ok,true);
  assert.match((validateWorkflowPlan(base([{...web,dependsOn:['answer']},synth]),ctx) as Data).reason,/cyclic/);
@@ -68,7 +68,7 @@ test('unit: validator rejects cyclic, unknown, invalid-reference, unrequested-wr
  assert.match((validateWorkflowPlan(base([web,{...synth,inputs:[{name:'evidence',source:'step',fromStep:'research',field:'summary'},{name:'question',source:'slot',slot:'q'}]}]),ctx) as Data).reason,/output reference/);
  assert.match((validateWorkflowPlan(base([web,{...synth,dependsOn:[]}]),ctx) as Data).reason,/declared dependency/);
  assert.match((validateWorkflowPlan(base([web,synth,{id:'send',module:'action.email',version:1,dependsOn:['answer'],inputs:[{name:'to',source:'slot',slot:'q'},{name:'subject',source:'literal',value:'Hi'},{name:'body',source:'step',fromStep:'answer',field:'summary'}],required:true}],{family:'research-and-capture'}),ctx) as Data).reason,/slot type|unrequested/);
- assert.match((validateWorkflowPlan(base([web,synth,{id:'leak',module:'web.research',version:1,dependsOn:['answer'],inputs:[{name:'query',source:'step',fromStep:'answer',field:'summary'}],required:true}]),ctx) as Data).reason,/cannot come from step/);
+ assert.match((validateWorkflowPlan(base([web,synth,{id:'leak',module:'web.research',version:2,dependsOn:['answer'],inputs:[{name:'query',source:'step',fromStep:'answer',field:'summary'}],required:true}]),ctx) as Data).reason,/cannot come from step/);
  assert.match((validateWorkflowPlan(base(Array.from({length:13},(_,i)=>({...web,id:`s${i}`}))),ctx) as Data).reason,/budget/);
  assert.match((validateWorkflowPlan({...base([web,synth]),extra:1},ctx) as Data).reason,/unknown or missing/);
  assert.deepEqual((validateWorkflowPlan(base([web,synth]),{...ctx,availableCapabilities:new Set(['reasoning.synthesize'])}) as Data).unsupported,['Research the public web']);
@@ -268,13 +268,13 @@ test('ask(): a privacy change or deleted conversation stops future steps without
 });
 
 test('unit: routing honours opt-out, disabled state, module version, scope and effect contracts',()=>{
- const version={id:'v',family:'research-summary',label:'x',artifactHash:'h',schemaHash:'s',slots:[{name:'q',type:'request_text'}],steps:[],capabilities:['web.search','reasoning.synthesize'],actionKinds:[],modules:{'web.research':1,'evidence.synthesize':1},verifiers:{'web.research':WORKFLOW_MODULES['web.research']!.verifier,'evidence.synthesize':WORKFLOW_MODULES['evidence.synthesize']!.verifier},scopeSafe:false,createdAt:1} as Data;
+ const version={id:'v',family:'research-summary',label:'x',artifactHash:'h',schemaHash:'s',slots:[{name:'q',type:'request_text'}],steps:[],capabilities:['web.search','reasoning.synthesize'],actionKinds:[],modules:{'web.research':2,'evidence.synthesize':1},verifiers:{'web.research':WORKFLOW_MODULES['web.research']!.verifier,'evidence.synthesize':WORKFLOW_MODULES['evidence.synthesize']!.verifier},scopeSafe:false,createdAt:1} as Data;
  const lifecycle={id:'l',versionId:'v',artifactHash:'h',state:'verified',revision:3,successRequestIds:['a','b','c'],successRunIds:[],failureCount:0,lastFailureAt:null,lastSuccessAt:1,lastResult:'succeeded',evaluationId:'e',updatedAt:1} as Data;
  const input={message:'Search the web for X and then summarise.',family:'research-summary' as const,requestedActions:[] as never[],availableCapabilities:new Set(['web.search','reasoning.synthesize']),selectedSourceIds:null,notionTargets:[],learningEnabled:true,candidates:[{version,lifecycle,evaluationValid:true,evidenceIntact:true}] as never};
  assert.equal(routeWorkflow(input).decision.kind,'direct');
  assert.equal(routeWorkflow({...input,learningEnabled:false}).decision.kind,'novel');
  assert.equal(routeWorkflow({...input,candidates:[{version,lifecycle:{...lifecycle,state:'disabled'},evaluationValid:true,evidenceIntact:true}] as never}).decision.kind,'novel');
- assert.equal(routeWorkflow({...input,candidates:[{version:{...version,modules:{'web.research':2,'evidence.synthesize':1}},lifecycle,evaluationValid:true,evidenceIntact:true}] as never}).decision.kind,'novel');
+ assert.equal(routeWorkflow({...input,candidates:[{version:{...version,modules:{'web.research':1,'evidence.synthesize':1}},lifecycle,evaluationValid:true,evidenceIntact:true}] as never}).decision.kind,'novel');
  assert.equal(routeWorkflow({...input,selectedSourceIds:['s']}).decision.kind,'novel');
  assert.equal(routeWorkflow({...input,requestedActions:['calendar']}).decision.kind,'novel');
  assert.equal(routeWorkflow({...input,availableCapabilities:new Set(['reasoning.synthesize'])}).decision.kind,'novel');
@@ -310,7 +310,7 @@ test('review 10/12: impossible dates and malformed template references are struc
  for(const value of ['2026-99-99','2027-02-29','2026-13-01','2026-00-10'])assert.equal(contracts.validateSlotValue({name:'d',type:'iso_date',value},{message:'',notionTargets:[]}),'invalid date',value);
  assert.equal(contracts.validateSlotValue({name:'d',type:'iso_date',value:'2028-02-29'},{message:'',notionTargets:[]}),null);
  const ctx={message:'Search the web for the fair and then summarise it.',selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:[] as never[]};
- const plan=(template:unknown)=>({version:1,family:'research-summary',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'fair'},{name:'pq',type:'public_query',value:'the fair'}],capabilities:[],steps:[{id:'research',module:'web.research',version:1,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true},{id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[{name:'evidence',source:'step',fromStep:'research',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true}],gates:[],budgets:{},template});
+ const plan=(template:unknown)=>({version:1,family:'research-summary',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'fair'},{name:'pq',type:'public_query',value:'the fair'}],capabilities:[],steps:[{id:'research',module:'web.research',version:2,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true},{id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[{name:'evidence',source:'step',fromStep:'research',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true}],gates:[],budgets:{},template});
  const good={versionId:'wftv-'+'a'.repeat(64),artifactHash:'b'.repeat(64),lifecycleRevision:2,state:'verified'};
  assert.equal(validateWorkflowPlan(plan(good),ctx).ok,true);
  for(const bad of [{...good,versionId:''},{...good,lifecycleRevision:-1},{...good,lifecycleRevision:1.5},{...good,state:'disabled'},{...good,artifactHash:'xyz'},{...good,extra:1}])
@@ -321,7 +321,7 @@ async function seedRun(t:{after:(fn:()=>void)=>void},template:Data|null=null){
  const f=fixture(t);
  const {request}=await store.reserveWorkflowRequest('owner',{conversationId:'current',identity:'client',key:'seed-request-01',canonicalHash:'h',head:null});
  const planning=await store.claimPlanning('owner',request.id,0);
- const validated=validateWorkflowPlan({version:1,family:'research-summary',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'Search the web for the fair'},{name:'pq',type:'public_query',value:'the fair'}],capabilities:[],steps:[{id:'research',module:'web.research',version:1,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true},{id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[{name:'evidence',source:'step',fromStep:'research',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true}],gates:[],budgets:{},template},{message:'Search the web for the fair and then summarise it.',selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:[]});
+ const validated=validateWorkflowPlan({version:1,family:'research-summary',objective:'x',scope:{selectedSourceIds:null},slots:[{name:'q',type:'request_text',value:'Search the web for the fair'},{name:'pq',type:'public_query',value:'the fair'}],capabilities:[],steps:[{id:'research',module:'web.research',version:2,dependsOn:[],inputs:[{name:'query',source:'slot',slot:'pq'}],required:true},{id:'answer',module:'evidence.synthesize',version:1,dependsOn:['research'],inputs:[{name:'evidence',source:'step',fromStep:'research',field:'evidence'},{name:'question',source:'slot',slot:'q'}],required:true}],gates:[],budgets:{},template},{message:'Search the web for the fair and then summarise it.',selectedSourceIds:null,availableCapabilities:new Set(Object.values(WORKFLOW_MODULES).map(m=>m.capability)),notionTargets:[],requestedActions:[]});
  assert.ok(validated.ok);
  return {f,request,planning:planning!,plan:(validated as Data).plan};
 }
@@ -1066,4 +1066,29 @@ test('feedback R1 transport observer: an executor replay repairs a lost habit ob
  sqlite.prepare('DELETE FROM records WHERE id=?').run(saved.userId);
  assert.deepEqual(await continueTurn(await admitTurn(input),rerun),{kind:'unavailable'});
  assert.equal(outcomes(),0);assert.equal(proposals(),0);assert.equal(reran,0);
+});
+
+test('evidence path: links.read fetches a web citation URL only under the unchanged allowlist',async t=>{
+ fixture(t);
+ const chat=await import('../lib/oron/workflow-chat.ts');
+ const fetched:string[]=[];
+ globalThis.fetch=(async(url:string|URL|Request)=>{const target=new URL(String(url));fetched.push(target.href);if(target.hostname!=='raw.githubusercontent.com')throw new Error('unexpected network '+target.href);return new Response('# Fixture\n\nThe Example Comet Walk starts on 3 May 2032.\n',{headers:{'content-type':'text/plain; charset=utf-8'}});}) as typeof fetch;
+ const adapters=chat.defaultWorkflowAdapters('owner',{conversationId:'current',selectedSourceIds:null});
+ const claim='Model claim context (not a fetched source quote): starts in May.';
+ const ok=await adapters.linksRead([{id:'web-1',sourceId:null,title:'Comet Walk',url:'https://raw.githubusercontent.com/oron-fixtures/events/main/comet.md',content:claim,provider:'web'}] as never);
+ assert.equal(ok.status,'ok');
+ const page=(ok as Data).documents[0];
+ assert.equal(page.provider,'link','fetched pages are link evidence, the claim stays a claim');
+ assert.match(page.content,/3 May 2032/);
+ fetched.length=0;
+ const unsupported=await adapters.linksRead([{id:'web-1',sourceId:null,title:'Comet Walk',url:'https://example.org/comet',content:claim,provider:'web'}] as never);
+ assert.notEqual(unsupported.status==='ok'&&(unsupported as Data).documents.length>0,true,'an unsupported host yields no page');
+ assert.ok(fetched.every(url=>!url.includes('example.org')),'the unsupported host is never fetched');
+ const mail=await adapters.linksRead([{id:'g-1',sourceId:'gmail',title:'Newsletter',url:'https://raw.githubusercontent.com/oron-fixtures/events/main/comet.md',content:'No links here.',provider:'gmail'}] as never);
+ assert.equal(mail.status,'unavailable','non-web documents still seed only from links in their content');
+});
+
+test('evidence path: web.research v2 invalidates old research templates; other families keep their versions',()=>{
+ assert.equal(WORKFLOW_MODULES['web.research']!.version,2);
+ for(const id of ['gmail.search','drive.lookup','sources.search','links.read','evidence.synthesize','action.email','action.calendar','action.task','action.notion'])assert.equal(WORKFLOW_MODULES[id]!.version,1,`${id} is unchanged`);
 });
