@@ -64,6 +64,8 @@ import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
 import {activePendingEvent,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
+import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-counts';
+import {resumeNotionPageQuestion} from './notion-page-reference';
 import type {BookingDraft} from './calendar-booking';
 const replySchema={type:'object',additionalProperties:false,required:['summary','sections','sources','followUp','calendarLocationCandidate'],properties:{summary:{type:'string',minLength:1,maxLength:replyLimits.summary},sections:{type:'array',maxItems:replyLimits.sections,items:{type:'object',additionalProperties:false,required:['title','items'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sectionTitle},items:{type:'array',maxItems:replyLimits.itemsPerSection,items:{type:'string',minLength:1,maxLength:replyLimits.item}}}}},sources:{type:'array',maxItems:replyLimits.sources,items:{type:'object',additionalProperties:false,required:['title','url'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sourceTitle},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}},followUp:{type:['string','null'],maxLength:replyLimits.followUp},calendarLocationCandidate:{type:['object','null'],additionalProperties:false,required:['name','address','url'],properties:{name:{type:'string',minLength:1,maxLength:200},address:{type:'string',minLength:1,maxLength:300},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}}};
 export function selectRoute(text:string,web:boolean,escalate=false,multiStep=false){
@@ -84,6 +86,7 @@ type AskOptions={workflowRequestId?:string;workflowPlanner?:Planner|null;escalat
  turn?:TurnFence};
 function reportStage(callback:AskOptions['onStage'],entered:OronAgentStage[],stage:OronAgentStage){entered.push(stage);try{callback?.(stage);}catch{/* UI observers never change assistant behaviour. */}}
 export async function ask(owner:string,message:string,web=false,sourceIds?:string[],conversationId?:string,options:AskOptions={},attachments:ModelAttachment[]=[]){
+ const submittedMessage=message;
  const latency=createLatencyTrace();
  let completed=false;
  let tokenCounters:ReturnType<typeof modelUsageCounters>={};
@@ -120,7 +123,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const memoryRevisions=args.memoryRevisions||[],wikiRevisions=args.wikiRevisions||[],memoryIds=memoryRevisions.map(ref=>ref.id),wikiIds=wikiRevisions.map(ref=>ref.id);
   // Without a currently valid lineage there is no correction anchor at all (fail closed), never a lineage-free one.
   const capture=args.anchor===false?null:await putUnderTurn(owner,'task-capture',{conversationId:conversation.id,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,wikiIds,attachmentIds:[],contextMessageRefs,unscopedContext:false,expiresAt:Date.now()+15*60*1000,selectedSourceIds:null},options.turn);
-  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{...withPausedEvent({...args.details,actionIds}),actionIds,model:route.model,web:false,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,memoryRevisions,autoMemoryGuards:args.autoMemoryGuards||[],wikiIds,wikiRevisions,attachmentIds:[],contextMessageRefs,...(capture?{taskCaptureId:capture.id}:{}),completion:args.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],args.guard,options.turn));
+  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...withPausedEvent({...args.details,actionIds}),actionIds,model:route.model,web:false,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,memoryRevisions,autoMemoryGuards:args.autoMemoryGuards||[],wikiIds,wikiRevisions,attachmentIds:[],contextMessageRefs,...(capture?{taskCaptureId:capture.id}:{}),completion:args.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],args.guard,options.turn));
   if(!saved)throw new HttpError(409,args.conflict||'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
   if(capture)await runPostAnswer(recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds,memoryIds,wikiIds,taskCaptureId:capture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:args.sourceRevisions,result:'answered',completion:args.completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:null,inputChars:message.length,attachmentBytes:0,attachmentIds:[],droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
   completed=true;
@@ -131,6 +134,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // all connector policy, validation, and approval gates remain in the executor.
  let earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
  let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
+ const lastTurn=priorTurns.at(-1);
+ const resumedNotion=sourceIds===undefined&&!attachments.length&&lastTurn?.role==='assistant'?resumeNotionPageQuestion(message.trim(),(lastTurn as Data).notionDisambiguation):null;
+ if(resumedNotion&&directSourceRequest(resumedNotion))message=resumedNotion;
  const modelFirst=runtime().MODEL_FIRST_ROUTER!=='false';
  const routingSettings=modelFirst?await settings(owner):{};
  const routingZone=validTimeZone(routingSettings.timeZone)?routingSettings.timeZone as string:'Europe/London';
@@ -197,6 +203,39 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
 
   return null;
  };
+ // Count saved captures from their authoritative metadata, before either the
+ // planner or an agenda-only route can discard another requested provider.
+ const countRequest=sourceIds===undefined&&!attachments.length&&!options.generatedPrompt?savedSourceCountRequest(message):null;
+ if(countRequest){
+  const metadata=await loadChatSources(owner);
+  const counts=savedSourceCountRows(metadata,countRequest.providers);
+  const sections:AssistantReply['sections']=[{title:'Saved captures',items:counts.items}];
+  const revisions=counts.used.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
+  const citations=counts.used.flatMap(source=>{const url=sourceCitationUrl(source,runtime().SITE_ORIGIN);return url?[{title:String(source.title),url}]:[];});
+  const checks=[{id:'saved_source_counts',status:counts.complete?'satisfied':'missing',detail:'Counts describe selected saved captures, not account-wide totals.'}];
+  let guard:GoogleConnectionGuard|undefined;
+  let complete=counts.complete;
+  if(countRequest.calendarClause){
+   const clause=countRequest.calendarClause.replace(/\bhow many\b/i,'show');
+   const parsed=parseCalendarAgendaRequest(clause,{now:Date.now(),timeZone:routingZone,calendars:await agendaCalendars()});
+   if(!parsed||'clarification' in parsed){
+    sections.unshift({title:'Calendar',items:[parsed&&'clarification' in parsed?parsed.clarification:'Name a calendar date so I can check the live event count']});complete=false;
+    checks.push({id:'calendar_events_read',status:'missing',detail:'A bounded calendar date is required.'});
+   }else{
+    const calendarSources=metadata.filter(source=>source.provider==='calendar'&&isSourceEligible(source));
+    const calendarIds=parsed.calendarIds?.length?parsed.calendarIds:['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId:'primary')];
+    const read=await readCalendarAgenda(owner,calendarIds,parsed.date,parsed.timeZone,{onConnectionGuard:value=>{guard=value;},...(parsed.endDate?{endDate:parsed.endDate}:{})});
+    const ok=read.status==='complete';complete=complete&&ok;
+    sections.unshift({title:'Live calendar',items:[ok?`${parsed.label}: ${read.events.length} event${read.events.length===1?'':'s'}`:'I couldn’t read the calendar just now']});
+    checks.push({id:'calendar_events_read',status:ok?'satisfied':'missing',detail:ok?'Read the requested bounded calendar range.':read.reason});
+    if(ok){
+     revisions.push(...calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt})));
+     citations.push({title:`Google Calendar: ${parsed.label}`,url:`https://calendar.google.com/calendar/u/0/r/day/${parsed.date.replace(/-/g,'/')}`});
+    }
+   }
+  }
+  return saveDeterministicAnswer({reply:{summary:'Here are the counts. Saved captures aren’t whole-mailbox or whole-Drive totals.',sections,sources:citations,followUp:null},completion:{status:complete?'evidence_ready':'incomplete',checks,limitations:['Saved captures reflect their last successful sync; overlapping captures are not added together.']},details:{savedSourceCounts:true},reason:'saved_source_counts',sourceRevisions:revisions,guard});
+ }
  // A genuinely compound, positive owner request is admitted before the
  // single-lane Calendar/source branches.  A one-lane calendar question still
  // takes the zero-model deterministic path immediately below.
@@ -605,7 +644,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const reply=withoutRenderedTerminalPeriod({summary:proposal.clarification||'What time should it end?',sections:[],sources:[],followUp:null});
    const completion={status:'needs_input' as const,checks:[{id:'calendar_end_time',status:'missing' as const,detail:'The model selected the calendar booking tool, but a valid end time is still needed.'}],limitations:['No Calendar change has been made.']};
    const route={tier:'fast' as const,model:operationModel,web:false,reason:'model_selected_calendar_followup',maxOutputTokens:0,maxToolCalls:0,timeoutMs:0,estimatedMaxCostUsd:0};
-   const saved=await chats.append(owner,conversation.id,message,reply,{actionIntent:pendingIntent,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
+   const saved=await chats.append(owner,conversation.id,submittedMessage,reply,{actionIntent:pendingIntent,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
    if(!saved)throw new HttpError(409,'This conversation changed. Reload it before continuing.');
    completed=true;
    return {reply,...saved,actionIds:[],model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
@@ -797,7 +836,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const intent=actionIntentFor(actionAnchor!,intentStatus,actionIds[0],activeContinuation?.sourceTurn.id);
    const detail=completionStatus==='action_unavailable'?'Google does not allow description edits on events imported from Gmail. The event was verified; the ticket link remains in the conversation.':completionStatus==='approval_required'?'A draft exists and needs owner approval. No external change has occurred.':completionStatus==='evidence_ready'?'The calendar was checked and a matching event is already present.':'The linked event has not been prepared or executed.';
    const completion=complete(completionStatus,detail,checkId);
-   const saved=await chats.append(owner,conversation.id,message,reply,{actionIds,actionIntent:intent,model:route.model,web:false,sourceIds:validRefs.map(ref=>ref.id),sourceRevisions:validRefs,memoryIds,wikiIds,memoryRevisions,wikiRevisions,autoMemoryGuards,attachmentIds,unscopedContext:activeContinuation?.sourceTurn.unscopedContext===true,contextMessageRefs,taskCaptureId:taskCapture.id,completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],directConnectionGuard,options.turn);
+   const saved=await chats.append(owner,conversation.id,submittedMessage,reply,{actionIds,actionIntent:intent,model:route.model,web:false,sourceIds:validRefs.map(ref=>ref.id),sourceRevisions:validRefs,memoryIds,wikiIds,memoryRevisions,wikiRevisions,autoMemoryGuards,attachmentIds,unscopedContext:activeContinuation?.sourceTurn.unscopedContext===true,contextMessageRefs,taskCaptureId:taskCapture.id,completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],directConnectionGuard,options.turn);
    if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
    await runPostAnswer(recordAnswer(saved,{objective:actionAnchor!.slice(0,500),conversationId:conversation.id,sourceIds:validRefs.map(ref=>ref.id),memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:validRefs,result:'answered',completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:null,inputChars:actionAnchor!.length+message.length,attachmentBytes:0,attachmentIds,droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
    completed=true;
@@ -1142,7 +1181,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  else if(liveDrive.status==='unavailable')reply={summary:'I can’t open that Drive file rn. Send the link and I’ll try again.',sections:[],sources:[],followUp:null};
  else if(liveDrive.status==='ambiguous')reply={summary:`I found a couple Drive files called “${namedRequest!.artifactName}”.`,sections:[],sources:[],followUp:'Which one did you mean? A title or link works.'};
  else if(liveNotion.status==='unavailable')reply={summary:'I can’t open that Notion page rn. Try again in a bit.',sections:[],sources:[],followUp:null};
- else if(directRequest?.artifactName&&(namedStatus==='ambiguous'||directEvidence?.status==='ambiguous'||liveNotion.status==='ambiguous'))reply={summary:`I found a couple ${directRequest.provider==='notion'?'Notion pages':'Drive files'} called “${directRequest.artifactName}”.`,sections:[],sources:[],followUp:'Which one did you mean? Send a link and I’ll check.'};
+ else if(directRequest?.artifactName&&liveNotion.status!=='resolved'&&(namedStatus==='ambiguous'||directEvidence?.status==='ambiguous'||liveNotion.status==='ambiguous'))reply={summary:`I found a couple ${directRequest.provider==='notion'?'Notion pages':'Drive files'} called “${directRequest.artifactName}”.`,sections:[],sources:[],followUp:'Which one did you mean? Send a link and I’ll check.'};
  else if(liveNotion.status==='ambiguous')reply={summary:'I found a couple Notion pages with that name.',sections:[],sources:[],followUp:'Which one did you mean? A title or link works.'};
  else if(namedStatus==='bounded'&&liveNotion.status!=='resolved')reply={summary:'I can’t verify the page from saved sources rn. Send the exact link and I’ll check.',sections:[],sources:[],followUp:null};
  else if(directRequest?.artifactName&&directEvidence?.status!=='resolved'&&liveNotion.status!=='resolved')reply={summary:directRequest.provider==='notion'?`I can’t find “${directRequest.artifactName}” in the Notion sources I can access.`:`I can’t find “${directRequest.artifactName}” in the saved sources.`,sections:[],sources:[],followUp:'Send me its link and I’ll check.'};
@@ -1243,7 +1282,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
  }
  const continuationIntent=pendingCalendarResearch&&activeContinuation?.kind==='research'?actionIntentFor(activeContinuation.request,'needs_input',undefined,activeContinuation.sourceTurn.id,pendingCalendarResearchState):pendingCalendarDraft&&activeContinuation?.kind==='research'?actionIntentFor(activeContinuation.request,'needs_input',pendingCalendarDraft.id,activeContinuation.sourceTurn.id,undefined,pendingUpdateLocation):actionIds.length?actionIntentFor(actionAnchor||message,'drafted',actionIds[0]):actionClarification?actionIntentFor(actionAnchor||message,'needs_input',undefined,activeContinuation?.sourceTurn.id,pendingCalendarAction):undefined;
- const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,message,reply,{...withPausedEvent({actionIds,...(continuationIntent?{actionIntent:continuationIntent}:{})}),model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),autoMemoryGuards,wikiIds,attachmentIds,unscopedContext,contextMessageRefs,taskCaptureId:taskCapture.id,completion,usage:result.usage||null,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)??liveDriveConnectionGuard(liveDrive)??liveNotionConnectionGuard(liveNotion),options.turn));
+ const notionDisambiguation=directRequest?.provider==='notion'&&directRequest.artifactName&&directSourceRequest(message)&&liveNotion.status!=='resolved'&&(namedStatus==='ambiguous'||directEvidence?.status==='ambiguous'||liveNotion.status==='ambiguous')?{request:message,artifactName:directRequest.artifactName}:null;
+ const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...(notionDisambiguation?{notionDisambiguation}:{}),...withPausedEvent({actionIds,...(continuationIntent?{actionIntent:continuationIntent}:{})}),model:route.model,web:route.web,sourceIds:contextSourceIds,gmailMessageIds,researchResourceUrls,sourceRevisions,memoryIds,memoryRevisions:latestMemories.filter(Boolean).map(m=>({id:m!.id,updatedAt:m!.updatedAt})),autoMemoryGuards,wikiIds,attachmentIds,unscopedContext,contextMessageRefs,taskCaptureId:taskCapture.id,completion,usage:result.usage||null,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},attachments.map(a=>({id:a.id,name:a.name,mimeType:a.mimeType,size:a.size,url:a.url})),gmailHistoryConnectionGuard(gmailSearch)??liveDriveConnectionGuard(liveDrive)??liveNotionConnectionGuard(liveNotion),options.turn));
  if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
  const outcome=latency.measure('outcome',()=>recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds:contextSourceIds,memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:sourceIds??null,sourceRevisions,result:'answered',completion,exploration,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:result.usage||null,inputChars:bounded.inputChars,attachmentBytes,attachmentIds,droppedContext:bounded.dropped,latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}).catch(()=>undefined)); // Forgotten context cannot recreate an outcome after a successful append.
  // Habit detection is deterministic and runs only after the owner message, answer,

@@ -34,7 +34,7 @@ export function normalizeSourceSelection(provider:string,value:unknown={}):Sourc
 function stringArray(value:unknown,label:string,limit:number,max=200):string[]{if(!Array.isArray(value)||value.length>limit)throw new TypeError(`Invalid ${label}.`);return [...new Set(value.map(item=>text(item,label,max)))];}
 export function normalizeNotionReference(value:unknown):string {
  const raw=text(value,'Notion page',2048);let path=raw;
- if(/^https?:/i.test(raw)){const url=new URL(raw);if(url.protocol!=='https:'||!['www.notion.so','notion.so','www.notion.site','notion.site'].includes(url.hostname)||url.port||url.username||url.password)throw new TypeError('Use a Notion page URL or ID.');path=url.pathname;}
+ if(/^https?:/i.test(raw)){const url=new URL(raw);if(url.protocol!=='https:'||!['www.notion.so','notion.so','www.notion.site','notion.site','app.notion.com'].includes(url.hostname)||url.port||url.username||url.password)throw new TypeError('Use a Notion page URL or ID.');if(url.hostname==='app.notion.com'&&!/^\/p\//.test(url.pathname))throw new TypeError('Use a Notion page URL or ID.');path=url.pathname;}
  const id=path.match(/(?:^|[^a-f0-9])([a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:$|[^a-f0-9])/i)?.[1];
  if(!id)throw new TypeError('Paste a Notion page link or page ID.');return id;
 }

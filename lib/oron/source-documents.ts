@@ -3,6 +3,7 @@ import {HttpError} from './auth';
 import type {SourceDocument} from './providers';
 import {isSourceEligible,knowledgeQueryTerms} from './knowledge';
 import {directSourceTitleKey,isCanonicalDirectSourceUrl} from './direct-source-identity';
+import {notionPageIdFromUrl} from './notion-page-reference';
 import type {DirectSourceProvider} from './direct-source-reply';
 import {assertOperation} from './integration-operations';
 
@@ -200,7 +201,8 @@ export async function loadNamedSourceDocuments(owner:string,sources:RecordItem[]
  const metadata=(await Promise.all(metadataReads)).flatMap(result=>result.results??[]);
  // Never assert uniqueness from a partial enumeration.
  if(metadata.length>5000||await hasIncompleteParent())return empty('bounded');
- const matching=metadata.filter(row=>!isExpired(row.parent_data)&&typeof row.title==='string'&&directSourceTitleKey(row.title)===title);
+ const pageId=request.provider==='notion'?notionPageIdFromUrl(request.artifactName):null;
+ const matching=metadata.filter(row=>!isExpired(row.parent_data)&&(pageId?notionPageIdFromUrl(row.url)===pageId:typeof row.title==='string'&&directSourceTitleKey(row.title)===title));
  if(!matching.length||matching.some(row=>!isCanonicalDirectSourceUrl(row.url)))return empty('missing');
  if(new Set(matching.map(row=>row.url)).size!==1)return empty('ambiguous');
  // Once identity is unique, retain all chunks for that same canonical URL,
