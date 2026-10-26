@@ -1,8 +1,9 @@
 import { list, get, type RecordItem } from './store';
-import { MEMORY_INDEX_INLINE_CATCHUP, MEMORY_INDEX_BACKFILL_BATCH, backfillMemoryIndex, memoryFencedIds, memoryIndexEnabled, memoryIndexFreshness, memoryIndexTablePresent, searchMemoryIndex } from './memory-index';
+import { MEMORY_INDEX_INLINE_CATCHUP, backfillMemoryIndex, memoryFencedIds, memoryIndexEnabled, memoryIndexFreshness, memoryIndexReadiness, searchMemoryIndex } from './memory-index';
+import { enqueueMemoryMaintenance } from './memory-maintenance';
 
 export type MemoryRecallMode = 'v140' | 'fts' | 'fts-stale-fallback' | 'fts-unavailable-fallback' | 'fts-error-fallback';
-export type MemoryRecall = { memories: RecordItem[]; mode: MemoryRecallMode; indexCandidates: number; hydrated: number; droppedRevision: number; droppedFenced: number };
+export type MemoryRecall = { memories: RecordItem[]; mode: MemoryRecallMode; indexCandidates: number; hydrated: number; droppedRevision: number; droppedFenced: number; reason?: string };
 type Options = { waitUntil?: (work: Promise<unknown>) => void; hydrate?: (owner: string, kind: string, id: string) => Promise<RecordItem | null>; recencyLimit?: number };
 const HYDRATE_CONCURRENCY = 8;
 
@@ -14,17 +15,19 @@ const HYDRATE_CONCURRENCY = 8;
  */
 export async function recallMemoryCandidates(owner: string, query: string, options: Options = {}): Promise<MemoryRecall> {
   const recency = () => list(owner, 'memory', options.recencyLimit ?? 200);
-  const fallback = async (mode: MemoryRecallMode): Promise<MemoryRecall> => ({ memories: await recency(), mode, indexCandidates: 0, hydrated: 0, droppedRevision: 0, droppedFenced: 0 });
+  const fallback = async (mode: MemoryRecallMode, reason?: string): Promise<MemoryRecall> => ({ memories: await recency(), mode, indexCandidates: 0, hydrated: 0, droppedRevision: 0, droppedFenced: 0, ...(reason ? { reason } : {}) });
   if (!memoryIndexEnabled()) return fallback('v140');
   try {
-    if (!await memoryIndexTablePresent()) return fallback('fts-unavailable-fallback');
+    const ready = await memoryIndexReadiness();
+    if (!ready.ready) return fallback('fts-unavailable-fallback', ready.reason);
     let freshness = await memoryIndexFreshness(owner);
     if (!freshness.fresh) {
-      // Small backlogs are indexed inline (one bounded batch); larger ones run after the answer.
+      // Small backlogs are indexed inline (one bounded batch); larger ones are queued for the
+      // maintenance lane drained by serviceTick, and the v140 answer is served until the owner is complete.
       const step = await backfillMemoryIndex(owner, MEMORY_INDEX_INLINE_CATCHUP);
       freshness = step.complete ? await memoryIndexFreshness(owner) : freshness;
       if (!freshness.fresh) {
-        const work = backfillMemoryIndex(owner, MEMORY_INDEX_BACKFILL_BATCH).catch(() => undefined);
+        const work = enqueueMemoryMaintenance(owner).catch(() => undefined);
         if (options.waitUntil) { try { options.waitUntil(work); } catch { await work; } } else await work;
         return fallback('fts-stale-fallback');
       }

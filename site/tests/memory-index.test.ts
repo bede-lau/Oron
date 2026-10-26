@@ -17,7 +17,7 @@ type Statement={sql:string;bind:(...values:SQLInputValue[])=>Statement;first:()=
 function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
- index.resetMemoryIndexSecureDeleteProbe();
+ index.resetMemoryIndexReadiness();
  if(options.withIndex!==false)for(const sql of index.MEMORY_INDEX_SCHEMA_SQL)sqlite.exec(sql);
  const executed:string[]=[];
  const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({sql,bind:(...bound)=>prepare(sql,bound),first:async()=>{executed.push(sql);return (sqlite.prepare(sql).get(...values) as Data|undefined)??null;},all:async()=>{executed.push(sql);return {results:sqlite.prepare(sql).all(...values) as Data[]};},run:async()=>{executed.push(sql);return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
@@ -36,6 +36,8 @@ function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
 }
 const seedMany=(f:ReturnType<typeof fixture>,count:number)=>{for(let i=0;i<count;i++)f.memory(`filler-${i}`,`Filler note ${i}`,`Routine detail number ${i} about groceries, calendar and commute ${i%7}`);};
 const touchesIndex=(sql:string)=>/memory_fts|memory_index_meta/.test(sql);
+
+const rejectSecureDelete=(f:{db:D1Database})=>{const orig=f.db.prepare.bind(f.db);const stub={bind(){return stub;},first:async()=>{throw new Error('secure-delete unsupported here');},all:async()=>{throw new Error('secure-delete unsupported here');},run:async()=>{throw new Error('secure-delete unsupported here');}};(f.db as unknown as {prepare:(sql:string)=>unknown}).prepare=(sql:string)=>sql.includes("'secure-delete'")?stub:orig(sql);};
 
 test('switch off: v140 recency list only, no index SQL at all',async t=>{
  const f=fixture(t);delete testEnv.ORON_MEMORY_PILOT_RETRIEVAL;
@@ -207,4 +209,19 @@ test('source revocation (flag off) sweeps index rows of dependent memories and w
  await invalidateSource('owner','s1');
  assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE id='dep'").get()!.c),0);
  assert.equal(f.ftsRows('dep'),0);assert.equal(f.ftsRows('keep'),1);assert.ok(!f.vocab().includes('zqxsourceterm'));
+});
+
+test('readiness: when secure-delete is rejected the index stays disabled with a recorded reason, nothing is indexed and v140 is served',async t=>{
+ const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ rejectSecureDelete(f);
+ seedMany(f,3);
+ const step=await index.backfillMemoryIndex('owner',32,f.db);
+ assert.equal(step.indexed,0);assert.match(String(step.blocked),/secure-delete/);
+ assert.equal(Number(f.sqlite.prepare('SELECT count(*) c FROM memory_fts').get()!.c),0);
+ const recall=await recallMemoryCandidates('owner','anything');
+ assert.equal(recall.mode,'fts-unavailable-fallback');assert.match(String(recall.reason),/secure-delete/);assert.equal(recall.memories.length,3);
+ const ready=await index.memoryIndexReadiness(f.db);assert.equal(ready.ready,false);
+ const probes=f.executed.filter(sql=>sql.includes("'secure-delete'")).length;
+ await recallMemoryCandidates('owner','again');
+ assert.equal(f.executed.filter(sql=>sql.includes("'secure-delete'")).length,probes,'probed once per runtime, not per query');
 });

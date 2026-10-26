@@ -30,12 +30,33 @@ export const MEMORY_INDEX_SCHEMA_SQL = [
  * are outside this statement and are not claimed to be erased.
  */
 export const MEMORY_INDEX_SECURE_DELETE_SQL = "INSERT INTO memory_fts(memory_fts, rank) VALUES('secure-delete', 1)";
-let secureDeleteState: 'unknown' | 'enabled' | 'unsupported' = 'unknown';
-export async function ensureMemoryIndexSecureDelete(db: D1Database = database()): Promise<'enabled' | 'unsupported'> {
-  if (secureDeleteState === 'unknown') { try { await db.prepare(MEMORY_INDEX_SECURE_DELETE_SQL).run(); secureDeleteState = 'enabled'; } catch { secureDeleteState = 'unsupported'; } }
-  return secureDeleteState;
+export type MemoryIndexReadiness = { ready: boolean; reason: string; schemaGeneration: number; checkedAt: number };
+const META_COLUMNS = ['owner', 'indexed_through', 'cursor_id', 'generation', 'updated_at'];
+let readiness: MemoryIndexReadiness | null = null;
+/**
+ * Readiness is a gate, not a best effort: Pilot A indexes and searches only when the FTS5 table and the
+ * expected meta schema exist and the secure-delete configuration is accepted. Probed once per isolate
+ * and schema generation (`memory_index_meta` column set), never per query; a failed probe records a
+ * reason and the caller serves v140.
+ */
+export async function memoryIndexReadiness(db: D1Database = database()): Promise<MemoryIndexReadiness> {
+  if (readiness) return readiness;
+  const checkedAt = Date.now();
+  const fail = (reason: string): MemoryIndexReadiness => (readiness = { ready: false, reason, schemaGeneration: 0, checkedAt });
+  try {
+    if (!await memoryIndexTablePresent(db)) return fail('memory_fts table absent (migration 0003 not applied)');
+    const columns = ((await db.prepare('PRAGMA table_info(memory_index_meta)').all<{ name: string }>()).results || []).map(row => row.name);
+    const missing = META_COLUMNS.filter(name => !columns.includes(name));
+    if (missing.length) return fail(`memory_index_meta missing columns: ${missing.join(', ')}`);
+    try { await db.prepare(MEMORY_INDEX_SECURE_DELETE_SQL).run(); } catch (error) { return fail(`fts5 secure-delete unsupported: ${error instanceof Error ? error.message.slice(0, 120) : 'error'}`); }
+    const probe = await db.prepare("SELECT count(*) AS n FROM memory_fts WHERE memory_fts MATCH '\"readiness\"'").first<{ n: number }>();
+    if (!probe) return fail('fts5 MATCH probe returned nothing');
+    return (readiness = { ready: true, reason: 'ok', schemaGeneration: columns.length, checkedAt });
+  } catch (error) {
+    return fail(`readiness probe failed: ${error instanceof Error ? error.message.slice(0, 120) : 'error'}`);
+  }
 }
-export function resetMemoryIndexSecureDeleteProbe(): void { secureDeleteState = 'unknown'; }
+export function resetMemoryIndexReadiness(): void { readiness = null; }
 
 type Runtime = { DB?: D1Database; [key: string]: unknown };
 const runtime = () => env as unknown as Runtime;
@@ -92,8 +113,9 @@ function indexText(data: string): { title: string; body: string } {
  * Known limit: a re-revision inside the same millisecond keeps the same revision number, so the
  * index keeps the earlier vocabulary until the next rebuild; the model only ever sees canonical text.
  */
-export async function backfillMemoryIndex(owner: string, limit = MEMORY_INDEX_BACKFILL_BATCH, db: D1Database = database()): Promise<{ indexed: number; complete: boolean; indexedThrough: number; generation: number }> {
-  await ensureMemoryIndexSecureDelete(db);
+export async function backfillMemoryIndex(owner: string, limit = MEMORY_INDEX_BACKFILL_BATCH, db: D1Database = database()): Promise<{ indexed: number; complete: boolean; indexedThrough: number; generation: number; blocked?: string }> {
+  const ready = await memoryIndexReadiness(db);
+  if (!ready.ready) return { indexed: 0, complete: false, indexedThrough: 0, generation: 0, blocked: ready.reason };
   const meta = await readMeta(owner, db);
   const size = Math.max(1, Math.min(limit, 500));
   const page = (await db.prepare(`SELECT id, kind, data, updated_at FROM records WHERE ${BEYOND_CURSOR} ORDER BY updated_at ASC, id ASC LIMIT ?`).bind(owner, meta.indexed_through, meta.indexed_through, meta.cursor_id, size + 1).all<{ id: string; kind: string; data: string; updated_at: number }>()).results || [];

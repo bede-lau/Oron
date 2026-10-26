@@ -1,0 +1,100 @@
+import type {Data} from '../lib/oron/store';
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
+import {registerHooks} from 'node:module';
+
+const testEnv:Data={};(globalThis as unknown as Data).__oronMemoryMaintTestEnv=testEnv;
+registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-memory-maint-test:env',shortCircuit:true};return next(specifier,context);},load(url,context,next){if(url==='oron-memory-maint-test:env')return {format:'module',source:'export const env=globalThis.__oronMemoryMaintTestEnv;',shortCircuit:true};return next(url,context);}});
+
+const index=await import('../lib/oron/memory-index.ts');
+const {recallMemoryCandidates}=await import('../lib/oron/memory-recall.ts');
+const maint=await import('../lib/oron/memory-maintenance.ts');
+const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
+const {list}=await import('../lib/oron/store.ts');
+
+type Statement={sql:string;bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
+function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
+ index.resetMemoryIndexReadiness();
+ if(options.withIndex!==false)for(const sql of index.MEMORY_INDEX_SCHEMA_SQL)sqlite.exec(sql);
+ const executed:string[]=[];
+ const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({sql,bind:(...bound)=>prepare(sql,bound),first:async()=>{executed.push(sql);return (sqlite.prepare(sql).get(...values) as Data|undefined)??null;},all:async()=>{executed.push(sql);return {results:sqlite.prepare(sql).all(...values) as Data[]};},run:async()=>{executed.push(sql);return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
+ let beforeBatch:null|(()=>Promise<void>)=null;
+ testEnv.DB={prepare,batch:async(statements:Statement[])=>{if(beforeBatch){const hook=beforeBatch;beforeBatch=null;await hook();}sqlite.exec('BEGIN');try{const out=[];for(const s of statements)out.push(/^\s*SELECT/i.test(s.sql)?await s.all():await s.run());sqlite.exec('COMMIT');return out;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
+ let clock=1000;
+ const memory=(id:string,title:string,content:string,extra:Data={})=>{clock++;sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner','memory',JSON.stringify({title,content,origin:'manual',...extra}),clock,clock);return clock;};
+ const memoryAt=(id:string,title:string,content:string,ts:number,extra:Data={})=>{sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner','memory',JSON.stringify({title,content,origin:'manual',...extra}),ts,ts);};
+ const tombstone=(id:string)=>{clock++;sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(`fence-${id}`,'owner','forget-tombstone',JSON.stringify({targetKind:'memory',targetId:id}),clock,clock);};
+ const record=(id:string,kind:string,data:Data)=>{clock++;sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner',kind,JSON.stringify(data),clock,clock);};
+ const touch=(id:string)=>{clock++;sqlite.prepare('UPDATE records SET updated_at=? WHERE id=?').run(clock,id);return clock;};
+ const vocab=()=>{sqlite.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.v USING fts5vocab(main,'memory_fts','row')");return sqlite.prepare('SELECT term FROM temp.v').all().map(r=>String(r.term));};
+ const rawBlobsContaining=(term:string)=>Number(sqlite.prepare("SELECT count(*) c FROM memory_fts_data WHERE instr(block,CAST(? AS BLOB))>0").get(term)!.c);
+ const ftsRows=(id:string)=>Number(sqlite.prepare('SELECT count(*) c FROM memory_fts WHERE record_id=?').get(id)!.c);
+ return {sqlite,executed,memory,memoryAt,tombstone,record,touch,vocab,rawBlobsContaining,ftsRows,setBeforeBatch:(fn:()=>Promise<void>)=>{beforeBatch=fn;},db:testEnv.DB as D1Database};
+}
+const seedMany=(f:ReturnType<typeof fixture>,count:number)=>{for(let i=0;i<count;i++)f.memory(`filler-${i}`,`Filler note ${i}`,`Routine detail number ${i} about groceries, calendar and commute ${i%7}`);};
+const touchesIndex=(sql:string)=>/memory_fts|memory_index_meta/.test(sql);
+
+const SCALE=Number(process.env.ORON_PILOT_MAINT_SCALE||5_000);
+const ftsCount=(f:ReturnType<typeof fixture>)=>Number(f.sqlite.prepare('SELECT count(*) c FROM memory_fts').get()!.c);
+const seedBulk=(f:ReturnType<typeof fixture>,n:number)=>{f.sqlite.exec('BEGIN');const ins=f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)');for(let i=0;i<n;i++){const ts=1_000_000+Math.floor(i/700);ins.run(`bulk-${String(i).padStart(6,'0')}`,'owner','memory',JSON.stringify({title:`Fact ${i}`,content:`Detail number ${i} about topic ${i%97} and marker zq${i}`,origin:'manual'}),ts,ts);}f.sqlite.exec('COMMIT');};
+
+const rejectSecureDelete=(f:{db:D1Database})=>{const orig=f.db.prepare.bind(f.db);const stub={bind(){return stub;},first:async()=>{throw new Error('secure-delete unsupported here');},all:async()=>{throw new Error('secure-delete unsupported here');},run:async()=>{throw new Error('secure-delete unsupported here');}};(f.db as unknown as {prepare:(sql:string)=>unknown}).prepare=(sql:string)=>sql.includes("'secure-delete'")?stub:orig(sql);};
+
+test('flags off: tick is a no-op, no maintenance state and no index SQL',async t=>{
+ const f=fixture(t);delete testEnv.ORON_MEMORY_PILOT_RETRIEVAL;seedMany(f,5);
+ const run=await maint.memoryMaintenanceTick('owner',f.db);
+ assert.equal(run.ran,false);assert.equal(run.state.status,'idle');assert.ok(!f.executed.some(sql=>sql.includes('memory_fts')));
+});
+
+test(`drain to completion: ${SCALE} rows queued by a recall turn drain through bounded serviceTick runs, with v140 answers until complete`,async t=>{
+ const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';seedBulk(f,SCALE);
+ const first=await recallMemoryCandidates('owner','marker zq17');
+ assert.equal(first.mode,'fts-stale-fallback');assert.equal(first.memories.length,200,'v140 recency answer while backlog incomplete');
+ assert.equal((await maint.memoryMaintenanceState('owner',f.db)).status,'queued');
+ const started=Date.now();let ticks=0;let state=await maint.memoryMaintenanceState('owner',f.db);
+ while(state.status!=='complete'){const run=await maint.memoryMaintenanceTick('owner',f.db);ticks++;assert.ok(run.ran||run.state.status==='complete');assert.ok(run.batches<=maint.MEMORY_MAINTENANCE_LIMITS.maxBatchesPerRun);state=run.state;assert.ok(ticks<200,'must converge');}
+ const ms=Date.now()-started;
+ assert.equal(ftsCount(f),SCALE);assert.equal(state.progress.indexed,SCALE-index.MEMORY_INDEX_INLINE_CATCHUP);
+ assert.equal((await index.memoryIndexFreshness('owner',f.db)).fresh,true);
+ const after=await recallMemoryCandidates('owner','marker zq17');
+ assert.equal(after.mode,'fts');assert.ok(after.memories.some(m=>m.id==='bulk-000017'),'beyond-cap row reachable after drain');
+ const idle=await maint.memoryMaintenanceTick('owner',f.db);assert.equal(idle.ran,false,'complete owner is not re-run');
+ console.log(`# maintenance drain: rows=${SCALE} ticks=${ticks} batches=${state.progress.indexBatches} wallMs=${ms} indexMs=${state.progress.ms}`);
+});
+
+test('interruption and restart: a run cut after two batches re-queues itself, the next run resumes from the cursor without duplicates; a live lease blocks a concurrent runner',async t=>{
+ const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';seedBulk(f,2_600);
+ await maint.enqueueMemoryMaintenance('owner',f.db);
+ const partial=await maint.runMemoryMaintenance('owner',{db:f.db,maxBatches:2});
+ assert.equal(partial.batches,2);assert.equal(partial.state.status,'queued');assert.equal(ftsCount(f),1_000);
+ const expected=await maint.enqueueMemoryMaintenance('owner',f.db);assert.equal(expected.status,'queued','enqueue is idempotent while queued');
+ // simulate a crashed runner holding a live lease
+ const leased={...partial.state,status:'running',leaseUntil:Date.now()+60_000};f.sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify(leased),'pilot:memory-maintenance:owner');
+ const blocked=await maint.memoryMaintenanceTick('owner',f.db);assert.equal(blocked.ran,false,'live lease blocks a second runner');
+ const expiredLease={...leased,leaseUntil:Date.now()-1};f.sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify(expiredLease),'pilot:memory-maintenance:owner');
+ const resumed=await maint.memoryMaintenanceTick('owner',f.db);
+ assert.equal(resumed.ran,true);assert.equal(resumed.state.status,'complete');assert.equal(ftsCount(f),2_600);
+ assert.equal(Number(f.sqlite.prepare('SELECT count(DISTINCT record_id) c FROM memory_fts').get()!.c),2_600,'no duplicate index rows after restart');
+ assert.equal(resumed.state.runs,2);
+});
+
+test('disconnected Telegram owner (no settings row at all) still drains; the lane never reads settings, jobs or sends anything',async t=>{
+ const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';seedMany(f,40);
+ await maint.enqueueMemoryMaintenance('owner',f.db);
+ const run=await maint.memoryMaintenanceTick('owner',f.db);
+ assert.equal(run.state.status,'complete');assert.equal(ftsCount(f),40);
+ assert.ok(!f.executed.some(sql=>/settings|kind='job'|job-run|telegram/i.test(sql)),'no settings/job/telegram SQL');
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE kind IN ('job','job-run')").get()!.c),0,'no user-visible job created');
+});
+
+test('blocked readiness: the lane records the reason and leaves the index empty instead of populating it',async t=>{
+ const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ rejectSecureDelete(f);
+ seedMany(f,5);await maint.enqueueMemoryMaintenance('owner',f.db);
+ const run=await maint.memoryMaintenanceTick('owner',f.db);
+ assert.equal(run.state.status,'blocked');assert.match(String(run.state.reason),/secure-delete/);assert.equal(ftsCount(f),0);
+});
