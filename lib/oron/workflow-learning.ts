@@ -52,7 +52,7 @@ function fixtureAdapters(testCase: ManifestCase): WorkflowAdapters {
   const read = async () => ({ status: 'ok' as const, documents: testCase.documents });
   const actions = new Map<string, ActionRecord>();
   return {
-    gmailSearch: read, driveLookup: read, sourcesSearch: read, webResearch: read, researchSubtask: read, linksRead: read,
+    gmailSearch: read, driveLookup: read, sourcesSearch: read, webResearch: read, researchSubtask: read, linksRead: read, mcpTool: read,
     model: async request => request.name === 'oron_workflow_event' ? (testCase.event ?? { found: false, title: null, start: null, end: null, timeZone: null, location: null, evidenceId: null, quote: null }) : { abstained: false, ...testCase.synthesis },
     // Fixture receipts are synthetic and never leave this function.
     createAction: async (payload, key) => { const action = { id: key, revision: 1, payload, status: 'succeeded', createdAt: 0, updatedAt: 0, receipt: { provider: 'gmail', externalId: `fixture-${actions.size + 1}`, url: `https://example.test/receipt/${actions.size + 1}`, verified: true, detail: 'fixture' } } as ActionRecord; actions.set(action.id, action); return action; },

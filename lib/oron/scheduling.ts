@@ -187,6 +187,7 @@ export async function tickScheduled(owner: string, now = Date.now()) {
               const uncertain = error instanceof TelegramDeliveryError && error.uncertain;
               await saveRun(runKey, { status: uncertain ? 'uncertain' : 'failed', startedAt: now, error: error instanceof Error ? error.message.slice(0, 160) : 'delivery_failed', updatedAt: Date.now() });
               report.brief = uncertain ? 'uncertain' : 'failed';
+              if (uncertain) { try { const { emitEvent } = await import('./events'); await emitEvent(owner, { type: 'telegram.delivery.uncertain', key: `brief:${runKey}`, note: 'brief delivery uncertain' }); } catch { /* telemetry never blocks the tick */ } }
             }
           } catch (error) {
             // Generation and other pre-send failures can be retried on the next service tick.

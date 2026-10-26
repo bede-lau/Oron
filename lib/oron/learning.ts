@@ -244,7 +244,7 @@ export function learningStore(database:D1Database){
   try{
   const claimed=await get(owner,'skill-proposal',id);if(!claimed)throw new TypeError('Proposal was forgotten.');const refs=[{kind:'skill-proposal',record:claimed},...await dependencies(owner,claimed),...(base?[{kind:'skill',record:base}]:[])];
   const version=base?base.version+1:1;
-  const skill=await guardedSave(owner,'skill',{definition,version,proposalId:id,sourceIds:proposal.sourceIds||[],memoryIds:proposal.memoryIds||[],wikiIds:proposal.wikiIds||[],status:'active',reviewedAt:Date.now(),privileges:['draft_reply']},base?.id||crypto.randomUUID(),refs);
+  const skill=await guardedSave(owner,'skill',{definition,version,proposalId:id,sourceIds:proposal.sourceIds||[],memoryIds:proposal.memoryIds||[],wikiIds:proposal.wikiIds||[],status:'active',reviewedAt:Date.now(),privileges:['draft_reply'],...(proposal.packageMeta?{packageMeta:proposal.packageMeta}:base?.packageMeta?{packageMeta:base.packageMeta}:{})},base?.id||crypto.randomUUID(),refs);
   await guardedSave(owner,'skill-version',{skillId:skill.id,version,definition,sourceIds:proposal.sourceIds||[],memoryIds:proposal.memoryIds||[],wikiIds:proposal.wikiIds||[],privileges:['draft_reply']},crypto.randomUUID(),[{kind:'skill',record:skill},...await dependencies(owner,skill)]);await guardedSave(owner,'skill-proposal',{...proposal,status:'promoted',skillId:skill.id},id,[{kind:'skill-proposal',record:claimed},{kind:'skill',record:skill},...await dependencies(owner,skill)]);return skill;
   }catch(error){await database.prepare("UPDATE records SET data=json_set(data,'$.status','evaluated') WHERE owner=? AND kind='skill-proposal' AND id=? AND json_extract(data,'$.status')='promoting'").bind(owner,id).run();throw error;}
  }

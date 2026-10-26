@@ -29,7 +29,7 @@ import {reconcileReplayFeedback} from './replay-feedback';
 
 export {turnRecordId,type TurnFence};
 export type TurnStatus='queued'|'pending'|'succeeded'|'failed'|'unknown'|'cancelled';
-export type TurnChannel='web'|'agent'|'telegram'|'brief'|'scheduled-brief';
+export type TurnChannel='web'|'agent'|'telegram'|'brief'|'scheduled-brief'|'scheduled-job';
 export type TurnRecord={conversationId:string;requestHash:string;status:TurnStatus;startedAt:number;privacyRevision?:number;sequence?:number;channel?:string;touchedAt?:number;fence?:number;leaseUntil?:number;finishedAt?:number;messageId?:string;userMessageId?:string;errorCode?:string};
 export type TurnReceipt=OronAgentReceipt&{attachments?:ChatAttachment[];userContent?:string};
 export type TurnOutcome<T>=

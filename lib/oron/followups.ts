@@ -252,6 +252,7 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
       const state: DeliveryState = { status: uncertain ? 'uncertain' : 'failed', startedAt: now };
       await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify(state), Date.now(), `watch-delivery:${item.id}:${currentHash}`).run();
       await put(owner, kind, { ...item, monitorState: uncertain ? 'delivery_uncertain' : 'delivery_failed', lastCheckedAt: now, dueAt: now + interval * 60_000 }, item.id);
+      try { const { emitEvent } = await import('./events'); await emitEvent(owner, { type: 'followup.delivery.failed', key: `${item.id}:${currentHash}`, note: uncertain ? 'delivery uncertain' : 'delivery failed' }); } catch { /* telemetry never blocks the monitor */ }
     }
   }
   return notified;

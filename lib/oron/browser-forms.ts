@@ -50,6 +50,29 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   const id=crypto.randomUUID(),hash=await sha256(snapshot),inspection:Inspection={id,deviceId,generation:d.generation,snapshot,schemaHash:hash,privacyRevision:await privacy(owner),createdAt:now()};
   await insert(owner,'browser-inspection',id,inspection);return inspection;
  }
+ /** Read-only page observation (B8): what the companion saw, never what it may fill. Bounded, https-only, no proposal or grant derives from it. */
+ async function observe(owner:string,deviceId:string,raw:unknown){
+  const d=await device(owner,deviceId);
+  const input=raw&&typeof raw==='object'?raw as Record<string,unknown>:null;
+  if(!input||typeof input.url!=='string'||input.url.length>2048)fail(400,'Send the page URL to observe.');
+  let url:URL;try{url=new URL(input.url as string);}catch{return fail(400,'The page URL is invalid.');}
+  if(url.protocol!=='https:'&&!(url.origin===site&&url.pathname==='/browser-fixture'))fail(400,'HTTP is supported only for the owned local fixture.');
+  url.hash='';url.username='';url.password='';url.search='';
+  const title=typeof input.title==='string'?input.title.replace(/\s+/g,' ').trim().slice(0,200):'';
+  const headings=Array.isArray(input.headings)?(input.headings as unknown[]).filter((h):h is string=>typeof h==='string').map(h=>h.replace(/\s+/g,' ').trim().slice(0,160)).filter(Boolean).slice(0,12):[];
+  const fieldCount=Number.isInteger(input.fieldCount)&&(input.fieldCount as number)>=0?Math.min(input.fieldCount as number,500):0;
+  const formCount=Number.isInteger(input.formCount)&&(input.formCount as number)>=0?Math.min(input.formCount as number,50):0;
+  const id=crypto.randomUUID(),observation={id,deviceId,generation:d.generation,url:url.toString(),origin:url.origin,title,headings,fieldCount,formCount,readOnly:true as const,observedAt:now()};
+  await insert(owner,'browser-observation',id,observation);
+  // Keep the last 50 observations per owner; older ones are not evidence for anything.
+  await database.prepare("DELETE FROM records WHERE owner=? AND kind='browser-observation' AND id NOT IN (SELECT id FROM records WHERE owner=? AND kind='browser-observation' ORDER BY created_at DESC,rowid DESC LIMIT 50)").bind(owner,owner).run();
+  try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'browser.observation.recorded',key:id});}catch{/* telemetry never blocks */}
+  return observation;
+ }
+ async function observations(owner:string,limit=20){
+  const rows=(await database.prepare("SELECT data FROM records WHERE owner=? AND kind='browser-observation' ORDER BY created_at DESC,rowid DESC LIMIT ?").bind(owner,Math.min(limit,50)).all<{data:string}>()).results||[];
+  return rows.map(row=>JSON.parse(row.data) as {id:string;deviceId:string;url:string;origin:string;title:string;headings:string[];fieldCount:number;formCount:number;readOnly:true;observedAt:number});
+ }
  async function evidence(owner:string,fields:BrowserReviewedField[]){
   for(const field of fields){
    const ref=field.evidence;if(!ref||typeof ref!=='object')fail(400,'Each field needs owner-confirmed or sourced provenance.');
@@ -190,5 +213,5 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   const changed=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND data=? ${guard.sql}`).bind(JSON.stringify(next),now(),owner,g.id,old!.data,...guard.bindings).run();
   if(!changed.meta.changes)fail(409,'Submission already received or evidence changed.');return metadata(next);
  }
- return {pairing,connect,authenticate,revoke,inspect,approve,claim,receipt,status,state,fixtureSubmit,propose,compositionReceipt};
+ return {pairing,connect,authenticate,revoke,inspect,observe,observations,approve,claim,receipt,status,state,fixtureSubmit,propose,compositionReceipt};
 }

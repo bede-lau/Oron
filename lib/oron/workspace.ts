@@ -59,6 +59,8 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
         telegramLinked: !!savedSettings.telegramChatId,
         telegramUsername: savedSettings.telegramUsername || "Oron_bot",
         hasTelegramToken: !!savedSettings.telegramToken || !!runtime().TELEGRAM_BOT_TOKEN,
+        skillImprovementEnabled: savedSettings.skillImprovementEnabled === true,
+        generationFailover: savedSettings.generationFailover && typeof savedSettings.generationFailover === 'object' ? savedSettings.generationFailover : { enabled: false, fallbackDataRoutes: ['public'] },
         telegramRelayConfigured: webhookRelayAvailable(),
         hasGithubToken: !!savedSettings.githubToken,
         hasNotionToken: !!savedSettings.notionToken,

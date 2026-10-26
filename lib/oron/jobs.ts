@@ -1,0 +1,257 @@
+import {db,get,keyGet,list,put,runtime,settings,type Data,type RecordItem} from './store';
+import {HttpError} from './auth';
+import {sendPlainText,sendReply,TelegramDeliveryError} from './telegram';
+import {addLocalDays,isQuietTime,localDateTime,validClockTime,validTimeZone,zonedTimeToUtc,type QuietHours} from './schedule-time';
+import {emitEvent} from './events';
+
+/**
+ * Durable typed jobs (B2a). One owner-reviewed record per job, one run record per
+ * scheduled occurrence. The service tick is the only executor: it claims an occurrence
+ * with a leased run record (duplicate ticks and restarts cannot double-deliver), honours
+ * quiet hours and the missed-tick policy, and records delivery state including uncertain
+ * Telegram sends, which block any resend of that occurrence until the owner acknowledges.
+ * Jobs carry only owner-authored text or prompts; nothing here grants write authority.
+ */
+export const JOB_KIND='job';
+export const JOB_RUN_KIND='job-run';
+export const JOB_LIMITS={maxActiveJobs:50,maxTitleChars:120,maxTextChars:4_000,leaseMs:4*60_000,missedGraceMs:30*60_000,maxRunsListed:20,maxDailyRuns:50,maxDeferrals:6} as const;
+
+export type JobSchedule={type:'once';date:string;time:string}|{type:'daily';time:string}|{type:'weekly';weekday:number;time:string};
+export type JobAction={type:'reminder';text:string}|{type:'prompt';prompt:string}|{type:'skill-improve'};
+export type JobStatus='active'|'paused'|'cancelled'|'completed';
+export type MissedPolicy='catch_up_once'|'skip';
+export type Job=RecordItem&{
+ title:string;schedule:JobSchedule;action:JobAction;timeZone:string;respectQuietHours:boolean;missedPolicy:MissedPolicy;
+ status:JobStatus;nextRunAt:number|null;lastRunAt?:number;lastRunStatus?:JobRunStatus;runCount:number;deferrals?:number;
+ /** Where the owner authored the job; only owner channels may create or change jobs. */
+ source:'web'|'telegram';
+};
+export type JobRunStatus='running'|'sent'|'failed'|'uncertain'|'skipped'|'deferred';
+export type JobRunBody={jobId:string;scheduledFor:number;status:JobRunStatus;startedAt:number;leaseUntil?:number|null;sentAt?:number;error?:string;acknowledgedAt?:number;reason?:string;attempts:number};
+export type JobRun=JobRunBody&{id:string;createdAt:number;updatedAt:number};
+
+export const jobRunId=(jobId:string,scheduledFor:number)=>`job-run:${jobId}:${scheduledFor}`;
+
+export function nextOccurrence(schedule:JobSchedule,timeZone:string,after:number):number|null{
+ if(schedule.type==='once'){const at=zonedTimeToUtc(schedule.date,schedule.time,timeZone);return at>after?at:null;}
+ const local=localDateTime(after,timeZone);
+ for(let day=0;day<8;day++){
+  const date=addLocalDays(local.date,day);
+  if(schedule.type==='weekly'){const weekday=new Date(`${date}T12:00:00Z`).getUTCDay();if(weekday!==schedule.weekday)continue;}
+  const at=zonedTimeToUtc(date,schedule.time,timeZone);
+  if(at>after)return at;
+ }
+ return null;
+}
+
+function normalizeQuietHours(value:unknown):QuietHours{
+ const hours=value&&typeof value==='object'?value as Record<string,unknown>:{};
+ return {start:validClockTime(hours.start)?hours.start:'22:00',end:validClockTime(hours.end)?hours.end:'07:00'};
+}
+function quietHoursEnd(timestamp:number,timeZone:string,hours:QuietHours):number{
+ const current=localDateTime(timestamp,timeZone);
+ const date=hours.start>hours.end&&current.time>=hours.start?addLocalDays(current.date,1):current.date;
+ return zonedTimeToUtc(date,hours.end,timeZone);
+}
+
+
+/** json_set with JSON-encoded values, so a null keeps the key and clears it (a merge patch would drop it). */
+function jsonSet(patch:Data){const keys=Object.keys(patch);return {sql:`json_set(data${keys.map(key=>`,'$.${key}',json(?)`).join('')})`,values:keys.map(key=>JSON.stringify(patch[key]??null))};}
+
+export type JobInput={title:unknown;schedule:unknown;action:unknown;timeZone?:unknown;respectQuietHours?:unknown;missedPolicy?:unknown;source?:unknown};
+
+export function validateJobInput(input:JobInput,fallbackZone:string):Pick<Job,'title'|'schedule'|'action'|'timeZone'|'respectQuietHours'|'missedPolicy'|'source'>{
+ const title=typeof input.title==='string'?input.title.replace(/\s+/g,' ').trim():'';
+ if(!title||title.length>JOB_LIMITS.maxTitleChars)throw new HttpError(400,'Give the job a short title.');
+ const timeZone=input.timeZone===undefined?fallbackZone:input.timeZone;
+ if(!validTimeZone(timeZone))throw new HttpError(400,'Choose a valid time zone.');
+ const schedule=input.schedule as Data|null;
+ if(!schedule||typeof schedule!=='object'||!validClockTime(schedule.time))throw new HttpError(400,'Choose a valid schedule time (HH:MM).');
+ let parsed:JobSchedule;
+ if(schedule.type==='once'){if(typeof schedule.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(schedule.date)||Number.isNaN(Date.parse(`${schedule.date}T00:00:00Z`)))throw new HttpError(400,'Choose a valid date (YYYY-MM-DD).');parsed={type:'once',date:schedule.date,time:schedule.time};}
+ else if(schedule.type==='daily')parsed={type:'daily',time:schedule.time};
+ else if(schedule.type==='weekly'){if(!Number.isInteger(schedule.weekday)||schedule.weekday<0||schedule.weekday>6)throw new HttpError(400,'Choose a weekday from 0 (Sunday) to 6 (Saturday).');parsed={type:'weekly',weekday:schedule.weekday,time:schedule.time};}
+ else throw new HttpError(400,'Choose a once, daily or weekly schedule.');
+ const action=input.action as Data|null;
+ if(!action||typeof action!=='object')throw new HttpError(400,'Choose what the job does.');
+ let parsedAction:JobAction;
+ if(action.type==='reminder'){const text=typeof action.text==='string'?action.text.trim():'';if(!text||text.length>JOB_LIMITS.maxTextChars)throw new HttpError(400,'Add the reminder text.');parsedAction={type:'reminder',text};}
+ else if(action.type==='prompt'){const prompt=typeof action.prompt==='string'?action.prompt.trim():'';if(!prompt||prompt.length>JOB_LIMITS.maxTextChars)throw new HttpError(400,'Add the prompt text.');parsedAction={type:'prompt',prompt};}
+ else if(action.type==='skill-improve')parsedAction={type:'skill-improve'};
+ else throw new HttpError(400,'Jobs can send a reminder, run a prompt or propose skill improvements.');
+ const missedPolicy=input.missedPolicy===undefined?'catch_up_once':input.missedPolicy;
+ if(missedPolicy!=='catch_up_once'&&missedPolicy!=='skip')throw new HttpError(400,'Choose a missed-run policy.');
+ const source=input.source===undefined?'web':input.source;
+ if(source!=='web'&&source!=='telegram')throw new HttpError(400,'Unknown job source.');
+ return {title,schedule:parsed,action:parsedAction,timeZone,respectQuietHours:input.respectQuietHours!==false,missedPolicy,source};
+}
+
+export async function createJob(owner:string,input:JobInput,now=Date.now()):Promise<Job>{
+ const prefs=await settings(owner);
+ const fields=validateJobInput(input,validTimeZone(prefs.timeZone)?prefs.timeZone:'Europe/London');
+ const active=(await list(owner,JOB_KIND,200)).filter(job=>job.status==='active'||job.status==='paused');
+ if(active.length>=JOB_LIMITS.maxActiveJobs)throw new HttpError(409,'Too many scheduled jobs. Cancel one first.');
+ const nextRunAt=nextOccurrence(fields.schedule,fields.timeZone,now);
+ if(nextRunAt===null)throw new HttpError(400,'That time has already passed.');
+ return await put(owner,JOB_KIND,{...fields,status:'active',nextRunAt,runCount:0} satisfies Omit<Job,'id'|'createdAt'|'updatedAt'>) as Job;
+}
+
+export async function getJob(owner:string,id:string){return await get(owner,JOB_KIND,id) as Job|null;}
+
+export async function listJobs(owner:string){
+ const jobs=await list(owner,JOB_KIND,200) as Job[];
+ return jobs.sort((a,b)=>(a.nextRunAt??Infinity)-(b.nextRunAt??Infinity)||a.createdAt-b.createdAt);
+}
+
+export async function listJobRuns(owner:string,jobId:string,limit=JOB_LIMITS.maxRunsListed):Promise<JobRun[]>{
+ const rows=(await db().prepare(`SELECT * FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND json_extract(data,'$.jobId')=? ORDER BY json_extract(data,'$.scheduledFor') DESC LIMIT ?`).bind(owner,jobId,Math.min(limit,100)).all<{id:string;data:string;created_at:number;updated_at:number}>()).results||[];
+ return rows.map(row=>({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at}) as JobRun);
+}
+
+export async function jobDetail(owner:string,id:string){
+ const job=await getJob(owner,id);if(!job)throw new HttpError(404,'Job not found.');
+ return {job,runs:await listJobRuns(owner,id)};
+}
+
+async function transition(owner:string,id:string,from:JobStatus[],to:JobStatus,now:number,extra:Data={}):Promise<Job>{
+ const job=await getJob(owner,id);if(!job)throw new HttpError(404,'Job not found.');
+ if(!from.includes(job.status))throw new HttpError(409,`This job is ${job.status}.`);
+ const set=jsonSet({status:to,...extra});
+ const updated=await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')=?`).bind(...set.values,now,owner,id,job.status).run();
+ if(!updated.meta.changes)throw new HttpError(409,'The job changed; reload and try again.');
+ return (await getJob(owner,id))!;
+}
+export const pauseJob=(owner:string,id:string,now=Date.now())=>transition(owner,id,['active'],'paused',now);
+export const cancelJob=(owner:string,id:string,now=Date.now())=>transition(owner,id,['active','paused'],'cancelled',now,{nextRunAt:null});
+export async function resumeJob(owner:string,id:string,now=Date.now()){
+ const job=await getJob(owner,id);if(!job)throw new HttpError(404,'Job not found.');
+ // Resuming never replays occurrences missed while paused.
+ const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
+ if(nextRunAt===null)return transition(owner,id,['paused'],'completed',now,{nextRunAt:null});
+ return transition(owner,id,['paused'],'active',now,{nextRunAt});
+}
+
+/** The owner confirms whether an uncertain delivery arrived; the occurrence is then closed and the job moves on. */
+export async function acknowledgeRun(owner:string,jobId:string,runId:string,received:boolean,now=Date.now()){
+ const run=await get(owner,JOB_RUN_KIND,runId) as JobRun|null;
+ if(!run||run.jobId!==jobId)throw new HttpError(404,'Run not found.');
+ if(run.status!=='uncertain')throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
+ const saved=await put(owner,JOB_RUN_KIND,{...run,status:received?'sent':'failed',acknowledgedAt:now,...(received?{sentAt:run.sentAt??now}:{error:'owner_reported_not_received'})},run.id) as JobRun;
+ const job=await getJob(owner,jobId);
+ if(job&&job.status==='active'&&(job.nextRunAt===null||job.nextRunAt===run.scheduledFor)){
+  const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
+  await put(owner,JOB_KIND,{...job,nextRunAt,lastRunStatus:saved.status,...(nextRunAt===null?{status:'completed'}:{})},job.id);
+ }
+ return saved;
+}
+
+export type JobExecutor=(owner:string,job:Job)=>Promise<void>;
+/** The occurrence was not attempted (conversation busy): release it and keep the schedule for the next tick. */
+export class JobDeferredError extends Error{constructor(message:string){super(message);this.name='JobDeferredError';}}
+
+async function defaultExecutor(owner:string,job:Job){
+ if(job.action.type==='reminder'){await sendPlainText(owner,`Reminder: ${job.action.text}`);return;}
+ if(job.action.type==='skill-improve'){
+  // Background curation: proposals only, never promotion; a no-op while the opt-in is off.
+  const {proposeImprovement,improvementEnabled}=await import('./skill-improvement');
+  if(!await improvementEnabled(owner))return;
+  for(const skill of await list(owner,'skill',50))if(skill.status==='active')await proposeImprovement(owner,skill.id).catch(()=>undefined);
+  return;
+ }
+ const {ask}=await import('./agent');
+ const {conversationStore}=await import('./conversations');
+ const {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS}=await import('./turns');
+ const conversation=await conversationStore(db()).defaultConversation(owner);
+ const key=`job:${job.id}:${job.nextRunAt}`;
+ const prompt=`${job.action.prompt}\nThis is a scheduled job the owner set up ("${job.title}"). Answer from saved sources and connected reads only; propose no external action.`;
+ const outcome=await executeTurn({owner,conversationId:conversation.id,key,requestHash:await turnFingerprint({owner,channel:'scheduled-job',key}),channel:'scheduled-job',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,{allowAutoWeb:false,generatedPrompt:true})));
+ const result=(outcome.kind==='completed'?outcome.result:outcome.kind==='replayed'?outcome.receipt:null) as {reply:unknown}|null;
+ if(!result){if(outcome.kind==='queued'||outcome.kind==='pending')throw new JobDeferredError('The conversation is busy; the job will retry on the next tick.');throw new Error('The job outcome could not be confirmed.');}
+ await sendReply(owner,result.reply);
+}
+
+/** Claim one occurrence: inserts the run record, or takes over a run whose lease expired. */
+async function claimOccurrence(owner:string,job:Job,scheduledFor:number,now:number):Promise<JobRun|null>{
+ const id=jobRunId(job.id,scheduledFor);
+ const existing=await get(owner,JOB_RUN_KIND,id) as JobRun|null;
+ if(existing){
+  if(existing.status!=='running'||(existing.leaseUntil||0)>now)return null;
+  // A worker died mid-send: the outcome is unknown, so never resend this occurrence.
+  const stale=jsonSet({status:'uncertain',error:'lease_expired_mid_run',leaseUntil:null});
+  const taken=await db().prepare(`UPDATE records SET data=${stale.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.leaseUntil')=?`).bind(...stale.values,now,owner,id,existing.leaseUntil).run();
+  // Hold the schedule exactly like a live uncertain delivery, so the owner's acknowledgement moves the job on.
+  if(taken.meta.changes){await advance(owner,job,'uncertain',scheduledFor,now,true);await emitEvent(owner,{type:'job.run.uncertain',key:id,note:'lease_expired_mid_run',now});}
+  return null;
+ }
+ const run:JobRunBody={jobId:job.id,scheduledFor,status:'running',startedAt:now,leaseUntil:now+JOB_LIMITS.leaseMs,attempts:1};
+ const inserted=await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'${JOB_RUN_KIND}',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active' AND json_extract(data,'$.nextRunAt')=?)`).bind(id,owner,JSON.stringify(run),now,now,owner,job.id,scheduledFor).run();
+ return inserted.meta.changes?{...run,id,createdAt:now,updatedAt:now}:null;
+}
+
+async function finishRun(owner:string,run:JobRun,patch:Partial<JobRun>,now:number){
+ const set=jsonSet({...patch,leaseUntil:null});
+ await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running'`).bind(...set.values,now,owner,run.id).run();
+}
+
+async function advance(owner:string,job:Job,status:JobRunStatus,ranAt:number,now:number,holdNext=false){
+ const nextRunAt=holdNext?null:nextOccurrence(job.schedule,job.timeZone,Math.max(now,ranAt));
+ const patch:Data={lastRunAt:ranAt,lastRunStatus:status,runCount:(job.runCount||0)+(status==='sent'||status==='uncertain'||status==='failed'?1:0),nextRunAt,deferrals:0};
+ if(!holdNext&&nextRunAt===null)patch.status='completed';
+ const set=jsonSet(patch);
+ await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active' AND json_extract(data,'$.nextRunAt')=?`).bind(...set.values,now,owner,job.id,job.nextRunAt).run();
+}
+
+export type JobsTickReport={due:number;sent:number;failed:number;uncertain:number;skipped:number;deferred:number;quietUntil?:number};
+
+export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=defaultExecutor):Promise<JobsTickReport>{
+ const prefs=await settings(owner);
+ const hours=normalizeQuietHours(prefs.quietHours);
+ const report:JobsTickReport={due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};
+ const canDeliver=!!prefs.telegramChatId&&(!!prefs.telegramToken||!!runtime().TELEGRAM_BOT_TOKEN);
+ const due=(await listJobs(owner)).filter(job=>job.status==='active'&&job.nextRunAt!==null&&job.nextRunAt<=now).slice(0,JOB_LIMITS.maxDailyRuns);
+ for(const job of due){
+  report.due++;
+  const scheduledFor=job.nextRunAt!;
+  if(job.respectQuietHours&&isQuietTime(now,job.timeZone,hours)){report.deferred++;report.quietUntil=quietHoursEnd(now,job.timeZone,hours);continue;}
+  // A run deferred by quiet hours is only late once quiet hours have ended.
+  const effectiveDue=job.respectQuietHours&&isQuietTime(scheduledFor,job.timeZone,hours)?Math.max(scheduledFor,quietHoursEnd(scheduledFor,job.timeZone,hours)):scheduledFor;
+  const missed=now-effectiveDue>JOB_LIMITS.missedGraceMs;
+  if(missed&&job.missedPolicy==='skip'){
+   const run=await claimOccurrence(owner,job,scheduledFor,now);
+   if(!run)continue;
+   await finishRun(owner,run,{status:'skipped',reason:'missed_tick'},now);
+   await advance(owner,job,'skipped',scheduledFor,now);
+   await emitEvent(owner,{type:'job.run.skipped',key:run.id,now});
+   report.skipped++;continue;
+  }
+  if(!canDeliver){report.deferred++;continue;}
+  const run=await claimOccurrence(owner,job,scheduledFor,now);
+  if(!run)continue;
+  try{
+   await executor(owner,job);
+   await finishRun(owner,run,{status:'sent',sentAt:Date.now()},now);
+   await advance(owner,job,'sent',scheduledFor,now);
+   await emitEvent(owner,{type:'job.run.sent',key:run.id,now});
+   report.sent++;
+  }catch(error){
+   if(error instanceof JobDeferredError&&(job.deferrals||0)<JOB_LIMITS.maxDeferrals){await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running'`).bind(owner,run.id).run();const bump=jsonSet({deferrals:(job.deferrals||0)+1});await db().prepare(`UPDATE records SET data=${bump.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=?`).bind(...bump.values,now,owner,job.id).run();report.deferred++;continue;}
+   const uncertain=error instanceof TelegramDeliveryError&&error.uncertain;
+   const message=error instanceof Error?error.message.slice(0,160):'job_failed';
+   await finishRun(owner,run,{status:uncertain?'uncertain':'failed',error:message},now);
+   // Uncertain: hold the schedule until the owner confirms, so one occurrence can never be sent twice.
+   await advance(owner,job,uncertain?'uncertain':'failed',scheduledFor,now,uncertain);
+   await emitEvent(owner,{type:uncertain?'job.run.uncertain':'job.run.failed',key:run.id,note:message,now});
+   if(uncertain)report.uncertain++;else report.failed++;
+  }
+ }
+ return report;
+}
+
+export async function jobsSummary(owner:string,now=Date.now()){
+ const jobs=await listJobs(owner);
+ const uncertainRows=(await db().prepare(`SELECT id,data FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND json_extract(data,'$.status')='uncertain' ORDER BY created_at DESC LIMIT 20`).bind(owner).all<{id:string;data:string}>()).results||[];
+ const uncertainList=uncertainRows.map(row=>{const run=JSON.parse(row.data) as JobRunBody;return {runId:row.id,jobId:run.jobId,scheduledFor:run.scheduledFor};});
+ const uncertain=uncertainList.length;
+ const lastTick=await keyGet('last-service-tick:'+owner);
+ return {active:jobs.filter(j=>j.status==='active').length,paused:jobs.filter(j=>j.status==='paused').length,overdue:jobs.filter(j=>j.status==='active'&&j.nextRunAt!==null&&j.nextRunAt<now-JOB_LIMITS.missedGraceMs).length,uncertainRuns:Number(uncertain),uncertain:uncertainList,lastTick,nextRunAt:jobs.find(j=>j.status==='active'&&j.nextRunAt!==null)?.nextRunAt??null};
+}

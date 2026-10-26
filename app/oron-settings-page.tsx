@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
+import OronHealth from "./oron-health";
+import OronCapabilities from "./oron-capabilities";
 import OronInboxPanel from "./oron-inbox-panel";
 import { ArrowDownToLine, Bell, Cpu, KeyRound, Link2, MessageCircle, Monitor, Moon, Palette, RefreshCw, ShieldCheck, Sun } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
@@ -130,6 +132,11 @@ export default function Settings({
       setSaving(false);
     }
   };
+  const saveCapabilities = useCallback(async (patch: Record<string, unknown>) => {
+    await request<{ ok: true }>("/api/settings", { method: "POST", body: JSON.stringify(patch) });
+    const refreshed = await request<State>("/api/state");
+    onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
+  }, [onState]);
   const linkTelegram = async () => {
     if (telegramInFlight.current) return;
     telegramInFlight.current = true;
@@ -281,7 +288,7 @@ export default function Settings({
       <PageIllustration page="settings" /></header>
       <div className="settings-workbench">
       <div className="settings-jump" role="group" aria-label="Settings sections">
-        {["Appearance", "Delivery", "Connections", "Models"].map((label) => <Button variant="ghost" size="default" key={label} type="button" onClick={() => {
+        {["Appearance", "Delivery", "Connections", "Automation", "Models"].map((label) => <Button variant="ghost" size="default" key={label} type="button" onClick={() => {
           const heading = document.getElementById(`settings-${label.toLowerCase()}`);
           heading?.scrollIntoView({ block: "start", behavior: "instant" });
           heading?.focus({ preventScroll: true });
@@ -484,6 +491,11 @@ export default function Settings({
           </Card>
         </div>
 
+        <div className="settings-group settings-automation-group">
+          <h2 id="settings-automation" tabIndex={-1}>Automation</h2>
+          <OronCapabilities skillImprovementEnabled={state.settings.skillImprovementEnabled === true} onSaveSettings={saveCapabilities} />
+        </div>
+
         <div className="settings-group settings-models-group">
           <h2 id="settings-models" tabIndex={-1}>Models</h2>
           <Card render={<section />} className="settings-card model-card">
@@ -506,6 +518,7 @@ export default function Settings({
             </dl>
           </Card>
           <OronModelMetrics />
+          <OronHealth />
         </div>
 
         {dirty && <div className="settings-actions">

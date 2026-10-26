@@ -97,6 +97,10 @@ export function defaultWorkflowAdapters(owner: string, context: { conversationId
       const ranked = rankKnowledgeRecords(documents as Array<typeof documents[number] & { id: string }>, query, 6, context.selectedSourceIds !== null);
       return { status: 'ok', documents: ranked.map(doc => { const parent = scoped.find(source => source.id === doc.sourceId); return { id: doc.id, sourceId: doc.sourceId, title: String(doc.title || parent?.title || 'Saved source'), url: sourceCitationUrl({ ...doc, id: doc.sourceId }, runtime().SITE_ORIGIN) || '', content: String(doc.content || ''), provider: String(parent?.provider || 'saved') }; }), sources: await sourceRefs(owner, ranked.map(doc => doc.sourceId)) };
     },
+    mcpTool: async (input, _context, signal) => {
+      try { const evidence = await (await import('./mcp-pipeline')).runReviewedTool(owner, input, { signal }); return { status: 'ok', documents: [evidence] }; }
+      catch (error) { return { status: 'unavailable', reason: error instanceof Error && error.message ? error.message.slice(0, 160) : 'The MCP tool was unavailable.' }; }
+    },
     webResearch: async (query, signal) => {
       const research = await researchWeb(query, signal);
       return { status: 'ok', documents: research.citations.slice(0, 6).map((citation, index) => ({ id: `web-${index + 1}`, sourceId: null, title: citation.title, url: citation.url, content: citation.modelClaimContext ? `Model claim context (not a fetched source quote): ${citation.modelClaimContext}` : 'Limited summary (not a fetched source quote; no usable citation span was supplied).', provider: 'web' })) };
@@ -211,6 +215,7 @@ async function availableCapabilities(owner: string, sources: RecordItem[], selec
   if (!selected && prefs.googleAccessToken && scoped.some(source => source.provider === 'drive')) caps.add('drive.read');
   if (!selected && allowWeb) { caps.add('web.search'); caps.add('links.read'); caps.add('research.subtask'); }
   if (!selected && caps.has('gmail.read')) caps.add('links.read');
+  if (!selected && (await (await import('./mcp-pipeline')).reviewedTools(owner)).length) caps.add('mcp.remote.read');
   if (requested.length) {
     const live = await actionCapabilities(owner);
     for (const kind of requested) if (live[kind as keyof typeof live]?.available) caps.add(`action.${kind}`);
@@ -361,7 +366,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
     if (!plan) {
       if (!planner) { await releasePlanning(owner, request.id, planning.fence); return null; }
       const candidate = decision.kind === 'novel' ? null : decision.template;
-      const outcome = await planWithModel(planner, { message, family, recentMessages: context.messages, capabilities: [...capabilities], notionTargets, candidate: candidate ? { family: candidate.family, slots: candidate.slots, steps: candidate.steps } : null }, validation, { beforeCall: () => reservePlanningCall(owner, request.id, planning.fence) });
+      const outcome = await planWithModel(planner, { message, family, recentMessages: context.messages, capabilities: [...capabilities], notionTargets, mcpTools: capabilities.has('mcp.remote.read') ? (await (await import('./mcp-pipeline')).reviewedTools(owner)).map(t => ({ connection: t.connection, tool: t.tool, description: t.description })) : [], candidate: candidate ? { family: candidate.family, slots: candidate.slots, steps: candidate.steps } : null }, validation, { beforeCall: () => reservePlanningCall(owner, request.id, planning.fence) });
       planningCalls = outcome.planningCalls;
       if (outcome.kind === 'plan') {
         plan = outcome.plan; replans = outcome.replans;
