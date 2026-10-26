@@ -10,6 +10,7 @@ import { learningStore } from "./learning";
 import { webhookRelayAvailable } from "./telegram";
 import { turnFingerprint } from "./turns";
 import { filterEligibleAutoMemories } from "./auto-memory";
+import { googleConnectionView } from "./google-connection";
 
 function scheduleAttachmentCleanup(owner: string) {
   const cleanup = drainChatAttachmentCleanups(owner).catch(() => console.error("Attachment cleanup retry failed"));
@@ -40,6 +41,7 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
   const webhookActive = savedSettings.telegramTransport === "webhook" &&
     typeof savedSettings.telegramWebhookUrl === "string" &&
     savedSettings.telegramWebhookUrl === runtime().TELEGRAM_WEBHOOK_URL?.trim();
+  const googleLive = googleConnectionView(!!savedSettings.googleAccessToken, savedSettings.googleLive);
   return {
     state: {
       // An opaque owner scope for browser recovery storage; it never reveals the owner ID.
@@ -65,6 +67,8 @@ export async function loadWorkspaceState(user: ChatGPTUser, owner: string) {
         hasGithubToken: !!savedSettings.githubToken,
         hasNotionToken: !!savedSettings.notionToken,
         googleConnected: !!savedSettings.googleAccessToken,
+        googleLiveStatus: googleLive.status,
+        googleLiveDetail: googleLive.detail,
         googleClientId: runtime().GOOGLE_CLIENT_ID || savedSettings.googleClientId || "",
         googleRedirectUri: runtime().SITE_ORIGIN ? new URL("/api/google/callback", runtime().SITE_ORIGIN).href : null,
         googleConfigured: !!(runtime().GOOGLE_CLIENT_ID || savedSettings.googleClientId) && !!(runtime().GOOGLE_CLIENT_SECRET || savedSettings.googleClientSecret),

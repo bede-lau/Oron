@@ -39,6 +39,8 @@ function normalizeDirect(message:string):string{
 
 export function isHighConfidenceSourceRead(message:string):SourceReadIntent|null{
  if(typeof message!=='string'||message.length>400||/[\r\n]/.test(message))return null;
+ const linked=directSourceRequest(message);
+ if(linked?.provider==='notion'&&linked.artifactName?.startsWith('https://'))return {provider:'notion',operation:'notion.read',query:message,direct:linked};
  if(excluded(message))return null;
  const text=message.trim();
  const owned=/\bmy\b/i.test(text)||/\b(?:the|this)\s+(?:selected|connected|current)\s+(?:repo|repository|codebase)\b/i.test(text);

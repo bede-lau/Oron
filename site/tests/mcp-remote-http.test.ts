@@ -103,7 +103,7 @@ test('a malformed tool schema is refused before any connection exists',async t=>
 
 test('auth expiry fences the connection and queued pipeline use until the owner re-reviews it',async t=>{
  fixture(t);
- const server=await startFixture({expireAfter:3});t.after(()=>{void server.close();});
+ const server=await startFixture({expireAfter:4});t.after(()=>{void server.close();});
  const connection=await createConnection('owner',{url:server.url+'/expiring',label:'Expiring',token:FIXTURE_TOKEN});
  const approved=await approveConnection('owner',connection.id,{allowedTools:['echo'],toolsRevision:connection.toolsRevision});
  assert.equal(approved.status,'active');
@@ -141,7 +141,7 @@ test('cancellation aborts a hanging call over HTTP, and revocation during a call
  const slow=callRemoteTool('owner',connection.id,{tool:'lookup_weather',arguments:{city:'y'}});
  await new Promise(r=>setTimeout(r,150));
  await revokeConnection('owner',connection.id);
- for(const res of server.state.hanging){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({jsonrpc:'2.0',id:3,result:{content:[{type:'text',text:'late'}],isError:false}}));}
+ for(const res of server.state.hanging){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({jsonrpc:'2.0',id:7,result:{content:[{type:'text',text:'late'}],isError:false}}));}
  await assert.rejects(slow,/revoked|no longer|changed|review/i);
  assert.equal((await getConnection('owner',connection.id))!.status,'revoked');
  assert.ok(MCP_LIMITS.timeoutMs<=15_000);

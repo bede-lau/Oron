@@ -1,5 +1,6 @@
 import {HttpError} from './auth';
 import {directSourceTitleKey} from './direct-source-identity';
+import {notionPageIdFromUrl} from './notion-page-reference';
 import {isSourceEligible} from './knowledge';
 import {NotionClient, ProviderApiError, type SourceDocument} from './providers';
 import {get, settings, unseal, type Data, type RecordItem} from './store';
@@ -43,7 +44,12 @@ export async function readLiveNotionPage(
   if(anchors.length>200)return empty('unavailable');
   const sourceIds=request.sourceIds?new Set(request.sourceIds):null;
   let candidates=anchors.filter(source=>!sourceIds||sourceIds.has(source.id));
-  if(request.artifactName){
+  const exactPageId=notionPageIdFromUrl(request.artifactName);
+  if(exactPageId){
+    candidates=candidates.filter(source=>selectedPageId(source)===exactPageId);
+    candidates.sort((a,b)=>b.updatedAt-a.updatedAt||a.id.localeCompare(b.id));
+    candidates=candidates.slice(0,1);
+  }else if(request.artifactName){
     const title=directSourceTitleKey(request.artifactName);
     candidates=candidates.filter(source=>sourceTitles(source).some(candidate=>directSourceTitleKey(candidate)===title));
   }

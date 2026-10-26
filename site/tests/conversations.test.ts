@@ -50,6 +50,14 @@ test('legacy migration retains every old message, timestamp and owner and is ide
   assert.equal(thread?.messages.at(-1)?.createdAt, 105);
 });
 
+test('history search accepts long and multibyte literal tokens under D1 pattern limits',async t=>{
+ const {sqlite,chats}=fixture(t);
+ sqlite.function('like',{varargs:true},(pattern)=>{assert.ok(new TextEncoder().encode(String(pattern)).length<=50,'D1 LIKE pattern limit');return 0;});
+ const chat=await chats.create('owner'),terms=['identifier'+ 'x'.repeat(60),'日'.repeat(20)];
+ await chats.append('owner',chat.id,terms.join(' '),{summary:'Recorded'});
+ for(const term of terms){const result=await chats.search('owner',term);assert.equal(result.matches.length,1);assert.equal(result.matches[0].conversation.id,chat.id);}
+});
+
 test('conversation history and reply context never include another chat or owner', async t => {
   const { chats } = fixture(t);
   const a = await chats.create('owner'); const b = await chats.create('owner');

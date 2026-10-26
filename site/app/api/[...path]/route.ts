@@ -459,7 +459,7 @@ async function handle(request:Request){
   const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires','googleScopes','googleConnectionId'],github:['githubToken'],notion:['notionToken'],telegram:['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl']};
    if(!keys[b.provider])throw new HttpError(400,'Choose a connection.');
   if(b.provider==='telegram'){await disconnectBot(owner);return json({ok:true});}
-   for(const k of keys[b.provider])delete s[k];await saveSettings(owner,s);
+   for(const k of keys[b.provider])delete s[k];if(b.provider==='google')delete s.googleLive;await saveSettings(owner,s);
    if(b.provider!=='telegram')await invalidateProviderSources(owner,b.provider==='google'?['gmail','drive','calendar']:[b.provider],'Connection removed by owner.');
    return json({ok:true});
   }
@@ -555,7 +555,12 @@ async function handle(request:Request){
  }catch(error){
   if(error instanceof HttpError||error instanceof FormError||error instanceof BrowserFormError||error instanceof ActionError||error instanceof ActionProviderError||error instanceof MemoryProposalConflict)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
   if(error instanceof TypeError||error instanceof RangeError)return json({error:error.message},400);
-  console.error('Oron request failed',error instanceof Error?error.name:'unknown');return json({error:'Something went wrong. Please try again.'},500);
+  // Emit only allowlisted failure categories, never provider payloads, SQL
+  // bindings, credentials or arbitrary exception text from private requests.
+  const failure=error instanceof Error?error.message:'';
+  const diagnostic=/malformed JSON|JSON path error/i.test(failure)?'database_json':/no such (?:table|column)/i.test(failure)?'database_schema':/too many (?:SQL variables|arguments)|SQLITE_TOOBIG/i.test(failure)?'database_limit':/bind|parameter/i.test(failure)&&/D1_|SQLITE_/i.test(failure)?'database_binding':/D1_|SQLITE_/i.test(failure)?'database_other':'unknown';
+  const databaseReason=diagnostic.startsWith('database')?failure.match(/^(?:D1_|SQLITE_)[A-Z_]+:\s*([^:\n]{1,180})/)?.[1]?.replace(/(['"`]).*?\1/g,'[redacted]').replace(/https?:\/\/\S+|[A-Za-z0-9_/-]{32,}|\d{6,}/g,'[redacted]'):undefined;
+  console.error('Oron request failed',error instanceof Error?error.name:'unknown',diagnostic,...(databaseReason?[databaseReason]:[]));return json({error:'Something went wrong. Please try again.'},500);
  }
 }
 export const GET=handle;export const POST=handle;export const DELETE=handle;export const PATCH=handle;

@@ -250,6 +250,8 @@ export default function Settings({
     setCheckingIntegrations(true);
     try {
       setIntegrationHealth(await request("/api/integrations/check", { method: "POST", body: "{}" }));
+      const refreshed = await request<State>("/api/state");
+      onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
     } catch (e) {
       onError(e instanceof Error ? e.message : "Connections could not be checked.");
     } finally {

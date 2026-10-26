@@ -26,6 +26,36 @@ const reply={summary:'Fixture answer',sections:[],sources:[],followUp:null};
 const modelResponse=(value:unknown)=>Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],usage:{input_tokens:200,output_tokens:40}});
 const isActionClassifier=(body:Data)=>Array.isArray(body.tools)&&(body.tools as Data[]).some(tool=>tool.name==='classify_action_turn');
 const actionClassifierResponse=()=>Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'fixture-classifier',arguments:JSON.stringify({intent:'none',kind:null})}]});
+test('a Notion ambiguity follow-up reads only the exact authorized page and preserves the submitted URL',async t=>{
+ const {insert,sqlite}=fixture(t);environment.TOKEN_ENCRYPTION_KEY=btoa('0'.repeat(32));
+ const page='3feee538-94e2-81dc-a83b-d9c339ce9fbe',compact=page.replaceAll('-',''),url=`https://app.notion.com/p/${compact}`;
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({notionToken:await seal('notion-test-token','owner')}));
+ for(const [id,pageId] of [['selected',compact],['different','a'.repeat(32)]])insert(id,'source',{provider:'notion',pageId,title:'Verification notes',status:'ready',accessStatus:'available',revision:2,indexTruncated:true,partial:true,docSyncToken:id});
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ const notionRequests:URL[]=[];
+ globalThis.fetch=(async(input,init)=>{
+  const target=new URL(String(input));
+  if(target.hostname==='api.notion.com'){
+   notionRequests.push(target);assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer notion-test-token');
+   assert.ok(target.pathname.includes(page),'only the URL-selected page is fetched');
+   if(target.pathname.includes('/pages/'))return Response.json({id:page,object:'page',properties:{title:{type:'title',title:[{plain_text:'Verification notes'}]}},last_edited_time:'2026-10-26T10:00:00Z'});
+   return Response.json({results:[{object:'block',id:'paragraph',type:'paragraph',has_children:false,paragraph:{rich_text:[{plain_text:'The test note says verified.'}]}}],has_more:false});
+  }
+  assert.equal(target.hostname,'api.openai.com');const body=JSON.parse(String(init?.body));
+  if(isActionClassifier(body))return actionClassifierResponse();
+  if(body.text.format.name==='oron_direct_source_reply'){
+   const reference=JSON.parse(body.input[0].content);assert.equal(reference.sources[0].freshness,'retrieved live from Notion');assert.match(reference.sources[0].content,/test note says verified/);
+   return modelResponse({summary:'The test note says verified.',sections:[],sourceRefs:['S1'],followUp:null});
+  }
+  return modelResponse(reply);
+ }) as typeof fetch;
+ const initial=await ask('owner','From my Notion page Verification notes, what is the test note?',false,undefined,'current');
+ assert.match(initial.reply.summary,/couple Notion pages/);assert.equal(notionRequests.length,0);
+ const next=await ask('owner',url,false,undefined,'current');
+ assert.equal(notionRequests.length,2);assert.match(next.reply.summary,/test note says verified/);assert.equal(next.reply.sources[0].url,`https://www.notion.so/${compact}`);
+ const turns=sqlite.prepare("SELECT data FROM records WHERE kind='message'").all().map(row=>JSON.parse(String(row.data)));
+ assert.ok(turns.some(turn=>turn.role==='user'&&turn.content===url),'the displayed user turn remains the exact URL');
+});
 test('actual named Drive question reads a unique older live file beyond its saved import and binds its exact citation',async t=>{
  const {insert,sqlite}=fixture(t);environment.TOKEN_ENCRYPTION_KEY=btoa('0'.repeat(32));
  const access=await seal('fixture-drive-access','owner'),refresh=await seal('fixture-drive-refresh','owner');

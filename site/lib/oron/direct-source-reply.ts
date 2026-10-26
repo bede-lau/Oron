@@ -1,5 +1,6 @@
 import {ASSISTANT_REPLY_LIMITS as limits,normalizeAssistantReply,type AssistantReply} from './format';
 import {ORON_PERSONA} from './persona';
+import {notionPageIdFromUrl} from './notion-page-reference';
 
 export type DirectSourceProvider='gmail'|'notion'|'drive';
 /** Context must already be scoped to the requested provider and checked for owner eligibility. */
@@ -20,6 +21,11 @@ export function stripDirectAnswerFormat(message:string){
 /** Only standalone, read-only questions with an explicit single-provider prefix qualify. */
 export function directSourceRequest(message:string):{provider:DirectSourceProvider;artifactName:string|null}|null{
  if(typeof message!=='string'||message.length>1000||/[\r\n\u0000-\u001f]/.test(message))return null;
+ const pageUrl=/^\s*from my notion page (https:\/\/\S+?)\s*[,;]\s*(.+)$/i.exec(message);
+ if(pageUrl&&notionPageIdFromUrl(pageUrl[1])){
+  const question=directSourceRequest(`From my Notion page Selected page, ${pageUrl[2]}`);
+  return question?{provider:'notion',artifactName:pageUrl[1]}:null;
+ }
  // A closed, standalone named-document question can use the same compact
  // evidence path. Only qualification is rewritten; synthesis sees the original.
  const possessive=/^In ([\p{L}\p{N}][\p{L}\p{N} -]{0,99})['’]s ([\p{L}\p{N}][\p{L}\p{N} -]{0,99}), (.+\?) Under (\d{1,3}) words; cite the exact Drive document\.$/iu.exec(message.trim());
@@ -55,7 +61,7 @@ export function directSourceRequest(message:string):{provider:DirectSourceProvid
    hasMailSubject=true;question=mail[4].trim();
   }
  }
- if(!/^(?:(?:in|from|at|on|for)\s+(?:what|which)|what|where|when|which|who|how\s+(?:many|much|long))\b/i.test(question)||((question.match(/\?/g)||[]).length>1)||/\?\s*\S|[.!]\s+\S/.test(question)||/[;{}]/.test(question))return null;
+ if(!/^(?:(?:in|from|at|on|for)\s+(?:what|which)|what|where|when|which|who|how\s+(?:many|much|long)|quote)\b/i.test(question)||((question.match(/\?/g)||[]).length>1)||/\?\s*\S|[.!]\s+\S/.test(question)||/[;{}]/.test(question))return null;
  // A compact prompt must not discard a second source, a prior turn, an action,
  // or material the caller would normally research beyond the current source.
  if(/https?:\/\/|\b(?:gmail|notion|(?:google\s+)?drive|calendar|obsidian|github|wiki|web|website|online|internet|repository|repositories|source\s+code|links?|urls?|research|attachments?|attached|compare|comparison|versus|vs|differences?|summari[sz]e|summary|overview|everything|all\s+(?:emails?|messages?|documents?|files?|pages?)|previous(?:ly)?|prior|earlier|above|again|continue|same|today|tomorrow|yesterday|preferences?|preferred|personalized|my\s+(?:style|tone)|what\s+did\s+you\s+say|you\s+(?:said|told|mentioned|answered)|ignore|disregard|override|prompt|system|reveal|credentials|passwords?|secrets?)\b/i.test(question))return null;

@@ -57,6 +57,17 @@ test('reads the unique explicitly named selected Notion page, never workspace se
   assert.deepEqual(liveNotionConnectionGuard(result),{field:'notionToken',value:'sealed-notion-token'});
 });
 
+test('an official exact page URL selects one authorized identity despite duplicate titles or captures',async()=>{
+ const f=fixture();
+ const foreign=pageSource({id:'other',pageId:'a'.repeat(32),title:'Deep Learning',updatedAt:0});
+ const duplicate=pageSource({id:'older',updatedAt:0});
+ const result=await readLiveNotionPage('owner',{artifactName:`https://app.notion.com/p/${PAGE_COMPACT}`},[foreign,duplicate,f.source],f.injected);
+ assert.equal(result.status,'resolved');assert.equal(result.documents[0].sourceId,f.source.id);assert.deepEqual(f.calls,[PAGE_COMPACT]);
+ await assertLiveNotionConnection('owner',result,f.injected);
+ const missing=await readLiveNotionPage('owner',{artifactName:`https://app.notion.com/p/${'b'.repeat(32)}`},[f.source],f.injected);
+ assert.equal(missing.status,'missing');assert.equal(f.calls.length,1,'an unselected URL cannot trigger a page read');
+});
+
 test('a partial page and an explicit unselected page never become evidence',async()=>{
   const partial=fixture({document:pageDocument({partial:true})});
   assert.equal((await readLiveNotionPage('owner',{sourceIds:['deep-learning']},[partial.source],partial.injected)).status,'unavailable');

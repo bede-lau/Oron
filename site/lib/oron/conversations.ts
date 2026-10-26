@@ -297,18 +297,17 @@ export function conversationStore(database: D1Database) {
     await ensureLegacy(owner);
     const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0, 12);
     if (!terms.length) return { matches: [] };
-    const escape = (term: string) => term.replace(/[\\%_]/g, ch => "\\" + ch);
     const strict = options.selectedSourceIds !== undefined;
     const strictSearchClause = `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM records earlier WHERE earlier.owner=m.owner AND earlier.kind='message' AND (earlier.data ->> '$.conversationId')=(m.data ->> '$.conversationId') AND earlier.created_at<=m.created_at AND COALESCE(json_array_length(json_extract(earlier.data,'$.attachments')),0)>0)) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(json_array_length(json_extract(m.data,'$.attachments')),0)=0 AND COALESCE(json_array_length(json_extract(m.data,'$.attachmentIds')),0)=0 AND json_array_length(json_extract(m.data,'$.sourceIds'))>0 AND NOT EXISTS
         (SELECT 1 FROM json_each(m.data,'$.sourceIds') ref WHERE ref.value NOT IN (SELECT value FROM json_each(?)))`;
     const rows = (await database.prepare(`SELECT m.* FROM records m
       WHERE m.owner=? AND m.kind='message'
       AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=m.data ->> '$.conversationId')
-      AND (${terms.map(() => "lower(json_extract(m.data,'$.content')) LIKE ? ESCAPE '\\'").join(" OR ")})
+      AND (${terms.map(() => "instr(lower(json_extract(m.data,'$.content')),?)>0").join(" OR ")})
       ${options.excludeConversationId ? "AND m.data ->> '$.conversationId'<>?" : ""}
       ${strict ? strictSearchClause : ""}
       ORDER BY created_at DESC,id DESC LIMIT 200`)
-      .bind(owner, ...terms.map(term => "%" + escape(term) + "%"), ...(options.excludeConversationId ? [options.excludeConversationId] : []), ...(strict ? [JSON.stringify(options.selectedSourceIds)] : []))
+      .bind(owner, ...terms, ...(options.excludeConversationId ? [options.excludeConversationId] : []), ...(strict ? [JSON.stringify(options.selectedSourceIds)] : []))
       .all<Row>()).results || [];
     const ranked = rows.map(row => {
       const message = decode<Message>(row);
