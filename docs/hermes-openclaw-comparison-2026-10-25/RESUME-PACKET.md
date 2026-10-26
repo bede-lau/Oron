@@ -1,4 +1,4 @@
-# Resume packet: stop guard checkpoint (8% remaining), 2026-10-25
+# Resume packet: stop guard checkpoint (8% remaining), 2026-10-25 [superseded: see "Released" at the end; the stop guard was revoked and the work was completed and published as v130]
 
 Written when the owner's stop guard fired. This is a checkpoint, not a release claim: nothing is claimed green or deployed beyond the exact observations below.
 
@@ -41,3 +41,9 @@ The owner revoked the 8% stop guard and the remaining work was completed in the 
 - Checks at d212558: backend 1511/1511, evaluations 35/35, bridges 45/45, SSR 2/2, tsc 0, lint 0 errors / 27 warnings, scheduler-service 4/4, build 0.
 - Artifacts: oron-site-source-d212558d.tar.gz, oron-deployment-d212558d.tar.gz (official Sites helper), source-manifest-c4786e46.txt, SHA256SUMS.txt (hashes in BATCH-LEDGER.md).
 - Still owner-side only: Site publication through the native Sites connector (Cloud has no Sites credentials). Still fixture-only: Telegram delivery, calendar/MCP production servers.
+
+
+## Released 2026-10-26 (final status, supersedes everything above)
+- Oron private Site v130 published by the owner through the native Sites connector: deployment appgdep_6adf9fa6617881919d8fafeb76163184 at 2026-10-26T18:45:33.734408Z, version appgver_17f287f016948191a8d49c2ea6dcfd07, Sites source bb0428d91d67ba323f23e6b8ba1f4a08fbab1dc9 = site tree c4786e46e969dc59f71ed1db3acb2d1d82537a7b from code d212558d477c216117def36ee822390999bd9589; branch tip at release bd2e41697f7335eb9a328fb3e3c55741d71dd836.
+- Nothing is left to resume for this plan. Follow-ups are owner setup choices, not open work: deploy scheduler-service and set SCHEDULER_SECRET to enable background ticks; connect a production HTTPS MCP server and review its read-only tools in Settings; opt in to failover/TTS/providers as wanted.
+- Rollback remains: republish v129 (d7fc32bb), reset outer main to 926bdb16, unset SCHEDULER_SECRET.

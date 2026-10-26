@@ -62,7 +62,7 @@ Logs under the session's `/home/ubuntu/oron-evidence/final/`, hashes in `sha256.
 
 Review finding fixed during the final pass: `mcp.remote.read` was registered as a read with `approval:'owner_review'`, which broke the registry invariant that reads carry no approval class (`integration-lanes-activation`). Owner review binds the MCP connection and tool subset in Settings, so the per-call operation is now `approval:'none'` (commit 2072edf).
 
-## Release handoff (Cloud cannot publish the Site)
+## Release handoff (Cloud cannot publish the Site) [superseded: published as v130, see "Production release 2026-10-26"]
 
 - Branch `codex/oron-hermes-openclaw-20261025`, pushed to GitHub `bede-lau/Oron`. Tested source = branch tip; `site/` tree hash at that tip: `83d7af512d4071451b92e0ffc61412c5ae257622`.
 - Archive of `HEAD:site` (exact tested app source): `oron-site-2072edfd447e.tar.gz`, sha256 `9b2f29f4b93ff4895d7948fa80918ec604a6cb531b14d851335b0ddb52953143` (kept in the session evidence folder; reproducible with `git archive --format=tar.gz --prefix=oron-site/ HEAD:site`).
@@ -71,7 +71,7 @@ Review finding fixed during the final pass: `mcp.remote.read` was registered as 
 - Rollback: republish Site source commit `d7fc32bb...` (v129) and reset the outer repo to `926bdb1657f9975c91d06ab1bb2319ed03b66abf`.
 - New optional environment settings (all off by default, nothing required for the existing behaviour): `OPENAI_TRANSCRIBE_MODEL`, `GENERATION_FALLBACK_API_KEY`, `GENERATION_FALLBACK_BASE_URL`, `GENERATION_FALLBACK_MODEL`, `GENERATION_FALLBACK_USD_PER_MILLION_OUTPUT`. Owner opt-ins live in Settings data: `skillImprovementEnabled`, `generationFailover.enabled` + `fallbackDataRoutes`.
 
-## Stop guard checkpoint (8% remaining)
+## Stop guard checkpoint (8% remaining) [superseded: guard revoked 2026-10-26, work completed and released as v130]
 
 Owner stop rule applied on 2026-10-25 after the final regression above. All run-owned test/build/browser processes were stopped. Resume from `RESUME-PACKET.md`. Nothing here claims a deployment; the last observed check results are recorded as observations to re-verify on resume.
 
@@ -116,3 +116,12 @@ Browser QA round 3 (testing agent): Specialists card profiles and read-only word
 Release artifacts (built from this exact tree, official Sites 1.1.2 helper package-site.mjs, 1250 entries incl. dist/client, dist/server, dist/.openai/hosting.json, dist/.openai/drizzle): oron-site-source-d212558d.tar.gz (prefix site/) sha256 a21b0de61b45aae1c9639560191a6fffa9a958e9db212bca6cfa762f32286862; oron-deployment-d212558d.tar.gz sha256 39773e4c094dbaede36102e015036adcc634cef7c889da97c64689bafa571fef; source-manifest-c4786e46.txt (git ls-tree -r HEAD:site) sha256 d395a05d4067f0910cfd0a131b8e0f4c780cb45db22da5365fc9940d6910f5ef. The ledger commit that follows changes docs only; the site tree stays c4786e46.
 
 Release notes: new opt-in settings SCHEDULER_SECRET (Site) and ENABLED/ORON_SITE_URL/ORON_SCHEDULER_SECRET/ORON_TICK_INTERVAL_MS/ORON_STATE_FILE (scheduler service); nothing is enabled by default, no Telegram message or external account write was added. New record kinds are additive rows (event, notice, specialist-task, specialist-child, mcp-connection) with no schema migration beyond the existing drizzle output. Rollback: republish the v129 build (Site source d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c) and reset the outer repo to 926bdb1657f9975c91d06ab1bb2319ed03b66abf; unset SCHEDULER_SECRET to disable the ingress. Nothing was published from Cloud; the owning chat publishes oron-deployment-d212558d.tar.gz through the native Sites connector.
+
+## Production release 2026-10-26 (owner-published through the native Sites connector)
+
+- Oron private Site v130 at https://oron-assistant-260929.bedelau59.chatgpt.site, project appgprj_6abb1e9652448191a536aaedd345ff00, saved version appgver_17f287f016948191a8d49c2ea6dcfd07, deployment appgdep_6adf9fa6617881919d8fafeb76163184 succeeded at 2026-10-26T18:45:33.734408Z. Reported by the owner from the native publisher; Cloud did not and cannot publish.
+- Published input: the unchanged deployment archive oron-deployment-d212558d.tar.gz, sha256 39773e4c094dbaede36102e015036adcc634cef7c889da97c64689bafa571fef (the server stores a normalized uncompressed tar, so its content hash legitimately differs from the gzip file hash).
+- Source identity: Sites source SHA bb0428d91d67ba323f23e6b8ba1f4a08fbab1dc9 carries the exact tested site tree c4786e46e969dc59f71ed1db3acb2d1d82537a7b from code commit d212558d477c216117def36ee822390999bd9589; GitHub branch tip at release bd2e41697f7335eb9a328fb3e3c55741d71dd836 (docs only after d212558). The owner's Desktop outer checkout is on the branch at bd2e416 and the nested source checkout at bb0428d, both clean with the same app tree; pre-release local AGENTS/planning copies are kept in a named stash.
+- Owner-private access confirmed preserved (sole owner, no external visitors). Owner read-only live check: Chat and Settings load; Automation, Scheduled jobs, Skills, Specialists, Remote MCP tools, Provider failover, Voice notes and Background health headings present; zero visible role=alert; no test messages, settings saves or external mutations performed.
+- Previous live version v129 (Site source d7fc32bbcd635eb7cbbe6b31e7f83ace76f7e98c) remains the rollback target; outer baseline 926bdb1657f9975c91d06ab1bb2319ed03b66abf. PR #1 is still open and unmerged by instruction.
+- Remaining limitations after release (unchanged from the functional-gap round, all opt-in and off by default): scheduler service not deployed and SCHEDULER_SECRET unset (ingress returns 403 until the owner sets both); no production HTTPS MCP server connected (transport proven over an owned HTTP fixture only); no calendar or Telegram delivery exercised live in this round; generation failover, TTS and additional providers remain separately opt-in; native/device/shell/VM/Canvas/ACP/new-channel scope stays deferred.
