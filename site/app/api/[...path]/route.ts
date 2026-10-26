@@ -27,6 +27,8 @@ import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/servic
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {specialistProfilesData} from '@/lib/oron/specialists';
+import {failoverSettings,configuredProviders,providerCooldown,recentReceipts} from '@/lib/oron/generation-failover';
+import {listVoiceTranscripts} from '@/lib/oron/voice-input';
 import {inspectRemoteServer,createConnection,listConnections,getConnection,approveConnection,refreshConnection,revokeConnection,callRemoteTool} from '@/lib/oron/mcp-remote';
 import {inspectPackage,importPackage,exportPackage,diffPackage,setSkillEnabled} from '@/lib/oron/skill-packages';
 import {recordSkillTrace,listTraces,proposeImprovement,verifyProposalBinding,rejectProposal,archiveProposal,restoreProposal} from '@/lib/oron/skill-improvement';
@@ -291,6 +293,8 @@ async function handle(request:Request){
    return json({error:new TurnUncertainError().message,status:'unknown'},409);
   }
   if(path[0]==='specialists'&&method==='GET'&&!path[1])return json({profiles:specialistProfilesData()});
+  if(path[0]==='failover'&&method==='GET'&&!path[1]){const prefs=await failoverSettings(owner);return json({settings:prefs,providers:configuredProviders({...prefs,enabled:true}).map(p=>({id:p.id,model:p.model||'(configured default)',dataRoutes:p.dataRoutes,active:p.id==='openai'||prefs.enabled,host:new URL(p.baseUrl).hostname})),cooldowns:await Promise.all(configuredProviders({...prefs,enabled:true}).map(async p=>({provider:p.id,until:await providerCooldown(owner,p.id)}))),receipts:await recentReceipts(owner,20)});}
+  if(path[0]==='voice-transcripts'&&method==='GET'&&!path[1])return json({transcripts:await listVoiceTranscripts(owner)});
   if(path[0]==='mcp-connections'){
    if(method==='GET'&&!path[1])return json({connections:await listConnections(owner)});
    if(method==='POST'&&path[1]==='inspect'&&!path[2])return json(await inspectRemoteServer(await jsonBody(request)));
@@ -446,6 +450,14 @@ async function handle(request:Request){
    for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');s[k]=await seal(b[k],owner);}
    if(typeof b.googleClientId==='string'&&b.googleClientId)s.googleClientId=b.googleClientId.slice(0,300);
    if(b.briefTime!==undefined){if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(b.briefTime))throw new HttpError(400,'Choose a valid time.');s.briefTime=b.briefTime;}
+   if(b.skillImprovementEnabled!==undefined){if(typeof b.skillImprovementEnabled!=='boolean')throw new HttpError(400,'Choose whether skill improvement proposals are on.');s.skillImprovementEnabled=b.skillImprovementEnabled;}
+   if(b.generationFailover!==undefined){
+    const f=b.generationFailover;
+    if(!f||typeof f!=='object'||typeof f.enabled!=='boolean')throw new HttpError(400,'Choose whether provider failover is on.');
+    const routes=Array.isArray(f.fallbackDataRoutes)?[...new Set((f.fallbackDataRoutes as unknown[]).filter((r):r is 'public'|'private'=>r==='public'||r==='private'))]:['public'];
+    if(!routes.length)throw new HttpError(400,'Allow at least the public route for the fallback provider.');
+    s.generationFailover={enabled:f.enabled,fallbackDataRoutes:routes};
+   }
    await saveSettings(owner,s);if(b.telegramToken)await saveBot(owner,b.telegramToken);return json({ok:true});
   }
   if(path[0]==='telegram'&&method==='POST'){

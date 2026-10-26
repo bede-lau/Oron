@@ -71,3 +71,9 @@ export async function purgeExpiredTranscripts(owner:string,now=Date.now()){
  const result=await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${VOICE_TRANSCRIPT_KIND}' AND json_extract(data,'$.expiresAt')<=?`).bind(owner,now).run();
  return result.meta.changes;
 }
+
+/** Owner-visible recent voice notes: status, text and linkage only; expired ones are omitted. */
+export async function listVoiceTranscripts(owner:string,now=Date.now(),limit=20){
+ const rows=(await db().prepare(`SELECT id,data,created_at FROM records WHERE owner=? AND kind='${VOICE_TRANSCRIPT_KIND}' AND json_extract(data,'$.expiresAt')>? ORDER BY created_at DESC LIMIT ?`).bind(owner,now,Math.min(limit,50)).all<{id:string;data:string;created_at:number}>()).results||[];
+ return rows.map(row=>{const data=JSON.parse(row.data) as Omit<VoiceTranscript,'id'|'createdAt'|'updatedAt'>;return {id:row.id,status:data.status,text:data.text,confidence:data.confidence,reason:data.reason??null,caption:data.caption,durationSec:data.source.durationSec,messageId:data.source.messageId,receivedAt:row.created_at,expiresAt:data.expiresAt};});
+}

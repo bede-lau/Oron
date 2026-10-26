@@ -234,7 +234,9 @@ export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=
 
 export async function jobsSummary(owner:string,now=Date.now()){
  const jobs=await listJobs(owner);
- const uncertain=(await db().prepare(`SELECT COUNT(*) AS n FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND json_extract(data,'$.status')='uncertain'`).bind(owner).first<{n:number}>())?.n??0;
+ const uncertainRows=(await db().prepare(`SELECT id,data FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND json_extract(data,'$.status')='uncertain' ORDER BY created_at DESC LIMIT 20`).bind(owner).all<{id:string;data:string}>()).results||[];
+ const uncertainList=uncertainRows.map(row=>{const run=JSON.parse(row.data) as JobRunBody;return {runId:row.id,jobId:run.jobId,scheduledFor:run.scheduledFor};});
+ const uncertain=uncertainList.length;
  const lastTick=await keyGet('last-service-tick:'+owner);
- return {active:jobs.filter(j=>j.status==='active').length,paused:jobs.filter(j=>j.status==='paused').length,overdue:jobs.filter(j=>j.status==='active'&&j.nextRunAt!==null&&j.nextRunAt<now-JOB_LIMITS.missedGraceMs).length,uncertainRuns:Number(uncertain),lastTick,nextRunAt:jobs.find(j=>j.status==='active'&&j.nextRunAt!==null)?.nextRunAt??null};
+ return {active:jobs.filter(j=>j.status==='active').length,paused:jobs.filter(j=>j.status==='paused').length,overdue:jobs.filter(j=>j.status==='active'&&j.nextRunAt!==null&&j.nextRunAt<now-JOB_LIMITS.missedGraceMs).length,uncertainRuns:Number(uncertain),uncertain:uncertainList,lastTick,nextRunAt:jobs.find(j=>j.status==='active'&&j.nextRunAt!==null)?.nextRunAt??null};
 }
