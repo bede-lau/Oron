@@ -7,7 +7,7 @@ import type {Data} from '../lib/oron/store';
 const environment:Data={OPENAI_API_KEY:'primary-key',MODEL_FIRST_ROUTER:'false',SITE_OWNER_PRIVATE:'true',GENERATION_FALLBACK_API_KEY:'fallback-key',GENERATION_FALLBACK_BASE_URL:'https://fallback.fixture.test/v1',GENERATION_FALLBACK_MODEL:'fixture-model',GENERATION_FALLBACK_USD_PER_MILLION_OUTPUT:'10'};(globalThis as unknown as Data).__oronFailoverEnv=environment;
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-failover:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-failover:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-failover:env')return {format:'module',source:'export const env=globalThis.__oronFailoverEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-failover:identity')return {format:'module',source:'export const getChatGPTUser=async()=>({userId:"owner"});',shortCircuit:true};return next(url,context);}});
 
-const {generateWithFailover,classifyFailure,configuredProviders,failoverSettings,providerCooldown,recentReceipts,GenerationFailoverError,FAILOVER_LIMITS}=await import('../lib/oron/generation-failover.ts');
+const {generateWithFailover,classifyFailure,configuredProviders,failoverSettings,providerCooldown,recentReceipts,GenerationFailoverError,FAILOVER_LIMITS,probeFailover}=await import('../lib/oron/generation-failover.ts');
 const {ask}=await import('../lib/oron/agent.ts');
 const {saveSettings}=await import('../lib/oron/store.ts');
 
@@ -46,7 +46,7 @@ test('a transient primary failure fails over once, leaves receipts, sets cooldow
  const primaryDown=stubFetch({'https://api.openai.com/v1/responses':()=>new Response('busy',{status:503}),'https://fallback.fixture.test/v1/responses':()=>Response.json(modelJson('from fallback'))},calls);
  const result=await generateWithFailover({...base,dataRoute:'public',fetchImpl:primaryDown});
  assert.equal(result.failedOver,true);assert.equal(result.provider.id,'fallback');assert.equal(result.model,'fixture-model');
- assert.deepEqual(calls.map(c=>[c.model,c.auth,c.idem]),[['gpt-primary','Bearer primary-key','turn-1'],['fixture-model','Bearer fallback-key','turn-1']]);
+ assert.deepEqual(calls.map(c=>[c.model,c.auth,c.idem]),[['gpt-primary','Bearer primary-key','turn-1:openai'],['fixture-model','Bearer fallback-key','turn-1:fallback']]);
  assert.deepEqual(result.receipts.map(r=>[r.provider,r.status,r.failure??null]),[['openai','failed','server_error'],['fallback','ok',null]]);
  assert.ok(await providerCooldown('owner','openai'),'primary is cooling down');
  const receipts=await recentReceipts('owner');
@@ -100,4 +100,40 @@ test('with failover disabled the chat path is unchanged; enabled, a private turn
  assert.equal(result.reply.summary,'fallback answer');
  assert.match(result.route.reason,/failover_fallback/);
  assert.ok(calls.some(c=>c.url.startsWith('https://fallback.fixture.test/')));
+});
+
+
+test('a slow primary reserves a real timeout window for the backup and revocation stops a queued backup',async t=>{
+ const {sqlite}=fixture(t);await saveSettings('owner',{generationFailover:{enabled:true,fallbackDataRoutes:['public']}});
+ const began=Date.now();let attempts=0;
+ const result=await generateWithFailover({...base,deadlineMs:6500,dataRoute:'public',fetchImpl:(async(_url,init)=>{attempts++;if(attempts===1)return await new Promise<Response>((_,reject)=>init?.signal?.addEventListener('abort',()=>reject(init.signal?.reason),{once:true}));return Response.json(modelJson('backup'));}) as typeof fetch});
+ assert.equal(result.failedOver,true);assert.equal(result.receipts[0].failure,'timeout');assert.equal(attempts,2);assert.ok(Date.now()-began<6500,'the backup still has time');
+ sqlite.prepare("DELETE FROM keys WHERE key LIKE 'provider-cooldown:%'").run();attempts=0;
+ await assert.rejects(generateWithFailover({...base,dataRoute:'public',fetchImpl:(async()=>{attempts++;await saveSettings('owner',{generationFailover:{enabled:false,fallbackDataRoutes:['public']}});return new Response('busy',{status:503});}) as typeof fetch}));
+ assert.equal(attempts,1,'permission is rechecked before dispatching a backup');
+});
+
+test('response buffers are bounded and error responses remain readable',async t=>{
+ fixture(t);await saveSettings('owner',{generationFailover:{enabled:false,fallbackDataRoutes:['public']}});
+ const result=await generateWithFailover({...base,dataRoute:'public',fetchImpl:(async()=>Response.json({error:{code:'auth'}},{status:401})) as typeof fetch});
+ assert.equal(((await result.response.json()) as Data).error.code,'auth');
+ await assert.rejects(generateWithFailover({...base,dataRoute:'public',fetchImpl:(async()=>new Response('x'.repeat(2_000_001))) as typeof fetch}),GenerationFailoverError);
+});
+
+
+test('primary key reuse is confined to the exact OpenAI endpoint',()=>{
+ const baseEnv={...environment,GENERATION_FALLBACK_API_KEY:'',GENERATION_FALLBACK_USE_PRIMARY_KEY:'true',GENERATION_FALLBACK_BASE_URL:'https://api.openai.com/v1'};
+ const prefs={enabled:true,fallbackDataRoutes:['public'] as const};
+ assert.equal(configuredProviders({...prefs,fallbackDataRoutes:['public']},baseEnv as never)[1]?.apiKey,'primary-key');
+ for(const url of ['https://other.example/v1','https://api.openai.com/v1/other','https://user@api.openai.com/v1','https://api.openai.com/v1?copy=1'])assert.equal(configuredProviders({...prefs,fallbackDataRoutes:['public']},{...baseEnv,GENERATION_FALLBACK_BASE_URL:url} as never).length,1);
+});
+
+test('fixed synthetic probes exercise fallback without changing normal cooldowns',async t=>{
+ const {sqlite}=fixture(t);await saveSettings('owner',{generationFailover:{enabled:true,fallbackDataRoutes:['public']}});
+ globalThis.fetch=(async(url,init)=>{assert.equal(String(url),'https://fallback.fixture.test/v1/responses');const payload=JSON.parse(String(init?.body));assert.equal(payload.store,false);assert.equal(payload.max_output_tokens,128);return Response.json({output:[{type:'message',content:[{type:'output_text',text:'ORON_FAILOVER_CHECK'}]}]});}) as typeof fetch;
+ const result=await probeFailover('owner','server_error');assert.equal(result.ok,true);assert.equal(result.failedOver,true);assert.equal(result.receipts[0].httpStatus,503);assert.equal(await providerCooldown('owner','openai'),null);
+ await assert.rejects(probeFailover('owner','server_error'),/Wait a few seconds/);
+ sqlite.prepare("DELETE FROM keys WHERE key='failover-probe:owner'").run();
+ const auth=await probeFailover('owner','auth');assert.equal(auth.ok,true);assert.equal(auth.failedOver,false);assert.equal(auth.status,401);
+ await assert.rejects(probeFailover('owner','arbitrary'),/Choose a supported failover check/);
 });
