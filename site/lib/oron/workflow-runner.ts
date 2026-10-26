@@ -27,6 +27,8 @@ export type WorkflowAdapters = {
   /** Bounded typed research child for this run/step: public query only, fenced to the parent lease. */
   researchSubtask: (query: string, context: { run: WorkflowRun; stepId: string }, signal?: AbortSignal) => Promise<ReadResult>;
   linksRead: (seeds: EvidenceDoc[], signal?: AbortSignal) => Promise<ReadResult>;
+  /** Reviewed remote MCP tool by exact connection and tool name; the adapter refuses anything outside the approved set. */
+  mcpTool: (input: { connection: string; tool: string; arguments?: string }, context: { run: WorkflowRun; stepId: string }, signal?: AbortSignal) => Promise<ReadResult>;
   /** Structured, toolless model call returning parsed JSON (throws on timeout/invalid). */
   model: (request: ModelRequest) => Promise<unknown>;
   /** Draft one exact action under the run's current lineage and live workflow fence. */
@@ -195,6 +197,7 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
       case 'drive.lookup': return read(await bounded(signal => adapters.driveLookup(input.text('name') || '', signal)), 'Drive');
       case 'sources.search': return read(await bounded(signal => adapters.sourcesSearch(input.text('query') || '', signal)), 'Saved sources');
       case 'web.research': return read(await bounded(signal => adapters.webResearch(input.text('query') || '', signal)), 'Web research');
+      case 'mcp.tool': return read(await bounded(signal => adapters.mcpTool({ connection: input.text('connection') || '', tool: input.text('tool') || '', arguments: input.text('arguments') }, { run, stepId: step.id }, signal)), 'MCP tool');
       case 'research.subtask': return read(await bounded(signal => adapters.researchSubtask(input.text('query') || '', { run, stepId: step.id }, signal)), 'Research subtask');
       case 'links.read': return read(await bounded(signal => adapters.linksRead(input.docs('evidence'), signal)), 'Linked pages');
       case 'evidence.synthesize': {

@@ -1,4 +1,4 @@
-import {db,get,list,put,seal,unseal,type Data,type RecordItem} from './store';
+import {db,get,list,put,seal,unseal,runtime,type Data,type RecordItem} from './store';
 import {HttpError} from './auth';
 import {assertOperation} from './integration-operations';
 import {canonicalJson,sha256Hex} from './workflow-contracts';
@@ -30,8 +30,12 @@ export function isPrivateHost(hostname:string){
 function validateUrl(value:unknown){
  let url:URL;
  try{url=new URL(String(value));}catch{throw new McpRemoteError(400,'Enter the server URL.');}
- if(url.protocol!=='https:'||url.username||url.password)throw new McpRemoteError(400,'Remote MCP servers must use https without embedded credentials.');
- if(isPrivateHost(url.hostname))throw new McpRemoteError(400,'Private or loopback addresses are not allowed.');
+ // Owned loopback fixture over plain HTTP, only when the test runtime sets the flag explicitly; production never sets it.
+ const localFixture=runtime().ORON_MCP_ALLOW_LOCAL_FIXTURE==='true'&&url.protocol==='http:'&&(url.hostname==='127.0.0.1'||url.hostname==='localhost');
+ if(!localFixture){
+  if(url.protocol!=='https:'||url.username||url.password)throw new McpRemoteError(400,'Remote MCP servers must use https without embedded credentials.');
+  if(isPrivateHost(url.hostname))throw new McpRemoteError(400,'Private or loopback addresses are not allowed.');
+ }
  url.hash='';
  return url.toString();
 }
@@ -57,7 +61,9 @@ function normalizeTools(raw:unknown[]):McpTool[]{
   const tool=item&&typeof item==='object'?item as Data:null;
   if(!tool||typeof tool.name!=='string'||!/^[A-Za-z0-9_.-]{1,64}$/.test(tool.name)||seen.has(tool.name))continue;
   seen.add(tool.name);
+  if(tool.inputSchema!==undefined&&(!tool.inputSchema||typeof tool.inputSchema!=='object'||Array.isArray(tool.inputSchema)))throw new McpRemoteError(502,`The MCP server offered tool "${tool.name}" with a malformed schema; Oron will not review it.`);
   const schema=tool.inputSchema&&typeof tool.inputSchema==='object'?tool.inputSchema as Data:{type:'object'};
+  if(schema.properties!==undefined&&(!schema.properties||typeof schema.properties!=='object'||Array.isArray(schema.properties)))throw new McpRemoteError(502,`The MCP server offered tool "${tool.name}" with a malformed schema; Oron will not review it.`);
   tools.push({name:tool.name,description:typeof tool.description==='string'?tool.description.slice(0,400):'',inputSchema:schema});
   if(tools.length>=MCP_LIMITS.maxTools)break;
  }
@@ -159,6 +165,7 @@ function validateArguments(tool:McpTool,args:unknown){
  const required=Array.isArray(schema.required)?schema.required.filter((k):k is string=>typeof k==='string'):[];
  for(const key of required)if(!(key in (value as Data)))throw new McpRemoteError(400,`Argument "${key}" is required.`);
  if(schema.additionalProperties===false||Object.keys(properties).length)for(const key of Object.keys(value as Data))if(!(key in properties)&&schema.additionalProperties!==true)throw new McpRemoteError(400,`Argument "${key}" is not accepted by this tool.`);
+ for(const [key,raw] of Object.entries(value as Data)){const spec=properties[key]&&typeof properties[key]==='object'?properties[key] as Data:null;const expected=spec&&typeof spec.type==='string'?spec.type:null;if(!expected)continue;const actual=raw===null?'null':Array.isArray(raw)?'array':typeof raw;const ok=expected==='integer'?typeof raw==='number'&&Number.isInteger(raw):expected==='number'?typeof raw==='number':expected===actual;if(!ok)throw new McpRemoteError(400,`Argument "${key}" must be ${expected==='integer'||expected==='object'||expected==='array'?'an':'a'} ${expected}.`);if(expected==='string'&&spec&&typeof spec.maxLength==='number'&&String(raw).length>spec.maxLength)throw new McpRemoteError(400,`Argument "${key}" is too long.`);}
  return value as Data;
 }
 
