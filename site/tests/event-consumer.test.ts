@@ -7,7 +7,7 @@ const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-consumer:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-consumer:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-consumer:env')return {format:'module',source:'export const env=globalThis.__oronConsumerEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-consumer:identity')return {format:'module',source:'export const getChatGPTUser=async()=>globalThis.__oronHealthUser;',shortCircuit:true};return next(url,context);}});
 
 const {recordEvent,readEvent,EVENT_LIMITS}=await import('../lib/oron/events.ts');
-const {consumeEvents,listNotices,dismissNotice,SELECTED_HANDLERS,isSelectedEvent,recordNotice}=await import('../lib/oron/event-consumer.ts');
+const {consumeEvents,listNotices,dismissNotice,isSelectedEvent,recordNotice}=await import('../lib/oron/event-consumer.ts');
 const {healthView}=await import('../lib/oron/health.ts');
 const {serviceTick}=await import('../lib/oron/service.ts');
 const {saveSettings}=await import('../lib/oron/store.ts');

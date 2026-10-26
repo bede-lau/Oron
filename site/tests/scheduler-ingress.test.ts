@@ -15,7 +15,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  environment.DB={prepare,batch:async(statements:TestStatement[])=>{const results=[];for(const stmt of statements)results.push(await stmt.run());return results;}};
  const insert=(id:string,kind:string,data:unknown,at=1)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner',kind,JSON.stringify(data),at,at);
  return {sqlite,insert};
-}const {GET:ROUTE_GET,POST:ROUTE_POST}=await import('../app/api/[...path]/route.ts');
+}const {POST:ROUTE_POST}=await import('../app/api/[...path]/route.ts');
 const {verifySchedulerRequest,signSchedulerRequest,withTickLock,SCHEDULER_LIMITS}=await import('../lib/oron/scheduler-ingress.ts');
 const service=await import('../../scheduler-service/index.mjs');
 const SECRET='s'.repeat(40);
