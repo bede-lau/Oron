@@ -83,3 +83,13 @@ test('two truly concurrent ticks collapse to one and a replayed nonce is refused
  const outcomes=await Promise.all([0,1,2].map(()=>verifySchedulerRequest(headers,undefined,now).then(()=>'ok',e=>`refused:${(e as {status?:number}).status}`)));
  assert.deepEqual(outcomes.sort(),['ok','refused:401','refused:401']);
 });
+
+
+test('an expired holder cannot release the replacement tick lease',async t=>{
+ fixture(t);let releaseOld!:()=>void,releaseNew!:()=>void;
+ const old=withTickLock(1000,async()=>await new Promise<void>(resolve=>{releaseOld=resolve;}));await new Promise(r=>setTimeout(r,5));
+ const replacement=withTickLock(1000+SCHEDULER_LIMITS.lockMs+1,async()=>await new Promise<void>(resolve=>{releaseNew=resolve;}));await new Promise(r=>setTimeout(r,5));
+ releaseOld();await old;
+ assert.deepEqual(await withTickLock(1000+SCHEDULER_LIMITS.lockMs+2,async()=>{}),{duplicate:true});
+ releaseNew();await replacement;
+});

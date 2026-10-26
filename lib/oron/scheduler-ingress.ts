@@ -1,4 +1,4 @@
-import {db,keySet,runtime} from './store';
+import {db,runtime} from './store';
 import {HttpError} from './auth';
 
 /**
@@ -52,8 +52,9 @@ async function pruneNonces(now:number){
 
 /** Collapse overlapping ticks: acquisition is one conditional upsert, so of two truly concurrent callers exactly one sees changes===1; the other gets a duplicate marker and does no work. */
 export async function withTickLock<T>(now:number,work:()=>Promise<T>):Promise<{duplicate:true}|{duplicate:false;result:T}>{
- const acquired=await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE CAST(keys.value AS INTEGER)=0 OR ?-CAST(keys.value AS INTEGER)>=?").bind(LOCK_KEY,String(now),now,now,SCHEDULER_LIMITS.lockMs).run();
+ const lease=String(now)+':'+crypto.randomUUID();
+ const acquired=await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE CAST(keys.value AS INTEGER)=0 OR ?-CAST(keys.value AS INTEGER)>=?").bind(LOCK_KEY,lease,now,now,SCHEDULER_LIMITS.lockMs).run();
  if(!acquired.meta.changes)return {duplicate:true};
  try{return {duplicate:false,result:await work()};}
- finally{await keySet(LOCK_KEY,'0');}
+ finally{await db().prepare("UPDATE keys SET value='0',updated_at=? WHERE key=? AND value=?").bind(Date.now(),LOCK_KEY,lease).run();}
 }

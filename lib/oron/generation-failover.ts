@@ -71,7 +71,7 @@ export async function generateWithFailover(input:GenerateInput):Promise<Generate
  const providers=configuredProviders(prefs);
  if(!providers.length)throw new GenerationFailoverError(503,'No generation provider is configured.',[]);
  const receipts:ProviderReceipt[]=[];let spentUsd=0;
- const record=async(receipt:ProviderReceipt)=>{receipts.push(receipt);try{await put(input.owner,RECEIPT_KIND,{...receipt,idempotencyKey:input.idempotencyKey,at:clock()});await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${RECEIPT_KIND}' AND id NOT IN (SELECT id FROM records WHERE owner=? AND kind='${RECEIPT_KIND}' ORDER BY created_at DESC,rowid DESC LIMIT ${FAILOVER_LIMITS.maxReceipts})`).bind(input.owner,input.owner).run();}catch{/* receipts never block an answer */}};
+ const record=async(receipt:ProviderReceipt)=>{receipts.push(receipt);try{await put(input.owner,RECEIPT_KIND,{...receipt,...(input.diagnostic?{diagnostic:true}:{}),idempotencyKey:input.idempotencyKey,at:clock()});await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${RECEIPT_KIND}' AND id NOT IN (SELECT id FROM records WHERE owner=? AND kind='${RECEIPT_KIND}' ORDER BY created_at DESC,rowid DESC LIMIT ${FAILOVER_LIMITS.maxReceipts})`).bind(input.owner,input.owner).run();}catch{/* receipts never block an answer */}};
  for(const [index,provider] of providers.entries()){
   if(receipts.filter(r=>r.status!=='skipped').length>=FAILOVER_LIMITS.maxAttempts)break;
   if(!provider.dataRoutes.includes(input.dataRoute)){await record({provider:provider.id,model:provider.model||String(input.body.model),attempt:index+1,status:'skipped',durationMs:0,dataRoute:input.dataRoute,reason:'data_route_not_allowed'});continue;}
@@ -96,7 +96,7 @@ export async function generateWithFailover(input:GenerateInput):Promise<Generate
   catch(error){response=null;failure=classifyFailure({error});}
   const durationMs=clock()-attemptStart;
   if(response&&response.ok){if(index>0){const current=await failoverSettings(input.owner);if(!current.enabled||!current.fallbackDataRoutes.includes(input.dataRoute))throw new GenerationFailoverError(409,'Fallback permission changed while the model was answering.',receipts);}
-   spentUsd+=estimate;await record({provider:provider.id,model,attempt:index+1,status:'ok',httpStatus:response.status,durationMs,dataRoute:input.dataRoute});if(index>0)await emitEvent(input.owner,{type:'provider.failover',key:input.idempotencyKey,note:provider.id});return {response,provider,model,receipts,failedOver:index>0};}
+   spentUsd+=estimate;await record({provider:provider.id,model,attempt:index+1,status:'ok',httpStatus:response.status,durationMs,dataRoute:input.dataRoute});if(index>0&&!input.diagnostic)await emitEvent(input.owner,{type:'provider.failover',key:input.idempotencyKey,note:provider.id});return {response,provider,model,receipts,failedOver:index>0};}
   if(response&&!response.ok)failure=classifyFailure({status:response.status});
   spentUsd+=estimate;
   await record({provider:provider.id,model,attempt:index+1,status:'failed',failure:failure??'unknown',httpStatus:response?.status,durationMs,dataRoute:input.dataRoute});
