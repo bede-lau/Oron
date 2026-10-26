@@ -52,3 +52,7 @@ Production models/pricing (gpt-6-luna fast, gpt-6-sol standard, reasoning opt-in
 
 ## Baseline suites (to be re-run unchanged on this branch before and after the pilots)
 `npm run test:backend` (full node:test suite), `npm run test:evaluations`, `npm run bench:memory` (stub mode; 64-case suite), `npx tsc --noEmit`, `npm run lint`, `npm run build`. Results will be recorded in `VERIFICATION.md` with exit codes and counts; none have been run yet on this branch.
+
+
+## Credential update (2026-10-26, name/boolean only)
+- `OPENAI_API_KEY`: present in the Devin secret store as `secret:personal:OPENAI_API_KEY` (not auto-injected into shells; bound by reference only when the live phase is approved). Value never read, printed or used; no model call made.

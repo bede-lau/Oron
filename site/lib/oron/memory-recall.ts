@@ -1,8 +1,8 @@
 import { list, get, type RecordItem } from './store';
-import { MEMORY_INDEX_INLINE_CATCHUP, MEMORY_INDEX_BACKFILL_BATCH, backfillMemoryIndex, memoryIndexEnabled, memoryIndexFreshness, memoryIndexTablePresent, searchMemoryIndex } from './memory-index';
+import { MEMORY_INDEX_INLINE_CATCHUP, MEMORY_INDEX_BACKFILL_BATCH, backfillMemoryIndex, memoryFencedIds, memoryIndexEnabled, memoryIndexFreshness, memoryIndexTablePresent, searchMemoryIndex } from './memory-index';
 
 export type MemoryRecallMode = 'v140' | 'fts' | 'fts-stale-fallback' | 'fts-unavailable-fallback' | 'fts-error-fallback';
-export type MemoryRecall = { memories: RecordItem[]; mode: MemoryRecallMode; indexCandidates: number; hydrated: number; droppedRevision: number };
+export type MemoryRecall = { memories: RecordItem[]; mode: MemoryRecallMode; indexCandidates: number; hydrated: number; droppedRevision: number; droppedFenced: number };
 type Options = { waitUntil?: (work: Promise<unknown>) => void; hydrate?: (owner: string, kind: string, id: string) => Promise<RecordItem | null>; recencyLimit?: number };
 const HYDRATE_CONCURRENCY = 8;
 
@@ -14,7 +14,7 @@ const HYDRATE_CONCURRENCY = 8;
  */
 export async function recallMemoryCandidates(owner: string, query: string, options: Options = {}): Promise<MemoryRecall> {
   const recency = () => list(owner, 'memory', options.recencyLimit ?? 200);
-  const fallback = async (mode: MemoryRecallMode): Promise<MemoryRecall> => ({ memories: await recency(), mode, indexCandidates: 0, hydrated: 0, droppedRevision: 0 });
+  const fallback = async (mode: MemoryRecallMode): Promise<MemoryRecall> => ({ memories: await recency(), mode, indexCandidates: 0, hydrated: 0, droppedRevision: 0, droppedFenced: 0 });
   if (!memoryIndexEnabled()) return fallback('v140');
   try {
     if (!await memoryIndexTablePresent()) return fallback('fts-unavailable-fallback');
@@ -41,9 +41,12 @@ export async function recallMemoryCandidates(owner: string, query: string, optio
         hydrated.push(row);
       }
     }
+    // Fence/ancestry check with the real guard before any pilot-recalled text reaches selection or synthesis.
     const recent = await recency();
     const seen = new Set(hydrated.map(row => row.id));
-    return { memories: [...hydrated, ...recent.filter(row => !seen.has(row.id))], mode: 'fts', indexCandidates: candidates.length, hydrated: hydrated.length, droppedRevision };
+    const fused = [...hydrated, ...recent.filter(row => !seen.has(row.id))];
+    const fenced = await memoryFencedIds(owner, fused.map(row => ({ kind: 'memory', id: row.id })));
+    return { memories: fused.filter(row => !fenced.has(row.id)), mode: 'fts', indexCandidates: candidates.length, hydrated: hydrated.filter(row => !fenced.has(row.id)).length, droppedRevision, droppedFenced: fenced.size };
   } catch {
     return fallback('fts-error-fallback');
   }

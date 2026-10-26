@@ -4,6 +4,7 @@ import {GitHubClient,validateRepo} from './github';
 import {get,list,put,remove,settings,saveSettings,seal,unseal,capture,deleteCaptures,db,runtime,keyGet,keySet,type Data} from './store';
 import {HttpError} from './auth';
 import {selectSyncBatch} from './sync-queue';
+import {memoryIndexSweepStatement,memoryIndexTablePresent} from './memory-index';
 import {normalizeSourceSelection,normalizeNotionReference,sourceFailureKind,type SourceSelection} from './source-selection';
 import {provenanceIds} from './knowledge';
 import {conversationStore} from './conversations';
@@ -171,7 +172,8 @@ async function purgeSourceDependents(owner:string,ids:string[]){
  }}
  const dependentWikiIds=rows.filter(row=>row.kind==='wiki-page'&&deleted.has(row.id)).map(row=>row.id);
  const dependentMemoryIds=rows.filter(row=>row.kind==='memory'&&deleted.has(row.id)).map(row=>row.id);
- for(const row of rows)if(deleted.has(row.id))await remove(owner,row.kind,row.id);
+ const removals=rows.filter(row=>deleted.has(row.id));
+ if(removals.length){const database=db();const statements=removals.map(row=>database.prepare('DELETE FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,row.kind,row.id));if(await memoryIndexTablePresent(database))statements.push(memoryIndexSweepStatement(database,owner));await database.batch(statements);}
  const chats=conversationStore(db());await chats.forgetSources(owner,ids);
  if(dependentWikiIds.length)await chats.forgetWiki(owner,dependentWikiIds);
  if(dependentMemoryIds.length)await chats.forgetMemories(owner,dependentMemoryIds);

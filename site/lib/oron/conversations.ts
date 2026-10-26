@@ -6,6 +6,7 @@ import {evidenceAnchorScopeSql} from "./evidence-anchor-sql.ts";
 import {sourceContextGuard} from "./source-context-guard.ts";
 import {TURN_KIND,contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFence} from "./turn-guard.ts";
 import {behaviorSuppressionStatement} from "./behavior-suppression.ts";
+import {memoryIndexSweepStatement,memoryIndexTablePresent} from "./memory-index.ts";
 import {behaviorSuppressionKeys} from "./behavior-semantic.ts";
 /** Validated lineage refs; malformed entries are dropped, never trusted. */
 export function readContextMessageRefs(value:unknown):ContextMessageRef[]{
@@ -278,6 +279,7 @@ export function conversationStore(database: D1Database) {
       bumpPrivacyRevision(owner),
     ];
     statements.unshift(database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(cleanupId, owner, "attachment-cleanup", JSON.stringify({ conversationId: id }), now, now));
+    if(await memoryIndexTablePresent(database))statements.push(memoryIndexSweepStatement(database,owner));
     await database.batch(statements);
     try {
       const {deleteConversationAttachments}=await import("./attachments");
