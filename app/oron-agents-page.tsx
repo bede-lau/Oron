@@ -94,7 +94,7 @@ export default function Agents({ active, state, onNavigate, onPrompt, requestRun
   }, [active, learningRevision, outcome?.id]);
 
   const eligible = state.sources.filter(source => isSourceEligible(source));
-  const gmailReady = eligible.some(source => source.provider === "gmail") && state.settings.googleConnected;
+  const gmailReady = eligible.some(source => source.provider === "gmail") && state.settings.googleConnected && state.settings.googleLiveStatus !== "needs_attention";
   const pendingDrafts = state.drafts.filter(draft => draft.status === "draft");
   const attention = state.sources.filter(source => !isSourceEligible(source));
   const completed = learning.outcomes.filter(answered).length;

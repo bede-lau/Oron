@@ -1,11 +1,14 @@
 import { GitHubApiError, GitHubClient } from "./github";
 import { googleToken } from "./google";
 import { ProviderApiError, GoogleClient, NotionClient } from "./providers";
-import { settings, list, unseal, runtime } from "./store";
+import { settings, list, unseal, runtime, db, type Data } from "./store";
 import { HttpError } from "./auth";
 import { checkBotConnection } from "./telegram";
 import { invalidateProviderSources } from "./sources";
 import { sourceFailureKind } from "./source-selection";
+
+export type { GoogleLiveStatus } from "./google-connection";
+export { googleConnectionView } from "./google-connection";
 
 export type IntegrationStatus = "connected" | "not_connected" | "needs_attention";
 export type IntegrationCheck = {
@@ -14,6 +17,19 @@ export type IntegrationCheck = {
   detail: string;
 };
 type CheckOutcome = { status: IntegrationStatus; detail: string };
+
+function sameGoogleConnection(left: Data, right: Data): boolean {
+  if ((left.googleConnectionId || "") !== (right.googleConnectionId || "") ||
+      (left.googleRefreshToken || "") !== (right.googleRefreshToken || "")) return false;
+  return !!(left.googleConnectionId || left.googleRefreshToken) ||
+    (left.googleAccessToken || "") === (right.googleAccessToken || "");
+}
+
+async function invalidateCheckedGoogleSources(owner: string, checked: Data, providers: string[], reason: string) {
+  if (sameGoogleConnection(checked, await settings(owner))) {
+    await invalidateProviderSources(owner, providers, reason);
+  }
+}
 
 function safeFailure(error: unknown, fallback: string): string {
   if (error instanceof ProviderApiError || error instanceof GitHubApiError) return error.message;
@@ -76,11 +92,11 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
       for (let index=0; index<outcomes.length; index++) {
         const outcome = outcomes[index];
         if (outcome.status === "fulfilled") working.push(names[index]);
-        else if (sourceFailureKind(outcome.reason) === "revoked") await invalidateProviderSources(owner,[names[index]],safeFailure(outcome.reason,"Google access was revoked."));
+        else if (sourceFailureKind(outcome.reason) === "revoked") await invalidateCheckedGoogleSources(owner,config,[names[index]],safeFailure(outcome.reason,"Google access was revoked."));
       }
       if (working.length === names.length) return "Gmail, Drive and Calendar read access are working.";
       return {status:"needs_attention",detail:working.length ? `Partial access: ${working.join(", ")} works. Reconnect Google to restore missing permissions.` : "Google read access could not be verified. Reconnect or try again after a temporary outage."};
-    }, "Could not verify Google access.",async error=>{if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["gmail","drive","calendar"],safeFailure(error,"Google access was revoked."));}));
+    }, "Could not verify Google access.",async error=>{if(sourceFailureKind(error)==="revoked")await invalidateCheckedGoogleSources(owner,config,["gmail","drive","calendar"],safeFailure(error,"Google access was revoked."));}));
   } else {
     const hasClientId = !!(runtime().GOOGLE_CLIENT_ID || config.googleClientId);
     const hasClientSecret = !!(runtime().GOOGLE_CLIENT_SECRET || config.googleClientSecret);
@@ -107,5 +123,27 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
     jobs.push(Promise.resolve({ provider: "telegram", status: "not_connected", detail: "Add a bot token to connect Telegram." }));
   }
 
-  return { checkedAt: new Date().toISOString(), integrations: await Promise.all(jobs) };
+  const checkedAt = new Date().toISOString();
+  const integrations = await Promise.all(jobs);
+  const google = integrations.find(item => item.provider === "google");
+  if (google) {
+    const current = await settings(owner);
+    const changed = () => {
+      google.status = current.googleAccessToken ? "needs_attention" : "not_connected";
+      google.detail = "The Google connection changed during this check. Check again.";
+    };
+    if (!sameGoogleConnection(config, current)) changed();
+    else {
+      const stable = !!(config.googleConnectionId || config.googleRefreshToken);
+      const guard = "COALESCE(json_extract(value,'$.googleConnectionId'),'')=? AND COALESCE(json_extract(value,'$.googleRefreshToken'),'')=?" +
+        (stable ? "" : " AND COALESCE(json_extract(value,'$.googleAccessToken'),'')=?");
+      const identity = [config.googleConnectionId || "", config.googleRefreshToken || "", ...(stable ? [] : [config.googleAccessToken || ""])];
+      const live = JSON.stringify({ status: google.status, detail: google.detail.slice(0, 240), checkedAt });
+      const update = google.status === "not_connected" ? "json_remove(value,'$.googleLive')" : "json_set(value,'$.googleLive',json(?))";
+      const result = await db().prepare(`UPDATE keys SET value=${update},updated_at=? WHERE key=? AND ${guard}`)
+        .bind(...(google.status === "not_connected" ? [] : [live]), Date.now(), "settings:" + owner, ...identity).run();
+      if (!result.meta.changes && google.status !== "not_connected") changed();
+    }
+  }
+  return { checkedAt, integrations };
 }

@@ -34,7 +34,7 @@ export async function googleCallback(owner:string,url:URL){
  const code=url.searchParams.get('code');if(!code)throw new HttpError(400,'Google did not return an authorization code.');
  const c=await client(owner);const {response:r,tokens}=await exchangeTokens(new URLSearchParams({client_id:c.id,client_secret:c.secret,code,code_verifier:data.verifier,redirect_uri:data.redirect,grant_type:'authorization_code'}),'Google could not complete the connection. Please try again.');
  if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token)throw new HttpError(502,'Google could not complete the connection. Please try again.');
- const s=await settings(owner);await saveSettings(owner,{...s,googleAccessToken:await seal(tokens.access_token,owner),googleRefreshToken:tokens.refresh_token?await seal(tokens.refresh_token,owner):undefined,googleExpires:Date.now()+(tokens.expires_in||3600)*1000,googleScopes:typeof tokens.scope==='string'?tokens.scope.split(/\s+/).filter(Boolean):[],googleConnectionId:crypto.randomUUID()});
+  const s=await settings(owner);const next:Data={...s,googleAccessToken:await seal(tokens.access_token,owner),googleRefreshToken:tokens.refresh_token?await seal(tokens.refresh_token,owner):undefined,googleExpires:Date.now()+(tokens.expires_in||3600)*1000,googleScopes:typeof tokens.scope==='string'?tokens.scope.split(/\s+/).filter(Boolean):[],googleConnectionId:crypto.randomUUID()};delete next.googleLive;await saveSettings(owner,next);
 }
 export async function googleToken(owner:string){
  const s=await settings(owner);if(!s.googleAccessToken)throw new HttpError(409,'Connect Google in Settings first.');

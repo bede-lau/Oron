@@ -459,7 +459,7 @@ async function handle(request:Request){
   const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires','googleScopes','googleConnectionId'],github:['githubToken'],notion:['notionToken'],telegram:['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl']};
    if(!keys[b.provider])throw new HttpError(400,'Choose a connection.');
   if(b.provider==='telegram'){await disconnectBot(owner);return json({ok:true});}
-   for(const k of keys[b.provider])delete s[k];await saveSettings(owner,s);
+   for(const k of keys[b.provider])delete s[k];if(b.provider==='google')delete s.googleLive;await saveSettings(owner,s);
    if(b.provider!=='telegram')await invalidateProviderSources(owner,b.provider==='google'?['gmail','drive','calendar']:[b.provider],'Connection removed by owner.');
    return json({ok:true});
   }

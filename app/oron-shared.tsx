@@ -158,6 +158,8 @@ export type State = {
   drafts: Draft[];
   settings: {
     googleConnected?: boolean;
+    googleLiveStatus?: "connected" | "needs_attention" | "unverified" | "not_connected";
+    googleLiveDetail?: string;
     googleConfigured?: boolean;
     googleClientId?: string;
     googleRedirectUri?: string;
