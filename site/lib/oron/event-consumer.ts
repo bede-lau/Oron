@@ -1,5 +1,5 @@
 import {db} from './store';
-import {EVENT_KIND,EVENT_LIMITS,handleEvent,readEvent,emitEvent,redactNote,type EventRecord,type EventType} from './events';
+import {EVENT_KIND,EVENT_LIMITS,handleEvent,readEvent,redactNote,type EventRecord,type EventType} from './events';
 
 /**
  * Bounded consumer for the typed event registry (B2b). Only the SELECTED types below have a
