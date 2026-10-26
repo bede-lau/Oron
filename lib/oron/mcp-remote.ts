@@ -53,16 +53,42 @@ function validateUrl(value:unknown){
 async function rpc(url:string,method:string,params:Data|undefined,token:string|null,signal:AbortSignal,id=1):Promise<Data>{
  let response:Response;
  // JSON-RPC over POST has no legitimate redirect; following one could leak the token to another host.
- try{response=await fetch(url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',accept:'application/json',...(token?{authorization:`Bearer ${token}`}:{})},body:JSON.stringify({jsonrpc:'2.0',id,method,...(params?{params}:{})}),signal});}
+ try{response=await fetch(url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',accept:'application/json, text/event-stream','mcp-protocol-version':MCP_LIMITS.protocolVersion,...(token?{authorization:`Bearer ${token}`}:{})},body:JSON.stringify({jsonrpc:'2.0',id,method,...(params?{params}:{})}),signal});}
  catch(error){if(signal.aborted)throw new McpRemoteError(504,'The MCP server did not answer in time.');throw new McpRemoteError(502,`The MCP server could not be reached${error instanceof Error&&error.message?'.':'.'}`);}
  if(response.status===401||response.status===403)throw new McpRemoteError(401,'The MCP server rejected the connection credentials.');
  if(!response.ok)throw new McpRemoteError(502,`The MCP server answered ${response.status}.`);
- const text=await response.text();
- if(text.length>MCP_LIMITS.maxOutputChars*2)throw new McpRemoteError(502,'The MCP server response is too large.');
- let body:Data;try{body=JSON.parse(text);}catch{throw new McpRemoteError(502,'The MCP server did not return JSON-RPC.');}
+ const body=await readRpcResponse(response,id);
  if(body.error){const code=Number(body.error.code);if(code===-32001||/unauthori[sz]ed|expired/i.test(String(body.error.message||'')))throw new McpRemoteError(401,'The MCP server reports expired or missing authorization.');throw new McpRemoteError(502,`MCP error: ${String(body.error.message||'unknown').replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,160)}`);}
- if(body.jsonrpc!=='2.0'||body.result===undefined)throw new McpRemoteError(502,'The MCP server returned an invalid response.');
+ if(body.jsonrpc!=='2.0'||body.id!==id||body.result===undefined)throw new McpRemoteError(502,'The MCP server returned an invalid response.');
  return body.result as Data;
+}
+
+/** Streamable HTTP may answer a POST with JSON or SSE. Stop at this request's
+ * response, ignore unrelated notifications, and cap bytes before buffering. */
+async function readRpcResponse(response:Response,id:number):Promise<Data>{
+ const reader=response.body?.getReader();
+ if(!reader)throw new McpRemoteError(502,'The MCP server did not return JSON-RPC.');
+ const streaming=response.headers.get('content-type')?.split(';')[0].trim()==='text/event-stream';
+ const decoder=new TextDecoder();let buffered='',size=0;
+ const parse=(text:string):Data=>{try{const value=JSON.parse(text);if(value&&typeof value==='object'&&!Array.isArray(value))return value;}catch{}throw new McpRemoteError(502,'The MCP server did not return JSON-RPC.');};
+ try{
+  while(true){
+   const {done,value}=await reader.read();
+   if(value){size+=value.byteLength;if(size>MCP_LIMITS.maxOutputChars*2)throw new McpRemoteError(502,'The MCP server response is too large.');buffered+=decoder.decode(value,{stream:true});}
+   if(done)buffered+=decoder.decode();
+   if(streaming){
+    let boundary:RegExpExecArray|null;
+    while((boundary=/\r?\n\r?\n/.exec(buffered))){
+     const event=buffered.slice(0,boundary.index);buffered=buffered.slice(boundary.index+boundary[0].length);
+     const data=event.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).replace(/^ /,'')).join('\n');
+     if(!data)continue;
+     const message=parse(data);
+     if(message.id===id)return message;
+    }
+   }else if(done)return parse(buffered);
+   if(done)throw new McpRemoteError(502,'The MCP server returned no matching JSON-RPC response.');
+  }
+ }finally{void reader.cancel().catch(()=>undefined);}
 }
 
 function normalizeTools(raw:unknown[]):McpTool[]{

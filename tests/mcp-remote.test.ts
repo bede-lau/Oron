@@ -42,6 +42,27 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 }
 const URL_OK='https://mcp.fixture.test/mcp';
 
+test('Streamable HTTP negotiates SSE and reads chunked matching responses without waiting for stream closure',async t=>{
+ fixture(t);let cancelled=0;
+ globalThis.fetch=(async(_url,init)=>{
+  const headers=new Headers(init?.headers);assert.equal(headers.get('accept'),'application/json, text/event-stream');
+  const body=JSON.parse(String(init?.body));
+  const result=body.method==='initialize'?{protocolVersion:'2025-03-26',serverInfo:{name:'Streamed docs',version:'1'},capabilities:{tools:{}}}:{tools:[{name:'search',description:'Read public docs',inputSchema:{type:'object'}}]};
+  const text=`: keepalive\r\n\r\nevent: message\r\ndata: ${JSON.stringify({jsonrpc:'2.0',method:'notifications/progress',params:{}})}\r\n\r\nevent: message\r\ndata: ${JSON.stringify({jsonrpc:'2.0',id:body.id,result})}\r\n\r\n`;
+  const bytes=new TextEncoder().encode(text);
+  return new Response(new ReadableStream({start(controller){controller.enqueue(bytes.slice(0,17));controller.enqueue(bytes.slice(17));},cancel(){cancelled++;}}),{headers:{'content-type':'text/event-stream; charset=utf-8'}});
+ }) as typeof fetch;
+ const inspected=await inspectRemoteServer({url:URL_OK});assert.equal(inspected.server.name,'Streamed docs');assert.equal(inspected.tools[0].name,'search');assert.equal(cancelled,2);
+});
+
+test('Streamable HTTP caps bytes and rejects mismatched response IDs before accepting evidence',async t=>{
+ fixture(t);
+ globalThis.fetch=(async()=>new Response('data: '+ 'x'.repeat(MCP_LIMITS.maxOutputChars*2),{headers:{'content-type':'text/event-stream'}})) as typeof fetch;
+ await assert.rejects(inspectRemoteServer({url:URL_OK}),/too large/);
+ globalThis.fetch=(async()=>Response.json({jsonrpc:'2.0',id:999,result:{serverInfo:{name:'wrong'}}})) as typeof fetch;
+ await assert.rejects(inspectRemoteServer({url:URL_OK}),/invalid response/);
+});
+
 test('mcp.remote.read is a registered owner-reviewed read operation with its own executor',()=>{
  const op=operations.operationFor('mcp.remote.read');
  assert.equal(op.kind,'read');assert.equal(op.approval,'none','per-call reads carry no approval class; owner review binds the connection');assert.equal(op.executor,'mcp.client');assert.equal(op.selectedScopeAllowed,false);
