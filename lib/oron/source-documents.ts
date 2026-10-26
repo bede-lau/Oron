@@ -86,7 +86,6 @@ export async function indexSourceDocuments(input:{owner:string;source:RecordItem
  return {parent,indexedCount:indexed.length,indexTruncated:truncated};
 }
 
-function escapedLike(term:string){return `%${term.replace(/[\\%_]/g,match=>`\\${match}`)}%`;}
 type DocumentRow={id:string;data:string;updated_at:number;parent_data:string};
 const DOCUMENT_JOIN="FROM records document JOIN records parent ON parent.owner=document.owner AND parent.kind='source' AND parent.id=json_extract(document.data,'$.sourceId') WHERE document.owner=? AND document.kind='source-document'";
 const PARENT_GUARDS="AND COALESCE(json_extract(parent.data,'$.status'),'') IN ('ready','stale') AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_type(parent.data,'$.expiresAt') IS NULL OR json_type(parent.data,'$.expiresAt')='null' OR (json_type(parent.data,'$.expiresAt') IN ('integer','real') AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?) OR (json_type(parent.data,'$.expiresAt')='text' AND ((length(json_extract(parent.data,'$.expiresAt'))>=20 AND json_extract(parent.data,'$.expiresAt')>?) OR (length(json_extract(parent.data,'$.expiresAt'))<20 AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?))))";
@@ -113,13 +112,13 @@ export async function loadSourceDocuments(owner:string,sources:RecordItem[],quer
  const eligible=sources.filter(source=>['ready','stale'].includes(String(source.status))&&!['revoked','denied','disconnected','forgotten'].includes(String(source.accessStatus??''))).slice(0,200);
  if(!eligible.length)return [];
  const ids=eligible.map(source=>source.id);const terms=knowledgeQueryTerms(query).filter(term=>term.length<=80).slice(0,8);
- const matches=terms.length?` AND (${terms.map(()=>"(lower(json_extract(document.data,'$.title')) LIKE ? ESCAPE '\\' OR lower(json_extract(document.data,'$.content')) LIKE ? ESCAPE '\\')").join(' OR ')})`:'';
+ const matches=terms.length?` AND (${terms.map(()=>"(instr(lower(json_extract(document.data,'$.title')),?)>0 OR instr(lower(json_extract(document.data,'$.content')),?)>0)").join(' OR ')})`:'';
  const reads:Promise<{results?:DocumentRow[]}>[]=[];
  // D1's binding ceiling is intentionally kept below 100 even with query terms.
  for(let start=0;start<ids.length;start+=70){
   const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
   const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS}${matches} ORDER BY document.updated_at DESC LIMIT ?`;
-  const values:(string|number)[]=[owner,...group,...expiryBindings()];for(const term of terms){const pattern=escapedLike(term);values.push(pattern,pattern);}values.push(MATCH_LIMIT);
+  const values:(string|number)[]=[owner,...group,...expiryBindings()];for(const term of terms)values.push(term,term);values.push(MATCH_LIMIT);
   reads.push(db().prepare(sql).bind(...values).all<DocumentRow>());
  }
  const rows=(await Promise.all(reads)).flatMap(result=>result.results??[]);
