@@ -56,9 +56,13 @@ test('a transient primary failure fails over once, leaves receipts, sets cooldow
  calls=[];
  const during=await generateWithFailover({...base,idempotencyKey:'turn-2',dataRoute:'public',fetchImpl:stubFetch({'https://fallback.fixture.test/v1/responses':()=>Response.json(modelJson('ok'))},calls)});
  assert.equal(during.provider.id,'fallback');assert.equal(during.receipts[0].reason,'cooldown');assert.equal(calls.length,1);
- // Private data never travels to a public-only fallback: total failure is reported, not routed around.
+ // F02: while the primary cools down it is still the only provider allowed for private data, so it is tried and answers.
  calls=[];
- await assert.rejects(generateWithFailover({...base,idempotencyKey:'turn-3',dataRoute:'private',fetchImpl:stubFetch({},calls)}),(error:unknown)=>error instanceof GenerationFailoverError&&error.receipts.some(r=>r.provider==='fallback'&&r.status==='skipped'&&r.reason==='data_route_not_allowed')&&calls.every(c=>c.url.startsWith('https://api.openai.com/')));
+ const privateDuring=await generateWithFailover({...base,idempotencyKey:'turn-2b',dataRoute:'private',fetchImpl:stubFetch({'https://api.openai.com/v1/responses':()=>Response.json(modelJson('primary again'))},calls)});
+ assert.equal(privateDuring.provider.id,'openai');assert.equal(calls.length,1,'cooldown never fences the only allowed provider');
+ // Private data never travels to a public-only fallback: when the primary is down the failure is reported, not routed around.
+ calls=[];
+ await assert.rejects(generateWithFailover({...base,idempotencyKey:'turn-3',dataRoute:'private',fetchImpl:stubFetch({},calls)}),(error:unknown)=>error instanceof GenerationFailoverError&&error.receipts.some(r=>r.provider==='fallback'&&r.status==='skipped'&&r.reason==='data_route_not_allowed')&&error.receipts.some(r=>r.provider==='openai'&&r.status==='failed')&&calls.every(c=>c.url.startsWith('https://api.openai.com/')));
  sqlite.prepare("DELETE FROM keys WHERE key LIKE 'provider-cooldown:%'").run();
  // Auth failure on the primary is not transient: the real response is returned and no fallback is tried.
  calls=[];

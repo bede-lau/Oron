@@ -129,6 +129,14 @@ test('an uncertain delivery holds the job until the owner acknowledges, and a de
  const runs=await listJobRuns('owner',job.id);
  assert.equal(runs[0].status,'uncertain');assert.equal(runs[0].error,'lease_expired_mid_run');
  assert.deepEqual(telegram,[]);
+ // F01: the lease-expired occurrence holds the schedule and the owner's acknowledgement moves the job to the next day.
+ current=(await getJob('owner',job.id))!;
+ assert.equal(current.nextRunAt,null,'the schedule is held until the owner confirms');
+ await acknowledgeRun('owner',job.id,runs[0].id,true,second+JOB_LIMITS.leaseMs+2);
+ current=(await getJob('owner',job.id))!;
+ assert.equal(current.nextRunAt,Date.parse('2026-03-04T09:00:00Z'),'acknowledging a lease-expired run advances to the next occurrence');
+ const resumed=await tickJobs('owner',Date.parse('2026-03-04T09:00:05Z'));
+ assert.ok(resumed.sent>=1,'the job delivers again after acknowledgement');
  // A plain failure retries on the next occurrence and the error is recorded.
  const failing=await createJob('owner',reminder({title:'Flaky',schedule:{type:'once',date:'2026-03-06',time:'09:00'}}),T0);
  const failed=await tickJobs('owner',Date.parse('2026-03-06T09:00:05Z'),async()=>{throw new Error('provider exploded with secret sk-abcdefghijklmnopqrstuvwxyz0123456789');});

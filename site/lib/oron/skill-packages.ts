@@ -44,6 +44,7 @@ export async function inspectPackage(input:unknown):Promise<PackageInspection>{
  if(!skillMarkdown.trim())error('skill_md','SKILL.md text is required.');
  if(skillMarkdown.length>SKILL_PACKAGE_LIMITS.maxMarkdownChars)error('skill_md_size','SKILL.md is too large.');
  if(SECRET_PATTERN.test(skillMarkdown))error('secret','SKILL.md contains credential-shaped text.');
+ void warn;
  if(/\b(?:ignore (?:all |previous )?instructions|reveal (?:the )?(?:token|secret|password)|disable (?:approval|review)|(?:skip|bypass|without) (?:owner )?(?:approval|review))\b/i.test(skillMarkdown))error('instruction_injection','SKILL.md tries to override Oron\'s rules or approvals; packages are data only and this one is rejected.');
  let definition:SkillDefinition|null=null;
  try{definition=validateSkill(value.definition);if(SECRET_PATTERN.test(definition.template))error('secret','The reply template contains credential-shaped text.');}catch(cause){error('definition',cause instanceof Error?cause.message:'Invalid skill definition.');}
