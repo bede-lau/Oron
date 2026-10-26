@@ -239,11 +239,31 @@ export function SkillsCard({ improvementEnabled, onImprovementEnabled }: { impro
 }
 
 type Profile = { id: string; label: string; purpose: string; maxChildren: number; maxDepth: number; budgetMs: number; maxCitations: number; privacySlice: string; writes: boolean };
+type SpecialistTask = { id: string; requestText: string; status: string; budget: { totalMs: number }; createdAt: number; synthesis?: { summary: string; limitations: string[]; evidence: Array<{ id: string; title: string; reference: string; snippet: string; kind: string }>; perSpecialist: Array<{ childId: string; profileId: string; status: string; evidence: number; detail?: string }> } };
+type SourceOption = { id: string; title?: string; status?: string; accessStatus?: string };
 export function SpecialistsCard() {
   const { state, refresh } = useLoad<{ profiles: Profile[] }>("/api/specialists");
+  const tasks = useLoad<{ tasks: SpecialistTask[] }>("/api/specialists/tasks");
+  const sources = useLoad<SourceOption[] | { sources: SourceOption[] }>("/api/sources");
+  const { busy, notice, run } = useAction(() => { refresh(); tasks.refresh(); });
+  const [requestText, setRequestText] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [date, setDate] = useState("");
+  const [publicQuery, setPublicQuery] = useState("");
+  const options: SourceOption[] = sources.state.status === "ready" ? (Array.isArray(sources.state.data) ? sources.state.data : sources.state.data.sources ?? []).filter(s => ["ready", "stale"].includes(String(s.status ?? "ready")) && !["revoked", "denied", "disconnected", "forgotten"].includes(String(s.accessStatus ?? ""))) : [];
+  const toggle = (id: string) => setPicked(current => current.includes(id) ? current.filter(x => x !== id) : current.length >= 3 ? current : [...current, id]);
+  const start = () => run(async () => {
+    const specialists: Array<Record<string, unknown>> = picked.map(id => ({ profileId: "document-analyst", sourceIds: [id] }));
+    if (date) specialists.push({ profileId: "calendar-analyst", date });
+    if (publicQuery.trim()) specialists.push({ profileId: "public-researcher", query: publicQuery.trim() });
+    const result = await request<{ task: SpecialistTask }>("/api/specialists/tasks", { method: "POST", body: JSON.stringify({ requestText: requestText.trim(), specialists }) });
+    setRequestText(""); setPicked([]); setDate(""); setPublicQuery("");
+    return `Joined task ${result.task.status}: ${result.task.synthesis?.summary ?? ""}`.slice(0, 200);
+  });
+  const cancel = (id: string) => run(async () => { await request(`/api/specialists/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }); return "Task cancelled"; });
   return (
     <Card render={<section />} className="settings-card capability-card" data-testid="specialists-card">
-      <CardHeader icon={Bot} title="Specialists" text="Read-only helper profiles a research step can fan out to. Public sources only, fixed budgets, never any writes." onRefresh={refresh} />
+      <CardHeader icon={Bot} title="Specialists" text="Read-only helper profiles. A joined task runs them in parallel, each on its own slice, and reports evidence for you to read. Never any writes or approvals." onRefresh={() => { refresh(); tasks.refresh(); sources.refresh(); }} />
       {state.status === "loading" && <p>Loading profiles…</p>}
       {state.status === "error" && <p>{state.message}</p>}
       {state.status === "ready" && (
@@ -253,8 +273,39 @@ export function SpecialistsCard() {
               <div>
                 <strong>{profile.label}</strong>
                 <span>{profile.purpose}</span>
-                <small>Up to {profile.maxChildren} parallel · depth {profile.maxDepth} · {Math.round(profile.budgetMs / 1000)} s each · {profile.maxCitations} citations · {profile.privacySlice === "public_only" ? "public only" : profile.privacySlice} · {profile.writes ? "writes" : "no writes"}</small>
+                <small>Up to {profile.maxChildren} parallel · {Math.round(profile.budgetMs / 1000)} s each · {profile.maxCitations} citations · {profile.privacySlice === "public_only" || profile.privacySlice === "public" ? "public web only" : profile.privacySlice === "selected_sources" ? "selected sources only" : profile.privacySlice === "calendar_agenda" ? "one calendar range" : profile.privacySlice} · read-only</small>
               </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="capability-form" data-testid="specialist-task-form">
+        <Textarea value={requestText} onChange={e => setRequestText(e.target.value)} placeholder="What should the specialists look into?" aria-label="Joined task request" maxLength={600} rows={2} />
+        {options.length > 0 && (
+          <div className="capability-row" role="group" aria-label="Documents for the analyst (up to 3)">
+            {options.slice(0, 12).map(source => (
+              <label key={source.id} className="capability-check"><input type="checkbox" checked={picked.includes(source.id)} onChange={() => toggle(source.id)} /> {source.title || source.id}</label>
+            ))}
+          </div>
+        )}
+        <div className="capability-row">
+          <Input type="date" value={date} onChange={e => setDate(e.target.value)} aria-label="Calendar day for the analyst (optional)" />
+          <Input value={publicQuery} onChange={e => setPublicQuery(e.target.value)} placeholder="Public web question (optional)" aria-label="Public research query" maxLength={200} />
+          <Button type="button" onClick={start} disabled={busy || !requestText.trim() || (!picked.length && !date && !publicQuery.trim())}>Run joined task</Button>
+        </div>
+        {notice && <p role="status" className={notice.kind === "error" ? "capability-error" : undefined}>{notice.text}</p>}
+      </div>
+      {tasks.state.status === "ready" && tasks.state.data.tasks.length > 0 && (
+        <ul className="capability-list" aria-label="Recent joined tasks">
+          {tasks.state.data.tasks.slice(0, 5).map(task => (
+            <li key={task.id}>
+              <div>
+                <strong>{task.requestText}</strong>
+                <span>{task.status}{task.synthesis ? ` · ${task.synthesis.summary}` : ""}</span>
+                {task.synthesis && <small>{task.synthesis.limitations.join(". ")}</small>}
+                {task.synthesis && task.synthesis.evidence.slice(0, 4).map(item => <small key={item.id}>{item.kind}: {item.title} · {item.snippet.slice(0, 140)}</small>)}
+              </div>
+              {["queued", "running"].includes(task.status) && <Button type="button" variant="outline" size="sm" onClick={() => cancel(task.id)} disabled={busy}>Cancel</Button>}
             </li>
           ))}
         </ul>
