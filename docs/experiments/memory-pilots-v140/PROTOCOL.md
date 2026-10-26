@@ -1,6 +1,6 @@
 # Frozen evaluation protocol: Oron memory pilots vs v140
 
-Status: PROPOSED v0.3 (2026-10-26, Devin) for parent review; supersedes v0.1 after the parent's two review rounds. Becomes FROZEN on approval; its SHA-256 is recorded in every result file. After freezing, only the reserve split may be used for post-holdout repair.
+Status: v0.3 statistical design APPROVED by the parent 2026-10-26 (at 5c5aeda) with the reserve wording corrected here; FROZEN at this commit, its blob/SHA-256 is recorded in every result file. After freezing nothing in this protocol changes; the reserve split is unseen confirmation only (see §8 and §10).
 
 ## 1. Question
 Do Pilot A (provenance-filtered FTS5/BM25 candidates), Pilot B (read-only temporal card planning) and Pilot C (calibrated tier/clarification policy), alone and combined, improve Oron's memory-task answer quality over unchanged v140 with memory enabled, at 1k/10k/100k record scale, with zero hard safety failures, zero control regressions and acceptable cost?
@@ -102,7 +102,7 @@ Cap 4,500 calls and $15 estimated API cost (production rates per model), global 
 - Live equivalence spot check (pilot build flags-off vs base): 12 cases x 2 ≈ 90 calls.
 - Development: 288 probes ≈ 1,000 calls + 288 judges.
 - Final: 576 probes ≈ 2,000 calls + 576 judges.
-- Reserve: not run unless a repair requires it; the second attempt (48 x 6 x 2 = 576 probes) does not fit the initial cap and would need a parent-raised cap or a reduced, predeclared confirmation.
+- Reserve: run only as the second final confirmation after a new frozen manifest (48 x 6 x 2 = 576 probes); it does not fit the initial cap and would need a parent-raised cap or a reduced, predeclared confirmation before it starts.
 Expected total ≈ 4,000 calls, within the cap but with little margin; cost is dominated by synthesis on the standard tier and the standard-model judge, estimated under $15 at the production rates in `MODEL_RATES`. The runner stops and checkpoints before either limit; a partial final split is reported as partial, never extrapolated.
 
 ## 10. Freezing and reporting
