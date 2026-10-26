@@ -1,11 +1,11 @@
 import {routeTask, classifyAction} from './policy.ts';
 export type RoutePlan = {tier:'fast'|'standard'|'reasoning';model:string;web:boolean;reason:string;maxOutputTokens:number;maxToolCalls:number;timeoutMs:number;estimatedMaxCostUsd:number|null};
-export type RouterConfig = {fast?:string;standard?:string;reasoning?:string;reasoningEnabled?:boolean;multiStep?:boolean;maxCostUsd?:number;outputUsdPerMillion?:Record<string,number>};
+export type RouterConfig = {fast?:string;standard?:string;reasoning?:string;reasoningEnabled?:boolean;multiStep?:boolean;calculation?:boolean;maxCostUsd?:number;outputUsdPerMillion?:Record<string,number>};
 /** Bounded routing: multi-hop evidence uses standard synthesis; reasoning remains explicitly enabled. */
 export function planRoute(text:string,web:boolean,config:RouterConfig={},escalate=false):RoutePlan {
  const base=routeTask(text,{web});
  const reasoning=escalate&&config.reasoningEnabled===true&&!!config.reasoning;
- const baseTier=config.multiStep?'standard':base.tier;
+ const baseTier=config.multiStep||config.calculation?'standard':base.tier;
  const tier=reasoning?'reasoning':baseTier;
  const model=reasoning?config.reasoning!:baseTier==='fast'?(config.fast||'gpt-6-luna'):(config.standard||'gpt-6-sol');
  const maxOutputTokens=reasoning?4000:baseTier==='fast'?1600:2500;
@@ -15,7 +15,7 @@ export function planRoute(text:string,web:boolean,config:RouterConfig={},escalat
  const estimatedMaxCostUsd=rate===undefined?null:maxOutputTokens*rate/1_000_000;
  if(config.maxCostUsd!==undefined&&(config.maxCostUsd<=0||(estimatedMaxCostUsd!==null&&estimatedMaxCostUsd>config.maxCostUsd)))throw new RangeError('The model output budget exceeds the configured task cost limit.');
  const policy=classifyAction(text);
- return {tier,model,web:base.web,reason:reasoning?'owner_requested_reasoning_escalation':(config.multiStep?'multi_hop_evidence_investigation':base.reason)+(policy.status==='reject'?'; execution_not_available':''),maxOutputTokens,maxToolCalls:base.web?3:0,timeoutMs:90000,estimatedMaxCostUsd};
+ return {tier,model,web:base.web,reason:reasoning?'owner_requested_reasoning_escalation':(config.multiStep?'multi_hop_evidence_investigation':config.calculation?'calculation_needs_standard_synthesis':base.reason)+(policy.status==='reject'?'; execution_not_available':''),maxOutputTokens,maxToolCalls:base.web?3:0,timeoutMs:90000,estimatedMaxCostUsd};
 }
 export type CapabilityContract={id:string;sources:string[];sideEffects:'none'|'internal'|'external';approval:'none'|'exact_once';timeoutMs:number;maxCalls:number;verifier:string};
 export const CAPABILITIES:CapabilityContract[]=[

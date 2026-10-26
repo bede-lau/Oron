@@ -142,3 +142,22 @@ test('dedupes one canonical fact and drops contradictory same-key candidates', (
   const output = parse(Array.from({length: 20}, (_, i) => fact({evidenceId: 'chat-6', factKey: `preference.hobby_${i}`, title: 'Hobby', content: `Avery enjoys hobby${String.fromCharCode(97 + i)} weekly.`, quote: `I enjoy hobby${String.fromCharCode(97 + i)} weekly`})), [many]);
   assert.equal(output.length, 12);
 });
+
+test('a correction quote is not blocked by a trailing contrast naming the replaced value; polarity and negation stay strict', () => {
+  // Exact live formation-r2 output for the second café turn.
+  const correction = input('chat-c', 'chat', 'Correction: my favourite café for working is now Larch & Bean on Quay Road, not Juniper Coffee.', true);
+  const cafe = (content: string, quote: string) => parse([fact({factKey: 'preference.work_cafe', title: 'Favourite working café', content, quote, evidenceId: 'chat-c', confidence: 0.99})], [correction]);
+  assert.equal(cafe('Their favourite café for working is Larch & Bean on Quay Road.', 'my favourite café for working is now Larch & Bean on Quay Road').length, 1);
+  assert.equal(cafe('Their favourite café for working is Larch & Bean on Quay Road.', 'my favourite café for working is now Larch & Bean on Quay Road, not Juniper Coffee').length, 0, 'polarity parity: a negated quote cannot support a positive claim');
+  assert.equal(cafe('Their favourite café for working is Juniper Coffee.', 'my favourite café for working is now Larch & Bean on Quay Road').length, 0, 'the replaced value is never asserted');
+  assert.equal(cafe('Their favourite café for working is Larch & Bean.', 'my favourite café for working is now Larch & Be').length, 0, 'a quote cropped mid-word still fails');
+  // Valid profile facts with grounded owner content, so each case reaches the negation checks (paired accepted controls prove the path).
+  const city = (content: string, quote = 'I live in Leeds', claim = 'The owner lives in Leeds.') => parse([fact({factKey: 'profile.home_city', category: 'profile', title: 'Home city', content: claim, quote, evidenceId: 'x', confidence: 0.99})], [{id: 'x', kind: 'chat', content, ownerAuthored: true, ownerNames: [], observedAt: Date.UTC(2026, 9, 1)}]).length;
+  assert.equal(city('I live in Leeds.'), 1, 'control: plain statement accepted');
+  assert.equal(city('I live in Leeds, not York.'), 1, 'control: contrast naming the replaced value accepted');
+  assert.equal(city('I live in Leeds, rather than 3 hours away in York.'), 1, 'control: numeric contrast accepted');
+  assert.equal(city("I don't live in Leeds.", "I don't live in Leeds", 'The owner does not live in Leeds.'), 1, 'control: a negated claim from a negated quote accepted');
+  assert.equal(city("I don't live in Leeds.", "I don't live in Leeds"), 0, 'polarity mismatch rejected');
+  for (const revoked of ['I live in Leeds, not anymore.', 'I live in Leeds, not Anymore.', 'I live in Leeds, not currently.', 'I live in Leeds, not Currently.', 'I live in Leeds, not true.', 'I live in Leeds, not True.', 'I live in Leeds, not Really.', 'I live in Leeds, not Since 2030.', 'I live in Leeds, not a chance.', 'I live in Leeds, not at the moment.', 'I live in Leeds, but not really.', 'I never said I live in Leeds, not York.', "I live in Leeds, I don't think so."])
+    assert.equal(city(revoked), 0, revoked);
+});

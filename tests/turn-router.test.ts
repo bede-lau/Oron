@@ -67,3 +67,17 @@ test('typed calendar fields are carried into the bounded calendar tool input',()
  assert.match(request,/Bede <> Kassandra/);assert.match(request,/Yakiniku London/);
  assert.ok(request.length<=400);
 });
+
+test('router offers typed memory scope and calculation flags, and separates chat drafting from connector actions',async t=>{
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ const requests:Data[]=[];
+ globalThis.fetch=async(_input,init)=>{requests.push(JSON.parse(String(init?.body)));return Response.json({output:[{type:'function_call',name:'answer_with_context',arguments:JSON.stringify({request:'Draft a note. Do not send it.',needsCalculation:false})}],usage:{input_tokens:7,output_tokens:2}});};
+ const result=await routeUserTurn({message:'Draft a note to the venue. Do not send it.',priorTurns:[],timeZone:'Europe/London',webAllowed:false,selectedSources:false,attachments:[]});
+ assert.equal(result.tool,'answer_with_context');assert.equal(result.arguments.needsCalculation,false);
+ const tools=new Map((requests[0]!.tools as Data[]).map(tool=>[tool.name,tool]));
+ assert.deepEqual(tools.get('search_personal_sources')!.parameters.properties.providerScope.enum,['relevant','only_named']);
+ for(const name of ['answer_with_context','search_personal_sources'])assert.equal(tools.get(name)!.parameters.properties.needsCalculation.type,'boolean');
+ assert.match(String(tools.get('prepare_external_action')!.description),/Not for text the owner only wants written in chat/);
+ assert.match(String(requests[0]!.instructions),/A request not to send it is never an external action/);
+ assert.match(String(requests[0]!.instructions),/providerScope=only_named only when the owner explicitly limits/);
+});

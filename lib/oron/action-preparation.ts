@@ -1,3 +1,4 @@
+import {redactWithContext} from './credential-guard';
 import {runtime} from './store';
 import {normalizeAction} from './actions-store';
 import type {ActionCapabilities,ActionPayload,ActionRecord,PendingCalendarAction} from './action-types';
@@ -222,7 +223,7 @@ function inferKind(value:string):ActionKind{
 }
 function humanHistory(value:unknown):string[]{
  if(!Array.isArray(value))return [];
- return value.filter((x):x is {role:string;content:unknown}=>!!x&&typeof x==='object'&&(x as {role?:unknown}).role==='user').slice(-8).map(x=>contentText(x.content).slice(0,1200)).filter(Boolean);
+ return value.filter((x):x is {role:string;content:unknown}=>!!x&&typeof x==='object'&&(x as {role?:unknown}).role==='user').slice(-8).map((x,i,turns)=>redactWithContext(i?contentText(turns[i-1]!.content):'',contentText(x.content)).slice(0,1200)).filter(Boolean);
 }
 function contentText(value:unknown):string{return typeof value==='string'?value:value&&typeof value==='object'&&'summary'in value?String((value as {summary:unknown}).summary):'';}
 function capabilityView(options:ActionPreparationOptions|undefined){return options?.capabilities??{email:{available:false,reason:'Not supplied by live server capabilities.'},calendar:{available:false,reason:'Not supplied by live server capabilities.'},task:{available:false,reason:'Not supplied by live server capabilities.'},notion:{available:false,reason:'Not supplied by live server capabilities.'}};}
