@@ -1,0 +1,56 @@
+# v140 memory/retrieval/routing survey notes (working notes, Devin, 2026-10-26)
+
+Base: 07a4870dfd69697f8066e74ed49920bebf606d12 (origin/codex/scheduler-failover-20261026); site tree 4cd977223aeea41601c1367508127baa8200f81e (= live v140, Sites source a9d84ab480453e091335f4634088c42c27ed6147). Branch codex/memory-pilots-v140.
+
+## Storage (site/db/schema.ts, site/lib/oron/store.ts)
+- Single D1 table `records(id PK, owner, kind, data JSON text, created_at, updated_at)`; indexes records_owner_kind(owner,kind,updated_at) and a partial message/conversation index. `keys` KV table, `telegram_updates`.
+- `list(owner,kind,limit=100)` hard-caps LIMIT at 200 (`Math.min(limit,200)`), ORDER BY updated_at DESC. => memory recall sees at most the 200 most recently updated memories (agent.ts:956 `list(owner,'memory',200)`), wiki 50.
+- `put` upserts with owner/kind guard; `remove` by owner/kind/id. R2 `capture`/`deleteCaptures` for source bodies. Drizzle migrations in site/drizzle/000{0,1,2}_*.sql.
+
+## v140 memory recall path (site/lib/oron/agent.ts ~950-1010)
+1. `rawMemories = list(owner,'memory',200)` when recallPersonal && providerSelected('memory') && !directRequest.
+2. `scopedMemoryCandidates = scopeKnowledgeContext({sources:metadataSources, memories: rawMemories minus isSyntheticQaRecord})` (owner/source scope, access, expiry via knowledge.ts).
+3. `lexicalMemories = rankKnowledgeRecords(scoped, message, CHAT_CONTEXT_LIMITS.memories.maxRecords*2, false)`.
+4. If lexical miss and semanticRoute (answer_with_context or search_personal_sources incl memory, no sourceIds, no attachments): `selectMemoriesOnLexicalMiss(message, await filterEligibleAutoMemories(owner, scoped))` (memory-select.ts): MAX_CANDIDATES=40, MAX_CHARS=160 excerpt, MAX_SELECTED=4, fast model json_schema, fail closed.
+5. writing/style requests also append auto/behavior preference memories.
+6. `allMemories = filterEligibleAutoMemories(owner, memoryCandidates)` (evidence anchors; evidence-anchor-sql.ts).
+7. History memories revalidated by exact revision (`memoryRevisions` updatedAt) and guarded append at commit (`chats.append(..., guard, turn)`).
+- Prior-chat recall: `chats.search(owner, query, {limit:8, adjacent:true})` LIKE-based (conversations.ts); same-chat older turns limit 4.
+- Bottlenecks to address in Pilot A: (a) `list(...,200)` recency truncation; (b) 40x160 semantic pool; (c) LIKE chat search.
+
+## Forgetting (site/lib/oron/forget.ts)
+- `forgetPrivateRecord(owner,'memory'|'wiki-page',id)`: content-free `forget-tombstone` records (operationId,targetKind,targetId), transitive closure over recordReferences (lineage, memoryIds, wikiIds, parentId, ...), behavior suppression keys, then single DELETE of all fenced targets, `chats.forgetMemories/forgetWiki` purge message rows, purge workflow runs. Fences are published BEFORE deletion so guarded writers reject.
+- Any derived index (Pilot A FTS, Pilot B cards/relations) must: be deleted in the same closure, never store deleted text afterwards (late-write guard checks tombstones), and be rebuildable.
+
+## Routing
+- `turn-router.ts routeUserTurn`: fast model (OPENAI_MODEL_FAST||gpt-6-luna) picks exactly one of 10 TURN_TOOLS via tool_choice required; retries bounded (15s/attempt, 2 attempts, 30s total).
+- `router.ts planRoute(text,web,config,escalate)`: tier fast|standard|reasoning; fast=config.fast||gpt-6-luna, standard=config.standard||gpt-6-sol; multiStep/calculation => standard; reasoning only when reasoningEnabled && escalate. maxOutputTokens 1600/2500/4000. Cost guard via outputUsdPerMillion/maxCostUsd.
+- Pilot C hook: a decision between fast/standard synthesis tier (and clarification) using typed features, defaulting to v140 planRoute when disabled or low confidence. Must not change provider config, models, pricing, reasoning opt-in, tools.
+
+## Env (store.ts OronEnv)
+OPENAI_API_KEY, OPENAI_MODEL_FAST/DEFAULT/REASONING, OPENAI_REASONING_ENABLED, OPENAI_CHAT_SERVICE_TIER, OPENAI_MAX_OUTPUT_COST_USD, GENERATION_FALLBACK_*, MODEL_FIRST_ROUTER, TOKEN_ENCRYPTION_KEY, etc.
+
+## Tests
+- node:test + tests/node-loader.mjs; run subset `node --experimental-loader ./tests/node-loader.mjs --test tests/<file>.test.ts`; full `npm run test:backend` ~3min (v140 docs claim 1,574 passing). Memory bench: tests/memory-bench/{harness.ts,scenarios.ts}, npm run bench:memory (64 scenarios), bench:formation, bench:injection; forget-races.test.ts exists.
+- Node 22.23.4 installed via nvm (`. ~/.nvm/nvm.sh; nvm use 22`), `npm run install:ci` done (1506 pkgs).
+
+## Ranking/scope details (knowledge.ts)
+- CHAT_CONTEXT_LIMITS: sources 8x6000 chars, memories 8x1500, wiki 4x3000. Lexical rank limit for memories = 16 (maxRecords*2), allowFallback=false in agent (so lexical miss => []).
+- rankKnowledgeRecords: in-memory tf-idf-ish over title/content tokens (matcher from knowledgeQueryTerms), title boost 3, tf capped 3*0.6, phrase bonus +5 (>=12 chars), stale x0.92, recency +0.2/(1+age/90d), threshold score>0.25. Operates ONLY on the <=200 rows handed in.
+- scopeKnowledgeContext: memory allowed only if every provenanceId is an eligible source (isSourceEligible: access/expiry), selected-source mode requires provenance and not unscopedContext, sourceRevisions must equal current source revision (revision ?? syncedAt ?? updatedAt) and not expired.
+- filterEligibleAutoMemories (auto-memory.ts:176): synthetic QA excluded; behavior memories need all correction rows; auto memories need evidence[0] anchor (message/source-document) still containing the quote, same url, same content hash. Non-auto without evidence pass.
+=> Pilot A contract: FTS candidates -> rehydrate canonical rows by id (get) -> isSyntheticQaRecord -> scopeKnowledgeContext -> filterEligibleAutoMemories -> existing rank (fusion) -> same CHAT_CONTEXT_LIMITS. Index stores only (owner, record id, kind, revision/updated_at, generation, text) and is dropped on forget.
+
+## Parent review notes (2026-10-26, binding for protocol)
+1. Ablation/regression harness must intercept NEW FTS/card/relation reads AND canonical get-by-id hydration; baseline arm blanks them too; enabled arms must assert non-zero index reads (no vacuous pass with pilots off). Real enabled-path integration coverage.
+2. Pilot C may qualify via quality gain under the same predeclared gates as A/B, or via efficiency; production model IDs/pricing/protected-route controls unchanged.
+3. Card/relation formation and index backfill are real pipeline stages with separate verification, ingest/backfill cost ledger, and canonical rehydration proof; never hand-seeded perfect derived records credited as end-to-end learning.
+4. No paid model calls until key setup.
+
+## Existing bench harness (tests/memory-bench/harness.ts)
+- world(): in-memory node:sqlite DatabaseSync with records+keys tables; D1-like prepare/bind/first/all/run/batch shim; persistentMemoryRead() classifies SQL for ablation (memoryList, wikiList, priorSessionSearch, workflowTemplates); state.ablate blanks those reads during probe. => Pilot reads must be added to this classifier (new kinds: ftsCandidates, cardRead, relationRead, memoryHydrate) and baseline arm must blank them.
+- stubModel (deterministic label-blind) vs liveModel (budgeted, MODEL_RATES gpt-6-luna in 0.10/out 0.50, gpt-6-sol in 2/out 10 per M tokens); BudgetStop; pairedBootstrap; mulberry32.
+- memory-benchmark-suite.test.ts env: ORON_LIVE_BENCH=1, ORON_BENCH_SPLIT, _LIMIT, _CASE, _REPEATS(default 2), _DRY_RUN, _OUT (checkpoint jsonl resumable), _MAX_CALLS<=1200, _MAX_USD<=15, ORON_BENCH_LEGACY_ROUTER.
+- conversations.search: instr(lower(json_extract(content)),term) OR-joined over message rows, LIMIT 200 by created_at DESC then in-memory score. Also recency-truncated at 200 rows.
+- FTS5 verified in Node 22 node:sqlite (SQLite 3.53.4, unicode61 remove_diacritics 2 matches 'jose' to 'José'); Cloudflare D1 docs list FTS5 module support (developers.cloudflare.com/d1/sql-api/sql-statements). Tests must still prove graceful fallback when FTS5 table missing.
+- forget-races.test.ts: 6 tests, fixture with afterSnapshot/afterFences interleave hooks (reuse for >=100 deletion-race reps per stage).
