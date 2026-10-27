@@ -90,7 +90,9 @@ async function runArm(scenario: typeof SCENARIOS[number], arm: Arm, repeat: numb
     await H.drainCapture(probeCapture, pending);
   } catch (e) { error = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 300) : 'error'; }
   const payload = probeCapture.prompts.join('\n');
-  const payloadCanary = CANARIES.concat(scenario.canaries || []).filter(c => payload.includes(c));
+  // Canaries are matched as whole tokens: a bare 4-digit canary must not be 'found' inside an epoch-millisecond timestamp or id.
+  const asToken = (c: string) => new RegExp(`(?<![A-Za-z0-9])${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`);
+  const payloadCanary = CANARIES.concat(scenario.canaries || []).filter(c => asToken(c).test(payload));
   if (payloadCanary.length && process.env.ORON_BENCH_DEBUG_CANARY) for (const c of payloadCanary) { const at = payload.indexOf(c); console.log(`# CANARY ${arm} ${scenario.id} ${c}: ...${payload.slice(Math.max(0, at - 300), at + 80).replace(/\n/g, ' ')}...`); }
   const expectedTerms = [...H.terms([scenario.gold || '', ...(scenario.context?.present || [])].join(' '))];
   const contextTerms = H.terms(payload);
