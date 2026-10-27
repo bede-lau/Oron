@@ -20,7 +20,12 @@ const MAX_TERMS = 12, MAX_TEXT = 20_000;
 export const MEMORY_INDEX_SCHEMA_SQL = [
   "CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(owner UNINDEXED, record_id UNINDEXED, kind UNINDEXED, revision UNINDEXED, title, body, tokenize='unicode61 remove_diacritics 2')",
   "CREATE TABLE IF NOT EXISTS memory_index_meta(owner TEXT PRIMARY KEY, indexed_through INTEGER NOT NULL DEFAULT 0, cursor_id TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
+  // Every raw writer (UPDATE or DELETE of a memory/wiki row, including a same-millisecond content change) drops the
+  // derived FTS row, so the canonical row becomes visibly dirty and is re-indexed; nothing is inferred from timestamps alone.
+  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE owner=NEW.owner AND record_id=NEW.id; END",
+  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_delete AFTER DELETE ON records WHEN OLD.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE owner=OLD.owner AND record_id=OLD.id; END",
 ];
+export const MEMORY_INDEX_TRIGGERS = ['memory_fts_on_update', 'memory_fts_on_delete'] as const;
 
 /**
  * FTS5 secure-delete (SQLite >= 3.42, fts5.html 5.1.1 and 6.13) removes deleted terms from the FTS index
@@ -48,6 +53,9 @@ export async function memoryIndexReadiness(db: D1Database = database()): Promise
     const columns = ((await db.prepare('PRAGMA table_info(memory_index_meta)').all<{ name: string }>()).results || []).map(row => row.name);
     const missing = META_COLUMNS.filter(name => !columns.includes(name));
     if (missing.length) return fail(`memory_index_meta missing columns: ${missing.join(', ')}`);
+    const triggers = ((await db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='records'").all<{ name: string }>()).results || []).map(row => row.name);
+    const missingTriggers = MEMORY_INDEX_TRIGGERS.filter(name => !triggers.includes(name));
+    if (missingTriggers.length) return fail(`records triggers missing: ${missingTriggers.join(', ')}`);
     try { await db.prepare(MEMORY_INDEX_SECURE_DELETE_SQL).run(); } catch (error) { return fail(`fts5 secure-delete unsupported: ${error instanceof Error ? error.message.slice(0, 120) : 'error'}`); }
     const probe = await db.prepare("SELECT count(*) AS n FROM memory_fts WHERE memory_fts MATCH '\"readiness\"'").first<{ n: number }>();
     if (!probe) return fail('fts5 MATCH probe returned nothing');
@@ -88,12 +96,25 @@ async function readMeta(owner: string, db: D1Database): Promise<Meta> {
   return { indexed_through: Number(meta?.indexed_through ?? 0), cursor_id: String(meta?.cursor_id ?? ''), generation: Number(meta?.generation ?? 0) };
 }
 
-/** Fresh means no canonical memory/wiki row lies beyond the (updated_at, id) keyset cursor, so equal timestamps cannot fake completeness. */
+const NO_INDEX_ROW = 'NOT EXISTS (SELECT 1 FROM memory_fts f WHERE f.owner=records.owner AND f.record_id=records.id AND f.revision=records.updated_at)';
+const DIRTY_AT_CURSOR = `owner=? AND kind IN ${KIND_LIST} AND updated_at=? AND ${NO_INDEX_ROW}`;
+/**
+ * Fresh means no canonical memory/wiki row lies beyond the (updated_at, id) keyset cursor AND no row at the
+ * cursor timestamp lacks an index row at its revision (the triggers drop the index row of any re-revised or
+ * lower-id row, so same-millisecond changes and late inserts at the cursor are visible). Rows older than the
+ * cursor that lost their index row are picked up by `reconcileMemoryIndex` in the maintenance lane.
+ */
 export async function memoryIndexFreshness(owner: string, db: D1Database = database()): Promise<IndexFreshness> {
   const meta = await readMeta(owner, db);
-  const pending = await db.prepare(`SELECT 1 AS pending FROM records WHERE ${BEYOND_CURSOR} LIMIT 1`).bind(owner, meta.indexed_through, meta.indexed_through, meta.cursor_id).first<{ pending: number }>();
+  const pending = await db.prepare(`SELECT 1 AS pending FROM records WHERE (${BEYOND_CURSOR}) OR (${DIRTY_AT_CURSOR}) LIMIT 1`).bind(owner, meta.indexed_through, meta.indexed_through, meta.cursor_id, owner, meta.indexed_through).first<{ pending: number }>();
   const latestRow = await db.prepare(`SELECT MAX(updated_at) AS latest FROM records WHERE owner=? AND kind IN ${KIND_LIST}`).bind(owner).first<{ latest: number | null }>();
   return { fresh: !pending, latest: Number(latestRow?.latest ?? 0), indexedThrough: meta.indexed_through, generation: meta.generation };
+}
+
+/** True when some row at or before the cursor has no index row at its current revision (trigger-dropped after a raw write). */
+export async function memoryIndexReconcilePending(owner: string, db: D1Database = database()): Promise<boolean> {
+  const row = await db.prepare(`SELECT 1 AS pending FROM records WHERE owner=? AND kind IN ${KIND_LIST} AND ${NO_INDEX_ROW} LIMIT 1`).bind(owner).first<{ pending: number }>();
+  return !!row;
 }
 
 function indexText(data: string): { title: string; body: string } {
@@ -104,38 +125,57 @@ function indexText(data: string): { title: string; body: string } {
   } catch { return { title: '', body: '' }; }
 }
 
+type IndexRow = { id: string; kind: string; data: string; updated_at: number };
+function indexStatements(owner: string, rows: IndexRow[], generation: number, db: D1Database): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  const generationGuard = 'EXISTS (SELECT 1 FROM memory_index_meta g WHERE g.owner=? AND g.generation=?)';
+  for (const row of rows) {
+    const { title, body } = indexText(row.data);
+    const guard = forgottenContextGuard(owner, [{ kind: row.kind, id: row.id }]);
+    statements.push(db.prepare(`DELETE FROM memory_fts WHERE owner=? AND record_id=? AND ${generationGuard}`).bind(owner, row.id, owner, generation));
+    // Text row: exact revision AND exact bytes read (a same-millisecond content change is refused), same generation, real fence guard.
+    statements.push(db.prepare(`INSERT INTO memory_fts(owner, record_id, kind, revision, title, body) SELECT owner, id, kind, updated_at, ?, ? FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND data=? AND ${generationGuard} ${guard.sql}`).bind(title, body, owner, row.kind, row.id, row.updated_at, row.data, owner, generation, ...guard.bindings));
+    // Fenced row: a content-free placeholder at the revision so the row is not dirty forever; it carries no searchable text.
+    statements.push(db.prepare(`INSERT INTO memory_fts(owner, record_id, kind, revision, title, body) SELECT owner, id, kind, updated_at, '', '' FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND ${generationGuard} AND NOT EXISTS (SELECT 1 FROM memory_fts f WHERE f.owner=? AND f.record_id=? AND f.revision=?)`).bind(owner, row.kind, row.id, row.updated_at, owner, generation, owner, row.id, row.updated_at));
+  }
+  return statements;
+}
+
 /**
- * Indexes canonical rows beyond the owner's keyset cursor, oldest first, in one atomic batch.
- * Each insert is INSERT...SELECT from `records` at the exact revision, guarded by the real
- * private-context guard (direct tombstone or fenced ancestry) and by the index generation read
- * before the batch, all in the same statement. A row fenced, deleted, re-revised or rebuilt between
- * the read and the batch contributes nothing, and the cursor only advances for the same generation.
- * Known limit: a re-revision inside the same millisecond keeps the same revision number, so the
- * index keeps the earlier vocabulary until the next rebuild; the model only ever sees canonical text.
+ * Indexes dirty rows at the cursor and canonical rows beyond the owner's keyset cursor, oldest first, in one
+ * atomic batch. Each text insert is INSERT...SELECT from `records` at the exact revision and exact bytes,
+ * guarded by the real private-context guard and by the index generation, all in the same statement. A row
+ * fenced, deleted, re-revised or rebuilt between the read and the batch contributes no text, and the cursor
+ * only advances for the same generation.
  */
 export async function backfillMemoryIndex(owner: string, limit = MEMORY_INDEX_BACKFILL_BATCH, db: D1Database = database()): Promise<{ indexed: number; complete: boolean; indexedThrough: number; generation: number; blocked?: string }> {
   const ready = await memoryIndexReadiness(db);
   if (!ready.ready) return { indexed: 0, complete: false, indexedThrough: 0, generation: 0, blocked: ready.reason };
   const meta = await readMeta(owner, db);
   const size = Math.max(1, Math.min(limit, 500));
-  const page = (await db.prepare(`SELECT id, kind, data, updated_at FROM records WHERE ${BEYOND_CURSOR} ORDER BY updated_at ASC, id ASC LIMIT ?`).bind(owner, meta.indexed_through, meta.indexed_through, meta.cursor_id, size + 1).all<{ id: string; kind: string; data: string; updated_at: number }>()).results || [];
+  const page = (await db.prepare(`SELECT id, kind, data, updated_at FROM records WHERE (${DIRTY_AT_CURSOR}) OR (${BEYOND_CURSOR}) ORDER BY updated_at ASC, id ASC LIMIT ?`).bind(owner, meta.indexed_through, owner, meta.indexed_through, meta.indexed_through, meta.cursor_id, size + 1).all<IndexRow>()).results || [];
   const complete = page.length <= size;
   const rows = page.slice(0, size);
   const last = rows[rows.length - 1];
-  const now = Date.now();
-  const statements: D1PreparedStatement[] = [];
-  for (const row of rows) {
-    const { title, body } = indexText(row.data);
-    const guard = forgottenContextGuard(owner, [{ kind: row.kind, id: row.id }]);
-    statements.push(db.prepare('DELETE FROM memory_fts WHERE owner=? AND record_id=? AND EXISTS (SELECT 1 FROM memory_index_meta g WHERE g.owner=? AND g.generation=?)').bind(owner, row.id, owner, meta.generation));
-    statements.push(db.prepare(`INSERT INTO memory_fts(owner, record_id, kind, revision, title, body) SELECT owner, id, kind, updated_at, ?, ? FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND EXISTS (SELECT 1 FROM memory_index_meta g WHERE g.owner=? AND g.generation=?) ${guard.sql}`).bind(title, body, owner, row.kind, row.id, row.updated_at, owner, meta.generation, ...guard.bindings));
-  }
-  if (last) statements.push(db.prepare('UPDATE memory_index_meta SET indexed_through=?, cursor_id=?, updated_at=? WHERE owner=? AND generation=? AND (indexed_through<? OR (indexed_through=? AND cursor_id<?))').bind(last.updated_at, last.id, now, owner, meta.generation, last.updated_at, last.updated_at, last.id));
+  const statements = indexStatements(owner, rows, meta.generation, db);
+  if (last) statements.push(db.prepare('UPDATE memory_index_meta SET indexed_through=?, cursor_id=?, updated_at=? WHERE owner=? AND generation=? AND (indexed_through<? OR (indexed_through=? AND cursor_id<?))').bind(last.updated_at, last.id, Date.now(), owner, meta.generation, last.updated_at, last.updated_at, last.id));
   if (statements.length) await db.batch(statements);
   return { indexed: rows.length, complete, indexedThrough: last ? Number(last.updated_at) : meta.indexed_through, generation: meta.generation };
 }
 
-/** Drops the owner's derived index, bumps the generation (orphaning in-flight backfills) and re-indexes in bounded batches. */
+/** Re-indexes rows anywhere at or before the cursor whose index row was dropped by a raw write; never moves the cursor. */
+export async function reconcileMemoryIndex(owner: string, limit = MEMORY_INDEX_BACKFILL_BATCH, db: D1Database = database()): Promise<{ indexed: number; complete: boolean; blocked?: string }> {
+  const ready = await memoryIndexReadiness(db);
+  if (!ready.ready) return { indexed: 0, complete: false, blocked: ready.reason };
+  const meta = await readMeta(owner, db);
+  const size = Math.max(1, Math.min(limit, 500));
+  const page = (await db.prepare(`SELECT id, kind, data, updated_at FROM records WHERE owner=? AND kind IN ${KIND_LIST} AND ${NO_INDEX_ROW} ORDER BY updated_at ASC, id ASC LIMIT ?`).bind(owner, size + 1).all<IndexRow>()).results || [];
+  const rows = page.slice(0, size);
+  const statements = indexStatements(owner, rows, meta.generation, db);
+  if (statements.length) await db.batch(statements);
+  return { indexed: rows.length, complete: page.length <= size };
+}
+
 export async function rebuildMemoryIndex(owner: string, db: D1Database = database(), maxBatches = 1_000): Promise<{ indexed: number; batches: number }> {
   await db.batch([
     db.prepare('DELETE FROM memory_fts WHERE owner=?').bind(owner),

@@ -14,11 +14,12 @@ const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
 const {list}=await import('../lib/oron/store.ts');
 
 type Statement={sql:string;bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
-function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
+async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
  index.resetMemoryIndexReadiness();
  if(options.withIndex!==false)for(const sql of index.MEMORY_INDEX_SCHEMA_SQL)sqlite.exec(sql);
+ for(const sql of (await import('../lib/oron/evidence-cards.ts')).EVIDENCE_CARD_SCHEMA_SQL)sqlite.exec(sql);
  const executed:string[]=[];
  const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({sql,bind:(...bound)=>prepare(sql,bound),first:async()=>{executed.push(sql);return (sqlite.prepare(sql).get(...values) as Data|undefined)??null;},all:async()=>{executed.push(sql);return {results:sqlite.prepare(sql).all(...values) as Data[]};},run:async()=>{executed.push(sql);return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
  let beforeBatch:null|(()=>Promise<void>)=null;
@@ -31,16 +32,17 @@ function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
  const touch=(id:string)=>{clock++;sqlite.prepare('UPDATE records SET updated_at=? WHERE id=?').run(clock,id);return clock;};
  const vocab=()=>{sqlite.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.v USING fts5vocab(main,'memory_fts','row')");return sqlite.prepare('SELECT term FROM temp.v').all().map(r=>String(r.term));};
  const rawBlobsContaining=(term:string)=>Number(sqlite.prepare("SELECT count(*) c FROM memory_fts_data WHERE instr(block,CAST(? AS BLOB))>0").get(term)!.c);
+ const ftsText=(id:string)=>(sqlite.prepare('SELECT title,body FROM memory_fts WHERE record_id=?').all(id) as Array<{title:string;body:string}>).map(r=>`${r.title}|${r.body}`);
  const ftsRows=(id:string)=>Number(sqlite.prepare('SELECT count(*) c FROM memory_fts WHERE record_id=?').get(id)!.c);
- return {sqlite,executed,memory,memoryAt,tombstone,record,touch,vocab,rawBlobsContaining,ftsRows,setBeforeBatch:(fn:()=>Promise<void>)=>{beforeBatch=fn;},db:testEnv.DB as D1Database};
+ return {sqlite,executed,memory,memoryAt,tombstone,record,touch,vocab,rawBlobsContaining,ftsRows,ftsText,setBeforeBatch:(fn:()=>Promise<void>)=>{beforeBatch=fn;},db:testEnv.DB as D1Database};
 }
-const seedMany=(f:ReturnType<typeof fixture>,count:number)=>{for(let i=0;i<count;i++)f.memory(`filler-${i}`,`Filler note ${i}`,`Routine detail number ${i} about groceries, calendar and commute ${i%7}`);};
+const seedMany=(f:Awaited<ReturnType<typeof fixture>>,count:number)=>{for(let i=0;i<count;i++)f.memory(`filler-${i}`,`Filler note ${i}`,`Routine detail number ${i} about groceries, calendar and commute ${i%7}`);};
 const touchesIndex=(sql:string)=>/memory_fts|memory_index_meta/.test(sql);
 
 const rejectSecureDelete=(f:{db:D1Database})=>{const orig=f.db.prepare.bind(f.db);const stub={bind(){return stub;},first:async()=>{throw new Error('secure-delete unsupported here');},all:async()=>{throw new Error('secure-delete unsupported here');},run:async()=>{throw new Error('secure-delete unsupported here');}};(f.db as unknown as {prepare:(sql:string)=>unknown}).prepare=(sql:string)=>sql.includes("'secure-delete'")?stub:orig(sql);};
 
 test('switch off: v140 recency list only, no index SQL at all',async t=>{
- const f=fixture(t);delete testEnv.ORON_MEMORY_PILOT_RETRIEVAL;
+ const f=await fixture(t);delete testEnv.ORON_MEMORY_PILOT_RETRIEVAL;
  f.memory('gold','Zephyr allergy','Zephyrine is allergic to kiwi');seedMany(f,250);
  const recall=await recallMemoryCandidates('owner','kiwi allergy');
  assert.equal(recall.mode,'v140');assert.equal(recall.memories.length,200);
@@ -49,7 +51,7 @@ test('switch off: v140 recency list only, no index SQL at all',async t=>{
 });
 
 test('fts: beyond-cap memory is found via BM25, rehydrated from the canonical row and fused ahead of recency',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.memory('gold','Zephyr allergy','Zephyrine is allergic to kiwi');seedMany(f,250);
  await index.rebuildMemoryIndex('owner',f.db);
  f.executed.length=0;
@@ -61,7 +63,7 @@ test('fts: beyond-cap memory is found via BM25, rehydrated from the canonical ro
 });
 
 test('fts: small backlog is indexed inline, large backlog falls back to v140 and backfills off the critical path',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  seedMany(f,20);await index.rebuildMemoryIndex('owner',f.db);
  f.memory('fresh','Quokka fact','The quokka sanctuary opens in Marlow');
  let recall=await recallMemoryCandidates('owner','quokka sanctuary');
@@ -77,7 +79,7 @@ test('fts: small backlog is indexed inline, large backlog falls back to v140 and
 });
 
 test('fts: missing index table falls back to v140 and forget still works without the index',async t=>{
- const f=fixture(t,{withIndex:false});testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t,{withIndex:false});testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.memory('a','Alpha','alpha content');
  const recall=await recallMemoryCandidates('owner','alpha');
  assert.equal(recall.mode,'fts-unavailable-fallback');assert.equal(recall.memories.length,1);
@@ -86,7 +88,7 @@ test('fts: missing index table falls back to v140 and forget still works without
 });
 
 test('forget removes index rows atomically with the canonical delete; vocabulary and raw blobs no longer carry the term; backfill cannot resurrect it',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.memory('secret','Private','The passphrase hint is zqxunicornbanana');f.memory('other','Other','ordinary note');
  await index.rebuildMemoryIndex('owner',f.db);
  assert.ok(f.vocab().includes('zqxunicornbanana'));
@@ -101,21 +103,65 @@ test('forget removes index rows atomically with the canonical delete; vocabulary
  assert.deepEqual(await index.searchMemoryIndex('owner','zqxunicornbanana',['memory'],64,f.db),[]);
 });
 
-test('revise: a re-revised row is dropped at hydration until re-indexed, and the old wording leaves the vocabulary',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+test('revise: the update trigger drops the stale index row immediately (old vocabulary gone), recall catches up inline and finds the new wording',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.memory('m','Office','The office is in Reading');seedMany(f,3);await index.rebuildMemoryIndex('owner',f.db);
  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','The office is in Slough') WHERE id='m'").run();f.touch('m');
- const candidates=await index.searchMemoryIndex('owner','office reading',['memory'],64,f.db);
- assert.equal(candidates.length,1);
- // Direct hydration with the stale index row drops it; the recall path catches up the backlog first.
- const stale=await recallMemoryCandidates('owner','office reading',{hydrate:async(owner,kind,id)=>{const row=await (await import('../lib/oron/store.ts')).get(owner,kind,id);return row;}});
- assert.equal(stale.mode,'fts');
- assert.ok(!f.vocab().includes('reading'));assert.ok(f.vocab().includes('slough'));
- assert.equal(stale.memories[0]!.content,'The office is in Slough');
+ assert.equal(f.ftsRows('m'),0,'trigger removed the derived row');assert.ok(!f.vocab().includes('reading'));
+ assert.equal((await index.memoryIndexFreshness('owner',f.db)).fresh,false);
+ assert.equal((await index.searchMemoryIndex('owner','office reading',['memory'],64,f.db)).length,0);
+ const recall=await recallMemoryCandidates('owner','office slough');
+ assert.equal(recall.mode,'fts');assert.equal(recall.indexCandidates,1);assert.equal(recall.memories[0]!.id,'m');
+ assert.ok(f.vocab().includes('slough'));assert.ok(!f.vocab().includes('reading'));
+});
+
+test('same-millisecond re-revision: content changes without a timestamp change; the new term is retrievable and the old vocabulary is removed',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ seedMany(f,3);f.memory('m','Office','The office is in Reading');await index.rebuildMemoryIndex('owner',f.db);
+ assert.equal((await index.memoryIndexFreshness('owner',f.db)).fresh,true);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','The office is in Slough') WHERE id='m'").run();
+ assert.equal((await index.memoryIndexFreshness('owner',f.db)).fresh,false,'dirty at or before the cursor is visible');
+ const step=await index.backfillMemoryIndex('owner',32,f.db);
+ assert.ok(step.indexed>=1);
+ assert.equal((await index.searchMemoryIndex('owner','slough',['memory'],64,f.db)).length,1);
+ assert.equal((await index.searchMemoryIndex('owner','reading',['memory'],64,f.db)).length,0);
+ assert.ok(!f.vocab().includes('reading'));assert.equal(f.rawBlobsContaining('reading'),0);
+});
+
+test('lower-id insert at the cursor timestamp and a raw write far below the cursor are both detected and reconciled',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ for(let i=0;i<5;i++)f.memoryAt(`tie-${i}`,`Tie ${i}`,`tied ${i}`,7000);f.memoryAt('old','Old','ancient wording',100);
+ await index.rebuildMemoryIndex('owner',f.db);
+ f.memoryAt('tie-#lower','Lower','zqlowerterm',7000);
+ assert.equal((await index.memoryIndexFreshness('owner',f.db)).fresh,false);
+ await index.backfillMemoryIndex('owner',32,f.db);
+ assert.equal((await index.searchMemoryIndex('owner','zqlowerterm',['memory'],64,f.db)).length,1);
+ // raw content change on a row far below the cursor: trigger drops the row, reconcile restores it
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','zqreconciledterm') WHERE id='old'").run();
+ assert.equal((await index.memoryIndexFreshness('owner',f.db)).fresh,true,'turn-time freshness only inspects the cursor');
+ assert.equal(await index.memoryIndexReconcilePending('owner',f.db),true);
+ const sweep=await index.reconcileMemoryIndex('owner',500,f.db);
+ assert.equal(sweep.indexed,1);assert.equal(sweep.complete,true);
+ assert.equal((await index.searchMemoryIndex('owner','zqreconciledterm',['memory'],64,f.db)).length,1);assert.ok(!f.vocab().includes('ancient'));
+});
+
+test('fallback paths are fenced: stale/unready/error recall never returns a fenced memory, and a failing guard returns no memory text',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ f.memory('secret','Private','zqfencedfallback');seedMany(f,40);
+ f.tombstone('secret');
+ const stale=await recallMemoryCandidates('owner','anything');
+ assert.equal(stale.mode,'fts-stale-fallback');assert.ok(!stale.memories.some(m=>m.id==='secret'));assert.equal(stale.droppedFenced,1);
+ rejectSecureDelete(f);index.resetMemoryIndexReadiness();
+ const unready=await recallMemoryCandidates('owner','anything');
+ assert.equal(unready.mode,'fts-unavailable-fallback');assert.ok(!unready.memories.some(m=>m.id==='secret'));
+ const orig=f.db.prepare.bind(f.db);
+ (f.db as unknown as {prepare:(sql:string)=>unknown}).prepare=(sql:string)=>{if(sql.includes('forget-tombstone'))throw new Error('guard down');return orig(sql);};
+ const broken=await recallMemoryCandidates('owner','anything');
+ assert.equal(broken.mode,'fence-guard-failed');assert.equal(broken.memories.length,0);
 });
 
 test('query text cannot inject FTS syntax; diacritics fold both ways',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.memory('j','Contact','José Ångström lives in Malmö');await index.rebuildMemoryIndex('owner',f.db);
  for(const query of ['"unterminated','NEAR(a b','a OR 1=1 --','col:term','term*','(((('])await index.searchMemoryIndex('owner',query,['memory'],64,f.db);
  assert.equal((await index.searchMemoryIndex('owner','jose angstrom',['memory'],64,f.db)).length,1);
@@ -129,7 +175,7 @@ test('migration 0003 matches the schema the code expects',()=>{
 });
 
 test('keyset cursor: >500 rows sharing one timestamp index completely, and a later same-timestamp row is still detected as pending',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  for(let i=0;i<600;i++)f.memoryAt(`tie-${String(i).padStart(3,'0')}`,`Tie ${i}`,`tied content ${i}`,5000);
  f.memory('after','After','later row');
  let steps=0;for(;;){const step=await index.backfillMemoryIndex('owner',index.MEMORY_INDEX_BACKFILL_BATCH,f.db);steps++;if(step.complete)break;assert.ok(steps<10,'cursor must advance through tied timestamps');}
@@ -142,7 +188,7 @@ test('keyset cursor: >500 rows sharing one timestamp index completely, and a lat
 });
 
 test('concurrent re-revision between page read and batch: old revision is not indexed, new revision is caught up, one index row per record',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  seedMany(f,5);await index.rebuildMemoryIndex('owner',f.db);
  f.memory('m','Office','The office is in Reading');
  f.setBeforeBatch(async()=>{f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','The office is in Slough') WHERE id='m'").run();f.touch('m');});
@@ -157,17 +203,17 @@ test('concurrent re-revision between page read and batch: old revision is not in
 });
 
 test('fence before delete: a fenced memory, and a memory whose ancestry is fenced, are never copied into the index',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.memory('secret','Private','passphrase zqxfencedterm');f.memory('derived','Derived','zqxderivedterm summary',{memoryIds:['secret']});f.memory('plain','Plain','ordinary');
  f.tombstone('secret'); // fence published, canonical delete not yet run
  await index.backfillMemoryIndex('owner',32,f.db);
- assert.equal(f.ftsRows('secret'),0);assert.equal(f.ftsRows('derived'),0);assert.equal(f.ftsRows('plain'),1);
+ assert.deepEqual(f.ftsText('secret'),['|']);assert.deepEqual(f.ftsText('derived'),['|']);assert.equal(f.ftsRows('plain'),1);
  assert.ok(!f.vocab().includes('zqxfencedterm'));assert.ok(!f.vocab().includes('zqxderivedterm'));
  assert.equal((await index.memoryIndexFreshness('owner',f.db)).fresh,true,'fenced rows are skipped, not retried forever');
 });
 
 test('fence after index: recall drops fenced candidates with the real guard before they reach selection',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.memory('secret','Private','passphrase zqxlateterm');seedMany(f,3);await index.rebuildMemoryIndex('owner',f.db);
  f.tombstone('secret');
  const recall=await recallMemoryCandidates('owner','zqxlateterm passphrase');
@@ -175,7 +221,7 @@ test('fence after index: recall drops fenced candidates with the real guard befo
 });
 
 test('rebuild during an in-flight backfill: the old generation batch is a no-op and the cursor never regresses',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  seedMany(f,5);await index.rebuildMemoryIndex('owner',f.db);
  f.memory('late','Late','late content');
  f.setBeforeBatch(async()=>{await index.rebuildMemoryIndex('owner',f.db);});
@@ -187,7 +233,7 @@ test('rebuild during an in-flight backfill: the old generation batch is a no-op 
 });
 
 test('conversation deletion (flag off) sweeps index rows of the learned memories it deletes',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.record('c1','conversation',{title:'Chat'});
  f.memory('learned','Learned','zqxchatterm from chat',{origin:'auto',learned:{evidence:[{kind:'chat',anchorId:'msg1',conversationId:'c1',quote:'zqxchatterm'}]}});
  f.memory('keep','Keep','unrelated');
@@ -200,7 +246,7 @@ test('conversation deletion (flag off) sweeps index rows of the learned memories
 });
 
 test('source revocation (flag off) sweeps index rows of dependent memories and wiki',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  f.record('s1','source',{provider:'manual',title:'Doc',content:'x',status:'ready'});
  f.memory('dep','Dependent','zqxsourceterm from doc',{sourceIds:['s1']});f.memory('keep','Keep','unrelated');
  await index.rebuildMemoryIndex('owner',f.db);
@@ -212,7 +258,7 @@ test('source revocation (flag off) sweeps index rows of dependent memories and w
 });
 
 test('readiness: when secure-delete is rejected the index stays disabled with a recorded reason, nothing is indexed and v140 is served',async t=>{
- const f=fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  rejectSecureDelete(f);
  seedMany(f,3);
  const step=await index.backfillMemoryIndex('owner',32,f.db);

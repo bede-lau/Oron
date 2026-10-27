@@ -1,5 +1,7 @@
 import { env } from 'cloudflare:workers';
-import { keyGet, keySet, type Data, type RecordItem } from './store';
+import type { Data, RecordItem } from './store';
+import { forgottenContextGuard } from './private-context-guard';
+import { isSyntheticQaRecord } from './synthetic-qa';
 
 /**
  * Pilot B formation: derived, rebuildable `evidence-card` records over canonical memories.
@@ -10,7 +12,13 @@ import { keyGet, keySet, type Data, type RecordItem } from './store';
  * memoryRevisions, sourceIds/sourceRevisions, messageId/conversationId).
  */
 export const MEMORY_PILOT_TEMPORAL_SWITCH = 'ORON_MEMORY_PILOT_TEMPORAL';
-export const RELATION_FAMILIES = ['prefers', 'located_at', 'works_at', 'owns', 'scheduled', 'value_of', 'alias_of', 'topic'] as const;
+export const RELATION_FAMILIES = ['prefers', 'located_at', 'works_at', 'owns', 'scheduled', 'value_of', 'alias_of', 'topic', 'marker'] as const;
+/** Content-free marker per memory revision: formation completeness is visible per row (a memory without its marker is dirty). */
+export const MARKER_RELATION = 'marker';
+export const EVIDENCE_CARD_SCHEMA_SQL = [
+  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind='memory' BEGIN DELETE FROM records WHERE owner=NEW.owner AND kind='evidence-card' AND json_extract(data,'$.memoryId')=NEW.id; END",
+  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_delete AFTER DELETE ON records WHEN OLD.kind='memory' BEGIN DELETE FROM records WHERE owner=OLD.owner AND kind='evidence-card' AND json_extract(data,'$.memoryId')=OLD.id; END",
+];
 export type RelationFamily = typeof RELATION_FAMILIES[number];
 export type Ambiguity = 'none' | 'alias' | 'conflict';
 export type EvidenceCard = {
@@ -39,13 +47,19 @@ const MONTHS = 'january|february|march|april|may|june|july|august|september|octo
 const DATE = `(\\d{4}-\\d{2}-\\d{2}|(?:\\d{1,2}\\s+)?(?:${MONTHS})\\s+\\d{4}|(?:${MONTHS})\\s+\\d{1,2},?\\s+\\d{4})`;
 /** Parses an explicit date mention to a UTC timestamp; month-only dates resolve to the first of the month. */
 export function parseDateMention(text: string): number | null {
+  const exact = (year: number, monthIndex: number, day: number) => {
+    const stamp = Date.UTC(year, monthIndex, day);
+    const check = new Date(stamp);
+    return check.getUTCFullYear() === year && check.getUTCMonth() === monthIndex && check.getUTCDate() === day ? stamp : null;
+  };
   const iso = /(\d{4})-(\d{2})-(\d{2})/.exec(text);
-  if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+  if (iso) return exact(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
   const month = new RegExp(`(?:(\\d{1,2})\\s+)?(${MONTHS})\\s+(?:(\\d{1,2}),?\\s+)?(\\d{4})`, 'i').exec(text);
   if (!month) return null;
   const index = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(month[2]!.slice(0, 3).toLowerCase());
-  const day = Number(month[1] || month[3] || 1);
-  return index < 0 ? null : Date.UTC(Number(month[4]), index, Math.min(Math.max(day, 1), 28));
+  if (index < 0) return null;
+  const day = month[1] || month[3] ? Number(month[1] || month[3]) : 1;
+  return exact(Number(month[4]), index, day);
 }
 export function parseValidity(text: string): { validFrom: number | null; validTo: number | null } {
   const from = new RegExp(`\\b(?:since|from|starting|as of|effective)\\s+${DATE}`, 'i').exec(text);
@@ -59,7 +73,7 @@ const END = `(?=[.;!?\\n]|\\s+(?:since|from|starting|as of|until|through|till|ef
 const PATTERNS: Array<{ relation: RelationFamily; expression: RegExp; swap?: boolean }> = [
   { relation: 'alias_of', expression: new RegExp(`${NAME}\\s*\\((?:aka|also known as|a\\.k\\.a\\.|goes by)\\s+${NAME}\\)`, 'u') },
   { relation: 'alias_of', expression: new RegExp(`${NAME}\\s+(?:goes by|is also called|is known as)\\s+${NAME}${END}`, 'u') },
-  { relation: 'located_at', expression: new RegExp(`${NAME}\\s+(?:lives|is based|is located|now lives|moved to live|works remotely)\\s+in\\s+${OBJECT}${END}`, 'u') },
+  { relation: 'located_at', expression: new RegExp(`${NAME}\\s+(?:lives|is based|is located|now lives|moved to live|works remotely)\\s+(?:in|at)\\s+${OBJECT}${END}`, 'u') },
   { relation: 'located_at', expression: new RegExp(`${NAME}\\s+moved\\s+to\\s+${OBJECT}${END}`, 'u') },
   { relation: 'works_at', expression: new RegExp(`${NAME}\\s+(?:works|is working|started working|now works)\\s+(?:at|for)\\s+${OBJECT}${END}`, 'u') },
   { relation: 'prefers', expression: new RegExp(`${NAME}\\s+(?:prefers|likes|loves|always orders|usually takes)\\s+${OBJECT}${END}`, 'u') },
@@ -72,7 +86,8 @@ const PATTERNS: Array<{ relation: RelationFamily; expression: RegExp; swap?: boo
 export async function extractCards(memory: RecordItem, generation: number): Promise<EvidenceCard[]> {
   const content = typeof memory.content === 'string' ? memory.content : '', title = typeof memory.title === 'string' ? memory.title : '';
   const text = `${title}\n${content}`;
-  const observedAt = typeof memory.learned?.observedAt === 'number' ? memory.learned.observedAt : memory.createdAt;
+  // A revised canonical row is observed at its revision time; unknown validity stays null.
+  const observedAt = typeof memory.learned?.observedAt === 'number' ? memory.learned.observedAt : memory.updatedAt;
   const base = {
     memoryIds: [memory.id] as [string], memoryId: memory.id, memoryRevisions: [{ id: memory.id, updatedAt: memory.updatedAt }] as [{ id: string; updatedAt: number }],
     ...(Array.isArray(memory.sourceIds) && memory.sourceIds.length ? { sourceIds: memory.sourceIds as string[] } : {}),
@@ -82,7 +97,8 @@ export async function extractCards(memory: RecordItem, generation: number): Prom
   };
   const cards: EvidenceCard[] = [];
   const seen = new Set<string>();
-  for (const sentence of text.split(/(?<=[.;!?\n])\s+/)) {
+  for (const sentence of text.split(/(?<=[.;!?])\s+|\n+/)) {
+    if (!sentence.trim()) continue;
     const offset = text.indexOf(sentence);
     for (const pattern of PATTERNS) {
       const match = pattern.expression.exec(sentence);
@@ -102,43 +118,98 @@ export async function extractCards(memory: RecordItem, generation: number): Prom
   return cards;
 }
 
-const watermarkKey = (owner: string) => `pilot-b:cards:${owner}`;
+const stateKey = (owner: string) => `pilot-b:cards:${owner}`;
 const CARD_ID = (memoryId: string, index: number) => `card:${memoryId}:${index}`;
-const NO_TOMBSTONE = "NOT EXISTS (SELECT 1 FROM records f WHERE f.owner=? AND f.kind='forget-tombstone' AND json_extract(f.data,'$.targetKind')='memory' AND json_extract(f.data,'$.targetId')=?)";
+const MARKER_ID = (memoryId: string) => `card:${memoryId}:marker`;
+type CardState = { watermark: number; cursorId: string; generation: number };
+const parseState = (raw: string | null): CardState => { const base = { watermark: 0, cursorId: '', generation: 1 }; if (!raw) return base; try { return { ...base, ...(JSON.parse(raw) as Partial<CardState>) }; } catch { return base; } };
+async function readState(owner: string, db: D1Database): Promise<{ raw: string; state: CardState; existed: boolean }> {
+  const read = async () => (await db.prepare('SELECT value FROM keys WHERE key=?').bind(stateKey(owner)).first<{ value: string }>())?.value ?? null;
+  let raw = await read();
+  const existed = raw !== null;
+  if (raw === null) {
+    // The state row must exist before any formation write so the generation guard inside each INSERT can see it.
+    await db.prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(stateKey(owner), JSON.stringify(parseState(null)), Date.now()).run();
+    raw = (await read()) ?? JSON.stringify(parseState(null));
+  }
+  return { raw, state: parseState(raw), existed };
+}
+const NO_MARKER = "NOT EXISTS (SELECT 1 FROM records c WHERE c.owner=records.owner AND c.kind='evidence-card' AND c.id='card:'||records.id||':marker' AND json_extract(c.data,'$.revision')=records.updated_at)";
+const BEYOND = "owner=? AND kind='memory' AND (updated_at>? OR (updated_at=? AND id>?))";
+const DIRTY = `owner=? AND kind='memory' AND updated_at=? AND ${NO_MARKER}`;
 
-/**
- * Background formation: memories at or after the owner's card watermark are re-carded, oldest first.
- * Old cards of each memory are dropped and new ones inserted in one batch; every insert selects from
- * the memory row at its exact revision with the forget-fence predicate in the same statement.
- */
-export async function formEvidenceCards(owner: string, limit = CARD_FORMATION_BATCH, db: D1Database = database()): Promise<{ memories: number; cards: number; complete: boolean; watermark: number }> {
-  const state = JSON.parse((await keyGet(watermarkKey(owner))) || '{"watermark":0,"generation":1}') as { watermark: number; generation: number };
-  const bounded = Math.max(1, Math.min(limit, 500));
-  const rows = (await db.prepare(`SELECT id, data, created_at, updated_at FROM records WHERE owner=? AND kind='memory' AND updated_at>=? ORDER BY updated_at ASC, id ASC LIMIT ?`).bind(owner, state.watermark, bounded).all<{ id: string; data: string; created_at: number; updated_at: number }>()).results || [];
+type FormationRow = { id: string; data: string; created_at: number; updated_at: number };
+async function formationStatements(owner: string, rows: FormationRow[], state: CardState, db: D1Database): Promise<{ statements: D1PreparedStatement[]; cards: number }> {
   const statements: D1PreparedStatement[] = [];
   let cards = 0;
   const now = Date.now();
+  const generationGuard = "json_extract((SELECT value FROM keys WHERE key=?),'$.generation')=?";
   for (const row of rows) {
     let memory: RecordItem;
     try { memory = { ...(JSON.parse(row.data) as Data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at }; } catch { continue; }
-    if (memory.synthetic === true || memory.learned?.synthetic === true) continue;
+    statements.push(db.prepare("DELETE FROM records WHERE owner=? AND kind='evidence-card' AND json_extract(data,'$.memoryId')=? AND " + generationGuard).bind(owner, row.id, stateKey(owner), state.generation));
+    const marker = { memoryIds: [row.id], memoryId: row.id, memoryRevisions: [{ id: row.id, updatedAt: row.updated_at }], relation: MARKER_RELATION, keys: [], revision: row.updated_at, generation: state.generation, derived: true };
+    statements.push(db.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'evidence-card',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=?) AND ${generationGuard}`).bind(MARKER_ID(row.id), owner, JSON.stringify(marker), now, now, owner, row.id, row.updated_at, stateKey(owner), state.generation));
+    if (isSyntheticQaRecord(memory)) continue;
     const extracted = await extractCards(memory, state.generation);
-    statements.push(db.prepare("DELETE FROM records WHERE owner=? AND kind='evidence-card' AND json_extract(data,'$.memoryId')=?").bind(owner, row.id));
+    const guard = forgottenContextGuard(owner, [{ kind: 'memory', id: row.id }]);
     extracted.forEach((card, index) => {
-      statements.push(db.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'evidence-card',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=?) AND ${NO_TOMBSTONE}`).bind(CARD_ID(row.id, index), owner, JSON.stringify(card), now, now, owner, row.id, row.updated_at, owner, row.id));
+      statements.push(db.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'evidence-card',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND m.data=?) AND ${generationGuard} ${guard.sql}`).bind(CARD_ID(row.id, index), owner, JSON.stringify(card), now, now, owner, row.id, row.updated_at, row.data, stateKey(owner), state.generation, ...guard.bindings));
       cards++;
     });
   }
+  return { statements, cards };
+}
+
+/**
+ * Background formation over a (updated_at, id) keyset cursor plus dirty rows at the cursor timestamp (a memory
+ * whose marker card is missing at its current revision; the triggers drop cards on any raw write). Each
+ * memory gets a content-free marker card at its revision and, when not fenced, typed cards. Every content
+ * insert is INSERT...SELECT from the memory row at its exact revision and exact bytes, with the real
+ * private-context guard and the formation generation in the same statement; the cursor write is a
+ * compare-and-set on the state bytes read, so a concurrent rebuild cannot be overwritten.
+ */
+export async function formEvidenceCards(owner: string, limit = CARD_FORMATION_BATCH, db: D1Database = database()): Promise<{ memories: number; cards: number; complete: boolean; watermark: number }> {
+  const { raw, state } = await readState(owner, db);
+  const bounded = Math.max(1, Math.min(limit, 500));
+  const page = (await db.prepare(`SELECT id, data, created_at, updated_at FROM records WHERE (${DIRTY}) OR (${BEYOND}) ORDER BY updated_at ASC, id ASC LIMIT ?`).bind(owner, state.watermark, owner, state.watermark, state.watermark, state.cursorId, bounded + 1).all<{ id: string; data: string; created_at: number; updated_at: number }>()).results || [];
+  const complete = page.length <= bounded;
+  const rows = page.slice(0, bounded);
+  const { statements, cards } = await formationStatements(owner, rows, state, db);
+  const now = Date.now();
+  const last = rows[rows.length - 1];
+  if (last) {
+    const advanced = last.updated_at > state.watermark || (last.updated_at === state.watermark && last.id > state.cursorId);
+    const next: CardState = advanced ? { ...state, watermark: last.updated_at, cursorId: last.id } : state;
+    statements.push(db.prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify(next), now, stateKey(owner), raw));
+  }
   if (statements.length) await db.batch(statements);
-  const watermark = rows.length ? Number(rows[rows.length - 1]!.updated_at) : state.watermark;
-  await keySet(watermarkKey(owner), JSON.stringify({ watermark, generation: state.generation }));
-  return { memories: rows.length, cards, complete: rows.length < bounded, watermark };
+  return { memories: rows.length, cards, complete, watermark: last ? Number(last.updated_at) : state.watermark };
+}
+
+/** True when some memory anywhere lacks its marker at the current revision (cards dropped by a raw write below the cursor). */
+export async function evidenceCardReconcilePending(owner: string, db: D1Database = database()): Promise<boolean> {
+  const row = await db.prepare(`SELECT 1 AS pending FROM records WHERE owner=? AND kind='memory' AND ${NO_MARKER} LIMIT 1`).bind(owner).first<{ pending: number }>();
+  return !!row;
+}
+/** Re-forms memories anywhere whose marker is missing at the current revision; never moves the cursor. */
+export async function reconcileEvidenceCards(owner: string, limit = CARD_FORMATION_BATCH, db: D1Database = database()): Promise<{ memories: number; cards: number; complete: boolean }> {
+  const { state } = await readState(owner, db);
+  const bounded = Math.max(1, Math.min(limit, 500));
+  const page = (await db.prepare(`SELECT id, data, created_at, updated_at FROM records WHERE owner=? AND kind='memory' AND ${NO_MARKER} ORDER BY updated_at ASC, id ASC LIMIT ?`).bind(owner, bounded + 1).all<{ id: string; data: string; created_at: number; updated_at: number }>()).results || [];
+  const rows = page.slice(0, bounded);
+  const { statements, cards } = await formationStatements(owner, rows, state, db);
+  if (statements.length) await db.batch(statements);
+  return { memories: rows.length, cards, complete: page.length <= bounded };
 }
 
 export async function rebuildEvidenceCards(owner: string, db: D1Database = database(), maxBatches = 1_000): Promise<{ memories: number; cards: number; batches: number }> {
-  const state = JSON.parse((await keyGet(watermarkKey(owner))) || '{"watermark":0,"generation":0}') as { watermark: number; generation: number };
-  await db.prepare("DELETE FROM records WHERE owner=? AND kind='evidence-card'").bind(owner).run();
-  await keySet(watermarkKey(owner), JSON.stringify({ watermark: 0, generation: Number(state.generation || 0) + 1 }));
+  const { raw, state } = await readState(owner, db);
+  const next = JSON.stringify({ watermark: 0, cursorId: '', generation: state.generation + 1 });
+  await db.batch([
+    db.prepare("DELETE FROM records WHERE owner=? AND kind='evidence-card'").bind(owner),
+    db.prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(next, Date.now(), stateKey(owner), raw),
+  ]);
   let memories = 0, cards = 0, batches = 0;
   for (; batches < maxBatches;) {
     const step = await formEvidenceCards(owner, 500, db);
@@ -148,10 +219,10 @@ export async function rebuildEvidenceCards(owner: string, db: D1Database = datab
   return { memories, cards, batches };
 }
 
+/** Fresh means no memory beyond the keyset cursor and no memory at the cursor timestamp without its marker at the current revision. */
 export async function evidenceCardFreshness(owner: string, db: D1Database = database()): Promise<{ fresh: boolean; latest: number; watermark: number }> {
+  const { existed, state } = await readState(owner, db);
+  const pending = await db.prepare(`SELECT 1 AS pending FROM records WHERE (${BEYOND}) OR (${DIRTY}) LIMIT 1`).bind(owner, state.watermark, state.watermark, state.cursorId, owner, state.watermark).first<{ pending: number }>();
   const latestRow = await db.prepare("SELECT MAX(updated_at) AS latest FROM records WHERE owner=? AND kind='memory'").bind(owner).first<{ latest: number | null }>();
-  const stored = await keyGet(watermarkKey(owner));
-  const watermark = stored ? Number((JSON.parse(stored) as { watermark: number }).watermark || 0) : 0;
-  const latest = Number(latestRow?.latest ?? 0);
-  return { fresh: !!stored && latest <= watermark, latest, watermark };
+  return { fresh: existed && !pending, latest: Number(latestRow?.latest ?? 0), watermark: state.watermark };
 }

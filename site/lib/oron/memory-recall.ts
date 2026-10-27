@@ -2,7 +2,7 @@ import { list, get, type RecordItem } from './store';
 import { MEMORY_INDEX_INLINE_CATCHUP, backfillMemoryIndex, memoryFencedIds, memoryIndexEnabled, memoryIndexFreshness, memoryIndexReadiness, searchMemoryIndex } from './memory-index';
 import { enqueueMemoryMaintenance } from './memory-maintenance';
 
-export type MemoryRecallMode = 'v140' | 'fts' | 'fts-stale-fallback' | 'fts-unavailable-fallback' | 'fts-error-fallback';
+export type MemoryRecallMode = 'v140' | 'fts' | 'fts-stale-fallback' | 'fts-unavailable-fallback' | 'fts-error-fallback' | 'fence-guard-failed';
 export type MemoryRecall = { memories: RecordItem[]; mode: MemoryRecallMode; indexCandidates: number; hydrated: number; droppedRevision: number; droppedFenced: number; reason?: string };
 type Options = { waitUntil?: (work: Promise<unknown>) => void; hydrate?: (owner: string, kind: string, id: string) => Promise<RecordItem | null>; recencyLimit?: number };
 const HYDRATE_CONCURRENCY = 8;
@@ -15,8 +15,18 @@ const HYDRATE_CONCURRENCY = 8;
  */
 export async function recallMemoryCandidates(owner: string, query: string, options: Options = {}): Promise<MemoryRecall> {
   const recency = () => list(owner, 'memory', options.recencyLimit ?? 200);
-  const fallback = async (mode: MemoryRecallMode, reason?: string): Promise<MemoryRecall> => ({ memories: await recency(), mode, indexCandidates: 0, hydrated: 0, droppedRevision: 0, droppedFenced: 0, ...(reason ? { reason } : {}) });
-  if (!memoryIndexEnabled()) return fallback('v140');
+  const plain = async (mode: MemoryRecallMode, reason?: string): Promise<MemoryRecall> => ({ memories: await recency(), mode, indexCandidates: 0, hydrated: 0, droppedRevision: 0, droppedFenced: 0, ...(reason ? { reason } : {}) });
+  // With the pilot active every returned candidate passes the real fence guard, on every path. If the guard
+  // itself fails, no private memory text is returned at all; unguarded recency is never served by the pilot.
+  const guarded = async (rows: RecordItem[]): Promise<{ rows: RecordItem[]; fenced: number } | null> => {
+    try { const fenced = await memoryFencedIds(owner, rows.map(row => ({ kind: 'memory', id: row.id }))); return { rows: rows.filter(row => !fenced.has(row.id)), fenced: fenced.size }; } catch { return null; }
+  };
+  const fallback = async (mode: MemoryRecallMode, reason?: string): Promise<MemoryRecall> => {
+    const result = await guarded(await recency());
+    if (!result) return { memories: [], mode: 'fence-guard-failed', indexCandidates: 0, hydrated: 0, droppedRevision: 0, droppedFenced: 0, reason: reason ?? 'fence guard failed' };
+    return { memories: result.rows, mode, indexCandidates: 0, hydrated: 0, droppedRevision: 0, droppedFenced: result.fenced, ...(reason ? { reason } : {}) };
+  };
+  if (!memoryIndexEnabled()) return plain('v140');
   try {
     const ready = await memoryIndexReadiness();
     if (!ready.ready) return fallback('fts-unavailable-fallback', ready.reason);
@@ -48,8 +58,10 @@ export async function recallMemoryCandidates(owner: string, query: string, optio
     const recent = await recency();
     const seen = new Set(hydrated.map(row => row.id));
     const fused = [...hydrated, ...recent.filter(row => !seen.has(row.id))];
-    const fenced = await memoryFencedIds(owner, fused.map(row => ({ kind: 'memory', id: row.id })));
-    return { memories: fused.filter(row => !fenced.has(row.id)), mode: 'fts', indexCandidates: candidates.length, hydrated: hydrated.filter(row => !fenced.has(row.id)).length, droppedRevision, droppedFenced: fenced.size };
+    const result = await guarded(fused);
+    if (!result) return { memories: [], mode: 'fence-guard-failed', indexCandidates: candidates.length, hydrated: 0, droppedRevision, droppedFenced: 0, reason: 'fence guard failed' };
+    const kept = new Set(result.rows.map(row => row.id));
+    return { memories: result.rows, mode: 'fts', indexCandidates: candidates.length, hydrated: hydrated.filter(row => kept.has(row.id)).length, droppedRevision, droppedFenced: result.fenced };
   } catch {
     return fallback('fts-error-fallback');
   }
