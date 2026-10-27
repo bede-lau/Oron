@@ -51,7 +51,9 @@ export async function forgetPrivateRecord(owner:string,kind:'memory'|'wiki-page'
 
  // Compute the complete descendant set before removing any edge. On retry the
  // saved fences seed this closure, including records whose parents were deleted.
- const rows=(await database.prepare('SELECT id,kind,data FROM records WHERE owner=?').bind(owner).all<Row>()).results||[];
+ // Derived evidence cards are excluded from the JS closure: they only cite their own memory and are removed by the
+ // evidence_cards_on_delete trigger in the same statement that deletes that memory (measured: 200k cards took workerd past 1 GB).
+ const rows=(await database.prepare("SELECT id,kind,data FROM records WHERE owner=? AND kind<>'evidence-card'").bind(owner).all<Row>()).results||[];
  const behaviorKeys=new Set<string>();
  // Each habit row contributes its complete code-owned suppression-key set (stored key,
  // exact keys recomputed from its quotes, semantic identity hash); any overlap joins the closure.

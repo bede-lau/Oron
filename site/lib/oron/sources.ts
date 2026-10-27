@@ -162,7 +162,7 @@ export async function invalidateProviderSources(owner:string,providers:string[],
  for(const row of rows)if(providers.includes(JSON.parse(row.data).provider))await invalidateSource(owner,row.id,reason);
 }
 async function purgeSourceDependents(owner:string,ids:string[]){
- const rows=(await db().prepare("SELECT id,kind,data FROM records WHERE owner=? AND kind NOT IN ('source','message','conversation')").bind(owner).all<{id:string;kind:string;data:string}>()).results??[];
+ const rows=(await db().prepare("SELECT id,kind,data FROM records WHERE owner=? AND kind NOT IN ('source','message','conversation','evidence-card')").bind(owner).all<{id:string;kind:string;data:string}>()).results??[];
  const deleted=new Set<string>();let changed=true;
  while(changed){changed=false;for(const row of rows){
   if(deleted.has(row.id))continue;const data=JSON.parse(row.data);
