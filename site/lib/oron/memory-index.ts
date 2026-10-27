@@ -22,8 +22,8 @@ export const MEMORY_INDEX_SCHEMA_SQL = [
   "CREATE TABLE IF NOT EXISTS memory_index_meta(owner TEXT PRIMARY KEY, indexed_through INTEGER NOT NULL DEFAULT 0, cursor_id TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
   // Every raw writer (UPDATE or DELETE of a memory/wiki row, including a same-millisecond content change) drops the
   // derived FTS row, so the canonical row becomes visibly dirty and is re-indexed; nothing is inferred from timestamps alone.
-  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE owner=NEW.owner AND record_id=NEW.id; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||NEW.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
-  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_delete AFTER DELETE ON records WHEN OLD.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE owner=OLD.owner AND record_id=OLD.id; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||OLD.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
+  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE rowid=NEW.rowid; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||NEW.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
+  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_delete AFTER DELETE ON records WHEN OLD.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE rowid=OLD.rowid; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||OLD.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
 ];
 export const MEMORY_INDEX_TRIGGERS = ['memory_fts_on_update', 'memory_fts_on_delete'] as const;
 /** Set by the triggers on any raw memory/wiki write; the maintenance tick consumes it to discover dirty rows anywhere. */
@@ -98,7 +98,9 @@ async function readMeta(owner: string, db: D1Database): Promise<Meta> {
   return { indexed_through: Number(meta?.indexed_through ?? 0), cursor_id: String(meta?.cursor_id ?? ''), generation: Number(meta?.generation ?? 0) };
 }
 
-const NO_INDEX_ROW = 'NOT EXISTS (SELECT 1 FROM memory_fts f WHERE f.owner=records.owner AND f.record_id=records.id AND f.revision=records.updated_at)';
+// Derived rows share the canonical row's rowid, so completeness probes, per-row deletes and triggers use the FTS5 rowid
+// btree (UNINDEXED columns would force a full virtual-table scan per canonical row: O(n^2) at 10k+ records).
+const NO_INDEX_ROW = 'NOT EXISTS (SELECT 1 FROM memory_fts f WHERE f.rowid=records.rowid AND f.revision=records.updated_at)';
 const DIRTY_AT_CURSOR = `owner=? AND kind IN ${KIND_LIST} AND updated_at=? AND ${NO_INDEX_ROW}`;
 /**
  * Fresh means no canonical memory/wiki row lies beyond the (updated_at, id) keyset cursor AND no row at the
@@ -134,13 +136,13 @@ function indexStatements(owner: string, rows: IndexRow[], generation: number, db
   for (const row of rows) {
     const { title, body } = indexText(row.data);
     const guard = forgottenContextGuard(owner, [{ kind: row.kind, id: row.id }]);
-    statements.push(db.prepare(`DELETE FROM memory_fts WHERE owner=? AND record_id=? AND ${generationGuard}`).bind(owner, row.id, owner, generation));
+    statements.push(db.prepare(`DELETE FROM memory_fts WHERE rowid IN (SELECT rowid FROM records WHERE owner=? AND id=?) AND ${generationGuard}`).bind(owner, row.id, owner, generation));
     // Text row: exact revision AND exact bytes read (a same-millisecond content change is refused), same generation, real fence guard.
-    statements.push(db.prepare(`INSERT INTO memory_fts(owner, record_id, kind, revision, title, body) SELECT owner, id, kind, updated_at, ?, ? FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND data=? AND ${generationGuard} ${guard.sql}`).bind(title, body, owner, row.kind, row.id, row.updated_at, row.data, owner, generation, ...guard.bindings));
+    statements.push(db.prepare(`INSERT INTO memory_fts(rowid, owner, record_id, kind, revision, title, body) SELECT rowid, owner, id, kind, updated_at, ?, ? FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND data=? AND ${generationGuard} ${guard.sql}`).bind(title, body, owner, row.kind, row.id, row.updated_at, row.data, owner, generation, ...guard.bindings));
     // Fenced snapshot only: a content-free placeholder at the exact revision AND exact bytes, inserted only when the
     // fence guard actually blocks this snapshot. A snapshot whose bytes changed in the same millisecond gets nothing
     // (the row stays visibly dirty and is re-read); it is never acknowledged by a placeholder.
-    statements.push(db.prepare(`INSERT INTO memory_fts(owner, record_id, kind, revision, title, body) SELECT owner, id, kind, updated_at, '', '' FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND data=? AND ${generationGuard} AND NOT (1=1 ${guard.sql})`).bind(owner, row.kind, row.id, row.updated_at, row.data, owner, generation, ...guard.bindings));
+    statements.push(db.prepare(`INSERT INTO memory_fts(rowid, owner, record_id, kind, revision, title, body) SELECT rowid, owner, id, kind, updated_at, '', '' FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND data=? AND ${generationGuard} AND NOT (1=1 ${guard.sql})`).bind(owner, row.kind, row.id, row.updated_at, row.data, owner, generation, ...guard.bindings));
   }
   return statements;
 }
