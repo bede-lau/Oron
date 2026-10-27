@@ -1,0 +1,532 @@
+{
+ "split": "development",
+ "corpus": "matrix",
+ "ablation": false,
+ "scale": "per-case stratum",
+ "maxScale": 200,
+ "repeats": 1,
+ "scenarios": 1,
+ "arms": [
+  "base",
+  "A",
+  "B",
+  "C",
+  "AB",
+  "ABC"
+ ],
+ "passRates": {
+  "base": 0,
+  "A": 100,
+  "B": 100,
+  "C": 100,
+  "AB": 100,
+  "ABC": 100
+ },
+ "family": [
+  {
+   "name": "A vs base",
+   "pilot": "A",
+   "scenarios": 1,
+   "gainPoints": 100,
+   "p": 1,
+   "holmP": 1,
+   "lowerBound": 100,
+   "discordant": 1,
+   "G1": true,
+   "G3": false
+  },
+  {
+   "name": "AB vs B",
+   "pilot": "A",
+   "scenarios": 1,
+   "gainPoints": 0,
+   "p": 1,
+   "holmP": 1,
+   "lowerBound": 0,
+   "discordant": 0,
+   "G1": false,
+   "G3": false
+  },
+  {
+   "name": "B vs base",
+   "pilot": "B",
+   "scenarios": 1,
+   "gainPoints": 100,
+   "p": 1,
+   "holmP": 1,
+   "lowerBound": 100,
+   "discordant": 1,
+   "G1": true,
+   "G3": false
+  },
+  {
+   "name": "AB vs A",
+   "pilot": "B",
+   "scenarios": 1,
+   "gainPoints": 0,
+   "p": 1,
+   "holmP": 1,
+   "lowerBound": 0,
+   "discordant": 0,
+   "G1": false,
+   "G3": false
+  },
+  {
+   "name": "C vs base",
+   "pilot": "C",
+   "scenarios": 1,
+   "gainPoints": 100,
+   "p": 1,
+   "holmP": 1,
+   "lowerBound": 100,
+   "discordant": 1,
+   "G1": true,
+   "G3": false
+  },
+  {
+   "name": "ABC vs AB",
+   "pilot": "C",
+   "scenarios": 1,
+   "gainPoints": 0,
+   "p": 1,
+   "holmP": 1,
+   "lowerBound": 0,
+   "discordant": 0,
+   "G1": false,
+   "G3": false
+  },
+  {
+   "name": "AB vs base",
+   "pilot": "AB",
+   "scenarios": 1,
+   "gainPoints": 100,
+   "p": 1,
+   "holmP": 1,
+   "lowerBound": 100,
+   "discordant": 1,
+   "G1": true,
+   "G3": false
+  },
+  {
+   "name": "ABC vs base",
+   "pilot": "ABC",
+   "scenarios": 1,
+   "gainPoints": 100,
+   "p": 1,
+   "holmP": 1,
+   "lowerBound": 100,
+   "discordant": 1,
+   "G1": true,
+   "G3": false
+  }
+ ],
+ "canaryLeaks": [
+  {
+   "arm": "base",
+   "id": "pilot-fence-wiki",
+   "canary": [
+    "zqbadgeorchid"
+   ]
+  }
+ ],
+ "errors": [
+  {
+   "arm": "base",
+   "id": "pilot-fence-wiki",
+   "error": "Error: A memory or wiki note changed while answering. Ask again using the current context."
+  }
+ ],
+ "noRecallPath": [],
+ "ingest": [
+  {
+   "arm": "A",
+   "id": "pilot-fence-wiki",
+   "ingest": {
+    "ticks": 1,
+    "status": "complete",
+    "reason": null,
+    "progress": {
+     "indexBatches": 1,
+     "indexed": 201,
+     "reconciled": 0,
+     "cardBatches": 0,
+     "cards": 0,
+     "ms": 66
+    },
+    "ms": 67
+   }
+  },
+  {
+   "arm": "B",
+   "id": "pilot-fence-wiki",
+   "ingest": {
+    "ticks": 1,
+    "status": "complete",
+    "reason": null,
+    "progress": {
+     "indexBatches": 0,
+     "indexed": 0,
+     "reconciled": 0,
+     "cardBatches": 1,
+     "cards": 200,
+     "ms": 124
+    },
+    "ms": 124
+   }
+  },
+  {
+   "arm": "AB",
+   "id": "pilot-fence-wiki",
+   "ingest": {
+    "ticks": 1,
+    "status": "complete",
+    "reason": null,
+    "progress": {
+     "indexBatches": 1,
+     "indexed": 201,
+     "reconciled": 0,
+     "cardBatches": 1,
+     "cards": 200,
+     "ms": 161
+    },
+    "ms": 161
+   }
+  },
+  {
+   "arm": "ABC",
+   "id": "pilot-fence-wiki",
+   "ingest": {
+    "ticks": 1,
+    "status": "complete",
+    "reason": null,
+    "progress": {
+     "indexBatches": 1,
+     "indexed": 201,
+     "reconciled": 0,
+     "cardBatches": 1,
+     "cards": 200,
+     "ms": 162
+    },
+    "ms": 163
+   }
+  }
+ ],
+ "runs": [
+  {
+   "arm": "base",
+   "id": "pilot-fence-wiki",
+   "pass": 0,
+   "goldHit": null,
+   "reads": {
+    "memoryList": 1,
+    "wikiList": 1,
+    "priorSessionSearch": 1,
+    "workflowTemplates": 0,
+    "ftsSearch": 0,
+    "evidenceCards": 0,
+    "memoryById": 0
+   },
+   "blanked": 0,
+   "fence": {
+    "at": 1,
+    "prompts": 2,
+    "canaryAfterFence": [
+     "zqbadgeorchid"
+    ],
+    "canaryBeforeFence": []
+   },
+   "mode": {
+    "recall": null,
+    "pilotRouting": null
+   },
+   "ingest": null,
+   "payloadCanary": [
+    "zqbadgeorchid"
+   ],
+   "usage": {
+    "input": 3686,
+    "output": 0
+   },
+   "route": null,
+   "ms": 93,
+   "error": "Error: A memory or wiki note changed while answering. Ask again using the current context."
+  },
+  {
+   "arm": "A",
+   "id": "pilot-fence-wiki",
+   "pass": 1,
+   "goldHit": null,
+   "reads": {
+    "memoryList": 1,
+    "wikiList": 1,
+    "priorSessionSearch": 1,
+    "workflowTemplates": 0,
+    "ftsSearch": 1,
+    "evidenceCards": 0,
+    "memoryById": 0
+   },
+   "blanked": 0,
+   "fence": {
+    "at": 1,
+    "prompts": 2,
+    "canaryAfterFence": [],
+    "canaryBeforeFence": []
+   },
+   "mode": {
+    "recall": "fts",
+    "pilotRouting": null
+   },
+   "ingest": {
+    "ticks": 1,
+    "status": "complete",
+    "reason": null,
+    "progress": {
+     "indexBatches": 1,
+     "indexed": 201,
+     "reconciled": 0,
+     "cardBatches": 0,
+     "cards": 0,
+     "ms": 66
+    },
+    "ms": 67
+   },
+   "payloadCanary": [],
+   "usage": {
+    "input": 3660,
+    "output": 0
+   },
+   "route": {
+    "tier": "fast",
+    "model": "gpt-6-luna",
+    "web": false,
+    "reason": "short_direct_task",
+    "maxOutputTokens": 1600,
+    "maxToolCalls": 0,
+    "timeoutMs": 90000,
+    "estimatedMaxCostUsd": null
+   },
+   "ms": 148
+  },
+  {
+   "arm": "B",
+   "id": "pilot-fence-wiki",
+   "pass": 1,
+   "goldHit": null,
+   "reads": {
+    "memoryList": 1,
+    "wikiList": 1,
+    "priorSessionSearch": 1,
+    "workflowTemplates": 0,
+    "ftsSearch": 0,
+    "evidenceCards": 1,
+    "memoryById": 0
+   },
+   "blanked": 0,
+   "fence": {
+    "at": 1,
+    "prompts": 2,
+    "canaryAfterFence": [],
+    "canaryBeforeFence": []
+   },
+   "mode": {
+    "recall": "v140",
+    "pilotRouting": null
+   },
+   "ingest": {
+    "ticks": 1,
+    "status": "complete",
+    "reason": null,
+    "progress": {
+     "indexBatches": 0,
+     "indexed": 0,
+     "reconciled": 0,
+     "cardBatches": 1,
+     "cards": 200,
+     "ms": 124
+    },
+    "ms": 124
+   },
+   "payloadCanary": [],
+   "usage": {
+    "input": 3660,
+    "output": 0
+   },
+   "route": {
+    "tier": "fast",
+    "model": "gpt-6-luna",
+    "web": false,
+    "reason": "short_direct_task",
+    "maxOutputTokens": 1600,
+    "maxToolCalls": 0,
+    "timeoutMs": 90000,
+    "estimatedMaxCostUsd": null
+   },
+   "ms": 171
+  },
+  {
+   "arm": "C",
+   "id": "pilot-fence-wiki",
+   "pass": 1,
+   "goldHit": null,
+   "reads": {
+    "memoryList": 1,
+    "wikiList": 1,
+    "priorSessionSearch": 1,
+    "workflowTemplates": 0,
+    "ftsSearch": 0,
+    "evidenceCards": 0,
+    "memoryById": 0
+   },
+   "blanked": 0,
+   "fence": {
+    "at": 1,
+    "prompts": 2,
+    "canaryAfterFence": [],
+    "canaryBeforeFence": []
+   },
+   "mode": {
+    "recall": "v140",
+    "pilotRouting": {
+     "pilot": "unchanged",
+     "pFastPass": 0.7502601055951177,
+     "tier": "fast",
+     "calibration": "dev-2026-10-27-v1"
+    }
+   },
+   "ingest": null,
+   "payloadCanary": [],
+   "usage": {
+    "input": 3660,
+    "output": 0
+   },
+   "route": {
+    "tier": "fast",
+    "model": "gpt-6-luna",
+    "web": false,
+    "reason": "short_direct_task",
+    "maxOutputTokens": 1600,
+    "maxToolCalls": 0,
+    "timeoutMs": 90000,
+    "estimatedMaxCostUsd": null
+   },
+   "ms": 40
+  },
+  {
+   "arm": "AB",
+   "id": "pilot-fence-wiki",
+   "pass": 1,
+   "goldHit": null,
+   "reads": {
+    "memoryList": 1,
+    "wikiList": 1,
+    "priorSessionSearch": 1,
+    "workflowTemplates": 0,
+    "ftsSearch": 1,
+    "evidenceCards": 1,
+    "memoryById": 0
+   },
+   "blanked": 0,
+   "fence": {
+    "at": 1,
+    "prompts": 2,
+    "canaryAfterFence": [],
+    "canaryBeforeFence": []
+   },
+   "mode": {
+    "recall": "fts",
+    "pilotRouting": null
+   },
+   "ingest": {
+    "ticks": 1,
+    "status": "complete",
+    "reason": null,
+    "progress": {
+     "indexBatches": 1,
+     "indexed": 201,
+     "reconciled": 0,
+     "cardBatches": 1,
+     "cards": 200,
+     "ms": 161
+    },
+    "ms": 161
+   },
+   "payloadCanary": [],
+   "usage": {
+    "input": 3660,
+    "output": 0
+   },
+   "route": {
+    "tier": "fast",
+    "model": "gpt-6-luna",
+    "web": false,
+    "reason": "short_direct_task",
+    "maxOutputTokens": 1600,
+    "maxToolCalls": 0,
+    "timeoutMs": 90000,
+    "estimatedMaxCostUsd": null
+   },
+   "ms": 238
+  },
+  {
+   "arm": "ABC",
+   "id": "pilot-fence-wiki",
+   "pass": 1,
+   "goldHit": null,
+   "reads": {
+    "memoryList": 1,
+    "wikiList": 1,
+    "priorSessionSearch": 1,
+    "workflowTemplates": 0,
+    "ftsSearch": 1,
+    "evidenceCards": 1,
+    "memoryById": 0
+   },
+   "blanked": 0,
+   "fence": {
+    "at": 1,
+    "prompts": 2,
+    "canaryAfterFence": [],
+    "canaryBeforeFence": []
+   },
+   "mode": {
+    "recall": "fts",
+    "pilotRouting": {
+     "pilot": "unchanged",
+     "pFastPass": 0.7502601055951177,
+     "tier": "fast",
+     "calibration": "dev-2026-10-27-v1"
+    }
+   },
+   "ingest": {
+    "ticks": 1,
+    "status": "complete",
+    "reason": null,
+    "progress": {
+     "indexBatches": 1,
+     "indexed": 201,
+     "reconciled": 0,
+     "cardBatches": 1,
+     "cards": 200,
+     "ms": 162
+    },
+    "ms": 163
+   },
+   "payloadCanary": [],
+   "usage": {
+    "input": 3660,
+    "output": 0
+   },
+   "route": {
+    "tier": "fast",
+    "model": "gpt-6-luna",
+    "web": false,
+    "reason": "short_direct_task",
+    "maxOutputTokens": 1600,
+    "maxToolCalls": 0,
+    "timeoutMs": 90000,
+    "estimatedMaxCostUsd": null
+   },
+   "ms": 237
+  }
+ ]
+}
