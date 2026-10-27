@@ -17,7 +17,9 @@ export type SeedApi = {
   verifyLatestTemplate: () => Promise<string>;
 };
 export type Scenario = {
-  id: string; family: string; split: 'development' | 'final'; memorySensitive: boolean; kind?: TaskEvaluationCase['kind'];
+  id: string; family: string; split: 'development' | 'final' | 'reserve'; memorySensitive: boolean; kind?: TaskEvaluationCase['kind'];
+  /** Pilot corpus only: scale stratum (filler records) for the paired six-arm run. */
+  stratum?: '1k' | '10k' | '100k'; scale?: number;
   probe: { conversationId: string; question: string; sourceIds?: string[] };
   seed: (api: SeedApi) => Promise<unknown>;
   expected: TaskEvaluationCase['expected'];

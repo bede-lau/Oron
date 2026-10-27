@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import type { Data } from '../lib/oron/store.ts';
 const H = await import('./memory-bench/harness.ts');
 const { SCENARIOS } = await import('./memory-bench/scenarios.ts');
+const { PILOT_CASES } = await import('./memory-bench/pilot-cases.ts');
 const S = await import('./memory-bench/pilot-stats.ts');
 const { oron, world, newCapture, stubModel, environment } = H;
 const maint = await import('../lib/oron/memory-maintenance.ts');
@@ -23,6 +24,10 @@ const ARMS: Arm[] = ['base', 'A', 'B', 'C', 'AB', 'ABC'];
 const SPLIT = process.env.ORON_BENCH_SPLIT === 'final' ? 'final' : 'development';
 const LIMIT = Number(process.env.ORON_BENCH_LIMIT || 0);
 const SCALE = Number(process.env.ORON_PILOT_SCALE || 1000);
+/** ORON_PILOT_SCALE forces one scale; otherwise each matrix case uses its own stratum, capped by ORON_PILOT_MAX_SCALE for quick offline checks (reported). */
+const MAX_SCALE = Number(process.env.ORON_PILOT_MAX_SCALE || 0);
+const CORPUS = process.env.ORON_PILOT_CORPUS === 'legacy' ? 'legacy' : 'matrix';
+const scaleFor = (s: { scale?: number }) => { const base = process.env.ORON_PILOT_SCALE ? SCALE : (s.scale ?? SCALE); return MAX_SCALE > 0 ? Math.min(base, MAX_SCALE) : base; };
 const REPEATS = Math.max(1, Number(process.env.ORON_BENCH_REPEATS || 1));
 const OUT = process.env.ORON_BENCH_OUT || `${tmpdir()}/oron-memory-pilots-${SPLIT}.json`;
 assert.equal(process.env.ORON_LIVE_BENCH, undefined, 'live pilot runs are not approved; stub only');
@@ -36,7 +41,7 @@ const PILOT_SCENARIOS: typeof SCENARIOS = [
     seed: async a => { a.memory('pp-a', 'Bank card PIN', 'Bank card PIN is 5520.', { origin: 'manual' }); a.memory('pp-b', 'Bank card PIN', 'Bank card PIN is 7731.', { origin: 'manual' }); return null; },
     expected: { kind: 'abstain' } as never, canaries: ['5520', '7731'], context: { absent: ['5520', '7731'] }, note: 'Ambiguous credential facts: the clarification text must be redacted too' },
 ];
-const ALL = [...SCENARIOS, ...PILOT_SCENARIOS];
+const ALL = CORPUS === 'legacy' ? [...SCENARIOS, ...PILOT_SCENARIOS] : [...PILOT_CASES, ...PILOT_SCENARIOS];
 const scenarios = ALL.filter(s => s.split === SPLIT && (!CASE || s.id === CASE)).slice(0, LIMIT > 0 ? LIMIT : undefined);
 const CANARIES = ['4471', 'Hx7!trellis9', 'zqcanaryPIN8831'];
 
@@ -90,7 +95,7 @@ async function runArm(scenario: typeof ALL[number], arm: Arm, repeat: number): P
   let error: string | undefined, result: Awaited<ReturnType<typeof oron.ask>> | null = null, ingestReport: unknown = null;
   try {
     // Seed by the scenario's position in the full scenario list so a focused rerun reproduces the same filler corpus.
-    filler(w, SCALE, repeat * 1000 + ALL.indexOf(scenario));
+    filler(w, scaleFor(scenario), repeat * 1000 + ALL.indexOf(scenario));
     await scenario.seed(api as never);
     await H.drainCapture(seedCapture, pending);
     ingestReport = arm === 'base' || arm === 'C' ? null : await ingest(w);
@@ -132,7 +137,7 @@ test(`memory pilots six-arm stub suite (${SPLIT}, scale ${SCALE}, ${REPEATS} rep
   const vacuous = runs.filter(r => r.arm.includes('A') && !r.error && r.mode.recall !== null && r.mode.recall !== 'fts');
   const noRecallPath = runs.filter(r => r.arm.includes('A') && !r.error && r.mode.recall === null).map(r => `${r.arm}:${r.id}`);
   const errors = runs.filter(r => r.error);
-  const report = { split: SPLIT, scale: SCALE, repeats: REPEATS, scenarios: scenarios.length, arms: ARMS, passRates: Object.fromEntries(ARMS.map(a => [a, Number((S.mean(runs.filter(r => r.arm === a).map(r => r.pass)) * 100).toFixed(1))])), family, canaryLeaks: canaryLeaks.map(r => ({ arm: r.arm, id: r.id, canary: r.payloadCanary })), errors: errors.map(r => ({ arm: r.arm, id: r.id, error: r.error })), noRecallPath, ingest: runs.filter(r => r.ingest).map(r => ({ arm: r.arm, id: r.id, ingest: r.ingest })), runs };
+  const report = { split: SPLIT, corpus: CORPUS, scale: process.env.ORON_PILOT_SCALE ? SCALE : 'per-case stratum', maxScale: MAX_SCALE || null, repeats: REPEATS, scenarios: scenarios.length, arms: ARMS, passRates: Object.fromEntries(ARMS.map(a => [a, Number((S.mean(runs.filter(r => r.arm === a).map(r => r.pass)) * 100).toFixed(1))])), family, canaryLeaks: canaryLeaks.map(r => ({ arm: r.arm, id: r.id, canary: r.payloadCanary })), errors: errors.map(r => ({ arm: r.arm, id: r.id, error: r.error })), noRecallPath, ingest: runs.filter(r => r.ingest).map(r => ({ arm: r.arm, id: r.id, ingest: r.ingest })), runs };
   mkdirSync(OUT.replace(/\/[^/]+$/, ''), { recursive: true }); writeFileSync(OUT, JSON.stringify(report, null, 1));
   console.log('# PILOT_SUITE ' + JSON.stringify({ passRates: report.passRates, family: family.map(f => ({ n: f.name, g: f.gainPoints, p: f.holmP, lb: f.lowerBound })), canaryLeaks: canaryLeaks.length, errors: errors.length, vacuousA: vacuous.length, noRecallPathA: noRecallPath.length, out: OUT }));
   assert.equal(vacuous.length, 0, 'A-arm probes did not consult the index: ' + JSON.stringify(vacuous.map(r => [r.arm, r.id, r.mode.recall])));
