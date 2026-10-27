@@ -1,0 +1,72 @@
+{
+ "budget": {
+  "callCap": 4500,
+  "usdCap": 15,
+  "concurrency": 2
+ },
+ "entries": [
+  {
+   "stage": "preflight",
+   "tier": "fast",
+   "model": "gpt-6-luna",
+   "at": "2026-10-27T00:07:56.936Z",
+   "status": "ok",
+   "httpStatus": 200,
+   "usage": {
+    "input": 25,
+    "output": 9,
+    "total": 34
+   },
+   "estimatedUsd": null,
+   "reservedUsd": "unknown-usage reservation: rate or usage missing",
+   "durationMs": 1880,
+   "failure": null,
+   "provider": "openai",
+   "failedOver": false,
+   "responseModel": "gpt-6-luna",
+   "serviceTier": "default",
+   "receipts": [
+    {
+     "status": "ok",
+     "httpStatus": 200,
+     "durationMs": 1877,
+     "attempt": 1
+    }
+   ]
+  },
+  {
+   "stage": "preflight",
+   "tier": "standard",
+   "model": "gpt-6-sol",
+   "at": "2026-10-27T00:07:58.816Z",
+   "status": "ok",
+   "httpStatus": 200,
+   "usage": {
+    "input": 25,
+    "output": 9,
+    "total": 34
+   },
+   "estimatedUsd": null,
+   "reservedUsd": "unknown-usage reservation: rate or usage missing",
+   "durationMs": 979,
+   "failure": null,
+   "provider": "openai",
+   "failedOver": false,
+   "responseModel": "gpt-6-sol",
+   "serviceTier": "default",
+   "receipts": [
+    {
+     "status": "ok",
+     "httpStatus": 200,
+     "durationMs": 978,
+     "attempt": 1
+    }
+   ]
+  }
+ ],
+ "totals": {
+  "calls": 2,
+  "estimatedUsd": 0,
+  "callsRemaining": 4498
+ }
+}
