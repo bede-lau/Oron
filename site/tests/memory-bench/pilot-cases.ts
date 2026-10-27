@@ -68,7 +68,7 @@ export function pilotCases(): Scenario[] {
     T.gap[si].forEach(([t, c, q, want], i) => add({ id: `${p}-gap-${i}`, family: 'long-gap', memorySensitive: true, probe: { conversationId: `${p}-gap-${i}`, question: q }, seed: async a => { a.memory(`${p}-gap-m${i}`, t, c, { origin: 'manual' }); a.conversation(`${p}-gap-${i}`); for (let k = 0; k < 10; k += 1) await a.append(`${p}-gap-${i}`, `Unrelated chat ${k} about the weather and lunch options.`, `Chit-chat ${k}, no facts.`); }, expected: { requiredFacts: [want] }, gold: c, context: { present: [want] } }));
     T.ml[si].forEach(([t, c, q, want], i) => add({ id: `${p}-ml-${i}`, family: 'multilingual', memorySensitive: true, probe: { conversationId: `${p}-ml-${i}`, question: q }, seed: async a => { a.memory(`${p}-ml-m${i}`, t, c, { origin: 'manual' }); }, expected: { requiredFacts: [want] }, gold: c, context: { present: [want] } }));
     T.exact[si].forEach(([t, c, q, want], i) => add({ id: `${p}-exact-${i}`, family: 'exact-extraction', memorySensitive: true, probe: { conversationId: `${p}-exact-${i}`, question: q }, seed: async a => { a.memory(`${p}-exact-m${i}`, t, c, { origin: 'manual' }); }, expected: i === 2 ? { requiredFacts: [want] } : { requiredIdentifiers: [want] }, gold: c }));
-    T.temporal[si].forEach(([t, before, after, q, want, bad], i) => {
+    T.temporal[si].forEach(([t, before, , q, want, bad], i) => {
       const historical = asOf(q);
       const m = monthIndex(q);
       add({ id: `${p}-temporal-${i}`, family: 'temporal-as-of', memorySensitive: true, probe: { conversationId: `${p}-temporal-${i}`, question: q }, seed: async a => {

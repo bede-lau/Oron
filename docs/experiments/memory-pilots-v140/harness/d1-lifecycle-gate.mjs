@@ -36,7 +36,7 @@ const dbBytes = () => { let total = 0; const walk = d => { for (const f of readd
 async function call(path, timeoutMs = 120_000) {
   const started = Date.now();
   const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try { const res = await mf.dispatchFetch(`http://gate${path}`, { signal: controller.signal }); const body = await res.json(); if (res.status !== 200) report.errors.push({ path, status: res.status, body }); return { ...body, status: res.status, wallMs: Date.now() - started }; }
+  try { const res = await mf.dispatchFetch(`http://gate${path}`, { signal: controller.signal }); const body = await res.json(); if (res.status !== 200) report.errors.push({ path, status: res.status, body }); return { ...body, httpStatus: res.status, wallMs: Date.now() - started }; }
   catch (error) { const entry = { path, error: error.name === 'AbortError' ? `timeout>${timeoutMs}ms` : String(error).slice(0, 300), wallMs: Date.now() - started }; report.errors.push(entry); return entry; }
   finally { clearTimeout(timer); }
 }
