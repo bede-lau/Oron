@@ -62,7 +62,7 @@ export function learningStore(database:D1Database){
  async function dependencies(owner:string,record:Data){
   const refs:{kind:string;record:Data}[]=[];
   const targets:{kind:string;id:string}[]=[];
-  for(const [field,kind] of [['sourceIds','source'],['memoryIds','memory'],['wikiIds','wiki-page'],['outcomeIds','task-outcome']] as const){for(const id of field==='sourceIds'?[...new Set([...(record.sourceIds||[]),...(record.sourceRevisions||[]).map((ref:Data)=>ref.id)])]:record[field]||[])targets.push({kind,id});}
+  for(const [field,kind] of [['sourceIds','source'],['memoryIds','memory'],['memoryVersionIds','memory-version'],['wikiIds','wiki-page'],['outcomeIds','task-outcome']] as const){for(const id of field==='sourceIds'?[...new Set([...(record.sourceIds||[]),...(record.sourceRevisions||[]).map((ref:Data)=>ref.id)])]:record[field]||[])targets.push({kind,id});}
   for(let offset=0;offset<targets.length;offset+=4){
    const batch=targets.slice(offset,offset+4);
    const records=await Promise.all(batch.map(target=>get(owner,target.kind,target.id)));
@@ -79,7 +79,7 @@ export function learningStore(database:D1Database){
   if(typeof input.objective!=='string'||input.objective.length>500||!['success','failure','corrected','rejected'].includes(input.result)||typeof input.observableResult!=='string'||input.observableResult.length>2000)throw new TypeError('Record a bounded task objective and observable result.');
   // Never copy private source bodies or credentials into a lesson ledger.
   const sourceRevisions=Array.isArray(input.sourceRevisions)?input.sourceRevisions.filter((ref:Data)=>ref&&typeof ref.id==='string'&&(typeof ref.revision==='number'||typeof ref.revision==='string')).slice(0,50):[];
-  const candidate={objective:input.objective,result:input.result,observableResult:input.observableResult,correction:typeof input.correction==='string'?input.correction.slice(0,2000):null,sourceIds:Array.isArray(input.sourceIds)?input.sourceIds.filter((x:unknown)=>typeof x==='string').slice(0,50):[],memoryIds:Array.isArray(input.memoryIds)?input.memoryIds.filter((x:unknown)=>typeof x==='string').slice(0,50):[],wikiIds:Array.isArray(input.wikiIds)?input.wikiIds.filter((x:unknown)=>typeof x==='string').slice(0,50):[],model:input.model||null,skillVersion:input.skillVersion||null,sourceRevisions,lesson:null};
+  const candidate={objective:input.objective,result:input.result,observableResult:input.observableResult,correction:typeof input.correction==='string'?input.correction.slice(0,2000):null,sourceIds:Array.isArray(input.sourceIds)?input.sourceIds.filter((x:unknown)=>typeof x==='string').slice(0,50):[],memoryIds:Array.isArray(input.memoryIds)?input.memoryIds.filter((x:unknown)=>typeof x==='string').slice(0,50):[],wikiIds:Array.isArray(input.wikiIds)?input.wikiIds.filter((x:unknown)=>typeof x==='string').slice(0,50):[],memoryVersionIds:Array.isArray(input.memoryVersionIds)?input.memoryVersionIds.filter((x:unknown)=>typeof x==='string').slice(0,50):[],model:input.model||null,skillVersion:input.skillVersion||null,sourceRevisions,lesson:null};
   candidate.sourceIds=[...new Set([...candidate.sourceIds,...sourceRevisions.map((ref:Data)=>ref.id)])];
   if(input.taskCaptureId)return recordSystemOutcome(owner,{...candidate,taskCaptureId:input.taskCaptureId});
   return guardedSave(owner,'task-outcome',candidate,crypto.randomUUID(),await dependencies(owner,candidate));
@@ -92,7 +92,7 @@ export function learningStore(database:D1Database){
   if(capture.expiresAt<=Date.now())throw new OutcomeRecordError('context_expired','Task context expired or was forgotten.');
   if(expect&&capture.conversationId!==input.conversationId)throw new OutcomeRecordError('pair_mismatch','The task capture belongs to another conversation.');
   const {outcomeId,...rest}=input;
-  const candidate={...rest,sourceIds:[...new Set([...(capture.sourceIds||[]),...(input.sourceIds||[])])],sourceRevisions:[...(capture.sourceRevisions||[]),...(input.sourceRevisions||[])],memoryIds:[...new Set([...(capture.memoryIds||[]),...(input.memoryIds||[])])],wikiIds:[...new Set([...(capture.wikiIds||[]),...(input.wikiIds||[])])],attachmentIds:capture.attachmentIds||[]};
+  const candidate={...rest,sourceIds:[...new Set([...(capture.sourceIds||[]),...(input.sourceIds||[])])],sourceRevisions:[...(capture.sourceRevisions||[]),...(input.sourceRevisions||[])],memoryIds:[...new Set([...(capture.memoryIds||[]),...(input.memoryIds||[])])],wikiIds:[...new Set([...(capture.wikiIds||[]),...(input.wikiIds||[])])],memoryVersionIds:[...new Set([...(capture.memoryVersionIds||[]),...(input.memoryVersionIds||[])])],attachmentIds:capture.attachmentIds||[]};
   const refs=[{kind:'task-capture',record:capture},...await dependencies(owner,candidate)];
   if(input.observableResult?.messageId){const message=await get(owner,'message',input.observableResult.messageId);if(!message)throw new OutcomeRecordError('answer_forgotten','The answer was forgotten.');refs.push({kind:'message',record:message});}
   if(expect){
@@ -168,7 +168,7 @@ export function learningStore(database:D1Database){
    return {status,reason};
   }
  }
- const retryInput=(entry:Data)=>(answer:Data,prompt:Data)=>{const content=answer.content as Data|undefined;return {objective:String(prompt.content).slice(0,500),sourceIds:answer.sourceIds||[],memoryIds:answer.memoryIds||[],wikiIds:answer.wikiIds||[],model:entry.model??(typeof answer.model==='string'?answer.model.slice(0,80):null),route:{reason:entry.routeReason??null},selectedSourceIds:null,sourceRevisions:answer.sourceRevisions||[],result:entry.result==='failure'?'failure':'answered',completion:answer.completion??null,exploration:null,observableResult:{citationCount:Array.isArray(content?.sources)?content.sources.length:0,stages:[],retried:true},stages:[],usage:null,inputChars:0,attachmentBytes:0,attachmentIds:answer.attachmentIds||[],droppedContext:{},latencyMs:null,phaseTimings:{},costUsd:null,lesson:null};};
+ const retryInput=(entry:Data)=>(answer:Data,prompt:Data)=>{const content=answer.content as Data|undefined;return {objective:String(prompt.content).slice(0,500),sourceIds:answer.sourceIds||[],memoryIds:answer.memoryIds||[],memoryVersionIds:answer.memoryVersionIds||[],wikiIds:answer.wikiIds||[],model:entry.model??(typeof answer.model==='string'?answer.model.slice(0,80):null),route:{reason:entry.routeReason??null},selectedSourceIds:null,sourceRevisions:answer.sourceRevisions||[],result:entry.result==='failure'?'failure':'answered',completion:answer.completion??null,exploration:null,observableResult:{citationCount:Array.isArray(content?.sources)?content.sources.length:0,stages:[],retried:true},stages:[],usage:null,inputChars:0,attachmentBytes:0,attachmentIds:answer.attachmentIds||[],droppedContext:{},latencyMs:null,phaseTimings:{},costUsd:null,lesson:null};};
  /**
   * Reconcile one already committed answer with the ledger (e.g. an immutable
   * replay after a crash between append and recording). Exactly-once via the stable
