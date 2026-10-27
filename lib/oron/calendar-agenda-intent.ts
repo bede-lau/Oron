@@ -52,6 +52,11 @@ const AGENDA_QUERY = new RegExp(
   `|^(?:\\w+day|today|tomorrow|tonight)(?:'s|’s)?\\s+(?:calendar|schedule|agenda|plans|events|appointments)\\s*\\??$` +
   `|\\b(?:anything|something)\\s+(?:planned|scheduled|on|happening|booked)\\b.{0,40}\\b(?:today|tonight|tomorrow|tmr|this\\s+(?:evening|afternoon|morning|week|weekend)|\\w+day)\\b|\\bam\\s+i\\s+doing\\s+anything\\b|\\bwhat\\s+(?:do\\s+i\\s+have|have\\s+i\\s+got|am\\s+i\\s+doing)\\s+(?:on\\s+)?(?:today|tonight|tomorrow|tmr|this\\s+(?:evening|afternoon|morning|week|weekend)|(?:next\\s+)?\\w+day)\\b`, 'i');
 const WRITE_REQUEST = /\b(?:book|create|add|invite|cancel|delete|reschedule|move|put\s+on|add\s+to)\b|\bsend\b(?!\s+me\s+(?:my|the|today|tomorrow|this|next))|\bschedule\s+(?:a|an|the|this|that|it|me|my|us)\b/i;
+// A separate, wholly negated write clause only restricts an agenda read. Keep
+// every other clause, including positive writes and negated reads, under the
+// unchanged exclusion checks. Anchoring the entire suffix prevents a later
+// positive instruction from being hidden by "do not create ...".
+const NO_CHANGE_SUFFIX = /[.;!,]\s*(?:please\s+)?(?:do\s+not|don['’]t|never)\s+(?:(?:create|add|change|edit|delete|cancel|move|reschedule|book)\s+(?:or|and)\s+)*(?:create|add|change|edit|delete|cancel|move|reschedule|book)\s+(?:any\s+)?(?:events?|appointments?|meetings?|anything)\s*[.!]?\s*$/i;
 const AVAILABILITY = /\b(?:free\s+(?:time|slot|slots|evening|evenings|day|days|window|windows|gap|gaps)?|availability|available|open\s+(?:slot|slots|time)|gaps?|slots?|when\s+(?:am|can|could|would)\s+i|do\s+i\s+have\s+(?:any\s+)?(?:time|room|space)|spare\s+time)\b/i;
 // A negated, quoted, hypothetical or third-party mention is not an instruction to read the owner's calendar.
 const NEGATION = /\b(?:don(?:'|’)?t|do\s+not|no\s+need\s+to|never|stop|without|rather\s+than|instead\s+of)\s+(?:\w+\s+){0,2}?(?:check(?:ing)?|read(?:ing)?|return(?:ing)?|show(?:ing)?|list(?:ing)?|look(?:ing)?|pull(?:ing)?|get(?:ting)?|giv(?:e|ing)|fetch(?:ing)?|tell(?:ing)?|open(?:ing)?)\b/i;
@@ -83,6 +88,8 @@ export function explicitCalendarZone(message: string): { zone: string } | { unkn
   const match = ZONE_PHRASE.exec(message);
   if (!match) return null;
   const token = match[1].trim();
+  // "my calendar agenda" names the ordinary calendar, not a city called Calendar.
+  if (/^(?:calendar|schedule|agenda|diary)$/i.test(token)) return null;
   if (token.includes('/')) return validTimeZone(token) ? { zone: token } : { unknown: token };
   const city = token.toLowerCase().replace(/\s+/g, ' ');
   const zone = CITY_ZONES[city];
@@ -97,7 +104,7 @@ const AGENDA_DETAIL = /\b(?:what\s+(?:time|day|else)|when\s+(?:does|is)|(?:does|
 // Date words alone do not make an arbitrary continuation a Calendar request.
 const UNRELATED_CONTINUATION = /^(?:and\s+)?(?:email|weather|message|text|call|send|draft|search|find|book|create|add|remind)\b/i;
 function excluded(message: string) {
-  return WRITE_REQUEST.test(message) || AVAILABILITY.test(message) || NEGATION.test(message) || HYPOTHETICAL.test(message) || THIRD_PARTY.test(message) || QUOTED_INSTRUCTION.test(message);
+  return WRITE_REQUEST.test(message.replace(NO_CHANGE_SUFFIX, '')) || AVAILABILITY.test(message) || NEGATION.test(message) || HYPOTHETICAL.test(message) || THIRD_PARTY.test(message) || QUOTED_INSTRUCTION.test(message);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
