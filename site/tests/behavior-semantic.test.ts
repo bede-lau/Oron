@@ -378,7 +378,7 @@ test('review 15: a same-alias proposal created during a forget is swept after su
   let injected = false;
   wrapped.prepare = (sql: string) => {
     const statement = original(sql);
-    if (injected || sql !== 'SELECT id,kind,data FROM records WHERE owner=?') return statement;
+    if (injected || sql !== "SELECT id,kind,data FROM records WHERE owner=? AND kind<>'evidence-card'") return statement;
     return { ...statement, bind: (...values: unknown[]) => { const bound = statement.bind(...values); return { ...bound, all: async () => { const result = await bound.all(); injected = true; wrapped.prepare = original; await observeAndProposeBehavior('owner', late, { classifier: classifier(britishVerdict) }); return result; } }; } };
   };
   t.after(() => { wrapped.prepare = original; });
