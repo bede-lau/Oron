@@ -29,6 +29,13 @@
       "when": 1793058000000,
       "tag": "0003_memory_pilot_index",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1793059000000,
+      "tag": "0004_memory_pilot_cards",
+      "breakpoints": true
     }
   ]
 }

@@ -14,12 +14,14 @@ const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
 const {list}=await import('../lib/oron/store.ts');
 
 type Statement={sql:string;bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
-async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
+async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean;withCards?:boolean}={}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
  index.resetMemoryIndexReadiness();
- if(options.withIndex!==false)for(const sql of index.MEMORY_INDEX_SCHEMA_SQL)sqlite.exec(sql);
- for(const sql of (await import('../lib/oron/evidence-cards.ts')).EVIDENCE_CARD_SCHEMA_SQL)sqlite.exec(sql);
+ const migrate=(file:string)=>{for(const stmt of readFileSync(new URL(`../drizzle/${file}`,import.meta.url),'utf8').split('--> statement-breakpoint'))if(stmt.trim())sqlite.exec(stmt);};
+ if(options.withIndex!==false)migrate('0003_memory_pilot_index.sql');
+ if(options.withCards!==false)migrate('0004_memory_pilot_cards.sql');
+ (await import('../lib/oron/evidence-cards.ts')).resetEvidenceCardReadiness();
  const executed:string[]=[];
  const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({sql,bind:(...bound)=>prepare(sql,bound),first:async()=>{executed.push(sql);return (sqlite.prepare(sql).get(...values) as Data|undefined)??null;},all:async()=>{executed.push(sql);return {results:sqlite.prepare(sql).all(...values) as Data[]};},run:async()=>{executed.push(sql);return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
  let beforeBatch:null|(()=>Promise<void>)=null;

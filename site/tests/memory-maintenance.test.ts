@@ -15,12 +15,14 @@ const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
 const {list}=await import('../lib/oron/store.ts');
 
 type Statement={sql:string;bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
-async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
+async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean;withCards?:boolean}={}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
  index.resetMemoryIndexReadiness();
- if(options.withIndex!==false)for(const sql of index.MEMORY_INDEX_SCHEMA_SQL)sqlite.exec(sql);
- for(const sql of (await import('../lib/oron/evidence-cards.ts')).EVIDENCE_CARD_SCHEMA_SQL)sqlite.exec(sql);
+ const migrate=(file:string)=>{for(const stmt of readFileSync(new URL(`../drizzle/${file}`,import.meta.url),'utf8').split('--> statement-breakpoint'))if(stmt.trim())sqlite.exec(stmt);};
+ if(options.withIndex!==false)migrate('0003_memory_pilot_index.sql');
+ if(options.withCards!==false)migrate('0004_memory_pilot_cards.sql');
+ (await import('../lib/oron/evidence-cards.ts')).resetEvidenceCardReadiness();
  const executed:string[]=[];
  const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({sql,bind:(...bound)=>prepare(sql,bound),first:async()=>{executed.push(sql);return (sqlite.prepare(sql).get(...values) as Data|undefined)??null;},all:async()=>{executed.push(sql);return {results:sqlite.prepare(sql).all(...values) as Data[]};},run:async()=>{executed.push(sql);return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
  let beforeBatch:null|(()=>Promise<void>)=null;
@@ -127,4 +129,39 @@ test('enqueue never clobbers a live claim; two concurrent claims resolve to exac
  const [a,b]=await Promise.all([maint.runMemoryMaintenance('owner',{db:f.db}),maint.runMemoryMaintenance('owner',{db:f.db})]);
  assert.equal([a,b].filter(r=>r.ran).length,1,'exactly one claim wins');
  assert.equal((await maint.memoryMaintenanceState('owner',f.db)).status,'complete');
+});
+
+test('same-ms edit between page read and batch: the stale snapshot is acknowledged by nothing, the same run re-reads the row and indexes the NEW term; old vocabulary gone',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ seedMany(f,10);f.memory('m','Office','The office is in Reading');
+ await maint.enqueueMemoryMaintenance('owner',f.db);
+ let batches=0;f.setBeforeBatch(async()=>{batches++;f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','The office is in Slough') WHERE id='m'").run();});
+ const first=await maint.memoryMaintenanceTick('owner',f.db);
+ assert.equal(first.ran,true);assert.equal(first.state.status,'complete');assert.ok(first.state.progress.indexBatches>=2,'stale snapshot forced a second read');
+ assert.deepEqual(f.ftsText('m'),['Office|The office is in Slough']);
+ assert.equal((await index.searchMemoryIndex('owner','slough',['memory'],64,f.db)).length,1);assert.ok(!f.vocab().includes('reading'));assert.equal(f.rawBlobsContaining('reading'),0);
+ const flagged=await maint.memoryMaintenanceTick('owner',f.db);assert.equal(flagged.ran,true,'the in-run write re-armed the dirty flag');assert.equal(flagged.state.progress.indexed+flagged.state.progress.reconciled,first.state.progress.indexed+first.state.progress.reconciled,'nothing new to index');
+ assert.equal((await maint.memoryMaintenanceTick('owner',f.db)).ran,false,'clean owner is not re-run');
+});
+
+test('raw edit far below the cursor after completion is discovered by the next tick through the app path (no manual reconcile)',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ f.memoryAt('old','Old','ancient wording',100);seedBulk(f,600);
+ await maint.enqueueMemoryMaintenance('owner',f.db);let run=await maint.memoryMaintenanceTick('owner',f.db);while(run.state.status!=='complete')run=await maint.memoryMaintenanceTick('owner',f.db);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','zqbelowcursor') WHERE id='old'").run();
+ f.memoryAt('late-low','Late','zqlateinsert',50);
+ const wake=await maint.memoryMaintenanceTick('owner',f.db);
+ assert.equal(wake.ran,true);assert.equal(wake.state.status,'complete');assert.ok(wake.state.progress.reconciled>=2);
+ assert.equal((await index.searchMemoryIndex('owner','zqbelowcursor',['memory'],64,f.db)).length,1);assert.equal((await index.searchMemoryIndex('owner','zqlateinsert',['memory'],64,f.db)).length,1);assert.ok(!f.vocab().includes('ancient'));
+});
+
+test('recall wakes the lane when the dirty flag is set, while still serving the current index',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
+ f.memoryAt('old','Old','ancient wording',100);seedMany(f,5);
+ await maint.enqueueMemoryMaintenance('owner',f.db);await maint.memoryMaintenanceTick('owner',f.db);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','zqwake') WHERE id='old'").run();
+ const recall=await recallMemoryCandidates('owner','anything');
+ assert.equal(recall.mode,'fts');assert.equal((await maint.memoryMaintenanceState('owner',f.db)).status,'queued');
+ await maint.memoryMaintenanceTick('owner',f.db);
+ assert.equal((await index.searchMemoryIndex('owner','zqwake',['memory'],64,f.db)).length,1);
 });

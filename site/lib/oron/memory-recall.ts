@@ -1,5 +1,6 @@
 import { list, get, type RecordItem } from './store';
-import { MEMORY_INDEX_INLINE_CATCHUP, backfillMemoryIndex, memoryFencedIds, memoryIndexEnabled, memoryIndexFreshness, memoryIndexReadiness, searchMemoryIndex } from './memory-index';
+import { MEMORY_INDEX_INLINE_CATCHUP, backfillMemoryIndex, memoryDirtyKey, memoryFencedIds, memoryIndexEnabled, memoryIndexFreshness, memoryIndexReadiness, searchMemoryIndex } from './memory-index';
+import { database } from './memory-index';
 import { enqueueMemoryMaintenance } from './memory-maintenance';
 
 export type MemoryRecallMode = 'v140' | 'fts' | 'fts-stale-fallback' | 'fts-unavailable-fallback' | 'fts-error-fallback' | 'fence-guard-failed';
@@ -42,6 +43,10 @@ export async function recallMemoryCandidates(owner: string, query: string, optio
         return fallback('fts-stale-fallback');
       }
     }
+    // A raw write anywhere since the last maintenance run left the dirty flag: wake the lane (off the critical path);
+    // rows at the cursor are already re-indexed above, rows below it are reconciled by the woken run.
+    const dirty = await database().prepare('SELECT 1 AS d FROM keys WHERE key=?').bind(memoryDirtyKey(owner)).first<{ d: number }>();
+    if (dirty) { const wake = enqueueMemoryMaintenance(owner).catch(() => undefined); if (options.waitUntil) { try { options.waitUntil(wake); } catch { await wake; } } else await wake; }
     const candidates = await searchMemoryIndex(owner, query, ['memory']);
     const hydrate = options.hydrate ?? get;
     const hydrated: RecordItem[] = [];

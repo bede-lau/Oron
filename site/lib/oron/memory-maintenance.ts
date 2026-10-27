@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
-import { MEMORY_INDEX_BACKFILL_BATCH, backfillMemoryIndex, memoryIndexEnabled, memoryIndexFreshness, memoryIndexReadiness, memoryIndexReconcilePending, reconcileMemoryIndex } from './memory-index';
-import { CARD_FORMATION_BATCH, evidenceCardFreshness, evidenceCardReconcilePending, formEvidenceCards, reconcileEvidenceCards, temporalCardsEnabled } from './evidence-cards';
+import { MEMORY_INDEX_BACKFILL_BATCH, backfillMemoryIndex, memoryDirtyKey, memoryIndexEnabled, memoryIndexFreshness, memoryIndexReadiness, memoryIndexReconcilePending, reconcileMemoryIndex } from './memory-index';
+import { CARD_FORMATION_BATCH, evidenceCardFreshness, evidenceCardReadiness, evidenceCardReconcilePending, formEvidenceCards, reconcileEvidenceCards, temporalCardsEnabled } from './evidence-cards';
 
 /**
  * Internal bounded maintenance lane for the derived memory structures (Pilot A index, Pilot B cards).
@@ -74,8 +74,11 @@ async function pending(owner: string, db: D1Database): Promise<{ index: boolean;
     const ready = await memoryIndexReadiness(db);
     if (ready.ready) { index = !(await memoryIndexFreshness(owner, db)).fresh; reconcile = !index && await memoryIndexReconcilePending(owner, db); } else blocked = ready.reason;
   }
-  const cards = temporalCardsEnabled() ? !(await evidenceCardFreshness(owner, db)).fresh : false;
-  if (temporalCardsEnabled() && !cards) cardsReconcile = await evidenceCardReconcilePending(owner, db);
+  let cards = false;
+  if (temporalCardsEnabled()) {
+    const ready = await evidenceCardReadiness(db);
+    if (ready.ready) { cards = !(await evidenceCardFreshness(owner, db)).fresh; cardsReconcile = !cards && await evidenceCardReconcilePending(owner, db); } else blocked = blocked ?? ready.reason;
+  }
   return { index, reconcile, cards, cardsReconcile, blocked };
 }
 
@@ -95,6 +98,8 @@ export async function runMemoryMaintenance(owner: string, options: { maxBatches?
   const token = crypto.randomUUID();
   const leased: MemoryMaintenanceState = { ...before, status: 'running', lease: { token, until: now() + MEMORY_MAINTENANCE_LIMITS.leaseMs }, runs: before.runs + 1 };
   if (!await casWrite(owner, leased, raw, db)) return { ran: false, state: await memoryMaintenanceState(owner, db), batches: 0, ms: 0 };
+  // Consume the trigger-set dirty flag before scanning: a write during this run sets it again for the next tick.
+  await db.prepare('DELETE FROM keys WHERE key=?').bind(memoryDirtyKey(owner)).run();
   const started = now();
   const progress = { ...leased.progress };
   let batches = 0;
@@ -110,7 +115,9 @@ export async function runMemoryMaintenance(owner: string, options: { maxBatches?
     if ((work.cards || work.cardsReconcile) && batches < maxBatches) {
       const step = work.cards ? await formEvidenceCards(owner, Math.max(CARD_FORMATION_BATCH, 500), db) : await reconcileEvidenceCards(owner, 500, db);
       progress.cardBatches++; progress.cards += step.cards; batches++;
-      if (step.complete) { if (work.cards) work.cards = false; else work.cardsReconcile = false; }
+      const blockedCards = (step as { blocked?: string }).blocked;
+      if (blockedCards) { work.blocked = blockedCards; work.cards = false; work.cardsReconcile = false; }
+      else if (step.complete) { if (work.cards) work.cards = false; else work.cardsReconcile = false; }
     }
     if (!work.index && !work.reconcile && !work.cards && !work.cardsReconcile) work = { ...(await pending(owner, db)), blocked: work.blocked };
   }
@@ -129,5 +136,12 @@ export async function memoryMaintenanceTick(owner: string, db: D1Database = data
   if (!memoryMaintenanceEnabled()) return { ran: false, state, batches: 0, ms: 0 };
   const expired = state.status === 'running' && !live(state, Date.now());
   if (state.status === 'queued' || expired) return runMemoryMaintenance(owner, { db });
+  if (state.status === 'running') return { ran: false, state, batches: 0, ms: 0 };
+  // Complete, blocked or idle: any raw write since the last run left the dirty flag; a cheap pending probe also
+  // covers rows written before the triggers existed. Either wakes a run through the normal claim path.
+  const dirty = await db.prepare('SELECT 1 AS d FROM keys WHERE key=?').bind(memoryDirtyKey(owner)).first<{ d: number }>();
+  if (dirty) return runMemoryMaintenance(owner, { db });
+  const work = await pending(owner, db);
+  if (work.index || work.reconcile || work.cards || work.cardsReconcile) return runMemoryMaintenance(owner, { db });
   return { ran: false, state, batches: 0, ms: 0 };
 }

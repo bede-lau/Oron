@@ -22,10 +22,12 @@ export const MEMORY_INDEX_SCHEMA_SQL = [
   "CREATE TABLE IF NOT EXISTS memory_index_meta(owner TEXT PRIMARY KEY, indexed_through INTEGER NOT NULL DEFAULT 0, cursor_id TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
   // Every raw writer (UPDATE or DELETE of a memory/wiki row, including a same-millisecond content change) drops the
   // derived FTS row, so the canonical row becomes visibly dirty and is re-indexed; nothing is inferred from timestamps alone.
-  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE owner=NEW.owner AND record_id=NEW.id; END",
-  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_delete AFTER DELETE ON records WHEN OLD.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE owner=OLD.owner AND record_id=OLD.id; END",
+  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE owner=NEW.owner AND record_id=NEW.id; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||NEW.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
+  "CREATE TRIGGER IF NOT EXISTS memory_fts_on_delete AFTER DELETE ON records WHEN OLD.kind IN ('memory','wiki-page') BEGIN DELETE FROM memory_fts WHERE owner=OLD.owner AND record_id=OLD.id; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||OLD.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
 ];
 export const MEMORY_INDEX_TRIGGERS = ['memory_fts_on_update', 'memory_fts_on_delete'] as const;
+/** Set by the triggers on any raw memory/wiki write; the maintenance tick consumes it to discover dirty rows anywhere. */
+export const memoryDirtyKey = (owner: string) => `pilot:memory-dirty:${owner}`;
 
 /**
  * FTS5 secure-delete (SQLite >= 3.42, fts5.html 5.1.1 and 6.13) removes deleted terms from the FTS index
@@ -68,7 +70,7 @@ export function resetMemoryIndexReadiness(): void { readiness = null; }
 
 type Runtime = { DB?: D1Database; [key: string]: unknown };
 const runtime = () => env as unknown as Runtime;
-function database(): D1Database { const db = runtime().DB; if (!db) throw new Error('Storage is not ready.'); return db; }
+export function database(): D1Database { const db = runtime().DB; if (!db) throw new Error('Storage is not ready.'); return db; }
 
 export function memoryIndexEnabled(): boolean { return runtime()[MEMORY_PILOT_RETRIEVAL_SWITCH] === 'fts'; }
 
@@ -135,8 +137,10 @@ function indexStatements(owner: string, rows: IndexRow[], generation: number, db
     statements.push(db.prepare(`DELETE FROM memory_fts WHERE owner=? AND record_id=? AND ${generationGuard}`).bind(owner, row.id, owner, generation));
     // Text row: exact revision AND exact bytes read (a same-millisecond content change is refused), same generation, real fence guard.
     statements.push(db.prepare(`INSERT INTO memory_fts(owner, record_id, kind, revision, title, body) SELECT owner, id, kind, updated_at, ?, ? FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND data=? AND ${generationGuard} ${guard.sql}`).bind(title, body, owner, row.kind, row.id, row.updated_at, row.data, owner, generation, ...guard.bindings));
-    // Fenced row: a content-free placeholder at the revision so the row is not dirty forever; it carries no searchable text.
-    statements.push(db.prepare(`INSERT INTO memory_fts(owner, record_id, kind, revision, title, body) SELECT owner, id, kind, updated_at, '', '' FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND ${generationGuard} AND NOT EXISTS (SELECT 1 FROM memory_fts f WHERE f.owner=? AND f.record_id=? AND f.revision=?)`).bind(owner, row.kind, row.id, row.updated_at, owner, generation, owner, row.id, row.updated_at));
+    // Fenced snapshot only: a content-free placeholder at the exact revision AND exact bytes, inserted only when the
+    // fence guard actually blocks this snapshot. A snapshot whose bytes changed in the same millisecond gets nothing
+    // (the row stays visibly dirty and is re-read); it is never acknowledged by a placeholder.
+    statements.push(db.prepare(`INSERT INTO memory_fts(owner, record_id, kind, revision, title, body) SELECT owner, id, kind, updated_at, '', '' FROM records WHERE owner=? AND kind=? AND id=? AND updated_at=? AND data=? AND ${generationGuard} AND NOT (1=1 ${guard.sql})`).bind(owner, row.kind, row.id, row.updated_at, row.data, owner, generation, ...guard.bindings));
   }
   return statements;
 }

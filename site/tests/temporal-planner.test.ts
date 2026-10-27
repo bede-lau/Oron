@@ -17,12 +17,14 @@ const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
 const {list}=await import('../lib/oron/store.ts');
 
 type Statement={sql:string;bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
-async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean}={}){
+async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean;withCards?:boolean}={}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
  index.resetMemoryIndexReadiness();
- if(options.withIndex!==false)for(const sql of index.MEMORY_INDEX_SCHEMA_SQL)sqlite.exec(sql);
- for(const sql of (await import('../lib/oron/evidence-cards.ts')).EVIDENCE_CARD_SCHEMA_SQL)sqlite.exec(sql);
+ const migrate=(file:string)=>{for(const stmt of readFileSync(new URL(`../drizzle/${file}`,import.meta.url),'utf8').split('--> statement-breakpoint'))if(stmt.trim())sqlite.exec(stmt);};
+ if(options.withIndex!==false)migrate('0003_memory_pilot_index.sql');
+ if(options.withCards!==false)migrate('0004_memory_pilot_cards.sql');
+ (await import('../lib/oron/evidence-cards.ts')).resetEvidenceCardReadiness();
  const executed:string[]=[];
  const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({sql,bind:(...bound)=>prepare(sql,bound),first:async()=>{executed.push(sql);return (sqlite.prepare(sql).get(...values) as Data|undefined)??null;},all:async()=>{executed.push(sql);return {results:sqlite.prepare(sql).all(...values) as Data[]};},run:async()=>{executed.push(sql);return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
  let beforeBatch:null|(()=>Promise<void>)=null;
@@ -143,4 +145,30 @@ test('parseDateMention: exact days, invalid dates rejected',async()=>{
  assert.equal(parseDateMention('31 January 2024'),Date.UTC(2024,0,31));assert.equal(parseDateMention('2024-02-29'),Date.UTC(2024,1,29));
  assert.equal(parseDateMention('2023-02-29'),null);assert.equal(parseDateMention('31 April 2024'),null);assert.equal(parseDateMention('2024-13-01'),null);
  assert.equal(parseDateMention('March 2024'),Date.UTC(2024,2,1));
+});
+
+test('cards: same-ms edit between page read and batch acknowledges nothing for the stale snapshot; the same run re-forms cards for the NEW content',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
+ f.memory('acme','Acme office','Acme Ltd is located at 12 Baker Street.');
+ await maint.enqueueMemoryMaintenance('owner',f.db);
+ f.setBeforeBatch(async()=>{f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','Acme Ltd is located at 99 New Road.') WHERE id='acme'").run();});
+ const run=await maint.memoryMaintenanceTick('owner',f.db);
+ assert.equal(run.state.status,'complete');assert.ok(run.state.progress.cardBatches>=2);
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='evidence-card' AND json_extract(data,'$.memoryId')='acme' AND json_extract(data,'$.relation')!='marker'").get()!.c),1,'exactly the new content card');
+ assert.ok(!f.sqlite.prepare("SELECT data FROM records WHERE kind='evidence-card'").all().some(r=>String(r.data).includes('Baker')));
+ const plan=await planner.planTemporalEvidence('owner','where is Acme located',{db:f.db});
+ assert.equal(plan.mode,'cards');assert.match(plan.evidence[0]!.object,/99 New Road/);
+});
+
+test('fenced snapshot gets a marker only (no content cards); synthetic QA records get a marker and no cards; B stays off without migration 0004',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
+ f.memory('secret','Private','Zed Ltd is located at 1 Hidden Lane.');f.tombstone('secret');
+ f.memory('synthetic','Synthetic','Synth Co is located at 2 Fake Street.',{syntheticQa:true});
+ await form(f);
+ assert.equal(cardCount(f,'secret'),0);assert.equal(cardCount(f,'synthetic'),0);
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='evidence-card' AND json_extract(data,'$.relation')='marker'").get()!.c),2);
+ assert.equal((await maint.memoryMaintenanceTick('owner',f.db)).ran,false,'fenced and synthetic rows are not dirty forever');
+ const g=await fixture(t,{withCards:false});testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';g.memory('x','X','Acme Ltd is located at 3 Road.');
+ await maint.enqueueMemoryMaintenance('owner',g.db);const run=await maint.memoryMaintenanceTick('owner',g.db);
+ assert.equal(run.state.status,'blocked');assert.match(String(run.state.reason),/0004/);assert.equal(Number(g.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='evidence-card'").get()!.c),0);
 });

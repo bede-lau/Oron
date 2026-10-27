@@ -15,9 +15,10 @@ export const MEMORY_PILOT_TEMPORAL_SWITCH = 'ORON_MEMORY_PILOT_TEMPORAL';
 export const RELATION_FAMILIES = ['prefers', 'located_at', 'works_at', 'owns', 'scheduled', 'value_of', 'alias_of', 'topic', 'marker'] as const;
 /** Content-free marker per memory revision: formation completeness is visible per row (a memory without its marker is dirty). */
 export const MARKER_RELATION = 'marker';
+export const EVIDENCE_CARD_TRIGGERS = ['evidence_cards_on_update', 'evidence_cards_on_delete'] as const;
 export const EVIDENCE_CARD_SCHEMA_SQL = [
-  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind='memory' BEGIN DELETE FROM records WHERE owner=NEW.owner AND kind='evidence-card' AND json_extract(data,'$.memoryId')=NEW.id; END",
-  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_delete AFTER DELETE ON records WHEN OLD.kind='memory' BEGIN DELETE FROM records WHERE owner=OLD.owner AND kind='evidence-card' AND json_extract(data,'$.memoryId')=OLD.id; END",
+  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind='memory' BEGIN DELETE FROM records WHERE owner=NEW.owner AND kind='evidence-card' AND json_extract(data,'$.memoryId')=NEW.id; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||NEW.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
+  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_delete AFTER DELETE ON records WHEN OLD.kind='memory' BEGIN DELETE FROM records WHERE owner=OLD.owner AND kind='evidence-card' AND json_extract(data,'$.memoryId')=OLD.id; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||OLD.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
 ];
 export type RelationFamily = typeof RELATION_FAMILIES[number];
 export type Ambiguity = 'none' | 'alias' | 'conflict';
@@ -35,6 +36,18 @@ type Runtime = { DB?: D1Database; [key: string]: unknown };
 const runtime = () => env as unknown as Runtime;
 function database(): D1Database { const db = runtime().DB; if (!db) throw new Error('Storage is not ready.'); return db; }
 export function temporalCardsEnabled(): boolean { return runtime()[MEMORY_PILOT_TEMPORAL_SWITCH] === 'cards'; }
+let cardReadiness: { ready: boolean; reason: string } | null = null;
+/** Pilot B runs only when migration 0004's triggers exist (probed once per isolate); otherwise formation and planning stay off with the reason recorded. */
+export async function evidenceCardReadiness(db: D1Database = database()): Promise<{ ready: boolean; reason: string }> {
+  if (cardReadiness) return cardReadiness;
+  try {
+    const triggers = ((await db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='records'").all<{ name: string }>()).results || []).map(row => row.name);
+    const missing = EVIDENCE_CARD_TRIGGERS.filter(name => !triggers.includes(name));
+    cardReadiness = missing.length ? { ready: false, reason: `records triggers missing: ${missing.join(', ')} (migration 0004 not applied)` } : { ready: true, reason: 'ok' };
+  } catch (error) { cardReadiness = { ready: false, reason: `readiness probe failed: ${error instanceof Error ? error.message.slice(0, 120) : 'error'}` }; }
+  return cardReadiness;
+}
+export function resetEvidenceCardReadiness(): void { cardReadiness = null; }
 
 export const entityKey = (value: string) => value.toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 export function entityKeys(value: string): string[] { return [...new Set(entityKey(value).split(' ').filter(token => token.length >= 2))]; }
@@ -149,10 +162,17 @@ async function formationStatements(owner: string, rows: FormationRow[], state: C
     try { memory = { ...(JSON.parse(row.data) as Data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at }; } catch { continue; }
     statements.push(db.prepare("DELETE FROM records WHERE owner=? AND kind='evidence-card' AND json_extract(data,'$.memoryId')=? AND " + generationGuard).bind(owner, row.id, stateKey(owner), state.generation));
     const marker = { memoryIds: [row.id], memoryId: row.id, memoryRevisions: [{ id: row.id, updatedAt: row.updated_at }], relation: MARKER_RELATION, keys: [], revision: row.updated_at, generation: state.generation, derived: true };
-    statements.push(db.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'evidence-card',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=?) AND ${generationGuard}`).bind(MARKER_ID(row.id), owner, JSON.stringify(marker), now, now, owner, row.id, row.updated_at, stateKey(owner), state.generation));
-    if (isSyntheticQaRecord(memory)) continue;
-    const extracted = await extractCards(memory, state.generation);
     const guard = forgottenContextGuard(owner, [{ kind: 'memory', id: row.id }]);
+    const synthetic = isSyntheticQaRecord(memory);
+    // The marker acknowledges exactly this snapshot (revision AND bytes). For a synthetic record it is unconditional
+    // (nothing is extracted); otherwise it is written only when the fence guard blocks the snapshot (no cards) or
+    // together with its cards (guard passes). A same-millisecond byte change acknowledges nothing.
+    const markerSql = `INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'evidence-card',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND m.data=?) AND ${generationGuard}`;
+    const markerBindings = [MARKER_ID(row.id), owner, JSON.stringify(marker), now, now, owner, row.id, row.updated_at, row.data, stateKey(owner), state.generation];
+    if (synthetic) { statements.push(db.prepare(markerSql).bind(...markerBindings)); continue; }
+    statements.push(db.prepare(`${markerSql} AND NOT (1=1 ${guard.sql})`).bind(...markerBindings, ...guard.bindings));
+    statements.push(db.prepare(`${markerSql} ${guard.sql}`).bind(...markerBindings, ...guard.bindings));
+    const extracted = await extractCards(memory, state.generation);
     extracted.forEach((card, index) => {
       statements.push(db.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'evidence-card',?,?,? WHERE EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=? AND m.updated_at=? AND m.data=?) AND ${generationGuard} ${guard.sql}`).bind(CARD_ID(row.id, index), owner, JSON.stringify(card), now, now, owner, row.id, row.updated_at, row.data, stateKey(owner), state.generation, ...guard.bindings));
       cards++;
@@ -169,7 +189,9 @@ async function formationStatements(owner: string, rows: FormationRow[], state: C
  * private-context guard and the formation generation in the same statement; the cursor write is a
  * compare-and-set on the state bytes read, so a concurrent rebuild cannot be overwritten.
  */
-export async function formEvidenceCards(owner: string, limit = CARD_FORMATION_BATCH, db: D1Database = database()): Promise<{ memories: number; cards: number; complete: boolean; watermark: number }> {
+export async function formEvidenceCards(owner: string, limit = CARD_FORMATION_BATCH, db: D1Database = database()): Promise<{ memories: number; cards: number; complete: boolean; watermark: number; blocked?: string }> {
+  const ready = await evidenceCardReadiness(db);
+  if (!ready.ready) return { memories: 0, cards: 0, complete: false, watermark: 0, blocked: ready.reason };
   const { raw, state } = await readState(owner, db);
   const bounded = Math.max(1, Math.min(limit, 500));
   const page = (await db.prepare(`SELECT id, data, created_at, updated_at FROM records WHERE (${DIRTY}) OR (${BEYOND}) ORDER BY updated_at ASC, id ASC LIMIT ?`).bind(owner, state.watermark, owner, state.watermark, state.watermark, state.cursorId, bounded + 1).all<{ id: string; data: string; created_at: number; updated_at: number }>()).results || [];
