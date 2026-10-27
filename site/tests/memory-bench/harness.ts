@@ -30,18 +30,22 @@ export const oron = {
 };
 
 type Statement = { bind: (...v: SQLInputValue[]) => Statement; first: () => Promise<Data | null>; all: () => Promise<{ results: Data[] }>; run: () => Promise<{ meta: { changes: number } }> };
-export type ReadKind = 'memoryList' | 'wikiList' | 'priorSessionSearch' | 'workflowTemplates';
+export type ReadKind = 'memoryList' | 'wikiList' | 'priorSessionSearch' | 'workflowTemplates' | 'ftsSearch' | 'evidenceCards' | 'memoryById';
 export function persistentMemoryRead(sql: string, values: SQLInputValue[]): ReadKind | null {
   if (sql.startsWith('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?')) return values[1] === 'memory' ? 'memoryList' : values[1] === 'wiki-page' ? 'wikiList' : null;
   // Same-chat search (older turns of the current conversation) is working context, not persistent memory, so it is never ablated.
   if ((sql.includes("lower(json_extract(m.data,'$.content')) LIKE") || sql.includes("instr(lower(json_extract(m.data,'$.content')),?)>0")) && !sql.includes("m.data ->> '$.conversationId'=? AND m.id NOT IN")) return 'priorSessionSearch';
   if (sql.includes("kind='workflow-template-lifecycle' ORDER BY updated_at DESC LIMIT")) return 'workflowTemplates';
+  // Pilot derived/canonical reads (persistent memory): FTS candidate search, evidence-card search, canonical hydration by id.
+  if (/^SELECT .*FROM memory_fts WHERE memory_fts MATCH/.test(sql)) return 'ftsSearch';
+  if (/^SELECT /.test(sql) && (sql.includes("kind='evidence-card'") || values.includes('evidence-card'))) return 'evidenceCards';
+  if (sql.startsWith("SELECT id, data, created_at, updated_at FROM records WHERE owner=? AND kind='memory' AND id IN")) return 'memoryById';
   return null;
 }
 export function world() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
-  const state = { probe: false, ablate: false, reads: { memoryList: 0, wikiList: 0, priorSessionSearch: 0, workflowTemplates: 0 } as Record<ReadKind, number>, blanked: 0 };
+  const state = { probe: false, ablate: false, reads: { memoryList: 0, wikiList: 0, priorSessionSearch: 0, workflowTemplates: 0, ftsSearch: 0, evidenceCards: 0, memoryById: 0 } as Record<ReadKind, number>, blanked: 0 };
   const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
     bind: (...bound) => prepare(sql, bound),
     first: async () => (sqlite.prepare(sql).get(...values) as Data | undefined) ?? null,

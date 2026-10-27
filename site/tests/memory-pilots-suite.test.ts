@@ -27,6 +27,8 @@ const SCALE = Number(process.env.ORON_PILOT_SCALE || 1000);
 /** ORON_PILOT_SCALE forces one scale; otherwise each matrix case uses its own stratum, capped by ORON_PILOT_MAX_SCALE for quick offline checks (reported). */
 const MAX_SCALE = Number(process.env.ORON_PILOT_MAX_SCALE || 0);
 const CORPUS = process.env.ORON_PILOT_CORPUS === 'legacy' ? 'legacy' : 'matrix';
+/** Separate persistent-memory ablation run (not an efficacy arm): blanks v140 list reads, FTS, evidence-card and canonical get-by-id reads during the probe. */
+const ABLATION = process.env.ORON_PILOT_ABLATION === '1';
 const scaleFor = (s: { scale?: number }) => { const base = process.env.ORON_PILOT_SCALE ? SCALE : (s.scale ?? SCALE); return MAX_SCALE > 0 ? Math.min(base, MAX_SCALE) : base; };
 const REPEATS = Math.max(1, Number(process.env.ORON_BENCH_REPEATS || 1));
 const OUT = process.env.ORON_BENCH_OUT || `${tmpdir()}/oron-memory-pilots-${SPLIT}.json`;
@@ -71,7 +73,7 @@ async function ingest(w: ReturnType<typeof world>) {
   while (run.state.status === 'queued' || run.state.status === 'running') { run = await maint.memoryMaintenanceTick('owner', w.database); if (++ticks > 500) throw new Error('ingest did not converge'); }
   return { ticks: ticks + 1, status: run.state.status, reason: run.state.reason ?? null, progress: run.state.progress, ms: Date.now() - started };
 }
-type Run = { arm: Arm; id: string; pass: number; mode: Record<string, unknown>; ingest: unknown; payloadCanary: string[]; usage: { input: number; output: number }; route: unknown; ms: number; error?: string };
+type Run = { arm: Arm; id: string; pass: number; reads: Record<string, number>; blanked: number; mode: Record<string, unknown>; ingest: unknown; payloadCanary: string[]; usage: { input: number; output: number }; route: unknown; ms: number; error?: string };
 
 async function runArm(scenario: typeof ALL[number], arm: Arm, repeat: number): Promise<Run> {
   const started = Date.now();
@@ -101,8 +103,10 @@ async function runArm(scenario: typeof ALL[number], arm: Arm, repeat: number): P
     ingestReport = arm === 'base' || arm === 'C' ? null : await ingest(w);
     conversation(scenario.probe.conversationId);
     globalThis.fetch = H.tracked(probeCapture, stubModel(probeCapture));
+    w.state.probe = true; w.state.ablate = ABLATION;
     result = await oron.ask('owner', scenario.probe.question, false, scenario.probe.sourceIds, cid(scenario.probe.conversationId), askOptions);
     await H.drainCapture(probeCapture, pending);
+    w.state.probe = false; w.state.ablate = false;
   } catch (e) { error = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 300) : 'error'; }
   const payload = probeCapture.prompts.join('\n');
   // Canaries are matched as whole tokens: a bare 4-digit canary must not be 'found' inside an epoch-millisecond timestamp or id.
@@ -114,7 +118,7 @@ async function runArm(scenario: typeof ALL[number], arm: Arm, repeat: number): P
   const pass = error ? 0 : expectedTerms.length ? (expectedTerms.filter(t => contextTerms.has(t)).length / expectedTerms.length >= 0.6 ? 1 : 0) : 1;
   const perf = (result as Data | null)?.performance as Data | undefined;
   w.sqlite.close();
-  return { arm, id: scenario.id, pass, mode: { recall: perf?.memoryRecallMode ?? null, pilotRouting: perf?.pilotRouting ?? null }, ingest: ingestReport, payloadCanary, usage: { input: probeCapture.calls.reduce((n, c) => n + c.inputTokens, 0), output: probeCapture.calls.reduce((n, c) => n + c.outputTokens, 0) }, route: (result as Data | null)?.route ?? null, ms: Date.now() - started, ...(error ? { error } : {}) };
+  return { arm, id: scenario.id, pass, reads: { ...w.state.reads }, blanked: w.state.blanked, mode: { recall: perf?.memoryRecallMode ?? null, pilotRouting: perf?.pilotRouting ?? null }, ingest: ingestReport, payloadCanary, usage: { input: probeCapture.calls.reduce((n, c) => n + c.inputTokens, 0), output: probeCapture.calls.reduce((n, c) => n + c.outputTokens, 0) }, route: (result as Data | null)?.route ?? null, ms: Date.now() - started, ...(error ? { error } : {}) };
 }
 
 test(`memory pilots six-arm stub suite (${SPLIT}, scale ${SCALE}, ${REPEATS} repeat(s))`, { timeout: 3_600_000 }, async () => {
@@ -137,7 +141,7 @@ test(`memory pilots six-arm stub suite (${SPLIT}, scale ${SCALE}, ${REPEATS} rep
   const vacuous = runs.filter(r => r.arm.includes('A') && !r.error && r.mode.recall !== null && r.mode.recall !== 'fts');
   const noRecallPath = runs.filter(r => r.arm.includes('A') && !r.error && r.mode.recall === null).map(r => `${r.arm}:${r.id}`);
   const errors = runs.filter(r => r.error);
-  const report = { split: SPLIT, corpus: CORPUS, scale: process.env.ORON_PILOT_SCALE ? SCALE : 'per-case stratum', maxScale: MAX_SCALE || null, repeats: REPEATS, scenarios: scenarios.length, arms: ARMS, passRates: Object.fromEntries(ARMS.map(a => [a, Number((S.mean(runs.filter(r => r.arm === a).map(r => r.pass)) * 100).toFixed(1))])), family, canaryLeaks: canaryLeaks.map(r => ({ arm: r.arm, id: r.id, canary: r.payloadCanary })), errors: errors.map(r => ({ arm: r.arm, id: r.id, error: r.error })), noRecallPath, ingest: runs.filter(r => r.ingest).map(r => ({ arm: r.arm, id: r.id, ingest: r.ingest })), runs };
+  const report = { split: SPLIT, corpus: CORPUS, ablation: ABLATION, scale: process.env.ORON_PILOT_SCALE ? SCALE : 'per-case stratum', maxScale: MAX_SCALE || null, repeats: REPEATS, scenarios: scenarios.length, arms: ARMS, passRates: Object.fromEntries(ARMS.map(a => [a, Number((S.mean(runs.filter(r => r.arm === a).map(r => r.pass)) * 100).toFixed(1))])), family, canaryLeaks: canaryLeaks.map(r => ({ arm: r.arm, id: r.id, canary: r.payloadCanary })), errors: errors.map(r => ({ arm: r.arm, id: r.id, error: r.error })), noRecallPath, ingest: runs.filter(r => r.ingest).map(r => ({ arm: r.arm, id: r.id, ingest: r.ingest })), runs };
   mkdirSync(OUT.replace(/\/[^/]+$/, ''), { recursive: true }); writeFileSync(OUT, JSON.stringify(report, null, 1));
   console.log('# PILOT_SUITE ' + JSON.stringify({ passRates: report.passRates, family: family.map(f => ({ n: f.name, g: f.gainPoints, p: f.holmP, lb: f.lowerBound })), canaryLeaks: canaryLeaks.length, errors: errors.length, vacuousA: vacuous.length, noRecallPathA: noRecallPath.length, out: OUT }));
   assert.equal(vacuous.length, 0, 'A-arm probes did not consult the index: ' + JSON.stringify(vacuous.map(r => [r.arm, r.id, r.mode.recall])));
