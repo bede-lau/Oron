@@ -5,6 +5,7 @@ import { isSourceEligible } from './knowledge';
 import { searchGmailHistory } from './gmail-history';
 import { searchLiveDrive } from './live-drive';
 import { readLiveNotionPage, requestedNotionSectionTitle } from './live-notion';
+import { notionPageIdFromUrl } from './notion-page-reference';
 import { readCalendarAgenda } from './calendar-agenda';
 import { parseCalendarAgendaRequest } from './calendar-agenda-intent';
 import { validTimeZone } from './schedule-time';
@@ -91,8 +92,11 @@ export function defaultCompositionAdapters(owner: string, selectedSourceIds: str
     },
     notion: async child => {
       const sources = await scopedSources('notion');
-      const name = quotedAfter(child.scope, /notion/i);
-      if (!name) throw new Error('Name the Notion page in quotes to read it in a composed request.');
+      // Match the ordinary live reader: one validated Notion URL is an exact
+      // page reference, while ambiguous URLs never fall back to a guessed title.
+      const urls = [...new Set((child.scope.match(/https:\/\/[^\s<>"']+/g) || []).map(url => url.replace(/[.,;]+$/, '')).filter(url => notionPageIdFromUrl(url)))];
+      const name = urls.length === 1 ? urls[0] : urls.length ? null : quotedAfter(child.scope, /notion/i);
+      if (!name) throw new Error('Choose one Notion page URL or name the page in quotes.');
       const found = await readLiveNotionPage(owner, { artifactName: name, sectionTitle: requestedNotionSectionTitle(child.scope) }, sources);
       if (found.status !== 'resolved') throw new Error('Notion page is unavailable or ambiguous.');
       return { evidence: found.documents.map(doc => evidence(doc.id, doc.title, doc.url, ['notion.pageId', 'notion.parentRevision'])), documents: found.documents.map(doc => ({ id: doc.id, sourceId: doc.sourceId, content: doc.content, provider: 'notion' })), sourceRevisions: refsFor(sources, found.documents.map(doc => doc.sourceId)) };

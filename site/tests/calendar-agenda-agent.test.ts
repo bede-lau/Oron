@@ -38,6 +38,19 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 const event={id:'dinner-event',summary:'Bede <> Kassandra',status:'confirmed',start:{dateTime:'2026-10-23T19:00:00+01:00'},end:{dateTime:'2026-10-23T20:30:00+01:00'},htmlLink:'https://calendar.google.com/calendar/event?eid=dinner-event'};
 const page=(items:unknown[])=>Response.json({items});
 
+test('a read with an explicit no-change suffix bypasses a model router and never creates an action',async t=>{
+ const {sqlite,requests,mock}=fixture(t);
+ const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000,timeZone:'Europe/London'}));
+ mock(url=>{assert.equal(url.hostname,'www.googleapis.com','the current owner request admits only the Calendar read');return page([{...event,start:{dateTime:'2026-10-27T09:00:00Z'},end:{dateTime:'2026-10-27T10:00:00Z'}}]);});
+ const result=await ask('owner','ORON LIVE E2E f4p7. Read my calendar agenda for Tuesday 27 October 2026. Do not create or change any event.');
+ assert.equal(result.model,'deterministic');assert.equal(result.route.reason,'calendar_agenda');
+ assert.equal(result.completion.status,'evidence_ready');assert.equal(result.reply.summary,'I found one event.');
+ assert.equal(requests.length,1);assert.equal(result.actionIds.length,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()?.n,0);
+ assert.deepEqual(result.reply.sources,[{title:event.summary,url:event.htmlLink}]);
+});
+
 test('Telegram-style agenda question reads exact event details and source, with no model call or draft',async t=>{
  const {sqlite,requests,mock}=fixture(t);
  sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000,timeZone:'Europe/London'}));
