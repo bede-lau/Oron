@@ -11,8 +11,6 @@ registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:worker
 const index=await import('../lib/oron/memory-index.ts');
 const {recallMemoryCandidates}=await import('../lib/oron/memory-recall.ts');
 const maint=await import('../lib/oron/memory-maintenance.ts');
-const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
-const {list}=await import('../lib/oron/store.ts');
 
 type Statement={sql:string;bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean;withCards?:boolean}={}){
@@ -40,7 +38,6 @@ async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean
  return {sqlite,executed,memory,memoryAt,tombstone,record,touch,vocab,rawBlobsContaining,ftsRows,ftsText,setBeforeBatch:(fn:()=>Promise<void>)=>{beforeBatch=fn;},db:testEnv.DB as D1Database};
 }
 const seedMany=(f:Awaited<ReturnType<typeof fixture>>,count:number)=>{for(let i=0;i<count;i++)f.memory(`filler-${i}`,`Filler note ${i}`,`Routine detail number ${i} about groceries, calendar and commute ${i%7}`);};
-const touchesIndex=(sql:string)=>/memory_fts|memory_index_meta/.test(sql);
 
 const SCALE=Number(process.env.ORON_PILOT_MAINT_SCALE||5_000);
 const ftsCount=(f:Awaited<ReturnType<typeof fixture>>)=>Number(f.sqlite.prepare('SELECT count(*) c FROM memory_fts').get()!.c);
@@ -135,7 +132,7 @@ test('same-ms edit between page read and batch: the stale snapshot is acknowledg
  const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_RETRIEVAL='fts';
  seedMany(f,10);f.memory('m','Office','The office is in Reading');
  await maint.enqueueMemoryMaintenance('owner',f.db);
- let batches=0;f.setBeforeBatch(async()=>{batches++;f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','The office is in Slough') WHERE id='m'").run();});
+ f.setBeforeBatch(async()=>{f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.content','The office is in Slough') WHERE id='m'").run();});
  const first=await maint.memoryMaintenanceTick('owner',f.db);
  assert.equal(first.ran,true);assert.equal(first.state.status,'complete');assert.ok(first.state.progress.indexBatches>=2,'stale snapshot forced a second read');
  assert.deepEqual(f.ftsText('m'),['Office|The office is in Slough']);

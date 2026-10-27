@@ -13,8 +13,6 @@ const {recallMemoryCandidates}=await import('../lib/oron/memory-recall.ts');
 const maint=await import('../lib/oron/memory-maintenance.ts');
 const planner=await import('../lib/oron/temporal-planner.ts');
 void recallMemoryCandidates;
-const {forgetPrivateRecord}=await import('../lib/oron/forget.ts');
-const {list}=await import('../lib/oron/store.ts');
 
 type Statement={sql:string;bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean;withCards?:boolean}={}){
@@ -42,9 +40,7 @@ async function fixture(t:{after:(fn:()=>void)=>void},options:{withIndex?:boolean
  return {sqlite,executed,memory,memoryAt,tombstone,record,touch,vocab,rawBlobsContaining,ftsRows,ftsText,setBeforeBatch:(fn:()=>Promise<void>)=>{beforeBatch=fn;},db:testEnv.DB as D1Database};
 }
 const seedMany=(f:Awaited<ReturnType<typeof fixture>>,count:number)=>{for(let i=0;i<count;i++)f.memory(`filler-${i}`,`Filler note ${i}`,`Routine detail number ${i} about groceries, calendar and commute ${i%7}`);};
-const touchesIndex=(sql:string)=>/memory_fts|memory_index_meta/.test(sql);
 
-const rejectSecureDelete=(f:{db:D1Database})=>{const orig=f.db.prepare.bind(f.db);const stub={bind(){return stub;},first:async()=>{throw new Error('secure-delete unsupported here');},all:async()=>{throw new Error('secure-delete unsupported here');},run:async()=>{throw new Error('secure-delete unsupported here');}};(f.db as unknown as {prepare:(sql:string)=>unknown}).prepare=(sql:string)=>sql.includes("'secure-delete'")?stub:orig(sql);};
 
 const cardCount=(f:Awaited<ReturnType<typeof fixture>>,memoryId?:string)=>Number(f.sqlite.prepare(memoryId?"SELECT count(*) c FROM records WHERE kind='evidence-card' AND json_extract(data,'$.relation')!='marker' AND json_extract(data,'$.memoryId')=?":"SELECT count(*) c FROM records WHERE kind='evidence-card' AND json_extract(data,'$.relation')!='marker'").get(...(memoryId?[memoryId]:[]))!.c);
 const form=async(f:Awaited<ReturnType<typeof fixture>>)=>{await maint.enqueueMemoryMaintenance('owner',f.db);const run=await maint.memoryMaintenanceTick('owner',f.db);assert.equal(run.state.status,'complete');return run;};
