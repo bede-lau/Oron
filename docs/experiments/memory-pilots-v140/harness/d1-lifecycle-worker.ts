@@ -55,6 +55,14 @@ export default {
           ]);
           return json({ ok: true, ms: Date.now() - t0 });
         }
+        case '/probe-batch': {
+          const n = Number(url.searchParams.get('n') || 200);
+          const a = Date.now(); const bf = await index.backfillMemoryIndex(OWNER, n, E.DB); const b = Date.now();
+          const fc = await cards.formEvidenceCards(OWNER, n, E.DB); const c = Date.now();
+          const pendingIndex = await index.memoryIndexReconcilePending(OWNER, E.DB); const d = Date.now();
+          const pendingCards = await cards.evidenceCardReconcilePending(OWNER, E.DB); const e = Date.now();
+          return json({ backfill: { ...bf, ms: b - a }, cards: { ...fc, ms: c - b }, pendingIndexMs: d - c, pendingCardsMs: e - d, ms: Date.now() - t0 });
+        }
         case '/enqueue': return json({ state: await maint.enqueueMemoryMaintenance(OWNER, E.DB), ms: Date.now() - t0 });
         case '/tick': { const run = await maint.memoryMaintenanceTick(OWNER, E.DB); return json({ status: run.state.status, reason: run.state.reason ?? null, progress: run.state.progress, batches: (run as { batches?: number }).batches ?? null, ms: Date.now() - t0 }); }
         case '/state': return json({ state: await maint.memoryMaintenanceState(OWNER, E.DB), ms: Date.now() - t0 });

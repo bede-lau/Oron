@@ -17,8 +17,8 @@ export const RELATION_FAMILIES = ['prefers', 'located_at', 'works_at', 'owns', '
 export const MARKER_RELATION = 'marker';
 export const EVIDENCE_CARD_TRIGGERS = ['evidence_cards_on_update', 'evidence_cards_on_delete'] as const;
 export const EVIDENCE_CARD_SCHEMA_SQL = [
-  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind='memory' BEGIN DELETE FROM records WHERE owner=NEW.owner AND kind='evidence-card' AND json_extract(data,'$.memoryId')=NEW.id; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||NEW.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
-  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_delete AFTER DELETE ON records WHEN OLD.kind='memory' BEGIN DELETE FROM records WHERE owner=OLD.owner AND kind='evidence-card' AND json_extract(data,'$.memoryId')=OLD.id; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||OLD.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
+  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_update AFTER UPDATE OF data, updated_at ON records WHEN NEW.kind='memory' BEGIN DELETE FROM records WHERE owner=NEW.owner AND kind='evidence-card' AND id>='card:'||NEW.id||':' AND id<'card:'||NEW.id||';'; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||NEW.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
+  "CREATE TRIGGER IF NOT EXISTS evidence_cards_on_delete AFTER DELETE ON records WHEN OLD.kind='memory' BEGIN DELETE FROM records WHERE owner=OLD.owner AND kind='evidence-card' AND id>='card:'||OLD.id||':' AND id<'card:'||OLD.id||';'; INSERT INTO keys(key,value,updated_at) VALUES('pilot:memory-dirty:'||OLD.owner,'1',0) ON CONFLICT(key) DO UPDATE SET value='1'; END",
 ];
 export type RelationFamily = typeof RELATION_FAMILIES[number];
 export type Ambiguity = 'none' | 'alias' | 'conflict';
@@ -160,7 +160,8 @@ async function formationStatements(owner: string, rows: FormationRow[], state: C
   for (const row of rows) {
     let memory: RecordItem;
     try { memory = { ...(JSON.parse(row.data) as Data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at }; } catch { continue; }
-    statements.push(db.prepare("DELETE FROM records WHERE owner=? AND kind='evidence-card' AND json_extract(data,'$.memoryId')=? AND " + generationGuard).bind(owner, row.id, stateKey(owner), state.generation));
+    // Card ids are 'card:<memoryId>:<k>' so stale cards are removed by a primary-key range, not a json_extract scan of every card.
+    statements.push(db.prepare("DELETE FROM records WHERE owner=? AND kind='evidence-card' AND id>='card:'||?||':' AND id<'card:'||?||';' AND " + generationGuard).bind(owner, row.id, row.id, stateKey(owner), state.generation));
     const marker = { memoryIds: [row.id], memoryId: row.id, memoryRevisions: [{ id: row.id, updatedAt: row.updated_at }], relation: MARKER_RELATION, keys: [], revision: row.updated_at, generation: state.generation, derived: true };
     const guard = forgottenContextGuard(owner, [{ kind: 'memory', id: row.id }]);
     const synthetic = isSyntheticQaRecord(memory);
