@@ -25,7 +25,9 @@ const SPLIT = process.env.ORON_BENCH_SPLIT === 'final' ? 'final' : process.env.O
 const LIMIT = Number(process.env.ORON_BENCH_LIMIT || 0);
 const SCALE = Number(process.env.ORON_PILOT_SCALE || 1000);
 /** ORON_PILOT_SCALE forces one scale; otherwise each matrix case uses its own stratum, capped by ORON_PILOT_MAX_SCALE for quick offline checks (reported). */
-const MAX_SCALE = Number(process.env.ORON_PILOT_MAX_SCALE || 0);
+// Inside the general backend suite the matrix is bounded to 1k filler (the 10k/100k strata take hours in the sqlite shim);
+// protocol runs set ORON_PILOT_FULL=1 (or an explicit ORON_PILOT_MAX_SCALE / ORON_PILOT_SCALE).
+const MAX_SCALE = Number(process.env.ORON_PILOT_MAX_SCALE || (process.env.ORON_PILOT_FULL || process.env.ORON_PILOT_SCALE ? 0 : 1000));
 const CORPUS = process.env.ORON_PILOT_CORPUS === 'legacy' ? 'legacy' : 'matrix';
 /** Separate persistent-memory ablation run (not an efficacy arm): blanks v140 list reads, FTS, evidence-card and canonical get-by-id reads during the probe. */
 const ABLATION = process.env.ORON_PILOT_ABLATION === '1';
