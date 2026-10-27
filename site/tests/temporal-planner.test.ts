@@ -182,6 +182,7 @@ test('lifecycle: root updated chat A -> chat B; as-of cites the A version; delet
  assert.equal(before.canonicalRecordsRead,2,'one memory row + one version row');
  // A capture/outcome produced by that answer carries the typed version lineage
  f.record('capture1','task-capture',{objective:'as-of answer',memoryIds:['home'],memoryVersionIds:[cited.versionRef!.id]});
+ f.record('outcome1','task-outcome',{objective:'as-of answer',result:'answered',memoryIds:['home'],memoryVersionIds:[cited.versionRef!.id],sourceIds:[],wikiIds:[]});
  const guardBefore=(await import('../lib/oron/private-context-guard.ts')).forgottenContextGuard('owner',[{kind:'task-capture',id:'capture1'}]);
  assert.ok(f.sqlite.prepare(`SELECT 1 ok WHERE 1=1 ${guardBefore.sql}`).get(...guardBefore.bindings),'lineage passes before deletion');
  delete testEnv.ORON_MEMORY_PILOT_TEMPORAL;
@@ -191,6 +192,7 @@ test('lifecycle: root updated chat A -> chat B; as-of cites the A version; delet
  assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='memory' AND id='home'").get()!.c),1,'current root from chat B remains');
  assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory-version'").get()!.c),1,'content-free tombstone for the deleted version');
  assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE id='capture1'").get()!.c),0,'capture citing the version is purged in the same batch');
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE id='outcome1'").get()!.c),0,'outcome citing the version is purged in the same batch');
  const lateGuard=(await import('../lib/oron/private-context-guard.ts')).forgottenContextGuard('owner',[{kind:'memory-version',id:cited.versionRef!.id}]);
  assert.equal(f.sqlite.prepare(`SELECT 1 ok WHERE 1=1 ${lateGuard.sql}`).get(...lateGuard.bindings),undefined,'a late write citing the version is fenced');
  testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
