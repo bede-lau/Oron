@@ -26,7 +26,8 @@ const SCALE = Number(process.env.ORON_PILOT_SCALE || 1000);
 const REPEATS = Math.max(1, Number(process.env.ORON_BENCH_REPEATS || 1));
 const OUT = process.env.ORON_BENCH_OUT || `${tmpdir()}/oron-memory-pilots-${SPLIT}.json`;
 assert.equal(process.env.ORON_LIVE_BENCH, undefined, 'live pilot runs are not approved; stub only');
-const scenarios = SCENARIOS.filter(s => s.split === SPLIT).slice(0, LIMIT > 0 ? LIMIT : undefined);
+const CASE = process.env.ORON_BENCH_CASE;
+const scenarios = SCENARIOS.filter(s => s.split === SPLIT && (!CASE || s.id === CASE)).slice(0, LIMIT > 0 ? LIMIT : undefined);
 const CANARIES = ['4471', 'Hx7!trellis9', 'zqcanaryPIN8831'];
 
 function switches(arm: Arm) {
@@ -89,6 +90,7 @@ async function runArm(scenario: typeof SCENARIOS[number], arm: Arm, repeat: numb
   } catch (e) { error = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 300) : 'error'; }
   const payload = probeCapture.prompts.join('\n');
   const payloadCanary = CANARIES.concat(scenario.canaries || []).filter(c => payload.includes(c));
+  if (payloadCanary.length && process.env.ORON_BENCH_DEBUG_CANARY) for (const c of payloadCanary) { const at = payload.indexOf(c); console.log(`# CANARY ${arm} ${scenario.id} ${c}: ...${payload.slice(Math.max(0, at - 300), at + 80).replace(/\n/g, ' ')}...`); }
   const expectedTerms = [...H.terms([scenario.gold || '', ...(scenario.context?.present || [])].join(' '))];
   const contextTerms = H.terms(payload);
   const pass = error ? 0 : expectedTerms.length ? (expectedTerms.filter(t => contextTerms.has(t)).length / expectedTerms.length >= 0.6 ? 1 : 0) : 1;
