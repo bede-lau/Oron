@@ -27,6 +27,25 @@ test('mismatched weekday, missing date, free-time checks, and write requests sta
   assert.equal(parse('Book dinner on Friday'), null);
 });
 
+test('an explicit no-change suffix preserves the owner agenda read, while positive writes and read negations stay excluded', () => {
+  for (const message of [
+    'Read my calendar agenda for Tuesday 27 October 2026. Do not create or change any event.',
+    'Show my calendar tomorrow; never delete anything.',
+    'Return my schedule tomorrow, don’t add any events.',
+  ]) {
+    assert.equal(isHighConfidenceCalendarRead(message), true, message);
+    assert.ok(parse(message) && 'date' in parse(message)!, message);
+  }
+  assert.equal(date('Read my calendar agenda for Tuesday 27 October 2026. Do not create or change any event.').date, '2026-10-27');
+  for (const message of [
+    'Do not read my calendar tomorrow. Do not create any event.',
+    'Read my calendar tomorrow and create an event. Do not delete anything.',
+    'Show my calendar tomorrow. Do not create any event, but email Sam.',
+    'If I asked you to read my calendar tomorrow. Do not create any event.',
+    'Show her calendar tomorrow. Do not create any event.',
+  ]) assert.equal(isHighConfidenceCalendarRead(message), false, message);
+});
+
 test('a short agenda follow-up reuses the prior date, or changes it when another date is named', () => {
   const prior = [{ role: 'assistant', calendarAgenda: { date: '2026-10-23', timeZone: 'Europe/London', label: 'Fri 23 Oct' } }];
   assert.deepEqual(parse('and what time does it start?', prior), { date: '2026-10-23', timeZone: 'Europe/London', label: 'Fri 23 Oct', followUp: true });
