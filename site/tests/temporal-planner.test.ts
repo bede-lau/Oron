@@ -172,3 +172,81 @@ test('fenced snapshot gets a marker only (no content cards); synthetic QA record
  await maint.enqueueMemoryMaintenance('owner',g.db);const run=await maint.memoryMaintenanceTick('owner',g.db);
  assert.equal(run.state.status,'blocked');assert.match(String(run.state.reason),/0004/);assert.equal(Number(g.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='evidence-card'").get()!.c),0);
 });
+
+test('lifecycle: root updated chat A -> chat B; as-of cites the A version; deleting chat A removes the old fact from planner evidence, fences late writes and purges captures citing the version',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
+ f.record('chatA','conversation',{title:'A'});f.record('chatB','conversation',{title:'B'});
+ f.memoryAt('home','Home','Bede lives in Reading.',Date.UTC(2024,8,1),{origin:'manual',candidateEvidence:[{kind:'chat',anchorId:'msgB',conversationId:'chatB',quote:'Reading'}]});
+ // The A snapshot: prior revision learned in chat A, superseded on 2024-06-01
+ version(f,'home',{title:'Home',content:'Bede lives in Slough.',origin:'manual',candidateEvidence:[{kind:'chat',anchorId:'msgA',conversationId:'chatA',quote:'Slough'}]},Date.UTC(2024,5,1));
+ await form(f);
+ const before=await planner.planTemporalEvidence('owner','where did Bede live as of March 2024',{db:f.db});
+ const cited=before.evidence.find(e=>e.memoryId==='home')!;
+ assert.equal(cited.status,'as-of');assert.match(cited.object,/Slough/);assert.ok(cited.versionRef);assert.equal(cited.versionRef!.createdAt,Date.UTC(2024,5,1));
+ assert.equal(before.canonicalRecordsRead,2,'one memory row + one version row');
+ // A capture/outcome produced by that answer carries the typed version lineage
+ f.record('capture1','task-capture',{objective:'as-of answer',memoryIds:['home'],memoryVersionIds:[cited.versionRef!.id]});
+ const guardBefore=(await import('../lib/oron/private-context-guard.ts')).forgottenContextGuard('owner',[{kind:'task-capture',id:'capture1'}]);
+ assert.ok(f.sqlite.prepare(`SELECT 1 ok WHERE 1=1 ${guardBefore.sql}`).get(...guardBefore.bindings),'lineage passes before deletion');
+ delete testEnv.ORON_MEMORY_PILOT_TEMPORAL;
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ assert.equal(await conversationStore(f.db).remove('owner','chatA'),true);
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='memory-version'").get()!.c),0,'the A snapshot is deleted');
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='memory' AND id='home'").get()!.c),1,'current root from chat B remains');
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory-version'").get()!.c),1,'content-free tombstone for the deleted version');
+ assert.equal(Number(f.sqlite.prepare("SELECT count(*) c FROM records WHERE id='capture1'").get()!.c),0,'capture citing the version is purged in the same batch');
+ const lateGuard=(await import('../lib/oron/private-context-guard.ts')).forgottenContextGuard('owner',[{kind:'memory-version',id:cited.versionRef!.id}]);
+ assert.equal(f.sqlite.prepare(`SELECT 1 ok WHERE 1=1 ${lateGuard.sql}`).get(...lateGuard.bindings),undefined,'a late write citing the version is fenced');
+ testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
+ const after=await planner.planTemporalEvidence('owner','where did Bede live as of March 2024',{db:f.db});
+ const gone=after.evidence.find(e=>e.memoryId==='home');
+ assert.ok(!gone||gone.status==='unknown','old fact is not substituted after deletion');assert.ok(!gone||!/Reading/.test(gone.object),'current fact is not presented as the historical one');assert.ok(!JSON.stringify(after.evidence).includes('Slough'));
+ const followUp=await planner.planTemporalEvidence('owner','where did Bede used to live',{db:f.db});
+ assert.ok(!JSON.stringify(followUp.evidence).includes('Slough'));
+});
+
+test('historical snapshot eligibility is independent: a version whose own source is revoked or whose learned anchor is gone yields no old quote',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
+ f.record('s1','source',{provider:'manual',title:'Doc',status:'ready',accessStatus:'ok',revision:3});
+ f.memory('home','Home','Bede lives in Reading.');
+ version(f,'home',{title:'Home',content:'Bede lives in Slough.',origin:'manual',sourceIds:['s1'],sourceRevisions:[{id:'s1',revision:2}]},Date.UTC(2024,5,1));
+ await form(f);
+ const sources=[{id:'s1',provider:'manual',title:'Doc',status:'ready',accessStatus:'ok',revision:3}];
+ const plan=await planner.planTemporalEvidence('owner','where did Bede live as of March 2024',{db:f.db,sources});
+ assert.equal(plan.dropped.ineligible,1,'stale source revision on the snapshot excludes it');
+ assert.ok(!JSON.stringify(plan.evidence).includes('Slough'));
+ const g=await fixture(t);testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
+ g.memory('home','Home','Bede lives in Reading.');
+ version(g,'home',{title:'Home',content:'Bede lives in Slough.',origin:'auto',learned:{evidence:[{kind:'chat',anchorId:'missing-msg',quote:'Slough'}]}},Date.UTC(2024,5,1));
+ await form(g);
+ const plan2=await planner.planTemporalEvidence('owner','where did Bede live as of March 2024',{db:g.db});
+ assert.equal(plan2.dropped.ineligible,1,'auto snapshot without a live anchor is ineligible');assert.ok(!JSON.stringify(plan2.evidence).includes('Slough'));
+});
+
+test('semantics: future validFrom is not current, unsupported as-of is unknown (not substituted), invalid date rejected, month boundaries exact',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
+ const future=new Date(Date.now()+90*86400000);const label=`${future.getUTCDate()} ${['January','February','March','April','May','June','July','August','September','October','November','December'][future.getUTCMonth()]} ${future.getUTCFullYear()}`;
+ f.memory('move','Move',`Bede lives in Leeds since ${label}.`);
+ f.memoryAt('old','Old office','Acme Ltd is located at 5 Dock Road.',Date.UTC(2024,2,15));
+ await form(f);
+ const now=await planner.planTemporalEvidence('owner','where does Bede live',{db:f.db});
+ const fut=now.evidence.find(e=>e.memoryId==='move')!;assert.equal(fut.status,'unknown');assert.match(String(fut.note),/future/);
+ const early=await planner.planTemporalEvidence('owner','where was Acme located as of January 2024',{db:f.db});
+ const unknown=early.evidence.find(e=>e.memoryId==='old')!;assert.equal(unknown.status,'unknown');assert.equal(unknown.object,'');
+ const boundary=await planner.planTemporalEvidence('owner','where was Acme located as of 2024-03-15',{db:f.db});
+ assert.equal(boundary.evidence.find(e=>e.memoryId==='old')!.status,'as-of','observed on the asked day counts');
+ const invalid=await planner.planTemporalEvidence('owner','where was Acme located as of 31 April 2024',{db:f.db});
+ assert.equal(invalid.evidence.find(e=>e.memoryId==='old')!.status,'unknown');assert.match(String(invalid.evidence[0]!.note),/not a valid/);
+});
+
+test('2-hop bounded path: employer then location, irrelevant distractors ignored, at most 2 canonical memory rows read, SQL calls reported',async t=>{
+ const f=await fixture(t);testEnv.ORON_MEMORY_PILOT_TEMPORAL='cards';
+ f.memory('job','Job','Bede works at Orion Labs.');f.memory('hq','HQ','Orion Labs is located in Bristol.');
+ f.memory('d1','Distractor','Orion Labs prefers quarterly invoices.');f.memory('d2','Distractor 2','Ada works at Vega Ltd.');f.memory('d3','Distractor 3','Vega Ltd is located in Hull.');
+ await form(f);
+ const plan=await planner.planTemporalEvidence('owner','where is Bede\'s employer located',{db:f.db});
+ assert.ok(plan.memories.some(m=>m.id==='hq'),'second hop reaches the location through the employer');
+ assert.ok(!plan.memories.some(m=>m.id==='d3'),'distractor location not pulled in');
+ assert.ok(plan.canonicalRecordsRead<=2);assert.ok(plan.sqlCalls>=6);
+ const hop2=plan.evidence.find(e=>e.memoryId==='hq')!;assert.equal(hop2.hop,2);assert.match(hop2.object,/Bristol/);
+});

@@ -10,6 +10,11 @@ import {memoryIndexSweepStatement,memoryIndexTablePresent} from "./memory-index.
 import {evidenceCardSweepStatement} from "./temporal-planner.ts";
 import {behaviorSuppressionKeys} from "./behavior-semantic.ts";
 /** Validated lineage refs; malformed entries are dropped, never trusted. */
+export type MemoryVersionRef={id:string;memoryId:string;createdAt:number};
+export function readMemoryVersionRefs(value:unknown):MemoryVersionRef[]{
+  if(!Array.isArray(value))return [];
+  return value.flatMap(item=>item&&typeof item==='object'&&typeof (item as MemoryVersionRef).id==='string'&&typeof (item as MemoryVersionRef).memoryId==='string'&&Number.isFinite((item as MemoryVersionRef).createdAt)?[{id:(item as MemoryVersionRef).id,memoryId:(item as MemoryVersionRef).memoryId,createdAt:Number((item as MemoryVersionRef).createdAt)}]:[]);
+}
 export function readContextMessageRefs(value:unknown):ContextMessageRef[]{
   if(!Array.isArray(value))return [];
   return value.flatMap(item=>item&&typeof item==='object'&&typeof (item as ContextMessageRef).id==='string'&&typeof (item as ContextMessageRef).conversationId==='string'?[{id:(item as ContextMessageRef).id,conversationId:(item as ContextMessageRef).conversationId}]:[]);
@@ -184,6 +189,10 @@ export function conversationStore(database: D1Database) {
     // conversation at commit, and a forget tombstone on any of them blocks the write.
     const contextMessageRefs=readContextMessageRefs(details.contextMessageRefs);
     contextRefs.push(...contextMessageRefs.map(ref=>({kind:'message',id:ref.id})));
+    // Historical memory revisions cited by an as-of answer are lineage too: exact version row (id + created_at) must
+    // still exist at commit and no tombstone may fence it or its provenance.
+    const memoryVersionRefs=readMemoryVersionRefs(details.memoryVersionRefs);
+    contextRefs.push(...memoryVersionRefs.map(ref=>({kind:'memory-version',id:ref.id})));
     const forgetGuard=forgottenContextGuard(owner,contextRefs);
     const messageGuard=contextMessagesGuard(owner,contextMessageRefs);
     const sourceGuard=sourceContextGuard(owner,contextRefs,now);
@@ -200,13 +209,14 @@ export function conversationStore(database: D1Database) {
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind=json_extract(ref.value,'$.kind') AND a.id=json_extract(ref.value,'$.id') AND a.data=json_extract(ref.value,'$.raw') AND ${evidenceAnchorScopeSql('a')}))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records v WHERE v.owner=? AND v.kind='memory-version' AND v.id=json_extract(ref.value,'$.id') AND v.created_at=json_extract(ref.value,'$.createdAt') AND json_extract(v.data,'$.memoryId')=json_extract(ref.value,'$.memoryId')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(ref.value,'$.id') AND json_extract(a.data,'$.revision')=json_extract(ref.value,'$.revision') AND json_extract(a.data,'$.status')=json_extract(ref.value,'$.status')))
       ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,JSON.stringify(memoryVersionRefs),owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];
@@ -259,7 +269,14 @@ export function conversationStore(database: D1Database) {
     const behaviorKeys=new Set<string>();
     for(const row of behaviorRows){try{const data=JSON.parse(row.data) as Record<string,unknown>;if(typeof data.behaviorKey==='string'&&(row.kind==='memory'||data.status==='rejected'))for(const key of await behaviorSuppressionKeys(data))behaviorKeys.add(key);}catch{/* Ignore malformed private rows during deletion. */}}
     const suppressionStatements=await Promise.all([...behaviorKeys].map(key=>behaviorSuppressionStatement(database,owner,key,'forgotten',now)));
+    // Historical snapshots of this chat's memories are lineage for as-of answers elsewhere: each deleted
+    // memory-version leaves a content-free tombstone (so fenced descendants stay fenced after the raw delete),
+    // and captures/outcomes/digests that cite those versions go in the same batch.
+    const versionsToDelete=`SELECT v.id FROM records v WHERE v.owner=? AND v.kind='memory-version' AND (json_extract(v.data,'$.memoryId') IN (SELECT m.id FROM records m WHERE m.owner=? AND m.kind='memory' AND (json_extract(m.data,'$.learned.evidence[0].conversationId')=? OR json_extract(m.data,'$.candidateEvidence[0].conversationId')=?)) OR json_extract(v.data,'$.learned.evidence[0].conversationId')=? OR json_extract(v.data,'$.candidateEvidence[0].conversationId')=?)`;
+    const versionBindings=[owner,owner,id,id,id,id];
     const statements = [
+      database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT lower(hex(randomblob(16))),?,'forget-tombstone',json_object('targetKind','memory-version','targetId',d.id),?,? FROM (${versionsToDelete}) d`).bind(owner,now,now,...versionBindings),
+      database.prepare(`DELETE FROM records WHERE owner=? AND kind IN ('task-capture','task-outcome','continuation-summary') AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(records.data,'$.memoryVersionIds'),'[]')) x WHERE x.value IN (${versionsToDelete}))`).bind(owner,...versionBindings),
       ...suppressionStatements,
       database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('memory-conflict','memory-version') AND json_extract(data,'$.memoryId') IN (SELECT m.id FROM records m WHERE m.owner=? AND m.kind='memory' AND (json_extract(m.data,'$.learned.evidence[0].conversationId')=? OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(m.data,'$.behaviorEvidence'),'[]')) e WHERE json_extract(e.value,'$.conversationId')=?)))").bind(owner,owner,id,id),
       database.prepare("DELETE FROM records WHERE owner=? AND kind IN ('memory','memory-conflict','memory-version') AND (json_extract(data,'$.learned.evidence[0].conversationId')=? OR json_extract(data,'$.candidateEvidence[0].conversationId')=? OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.behaviorEvidence'),'[]')) e WHERE json_extract(e.value,'$.conversationId')=?))").bind(owner,id,id,id),
@@ -302,6 +319,17 @@ export function conversationStore(database: D1Database) {
       if(!await database.prepare(`SELECT 1 AS ok WHERE 1=1 ${guard.sql}`).bind(...guard.bindings).first())fenced.add(id);
     }
     return fenced;
+  }
+  /** Turns citing historical memory versions are valid only while every cited version row still exists exactly. */
+  async function staleVersionMessageIds(owner:string,messages:ReadonlyArray<{id:string}&Record<string,unknown>>){
+    const stale=new Set<string>();
+    for(const message of messages){
+      const refs=readMemoryVersionRefs(message.memoryVersionRefs);
+      if(!refs.length)continue;
+      const missing=await database.prepare(`SELECT 1 AS missing FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records v WHERE v.owner=? AND v.kind='memory-version' AND v.id=json_extract(ref.value,'$.id') AND v.created_at=json_extract(ref.value,'$.createdAt')) LIMIT 1`).bind(JSON.stringify(refs),owner).first();
+      if(missing)stale.add(message.id);
+    }
+    return stale;
   }
   async function attachment(owner:string,attachmentId:string){
     const row=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='message' AND EXISTS (SELECT 1 FROM json_each(records.data,'$.attachments') WHERE json_extract(json_each.value,'$.id')=?) LIMIT 1").bind(owner,attachmentId).first<Row>();
@@ -430,5 +458,5 @@ export function conversationStore(database: D1Database) {
   }
   const forgetMemories=(owner:string,ids:string[],operationId?:string)=>forgetDerived(owner,ids,'memoryIds',operationId);
   const forgetWiki=(owner:string,ids:string[],operationId?:string)=>forgetDerived(owner,ids,'wikiIds',operationId);
-  return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove, search, fencedMessageIds, forgetSources, forgetMemories, forgetWiki, attachment };
+  return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove, search, fencedMessageIds, staleVersionMessageIds, forgetSources, forgetMemories, forgetWiki, attachment };
 }
