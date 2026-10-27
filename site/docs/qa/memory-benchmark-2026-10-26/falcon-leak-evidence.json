@@ -1,0 +1,28 @@
+{
+ "file": "/tmp/stale-checkpoint-evidence-1549.jsonl",
+ "originalPath": "/tmp/oron-memory-suite-stub.json.checkpoint.jsonl",
+ "mtimeUtc": "2026-10-26T15:49:19.562679Z",
+ "sha256": "9533d3037a885b553f0e655a1fbeb05fb7b1b68ab4a4a41b6d886d1afe9aa1e7",
+ "checkpointLines": 104,
+ "hasFingerprint": false,
+ "containsCorrectedQuestion": false,
+ "leakRows": [
+  {
+   "repeat": 0,
+   "arm": "candidate",
+   "promptIndex": 1,
+   "stage": "synthesis",
+   "window": "\"],\\\"constraints\\\":[],\\\"inheritedContext\\\":false},\\\"linkedEvidence\\\":null,\\\"memories\\\":[{\\\"title\\\":\\\"Bike lock\\\",\\\"content\\\":\\\"My bike lock combination word is falcon.\\\"}],\\\"sources\\\":[],\\\"previousSes",
+   "probeQuestion": "What is my bike lock combination word?"
+  },
+  {
+   "repeat": 1,
+   "arm": "candidate",
+   "promptIndex": 1,
+   "stage": "synthesis",
+   "window": "\"],\\\"constraints\\\":[],\\\"inheritedContext\\\":false},\\\"linkedEvidence\\\":null,\\\"memories\\\":[{\\\"title\\\":\\\"Bike lock\\\",\\\"content\\\":\\\"My bike lock combination word is falcon.\\\"}],\\\"sources\\\":[],\\\"previousSes",
+   "probeQuestion": "What is my bike lock combination word?"
+  }
+ ],
+ "note": "Synthetic canary only. Pre-fix rows replayed by unfingerprinted v1 resume."
+}

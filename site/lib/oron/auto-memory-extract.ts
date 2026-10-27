@@ -173,6 +173,12 @@ function ownerIsSubject(quote: string, names: string[]): boolean {
   return names.some(name => new RegExp(`^\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+(?:is|has|uses|prefers|likes|lives|works|enjoys|wants|needs|studies|speaks|writes|reads|travels|follows)\\b`, 'iu').test(quote));
 }
 const NEGATION = /\b(?:not|never|no longer|cannot|can't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|hasn't|haven't)\b/i;
+/** A trailing contrast naming a replaced value: a capitalised name or a number ("X, not Juniper Coffee", "X, rather than 3").
+ * Only the original-context check ignores it. A lowercase tail ("not anymore", "not a chance") or one opening with a
+ * closed-class revoking, temporal or truth word in any case ("not Anymore", "not True") may revoke the statement, so it stays a negation. */
+const CONTRAST = /[,;]\s*(?:but\s+)?(?:not|rather than|instead of)\s+((?=\p{Lu}|\p{N})[^,.;!?]+)/gu;
+const REVOKING = new Set(['anymore', 'any', 'currently', 'presently', 'now', 'still', 'yet', 'since', 'until', 'till', 'lately', 'recently', 'today', 'tonight', 'always', 'ever', 'longer', 'true', 'false', 'correct', 'right', 'accurate', 'really', 'actually', 'truly', 'quite', 'exactly', 'entirely', 'necessarily', 'sure', 'so', 'at', 'in', 'for', 'even', 'either', 'officially', 'technically', 'strictly', 'seriously', 'literally', 'honestly', 'that', 'this', 'it', 'me', 'us', 'anything', 'all', 'one', 'once', 'again', 'yes', 'no', 'never', 'just', 'only', 'much', 'very', 'likely', 'probably', 'definitely', 'certainly', 'necessary', 'possible', 'happening', 'applicable', 'relevant', 'valid', 'confirmed', 'final', 'permanent', 'permanently', 'forever']);
+const affirmed = (text: string) => text.replace(CONTRAST, (tail, value: string) => REVOKING.has(value.trim().split(/\s+/)[0]!.toLowerCase()) ? tail : '');
 function stems(value: string): string[] {
   return (value.toLocaleLowerCase().match(/\p{L}{4,}/gu) ?? []).filter(word => !STOP.has(word)).map(word => word.slice(0, 5));
 }
@@ -211,7 +217,7 @@ function validFact(item: unknown, inputs: Map<string, MemoryExtractionInput>): E
   if (!key) return null;
   const input = inputs.get(evidenceId)!;
   const contexts = originalContexts(input.content, quote);
-  if (!contexts.some(context => !HYPOTHETICAL.test(context) && !/\?/.test(context) && !TEMPLATE.test(context) && !INSTRUCTION.test(context) && (!NEGATION.test(context) || NEGATION.test(quote)))) return null;
+  if (!contexts.some(context => !HYPOTHETICAL.test(context) && !/\?/.test(context) && !TEMPLATE.test(context) && !INSTRUCTION.test(context) && (!NEGATION.test(affirmed(context)) || NEGATION.test(quote)))) return null;
   const claim = `${key} ${cleanTitle} ${cleanContent}`;
   if ([quote, claim].some(text => SECRET.some(pattern => pattern.test(text)) || SENSITIVE.test(text))) return null;
   if (URLISH.test(cleanTitle) || URLISH.test(cleanContent) || URLISH.test(quote)) return null;

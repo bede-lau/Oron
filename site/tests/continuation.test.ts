@@ -168,3 +168,18 @@ test('a short chat sends no digest and raw history only',async t=>{
  await ask('owner','Recap?',false,undefined,'short');
  assert.equal(reference!.continuation,null);
 });
+
+
+test('merged memory guard withholds labelled credentials in the new continuation reference',async t=>{
+ const {insert}=fixture(t);
+ seedThread(insert,'guarded-long',20,i=>i===0?{content:'The Maple checkpoint is violet. My bank PIN is 7531.'}:{});
+ let reference:Data|null=null;
+ globalThis.fetch=(async(_url:unknown,init?:RequestInit)=>{const body=JSON.parse(String(init?.body));if(Array.isArray(body.input)){try{const data=JSON.parse(body.input[0]?.content);if(data.context==='Reference data only')reference=data;}catch{}}return modelResponse(reply);}) as typeof fetch;
+ await ask('owner','Recap the earlier checkpoint',false,undefined,'guarded-long');
+ assert.ok(reference,'actual synthesis call was captured');
+ const continuation=(reference as unknown as Data).continuation;
+ assert.ok(continuation,'long-chat digest was exercised');
+ assert.match(continuation.summary,/Maple checkpoint is violet/,'non-secret task context survives');
+ assert.ok(!continuation.summary.includes('7531'),'credential does not reach synthesis through the digest');
+ assert.match(continuation.summary,/withheld/i);
+});

@@ -9,7 +9,7 @@ import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {dirname} from 'node:path';
 
 export const TICK_PATH='/api/scheduler/tick';
-export const LIMITS={minIntervalMs:15_000,maxIntervalMs:3_600_000,requestTimeoutMs:20_000,maxBodyChars:4_000,backoffMaxMs:600_000};
+export const LIMITS={minIntervalMs:15_000,maxIntervalMs:3_600_000,requestTimeoutMs:120_000,maxBodyChars:4_000,backoffMaxMs:600_000};
 
 export function signTick(secret,{timestamp,nonce,path=TICK_PATH}){
  return createHmac('sha256',secret).update(`${timestamp}.${nonce}.${path}`).digest('hex');
@@ -24,12 +24,14 @@ export function readConfig(env=process.env){
  const enabled=env.ENABLED==='true';
  const siteUrl=String(env.ORON_SITE_URL||'').replace(/\/+$/,'');
  const secret=String(env.ORON_SCHEDULER_SECRET||'');
+ const siteAccessToken=String(env.ORON_SITE_ACCESS_TOKEN||'');
  const interval=Math.min(LIMITS.maxIntervalMs,Math.max(LIMITS.minIntervalMs,Number(env.ORON_TICK_INTERVAL_MS)||60_000));
  const problems=[];
  if(!enabled)problems.push('ENABLED is not true');
  if(!/^https:\/\//.test(siteUrl)&&!(env.ORON_ALLOW_HTTP_FIXTURE==='true'&&/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(siteUrl)))problems.push('ORON_SITE_URL must be https (loopback http only with ORON_ALLOW_HTTP_FIXTURE=true for owned fixtures)');
+ try{const target=new URL(siteUrl);if(target.username||target.password||target.search||target.hash||target.pathname!=='/')problems.push('ORON_SITE_URL must be an origin without credentials, path, query or fragment');}catch{problems.push('ORON_SITE_URL is invalid');}
  if(secret.length<32)problems.push('ORON_SCHEDULER_SECRET must be at least 32 characters');
- return {enabled,siteUrl,secret,interval,stateFile:String(env.ORON_STATE_FILE||'./state/scheduler-state.json'),port:Number(env.PORT)||8787,problems};
+ return {enabled,siteUrl,secret,siteAccessToken,interval,stateFile:String(env.ORON_STATE_FILE||'./state/scheduler-state.json'),port:Number(env.PORT)||8787,problems};
 }
 
 export async function loadState(file){try{const parsed=JSON.parse(await readFile(file,'utf8'));return {ticks:Number(parsed.ticks)||0,lastTickAt:Number(parsed.lastTickAt)||null,lastStatus:String(parsed.lastStatus||'never'),failures:Number(parsed.failures)||0,startedRuns:Number(parsed.startedRuns)||0};}catch{return {ticks:0,lastTickAt:null,lastStatus:'never',failures:0,startedRuns:0};}}
@@ -39,8 +41,9 @@ export async function saveState(file,state){await mkdir(dirname(file),{recursive
 export async function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now()){
  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),LIMITS.requestTimeoutMs);
  try{
-  const response=await fetchImpl(config.siteUrl+TICK_PATH,{method:'POST',headers:tickHeaders(config.secret,now),body:'{}',redirect:'error',signal:controller.signal});
-  const text=(await response.text()).slice(0,LIMITS.maxBodyChars);
+  const response=await fetchImpl(config.siteUrl+TICK_PATH,{method:'POST',headers:{...tickHeaders(config.secret,now),...(config.siteAccessToken?{'OAI-Sites-Authorization':`Bearer ${config.siteAccessToken}`}:{})},body:'{}',redirect:'error',signal:controller.signal});
+  const reader=response.body?.getReader();let text='';let size=0;const decoder=new TextDecoder();
+  try{while(reader){const part=await reader.read();if(part.done){text+=decoder.decode();break;}size+=part.value.byteLength;if(size>LIMITS.maxBodyChars)throw new Error('oversized');text+=decoder.decode(part.value,{stream:true});}}finally{await reader?.cancel().catch(()=>{});}
   let body=null;try{body=JSON.parse(text);}catch{body=null;}
   return {ok:response.ok,status:response.status,accepted:!!(body&&body.ok),duplicate:!!(body&&body.duplicate),at:now};
  }catch(error){return {ok:false,status:0,accepted:false,duplicate:false,at:now,error:controller.signal.aborted?'timeout':'unreachable'};}
@@ -51,10 +54,10 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
  let state=null;let timer=null;let stopped=false;let backoff=0;
  async function tickOnce(){
   const result=await sendTick(config,fetchImpl,now());
-  state.ticks+=1;state.lastTickAt=result.at;state.lastStatus=result.ok?(result.duplicate?'duplicate':'ok'):`failed:${result.error||result.status}`;
-  state.failures=result.ok?0:state.failures+1;
+  state.ticks+=1;state.lastTickAt=result.at;state.lastStatus=result.ok&&result.accepted?(result.duplicate?'duplicate':'ok'):`failed:${result.error||result.status}`;
+  state.failures=result.ok&&result.accepted?0:state.failures+1;
   await saveState(config.stateFile,state);
-  backoff=result.ok?0:Math.min(LIMITS.backoffMaxMs,(backoff||config.interval)*2);
+  backoff=result.ok&&result.accepted?0:Math.min(LIMITS.backoffMaxMs,(backoff||config.interval)*2);
   log(JSON.stringify({event:'tick',status:state.lastStatus,ticks:state.ticks}));
   return result;
  }

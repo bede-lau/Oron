@@ -82,3 +82,12 @@ test('process restart durability: state survives a stop/start cycle and the heal
  assert.ok(logs.every(line=>!line.includes(SECRET)),'logs never contain the secret');
  assert.equal(site.seen.filter(s=>s.authorized).length,3);
 });
+
+
+test('private Site service access is scoped to the configured origin and never follows redirects',async()=>{
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:'https://site.example',ORON_SCHEDULER_SECRET:SECRET,ORON_SITE_ACCESS_TOKEN:'private-site-token'});
+ let captured;const result=await sendTick(config,async(url,init)=>{captured={url,init};return Response.json({ok:true});});
+ assert.equal(result.accepted,true);assert.equal(captured.url,'https://site.example/api/scheduler/tick');assert.equal(captured.init.headers['OAI-Sites-Authorization'],'Bearer private-site-token');assert.equal(captured.init.redirect,'error');
+ assert.ok(readConfig({ENABLED:'true',ORON_SITE_URL:'https://user:password@site.example/private',ORON_SCHEDULER_SECRET:SECRET}).problems.length>0);
+ const tooLarge=await sendTick(config,async()=>new Response('x'.repeat(4001)));assert.equal(tooLarge.ok,false);
+});

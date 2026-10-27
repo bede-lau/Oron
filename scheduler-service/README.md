@@ -8,6 +8,8 @@ Opt-in. Nothing runs until all three are set:
 - `ORON_SITE_URL=https://<your site>` (https only; loopback http is accepted only with `ORON_ALLOW_HTTP_FIXTURE=true` for owned test fixtures)
 - `ORON_SCHEDULER_SECRET=<32+ random characters>` shared with the Site's `SCHEDULER_SECRET`
 
+Private Sites additionally require `ORON_SITE_ACCESS_TOKEN`, obtained through the owning Site connector and sent only to that exact Site as its service-access header. Keep both credentials in private deployment variables, never Git or scheduler logs.
+
 Optional: `ORON_TICK_INTERVAL_MS` (15 s to 1 h, default 60 s), `ORON_STATE_FILE` (restart counter and last status, default `./state/scheduler-state.json`), `PORT` for `GET /healthz` (default 8787).
 
 Authentication: each tick carries `x-oron-timestamp`, `x-oron-nonce` and `Authorization: Oron-HMAC <hex sha256(secret, "ts.nonce./api/scheduler/tick")>`. The Site verifies with a constant-time compare, rejects skew over five minutes and replays of a nonce, and claims the tick lock with one conditional write, so concurrent or duplicate ticks run the service once.
