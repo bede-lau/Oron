@@ -139,7 +139,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(!saved)throw new HttpError(409,args.conflict||'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
   if(capture)await runPostAnswer(recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds,memoryIds,wikiIds,taskCaptureId:capture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:args.sourceRevisions,result:'answered',completion:args.completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:null,inputChars:message.length,attachmentBytes:0,attachmentIds:[],droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
   completed=true;
-  return {reply,...saved,actionIds,model:route.model,route,completion:args.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+  return {reply,...saved,actionIds,model:route.model,route,completion:args.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,memoryRecallMode:null,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
  };
  // Route every human message before any natural-language workflow recognizer.
  // The model receives bounded conversation state and must select one capability;
@@ -599,7 +599,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // A completed event or a paused-event read detour never enters the adaptive
  // workflow path: the detour answer must be saved with its pausedEvent marker.
  const workflowResult=eventChainDraft||pausedEvent?null:await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:['status','cancel','capabilities'].includes(intent.intent),continuation:!!activeContinuation,linkedResearch:sourceIds===undefined&&wantsLinkedResearch(message)&&/\b(?:gmail|e-?mails?|inbox)\b/i.test(message),stages:[...enteredStages]});
- if(workflowResult){completed=true;return {...workflowResult,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};}
+ if(workflowResult){completed=true;return {...workflowResult,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,memoryRecallMode:null,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};}
  const liveActionCapabilities=intent.intent==='prepare'||intent.intent==='capabilities'||activeContinuation?.kind==='clarification'?await actionCapabilities(owner):undefined;
  let recentActions:ActionRecord[]=[];
  if(intent.intent!=='none'||activeContinuation||bookingPlan){
@@ -663,7 +663,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const saved=await chats.append(owner,conversation.id,submittedMessage,reply,{actionIntent:pendingIntent,model:route.model,web:false,sourceIds:[],sourceRevisions:[],memoryIds:[],wikiIds:[],attachmentIds:[],completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],undefined,options.turn);
    if(!saved)throw new HttpError(409,'This conversation changed. Reload it before continuing.');
    completed=true;
-   return {reply,...saved,actionIds:[],model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
+   return {reply,...saved,actionIds:[],model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,memoryRecallMode:null,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
   }
   const normalized=normalizeAction(proposal.payload);
   const generation=await ownerActions().cancelledGeneration(owner,conversation.id,normalized);
@@ -859,7 +859,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    if(!saved)throw new HttpError(409,'The conversation or its source context changed while Oron was answering. Ask again using the current context.');
    await runPostAnswer(recordAnswer(saved,{objective:actionAnchor!.slice(0,500),conversationId:conversation.id,sourceIds:validRefs.map(ref=>ref.id),memoryIds,wikiIds,taskCaptureId:taskCapture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:validRefs,result:'answered',completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages]},stages:[...enteredStages],usage:null,inputChars:actionAnchor!.length+message.length,attachmentBytes:0,attachmentIds,droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
    completed=true;
-   return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:0,documentCount:0,documentChars:0}};
+   return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,memoryRecallMode:null,retrievalSkipped:true,inputChars:0,documentCount:0,documentChars:0}};
   };
   if(activeContinuation?.kind==='status'){
    const actions=await ownerActions().list(owner);
@@ -1365,7 +1365,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // source checks, and guarded conversation write are already durable above.
  await runPostAnswer(postAnswer);
  completed=true;
- return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:!recallPersonal,inputChars:bounded.inputChars,documentCount:documents.length,documentChars:documents.reduce((sum,item)=>sum+item.content.length,0)}};
+ return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,memoryRecallMode:(memoryRecall as MemoryRecall|null)?.mode??null,retrievalSkipped:!recallPersonal,inputChars:bounded.inputChars,documentCount:documents.length,documentChars:documents.reduce((sum,item)=>sum+item.content.length,0)}};
  }finally{try{console.info('oron.performance',JSON.stringify({completed,...latency.snapshot(),...tokenCounters,...tierCounters}));}catch{/* Telemetry must never affect the answer. */}}
 }
 export async function draftForm(owner:string,url:string,labels:string[]=[]):Promise<Data>{
