@@ -79,7 +79,8 @@ async function runArm(scenario: typeof SCENARIOS[number], arm: Arm, repeat: numb
   };
   let error: string | undefined, result: Awaited<ReturnType<typeof oron.ask>> | null = null, ingestReport: unknown = null;
   try {
-    filler(w, SCALE, repeat * 1000 + scenarios.indexOf(scenario));
+    // Seed by the scenario's position in the full scenario list so a focused rerun reproduces the same filler corpus.
+    filler(w, SCALE, repeat * 1000 + SCENARIOS.indexOf(scenario));
     await scenario.seed(api as never);
     await H.drainCapture(seedCapture, pending);
     ingestReport = arm === 'base' || arm === 'C' ? null : await ingest(w);
