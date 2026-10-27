@@ -30,13 +30,17 @@ registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:worker
 
 const failover=await import('../../../../site/lib/oron/generation-failover.ts');
 const ledger:Data=existsSync(ledgerPath)?JSON.parse(readFileSync(ledgerPath,'utf8')):{budget:{callCap:4500,usdCap:15,concurrency:2},entries:[]};
-const already=(ledger.entries as Data[]).filter(e=>e.stage==='preflight').length;
+const already=(ledger.entries as Data[]).filter(e=>e.stage==='preflight').length; // reserved-but-unfinished entries count too: never silently repeat
 if(already>=2){console.log(JSON.stringify({ok:false,reason:'preflight already recorded twice; no further calls'}));process.exit(3);}
 
-const models=[{tier:'fast',model:process.env.OPENAI_MODEL_FAST||'gpt-6-luna'},{tier:'standard',model:process.env.OPENAI_MODEL_STANDARD||'gpt-6-sol'}].slice(already);
+const models=[{tier:'fast',model:process.env.OPENAI_MODEL_FAST||'gpt-6-luna'},{tier:'standard',model:process.env.OPENAI_MODEL_DEFAULT||'gpt-6-sol'}].slice(already);
 for(const {tier,model} of models){
  const started=Date.now();
- const entry:Data={stage:'preflight',tier,model,at:new Date(started).toISOString(),status:'unknown',httpStatus:null,usage:null,estimatedUsd:null,reservedUsd:null,durationMs:0,failure:null};
+ const rate=rates[model];const reserve=rates.conservativeReservation as unknown as {inputTokens:number;outputTokens:number}|undefined;
+ const reservedUsd=rate&&reserve?Number(((reserve.inputTokens*rate.inputUsdPerMillion+reserve.outputTokens*rate.outputUsdPerMillion)/1_000_000).toFixed(9)):0.05;
+ const entry:Data={stage:'preflight',tier,model,at:new Date(started).toISOString(),status:'reserved',httpStatus:null,usage:null,estimatedUsd:reservedUsd,reservedUsd,reservationReleased:false,durationMs:0,failure:null,ratesSource:rate?'model-rates.json (estimates)':'no rate: conservative default reservation'};
+ // The numeric reservation is persisted BEFORE the network call so a crash cannot silently repeat an unaccounted call.
+ (ledger.entries as Data[]).push(entry);writeFileSync(ledgerPath,JSON.stringify(ledger,null,1));
  try{
   const result=await failover.generateWithFailover({owner:'preflight',body:{model,input:'Return exactly ORON_MEMORY_PREFLIGHT. This is a synthetic connectivity check with no private data.',store:false,max_output_tokens:128,reasoning:{effort:'none'}},dataRoute:'public',deadlineMs:30_000,costBudgetUsd:null,maxOutputTokens:128,idempotencyKey:'memory-pilot-preflight:'+crypto.randomUUID(),diagnostic:true});
   entry.httpStatus=result.response.status;entry.model=result.model;entry.provider=result.provider.id;entry.failedOver=result.failedOver;
@@ -45,24 +49,20 @@ for(const {tier,model} of models){
    const text=(body.output||[]).filter((v:Data)=>v.type==='message').flatMap((v:Data)=>v.content||[]).filter((v:Data)=>v.type==='output_text').map((v:Data)=>v.text).join('');
    entry.status=text.trim()==='ORON_MEMORY_PREFLIGHT'?'ok':'ok-unexpected-text';entry.responseModel=body.model??null;entry.serviceTier=body.service_tier??null;
    const u=body.usage||{};entry.usage={input:u.input_tokens??null,output:u.output_tokens??null,total:u.total_tokens??null};
-   const rate=rates[String(body.model||model)]||rates[model];
-   if(rate&&u.input_tokens!=null&&u.output_tokens!=null)entry.estimatedUsd=Number(((u.input_tokens*rate.inputUsdPerMillion+u.output_tokens*rate.outputUsdPerMillion)/1_000_000).toFixed(6));
-   else entry.reservedUsd='unknown-usage reservation: rate or usage missing';
+   const actualRate=rates[String(body.model||model)]||rate;
+   if(actualRate&&u.input_tokens!=null&&u.output_tokens!=null){entry.estimatedUsd=Number(((u.input_tokens*actualRate.inputUsdPerMillion+u.output_tokens*actualRate.outputUsdPerMillion)/1_000_000).toFixed(9));entry.reservationReleased=true;}
   }else{
    entry.status='failed';
    let code='unknown';try{const body=await result.response.json() as Data;code=String(body?.error?.code||body?.error?.type||'unknown').slice(0,60);}catch{}
    entry.failure={classified:failover.classifyFailure({status:result.response.status}),code};
-   entry.reservedUsd='unknown-usage reservation: failed call reserved at max_output_tokens';
   }
   entry.receipts=result.receipts.map(r=>({status:r.status,failure:r.failure,httpStatus:r.httpStatus,durationMs:r.durationMs,attempt:r.attempt}));
  }catch(error){
   entry.status='failed';
   const receipts=(error as any)?.receipts as Data[]|undefined;
   entry.failure={classified:receipts?.at(-1)?.failure??'unknown',code:(error instanceof Error?error.name:'error').slice(0,60)};
-  entry.reservedUsd='unknown-usage reservation: failed call reserved at max_output_tokens';
  }
  entry.durationMs=Date.now()-started;
- (ledger.entries as Data[]).push(entry);
  writeFileSync(ledgerPath,JSON.stringify(ledger,null,1));
  console.log(JSON.stringify(entry));
 }

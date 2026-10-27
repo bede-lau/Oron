@@ -1,0 +1,16 @@
+{
+ "_note": "ESTIMATES frozen 2026-10-27 from site/tests/memory-bench/harness.ts (branch codex/memory-pilots-v140, commit c52f451); USD per 1M tokens; production rates come from env OPENAI_OUTPUT_RATES_JSON and are not in the repo. Replace only by parent instruction.",
+ "gpt-6-luna": {
+  "inputUsdPerMillion": 0.1,
+  "outputUsdPerMillion": 0.5
+ },
+ "gpt-6-sol": {
+  "inputUsdPerMillion": 2.0,
+  "outputUsdPerMillion": 10.0
+ },
+ "conservativeReservation": {
+  "inputTokens": 4000,
+  "outputTokens": 128,
+  "note": "numeric reservation persisted before any network call; replaced by actual usage after the response"
+ }
+}

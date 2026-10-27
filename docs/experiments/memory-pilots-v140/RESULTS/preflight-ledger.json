@@ -17,8 +17,8 @@
     "output": 9,
     "total": 34
    },
-   "estimatedUsd": null,
-   "reservedUsd": "unknown-usage reservation: rate or usage missing",
+   "estimatedUsd": 7e-06,
+   "reservedUsd": 0.000464,
    "durationMs": 1880,
    "failure": null,
    "provider": "openai",
@@ -32,7 +32,9 @@
      "durationMs": 1877,
      "attempt": 1
     }
-   ]
+   ],
+   "reservationReleased": true,
+   "ratesSource": "model-rates.json (estimates)"
   },
   {
    "stage": "preflight",
@@ -46,8 +48,8 @@
     "output": 9,
     "total": 34
    },
-   "estimatedUsd": null,
-   "reservedUsd": "unknown-usage reservation: rate or usage missing",
+   "estimatedUsd": 0.00014,
+   "reservedUsd": 0.00928,
    "durationMs": 979,
    "failure": null,
    "provider": "openai",
@@ -61,12 +63,15 @@
      "durationMs": 978,
      "attempt": 1
     }
-   ]
+   ],
+   "reservationReleased": true,
+   "ratesSource": "model-rates.json (estimates)"
   }
  ],
  "totals": {
   "calls": 2,
-  "estimatedUsd": 0,
-  "callsRemaining": 4498
+  "estimatedUsd": 0.000147,
+  "callsRemaining": 4498,
+  "usdRemainingEstimate": 14.999853
  }
 }
