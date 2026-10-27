@@ -1,6 +1,7 @@
 import {selectMemoriesOnLexicalMiss} from './memory-select';
 import {recallMemoryCandidates,type MemoryRecall} from './memory-recall';
 import {planTemporalEvidence,type TemporalPlan} from './temporal-planner';
+import {applyCalibratedRouting,calibratedRoutingEnabled,routingFeatures,type RoutingDecision} from './calibrated-routing';
 import {temporalCardsEnabled} from './evidence-cards';
 import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
@@ -101,7 +102,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  let completed=false;
  let tokenCounters:ReturnType<typeof modelUsageCounters>={};
  let tierCounters=modelServiceTierCounters(false,undefined);
- let routerDiagnostics:{router?:ReturnType<typeof routerDecision>}={};
+ let routerDiagnostics:{router?:ReturnType<typeof routerDecision>;pilotRouting?:{pilot:string;pFastPass:number|null;tier:string;calibration:string}}={};
  try{
  const enteredStages:OronAgentStage[]=[];
  reportStage(options.onStage,enteredStages,'validate');
@@ -1076,7 +1077,16 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const memoryContext=buildKnowledgeContext(rankedMemories,message,CHAT_CONTEXT_LIMITS.memories.maxCharsPerRecord);
  const wikiContext=buildKnowledgeContext(rankedWiki,message,CHAT_CONTEXT_LIMITS.wiki.maxCharsPerRecord);
  const linkedResearchRequested=sourceIds===undefined&&options.allowAutoWeb!==false&&(!dispatch||dispatch.tool==='search_personal_sources')&&wantsLinkedResearch(requestText)&&taskPlan.sourceStrategy.providers.includes('gmail');
- const route=selectRoute(message,sourceIds!==undefined?false:web,options.escalate===true,linkedResearchRequested,dispatch?.arguments.needsCalculation===true);
+ const baseRoute=selectRoute(message,sourceIds!==undefined?false:web,options.escalate===true,linkedResearchRequested,dispatch?.arguments.needsCalculation===true);
+ // Pilot C (ORON_MEMORY_PILOT_ROUTING=calibrated): same configured models/budgets; protected turns keep the v140 route.
+ let routingDecision:RoutingDecision|null=null;
+ if(calibratedRoutingEnabled()){
+  const features=routingFeatures({message,web:sourceIds!==undefined?false:web,memoryHits:memoryContext.length,sourceHits:context.length,historyTurns:history.length,temporalEvidence:temporalPlan?.evidence.length??0,temporalAmbiguous:!!temporalPlan?.evidence.some(item=>item.status==='ambiguous'),selectedSources:sourceIds!==undefined,dispatchTool:dispatch?.tool??null,attachments:attachments.length,escalate:options.escalate===true,multiStep:linkedResearchRequested,calculation:dispatch?.arguments.needsCalculation===true});
+  const envRates=runtime() as Data;
+  routingDecision=applyCalibratedRouting(baseRoute,features,{fast:baseRoute.tier==='fast'?baseRoute:selectRoute(message.slice(0,200),baseRoute.web,false,false,false),standard:baseRoute.tier==='standard'?baseRoute:selectRoute(message,baseRoute.web,false,true,false)},{maxCostUsd:envRates.OPENAI_MAX_OUTPUT_COST_USD?Number(envRates.OPENAI_MAX_OUTPUT_COST_USD):undefined,clarification:temporalPlan?.clarification??null});
+ }
+ const route=routingDecision?routingDecision.route:baseRoute;
+ if(routingDecision)routerDiagnostics={...routerDiagnostics,pilotRouting:{pilot:routingDecision.pilot,pFastPass:routingDecision.pFastPass,tier:route.tier,calibration:routingDecision.calibration}};
  if(dispatch)route.web=dispatch.tool==='search_public_web';
  if(!dispatch&&(pendingCalendarDraft||pendingCalendarResearch)&&sourceIds===undefined&&options.allowAutoWeb!==false)route.web=true;
  if(sourceIds!==undefined||options.allowAutoWeb===false)route.web=false;
