@@ -1,13 +1,13 @@
 {
  "scale": 100000,
- "startedAt": "2026-10-27T01:37:16.671Z",
+ "startedAt": "2026-10-27T01:39:11.672Z",
  "miniflare": "4.20260515.0",
  "compatibilityDate": "2026-05-22",
  "phases": [
   {
    "name": "schema",
-   "ms": 23,
-   "rssMb": 63.125,
+   "ms": 26,
+   "rssMb": 63.17578125,
    "dbMb": 0.23,
    "ok": true,
    "statements": 9,
@@ -15,36 +15,36 @@
     "ready": true,
     "reason": "ok",
     "schemaGeneration": 5,
-    "checkedAt": 1793065036797
+    "checkedAt": 1793065151790
    },
    "cardsReady": {
     "ready": true,
     "reason": "ok"
    },
    "httpStatus": 200,
-   "wallMs": 143
+   "wallMs": 134
   },
   {
    "name": "seed-lifecycle",
-   "ms": 3,
-   "rssMb": 63.34765625,
+   "ms": 2,
+   "rssMb": 63.453125,
    "dbMb": 0.24,
    "ok": true,
    "httpStatus": 200,
-   "wallMs": 9
+   "wallMs": 5
   },
   {
    "name": "seed",
-   "ms": 3617,
-   "rssMb": 178.44921875,
+   "ms": 3566,
+   "rssMb": 177.7421875,
    "dbMb": 40.31,
    "inserted": 100000,
-   "slowestChunkMs": 91
+   "slowestChunkMs": 85
   },
   {
    "name": "drain",
-   "ms": 40914,
-   "rssMb": 469.00390625,
+   "ms": 38966,
+   "rssMb": 553.2421875,
    "dbMb": 165.42,
    "ticks": 11,
    "final": {
@@ -56,15 +56,15 @@
      "reconciled": 0,
      "cardBatches": 201,
      "cards": 100002,
-     "ms": 40759
+     "ms": 38835
     },
     "batches": 2,
-    "ms": 300,
+    "ms": 295,
     "httpStatus": 200,
-    "wallMs": 302
+    "wallMs": 297
    },
-   "slowestTickMs": 5221,
-   "totalMs": 40857,
+   "slowestTickMs": 4252,
+   "totalMs": 38911,
    "stats": {
     "records": 300008,
     "memories": 100002,
@@ -73,15 +73,15 @@
     "tombstones": 0,
     "termMatches": null,
     "termInCards": null,
-    "ms": 52,
+    "ms": 48,
     "httpStatus": 200,
-    "wallMs": 53
+    "wallMs": 50
    }
   },
   {
    "name": "recall",
-   "ms": 215,
-   "rssMb": 470.83203125,
+   "ms": 214,
+   "rssMb": 554.6640625,
    "dbMb": 165.42,
    "fts": {
     "mode": "fts",
@@ -94,7 +94,7 @@
      "filler-99996"
     ],
     "hit": true,
-    "ms": 187,
+    "ms": 186,
     "httpStatus": 200,
     "wallMs": 190
    },
@@ -111,13 +111,13 @@
     "hit": true,
     "ms": 23,
     "httpStatus": 200,
-    "wallMs": 25
+    "wallMs": 24
    }
   },
   {
    "name": "plan",
-   "ms": 269,
-   "rssMb": 471.64453125,
+   "ms": 240,
+   "rssMb": 555.3515625,
    "dbMb": 165.42,
    "current": {
     "mode": "cards-empty",
@@ -125,9 +125,9 @@
     "sqlCalls": 5,
     "canonicalRecordsRead": 0,
     "sample": [],
-    "ms": 245,
+    "ms": 214,
     "httpStatus": 200,
-    "wallMs": 246
+    "wallMs": 216
    },
    "asOf": {
     "mode": "cards",
@@ -148,15 +148,15 @@
       "status": "as-of"
      }
     ],
-    "ms": 20,
+    "ms": 22,
     "httpStatus": 200,
-    "wallMs": 22
+    "wallMs": 24
    }
   },
   {
    "name": "forget",
-   "ms": 2630,
-   "rssMb": 1007.23828125,
+   "ms": 887,
+   "rssMb": 725.73046875,
    "dbMb": 165.99,
    "result": {
     "result": {
@@ -175,14 +175,6 @@
      "forgotten": {
       "records": [
        {
-        "kind": "evidence-card",
-        "id": "card:secret-gate:0"
-       },
-       {
-        "kind": "evidence-card",
-        "id": "card:secret-gate:marker"
-       },
-       {
         "kind": "memory",
         "id": "secret-gate"
        }
@@ -191,9 +183,9 @@
       "conversationIds": []
      }
     },
-    "ms": 2376,
+    "ms": 642,
     "httpStatus": 200,
-    "wallMs": 2379
+    "wallMs": 645
    },
    "before": {
     "fts": 100002,
@@ -204,7 +196,7 @@
     "fts": 100001,
     "termMatches": 0,
     "termInCards": 0,
-    "tombstones": 3
+    "tombstones": 1
    },
    "recallAfter": {
     "mode": "fts",
@@ -217,21 +209,21 @@
      "filler-99996"
     ],
     "hit": false,
-    "ms": 39,
+    "ms": 32,
     "httpStatus": 200,
-    "wallMs": 42
+    "wallMs": 35
    }
   },
   {
    "name": "revoke-source",
-   "ms": 4401,
-   "rssMb": 1383.1875,
-   "dbMb": 214.53,
+   "ms": 2422,
+   "rssMb": 880.27734375,
+   "dbMb": 214.51,
    "result": {
     "ok": true,
-    "ms": 4302,
+    "ms": 2319,
     "httpStatus": 200,
-    "wallMs": 4303
+    "wallMs": 2321
    },
    "memoriesBefore": 100001,
    "memoriesAfter": 98001,
@@ -242,14 +234,14 @@
   },
   {
    "name": "delete-conversation",
-   "ms": 858,
-   "rssMb": 1383.4609375,
-   "dbMb": 214.53,
+   "ms": 863,
+   "rssMb": 880.5546875,
+   "dbMb": 214.51,
    "result": {
     "ok": true,
-    "ms": 582,
+    "ms": 588,
     "httpStatus": 200,
-    "wallMs": 585
+    "wallMs": 591
    },
    "learnedTermBefore": 1,
    "learnedTermAfter": 0,
@@ -259,9 +251,9 @@
   },
   {
    "name": "post-drain",
-   "ms": 299,
-   "rssMb": 1383.6796875,
-   "dbMb": 214.53,
+   "ms": 306,
+   "rssMb": 880.76953125,
+   "dbMb": 214.51,
    "ticks": 1,
    "final": {
     "status": "complete",
@@ -272,24 +264,24 @@
      "reconciled": 0,
      "cardBatches": 201,
      "cards": 100002,
-     "ms": 41003
+     "ms": 39084
     },
     "batches": 0,
-    "ms": 248,
+    "ms": 253,
     "httpStatus": 200,
-    "wallMs": 250
+    "wallMs": 255
    },
    "stats": {
-    "records": 294008,
+    "records": 294006,
     "memories": 98000,
     "fts": 98000,
     "cards": 196000,
-    "tombstones": 4,
+    "tombstones": 2,
     "termMatches": null,
     "termInCards": null,
-    "ms": 45,
+    "ms": 46,
     "httpStatus": 200,
-    "wallMs": 46
+    "wallMs": 48
    }
   }
  ],
@@ -297,7 +289,7 @@
  "limits": {
   "note": "Miniflare/workerd local does not enforce the 128 MB production isolate memory limit or the 30 s CPU limit; workerd RSS and wall time are reported as proxies."
  },
- "finishedAt": "2026-10-27T01:38:10.127Z",
- "peakRssMb": 1383.6796875,
- "finalDbMb": 214.53
+ "finishedAt": "2026-10-27T01:39:59.371Z",
+ "peakRssMb": 880.76953125,
+ "finalDbMb": 214.51
 }
