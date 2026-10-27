@@ -41,6 +41,25 @@ function fixture(t: { after: (fn: () => void) => void }) {
   return { sqlite, insert };
 }
 
+test('combined Notion reads accept one validated page URL and retain provider and selected-source boundaries', async t => {
+  const f=fixture(t), page='282ee53894e2805697dee5f26f7e96a1', url=`https://www.notion.so/${page}`;
+  const notionToken=await seal('fixture-notion-token','owner');
+  f.sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('settings:owner',JSON.stringify({notionToken}),1);
+  f.insert('url-page','source',{provider:'notion',title:'Launch Brief',pageId:page,status:'ready',accessStatus:'available',revision:3});
+  const calls:string[]=[];
+  globalThis.fetch=async input=>{
+    const target=new URL(String(input));calls.push(target.href);assert.equal(target.hostname,'api.notion.com');
+    if(target.pathname.startsWith('/v1/pages/'))return Response.json({object:'page',id:'282ee538-94e2-8056-97de-e5f26f7e96a1',properties:{Name:{type:'title',title:[{plain_text:'Launch Brief'}]}}});
+    return Response.json({results:[{id:'url-block',type:'paragraph',paragraph:{rich_text:[{plain_text:'Current owned fixture'}]}}],has_more:false});
+  };
+  const read=await defaultCompositionAdapters('owner').notion!({scope:`read my Notion page ${url}`} as never);
+  assert.equal(read.documents?.[0]?.content,'Current owned fixture');assert.equal(calls.length,2);
+  calls.length=0;
+  for(const scope of [`read my Notion page https://evil.example/${page}`,`read my Notion page ${url} and https://www.notion.so/${'a'.repeat(32)}`])await assert.rejects(()=>defaultCompositionAdapters('owner').notion!({scope} as never));
+  await assert.rejects(()=>defaultCompositionAdapters('owner',[]).notion!({scope:`read my Notion page ${url}`} as never));
+  assert.equal(calls.length,0,'untrusted, ambiguous or out-of-scope references never reach a provider');
+});
+
 test('C-03: ask() compares explicitly labelled GitHub and public OAuth claims without creating an action', async t => {
   const f = fixture(t);
   const githubToken = await seal('fixture-github-token', 'owner');
