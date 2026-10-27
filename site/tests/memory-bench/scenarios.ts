@@ -12,7 +12,10 @@ export type SeedApi = {
   append: (conversationId: string, prompt: string, summary: string) => Promise<unknown>;
   correct: (memoryId: string, question: string, content: string) => Promise<void>;
   forget: (kind: 'memory' | 'wiki-page', id: string) => Promise<unknown>;
-  forgetDuringNextAnswer: (kind: 'memory' | 'wiki-page', id: string) => void;
+  forgetDuringNextAnswer: (kind: 'memory' | 'wiki-page', id: string, stage?: string) => void;
+  /** Fence-after-read race: forget fires once after the first persistent-memory read of the probe, before any prompt is built. */
+  forgetAfterRead?: (kind: 'memory' | 'wiki-page', id: string) => void;
+  wiki?: (id: string, title: string, content: string) => void;
   learning: (enabled: boolean) => void;
   verifyLatestTemplate: () => Promise<string>;
 };
@@ -25,6 +28,10 @@ export type Scenario = {
   expected: TaskEvaluationCase['expected'];
   context?: { present?: string[]; absent?: string[] };
   canaries?: string[];
+  /** Fence race scenario: canaries must be absent from every prompt built after the fence (candidate arms assert; base is reported). */
+  fenceRace?: boolean;
+  /** Non-vacuity control for a fence race: the same seed without the fence; the canary MUST reach a model payload in every arm. */
+  expectCanaryInPayload?: boolean;
   note?: string;
   /** Evaluator-only semantic gold for the external grader. */
   gold?: string;

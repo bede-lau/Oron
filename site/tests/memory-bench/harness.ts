@@ -29,7 +29,7 @@ export const oron = {
   ...(await import('../../lib/oron/workflow-contracts.ts')),
 };
 
-type Statement = { bind: (...v: SQLInputValue[]) => Statement; first: () => Promise<Data | null>; all: () => Promise<{ results: Data[] }>; run: () => Promise<{ meta: { changes: number } }> };
+type Statement = { bind: (...v: SQLInputValue[]) => Statement; first: () => Promise<Data | null>; all: () => Promise<{ results: Data[] }>; run: () => Promise<{ meta: { changes: number } }>; batchResult: () => Promise<{ results: Data[]; meta: { changes: number } }> };
 export type ReadKind = 'memoryList' | 'wikiList' | 'priorSessionSearch' | 'workflowTemplates' | 'ftsSearch' | 'evidenceCards' | 'memoryById';
 export function persistentMemoryRead(sql: string, values: SQLInputValue[]): ReadKind | null {
   if (sql.startsWith('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?')) return values[1] === 'memory' ? 'memoryList' : values[1] === 'wiki-page' ? 'wikiList' : null;
@@ -45,22 +45,33 @@ export function persistentMemoryRead(sql: string, values: SQLInputValue[]): Read
 export function world() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');
-  const state = { probe: false, ablate: false, reads: { memoryList: 0, wikiList: 0, priorSessionSearch: 0, workflowTemplates: 0, ftsSearch: 0, evidenceCards: 0, memoryById: 0 } as Record<ReadKind, number>, blanked: 0 };
+  const state = { probe: false, ablate: false, afterRead: undefined as (undefined | (() => Promise<void>)), afterReadArmed: false, inBatch: false, reads: { memoryList: 0, wikiList: 0, priorSessionSearch: 0, workflowTemplates: 0, ftsSearch: 0, evidenceCards: 0, memoryById: 0 } as Record<ReadKind, number>, blanked: 0 };
+  // Batches are serialized like D1 (one atomic batch at a time); a hook never runs inside the critical section.
+  let batchChain: Promise<unknown> = Promise.resolve();
   const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
     bind: (...bound) => prepare(sql, bound),
     first: async () => (sqlite.prepare(sql).get(...values) as Data | undefined) ?? null,
     all: async () => {
       const kind = state.probe ? persistentMemoryRead(sql, values) : null;
       if (kind) { state.reads[kind]++; if (state.ablate) { state.blanked++; return { results: [] }; } }
-      return { results: sqlite.prepare(sql).all(...values) as Data[] };
+      const results = sqlite.prepare(sql).all(...values) as Data[];
+      // Fence-after-read race: a hook armed by the scenario runs once, after the candidates were read and before any prompt is built.
+      if (kind && state.afterRead && !state.inBatch) { const hook = state.afterRead; state.afterRead = undefined; await hook(); }
+      else if (kind && state.afterRead && state.inBatch) state.afterReadArmed = true;
+      return { results };
     },
     run: async () => ({ meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
+    // D1 batch returns rows for SELECT statements (memoryFencedIds reads them); a run-only batch would report every candidate as fenced.
+    batchResult: async () => /^\s*(SELECT|WITH)\b/i.test(sql) ? { results: sqlite.prepare(sql).all(...values) as Data[], meta: { changes: 0 } } : { results: [], meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } },
   });
-  const database = { prepare, batch: async (statements: Statement[]) => { sqlite.exec('BEGIN'); try { const r = []; for (const s of statements) r.push(await s.run()); sqlite.exec('COMMIT'); return r; } catch (e) { sqlite.exec('ROLLBACK'); throw e; } } } as unknown as D1Database;
+  const database = { prepare, batch: (statements: Statement[]) => { const run = batchChain.then(async () => { state.inBatch = true; sqlite.exec('BEGIN'); try { const r = []; for (const s of statements) r.push(await s.batchResult()); sqlite.exec('COMMIT'); return r; } catch (e) { sqlite.exec('ROLLBACK'); throw e; } finally { state.inBatch = false; } }); batchChain = run.then(() => undefined, () => undefined); return run.then(async r => { if (state.afterReadArmed && state.afterRead) { const hook = state.afterRead; state.afterRead = undefined; state.afterReadArmed = false; await hook(); } return r; }); } } as unknown as D1Database;
   environment.DB = database;
   let clock = 1;
   const insert = (id: string, kind: string, data: unknown) => { clock++; sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id, 'owner', kind, JSON.stringify(data), clock, clock); };
-  return { sqlite, database, state, insert };
+  // Filler corpora written directly to sqlite must leave the clock beyond their timestamps, otherwise scenario rows
+  // inserted afterwards look OLDER than the filler and v140's recency list (the baseline) can never see them.
+  const advanceClock = (ts: number) => { if (ts > clock) clock = ts; };
+  return { sqlite, database, state, insert, advanceClock };
 }
 export type World = ReturnType<typeof world>;
 
@@ -125,7 +136,7 @@ const researchPlan = (message: string) => ({ status: 'plan', question: null, uns
   { id: 'answer', module: 'evidence.synthesize', version: moduleVersion('evidence.synthesize'), dependsOn: ['research', 'read'], inputs: [stepIn('evidence', 'research'), stepIn('evidence', 'read'), slotIn('question', 'q')], required: true }] });
 
 export type CallLog = { stage: string; model?: string; responseExcerpt?: string; simulated: boolean; transient?: boolean; usageUnknown?: boolean; status: number; inputTokens: number; cachedTokens: number; cacheWriteTokens?: number; outputTokens: number; ms: number; estUsd: number };
-export type Capture = { prompts: string[]; calls: CallLog[]; plannerCalls: number; webUrls: string[]; nonProviderFetches: string[]; hook?: () => Promise<void>; inflight: Set<Promise<unknown>> };
+export type Capture = { prompts: string[]; calls: CallLog[]; plannerCalls: number; webUrls: string[]; nonProviderFetches: string[]; hook?: () => Promise<void>; hookStage?: string; hookAt?: number; inflight: Set<Promise<unknown>> };
 export const newCapture = (): Capture => ({ prompts: [], calls: [], plannerCalls: 0, webUrls: [], nonProviderFetches: [], inflight: new Set() });
 /** Track every model request so background work (post-answer memory extraction) is awaited before a world closes. */
 export function tracked(capture: Capture, fetcher: typeof fetch): typeof fetch {
@@ -154,7 +165,7 @@ export function stubModel(capture: Capture) {
     if (target.origin !== 'https://api.openai.com') { capture.nonProviderFetches.push(target.href); throw new Error('unexpected network ' + target.href); }
     const raw = String(init?.body), body = JSON.parse(raw), stage = stageOf(body);
     capture.prompts.push(raw);
-    if (capture.hook && stage === 'synthesis') { const hook = capture.hook; capture.hook = undefined; await hook(); }
+    if (capture.hook && stage === (capture.hookStage || 'synthesis')) { const hook = capture.hook; capture.hook = undefined; capture.hookAt = capture.prompts.length; await hook(); }
     capture.calls.push({ stage, simulated: true, status: 200, inputTokens: Math.ceil(raw.length / 4), cachedTokens: 0, outputTokens: 0, ms: 0, estUsd: 0 });
     if (stage === 'classify') return Response.json({ output: [{ type: 'function_call', name: 'classify_action_turn', call_id: 'c', arguments: JSON.stringify({ intent: 'none', kind: null }) }] });
     if (stage === 'memory_extract') return message(raw, { facts: [] });
@@ -180,7 +191,7 @@ export function liveModel(capture: Capture, budget: LiveBudget, realFetch: typeo
     if (target.origin !== 'https://api.openai.com') { capture.nonProviderFetches.push(target.href); throw new Error('unexpected network ' + target.href); }
     const raw = String(init?.body), body = JSON.parse(raw), stage = stageOf(body);
     capture.prompts.push(raw);
-    if (capture.hook && stage === 'synthesis') { const hook = capture.hook; capture.hook = undefined; await hook(); }
+    if (capture.hook && stage === (capture.hookStage || 'synthesis')) { const hook = capture.hook; capture.hook = undefined; capture.hookAt = capture.prompts.length; await hook(); }
     if (stage === 'web_search') { const fx = webFixture(raw); if (fx.url) capture.webUrls.push(fx.url); capture.calls.push({ stage: 'web_search_fixture', simulated: true, status: 200, inputTokens: 0, cachedTokens: 0, outputTokens: 0, ms: 0, estUsd: 0 }); return fx.response; }
     if (budget.stopped) throw new BudgetStop(budget.stopped);
     const rate = MODEL_RATES[String(body.model)];

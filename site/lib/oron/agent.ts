@@ -1,5 +1,6 @@
 import {selectMemoriesOnLexicalMiss} from './memory-select';
 import {recallMemoryCandidates,type MemoryRecall} from './memory-recall';
+import {memoryFencedIds,memoryIndexEnabled} from './memory-index';
 import {planTemporalEvidence,type TemporalPlan} from './temporal-planner';
 import {applyCalibratedRouting,calibratedRoutingEnabled,routingFeatures,type RoutingDecision} from './calibrated-routing';
 import {temporalCardsEnabled} from './evidence-cards';
@@ -1008,11 +1009,28 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const historyOnlySources=(await Promise.all(historySourceIds.filter(id=>!loadedSourceIds.has(id)).map(id=>get(owner,'source',id)))).filter((source):source is NonNullable<typeof source>=>!!source);
  const referenceSources=[...metadataSources,...historyOnlySources];
  const referencedMemories=await filterEligibleAutoMemories(owner,scopeKnowledgeContext({sources:referenceSources,memories:referencedRows,wiki:[],history:[],sourceIds}).memories);
- const scoped=scopeKnowledgeContext({sources:metadataSources,memories:allMemories,wiki:allWiki,history:[] as typeof rawHistory,sourceIds});
+ // Pilot fence-before-prompt: with any pilot switch on, every private candidate that can reach a model payload
+ // (ranked memories, raw wiki recency, history-referenced memories, temporal evidence and its cited versions) is
+ // re-checked against the real forget guard after retrieval and selection. A fence published between the read and
+ // this point drops the row; if the guard itself fails, no private memory/wiki text is sent at all. v140 (all
+ // switches off) is unchanged.
+ const pilotFence=await (async()=>{
+  if(!memoryIndexEnabled()&&!temporalCardsEnabled()&&!calibratedRoutingEnabled())return null;
+  const refs=[...allMemories.map(m=>({kind:'memory',id:m.id})),...allWiki.map(w=>({kind:'wiki-page',id:w.id})),...referencedMemories.map(m=>({kind:'memory',id:m.id})),...(temporalPlan?temporalPlan.evidence.flatMap(e=>[{kind:'memory',id:e.memoryId},...(e.versionRef?[{kind:'memory-version',id:e.versionRef.id}]:[])]):[])];
+  const unique=[...new Map(refs.map(ref=>[`${ref.kind}:${ref.id}`,ref])).values()];
+  try{return {fenced:await memoryFencedIds(owner,unique),failed:false};}catch{return {fenced:new Set<string>(),failed:true};}
+ })();
+ const fencedByPilot=(id:string)=>!!pilotFence&&(pilotFence.failed||pilotFence.fenced.has(id));
+ const guardedMemories=pilotFence?allMemories.filter(m=>!fencedByPilot(m.id)):allMemories;
+ const guardedWiki=pilotFence?allWiki.filter(w=>!fencedByPilot(w.id)):allWiki;
+ const guardedReferenced=pilotFence?referencedMemories.filter(m=>!fencedByPilot(m.id)):referencedMemories;
+ if(pilotFence&&temporalPlan)temporalPlan.evidence=temporalPlan.evidence.filter(e=>!fencedByPilot(e.memoryId)&&!(e.versionRef&&fencedByPilot(e.versionRef.id)));
+ if(pilotFence){const current=memoryRecall as MemoryRecall|null;if(current)memoryRecall={...current,droppedFenced:current.droppedFenced+(allMemories.length-guardedMemories.length)+(allWiki.length-guardedWiki.length),...(pilotFence.failed?{mode:'fence-guard-failed' as const}:{})};}
+ const scoped=scopeKnowledgeContext({sources:metadataSources,memories:guardedMemories,wiki:guardedWiki,history:[] as typeof rawHistory,sourceIds});
  scoped.sources=scopeKnowledgeContext({sources,memories:[],wiki:[],history:[] as typeof rawHistory,sourceIds}).sources;
  scoped.history=scopeKnowledgeContext({sources:referenceSources,memories:[],wiki:[],history:rawHistory,sourceIds}).history;
- const validHistoryMemoryIds=new Set(referencedMemories.map(memory=>memory.id));
- const currentMemoryRevision=new Map(referencedMemories.map(memory=>[memory.id,memory.updatedAt]));
+ const validHistoryMemoryIds=new Set(guardedReferenced.map(memory=>memory.id));
+ const currentMemoryRevision=new Map(guardedReferenced.map(memory=>[memory.id,memory.updatedAt]));
  // A turn that recorded the revision it was answered with is admitted only while that
  // memory is still at that exact revision; legacy turns without one rely on the checks above.
  const recordedRevisionsCurrent=(turn:Data)=>(Array.isArray(turn.memoryRevisions)?turn.memoryRevisions as unknown[]:[]).every(ref=>{
@@ -1022,7 +1040,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  });
  scoped.history=scoped.history.filter(turn=>(turn.memoryIds||[]).every(id=>validHistoryMemoryIds.has(id))&&recordedRevisionsCurrent(turn as Data));
  // Every memory this answer may rely on (ranked prompt memories and history references), at its original revision.
- const validatedMemories=[...new Map([...allMemories,...referencedMemories].map(memory=>[memory.id,memory])).values()];
+ const validatedMemories=[...new Map([...guardedMemories,...guardedReferenced].map(memory=>[memory.id,memory])).values()];
  const eligibleTurnIds=new Set(scoped.history.map(m=>m.id));
  const taskPlan=resolveTaskPlan({latestUserMessage:requestText,recentTurns:(retrieveKnowledge&&sourceIds===undefined?thread?.messages||[]:[]).filter(m=>allowedTurnRole(m.role)&&eligibleTurnIds.has(m.id)).map(m=>({role:m.role as 'user'|'assistant',content:typeof m.content==='string'?m.content:JSON.stringify(m.content),sourceIds:m.sourceIds,gmailMessageIds:m.gmailMessageIds}))});
  const retrievalQuestion=sourceIds===undefined&&taskPlan.sourceStrategy.mode==='requery'&&taskPlan.inheritedContext?'Search my Gmail for this active topic: '+taskPlan.sourceStrategy.queryTerms.join(' ')+'. Current request: '+requestText:requestText;
