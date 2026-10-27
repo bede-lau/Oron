@@ -69,7 +69,10 @@ export function looksLikeBookingRequest(message:string):boolean{
  // that explicit tool-selected form here; the older BOOK expression was aimed
  // at casual phrasing (“book dinner Friday”) and rejected “schedule event”.
  const explicitEventCommand=/\b(?:schedule|book|reserve|create|add|make|prepare|draft)\s+(?:(?:a|an|the|my|new|separate)\s+)*(?:(?:google|my|primary)\s+)?(?:calendar\s+)?(?:event|meeting|appointment|draft)\b/i.test(outside);
- return (BOOK.test(outside)||explicitEventCommand)&&CALENDAR_ISH.test(outside)&&!isNonBookingIntent(text)&&!OTHER_ACTION.test(outside)&&!/https?:\/\//i.test(text);
+ // An explicit absence of guests is supported by the single-owner event path.
+ // Positive guest/invitation requests still need the ordinary action planner.
+ const constrained=outside.replace(/\b(?:with\s+)?no\s+(?:guests|attendees)\b/gi,'');
+ return (BOOK.test(outside)||explicitEventCommand)&&CALENDAR_ISH.test(outside)&&!isNonBookingIntent(text)&&!OTHER_ACTION.test(constrained)&&!/https?:\/\//i.test(text);
 }
 
 /** Slots recoverable from a saved intent: new offered slots, or a legacy exact fixedStart check. */

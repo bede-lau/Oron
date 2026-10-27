@@ -94,6 +94,16 @@ function fixture(t:Context){
  return {sqlite,requests,busy,inserted,insert,connect,modelCalls,actionCount,telegram,enqueueModelDecision,routingRequests,modelDecisions};
 }
 const BOOK_IT='Can you book that slot as "Bede <> Kassandra", no location yet, no notes';
+
+test('a new Calendar request with a from-to interval produces a real review or clarification, never a prose-only draft',async t=>{
+ const f=fixture(t);await f.connect();const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ const message='Create a separate calendar event titled "ORON LIVE E2E f4p7 calendar" on 28 October 2026 from 06:00 to 06:05 Europe/London, with no guests. Description: Disposable final integration self-test f4p7.';
+ f.enqueueModelDecision('prepare_calendar_booking',{contextMode:'new_event',request:message,title:'ORON LIVE E2E f4p7 calendar',date:'2026-10-28',startTime:'06:00',endTime:'06:05',durationMinutes:5,location:null,description:'Disposable final integration self-test f4p7.',colour:null,venueSearchQuery:null});
+ const result=await ask('owner',message);
+ assert.ok(result.actionIds.length===1||result.completion.status==='needs_input');
+ assert.equal(f.inserted.length,0);
+ assert.equal(f.modelCalls(),1,'only the typed router is needed to prepare or clarify the event');
+});
 const expectedDraft={kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T18:00:00.000Z',end:'2026-10-23T19:30:00.000Z',timeZone:'Europe/London',description:'',location:''};
 function calendarPayload(payload:ActionPayload):CalendarAction{
  assert.equal(payload.kind,'calendar','the booking flow must create a Calendar action');
