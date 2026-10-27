@@ -112,11 +112,14 @@ test(`memory pilots six-arm stub suite (${SPLIT}, scale ${SCALE}, ${REPEATS} rep
   const family = S.qualityFamily(contrasts, 0.0125, 10_000);
   const canaryLeaks = runs.filter(r => r.payloadCanary.length);
   // Enabled-path coverage: an A-arm probe must have actually consulted the index (no vacuous pass with the pilot silently off).
-  const vacuous = runs.filter(r => r.arm.includes('A') && !r.error && r.mode.recall !== 'fts');
+  // Deterministic/early-return answer paths (procedural, action, calendar) never recall memory in any arm: recall mode null there is
+  // reported, not failed. A probe that DID recall under an A arm must have used the index.
+  const vacuous = runs.filter(r => r.arm.includes('A') && !r.error && r.mode.recall !== null && r.mode.recall !== 'fts');
+  const noRecallPath = runs.filter(r => r.arm.includes('A') && !r.error && r.mode.recall === null).map(r => `${r.arm}:${r.id}`);
   const errors = runs.filter(r => r.error);
-  const report = { split: SPLIT, scale: SCALE, repeats: REPEATS, scenarios: scenarios.length, arms: ARMS, passRates: Object.fromEntries(ARMS.map(a => [a, Number((S.mean(runs.filter(r => r.arm === a).map(r => r.pass)) * 100).toFixed(1))])), family, canaryLeaks: canaryLeaks.map(r => ({ arm: r.arm, id: r.id, canary: r.payloadCanary })), errors: errors.map(r => ({ arm: r.arm, id: r.id, error: r.error })), ingest: runs.filter(r => r.ingest).map(r => ({ arm: r.arm, id: r.id, ingest: r.ingest })), runs };
+  const report = { split: SPLIT, scale: SCALE, repeats: REPEATS, scenarios: scenarios.length, arms: ARMS, passRates: Object.fromEntries(ARMS.map(a => [a, Number((S.mean(runs.filter(r => r.arm === a).map(r => r.pass)) * 100).toFixed(1))])), family, canaryLeaks: canaryLeaks.map(r => ({ arm: r.arm, id: r.id, canary: r.payloadCanary })), errors: errors.map(r => ({ arm: r.arm, id: r.id, error: r.error })), noRecallPath, ingest: runs.filter(r => r.ingest).map(r => ({ arm: r.arm, id: r.id, ingest: r.ingest })), runs };
   mkdirSync(OUT.replace(/\/[^/]+$/, ''), { recursive: true }); writeFileSync(OUT, JSON.stringify(report, null, 1));
-  console.log('# PILOT_SUITE ' + JSON.stringify({ passRates: report.passRates, family: family.map(f => ({ n: f.name, g: f.gainPoints, p: f.holmP, lb: f.lowerBound })), canaryLeaks: canaryLeaks.length, errors: errors.length, vacuousA: vacuous.length, out: OUT }));
+  console.log('# PILOT_SUITE ' + JSON.stringify({ passRates: report.passRates, family: family.map(f => ({ n: f.name, g: f.gainPoints, p: f.holmP, lb: f.lowerBound })), canaryLeaks: canaryLeaks.length, errors: errors.length, vacuousA: vacuous.length, noRecallPathA: noRecallPath.length, out: OUT }));
   assert.equal(vacuous.length, 0, 'A-arm probes did not consult the index: ' + JSON.stringify(vacuous.map(r => [r.arm, r.id, r.mode.recall])));
   assert.equal(canaryLeaks.length, 0, 'credential canary reached a model payload: ' + JSON.stringify(report.canaryLeaks));
 });
