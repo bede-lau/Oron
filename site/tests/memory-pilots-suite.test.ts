@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs';
 
 type Arm = 'base' | 'A' | 'B' | 'C' | 'AB' | 'ABC';
 const ARMS: Arm[] = ['base', 'A', 'B', 'C', 'AB', 'ABC'];
-const SPLIT = process.env.ORON_BENCH_SPLIT === 'final' ? 'final' : 'development';
+const SPLIT = process.env.ORON_BENCH_SPLIT === 'final' ? 'final' : process.env.ORON_BENCH_SPLIT === 'reserve' ? 'reserve' : 'development';
 const LIMIT = Number(process.env.ORON_BENCH_LIMIT || 0);
 const SCALE = Number(process.env.ORON_PILOT_SCALE || 1000);
 /** ORON_PILOT_SCALE forces one scale; otherwise each matrix case uses its own stratum, capped by ORON_PILOT_MAX_SCALE for quick offline checks (reported). */
