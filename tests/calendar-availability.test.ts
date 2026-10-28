@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {answerAvailability,describeAvailability,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,readCalendarBusy,type AvailabilityRequest} from '../lib/oron/calendar-availability.ts';
+import {answerAvailability,describeAvailability,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,parseScope,readCalendarBusy,type AvailabilityRequest} from '../lib/oron/calendar-availability.ts';
 const parsed=(message:string,options:Parameters<typeof parseAvailabilityRequest>[1])=>{const value=parseAvailabilityRequest(message,options);assert.ok(value&&!isAvailabilityClarification(value),message);return value as AvailabilityRequest;};
 const clarification=(message:string,options:Parameters<typeof parseAvailabilityRequest>[1])=>{const value=parseAvailabilityRequest(message,options);assert.ok(isAvailabilityClarification(value),message);return (value as {clarification:string}).clarification;};
 
@@ -36,6 +36,18 @@ test('supports today, tomorrow, next week, weekdays, explicit dates and explicit
   assert.deepEqual(scope('Free evening on 2026-10-24 for dinner?'),{label:'on Sat 24 Oct',startDate:'2026-10-24',endDate:'2026-10-24'});
   const explicit=parsed('Do I have a free 2 hour slot between 7pm and 11pm this week for dinner with Alex?',london);assert.equal(explicit.durationMinutes,120);assert.equal(explicit.dayStart,'19:00');assert.equal(explicit.dayEnd,'23:00');assert.deepEqual(explicit.assumed,[]);assert.equal(explicit.companion,'Alex');
   const general=parsed('When do I have free time this week?',london);assert.equal(general.kind,'general');assert.equal(general.durationMinutes,60);assert.equal(general.dayStart,'09:00');
+});
+
+test('textual dates require supported month names, while valid and impossible dates stay distinct',()=>{
+  const today='2026-01-01';
+  assert.equal(parseScope('42 Market Road, Bristol',today),null);
+  assert.equal(parseScope('42 Marching Road, Bristol',today),null);
+  assert.equal(parseScope('Market 42 Road',today),null);
+  const prior=[{role:'assistant',availability:{kind:'dinner',durationMinutes:90,dayStart:'18:00',dayEnd:'22:00',scope:{label:'this week',startDate:'2026-10-20',endDate:'2026-10-25'},calendars:['primary']}}];
+  assert.equal(parseAvailabilityRequest('42 Market Road',{...london,priorTurns:prior}),null);
+  assert.deepEqual(parseScope('29 March',today),{label:'on Sun 29 Mar',startDate:'2026-03-29',endDate:'2026-03-29'});
+  assert.deepEqual(parseScope('Sept 5',today),{label:'on Sat 5 Sep',startDate:'2026-09-05',endDate:'2026-09-05'});
+  assert.deepEqual(parseScope('31 February',today),{invalid:'31 february'});
 });
 
 test('writes, invitations, other people\'s diaries and unrelated messages never take the deterministic path',()=>{
