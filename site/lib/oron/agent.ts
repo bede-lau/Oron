@@ -472,7 +472,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const existingLocation=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.location:'';
   const areaAnswer=!!previous&&['needs_area','needs_branch'].includes(previous.status);
   const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
-  const query=publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,action.payload.kind==='calendar'?action.payload.description:'',areaAnswer);
+  const privateDetails=[action.payload.kind==='calendar'?action.payload.description:'',existingLocation].filter(Boolean).join('\n');
+  const privateContext=venueAnchor?.privateContext??request;
+  const query=publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,privateDetails,areaAnswer,privateContext);
   const previousCandidates=(previousLookup?.candidates||[]).filter(item=>item&&typeof item.name==='string'&&typeof item.address==='string'&&typeof item.url==='string'&&!!safeVenueUrl(item.url));
   const confirmed=confirmsVenueCandidate(message);
   const selectCandidate=(items:VenueCandidate[]):VenueCandidate|null=>{

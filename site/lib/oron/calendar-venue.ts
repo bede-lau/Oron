@@ -12,6 +12,37 @@ export type VenueResolution={status:'found';candidate:CalendarLocationCandidate;
 const text=(value:unknown,max=200)=>typeof value==='string'?value.trim().slice(0,max):'';
 const words=(value:string):string[]=>value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
 const normalized=(value:string)=>value.normalize('NFKC').replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim().toLocaleLowerCase();
+const placeNormalized=(value:string)=>normalized(value.normalize('NFD').replace(/\p{M}/gu,''));
+function hasLocalPublicPlaceEvidence(value:string):boolean{
+ try{
+  const zones=Intl.supportedValuesOf?.('timeZone');
+  if(!zones?.length)return false;
+  const wanted=placeNormalized(value);
+  return zones.some(zone=>{const locality=zone.split('/').at(-1)?.replace(/_/g,' ');return !!locality&&placeNormalized(locality)===wanted;});
+ }catch{return false;}
+}
+function hasPublicAreaShape(value:string,explicitlyLabeled=false):boolean{
+ if(hasLocalPublicPlaceEvidence(value))return true;
+ const parts=placeNormalized(value).match(/[\p{L}\p{N}]+/gu)||[];
+ const placeDescriptors=new Set(['strand','campus','station','airport','park','university','branch','office','street','road','square','island','beach','valley','bay','lake','river','point','hill','heights','village','town','market','wharf','quay','palace','museum','church','cathedral','abbey','bridge','terminal']);
+ return explicitlyLabeled&&parts.length===2&&hasLocalPublicPlaceEvidence(parts[0])&&placeDescriptors.has(parts[1]);
+}
+function overlapsPrivateText(value:string,privateText:string):boolean{
+ const candidate=placeNormalized(value).match(/[\p{L}\p{N}]+/gu)||[];
+ const source=placeNormalized(privateText).match(/[\p{L}\p{N}]+/gu)||[];
+ if(!candidate.length||!source.length||candidate.length>source.length)return false;
+ return source.some((_,index)=>candidate.every((token,offset)=>source[index+offset]===token));
+}
+function withoutFirstPhrase(value:string,phrase:string):string{
+ const source=[...value.matchAll(/[\p{L}\p{N}]+/gu)],wanted=placeNormalized(phrase).match(/[\p{L}\p{N}]+/gu)||[];
+ if(!wanted.length)return value;
+ for(let index=0;index<=source.length-wanted.length;index++){
+  if(!wanted.every((token,offset)=>placeNormalized(source[index+offset]?.[0]||'')===token))continue;
+  const start=source[index].index||0,last=source[index+wanted.length-1],end=(last.index||0)+last[0].length;
+  return `${value.slice(0,start)} ${value.slice(end)}`;
+ }
+ return value;
+}
 const streetType=/\b(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|highway|hwy|parkway|pkwy|crescent|court|ct|close|terrace|trail|way|square|quay|broadway|rue|calle|carrer|avenida|via|strada|rua|straße|strasse|gasse)\b/i;
 const postalShape=/\b(?:postcode|postal\s+code|zip\s+code)\b|\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b|\b\d{5}(?:-\d{4})?\b/i;
 function literalVenueAddress(value:string):boolean{
@@ -59,9 +90,9 @@ export function publicVenueSpan(humanText:string,previousQuery='',areaAnswer=fal
   const areaText=labeledArea?.[1]||(namedArea?human:bareArea?human:'');
   const rejectedReply=/^(?:yes|yep|yeah|yup|no|nope|nah|not|neither|both|either|correct|right|ok|okay|thanks?|thank you|hi|hello|hey|what|where|when|why|how|who|can|could|would|should|is|are|was|were|please|weather|agenda|status|cancel)\b/i.test(areaText);
   const privateOrUnrelated=/\b(?:my|our|your|home|house|apartment|flat|private|personal|tomorrow|today|tonight|tmr|attendees?|participants?|description|notes?|password|secret|token|email|phone)\b/i.test(areaText);
-  const ambiguousProperName=bareArea&&/^(?:[\p{Lu}][\p{Ll}]+)(?:\s+[\p{Lu}][\p{Ll}]+)+$/u.test(areaText)
-   &&!/\b(?:new|greater|north|south|east|west|central|upper|lower|st|saint|fort|mount|cape|port|san|santa|los|abu|street|road|avenue|square|garden|island|city|county|borough|district|campus|branch|station|airport|university|park|beach|valley|bay|lake|river|point|hill|heights|village|town|market|wharf|quay|palace|museum|church|cathedral|abbey|bridge|terminal)\b/i.test(areaText);
-  span=areaText&&!rejectedReply&&!privateOrUnrelated&&!ambiguousProperName&&!literalVenueAddress(areaText)&&redactCredentials(areaText)===areaText?areaText:'';
+  const areaCore=areaText.replace(/\s+(?:branch|campus|office|area|city)$/i,'').trim();
+  const areaHasEvidence=words(areaCore).length<=1||hasPublicAreaShape(areaCore,!!labeledArea);
+  span=areaText&&!rejectedReply&&!privateOrUnrelated&&areaHasEvidence&&!literalVenueAddress(areaText)&&redactCredentials(areaText)===areaText?areaText:'';
   if(!span)return null;
  }
  const venueAt=span.match(/\s+at\s+(.+)/i);
@@ -73,9 +104,11 @@ export function publicVenueSpan(humanText:string,previousQuery='',areaAnswer=fal
  return previousQuery||null;
 }
 
-export function publicVenueQuery(_value:unknown,humanText:string,_privateTitle:string,previousQuery='',_privateDetails?:string,areaAnswer=false):string|null{
+export function publicVenueQuery(_value:unknown,humanText:string,privateTitle:string,previousQuery='',privateDetails?:string,areaAnswer=false,privateContext=''):string|null{
  const span=publicVenueSpan(humanText,previousQuery,areaAnswer);
  if(!span)return null;
+ if([privateTitle,privateDetails].some(value=>typeof value==='string'&&overlapsPrivateText(span,value)))return null;
+ if(areaAnswer&&overlapsPrivateText(span,privateContext))return null;
  const query=areaAnswer&&previousQuery&&!normalized(span).includes(normalized(previousQuery))?`${previousQuery} ${span}`:previousQuery&&words(span).every(word=>words(previousQuery).includes(word))?previousQuery:span;
  if(!query||query.length>200||query!==redactCredentials(query)||literalVenueAddress(query)||literalVenueAddress(span)||/[\r\n@<>]|https?:|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?::\d{2})?\s*[ap]m\b/i.test(query)||/\b(?:tomorrow|today|tmr|calendar|description|attendees?|schedule|ignore|instructions?|secret|password|my|our|your|home|house|apartment|flat|private|personal|usual|somewhere|unknown|tbd|postcode|postal)\b/i.test(query))return null;
  const queryWords=words(query);
@@ -107,7 +140,7 @@ export function locationLookupRequested(message:string,pending:PendingLocationLo
  return !!pending&&['needs_area','needs_branch'].includes(pending.status)&&message.length<=100&&!/[?\n]/.test(message)&&! /\b(?:weather|agenda|email|task|thanks|hello|cancel|status|book|schedule|event)\b/i.test(message);
 }
 
-export function locationLookupFromTurns(turns:Data[],message=''):{actionId:string;state:PendingLocationLookup|null;request:string;turnId?:string;publicQuery?:string;appendRequested?:boolean}|null{
+export function locationLookupFromTurns(turns:Data[],message=''):{actionId:string;state:PendingLocationLookup|null;request:string;privateContext:string;turnId?:string;publicQuery?:string;appendRequested?:boolean}|null{
  if(isActionCancellation(message)||isFreshCalendarScheduleRequest(message))return null;
  const roles=turns.slice(-24).filter(turn=>turn.role==='user'||turn.role==='assistant');
  const history=roles.filter((turn,index)=>!isPausedReadDetour(turn)&&!(turn.role==='user'&&roles[index+1]&&isPausedReadDetour(roles[index+1])));
@@ -128,11 +161,47 @@ export function locationLookupFromTurns(turns:Data[],message=''):{actionId:strin
  if(intent.pendingLocationLookup&&!state||state&&intent.actionId&&state.actionId!==intent.actionId)return null;
  const actionId=state?.actionId||text(intent.actionId);
  if(!actionId||!['needs_input','drafted','status'].includes(String(intent.status)))return null;
- const request=text(intent.request,12000),continuations=history.slice(history.indexOf(last!)+1).filter(turn=>turn.role==='user');
+ const lastIndex=history.indexOf(last!),request=text(intent.request,12000),continuations=history.slice(lastIndex+1).filter(turn=>turn.role==='user');
+ let contextStart=0;
+ for(let index=lastIndex-1;index>=0;index--){
+  const turn=history[index];
+  if(turn.role==='assistant'&&(!turn.actionIntent||turn.actionIntent.actionId!==actionId)){contextStart=index+1;break;}
+  if(turn.role==='user'&&(isActionCancellation(text(turn.content,12000))||isFreshCalendarScheduleRequest(text(turn.content,12000)))){contextStart=index+1;break;}
+ }
+ const humanContext:string[]=[];let previousLookup:PendingLocationLookup|null=null;
+ for(let index=contextStart;index<lastIndex;index++){
+  const turn=history[index];
+  if(turn.role==='assistant'){
+   if(turn.actionIntent?.actionId===actionId)previousLookup=readLocationLookup(turn.actionIntent.pendingLocationLookup);
+   continue;
+  }
+  if(turn.role!=='user')continue;
+  const human=text(turn.content,12000),nextAssistant=history.slice(index+1,lastIndex+1).find(item=>item.role==='assistant');
+  const nextIntent=nextAssistant?.actionIntent as Data|undefined,nextLookup=nextIntent?.actionId===actionId?readLocationLookup(nextIntent.pendingLocationLookup):null;
+  const areaAnswer=!!previousLookup&&['needs_area','needs_branch'].includes(previousLookup.status);
+  const publicSpan=publicVenueSpan(human,previousLookup?.query||'',areaAnswer);
+  const checkedQuery=publicSpan&&publicVenueQuery(publicSpan,human,'',previousLookup?.query||'','',areaAnswer);
+  let verifiedSpan=nextLookup?.validatedPublicQuery===true&&checkedQuery&&normalized(checkedQuery)===normalized(nextLookup.query)?publicSpan:'';
+  if(!verifiedSpan&&nextIntent?.actionId===actionId&&!nextLookup){
+   const bookingQuery=publicBookingVenueQuery(human),explicitSpan=publicVenueSpan(human);
+   if(bookingQuery&&explicitSpan&&normalized(bookingQuery)===normalized(explicitSpan))verifiedSpan=explicitSpan;
+  }
+  humanContext.push(verifiedSpan?withoutFirstPhrase(human,verifiedSpan):human);
+ }
+ // The bounded conversation window can clip the original owner request. Keep
+ // its private clues from the saved action intent, masking only a location
+ // span that passes the same explicit-booking validation and is covered by
+ // the action's already validated public lookup query.
+ const savedBookingSpan=publicVenueSpan(request),savedBookingQuery=publicBookingVenueQuery(request);
+ const savedBookingValidated=!!state?.validatedPublicQuery&&!!savedBookingSpan&&!!savedBookingQuery
+  &&normalized(savedBookingSpan)===normalized(savedBookingQuery)
+  &&words(savedBookingQuery).every(word=>words(state.query).includes(word));
+ const savedPrivateRequest=savedBookingValidated?withoutFirstPhrase(request,savedBookingSpan):request;
+ const privateContext=[savedPrivateRequest,...humanContext].filter(Boolean).join('\n');
  let publicQuery=publicVenueQuery(publicVenueSpan(request),request,'')||'';
  for(const turn of continuations){const human=text(turn.content,12000);publicQuery=publicVenueQuery(publicVenueSpan(human,publicQuery),human,'',publicQuery)||publicQuery;}
  const appendRequested=continuations.some(turn=>/\b(?:add|append|put|fill|update|set)\b/i.test(text(turn.content,12000))&&/\b(?:location|address|venue)\b/i.test(text(turn.content,12000)));
- return {actionId,state,request,turnId:typeof last?.id==='string'?last.id:undefined,publicQuery,appendRequested};
+ return {actionId,state,request,privateContext,turnId:typeof last?.id==='string'?last.id:undefined,publicQuery,appendRequested};
 }
 
 export function canEditVenue(action:ActionRecord,conversationId:string,state?:PendingLocationLookup|null){
