@@ -131,6 +131,7 @@ export type Message = {
   questionDismissedAt?: number;
   actionIds?: string[];
   compositionParentId?: string;
+  venueResearch?: import('../lib/oron/venue-receipt').VenueResearchReceipt;
   attachments?: ChatAttachment[];
 };
 export type PendingAttachment = ChatAttachment & { file: File };

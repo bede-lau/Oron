@@ -7,6 +7,7 @@ import type { AssistantReply } from "@/lib/oron/format";
 import { OronAgentRuntimeLoader } from "./agent-runtime-loader";
 
 export type ChatResult = {
+  venueResearch?: import('@/lib/oron/venue-receipt').VenueResearchReceipt;
   actionIds?: string[];
   reply: AssistantReply;
   id: string;

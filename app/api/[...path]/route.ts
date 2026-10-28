@@ -218,7 +218,7 @@ async function handle(request:Request){
    if(record.status!=='succeeded')return json({status:record.status,...(record.errorCode?{errorCode:record.errorCode}:{}),privacyRevision});
    const r=await turnReceipt(owner,record);
    if(!r)return json({status:'unavailable',privacyRevision});
-   return json({status:'succeeded',privacyRevision:r.privacyRevision??privacyRevision,userContent:r.userContent,reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,attachments:(r.attachments||[]).map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}))});
+   return json({status:'succeeded',privacyRevision:r.privacyRevision??privacyRevision,userContent:r.userContent,reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,venueResearch:r.venueResearch,attachments:(r.attachments||[]).map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}))});
   }
   if(path[0]==='turns'&&method==='DELETE'&&path[1]&&!path[2]){
    // Owner discard/forget of an unsent or running browser message: cancel (and fence) it server-side.
@@ -276,7 +276,7 @@ async function handle(request:Request){
    }
    const publicAttachments=(items:Array<{id:string;name:string;mimeType:string;size:number;url:string}>)=>items.map(({id,name,mimeType,size,url})=>({id,name,mimeType,size,url}));
    if(outcome.kind==='completed')return json({...outcome.result,attachments:publicAttachments(attachments),requestId,status:'succeeded',privacyRevision:outcome.privacyRevision});
-   if(outcome.kind==='replayed'){const r=outcome.receipt;return json({reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,attachments:publicAttachments(r.attachments||[]),requestId,status:'succeeded',replayed:true,privacyRevision:r.privacyRevision});}
+   if(outcome.kind==='replayed'){const r=outcome.receipt;return json({reply:r.reply,id:r.messageId,userId:r.userMessageId,conversation:r.conversation,createdAt:r.createdAt,actionIds:r.actionIds,venueResearch:r.venueResearch,attachments:publicAttachments(r.attachments||[]),requestId,status:'succeeded',replayed:true,privacyRevision:r.privacyRevision});}
    if(outcome.kind==='queued')return json({status:'queued',requestId,position:outcome.position},202);
    if(outcome.kind==='pending')return json({status:'running',requestId},202);
    if(outcome.kind==='failed')return json({error:'The earlier request did not complete. Send the message again.',status:'failed',requestId},409);

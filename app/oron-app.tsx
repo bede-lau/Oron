@@ -34,6 +34,7 @@ import {
 import type { Conversation } from "@/lib/oron/conversations";
 import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, chatAttachmentMimeType, isChatImage, validateChatAttachments, type ChatAttachment } from "@/lib/oron/attachment-types";
 import { type Page, type Theme, type AccentSet, type StateUpdater, type Navigate, type ConversationSearchMatch, type Message, type PendingAttachment, type ComposerDraft, type Reply, type State, fileSize, request, readReply, plainText, toDate, formatStamp, formatClock, StatusDot, Spinner, ReplyCard } from "./oron-shared";
+import { venueReceiptRows } from "../lib/oron/venue-receipt";
 import { privateContextEventsSince, privateContextGeneration, pruneStateAfterForget, type PrivateContextForgotten } from "./oron-private-context";
 import { contentHidden, discardMode, discardUnbound, indexedDbOutbox, loadOutbox, recoveryDecision, restoredStatus, unboundDiscardView, OutboxLimitError, OUTBOX_LIMIT, type OutboxRecord } from "./oron-outbox";
 import { cancelRemoteTurn, deliveredResultDecision, fetchPrivacyRevision, fetchTurnStatus, isSendable, nextDispatchable, POLL_TURN_CODES, retryStillEligible, submitNativeTurn } from "./oron-turn-client";
@@ -1145,9 +1146,9 @@ function Chat({
         return "done";
       }
       const receipt = confirmed as unknown as Partial<ChatResult>;
-      result = { ...result, reply: receipt.reply ?? result.reply, conversation: receipt.conversation ?? result.conversation, actionIds: receipt.actionIds ?? result.actionIds, privacyRevision: receipt.privacyRevision };
+      result = { ...result, reply: receipt.reply ?? result.reply, conversation: receipt.conversation ?? result.conversation, actionIds: receipt.actionIds ?? result.actionIds, venueResearch: receipt.venueResearch ?? result.venueResearch, privacyRevision: receipt.privacyRevision };
       let user: Message = { id: result.userId, role: "user", content: item.text, conversationId, attachments: result.attachments || [], createdAt: result.createdAt - 1 };
-      let assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
+      let assistant: Message = { actionIds: result.actionIds, venueResearch: result.venueResearch, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
       let savedConversation = result.conversation;
       if (privateContextGeneration() !== item.privateContextAtSubmit) {
         let canonical: { conversation: Conversation; messages: Message[] } | null = null;
@@ -1287,7 +1288,7 @@ function Chat({
     const conversationId = item.conversationId!;
     // The canonical saved prompt (a content-free discard intent no longer holds the text).
     const user: Message = { id: result.userId, role: "user", content: typeof (result as ChatResult & { userContent?: unknown }).userContent === "string" ? (result as ChatResult & { userContent: string }).userContent : item.text, conversationId, attachments: result.attachments || [], createdAt: result.createdAt - 1 };
-    const assistant: Message = { actionIds: result.actionIds, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
+    const assistant: Message = { actionIds: result.actionIds, venueResearch: result.venueResearch, id: result.id, role: "assistant", content: result.reply, conversationId, createdAt: result.createdAt };
     latestRef.current.onState(current => ({
       ...current,
       conversations: [result.conversation, ...current.conversations.filter(chat => chat.id !== result.conversation.id)],
@@ -1562,6 +1563,7 @@ function Chat({
             {item.compositionParentId&&<Link href="/compositions">Review combined task</Link>}
             {item.actionIds?.map(id => <ChatActionCard actionId={id} key={id} />)}
             <ExactSources sources={reply.sources || []} />
+            {item.venueResearch?.accounting && <details aria-label="Venue lookup receipt"><summary>Venue lookup receipt</summary><dl>{venueReceiptRows(item.venueResearch).map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></details>}
           </>}
           <MessageFooter className="chat-message-footer">
             <time className="chat-message-time" dateTime={toDate(item.createdAt)?.toISOString()} title={stamp.full}>{stamp.short}</time>

@@ -1,5 +1,6 @@
 import {requestsSupportedAction} from './action-preparation.ts';
 import type {PendingCalendarAction,PendingCalendarUpdateLocation} from './action-types.ts';
+import type {PendingLocationLookup} from './calendar-venue.ts';
 
 export type ActionTurn={id?:string;role:string;content:unknown;completion?:{status?:string}|null;actionIntent?:ActionIntent;actionIds?:string[];sourceRevisions?:{id:string;revision?:number|string;expiresAt?:number|null}[];memoryIds?:string[];wikiIds?:string[];attachmentIds?:string[];unscopedContext?:boolean;createdAt?:number;calendarTask?:unknown;pausedEvent?:unknown};
 const calendarTaskOf=(turn:{calendarTask?:unknown})=>turn.calendarTask&&typeof turn.calendarTask==='object'?turn.calendarTask as {v?:unknown;pausedIntent?:unknown}:null;
@@ -12,7 +13,7 @@ export function isPausedReadDetour(turn:{role?:unknown;calendarTask?:unknown;pau
 /** A question is never a missing-field value (e.g. "Is there a dinner Friday?" is not an event title). */
 function isQuestionTurn(message:string){const value=message.trim().replace(/^(?:ok(?:ay)?|so|um+|and)\b[,\s]*/i,'').replace(/^do\s?is\b/i,'is');return /^(?:is|are|was|were|do|does|did|have|has|what|when|where|why|how|which|who)\b/i.test(value)&&!isActionDetailAnswer(value);}
 /** `pendingEvent` is the typed Calendar dialogue state (see calendar-event-state.ts). */
-export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation;pendingEvent?:Record<string,unknown>};
+export type ActionIntent={request:string;status:'needs_input'|'drafted'|'status'|'checked';actionId?:string;anchorMessageId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation;pendingEvent?:Record<string,unknown>;pendingLocationLookup?:PendingLocationLookup};
 export type ActionContinuation={request:string;kind:'new'|'clarification'|'check'|'status'|'research'|'calendar_update_location_confirmation';anchorMessageId?:string;actionId?:string;pendingCalendarAction?:PendingCalendarAction;pendingCalendarUpdateLocation?:PendingCalendarUpdateLocation;locationArea?:string;locationBranchName?:string;sourceTurn:ActionTurn};
 const text=(turn:ActionTurn)=>typeof turn.content==='string'?turn.content:turn.content&&typeof turn.content==='object'&&'summary' in turn.content?String((turn.content as {summary:unknown}).summary):'';
 
@@ -131,7 +132,7 @@ export function findActionContinuation(turns:ActionTurn[],message:string):Action
   // A web lookup requested while a calendar draft awaits approval is a read-only
   // detour in the same task. Keep it attached so the original draft survives.
   const priorAssistant=[...history.slice(anchor+1,i)].reverse().find(item=>item.role==='assistant');
-  if(isResearchFollowup(prior)&&actionId&&priorAssistant?.completion?.status==='approval_required'&&priorAssistant.actionIntent?.status==='drafted'){
+  if((isResearchFollowup(prior)||isActionDetailAnswer(prior))&&actionId&&priorAssistant?.completion?.status==='approval_required'&&priorAssistant.actionIntent?.status==='drafted'){
    humanClarifications.push(prior);continue;
   }
   if(requestsSupportedAction(prior)){anchor=i;request=prior;actionId=undefined;continue;}
