@@ -17,12 +17,12 @@ import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedul
  * `sourceMessageIds` are the human turns that supplied its fields; they become
  * the context-message guard of every later clarification and the draft.
  */
-export type PendingEventState={v:1;calendarId:string;timeZone:string;title:string|null;date:string|null;startTime:string|null;endTime:string|null;durationMinutes:number|null;location:string|null;description:string|null;colorId:string|null;anchorMessageId?:string;sourceMessageIds:string[]};
+export type PendingEventState={v:1;calendarId:string;timeZone:string;title:string|null;date:string|null;startTime:string|null;endTime:string|null;durationMinutes:number|null;location:string|null;description:string|null;colorId:string|null;venueSearchQuery?:string|null;anchorMessageId?:string;sourceMessageIds:string[]};
 /** An unanswered event clarification older than this is not resumed by a later short reply. */
 export const PENDING_EVENT_TTL_MS=12*3_600_000;
 const MAX_SOURCE_MESSAGES=24;
-const MERGEABLE=['title','date','startTime','endTime','durationMinutes','location','description','colorId'] as const;
-export type PendingEventUpdate=Partial<Pick<PendingEventState,'title'|'date'|'startTime'|'endTime'|'durationMinutes'|'location'|'description'|'colorId'>>;
+const MERGEABLE=['title','date','startTime','endTime','durationMinutes','location','description','colorId','venueSearchQuery'] as const;
+export type PendingEventUpdate=Partial<Pick<PendingEventState,typeof MERGEABLE[number]>>;
 export type EventField='title'|'date'|'startTime'|'end';
 export type ActiveEventChain={state:PendingEventState;request:string;anchorMessageId?:string;refs:string[];turnId?:string};
 type Turn={id?:unknown;role?:unknown;content?:unknown;completion?:unknown;actionIntent?:unknown;booking?:unknown;calendarTask?:unknown;createdAt?:unknown;pausedEvent?:unknown};
@@ -38,7 +38,7 @@ const CALENDAR_REQUEST=/\b(?:calendar|event|meeting|appointment|dinner|lunch|bre
 
 export function readPendingEvent(value:unknown):PendingEventState|null{
  if(!isRecord(value)||value.v!==1||!validTimeZone(value.timeZone)||typeof value.calendarId!=='string'||!value.calendarId||value.calendarId.length>254)return null;
- return {v:1,calendarId:value.calendarId,timeZone:value.timeZone,title:str(value.title,200),date:validDate(value.date)?value.date:null,startTime:clock(value.startTime),endTime:clock(value.endTime),durationMinutes:duration(value.durationMinutes),location:str(value.location,500),description:str(value.description,8000),colorId:isCalendarEventColorId(value.colorId)?value.colorId:null,...(typeof value.anchorMessageId==='string'?{anchorMessageId:value.anchorMessageId}:{}),sourceMessageIds:Array.isArray(value.sourceMessageIds)?value.sourceMessageIds.filter((id):id is string=>typeof id==='string'&&!!id&&id.length<=200).slice(-MAX_SOURCE_MESSAGES):[]};
+ return {v:1,calendarId:value.calendarId,timeZone:value.timeZone,title:str(value.title,200),date:validDate(value.date)?value.date:null,startTime:clock(value.startTime),endTime:clock(value.endTime),durationMinutes:duration(value.durationMinutes),location:str(value.location,500),description:str(value.description,8000),colorId:isCalendarEventColorId(value.colorId)?value.colorId:null,...(str(value.venueSearchQuery,200)?{venueSearchQuery:str(value.venueSearchQuery,200)}:{}),...(typeof value.anchorMessageId==='string'?{anchorMessageId:value.anchorMessageId}:{}),sourceMessageIds:Array.isArray(value.sourceMessageIds)?value.sourceMessageIds.filter((id):id is string=>typeof id==='string'&&!!id&&id.length<=200).slice(-MAX_SOURCE_MESSAGES):[]};
 }
 
 export function emptyEventState(timeZone:string):PendingEventState{
@@ -48,13 +48,15 @@ export function emptyEventState(timeZone:string):PendingEventState{
 /** Typed fields the router extracted from the current human turn only. */
 export function eventFieldsFromArgs(args:Record<string,unknown>):PendingEventUpdate{
  const update:PendingEventUpdate={};
+ const venueSearchQuery=str(args.venueSearchQuery,200);
+ if(venueSearchQuery)update.venueSearchQuery=venueSearchQuery;
  const title=str(args.title,200),location=str(args.location,500),description=str(args.description,8000),colorId=calendarColorIdFor(args.colour);
  if(title)update.title=title;
  if(validDate(args.date))update.date=args.date;
  if(clock(args.startTime))update.startTime=clock(args.startTime);
  if(clock(args.endTime))update.endTime=clock(args.endTime);
  if(duration(args.durationMinutes))update.durationMinutes=duration(args.durationMinutes);
- if(location)update.location=location;
+ if(location&&!venueSearchQuery)update.location=location;
  if(description)update.description=description;
  if(colorId)update.colorId=colorId;
  return update;
@@ -249,7 +251,7 @@ function seedState(humanTurns:string[],booking:Record<string,unknown>|null,timeZ
   state={...state,timeZone:slot.timeZone,date:start.date,startTime:start.time,endTime:end.time};
  }
  for(const text of humanTurns)state=mergeEventState(state,eventFieldsFromText(text,state,now));
- if(booking)state=mergeEventState(state,{title:str(booking.title,200),location:str(booking.location,500),description:str(booking.description,8000),colorId:isCalendarEventColorId(booking.colorId)?booking.colorId:null});
+ if(booking)state=mergeEventState(state,{title:str(booking.title,200),location:booking.venueSearchQuery?null:str(booking.location,500),description:str(booking.description,8000),colorId:isCalendarEventColorId(booking.colorId)?booking.colorId:null,venueSearchQuery:str(booking.venueSearchQuery,200)});
  return state;
 }
 
@@ -291,7 +293,7 @@ export function activePendingEvent(turns:Turn[],timeZone:string,now:number):Acti
  if(index<0)return null;
  const turn=history[index],intent=isRecord(turn.actionIntent)?turn.actionIntent:null;
  const needsInput=(isRecord(turn.completion)&&turn.completion.status==='needs_input')||intent?.status==='needs_input';
- if(!needsInput||!intent||typeof intent.request!=='string'||intent.pendingCalendarAction||intent.pendingCalendarUpdateLocation||isRecord(turn.calendarTask))return null;
+ if(!needsInput||!intent||typeof intent.request!=='string'||intent.pendingCalendarAction||intent.pendingCalendarUpdateLocation||intent.pendingLocationLookup||isRecord(turn.calendarTask))return null;
  // A link-based event (an Eventbrite or other URL) keeps its verified public-read path; it is never seeded into free-text event state.
  if(!readPendingEvent(intent.pendingEvent)&&/https?:\/\//i.test(intent.request))return null;
  if(typeof turn.createdAt!=='number'||!Number.isFinite(turn.createdAt)||now-turn.createdAt>PENDING_EVENT_TTL_MS||turn.createdAt>now+60_000)return null;

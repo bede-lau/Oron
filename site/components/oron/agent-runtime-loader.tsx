@@ -147,6 +147,7 @@ function AgentRuntimeController({ ui, onRuntimeChange }: ControllerProps) {
       return {
         reply: receipt.reply,
         actionIds: receipt.actionIds,
+        venueResearch: receipt.venueResearch,
         id: receipt.messageId,
         userId: receipt.userMessageId,
         conversation: receipt.conversation,

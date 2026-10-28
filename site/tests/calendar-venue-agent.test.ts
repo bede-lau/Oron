@@ -1,0 +1,429 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {ask,ownerActions,venueFixture,bookingArgs,candidate,venueWebResult} from './calendar-venue-harness.ts';
+const {canEditVenue,publicVenueQuery,safeVenueUrl,readLocationLookup,locationLookupRequested,locationLookupFromTurns}=await import('../lib/oron/calendar-venue.ts');
+const {eventFieldsFromArgs,emptyEventState,mergeEventState,readPendingEvent}=await import('../lib/oron/calendar-event-state.ts');
+
+test('typed router venue keywords stay separate from unverified event location',()=>{
+ const fields=eventFieldsFromArgs({...bookingArgs(),location:'Unverified guess'});
+ assert.equal(fields.location,undefined);
+ assert.equal(fields.venueSearchQuery,'strand campus KCL');
+ const state=mergeEventState(emptyEventState('Europe/London'),fields);
+ assert.equal(readPendingEvent(state)?.venueSearchQuery,'strand campus KCL');
+});
+
+test('exact stale-agenda, description, correction and Google sequence revises only its unapproved draft',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const turns=[
+  {message:'Description have the location at strand campus KCL',tool:'prepare_calendar_booking',args:{...bookingArgs(),contextMode:'continue_event'},unavailable:true},
+  {message:'No I meant find the location for strand campus for the calendar then add it to location',tool:'prepare_calendar_booking',args:{...bookingArgs(),contextMode:'continue_event'},unavailable:true},
+  {message:'Go on google and find it',tool:'search_public_web',args:{query:'strand campus KCL'},unavailable:false},
+ ];
+ for(const turn of turns){
+  fixture.enqueue(turn.tool,turn.args);
+  if(turn.unavailable)fixture.webResults.push({error:503});
+  const answer=await ask('owner',turn.message,false,undefined,'venue-conversation');
+  assert.doesNotMatch(JSON.stringify(answer.reply),/STALE|October 27|Oct 27/);
+  assert.deepEqual(answer.actionIds,[action.id]);
+  assert.equal(answer.route.web,true);
+  const state=fixture.assistant()!.actionIntent.pendingLocationLookup;
+  assert.equal(state.actionId,action.id);assert.equal(state.revision,turn.unavailable?action.revision:action.revision+1);
+  assert.equal(state.query,'strand campus KCL');
+ }
+ const current=await ownerActions().get('owner',action.id);
+ assert.deepEqual(current.payload,{...action.payload,location:`${candidate.name}, ${candidate.address}`});
+ assert.equal(current.status,'draft');assert.equal(current.revision,action.revision+1);
+ const web=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
+ assert.equal(web.length,3,'explicit Google uses the actual existing public research pipeline with UI web off');
+ for(const request of web){assert.match(String(request.input),/strand campus KCL/);assert.doesNotMatch(String(request.input),/Synthetic|appointment|2026|October|Barbara|10am/);}
+ assert.equal(fixture.requests.some(request=>request.url.includes('googleapis.com')&&request.method!=='GET'),false);
+});
+
+for(const kind of ['calendar','calendar-update'] as const)test(`find-and-append works for an existing ${kind} draft with exact revision fencing`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft(kind);
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const answer=await ask('owner','Find the address for strand campus KCL and add it to the location',false,undefined,'venue-conversation');
+ assert.equal(answer.completion.status,'approval_required');
+ const updated=await ownerActions().get('owner',action.id);
+ assert.deepEqual(updated.payload,{...action.payload,location:`${candidate.name}, ${candidate.address}`});
+ assert.equal(updated.revision,action.revision+1);assert.equal(updated.status,'draft');
+ assert.equal(canEditVenue({...updated,status:'approved'},'venue-conversation'),false);
+ assert.equal(canEditVenue(updated,'venue-conversation',{...fixture.assistant()!.actionIntent.pendingLocationLookup,revision:action.revision}),false);
+});
+
+test('new sparse-keyword booking composes booking and public research without inheriting an old draft',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const old=await fixture.seedDraft();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),title:'Separate synthetic meeting'});
+ const answer=await ask('owner','Add another event for 10am tomorrow called "Separate synthetic meeting" at strand campus KCL for 1 hour',false,undefined,'venue-conversation');
+ assert.equal(answer.completion.status,'approval_required');assert.notEqual(answer.actionIds[0],old.id);
+ const current=await ownerActions().get('owner',answer.actionIds[0]);
+ assert.equal(current.payload.kind,'calendar');
+ if(current.payload.kind==='calendar'){assert.equal(current.payload.title,'Separate synthetic meeting');assert.equal(current.payload.description,'');assert.equal(current.payload.location,`${candidate.name}, ${candidate.address}`);}
+ assert.deepEqual((await ownerActions().get('owner',old.id)).payload,old.payload);
+});
+
+test('a search-selected combined booking is routed back to the production booking tool',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('search_public_web',{query:'strand campus KCL'});fixture.enqueue('prepare_calendar_booking',bookingArgs());
+ const answer=await ask('owner','Add an event for 10am tomorrow called "Synthetic appointment" at strand campus KCL for 1 hour');
+ assert.equal(answer.completion.status,'approval_required');assert.equal(answer.actionIds.length,1);
+ assert.equal(fixture.models.filter(body=>body.tools?.some((tool:{name:string})=>tool.name==='prepare_calendar_booking')).length,2);
+});
+
+test('a sparse venue query survives missing booking details when the next human turn and router omit the venue',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),title:null,date:null,startTime:null,durationMinutes:null});
+ const initial=await ask('owner','Create a calendar event at strand campus KCL');
+ assert.equal(initial.completion.status,'needs_input');assert.equal(fixture.assistant()!.booking.venueSearchQuery,'strand campus KCL');
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),contextMode:'continue_event'});
+ const completed=await ask('owner','Call it "Synthetic appointment" tomorrow at 10am for 1 hour',false,undefined,initial.conversation.id);
+ assert.equal(completed.completion.status,'approval_required');
+ const action=await ownerActions().get('owner',completed.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');
+ if(action.payload.kind==='calendar')assert.equal(action.payload.location,`${candidate.name}, ${candidate.address}`);
+ const web=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
+ assert.equal(web.length,1);assert.doesNotMatch(String(web[0].input),/Synthetic|appointment|10am/);
+});
+
+test('ambiguity retains public query and draft identity through a branch answer',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Acme office'),contextMode:'continue_event'});
+ fixture.selections.push({status:'needs_branch',name:null,address:null,url:null,question:'Which branch?'});
+ const first=await ask('owner','Find Acme office and append the address to location',false,undefined,'venue-conversation');
+ assert.equal(first.completion.status,'needs_input');assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.status,'needs_branch');
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('London Strand'),contextMode:'new_event'});
+ const acme={name:'Acme office London Strand',address:'Strand, London',url:'https://acme.example/strand'};
+ fixture.webResults.push(venueWebResult(acme));fixture.selections.push({status:'found',...acme,question:null});
+ const second=await ask('owner','in London Strand',false,undefined,'venue-conversation');
+ assert.equal(second.completion.status,'approval_required');assert.equal(second.actionIds[0],action.id);
+ assert.match(fixture.assistant()!.actionIntent.pendingLocationLookup.query,/Acme office London Strand/);
+});
+
+for(const restriction of ['strict','selected'] as const)test(`${restriction} web scope blocks lookup even after an explicit Google request`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const answer=await ask('owner','Go on google and find the strand campus KCL location',false,restriction==='selected'?[]:undefined,'venue-conversation',restriction==='strict'?{allowAutoWeb:false}:{});
+ assert.equal(fixture.models.some(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')),false);
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+  assert.doesNotMatch(JSON.stringify(answer.reply),/Added the verified/);
+  assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.actionId,action.id);
+});
+
+test('explicit venue confirmation stays unchanged until yes, and repeats do not create revisions',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const first=await ask('owner','Find strand campus KCL and confirm the venue with me first',false,undefined,'venue-conversation');
+ assert.equal(first.completion.status,'needs_input');assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ assert.ok(fixture.assistant()!.actionIntent.pendingLocationLookup.candidate);
+ fixture.enqueue('reply_directly',{reply:'ok'});
+ await ask('owner','yes',false,undefined,'venue-conversation');
+ assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1);
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ await ask('owner','Find strand campus KCL again and append the location',false,undefined,'venue-conversation');
+ assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1);
+});
+
+test('status preserves a pending lookup, unrelated social text does not run it, and stale revisions stay unchanged',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});fixture.webResults.push({error:503});
+ await ask('owner','Find strand campus KCL and append location',false,undefined,'venue-conversation');
+ const count=fixture.models.length;
+ fixture.enqueue('check_action_status',{request:'What is the status?'});
+ await ask('owner','What is the status?',false,undefined,'venue-conversation');
+ assert.equal(fixture.models.length,count+1);assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.actionId,action.id);
+ await ownerActions().edit('owner',action.id,action.revision,{...action.payload,location:'Manual owner edit'});
+ fixture.enqueue('search_public_web',{query:'strand campus KCL'});
+ const stale=await ask('owner','Go on google and find it',false,undefined,'venue-conversation');
+ assert.match(stale.reply.summary,/draft changed/);assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1);
+ fixture.enqueue('reply_directly',{reply:'anytime'});
+ await ask('owner','thanks',false,undefined,'venue-conversation');
+ assert.equal(fixture.assistant()!.actionIntent,undefined);
+});
+
+test('no match and conflicting evidence preserve the event and typed lookup',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ for(const status of ['no_match','needs_area','needs_branch']){
+  fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Acme office'),contextMode:'continue_event'});
+  fixture.selections.push({status,name:null,address:null,url:null,question:null});
+  const answer=await ask('owner','Find Acme office and append the address to location',false,undefined,'venue-conversation');
+  assert.equal(answer.completion.status,'needs_input');assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.status,status);
+  assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ }
+});
+
+test('unsupported addresses and hostile source URLs cannot revise the draft',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ for(const selected of [{...candidate,address:'Invented address'}, {...candidate,url:'https://127.0.0.1/admin'}, {...candidate,url:'https://other.example/unsupported'}]){
+  fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});fixture.selections.push({status:'found',...selected,question:null});
+  const answer=await ask('owner','Find strand campus KCL and append its address',false,undefined,'venue-conversation');
+  assert.equal(answer.completion.status,'needs_input');assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ }
+});
+
+test('literal citation binding tolerates typographic apostrophes without combining different cited facts',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const official={...candidate,name:'Strand Campus, King’s College London'};
+ fixture.webResults.push(venueWebResult(official));
+ fixture.selections.push({status:'found',...official,name:"Strand Campus, King's College London",question:null});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const answer=await ask('owner','Find strand campus KCL and append its address',false,undefined,'venue-conversation');
+ assert.equal(answer.completion.status,'approval_required');assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1);
+ const before=await ownerActions().get('owner',action.id);
+ fixture.webResults.push(venueWebResult({name:'King’s contact office',address:official.address,url:'https://www.kcl.ac.uk/contactus'}));
+ fixture.selections.push({status:'found',name:official.name,address:official.address,url:'https://www.kcl.ac.uk/contactus',question:null});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const mixed=await ask('owner','Find strand campus KCL and append its address',false,undefined,'venue-conversation');
+ assert.equal(mixed.completion.status,'needs_input');assert.deepEqual((await ownerActions().get('owner',action.id)).payload,before.payload);
+});
+
+test('public query privacy rejects titles, dates, whole turns and hostile URLs without a postcode heuristic',()=>{
+ assert.equal(publicVenueQuery('strand campus KCL','Find strand campus KCL','Synthetic appointment'),'strand campus KCL');
+ for(const query of ['Synthetic appointment strand campus','KCL 2026-10-29','KCL 10am','https://127.0.0.1','calendar description KCL','secret password'])assert.equal(publicVenueQuery(query,query,'Synthetic appointment'),null);
+ assert.equal(publicVenueQuery('KCL Jo','Find KCL Jo','Jo <> Al'),null);
+ assert.equal(publicVenueQuery('KCL Alex','Find KCL Alex','Synthetic appointment','','Confidential note for Alex'),null);
+ assert.equal(publicVenueQuery('KCL\nStrand','KCL Strand','Synthetic appointment'),null);
+ for(const url of ['https://localhost/','https://169.254.169.254/','https://[::1]/','https://user:pass@public.example/','https://public.example/login?token=secret','http://public.example/'])assert.equal(safeVenueUrl(url),null);
+ assert.ok(safeVenueUrl(candidate.url));
+ assert.equal(readLocationLookup({v:1,actionId:'synthetic',revision:1,query:'KCL',mode:'append',status:'pending',updatedAt:Date.now()-13*3600000}),null);
+ assert.equal(locationLookupRequested('What is the weather?',null,undefined),false);
+});
+
+test('legacy description and Google detours recover only the exact saved draft, never across a new booking or unrelated topic',()=>{
+ const history=[{id:'synthetic-draft-turn',role:'assistant',actionIntent:{request:'Add an event at a public campus',status:'drafted',actionId:'synthetic-exact-draft'}},{role:'user',content:'Description have the location at the public campus'},{role:'assistant',content:{summary:'Open the draft'}},{role:'user',content:'No I meant find the location and add it to location'},{role:'assistant',content:{summary:'I need a source'}}];
+ assert.equal(locationLookupFromTurns(history,'Go on google and find it')?.actionId,'synthetic-exact-draft');
+ for(const content of ['What is the weather?','Add another event tomorrow called "Different private title" at another location'])assert.equal(locationLookupFromTurns([...history,{role:'user',content},{role:'assistant',content:{summary:'Another answer'}}],'Go on google and find it'),null);
+});
+
+test('public queries authorize only a public venue span, not participants or private project clauses',()=>{
+ assert.equal(publicVenueQuery('Alex','Find Alex','Weekly sync'),null);
+ assert.equal(publicVenueQuery('Alex','Find Alex','Weekly sync','Public campus'),null);
+ for(const [human,unsafe] of [
+  ['Find Strand Campus KCL for Jordan Lee','Strand Campus KCL Jordan Lee'],
+  ['Find the KCL campus location with Alex','KCL campus Alex'],
+  ['Find Acme office for project Nightjar','Acme office Nightjar'],
+ ])assert.equal(publicVenueQuery(unsafe,human,'Weekly sync'),human.startsWith('Find Acme')?'Acme office':human.includes('KCL campus')?'KCL campus':'Strand Campus KCL');
+ assert.equal(publicVenueQuery('Strand Campus KCL','Find Strand Campus KCL for Jordan Lee','Weekly sync','','Discuss Strand Campus'),'Strand Campus KCL');
+ assert.equal(publicVenueQuery('Acme office London SW1A 1AA','Find the location for Acme office London SW1A 1AA with Jordan','Weekly sync'),'Acme office London SW1A 1AA');
+});
+
+for(const tool of ['reply_directly','answer_with_context','prepare_calendar_booking'])test(`explicit lookup survives ${tool} with no venue slot`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue(tool,tool==='prepare_calendar_booking'?{...bookingArgs(null),contextMode:'continue_event'}:{reply:'No location available',request:'Find the location'});
+ const answer=await ask('owner','Find the location for Strand Campus KCL and append it to location',false,undefined,'venue-conversation');
+ assert.equal(answer.actionIds[0],action.id);assert.equal(answer.completion.status,'approval_required');
+ assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1);
+ assert.equal(fixture.models.filter(body=>body.tools?.some((item:{type:string})=>item.type==='web_search')).length,1);
+});
+
+for(const suffix of ['for Jordan Lee','with Alex','for project Nightjar'])test(`untrusted router cannot leak a new private clause: ${suffix}`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(`Strand Campus KCL ${suffix.replace(/^(?:for|with) /,'')}`),contextMode:'continue_event'});
+ const answer=await ask('owner',`Find Strand Campus KCL ${suffix} and append the location`,false,undefined,'venue-conversation');
+ const research=fixture.models.filter(body=>body.tools?.some((item:{type:string})=>item.type==='web_search'));
+ assert.equal(research.length,1);assert.match(String(research[0].input),/^Find the exact public venue and location address for these venue\/area keywords: strand campus KCL\n/);assert.doesNotMatch(String(research[0].input),/Jordan Lee|Alex|Nightjar/);assert.equal(answer.completion.status,'approval_required');
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,{...action.payload,location:`${candidate.name}, ${candidate.address}`});
+});
+
+for(const detour of ['pausedEvent','calendarTask'])test(`typed ${detour} read skips exactly its paired question`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();const at=Date.now()-20000;
+ const state={v:1,actionId:action.id,revision:action.revision,query:'Strand Campus KCL',mode:'append',status:'pending',updatedAt:Date.now()};
+ fixture.insert('lookup-anchor','message',{conversationId:'venue-conversation',role:'assistant',actionIntent:{request:'Find Strand Campus KCL and append location',status:'needs_input',actionId:action.id,pendingLocationLookup:state}},at);
+ fixture.insert('agenda-detour-user','message',{conversationId:'venue-conversation',role:'user',content:'What is on my agenda tomorrow?'},at+1);
+ fixture.insert('agenda-detour-assistant','message',{conversationId:'venue-conversation',role:'assistant',content:{summary:'Synthetic agenda'},[detour]:detour==='pausedEvent'?{v:1,eventTurnId:'lookup-anchor'}:{v:1,pausedIntent:true},calendarAgenda:{date:'2026-10-29'}},at+2);
+ fixture.enqueue('reply_directly',{reply:'No location available'});
+ const answer=await ask('owner','Go on google and find it',false,undefined,'venue-conversation');
+ assert.equal(answer.actionIds[0],action.id);assert.equal(answer.completion.status,'approval_required');
+ assert.doesNotMatch(String(fixture.models.find(body=>body.tools?.some((item:{type:string})=>item.type==='web_search'))?.input),/agenda|2026-10-29/);
+});
+
+test('actual unpatched legacy refusals and wrong agenda reply recover the current normal draft',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();const at=Date.now()-20000;
+ const history=[
+  ['user','Description have the location at strand campus KCL'],['assistant','Open the edit draft, I cannot update it here'],
+  ['user','No I meant find the location for strand campus for the calendar then add it to location'],['assistant','I need the official page to verify that'],
+  ['user','Go on google and find it'],['assistant','I cannot retrieve your October 27 agenda'],
+ ];
+ history.forEach(([role,content],index)=>fixture.insert(`legacy-${index}`,'message',{conversationId:'venue-conversation',role,content:role==='assistant'?{summary:content}:content,...(index===5?{calendarAgenda:{date:'2026-10-27'}}:{})},at+index));
+ fixture.enqueue('answer_with_context',{request:'Find the venue'});
+ const answer=await ask('owner','Go on google and find it',false,undefined,'venue-conversation');
+ assert.equal(answer.actionIds[0],action.id);assert.equal(answer.completion.status,'approval_required');
+ assert.doesNotMatch(String(fixture.models.find(body=>body.tools?.some((item:{type:string})=>item.type==='web_search'))?.input),/agenda|October|Synthetic appointment/);
+});
+
+for(const status of ['approved','cancelled'])test(`ask cannot research or revise a ${status} action`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.sqlite.prepare("UPDATE records SET data=json_set(data,'$.status',?) WHERE id=?").run(status,action.id);
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const answer=await ask('owner','Find Strand Campus KCL and append the location',false,undefined,'venue-conversation');
+ assert.match(answer.reply.summary,/draft changed/);assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision);
+ assert.equal(fixture.models.some(body=>body.tools?.some((item:{type:string})=>item.type==='web_search')),false);
+});
+
+test('competing cited addresses cannot be silently selected as one exact venue',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const first=venueWebResult(candidate),second=venueWebResult({...candidate,address:'Strand, Westminster, London',url:'https://www.kcl.ac.uk/visit/alternative'});
+ fixture.webResults.push({output:[...first.output,...second.output]});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const answer=await ask('owner','Find Strand Campus KCL and append the location',false,undefined,'venue-conversation');
+ assert.equal(answer.completion.status,'needs_input');assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+});
+
+for(const failure of [false,true])test(`production receipts persist actual research stages and unknown costs, failure=${failure}`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();await fixture.seedDraft();
+ if(failure)fixture.webResults.push({error:503});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const answer=await ask('owner','Find Strand Campus KCL and append the location',false,undefined,'venue-conversation');
+ const saved=fixture.assistant()!,accounting=saved.venueResearch.accounting;
+ assert.ok(accounting);assert.equal(accounting.costStatus,'unknown');assert.equal(accounting.costUsd,null);
+ assert.ok(accounting.stages.some((stage:{stage:string;model:string})=>stage.stage==='public_research'&&stage.model==='gpt-6-sol'));
+ if(!failure)assert.ok(accounting.stages.some((stage:{stage:string;model:string})=>stage.stage==='venue_selection'&&stage.model==='gpt-6-luna'));
+ assert.notEqual(answer.route.estimatedMaxCostUsd,0);assert.notEqual(saved.model,'deterministic');assert.equal(saved.web,true);
+ const outcomes=fixture.sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome'").all().map(row=>JSON.parse(String(row.data)));
+ assert.ok(outcomes.some(outcome=>outcome.observableResult?.modelAccounting?.costStatus==='unknown'));
+});
+
+test('a wrong agenda router slot cannot hijack an explicit current-draft Google request',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();const at=Date.now()-20000;
+ fixture.insert('pending-google','message',{conversationId:'venue-conversation',role:'assistant',actionIntent:{request:'Find Strand Campus KCL and append location',status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:action.revision,query:'Strand Campus KCL',mode:'append',status:'pending',updatedAt:Date.now()}}},at);
+ fixture.enqueue('read_calendar_agenda',{request:'Show my agenda for October 27, 2026',date:'2026-10-27'});
+ const answer=await ask('owner','Go on google and find it',false,undefined,'venue-conversation');
+ assert.equal(answer.actionIds[0],action.id);assert.equal(answer.completion.status,'approval_required');
+ assert.equal(fixture.requests.some(request=>request.url.includes('googleapis.com')),false);
+});
+
+for(const restriction of ['strict','selected'])test(`${restriction} typed pending lookup preserves exact state and makes zero provider requests`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const state={v:1,actionId:action.id,revision:action.revision,query:'Strand Campus KCL',mode:'append',status:'needs_branch',updatedAt:Date.now()};
+ fixture.insert('blocked-lookup','message',{conversationId:'venue-conversation',role:'assistant',actionIntent:{request:'Find the venue',status:'needs_input',actionId:action.id,pendingLocationLookup:state}},Date.now()-20000);
+ await ask('owner','Go on google and find it',false,restriction==='selected'?[]:undefined,'venue-conversation',restriction==='strict'?{allowAutoWeb:false}:{});
+ assert.equal(fixture.requests.length,0);assert.deepEqual(fixture.assistant()!.actionIntent.pendingLocationLookup,state);
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ assert.equal(fixture.assistant()!.venueResearch.accounting.costStatus,'not_used');
+});
+
+test('the full web receipt exposes stage usage, searches, failures and unknown costs',async()=>{
+ const {venueReceiptRows}=await import('../lib/oron/venue-receipt.ts');
+ const rows=venueReceiptRows({query:'Public campus',usedWeb:true,accounting:{v:1,stages:[{stage:'public_research',model:'gpt-6-sol',status:'failed',usage:null,searchCount:null,costUsd:null,costStatus:'unknown',limitation:'Unavailable'}],usageStatus:'unavailable',costStatus:'unknown',costUsd:null,searchCount:null,limitation:'Unknown is not zero'}});
+ assert.ok(rows.some(row=>row.label==='Cost'&&row.value==='Unknown, not zero'));
+ assert.ok(rows.some(row=>row.label==='public_research: gpt-6-sol'&&/failed; input tokens: unknown; output tokens: unknown; web searches: unknown/.test(row.value)));
+ assert.ok(rows.some(row=>row.label==='Public venue query'&&row.value==='Public campus'));
+});
+
+test('known provider usage and search counts reach both saved answer and production outcome',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();await fixture.seedDraft();
+ fixture.webResults.push({...venueWebResult(candidate),model:'gpt-6-sol',usage:{input_tokens:100,output_tokens:50}});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ await ask('owner','Find Strand Campus KCL and append location',false,undefined,'venue-conversation');
+ const saved=fixture.assistant()!;
+ assert.deepEqual(saved.usage,{input_tokens:110,output_tokens:60});assert.equal(saved.modelAccounting.usageStatus,'partial');assert.equal(saved.modelAccounting.searchCount,1);
+ const outcomes=fixture.sqlite.prepare("SELECT data FROM records WHERE kind='task-outcome'").all().map(row=>JSON.parse(String(row.data)));
+ assert.ok(outcomes.some(outcome=>outcome.usage?.input_tokens===110&&outcome.observableResult.modelAccounting.searchCount===1));
+});
+
+test('a real agenda read pauses a typed lookup and resumes it without ingesting the agenda',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.insert('typed-before-agenda','message',{conversationId:'venue-conversation',role:'assistant',actionIntent:{request:'Find Strand Campus KCL and append location',status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:action.revision,query:'Strand Campus KCL',mode:'append',status:'pending',updatedAt:Date.now()}}},Date.now()-20000);
+ const read=await ask('owner','What is on my agenda tomorrow?',false,undefined,'venue-conversation');
+ assert.equal(read.route.reason,'calendar_agenda');assert.equal(fixture.assistant()!.pausedEvent.v,1);
+ fixture.enqueue('reply_directly',{reply:'Not available'});
+ const lookup=await ask('owner','Go on google and find it',false,undefined,'venue-conversation');
+ assert.equal(lookup.actionIds[0],action.id);assert.equal(lookup.completion.status,'approval_required');
+});
+
+test('plain existing-draft lookup asks for confirmation and nonresearch replies keep their old accounting shape',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('reply_directly',{reply:'Not available'});
+ const found=await ask('owner','Find the location for Strand Campus KCL',false,undefined,'venue-conversation');
+ assert.equal(found.completion.status,'needs_input');assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.mode,'confirm');
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ fixture.enqueue('reply_directly',{reply:'You are welcome'});
+ await ask('owner','thanks',false,undefined,'venue-conversation');
+ assert.equal(fixture.assistant()!.venueResearch,undefined);assert.equal(fixture.assistant()!.modelAccounting,undefined);
+});
+
+test('failed citation refresh keeps the known location and reports refresh uncertainty, not a missing city',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ await ask('owner','Find Strand Campus KCL and append location',false,undefined,'venue-conversation');
+ const before=await ownerActions().get('owner',action.id);
+ fixture.webResults.push({output:[]});fixture.enqueue('reply_directly',{reply:'Not available'});
+ const retry=await ask('owner','Go on google and find it',false,undefined,'venue-conversation');
+ assert.match(retry.reply.summary,/couldn’t refresh/);assert.doesNotMatch(retry.reply.summary,/which city|Added the verified/i);
+ assert.deepEqual(await ownerActions().get('owner',action.id),before);assert.ok(fixture.assistant()!.actionIntent.pendingLocationLookup.candidate);
+});
+
+for(const barrier of ['What is the weather?','Cancel that draft','Create a Notion page about the project'])test(`ask-level new-task barrier prevents location-context resurrection: ${barrier}`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.insert('barrier-user','message',{conversationId:'venue-conversation',role:'user',content:barrier},Date.now()-20000);
+ fixture.insert('barrier-answer','message',{conversationId:'venue-conversation',role:'assistant',content:{summary:'Unrelated answer'}},Date.now()-19999);
+ fixture.enqueue('reply_directly',{reply:'Which public venue should I check?'});
+ const answer=await ask('owner','Go on google and find it',false,undefined,'venue-conversation');
+ assert.equal(answer.actionIds.length,0);assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ assert.equal(fixture.models.some(body=>body.tools?.some((item:{type:string})=>item.type==='web_search')),false);
+});
+
+test('public venue words shared with private draft details remain authorized by the explicit span',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ await ownerActions().edit('owner',action.id,action.revision,{...action.payload,description:'Discuss the Strand Campus plan'});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),contextMode:'continue_event'});
+ const answer=await ask('owner','Find the location for Strand Campus KCL and append it',false,undefined,'venue-conversation');
+ assert.equal(answer.completion.status,'approval_required');assert.ok(fixture.models.some(body=>body.tools?.some((item:{type:string})=>item.type==='web_search')));
+});
+
+for(const human of ['Find location for Jordan Lee at Strand Campus KCL','Find Jordan Lee at Strand Campus KCL','Find Strand Campus KCL, Jordan Lee is joining','Find Strand Campus KCL. Jordan Lee is joining'])test(`participant prefix and punctuation clause cannot become public venue facts: ${human}`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const unsafe=human.includes(' at ')?'Jordan Lee at Strand Campus KCL':'Strand Campus KCL Jordan Lee';
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(unsafe),contextMode:'continue_event'});
+ await ask('owner',human,false,undefined,'venue-conversation');
+ const research=fixture.models.find(body=>body.tools?.some((item:{type:string})=>item.type==='web_search'));assert.ok(research);assert.match(String(research.input),/^Find the exact public venue and location address for these venue\/area keywords: strand campus KCL\n/);assert.doesNotMatch(String(research.input),/Jordan Lee/);
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ assert.equal(publicVenueQuery(unsafe,human,'Weekly sync'),'Strand Campus KCL');
+ assert.equal(publicVenueQuery('Strand Campus KCL',human,'Weekly sync'),'Strand Campus KCL');
+});
+
+test('pre-repair persisted word-bag queries are not treated as validated public spans',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.insert('old-unsafe-query','message',{conversationId:'venue-conversation',role:'assistant',actionIntent:{request:'Find location for Jordan Lee at Strand Campus KCL',status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:action.revision,query:'Jordan Lee at Strand Campus KCL',mode:'append',status:'pending',updatedAt:Date.now()}}},Date.now()-20000);
+ fixture.enqueue('reply_directly',{reply:'Not available'});
+ await ask('owner','Go on google and find it',false,undefined,'venue-conversation');
+ const research=fixture.models.find(body=>body.tools?.some((item:{type:string})=>item.type==='web_search'));assert.ok(research);assert.match(String(research.input),/^Find the exact public venue and location address for these venue\/area keywords: Strand Campus KCL\n/);assert.doesNotMatch(String(research.input),/Jordan Lee/);
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+});
+
+test('an ambiguous bare area answer never discloses a new person and retains the exact pending query',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const state={v:1,actionId:action.id,revision:action.revision,query:'Public office',mode:'append',status:'needs_branch',updatedAt:Date.now()};
+ fixture.insert('public-area','message',{conversationId:'venue-conversation',role:'assistant',actionIntent:{request:'Find Public office and append location',status:'needs_input',actionId:action.id,pendingLocationLookup:state}},Date.now()-20000);
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Jordan Lee'),contextMode:'continue_event'});
+ const answer=await ask('owner','Jordan Lee',false,undefined,'venue-conversation');
+ assert.equal(fixture.models.some(body=>body.tools?.some((item:{type:string})=>item.type==='web_search')),false);
+ assert.equal(answer.completion.status,'needs_input');assert.deepEqual(fixture.assistant()!.actionIntent.pendingLocationLookup,state);
+});
+
+for(const human of ['in London','London branch','in New York'])test(`explicit public area refinement works without classifying two-word names: ${human}`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const area=human==='in New York'?'New York':'London',venue={name:`Public office ${area}`,address:area,url:'https://public.example/office'};
+ fixture.insert('explicit-area','message',{conversationId:'venue-conversation',role:'assistant',actionIntent:{request:'Find Public office and append location',status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:action.revision,query:'Public office',mode:'append',status:'needs_branch',updatedAt:Date.now()}}},Date.now()-20000);
+ fixture.enqueue('reply_directly',{reply:'Not available'});fixture.webResults.push(venueWebResult(venue));fixture.selections.push({status:'found',...venue,question:null});
+ const answer=await ask('owner',human,false,undefined,'venue-conversation');
+ assert.equal(answer.completion.status,'approval_required');
+ const updated=await ownerActions().get('owner',action.id);
+ assert.equal(updated.payload.kind,'calendar');
+ if(updated.payload.kind==='calendar')assert.match(updated.payload.location||'',new RegExp(area));
+});
+
+test('expired or mismatched typed lookup state cannot fall back to an unfenced legacy anchor',()=>{
+ const state={v:1,actionId:'draft',revision:1,query:'Public campus',mode:'append',status:'pending',updatedAt:Date.now()};
+ for(const pending of [{...state,updatedAt:Date.now()-13*3600000},{...state,actionId:'other'}])assert.equal(locationLookupFromTurns([{role:'assistant',actionIntent:{request:'Find Public campus',actionId:'draft',status:'needs_input',pendingLocationLookup:pending}}],'Go on google and find it'),null);
+});
+
+test('a failed real routing attempt still uses the safe explicit lookup and records its unknown usage',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('router_http_error',{status:503});fixture.enqueue('router_http_error',{status:503});
+ const answer=await ask('owner','Find location for Strand Campus KCL and append it',false,undefined,'venue-conversation');
+ assert.equal(answer.completion.status,'approval_required');assert.equal(answer.actionIds[0],action.id);
+ const accounting=fixture.assistant()!.modelAccounting;
+ assert.equal(accounting.stages[0].stage,'intent_dispatch');assert.equal(accounting.stages[0].status,'failed');assert.equal(accounting.stages[0].usage,null);
+ assert.ok(accounting.stages.some((stage:{stage:string})=>stage.stage==='public_research'));
+});

@@ -13,7 +13,7 @@ import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseK
 export type BookingTurn={id?:string;role:string;availability?:unknown;booking?:unknown;createdAt?:number};
 export type BookingSlot={start:number;end:number;timeZone:string;calendarId:string;kind:AvailabilityKind;from:'offered'|'fixed'|'explicit';durationMinutes?:number};
 export type OptionalField='location'|'description';
-export type PendingBooking={pending:true;request:string;slot:BookingSlot|null;options:BookingSlot[];title:string|null;location:string|null;description:string|null;omitted:OptionalField[];missing:'title'|'time'|'choice';token?:string;availabilityMessageId:string|null;colorId?:string|null};
+export type PendingBooking={pending:true;request:string;slot:BookingSlot|null;options:BookingSlot[];title:string|null;location:string|null;description:string|null;omitted:OptionalField[];missing:'title'|'time'|'choice';token?:string;availabilityMessageId:string|null;colorId?:string|null;venueSearchQuery?:string|null};
 export type BookingDraft={kind:'draft';payload:CalendarAction;slot:BookingSlot;assumed:string[];availabilityMessageId:string|null;request:string;omitted:OptionalField[]};
 export type BookingClarification={kind:'clarify';question:string;pending:PendingBooking};
 export type BookingAck={kind:'ack';actionId:string;fields:OptionalField[]};
@@ -107,7 +107,7 @@ function readPending(value:unknown):PendingBooking|null{
  const omitted=Array.isArray(value.omitted)?value.omitted.filter((item):item is OptionalField=>item==='location'||item==='description'):[];
  const missing=value.missing==='title'||value.missing==='time'||value.missing==='choice'?value.missing:null;
  if(!missing)return null;
- return {pending:true,request:value.request,slot,options,title:text(value.title),location:text(value.location),description:text(value.description),omitted,missing,...(text(value.token)?{token:text(value.token)!}:{}),availabilityMessageId:text(value.availabilityMessageId),...(isCalendarEventColorId(value.colorId)?{colorId:value.colorId}:{})};
+ return {pending:true,request:value.request,slot,options,title:text(value.title),location:text(value.location),description:text(value.description),omitted,missing,...(text(value.token)?{token:text(value.token)!}:{}),availabilityMessageId:text(value.availabilityMessageId),...(isCalendarEventColorId(value.colorId)?{colorId:value.colorId}:{}),...(text(value.venueSearchQuery)?{venueSearchQuery:text(value.venueSearchQuery)!.slice(0,200)}:{})};
 }
 function readSlot(value:unknown):BookingSlot|null{
  if(!isRecord(value)||typeof value.start!=='number'||typeof value.end!=='number'||value.end<=value.start||!validTimeZone(value.timeZone)||typeof value.calendarId!=='string')return null;

@@ -76,6 +76,22 @@ function fixture(t: { after: (fn: () => void) => void }) {
 }
 
 const answer = (summary: string) => Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ summary, sections: [], sources: [], followUp: null }) }] }], usage: {} });
+
+test('terminal web receipts carry the persisted venue accounting under the existing privacy fences',async t=>{
+ const {insert}=fixture(t);insert('receipt-chat','conversation',{title:'Public venue lookup',preview:'',messageCount:0});
+ const venueResearch={query:'Public campus',usedWeb:true,accounting:{v:1,stages:[],usageStatus:'unavailable',costStatus:'unknown',costUsd:null,searchCount:null,limitation:'Provider usage and billing unavailable'}};
+ const outcome=await executeTurn({owner:'owner',conversationId:'receipt-chat',key:'venue-receipt',requestHash:'same',channel:'web'},async fence=>{
+  const saved=await conversationStore(db()).append('owner','receipt-chat','Find the public venue',savedReply,{venueResearch},[],undefined,fence);
+  assert.ok(saved);return {...saved,reply:savedReply};
+ });
+ assert.equal(outcome.kind,'completed');
+ const record=(await readTurn('owner','agent-run:owner:venue-receipt'))!;
+ const receipt=await turnReceipt('owner',record);
+ assert.deepEqual(receipt?.venueResearch,venueResearch);
+ assert.equal(await turnReceipt('other',record),null);
+ await conversationStore(db()).remove('owner','receipt-chat');
+ assert.equal(await turnReceipt('owner',record),null);
+});
 const runPath = ['agent', 'oron', 'run'];
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 function runRequest(conversationId: string, attemptId: string, message: string) {

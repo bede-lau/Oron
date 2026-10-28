@@ -11,6 +11,10 @@ const headersShim = `data:text/javascript,export const headers = async () => new
 const navigationShim = `data:text/javascript,export const redirect = (location) => { throw new Error('redirect:'+location); };`;
 
 export async function resolve(specifier, context, nextResolve) {
+  if (context.parentURL?.includes('/node_modules/') && /\.[cm]?js\.ts$/.test(specifier)) {
+    const original = specifier.slice(0, -3);
+    if (existsSync(new URL(original, context.parentURL))) return nextResolve(original, context);
+  }
   if (specifier === "cloudflare:workers") return { url: workersShim, shortCircuit: true };
   if (specifier === "next/headers") return { url: headersShim, shortCircuit: true };
   if (specifier === "next/navigation") return { url: navigationShim, shortCircuit: true };

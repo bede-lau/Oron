@@ -341,6 +341,7 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
       createdAt:assistant.createdAt,
       reply:normalizeAssistantReply(assistant.content),
       actionIds:stringArray(assistant.actionIds),
+      ...(assistant.venueResearch&&typeof assistant.venueResearch==='object'?{venueResearch:assistant.venueResearch as import('./venue-receipt').VenueResearchReceipt}:{}),
       conversation:conversation as Conversation,
       ...(Array.isArray(user.attachments)&&user.attachments.length?{attachments:user.attachments as ChatAttachment[]}:{}),
       ...(typeof user.content==='string'?{userContent:user.content}:{}),
