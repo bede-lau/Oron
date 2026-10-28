@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ask,ownerActions,venueFixture,bookingArgs,candidate,venueWebResult} from './calendar-venue-harness.ts';
+import {ask,ownerActions,venueFixture,bookingArgs,candidate,venueWebResult,seal} from './calendar-venue-harness.ts';
 const {canEditVenue,publicVenueQuery,safeVenueUrl,readLocationLookup,locationLookupRequested,locationLookupFromTurns}=await import('../lib/oron/calendar-venue.ts');
 const {eventFieldsFromArgs,emptyEventState,mergeEventState,readPendingEvent}=await import('../lib/oron/calendar-event-state.ts');
 async function confirmVenue(fixture:ReturnType<typeof venueFixture>,conversationId='venue-conversation',choice='yes'){
  fixture.enqueue('reply_directly',{reply:'Confirmed'});
  return ask('owner',choice,false,undefined,conversationId);
 }
+async function withGoogleProfile<T>(run:()=>Promise<T>,email='owner@example.test'):Promise<T>{
+ const original=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>new URL(String(input)).hostname==='gmail.googleapis.com'?Response.json({emailAddress:email}):original(input,init);
+ try{return await run();}
+ finally{globalThis.fetch=original;}
+}
+async function inspectVenueAction(actionId:string,revision:number){return withGoogleProfile(()=>ownerActions().inspect('owner',actionId,revision));}
 
 test('typed router venue keywords stay separate from unverified event location',()=>{
  const fields=eventFieldsFromArgs({...bookingArgs(),location:'Unverified guess'});
@@ -532,16 +539,81 @@ test('single venue is shown first and only applied after explicit yes',async con
  const found=await ask('owner','Find the location for Strand Campus KCL and append it',false,undefined,'venue-conversation');
  assert.equal(found.completion.status,'needs_input');assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
  assert.match(found.reply.summary,/Is that the right one/);assert.deepEqual(found.reply.sources.map(source=>source.url),[candidate.url]);
+ const inspected=await inspectVenueAction(action.id,action.revision);
+ assert.equal(inspected.revision,action.revision+1);assert.equal(inspected.status,'draft');assert.deepEqual(inspected.payload,action.payload);
  fixture.enqueue('reply_directly',{reply:'Got it'});
- const confirmed=await ask('owner','yes please',false,undefined,'venue-conversation');
+ const confirmed=await withGoogleProfile(()=>ask('owner','yes please',false,undefined,'venue-conversation'));
  assert.equal(confirmed.completion.status,'approval_required');
  const updated=await ownerActions().get('owner',action.id);
- assert.equal(updated.revision,action.revision+1);assert.equal(updated.status,'draft');
+ assert.equal(updated.revision,action.revision+2);assert.equal(updated.status,'draft');
  assert.deepEqual(updated.payload,{...action.payload,location:`${candidate.name}, ${candidate.address}`});
  if(updated.payload.kind==='calendar-update')assert.deepEqual(updated.payload.previous,action.payload.kind==='calendar-update'?action.payload.previous:undefined);
  fixture.enqueue('reply_directly',{reply:'Address confirmed'});
  await ask('owner','use that address',false,undefined,'venue-conversation');
- assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1);
+ assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+2);
+});
+
+test('lookup-time payload digest allows pre-edited draft inspection but preserves owner fields',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft('calendar');
+ const beforeLookup=await ownerActions().edit('owner',action.id,action.revision,{...action.payload,description:'Owner edit before venue lookup'});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Pier 39, San Francisco'),contextMode:'continue_event'});
+ const pier={name:'Pier 39',address:'The Embarcadero, San Francisco, CA',url:'https://pier39.com/directions'};
+ fixture.webResults.push(venueWebResult(pier));fixture.selections.push({status:'found',...pier,question:null});
+ const found=await ask('owner','Find the address for Pier 39, San Francisco and add it to location',false,undefined,'venue-conversation');
+ assert.equal(found.completion.status,'needs_input');assert.equal(found.actionIds[0],action.id);
+ assert.equal((await ownerActions().get('owner',action.id)).revision,beforeLookup.revision);
+ const pending=fixture.assistant()!.actionIntent.pendingLocationLookup;
+ assert.equal(pending.revision,beforeLookup.revision);assert.match(pending.payloadHash,/^[a-f0-9]{64}$/);
+ const inspected=await inspectVenueAction(action.id,beforeLookup.revision);
+ assert.equal(inspected.revision,beforeLookup.revision+1);assert.deepEqual(inspected.payload,beforeLookup.payload);
+ fixture.enqueue('reply_directly',{reply:'Confirmed'});
+ const confirmed=await withGoogleProfile(()=>ask('owner','Yes please',false,undefined,'venue-conversation'));
+ assert.equal(confirmed.completion.status,'approval_required');
+ const updated=await ownerActions().get('owner',action.id);
+ assert.equal(updated.revision,beforeLookup.revision+2);assert.equal(updated.status,'draft');
+ assert.equal(updated.payload.kind,'calendar');
+ if(updated.payload.kind==='calendar'){assert.equal(updated.payload.description,'Owner edit before venue lookup');assert.equal(updated.payload.location,`${pier.name}, ${pier.address}`);}
+});
+
+test('a Google account rotation after draft inspection blocks venue confirmation',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Pier 39, San Francisco'),title:'Synthetic account rotation test'});
+ const pier={name:'Pier 39',address:'The Embarcadero, San Francisco, CA',url:'https://pier39.com/directions'};
+ fixture.webResults.push(venueWebResult(pier));fixture.selections.push({status:'found',...pier,question:null});
+ const found=await ask('owner','Create a calendar event tomorrow at 10am called "Synthetic account rotation test" at Pier 39, San Francisco');
+ assert.equal(found.completion.status,'needs_input');const action=await ownerActions().get('owner',found.actionIds[0]);
+ assert.ok((action as typeof action&{lookupIdentity?:{field:string}}).lookupIdentity);
+ const inspected=await inspectVenueAction(action.id,action.revision);assert.equal(inspected.revision,action.revision+1);
+ const rotated=await seal('rotated-calendar-token','owner');
+ const settingsRow=fixture.sqlite.prepare("SELECT value FROM keys WHERE key='settings:owner'").get() as {value:string};
+ const settings=JSON.parse(settingsRow.value) as {googleAccessToken:string;googleConnectionId:string};
+ settings.googleAccessToken=rotated;settings.googleConnectionId='rotated-calendar-connection';
+ fixture.sqlite.prepare("UPDATE keys SET value=? WHERE key='settings:owner'").run(JSON.stringify(settings));
+ fixture.enqueue('reply_directly',{reply:'That draft changed'});
+ const confirmed=await withGoogleProfile(()=>ask('owner','Yes please',false,undefined,found.conversation.id),'rotated@example.test');
+ assert.equal(confirmed.completion.status,'needs_input');assert.match(confirmed.reply.summary,/draft changed/i);
+ const unchanged=await ownerActions().get('owner',action.id);
+ assert.equal(unchanged.revision,action.revision+1);assert.equal(unchanged.payload.kind,'calendar');
+ if(unchanged.payload.kind==='calendar')assert.equal(unchanged.payload.location,'');
+});
+
+test('editing and reverting a draft cannot pass the one-inspection revision fence',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft('calendar');
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Pier 39, San Francisco'),contextMode:'continue_event'});
+ const pier={name:'Pier 39',address:'The Embarcadero, San Francisco, CA',url:'https://pier39.com/directions'};
+ fixture.webResults.push(venueWebResult(pier));fixture.selections.push({status:'found',...pier,question:null});
+ const found=await ask('owner','Find the address for Pier 39, San Francisco and add it to location',false,undefined,'venue-conversation');
+ assert.equal(found.completion.status,'needs_input');
+ const edited=await ownerActions().edit('owner',action.id,action.revision,{...action.payload,location:'Temporary owner edit'});
+ const reverted=await ownerActions().edit('owner',action.id,edited.revision,action.payload);
+ const inspected=await inspectVenueAction(action.id,reverted.revision);
+ assert.equal(inspected.revision,action.revision+3);assert.deepEqual(inspected.payload,action.payload);
+ fixture.enqueue('reply_directly',{reply:'That draft changed'});
+ const confirmed=await withGoogleProfile(()=>ask('owner','Yes please',false,undefined,'venue-conversation'));
+ assert.equal(confirmed.completion.status,'needs_input');assert.match(confirmed.reply.summary,/draft changed/i);
+ const unchanged=await ownerActions().get('owner',action.id);
+ assert.equal(unchanged.revision,action.revision+3);assert.equal(unchanged.payload.kind,'calendar');
+ if(unchanged.payload.kind==='calendar')assert.equal(unchanged.payload.location,'');
 });
 
 test('bounded venue choices are displayed, bare yes and invalid choices do not edit, and a natural branch choice applies once',async context=>{
@@ -578,6 +650,33 @@ test('bounded venue choices are displayed, bare yes and invalid choices do not e
  assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1);
 });
 
+test('multi-branch selection survives automatic draft inspection and edits that same draft once',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft('calendar');
+ const options=[
+  {name:'Pier 39 East Entrance',address:'The Embarcadero, San Francisco, CA',url:'https://pier39.com/directions/east'},
+  {name:'Pier 39 West Entrance',address:'Beach Street, San Francisco, CA',url:'https://pier39.com/directions/west'},
+ ];
+ fixture.webResults.push(venueCandidatesResult(options));fixture.selections.push({status:'candidates',name:null,address:null,url:null,candidates:options,question:null});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Pier 39, San Francisco'),contextMode:'continue_event'});
+ const found=await ask('owner','Find the location for Pier 39, San Francisco and append it',false,undefined,'venue-conversation');
+ assert.equal(found.completion.status,'needs_input');assert.equal(found.actionIds[0],action.id);
+ assert.deepEqual(found.reply.sections[0].items,options.map((item,index)=>`${index+1}. ${item.name}, ${item.address}`));
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ const inspected=await inspectVenueAction(action.id,action.revision);
+ assert.equal(inspected.revision,action.revision+1);assert.equal(inspected.status,'draft');assert.deepEqual(inspected.payload,action.payload);
+ fixture.enqueue('reply_directly',{reply:'Using the second branch'});
+ const selected=await withGoogleProfile(()=>ask('owner','second one',false,undefined,'venue-conversation'));
+ assert.equal(selected.completion.status,'approval_required');assert.equal(selected.actionIds[0],action.id);
+ const updated=await ownerActions().get('owner',action.id);
+ assert.equal(updated.revision,action.revision+2);assert.equal(updated.status,'draft');assert.equal(updated.payload.kind,'calendar');
+ if(updated.payload.kind==='calendar'){
+  assert.equal(updated.payload.title,action.payload.kind==='calendar'?action.payload.title:'');
+  assert.equal(updated.payload.description,action.payload.kind==='calendar'?action.payload.description:'');
+  assert.equal(updated.payload.location,`${options[1].name}, ${options[1].address}`);
+ }
+ assert.equal(fixture.requests.some(request=>request.url.includes('googleapis.com')&&request.method!=='GET'),false);
+});
+
 test('stale candidate choices and unrelated private event details cannot change the draft',async context=>{
  const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
  const options=[
@@ -590,12 +689,14 @@ test('stale candidate choices and unrelated private event details cannot change 
  const research=fixture.models.find(body=>body.tools?.some((item:{type:string})=>item.type==='web_search'));
  assert.ok(research);assert.doesNotMatch(String(research.input),/Synthetic appointment|Keep exact notes|Jordan Lee|10am|2026-10-29/);
  await ownerActions().edit('owner',action.id,action.revision,{...action.payload,location:'Manual edit'});
+ const inspected=await inspectVenueAction(action.id,action.revision+1);
+ assert.equal(inspected.revision,action.revision+2);assert.equal(inspected.status,'draft');
  fixture.enqueue('reply_directly',{reply:'That draft changed'});
  const stale=await ask('owner','second one',false,undefined,'venue-conversation');
  assert.match(stale.reply.summary,/draft changed/i);
  const current=await ownerActions().get('owner',action.id);assert.equal(current.payload.kind,'calendar');
  if(current.payload.kind==='calendar')assert.equal(current.payload.location,'Manual edit');
- assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+1);
+ assert.equal((await ownerActions().get('owner',action.id)).revision,action.revision+2);
 });
 
 for(const choice of ['the one in Paris','at Rue de Rivoli, Paris'])test(`natural candidate clue selects only its matching city/address: ${choice}`,async context=>{
