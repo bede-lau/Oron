@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {ask,ownerActions,venueFixture,venueWebResult,bookingArgs,candidate} from './calendar-venue-harness.ts';
-const {resolveCalendarVenue,safeVenueUrl,publicVenueQuery}=await import('../lib/oron/calendar-venue.ts');
+const {resolveCalendarVenue,safeVenueUrl,publicVenueQuery,publicBookingVenueQuery}=await import('../lib/oron/calendar-venue.ts');
 const {verifyVenuePublicPages,venuePageFacts,VENUE_PAGE_LIMITS}=await import('../lib/oron/venue-public-page.ts');
 const {venueReceiptRows}=await import('../lib/oron/venue-receipt.ts');
 
@@ -246,6 +246,19 @@ test('general public named places and sparse venue names pass the explicit looku
  assert.equal(publicVenueQuery('strand campus KCL','Find Strand Campus KCL. Jordan Lee is joining','Synthetic appointment'),'Strand Campus KCL');
  assert.equal(publicVenueQuery('home','Find my home address','Private calendar title'),null);
  assert.equal(publicVenueQuery('my office','Find the location for my office','Private calendar title'),null);
+});
+
+test('numeric named venues may be searched while literal postal addresses stay out of public queries',()=>{
+ assert.equal(publicBookingVenueQuery('Add an event at Studio 54'),'Studio 54');
+ assert.equal(publicBookingVenueQuery('Add an event at Pier 39, San Francisco'),'Pier 39, San Francisco');
+ assert.equal(publicVenueQuery('Studio 54','Find the location for Studio 54','Private title'),'Studio 54');
+ assert.equal(publicVenueQuery('Pier 39, San Francisco','Find the location for Pier 39, San Francisco','Private title'),'Pier 39, San Francisco');
+ for(const address of ['42 Market Road, Bristol','12 Great Eastern Street, London EC2A 3NT','Strand Campus, Strand, London, WC2R 2LS','Baker Street, London']){
+  assert.equal(publicBookingVenueQuery(`Add an event at ${address}`),null,address);
+  assert.equal(publicVenueQuery(address,`Find the location for ${address}`,'Private title'),null,address);
+ }
+ assert.equal(publicBookingVenueQuery('Add an event at home'),null);
+ assert.equal(publicVenueQuery('my home','Find the location for my home','Private title'),null);
 });
 
 test('multiple candidates are returned only when each has a separate exact source citation',async context=>{

@@ -202,6 +202,82 @@ test('public query privacy rejects titles, dates, whole turns and hostile URLs w
  assert.equal(locationLookupRequested('What is the weather?',null,undefined),false);
 });
 
+for(const venue of [
+ {name:'Studio 54',address:'254 West 54th Street, New York, NY 10019',url:'https://studio54.com/visit'},
+ {name:'Pier 39',address:'The Embarcadero, San Francisco, CA',url:'https://pier39.com/directions'},
+])test(`router-omitted venue query searches numeric venue ${venue.name} but waits for confirmation`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:'Synthetic venue appointment'});
+ fixture.webResults.push(venueWebResult(venue));fixture.selections.push({status:'found',...venue,question:null});
+ const prompt=`Add a calendar event tomorrow at 10am called "Synthetic venue appointment" at ${venue.name}`;
+ const found=await ask('owner',prompt);
+ assert.equal(found.completion.status,'needs_input');assert.equal(found.actionIds.length,1);
+ const action=await ownerActions().get('owner',found.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');if(action.payload.kind==='calendar')assert.equal(action.payload.location,'');
+ const pending=fixture.assistant()!.actionIntent.pendingLocationLookup;
+ assert.equal(pending.mode,'confirm');assert.equal(pending.status,'pending');assert.equal(pending.candidate.name,venue.name);
+ assert.ok(fixture.models.some(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')));
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ const confirmed=await confirmVenue(fixture,found.conversation.id);
+ assert.equal(confirmed.completion.status,'approval_required');
+ const updated=await ownerActions().get('owner',action.id);
+ assert.equal(updated.payload.kind,'calendar');if(updated.payload.kind==='calendar')assert.equal(updated.payload.location,`${venue.name}, ${venue.address}`);
+ assert.equal(updated.revision,action.revision+1);assert.equal(updated.status,'draft');
+});
+
+for(const location of ['42 Market Road, Bristol','home'])test(`router-omitted venue query preserves literal private location ${location}`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:'Synthetic private venue appointment',location});
+ const ownerLocation=location==='42 Market Road, Bristol'?`location at "${location}"`:`at ${location}`;
+ const answer=await ask('owner',`Add a calendar event tomorrow at 10am called "Synthetic private venue appointment", ${ownerLocation}`);
+ assert.equal(answer.completion.status,'approval_required');assert.equal(answer.actionIds.length,1);
+ const action=await ownerActions().get('owner',answer.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');if(action.payload.kind==='calendar')assert.equal(action.payload.location,location);
+ assert.equal(fixture.models.some(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')),false);
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup,undefined);
+});
+
+test('unquoted numeric street address is preserved exactly and is never searched',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:'Synthetic private venue appointment',location:'42 Market Road, Bristol'});
+ const answer=await ask('owner','Add a calendar event tomorrow at 10am called "Synthetic private venue appointment", location at 42 Market Road, Bristol');
+ assert.equal(answer.completion.status,'approval_required');assert.equal(answer.actionIds.length,1);
+ const action=await ownerActions().get('owner',answer.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');if(action.payload.kind==='calendar')assert.equal(action.payload.location,'42 Market Road, Bristol');
+ assert.equal(fixture.models.some(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')),false);
+});
+
+test('a title-only Studio 54 mention cannot become the booking location',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:'Studio 54',location:'Studio 54'});
+ const answer=await ask('owner','Add a calendar event tomorrow at 10am called "Studio 54"');
+ assert.equal(answer.completion.status,'approval_required');assert.equal(answer.actionIds.length,1);
+ const action=await ownerActions().get('owner',answer.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');if(action.payload.kind==='calendar')assert.equal(action.payload.title,'Studio 54');
+ if(action.payload.kind==='calendar')assert.equal(action.payload.location,'');
+ assert.equal(fixture.models.some(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')),false);
+});
+
+test('an explicitly negated address cannot become the booking location',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:'Synthetic private venue appointment',location:'42 Market Road, Bristol'});
+ const answer=await ask('owner','Add a calendar event tomorrow at 10am called "Synthetic private venue appointment", but don’t use 42 Market Road, Bristol as the location');
+ assert.equal(answer.completion.status,'approval_required');assert.equal(answer.actionIds.length,1);
+ const action=await ownerActions().get('owner',answer.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');if(action.payload.kind==='calendar')assert.equal(action.payload.location,'');
+ assert.equal(fixture.models.some(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')),false);
+});
+
+for(const negative of ['not at 42 Market Road, Bristol','anywhere except 42 Market Road, Bristol'])test(`a location described as ${negative} cannot be restored from the router`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:'Synthetic private venue appointment',location:'42 Market Road, Bristol'});
+ const answer=await ask('owner',`Add a calendar event tomorrow at 10am called "Synthetic private venue appointment", but ${negative}`);
+ assert.equal(answer.completion.status,'approval_required');assert.equal(answer.actionIds.length,1);
+ const action=await ownerActions().get('owner',answer.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');if(action.payload.kind==='calendar')assert.equal(action.payload.location,'');
+ assert.equal(fixture.models.some(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')),false);
+});
+
 test('legacy description and Google detours recover only the exact saved draft, never across a new booking or unrelated topic',()=>{
  const history=[{id:'synthetic-draft-turn',role:'assistant',actionIntent:{request:'Add an event at a public campus',status:'drafted',actionId:'synthetic-exact-draft'}},{role:'user',content:'Description have the location at the public campus'},{role:'assistant',content:{summary:'Open the draft'}},{role:'user',content:'No I meant find the location and add it to location'},{role:'assistant',content:{summary:'I need a source'}}];
  assert.equal(locationLookupFromTurns(history,'Go on google and find it')?.actionId,'synthetic-exact-draft');
@@ -217,7 +293,7 @@ test('public queries authorize only a public venue span, not participants or pri
   ['Find Acme office for project Nightjar','Acme office Nightjar'],
  ])assert.equal(publicVenueQuery(unsafe,human,'Weekly sync'),human.startsWith('Find Acme')?'Acme office':human.includes('KCL campus')?'KCL campus':'Strand Campus KCL');
  assert.equal(publicVenueQuery('Strand Campus KCL','Find Strand Campus KCL for Jordan Lee','Weekly sync','','Discuss Strand Campus'),'Strand Campus KCL');
- assert.equal(publicVenueQuery('Acme office London SW1A 1AA','Find the location for Acme office London SW1A 1AA with Jordan','Weekly sync'),'Acme office London SW1A 1AA');
+ assert.equal(publicVenueQuery('Acme office London SW1A 1AA','Find the location for Acme office London SW1A 1AA with Jordan','Weekly sync'),null);
 });
 
 for(const tool of ['reply_directly','answer_with_context','prepare_calendar_booking'])test(`explicit lookup survives ${tool} with no venue slot`,async context=>{

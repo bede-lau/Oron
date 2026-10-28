@@ -721,6 +721,19 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(bookingPlan.kind==='clarify')bookingPlan={...bookingPlan,pending:{...bookingPlan.pending,title:title||bookingPlan.pending.title,location:location||bookingPlan.pending.location,description:description||bookingPlan.pending.description,request:requestText}};
   else if(bookingPlan.kind==='draft')bookingPlan={...bookingPlan,request:requestText,payload:{...bookingPlan.payload,title:title||bookingPlan.payload.title,location:location||bookingPlan.payload.location,description:description||bookingPlan.payload.description}};
  }
+ if(freshCalendarTask&&bookingPlan?.kind==='draft'&&dispatch?.tool==='prepare_calendar_booking'&&!eventChainState?.venueSearchQuery&&!routedVenueQuery&&!retainedVenueQuery){
+  const routedLocation=typeof dispatch.arguments.location==='string'?dispatch.arguments.location.trim():'';
+  const quotedLocation=/\b(?:location|address|venue)\s*(?::|=|is|at)\s*["“]([^"”\n]+)["”]/i.exec(message)?.[1]||'';
+  const ownerLocationSpan=publicVenueSpan(message)||quotedLocation;
+  const negatesLocation=/\b(?:don['’]?t|do\s+not|never)\s+(?:use|put|set|choose|add|include|enter)\b[^.!?;\n]{0,140}\b(?:location|address|venue)\b/i.test(message);
+  const spanOffset=ownerLocationSpan?message.toLocaleLowerCase().lastIndexOf(ownerLocationSpan.toLocaleLowerCase()):-1;
+  const spanPrefix=spanOffset>=0?message.slice(Math.max(0,spanOffset-100),spanOffset):'';
+  const negatedPreceder=/\b(?:not(?:\s+at)?|except(?:\s+at)?|other\s+than(?:\s+at)?|without(?:\s+using)?|anywhere\s+except(?:\s+at)?)\s*$/i.test(spanPrefix);
+  const ownerWords=ownerLocationSpan.normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
+  const locationWords=routedLocation.normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
+  const ownerSupported=!negatesLocation&&!negatedPreceder&&locationWords.length>0&&ownerWords.some((_,index)=>locationWords.every((word,offset)=>ownerWords[index+offset]===word));
+  if(ownerSupported)bookingPlan={...bookingPlan,payload:{...bookingPlan.payload,location:routedLocation}};
+ }
  const actionModel=runtime().OPENAI_MODEL_FAST||'gpt-6-luna';
  const pureAcknowledgement=/^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|good morning|good evening)[.!\s]*$/i.test(requestText.trim());
  const knownReadOnly=deterministicRead||(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):!continuation&&!requestsSupportedAction(requestText)&&(pureAcknowledgement||directSourceRequest(requestText)!==null||availabilityParse!==null||calendarAgendaParse!==null));

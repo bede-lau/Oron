@@ -83,6 +83,7 @@ const MAX_CALENDARS=6;
 const MAX_OFFERED=3;
 const WEEKDAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
 const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
+const MONTH_TOKEN='(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 export const KIND_DEFAULTS:Record<AvailabilityKind,{dayStart:string;dayEnd:string;durationMinutes:number;window:string}>={
   dinner:{dayStart:'18:00',dayEnd:'22:00',durationMinutes:90,window:'6–10 pm'},
   lunch:{dayStart:'12:00',dayEnd:'14:00',durationMinutes:60,window:'12–2 pm'},
@@ -94,7 +95,7 @@ export const KIND_DEFAULTS:Record<AvailabilityKind,{dayStart:string;dayEnd:strin
 
 const FREE_TIME=/\b(?:free(?:\s+(?:time|slot|slots|evening|evenings|night|nights|day|days|window|windows|spot|spots|gap|gaps|afternoon|morning|hour|hours))?|availability|available|open\s+(?:slot|slots|time|evening|evenings|window)|gaps?|slots?|when\s+(?:am|could|can|would|should|do|will)\s+i|do\s+i\s+have\s+(?:any\s+)?(?:time|room|space)|have\s+(?:any\s+)?time|fit\s+(?:in\s+)?an?\b|squeeze\s+in|room\s+(?:in\s+my\s+(?:week|day|diary|schedule|calendar)|for)|spare\s+time|a\s+time\s+(?:for|to|when)|good\s+time\s+(?:for|to))\b/i;
 const CALENDAR_CONTEXT=/\b(?:calendar|diary|schedule|agenda|dinner|lunch|breakfast|brunch|coffee|drinks?|meeting|call|catch[- ]?up|appointment|session|workout|gym|date\s+night)\b/i;
-const SCOPE_WORD=/\b(?:today|tonight|this\s+(?:evening|afternoon|morning|week|weekend)|tomorrow|next\s+(?:week|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|weekend|(?:in\s+the\s+)?next\s+\d{1,2}\s+days|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}(?:st|nd|rd|th)?|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\b/i;
+const SCOPE_WORD=new RegExp(`\\b(?:today|tonight|this\\s+(?:evening|afternoon|morning|week|weekend)|tomorrow|next\\s+(?:week|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|weekend|(?:in\\s+the\\s+)?next\\s+\\d{1,2}\\s+days|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_TOKEN}|${MONTH_TOKEN}\\s+\\d{1,2}(?:st|nd|rd|th)?|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?)\\b`,'i');
 /** A write, invitation or someone else's diary is never answered here. */
 const NOT_READ_ONLY=/\b(?:book|create|add|put|set\s+up|send|invite|email|cancel|move|reschedule|delete|remind|block\s+(?:out|off)|hold\s+the|schedule\s+(?:a|an|the|it|this|that|me|my|our|dinner|lunch|meeting|call|event|time))\b|\b(?:we|us|our|everyone|the\s+team|he|she|they|his|her|their|both)\b|\b(?:is|are|when(?:'s|\s+is|\s+are))\s+(?:he|she|they|[A-Z][\p{L}'-]+)\s+(?:free|available)\b/iu;
 const FOLLOW_UP=/^(?:(?:and|or|ok|okay|hmm|what|how)\s+)?(?:(?:what|how)\s+about|and|or|instead|try|check|maybe|also|anything|any(?:thing)?\s+(?:earlier|later|else|shorter|longer|on|for|next|this)|same\s+for|how\s+about|earlier|later|shorter|longer|only|just)\b/i;
@@ -120,7 +121,7 @@ export function parseScope(text:string,today:string):ScopeParse{
   const lower=text.toLowerCase();
   const iso=/\b(\d{4}-\d{2}-\d{2})\b/.exec(lower);
   if(iso)return validDate(iso[1])?{label:'on '+shortDate(iso[1]),startDate:iso[1],endDate:iso[1]}:{invalid:iso[1]};
-  const dayMonth=/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+(\d{4}))?\b/.exec(lower)||(()=>{const m=/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/.exec(lower);return m?[m[0],m[2],m[1],m[3]] as unknown as RegExpExecArray:null;})();
+  const dayMonth=new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_TOKEN})(?:\\s+(\\d{4}))?\\b`).exec(lower)||(()=>{const m=new RegExp(`\\b(${MONTH_TOKEN})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`).exec(lower);return m?[m[0],m[2],m[1],m[3]] as unknown as RegExpExecArray:null;})();
   if(dayMonth){
     const day=Number(dayMonth[1]),month=MONTHS.findIndex(name=>name.startsWith(dayMonth[2].slice(0,3)));
     const year=dayMonth[3]?Number(dayMonth[3]):Number(today.slice(0,4));

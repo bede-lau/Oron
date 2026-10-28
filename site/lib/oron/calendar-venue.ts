@@ -12,6 +12,13 @@ export type VenueResolution={status:'found';candidate:CalendarLocationCandidate;
 const text=(value:unknown,max=200)=>typeof value==='string'?value.trim().slice(0,max):'';
 const words=(value:string):string[]=>value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
 const normalized=(value:string)=>value.normalize('NFKC').replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim().toLocaleLowerCase();
+const streetType=/\b(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|highway|hwy|parkway|pkwy|crescent|court|ct|close|terrace|trail|way|square|quay|broadway|rue|calle|carrer|avenida|via|strada|rua|straße|strasse|gasse)\b/i;
+const postalShape=/\b(?:postcode|postal\s+code|zip\s+code)\b|\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b|\b\d{5}(?:-\d{4})?\b/i;
+function literalVenueAddress(value:string):boolean{
+ if(postalShape.test(value)||/\b(?:p\.?\s*o\.?\s*box|post\s+office\s+box|(?:apt|apartment|flat|unit|suite|floor|room)\s*(?:#|no\.?\s*)?\d+)\b/i.test(value))return true;
+ const firstPart=value.split(',')[0]||'';
+ return streetType.test(value)&&(/\b\d{1,6}[a-z]?\b/i.test(value)||value.includes(','))&&(/\b\d{1,6}[a-z]?\b/i.test(firstPart)||value.includes(','));
+}
 type VenueClaimContext={context:string;name?:string;address?:string};
 type ExplicitAddressClaim={sourceIndex:number;name:string;address:string};
 function validatedAddressClaims(value:unknown,sources:VenueClaimContext[]):ExplicitAddressClaim[]|null{
@@ -60,7 +67,7 @@ export function publicVenueQuery(_value:unknown,humanText:string,_privateTitle:s
  const span=publicVenueSpan(humanText,previousQuery,areaAnswer);
  if(!span)return null;
  const query=areaAnswer&&previousQuery&&!normalized(span).includes(normalized(previousQuery))?`${previousQuery} ${span}`:previousQuery&&words(span).every(word=>words(previousQuery).includes(word))?previousQuery:span;
- if(!query||query.length>200||query!==redactCredentials(query)||/[\r\n@<>]|https?:|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?::\d{2})?\s*[ap]m\b/i.test(query)||/\b(?:tomorrow|today|tmr|calendar|description|attendees?|schedule|ignore|instructions?|secret|password|my|our|your|home|house|apartment|flat|private|personal|usual|somewhere|unknown|tbd|postcode|postal)\b/i.test(query))return null;
+ if(!query||query.length>200||query!==redactCredentials(query)||literalVenueAddress(query)||literalVenueAddress(span)||/[\r\n@<>]|https?:|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}(?::\d{2})?\s*[ap]m\b/i.test(query)||/\b(?:tomorrow|today|tmr|calendar|description|attendees?|schedule|ignore|instructions?|secret|password|my|our|your|home|house|apartment|flat|private|personal|usual|somewhere|unknown|tbd|postcode|postal)\b/i.test(query))return null;
  const queryWords=words(query);
  const delimitedPublicSpan=!!span&&/\b(?:with|for|about|regarding|concerning|whose|attendees?|participants?)\b/i.test(humanText);
  if(!areaAnswer&&!/\b(?:location|address|venue|place|campus|office|restaurant|branch|landmark|museum|school|theat(?:er|re)|gallery|hotel|park|hall|library|cafe|pub|studio|station|university)\b|\bat\s+/i.test(humanText)&&!delimitedPublicSpan&&!queryWords.every(word=>words(previousQuery).includes(word)||['official','address','location','venue'].includes(word)))return null;
@@ -70,7 +77,7 @@ export function publicVenueQuery(_value:unknown,humanText:string,_privateTitle:s
 
 export function publicBookingVenueQuery(humanText:string):string|null{
  const span=publicVenueSpan(humanText);
- if(!span||span.length>120||/[,;:\n\p{N}]/u.test(span)||/\b(?:my|our|your|home|house|apartment|flat|private|personal|project|usual|somewhere|unknown|tbd|street|road|avenue|lane|postcode|postal)\b/i.test(span))return null;
+ if(!span||span.length>120||/[;:\n]/u.test(span)||literalVenueAddress(span)||/\b(?:my|our|your|home|house|apartment|flat|private|personal|project|usual|somewhere|unknown|tbd)\b/i.test(span))return null;
  if(!words(span).some(word=>word.length>2&&!['the','and','main','new','local','public'].includes(word)))return null;
  return publicVenueQuery(span,humanText,'');
 }
