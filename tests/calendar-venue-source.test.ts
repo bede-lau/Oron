@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {ask,ownerActions,venueFixture,venueWebResult,bookingArgs,candidate} from './calendar-venue-harness.ts';
-const {resolveCalendarVenue,safeVenueUrl,publicVenueQuery,publicVenueSpan,publicBookingVenueQuery}=await import('../lib/oron/calendar-venue.ts');
+const {resolveCalendarVenue,safeVenueUrl,publicVenueQuery,publicVenueSpan,publicBookingVenueQuery,locationLookupFromTurns}=await import('../lib/oron/calendar-venue.ts');
 const {verifyVenuePublicPages,venuePageFacts,VENUE_PAGE_LIMITS}=await import('../lib/oron/venue-public-page.ts');
 const {venueReceiptRows}=await import('../lib/oron/venue-receipt.ts');
 
@@ -248,26 +248,81 @@ test('general public named places and sparse venue names pass the explicit looku
  assert.equal(publicVenueQuery('my office','Find the location for my office','Private calendar title'),null);
 });
 
-test('bare city and area answers are accepted only during an active venue clarification',()=>{
+test('single-word and exact public-area answers are accepted only during an active venue clarification',()=>{
  const previous='Strand Campus KCL';
- for(const area of ['London','Manchester','Greater Manchester','New York','St. Louis','Soho, London']){
+ for(const area of ['London','Manchester','New York']){
   assert.equal(publicVenueSpan(area),null,`${area} must not become a standalone lookup`);
   assert.equal(publicVenueSpan(area,previous,true),area,`${area} should be accepted as a short clarification`);
   assert.equal(publicVenueQuery(area,area,'Private calendar title',previous,'Private event notes',true),`${previous} ${area}`);
  }
+ for(const area of ['Greater Manchester','St. Louis','Soho, London']){
+  assert.equal(publicVenueSpan(area,previous,true),null,`${area} lacks exact local public-place evidence`);
+  assert.equal(publicVenueQuery(area,area,'Private calendar title',previous,'Private event notes',true),null);
+ }
  assert.equal(publicVenueQuery('in London','in London','Private calendar title',previous,'Private event notes',true),`${previous} London`);
+ assert.equal(publicVenueQuery('in London Strand','in London Strand','Private calendar title',previous,'Private event notes',true),`${previous} London Strand`);
  assert.equal(publicVenueQuery('Manchester branch','Manchester branch','Private calendar title',previous,'Private event notes',true),`${previous} Manchester branch`);
 });
 
 test('ambiguous bare multiword names require an explicit location cue without a city allowlist',()=>{
  const previous='Acme office';
- for(const area of ['Hong Kong','Kuala Lumpur','Jordan Lee']){
+ for(const area of ['Jordan Lee']){
   assert.equal(publicVenueSpan(area,previous,true),null,`${area} must remain ambiguous without a location cue`);
   assert.equal(publicVenueQuery(area,area,'Private calendar title',previous,'Private event notes',true),null,`${area} must not enter a public query`);
  }
  for(const area of ['Hong Kong','Kuala Lumpur']){
+  assert.equal(publicVenueSpan(area,previous,true),area,`${area} has local public-place evidence`);
+  assert.equal(publicVenueQuery(area,area,'Private calendar title',previous,'Private event notes',true),`${previous} ${area}`);
+ }
+ for(const area of ['Hong Kong','Kuala Lumpur']){
   assert.equal(publicVenueQuery(`in ${area}`,`in ${area}`,'Private calendar title',previous,'Private event notes',true),`${previous} ${area}`);
  }
+});
+
+test('ambiguous city evidence fails closed when the runtime has no timezone identifiers',()=>{
+ const descriptor=Object.getOwnPropertyDescriptor(Intl,'supportedValuesOf');
+ try{
+  Object.defineProperty(Intl,'supportedValuesOf',{configurable:true,value:undefined});
+  assert.equal(publicVenueSpan('Hong Kong','Acme office',true),null);
+  assert.equal(publicVenueQuery('Hong Kong','Hong Kong','Private calendar title','Acme office','',true),null);
+ }finally{if(descriptor)Object.defineProperty(Intl,'supportedValuesOf',descriptor);}
+});
+
+test('area labels and branch suffixes cannot turn person names into public places',()=>{
+ const previous='Acme office';
+ for(const reply of ['in Jordan Lee','Jordan Lee branch','New Jordan Lee','in New Jordan Lee','Jordan, Lee','near Jordan Lee campus']){
+  assert.equal(publicVenueSpan(reply,previous,true),null,reply);
+  assert.equal(publicVenueQuery(reply,reply,'Private calendar title',previous,'Private event notes',true),null,reply);
+ }
+ for(const reply of ['in London Strand']){
+  assert.equal(publicVenueSpan(reply,previous,true),reply.replace(/^in\s+/i,''),reply);
+  assert.equal(publicVenueQuery(reply,reply,'Private calendar title',previous,'Private event notes',true),`${previous} ${reply.replace(/^in\s+/i,'')}`,reply);
+ }
+ for(const reply of ['Greater Manchester','Greater Manchester branch','St. Louis','Soho, London']){
+  assert.equal(publicVenueSpan(reply,previous,true),null,reply);
+  assert.equal(publicVenueQuery(reply,reply,'Private calendar title',previous,'Private event notes',true),null,reply);
+ }
+});
+
+test('private title and notes collisions use case-insensitive Unicode word boundaries across punctuation',()=>{
+ assert.equal(publicVenueQuery('Kuala Lumpur','Kuala Lumpur','PRIVATE, KUALA LUMPUR review','Acme office','',true),null);
+ assert.equal(publicVenueQuery('Hong Kong','Hong Kong','Private title','Acme office','notes: HONG KONG, confidential',true),null);
+ assert.equal(publicVenueQuery('Hong Kong','Hong Kong','Private title','Hong Kong','',true,'Hong Kong, then Hong Kong confidential'),null,'only the first validated occurrence in the original request may be masked');
+});
+
+test('saved request privacy survives clipped history and masks only the validated booking venue',()=>{
+ const state={v:1 as const,actionId:'saved-request-action',revision:2,query:'Hong Kong',validatedPublicQuery:true,mode:'append' as const,status:'needs_area' as const,updatedAt:Date.now()};
+ const makeTurns=(request:string,query:string)=>{
+  const turns:Array<Record<string,unknown>>=[{role:'user',content:'Add a calendar event at '+request}];
+  for(let index=0;index<26;index++)turns.push({role:index%2?'assistant':'user',content:`unrelated bounded-history turn ${index}`});
+  turns.push({role:'assistant',content:'Which area?',actionIntent:{actionId:state.actionId,status:'needs_input',request:`Add a calendar event at ${request}`,pendingLocationLookup:{...state,query}}});
+  return locationLookupFromTurns(turns as never[],'in Paris Park');
+ };
+ const clippedPrivate=makeTurns('Paris Park','Hong Kong');
+ assert.ok(clippedPrivate?.privateContext.includes('Paris Park'),'private clue from saved original request is retained after the first user turn is clipped');
+ const legitimate=makeTurns('Strand Campus KCL','Strand Campus KCL Hong Kong');
+ assert.ok(legitimate?.privateContext.includes('Add a calendar event'),'the saved request remains represented');
+ assert.doesNotMatch(legitimate?.privateContext||'',/Strand Campus KCL/i,'only the explicit booking venue span covered by the validated public query is masked');
 });
 
 test('negative, generic, person-like and unrelated short replies do not become venue area queries',()=>{
