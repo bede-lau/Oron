@@ -92,10 +92,15 @@ export function publicBookingVenueQuery(humanText:string):string|null{
  return publicVenueQuery(span,humanText,'');
 }
 
+export function confirmsVenueCandidate(message:string){
+ const value=message.trim().normalize('NFKC').replace(/[’‘]/g,"'").replace(/[.!,\s]+$/g,'');
+ return /^(?:(?:yes|yep|yeah|yup|ok|okay|correct|right|(?:yes|yep|yeah|yup|ok|okay) please|(?:that's|that is) (?:the )?(?:right|correct)(?: (?:venue|location|one))?|(?:that's|that is) the one|use (?:it|that|that address))(?:[, ]+(?:that's|that is) (?:(?:the )?(?:right|correct)(?: (?:venue|location|one))?|the one))?)$/i.test(value);
+}
+
 export function locationLookupRequested(message:string,pending:PendingLocationLookup|null,venueQuery:unknown){
  if(/\b(?:new|another|separate)\s+(?:event|meeting|booking|draft)\b/i.test(message)||/\b(?:cancel|what(?:'s| is) the status|did you|is it done|was it booked)\b/i.test(message))return false;
  if(text(venueQuery))return true;
- if(pending?.candidate&&pending.mode==='confirm'&&/^(?:yes|yep|yeah|correct|use (?:it|that))[.!\s]*$/i.test(message))return true;
+ if(pending?.candidate&&pending.mode==='confirm'&&confirmsVenueCandidate(message))return true;
  if(pending&&['unavailable','no_match'].includes(pending.status)&&/^(?:please\s+)?(?:retry|try again|yes)[.!\s]*$/i.test(message))return true;
  if(/\b(?:find|look\s*up|search|google|verify)\b/i.test(message)&&(/\b(?:location|address|venue|campus|office|restaurant|branch|landmark)\b/i.test(message)||!!pending&&/\b(?:google|online|web|internet)\b/i.test(message)))return true;
  if(pending&&pending.status!=='resolved'&&/\b(?:description|location)\b/i.test(message))return true;
