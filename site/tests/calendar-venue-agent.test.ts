@@ -664,11 +664,19 @@ test('multi-branch selection survives automatic draft inspection and edits that 
  assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
  const inspected=await inspectVenueAction(action.id,action.revision);
  assert.equal(inspected.revision,action.revision+1);assert.equal(inspected.status,'draft');assert.deepEqual(inspected.payload,action.payload);
+ fixture.enqueue('reply_directly',{reply:'Using the first branch'});
+ const first=await withGoogleProfile(()=>ask('owner','first one',false,undefined,'venue-conversation'));
+ assert.equal(first.completion.status,'approval_required');assert.equal(first.actionIds[0],action.id);
+ const afterFirst=await ownerActions().get('owner',action.id);
+ assert.equal(afterFirst.revision,action.revision+2);assert.equal(afterFirst.status,'draft');assert.equal(afterFirst.payload.kind,'calendar');
+ if(afterFirst.payload.kind==='calendar')assert.equal(afterFirst.payload.location,`${options[0].name}, ${options[0].address}`);
+ const inspectedAgain=await inspectVenueAction(action.id,afterFirst.revision);
+ assert.equal(inspectedAgain.revision,afterFirst.revision+1);assert.deepEqual(inspectedAgain.payload,afterFirst.payload);
  fixture.enqueue('reply_directly',{reply:'Using the second branch'});
- const selected=await withGoogleProfile(()=>ask('owner','second one',false,undefined,'venue-conversation'));
- assert.equal(selected.completion.status,'approval_required');assert.equal(selected.actionIds[0],action.id);
+ const second=await withGoogleProfile(()=>ask('owner','second one',false,undefined,'venue-conversation'));
+ assert.equal(second.completion.status,'approval_required');assert.equal(second.actionIds[0],action.id);
  const updated=await ownerActions().get('owner',action.id);
- assert.equal(updated.revision,action.revision+2);assert.equal(updated.status,'draft');assert.equal(updated.payload.kind,'calendar');
+ assert.equal(updated.revision,action.revision+4);assert.equal(updated.status,'draft');assert.equal(updated.payload.kind,'calendar');
  if(updated.payload.kind==='calendar'){
   assert.equal(updated.payload.title,action.payload.kind==='calendar'?action.payload.title:'');
   assert.equal(updated.payload.description,action.payload.kind==='calendar'?action.payload.description:'');

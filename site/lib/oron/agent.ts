@@ -502,9 +502,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    state={...state,candidates:previousCandidates};
    summary=confirmed?'Which one do you mean? Reply with its number or name.':'Which one is right? Reply with its number or name.';
   }
+  else if(chosen){state={...state,candidate:chosen,candidates:previousCandidates};}
   else if(previous?.candidate&&!singleConfirmed){state={...state,candidate:previous.candidate};summary=`I found ${previous.candidate.name} at ${previous.candidate.address}. Is that the right one?`;}
   else if(singleConfirmed){state={...state,candidate:previous!.candidate};}
-  else if(chosen){state={...state,candidate:chosen,candidates:previousCandidates};}
   else if(!query){state=areaAnswer?{...previous!}:{...state,status:'needs_area'};summary=areaAnswer?'Which public city or branch should I check? Say “in [city]” or “[name] branch”':'What public venue name and city should I look up?';}
   else{
    usedWeb=true;
@@ -523,7 +523,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(canEdit&&!summary&&candidate){
    const location=`${candidate.name}, ${candidate.address}`;
    if((action.payload.kind==='calendar'||action.payload.kind==='calendar-update')&&action.payload.location!==location)current=await ownerActions().edit(owner,action.id,state.revision,{...action.payload,location},'draft',options.turn);
-   state={...state,revision:current.revision,status:'resolved',candidate};
+   state={...state,revision:current.revision,payloadHash:await actionHash(normalizeAction(current.payload)),status:'resolved',candidate};
    summary='Added the verified address to the same draft. Review it, then Approve & run when you’re ready';
   }
   const ready=state.status==='resolved';
