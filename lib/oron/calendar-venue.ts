@@ -7,7 +7,7 @@ export {safeVenueUrl} from './venue-url';
 import type {ActionRecord,CalendarLocationCandidate} from './action-types';
 import {isActionCancellation,isFreshCalendarScheduleRequest,isPausedReadDetour} from './action-continuation';
 
-export type PendingLocationLookup={v:1;actionId:string;revision:number;query:string;validatedPublicQuery?:true;mode:'append'|'confirm';explicitConfirmation?:boolean;status:'pending'|'needs_area'|'needs_branch'|'no_match'|'unavailable'|'resolved';candidate?:CalendarLocationCandidate;updatedAt:number};
+export type PendingLocationLookup={v:1;actionId:string;revision:number;query:string;validatedPublicQuery?:true;payloadHash?:string;mode:'append'|'confirm';explicitConfirmation?:boolean;status:'pending'|'needs_area'|'needs_branch'|'no_match'|'unavailable'|'resolved';candidate?:CalendarLocationCandidate;updatedAt:number};
 export type VenueResolution={status:'found';candidate:CalendarLocationCandidate;evidence:WebResearch}|{status:'candidates';candidates:CalendarLocationCandidate[];evidence:WebResearch}|{status:'needs_area'|'needs_branch'|'no_match'|'unavailable';question:string;evidence?:WebResearch};
 const text=(value:unknown,max=200)=>typeof value==='string'?value.trim().slice(0,max):'';
 const words=(value:string):string[]=>value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
@@ -40,7 +40,7 @@ export function readLocationLookup(value:unknown):PendingLocationLookup|null{
  if(!value||typeof value!=='object')return null;
  const state=value as PendingLocationLookup;
  if(state.v!==1||!text(state.actionId)||!Number.isSafeInteger(state.revision)||state.revision<1||typeof state.query!=='string'||state.query.length>200||!['append','confirm'].includes(state.mode)||!statuses.has(state.status)||!Number.isFinite(state.updatedAt)||Date.now()-state.updatedAt>12*3_600_000)return null;
- return {...state,query:text(state.query),candidate:state.candidate&&safeVenueUrl(state.candidate.url)?state.candidate:undefined};
+ return {...state,query:text(state.query),payloadHash:typeof state.payloadHash==='string'&&/^[a-f\d]{64}$/i.test(state.payloadHash)?state.payloadHash.toLowerCase():undefined,candidate:state.candidate&&safeVenueUrl(state.candidate.url)?state.candidate:undefined};
 }
 
 export function publicVenueSpan(humanText:string,previousQuery='',areaAnswer=false):string|null{

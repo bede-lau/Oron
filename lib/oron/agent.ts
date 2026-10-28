@@ -450,15 +450,29 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const venueAnchor=initialVenueAnchor;
  const routedVenueQuery=dispatch?.tool==='prepare_calendar_booking'?dispatch.arguments.venueSearchQuery:undefined;
  const answerVenueLookup=async(action:ActionRecord,rawQuery:unknown,request:string,previous:PendingLocationLookup|null=null,anchorId?:string,newDraft=false,inheritedQuery='')=>{
-  const canEdit=canEditVenue(action,conversation.id,previous);
+  type VenueCandidate=NonNullable<PendingLocationLookup['candidate']>;
+  type CandidateLookup=PendingLocationLookup&{candidates?:VenueCandidate[]};
+  let previousLookup=previous as CandidateLookup|null;
+  let canEdit=canEditVenue(action,conversation.id,previous);
+  if(!canEdit&&previousLookup&&previousLookup.actionId===action.id&&previousLookup.revision+1===action.revision&&action.conversationId===conversation.id&&action.status==='draft'&&previousLookup.payloadHash){
+   const payloadHash=await actionHash(normalizeAction(action.payload));
+   const inspected=action as ActionRecord&{targetPayloadHash?:string;targetConnectionHash?:string;targetInspectedAt?:number};
+   if(payloadHash===previousLookup.payloadHash&&inspected.targetPayloadHash===payloadHash&&!!inspected.targetConnectionHash&&Number.isFinite(inspected.targetInspectedAt)){
+    try{
+     const refreshed=await ownerActions().inspect(owner,action.id,action.revision);
+     const refreshedHash=await actionHash(normalizeAction(refreshed.payload));
+     const refreshedMetadata=refreshed as ActionRecord&{targetPayloadHash?:string;targetConnectionHash?:string;targetInspectedAt?:number};
+     if(refreshed.id===action.id&&refreshed.conversationId===conversation.id&&refreshed.status==='draft'&&refreshed.revision===action.revision&&refreshedHash===previousLookup.payloadHash&&refreshedMetadata.targetPayloadHash===refreshedHash&&!!refreshedMetadata.targetConnectionHash&&Number.isFinite(refreshedMetadata.targetInspectedAt)){
+      previous={...previousLookup,revision:refreshed.revision};previousLookup=previous as CandidateLookup;canEdit=canEditVenue(refreshed,conversation.id,previous);
+     }
+    }catch{/* A changed connection, target or draft remains fenced off. */}
+   }
+  }
   const privateTitle=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.title:'';
   const existingLocation=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.location:'';
   const areaAnswer=!!previous&&['needs_area','needs_branch'].includes(previous.status);
   const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
   const query=publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,action.payload.kind==='calendar'?action.payload.description:'',areaAnswer);
-  type VenueCandidate=NonNullable<PendingLocationLookup['candidate']>;
-  type CandidateLookup=PendingLocationLookup&{candidates?:VenueCandidate[]};
-  const previousLookup=previous as CandidateLookup|null;
   const previousCandidates=(previousLookup?.candidates||[]).filter(item=>item&&typeof item.name==='string'&&typeof item.address==='string'&&typeof item.url==='string'&&!!safeVenueUrl(item.url));
   const confirmed=/^(?:yes|yep|yeah|correct|that(?:’s|'s| is) (?:it|the one|right)|use (?:it|that|that address)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?)(?:[.!\s]*)$/i.test(message);
   const selectCandidate=(items:VenueCandidate[]):VenueCandidate|null=>{
@@ -477,7 +491,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   };
   const chosen=previousCandidates.length>1?selectCandidate(previousCandidates):null;
   const singleConfirmed=!!previous?.candidate&&previousCandidates.length<2&&confirmed;
-  let state:CandidateLookup={v:1,actionId:action.id,revision:previous?.revision??action.revision,query:query||trustedPreviousQuery||'',...(query||trustedPreviousQuery?{validatedPublicQuery:true as const}:{}),mode:'confirm',status:'pending',updatedAt:Date.now()};
+  const lookupPayloadHash=previousLookup?.payloadHash||(!previous?await actionHash(normalizeAction(action.payload)):undefined);
+  let state:CandidateLookup={v:1,actionId:action.id,revision:previous?.revision??action.revision,query:query||trustedPreviousQuery||'',...(query||trustedPreviousQuery?{validatedPublicQuery:true as const}:{}),...(lookupPayloadHash?{payloadHash:lookupPayloadHash}:{}),mode:'confirm',status:'pending',updatedAt:Date.now()};
   let summary='',candidate=chosen|| (singleConfirmed?previous?.candidate:undefined),usedWeb=false;
   let evidence:Awaited<ReturnType<typeof resolveCalendarVenue>>['evidence'];
   const receipts:ModelStageReceipt[]=[...dispatchReceipts];
@@ -487,9 +502,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    state={...state,candidates:previousCandidates};
    summary=confirmed?'Which one do you mean? Reply with its number or name.':'Which one is right? Reply with its number or name.';
   }
+  else if(chosen){state={...state,candidate:chosen,candidates:previousCandidates};}
   else if(previous?.candidate&&!singleConfirmed){state={...state,candidate:previous.candidate};summary=`I found ${previous.candidate.name} at ${previous.candidate.address}. Is that the right one?`;}
   else if(singleConfirmed){state={...state,candidate:previous!.candidate};}
-  else if(chosen){state={...state,candidate:chosen,candidates:previousCandidates};}
   else if(!query){state=areaAnswer?{...previous!}:{...state,status:'needs_area'};summary=areaAnswer?'Which public city or branch should I check? Say “in [city]” or “[name] branch”':'What public venue name and city should I look up?';}
   else{
    usedWeb=true;
@@ -508,7 +523,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(canEdit&&!summary&&candidate){
    const location=`${candidate.name}, ${candidate.address}`;
    if((action.payload.kind==='calendar'||action.payload.kind==='calendar-update')&&action.payload.location!==location)current=await ownerActions().edit(owner,action.id,state.revision,{...action.payload,location},'draft',options.turn);
-   state={...state,revision:current.revision,status:'resolved',candidate};
+   state={...state,revision:current.revision,payloadHash:await actionHash(normalizeAction(current.payload)),status:'resolved',candidate};
    summary='Added the verified address to the same draft. Review it, then Approve & run when you’re ready';
   }
   const ready=state.status==='resolved';
