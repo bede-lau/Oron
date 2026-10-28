@@ -25,7 +25,15 @@ The original selector HTTP 503 retains its full conservative $0.454 unknown-usag
 
 - App-source SHA-256, 544 files including HTML: `7ce86e523334b510f49ee989e3be907b602eeda8bca5b1aeae26d08b9827c72d`
 - App Git tree: `95f8010ff57f719a7bfc32a8fe3394becb08d9bc`
-- Calendar reads used isolated synthetic fixtures; no owner draft was changed or approved and no real Calendar write was performed
-- Site publication is pending. Production DNS/private-egress guarantees, connection smoke and Desktop/Site source alignment are not verified. Unrelated stopped local memory work remains untouched
+- Qualification Calendar reads used isolated synthetic fixtures; no owner draft was changed or approved and no real Calendar write was performed
 
-This draft PR is for source review, not a production release
+## Production release, October 28, 2026
+
+Site version **v144** deployed successfully once from source commit `7785c2c3df22661b822d44505fc68951a766b20a` and the exact app tree above. Deployment `appgdep_6ae20cc2449c81919b0f2e2666da21b8` succeeded; owner-only audience revision 1, environment revision 7 and MCP availability were preserved. This closeout changes documentation only, not the published source or package
+
+- A fresh draft-only production query, `strand campus KCL`, resolved the official King's College London address into Location: Strand Campus, Strand, London, WC2R 2LS. That exact synthetic draft was cancelled without approval or an external Calendar write; no real owner draft was changed
+- Fresh Google Gmail, Drive and Calendar service reads passed. A fresh sync of the exact existing shared Notion verification page returned Ready with one item at 14:58 UTC on October 28
+- Telegram token validation, account pairing and webhook checks passed. A fresh functional message smoke was blocked by browser policy before send; no workaround was attempted, so end-to-end messaging remains unverified
+- The production smoke reported three model calls and two web searches, with token usage retained. Billed cost is unknown, not zero, and separate from the closed 205-attempt, approximately $8.93838 qualification campaign
+
+These observed checks are not production DNS/private-egress guarantees or proof that every connection is fully tested. The canonical Desktop checkout still has unrelated dirty, stopped memory WIP and is not clean/aligned; that work was untouched and was not deployed. PR6 remains draft for source review, not merged, despite the completed exact-source Site release
