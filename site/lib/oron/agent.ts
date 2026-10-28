@@ -66,7 +66,7 @@ import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
 import {activePendingEvent,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
-import {canEditVenue,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
+import {canEditVenue,confirmsVenueCandidate,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
 import {modelStageReceipt,type ModelStageReceipt} from './web-research';
 import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-counts';
 import {resumeNotionPageQuestion} from './notion-page-reference';
@@ -174,7 +174,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const activeCalendarEvent=eventChain?{knownFields:{title:eventChain.state.title,date:eventChain.state.date,startTime:eventChain.state.startTime,endTime:eventChain.state.endTime,durationMinutes:eventChain.state.durationMinutes,location:eventChain.state.location,description:eventChain.state.description,colorId:eventChain.state.colorId},originalHumanRequest:eventChain.request}:null;
  const initialVenueAnchor=locationLookupFromTurns(priorTurns as Data[],message);
  const pendingVenueCandidates=(initialVenueAnchor?.state as (PendingLocationLookup&{candidates?:Array<{name:string;address:string}>})|null)?.candidates||[];
- const affirmativeVenueReply=/^(?:yes|yep|yeah|correct|that(?:’s|'s| is) (?:it|the one|right)|use (?:it|that|that address)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?)(?:[.!\s]*)$/i.test(message);
+ const affirmativeVenueReply=confirmsVenueCandidate(message);
  const venueCandidateAnswer=pendingVenueCandidates.length>0&&(affirmativeVenueReply||/^(?:no|nope|nah|neither|both|either|maybe|which one)(?:[.!\s]*)$/i.test(message)||/^(?:the\s+)?(?:first|1(?:st)?|second|2(?:nd)?|third|3(?:rd)?)(?:\s+(?:one|option|venue|location|branch))?[.!\s]*$/i.test(message)||message.trim().length<=40&&!/^(?:thanks?|thank you|hi|hello|hey|ok|okay|what(?:'s| is) the weather|what is on my agenda|cancel|status)[.!\s]*$/i.test(message)||pendingVenueCandidates.some(candidate=>{
   const clue=venueChoiceClue(message);
   return !!clue&&[candidate.name,candidate.address].some(value=>venueTextMatchesChoice(value,clue));
@@ -474,7 +474,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
   const query=publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,action.payload.kind==='calendar'?action.payload.description:'',areaAnswer);
   const previousCandidates=(previousLookup?.candidates||[]).filter(item=>item&&typeof item.name==='string'&&typeof item.address==='string'&&typeof item.url==='string'&&!!safeVenueUrl(item.url));
-  const confirmed=/^(?:yes|yep|yeah|correct|that(?:’s|'s| is) (?:it|the one|right)|use (?:it|that|that address)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?)(?:[.!\s]*)$/i.test(message);
+  const confirmed=confirmsVenueCandidate(message);
   const selectCandidate=(items:VenueCandidate[]):VenueCandidate|null=>{
    if(/^(?:yes|yep|yeah|correct|no|nope|nah|neither|both|either|maybe|that(?:’s|'s| is) (?:it|the one|right)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?|which one)(?:[.!\s]*)$/i.test(message))return null;
    const rawAnswer=message.trim().normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
