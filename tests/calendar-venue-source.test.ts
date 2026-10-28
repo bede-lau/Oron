@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {ask,ownerActions,venueFixture,venueWebResult,bookingArgs,candidate} from './calendar-venue-harness.ts';
-const {resolveCalendarVenue,safeVenueUrl,publicVenueQuery,publicBookingVenueQuery}=await import('../lib/oron/calendar-venue.ts');
+const {resolveCalendarVenue,safeVenueUrl,publicVenueQuery,publicVenueSpan,publicBookingVenueQuery}=await import('../lib/oron/calendar-venue.ts');
 const {verifyVenuePublicPages,venuePageFacts,VENUE_PAGE_LIMITS}=await import('../lib/oron/venue-public-page.ts');
 const {venueReceiptRows}=await import('../lib/oron/venue-receipt.ts');
 
@@ -246,6 +246,41 @@ test('general public named places and sparse venue names pass the explicit looku
  assert.equal(publicVenueQuery('strand campus KCL','Find Strand Campus KCL. Jordan Lee is joining','Synthetic appointment'),'Strand Campus KCL');
  assert.equal(publicVenueQuery('home','Find my home address','Private calendar title'),null);
  assert.equal(publicVenueQuery('my office','Find the location for my office','Private calendar title'),null);
+});
+
+test('bare city and area answers are accepted only during an active venue clarification',()=>{
+ const previous='Strand Campus KCL';
+ for(const area of ['London','Manchester','Greater Manchester','New York','St. Louis','Soho, London']){
+  assert.equal(publicVenueSpan(area),null,`${area} must not become a standalone lookup`);
+  assert.equal(publicVenueSpan(area,previous,true),area,`${area} should be accepted as a short clarification`);
+  assert.equal(publicVenueQuery(area,area,'Private calendar title',previous,'Private event notes',true),`${previous} ${area}`);
+ }
+ assert.equal(publicVenueQuery('in London','in London','Private calendar title',previous,'Private event notes',true),`${previous} London`);
+ assert.equal(publicVenueQuery('Manchester branch','Manchester branch','Private calendar title',previous,'Private event notes',true),`${previous} Manchester branch`);
+});
+
+test('ambiguous bare multiword names require an explicit location cue without a city allowlist',()=>{
+ const previous='Acme office';
+ for(const area of ['Hong Kong','Kuala Lumpur','Jordan Lee']){
+  assert.equal(publicVenueSpan(area,previous,true),null,`${area} must remain ambiguous without a location cue`);
+  assert.equal(publicVenueQuery(area,area,'Private calendar title',previous,'Private event notes',true),null,`${area} must not enter a public query`);
+ }
+ for(const area of ['Hong Kong','Kuala Lumpur']){
+  assert.equal(publicVenueQuery(`in ${area}`,`in ${area}`,'Private calendar title',previous,'Private event notes',true),`${previous} ${area}`);
+ }
+});
+
+test('negative, generic, person-like and unrelated short replies do not become venue area queries',()=>{
+ const previous='Strand Campus KCL';
+ for(const reply of ['yes','no','nope','neither','both','thanks','hello','What is the weather?','weather','status','cancel','No, London','Yes, London','Jordan Lee','Alex Chen','my home','my office','home','42 Market Road, London','12 Great Eastern Street, London EC2A 3NT']){
+  assert.equal(publicVenueQuery(reply,reply,'Private calendar title',previous,'Private event notes',true),null,reply);
+ }
+});
+
+test('credential-like area replies are rejected without exposing the credential in a query',()=>{
+ for(const reply of ['sk-proj-ABCDEF1234567890xyz','in sk-proj-ABCDEF1234567890xyz','password is sunflower','token ghp_AbCdEf123456GhIjKl']){
+  assert.equal(publicVenueQuery(reply,reply,'Private calendar title','Strand Campus KCL','Private event notes',true),null,reply);
+ }
 });
 
 test('numeric named venues may be searched while literal postal addresses stay out of public queries',()=>{
