@@ -49,9 +49,19 @@ export function publicVenueSpan(humanText:string,previousQuery='',areaAnswer=fal
   ||human.match(/\b(?:find|look\s*up|search(?:\s+for)?|verify|confirm)\s+(?:the\s+)?(.+)/i)
   ||human.match(/\bat\s+([^\d\s].+)/i);
  let span=explicit?.[1]||'';
- if(!explicit&&areaAnswer&&human.length<=100&&!/[?\n]/.test(human)){
-  const area=human.match(/^(?:in|near|around|city\s*:|area\s*:|branch\s*:)\s+(.+)/i);
-  span=area?.[1]||(/\s+(?:branch|campus|office|area|city)\b/i.test(human)?human:'');
+ if(!explicit&&areaAnswer){
+  if(human.length>100||/[?\n]/.test(human))return null;
+  const labeledArea=human.match(/^(?:in|near|around|city\s*:|area\s*:|branch\s*:)\s*(.+)/i);
+  const namedArea=!labeledArea&&/\s+(?:branch|campus|office|area|city)\b/i.test(human);
+  const bareArea=!labeledArea&&!namedArea&&human.length<=80
+   &&/^[\p{L}\p{M}][\p{L}\p{M} .,'’\-]*$/u.test(human)
+   ;
+  const areaText=labeledArea?.[1]||(namedArea?human:bareArea?human:'');
+  const rejectedReply=/^(?:yes|yep|yeah|yup|no|nope|nah|not|neither|both|either|correct|right|ok|okay|thanks?|thank you|hi|hello|hey|what|where|when|why|how|who|can|could|would|should|is|are|was|were|please|weather|agenda|status|cancel)\b/i.test(areaText);
+  const privateOrUnrelated=/\b(?:my|our|your|home|house|apartment|flat|private|personal|tomorrow|today|tonight|tmr|attendees?|participants?|description|notes?|password|secret|token|email|phone)\b/i.test(areaText);
+  const ambiguousProperName=bareArea&&/^(?:[\p{Lu}][\p{Ll}]+)(?:\s+[\p{Lu}][\p{Ll}]+)+$/u.test(areaText)
+   &&!/\b(?:new|greater|north|south|east|west|central|upper|lower|st|saint|fort|mount|cape|port|san|santa|los|abu|street|road|avenue|square|garden|island|city|county|borough|district|campus|branch|station|airport|university|park|beach|valley|bay|lake|river|point|hill|heights|village|town|market|wharf|quay|palace|museum|church|cathedral|abbey|bridge|terminal)\b/i.test(areaText);
+  span=areaText&&!rejectedReply&&!privateOrUnrelated&&!ambiguousProperName&&!literalVenueAddress(areaText)&&redactCredentials(areaText)===areaText?areaText:'';
   if(!span)return null;
  }
  const venueAt=span.match(/\s+at\s+(.+)/i);
