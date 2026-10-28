@@ -37,3 +37,16 @@ Site version **v144** deployed successfully once from source commit `7785c2c3df2
 - The production smoke reported three model calls and two web searches, with token usage retained. Billed cost is unknown, not zero, and separate from the closed 205-attempt, approximately $8.93838 qualification campaign
 
 These observed checks are not production DNS/private-egress guarantees or proof that every connection is fully tested. The canonical Desktop checkout still has unrelated dirty, stopped memory WIP and is not clean/aligned; that work was untouched and was not deployed. PR6 remains draft for source review, not merged, despite the completed exact-source Site release
+
+## Production regression repair, v146, October 28, 2026
+
+Site version **v146** is live from source commit `c49902e36683ddff0014009726f288e383492a4d`, exact Site tree `9749b5320f7e6303d354554c09b25aabfb6fef0d`. Owner-only access, environment revision 7 and MCP availability were preserved. The production v145 regression was repaired by binding venue confirmation to the lookup-time draft payload and revalidating the draft and account before applying a location-only update
+
+- v7 stopped after the runner received four search calls against a reservation of three. v8 verified the Starbucks branch-choice and Tate Modern confirmation draft assertions, then stopped before its final router call at an estimated cumulative `$0.8875` including prior test usage. This was not a clean full-run result
+- In v145, a fresh Pier 39 candidate was shown, but `Yes please` incorrectly reported that the draft had changed after automatic card inspection advanced its revision. The test draft was cancelled without a Calendar write
+- In v146, the same fresh Pier 39 scenario showed the candidate while leaving Location blank. After `Yes please`, the same draft was updated with the selected location. The test draft was then cancelled; no Calendar write occurred
+- The v146 production check reported four model calls and two web searches. Billed cost is unknown, not zero, and these calls are separate from the prior QA ledger
+- Offline qualification for the final source passed 1,726 backend tests, 39 evaluations and 180 focused tests, including 73 venue-agent regressions, with TypeScript and lint passing. These results are separate from live production observations
+- Fresh Google service reads and a sync of the selected shared Notion page passed; the sync returned Ready with one item. Telegram token, linked account and webhook checks were confirmed. A fresh functional message smoke was blocked by browser policy before send, so end-to-end messaging remains unverified
+
+The production observations do not establish DNS pinning or private-egress guarantees; that uncertainty remains. The Desktop checkout still contains unrelated dirty memory WIP and is not aligned with v146; it was left untouched and was not deployed. PR6 remains unmerged for source review
