@@ -66,12 +66,24 @@ import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
 import {activePendingEvent,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
-import {canEditVenue,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,type PendingLocationLookup} from './calendar-venue';
+import {canEditVenue,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
 import {modelStageReceipt,type ModelStageReceipt} from './web-research';
 import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-counts';
 import {resumeNotionPageQuestion} from './notion-page-reference';
 import type {BookingDraft} from './calendar-booking';
 const replySchema={type:'object',additionalProperties:false,required:['summary','sections','sources','followUp','calendarLocationCandidate'],properties:{summary:{type:'string',minLength:1,maxLength:replyLimits.summary},sections:{type:'array',maxItems:replyLimits.sections,items:{type:'object',additionalProperties:false,required:['title','items'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sectionTitle},items:{type:'array',maxItems:replyLimits.itemsPerSection,items:{type:'string',minLength:1,maxLength:replyLimits.item}}}}},sources:{type:'array',maxItems:replyLimits.sources,items:{type:'object',additionalProperties:false,required:['title','url'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sourceTitle},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}},followUp:{type:['string','null'],maxLength:replyLimits.followUp},calendarLocationCandidate:{type:['object','null'],additionalProperties:false,required:['name','address','url'],properties:{name:{type:'string',minLength:1,maxLength:200},address:{type:'string',minLength:1,maxLength:300},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}}};
+function venueChoiceClue(value:string):string|null{
+ const normalized=value.trim().normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase().replace(/\b(?:the|branch|campus|location|venue|option|one|please|use|choose|pick|i|mean|meant)\b/g,' ').replace(/\s+/g,' ').trim().replace(/^(?:in|at)\s+/,'');
+ if(!normalized||/^(?:yes|yep|yeah|correct|no|nope|nah|neither|both|either|maybe|not that one|which one)$/.test(normalized))return null;
+ const tokens=normalized.match(/[\p{L}\p{N}]+/gu)||[];
+ const connectors=new Set(['de','la','el','of','st','rd','ave','dr']);
+ return tokens.some(token=>token.length>=3)&&tokens.every(token=>token.length>=3||connectors.has(token))?normalized:null;
+}
+function venueTextMatchesChoice(value:string,clue:string){
+ const escape=(input:string)=>input.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const normalized=value.normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
+ return new RegExp(`(^|[^\\p{L}\\p{N}])${escape(clue)}($|[^\\p{L}\\p{N}])`,'u').test(normalized);
+}
 /** Typed router decision for diagnostics: tool and enum/boolean arguments only, never request or query text. */
 function routerDecision(dispatch:TurnDispatch){
  const a=dispatch.arguments;
@@ -161,7 +173,14 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const eventChain=sourceIds===undefined&&attachments.length===0&&!isActionCancellation(message)&&!isSeparateEventRequest(message)?activePendingEvent(priorTurns as Data[],routingZone,Date.now()):null;
  const activeCalendarEvent=eventChain?{knownFields:{title:eventChain.state.title,date:eventChain.state.date,startTime:eventChain.state.startTime,endTime:eventChain.state.endTime,durationMinutes:eventChain.state.durationMinutes,location:eventChain.state.location,description:eventChain.state.description,colorId:eventChain.state.colorId},originalHumanRequest:eventChain.request}:null;
  const initialVenueAnchor=locationLookupFromTurns(priorTurns as Data[],message);
- const explicitVenueLookup=!!initialVenueAnchor&&(locationLookupRequested(message,initialVenueAnchor.state,undefined)||!!initialVenueAnchor.publicQuery&&/\b(?:google|online|web|internet)\b/i.test(message)&&/\b(?:find|search|look\s*up)\b/i.test(message)||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
+ const pendingVenueCandidates=(initialVenueAnchor?.state as (PendingLocationLookup&{candidates?:Array<{name:string;address:string}>})|null)?.candidates||[];
+ const affirmativeVenueReply=/^(?:yes|yep|yeah|correct|that(?:’s|'s| is) (?:it|the one|right)|use (?:it|that|that address)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?)(?:[.!\s]*)$/i.test(message);
+ const venueCandidateAnswer=pendingVenueCandidates.length>0&&(affirmativeVenueReply||/^(?:no|nope|nah|neither|both|either|maybe|which one)(?:[.!\s]*)$/i.test(message)||/^(?:the\s+)?(?:first|1(?:st)?|second|2(?:nd)?|third|3(?:rd)?)(?:\s+(?:one|option|venue|location|branch))?[.!\s]*$/i.test(message)||message.trim().length<=40&&!/^(?:thanks?|thank you|hi|hello|hey|ok|okay|what(?:'s| is) the weather|what is on my agenda|cancel|status)[.!\s]*$/i.test(message)||pendingVenueCandidates.some(candidate=>{
+  const clue=venueChoiceClue(message);
+  return !!clue&&[candidate.name,candidate.address].some(value=>venueTextMatchesChoice(value,clue));
+ }));
+ const singleCandidateConfirmation=!!initialVenueAnchor?.state?.candidate&&affirmativeVenueReply;
+ const explicitVenueLookup=!!initialVenueAnchor&&(locationLookupRequested(message,initialVenueAnchor.state,undefined)||venueCandidateAnswer||singleCandidateConfirmation||!!initialVenueAnchor.publicQuery&&/\b(?:google|online|web|internet)\b/i.test(message)&&/\b(?:find|search|look\s*up)\b/i.test(message)||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
  const restrictedVenueLookup=explicitVenueLookup&&(options.allowAutoWeb===false||sourceIds!==undefined);
  const routeInput={message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null};
  // Typed deterministic calendar read: a clear owner agenda request with an
@@ -430,24 +449,47 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  if(dispatch?.tool==='search_public_web')web=true;
  const venueAnchor=initialVenueAnchor;
  const routedVenueQuery=dispatch?.tool==='prepare_calendar_booking'?dispatch.arguments.venueSearchQuery:undefined;
- const answerVenueLookup=async(action:ActionRecord,rawQuery:unknown,request:string,previous:PendingLocationLookup|null=null,anchorId?:string,newDraft=false,inheritedQuery='',inheritedAppend=false)=>{
+ const answerVenueLookup=async(action:ActionRecord,rawQuery:unknown,request:string,previous:PendingLocationLookup|null=null,anchorId?:string,newDraft=false,inheritedQuery='')=>{
   const canEdit=canEditVenue(action,conversation.id,previous);
   const privateTitle=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.title:'';
   const existingLocation=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.location:'';
   const areaAnswer=!!previous&&['needs_area','needs_branch'].includes(previous.status);
   const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
   const query=publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,action.payload.kind==='calendar'?action.payload.description:'',areaAnswer);
-  const ownerWords=message.replace(/[“"][^”"\n]*[”"]/g,' ');
-  const explicitConfirmation=previous?.explicitConfirmation===true||/\bconfirm\b|\b(?:don['’]?t|do not|without)\s+(?:add|append|edit|change|update)\b/i.test(ownerWords);
-  const appendRequested=newDraft||inheritedAppend||/\b(?:add|append|put|fill|update|set)\b/i.test(ownerWords)&&/\b(?:location|address|venue)\b/i.test(ownerWords);
-  const sameVenue=!!previous&&!!query&&previous.query.toLocaleLowerCase().split(/\s+/).every(word=>query.toLocaleLowerCase().includes(word));
-  let state:PendingLocationLookup={v:1,actionId:action.id,revision:previous?.revision??action.revision,query:query||trustedPreviousQuery||'',...(query||trustedPreviousQuery?{validatedPublicQuery:true as const}:{}),mode:explicitConfirmation?'confirm':appendRequested?'append':sameVenue?previous!.mode:'confirm',...(explicitConfirmation?{explicitConfirmation:true}:{}),status:'pending',updatedAt:Date.now()};
-  let summary='',candidate=previous?.candidate,usedWeb=false;
+  type VenueCandidate=NonNullable<PendingLocationLookup['candidate']>;
+  type CandidateLookup=PendingLocationLookup&{candidates?:VenueCandidate[]};
+  const previousLookup=previous as CandidateLookup|null;
+  const previousCandidates=(previousLookup?.candidates||[]).filter(item=>item&&typeof item.name==='string'&&typeof item.address==='string'&&typeof item.url==='string'&&!!safeVenueUrl(item.url));
+  const confirmed=/^(?:yes|yep|yeah|correct|that(?:’s|'s| is) (?:it|the one|right)|use (?:it|that|that address)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?)(?:[.!\s]*)$/i.test(message);
+  const selectCandidate=(items:VenueCandidate[]):VenueCandidate|null=>{
+   if(/^(?:yes|yep|yeah|correct|no|nope|nah|neither|both|either|maybe|that(?:’s|'s| is) (?:it|the one|right)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?|which one)(?:[.!\s]*)$/i.test(message))return null;
+   const rawAnswer=message.trim().normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
+   const ordinal=rawAnswer.match(/^(?:the\s+)?(first|1(?:st)?|second|2(?:nd)?|third|3(?:rd)?)(?:\s+(?:one|option|venue|location|branch))?[.!\s]*$/i);
+   if(ordinal){const index=/^(?:first|1)/i.test(ordinal[1])?0:/^(?:second|2)/i.test(ordinal[1])?1:2;return items[index]||null;}
+   const clue=venueChoiceClue(message);
+   if(!clue)return null;
+   const matches=items.filter(item=>{
+    const name=item.name.normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
+    const address=item.address.normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
+    return rawAnswer===name||rawAnswer===address||venueTextMatchesChoice(name,clue)||venueTextMatchesChoice(address,clue);
+   });
+   return matches.length===1?matches[0]:null;
+  };
+  const chosen=previousCandidates.length>1?selectCandidate(previousCandidates):null;
+  const singleConfirmed=!!previous?.candidate&&previousCandidates.length<2&&confirmed;
+  let state:CandidateLookup={v:1,actionId:action.id,revision:previous?.revision??action.revision,query:query||trustedPreviousQuery||'',...(query||trustedPreviousQuery?{validatedPublicQuery:true as const}:{}),mode:'confirm',status:'pending',updatedAt:Date.now()};
+  let summary='',candidate=chosen|| (singleConfirmed?previous?.candidate:undefined),usedWeb=false;
   let evidence:Awaited<ReturnType<typeof resolveCalendarVenue>>['evidence'];
   const receipts:ModelStageReceipt[]=[...dispatchReceipts];
   if(!canEdit)summary='That draft changed, so I left it alone. Open the latest Calendar draft before continuing';
   else if(options.allowAutoWeb===false||sourceIds!==undefined){state=previous?{...previous}:state;summary='Public lookup is restricted for this turn, so I left the draft unchanged';}
-  else if(previous?.candidate&&previous.mode==='confirm'&&/^(?:yes|yep|yeah|correct|that(?:’s|'s| is) (?:it|the one)|use (?:it|that))(?:[.!\s]*)$/i.test(message))state={...state,candidate:previous.candidate};
+  else if(previousCandidates.length>1&&!chosen){
+   state={...state,candidates:previousCandidates};
+   summary=confirmed?'Which one do you mean? Reply with its number or name.':'Which one is right? Reply with its number or name.';
+  }
+  else if(previous?.candidate&&!singleConfirmed){state={...state,candidate:previous.candidate};summary=`I found ${previous.candidate.name} at ${previous.candidate.address}. Is that the right one?`;}
+  else if(singleConfirmed){state={...state,candidate:previous!.candidate};}
+  else if(chosen){state={...state,candidate:chosen,candidates:previousCandidates};}
   else if(!query){state=areaAnswer?{...previous!}:{...state,status:'needs_area'};summary=areaAnswer?'Which public city or branch should I check? Say “in [city]” or “[name] branch”':'What public venue name and city should I look up?';}
   else{
    usedWeb=true;
@@ -455,7 +497,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    evidence=resolved.evidence;
    if(resolved.status==='found'){
     candidate=resolved.candidate;
-    if(state.mode==='confirm'){state={...state,candidate,status:'pending'};summary=`I found ${candidate.name} at ${candidate.address}. Is that the one?`;}
+    state={...state,candidate,status:'pending'};summary=`I found ${candidate.name} at ${candidate.address}. Is that the right one?`;
+   }else if(resolved.status==='candidates'){
+    const candidates=resolved.candidates.slice(0,3);
+    state={...state,candidates,status:'pending'};
+    summary=candidates.length?`I found a few possible locations. Which one is right?`:'I couldn’t verify a location from the public sources.';
    }else{state={...state,status:resolved.status,...(previous?.candidate&&existingLocation?{candidate:previous.candidate}:{})};candidate=undefined;summary=previous?.candidate&&existingLocation?`I couldn’t refresh the public verification. I kept the draft’s existing location. Should I try again?`:resolved.question;}
   }
   let current=action;
@@ -467,7 +513,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
   const ready=state.status==='resolved';
   const actionIntent:ActionIntent={...actionIntentFor(request,ready?'drafted':'needs_input',current.id),pendingLocationLookup:state};
-  const reply:AssistantReply={summary,sections:[],sources:candidate?[{title:candidate.name,url:candidate.url}]:[],followUp:null};
+  const candidateList=(state as CandidateLookup).candidates||[];
+  const reply:AssistantReply={summary,sections:candidateList.length?[{title:'Possible locations',items:candidateList.map((item,index)=>`${index+1}. ${item.name}, ${item.address}`)}]:[],sources:[...new Map([...(candidate?[candidate]:[]),...candidateList].map(item=>[item.url,{title:item.name,url:item.url}])).values()],followUp:null};
   const accounting={v:1,stages:receipts,usageStatus:receipts.length&&receipts.every(stage=>stage.usage)?'reported':receipts.some(stage=>stage.usage)?'partial':receipts.length?'unavailable':'not_used',costStatus:receipts.length?'unknown':'not_used',costUsd:receipts.length?null:0,searchCount:usedWeb?(receipts.filter(stage=>stage.stage==='public_research').every(stage=>stage.searchCount!==null)?receipts.reduce((count,stage)=>count+(stage.searchCount||0),0):null):0,limitation:receipts.length?'Provider billing and complete token/tool prices are unavailable. Recorded usage can be partial; unknown usage is not zero.':'No model or public research request was made for this lookup'};
   const completion={status:ready?'approval_required' as const:'needs_input' as const,checks:[{id:'calendar_venue_lookup',status:ready?'satisfied' as const:'missing' as const,detail:ready?'The exact unapproved draft was revised from cited public venue evidence.':'The Calendar action is unchanged; the venue lookup remains attached to its exact revision.'},{id:'external_action_receipt',status:'missing' as const,detail:'No external Calendar change has occurred.'}],limitations:['Review and explicitly approve the exact Calendar payload before it can run',...(receipts.length?[accounting.limitation]:[])]};
   return saveDeterministicAnswer({reply,completion,details:{actionIntent,venueResearch:{query:state.query,usedWeb,evidence,accounting}},reason:'calendar_venue_lookup',publicWeb:usedWeb,modelAccounting:accounting,timeoutMs:120000,actionIds:[current.id],sourceRevisions:current.sourceRevisions||[],memoryRevisions:current.memoryRevisions||[],wikiRevisions:current.wikiRevisions||[],contextMessageRefs:anchorId?[{id:anchorId,conversationId:conversation.id}]:[]});
@@ -479,7 +526,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const areaAnswer=venueAnchor.state&&['needs_area','needs_branch'].includes(venueAnchor.state.status)&&! /\b(?:instead|different venue|actually|i meant)\b/i.test(message);
    const raw=venueQueryArgument||(areaAnswer?publicVenueSpan(message,'',true):message);
    const query=areaAnswer&&!String(raw).toLocaleLowerCase().includes(venueAnchor.state!.query.toLocaleLowerCase())?`${venueAnchor.state!.query} ${raw}`:venueQueryArgument||publicVenueSpan(message,venueAnchor.state?.query||venueAnchor.publicQuery||'');
-   return answerVenueLookup(action,query,venueAnchor.request,venueAnchor.state,venueAnchor.turnId,false,venueAnchor.publicQuery,venueAnchor.appendRequested);
+   return answerVenueLookup(action,query,venueAnchor.request,venueAnchor.state,venueAnchor.turnId,false,venueAnchor.publicQuery);
   }
  }
  // Merge only this turn's typed fields into the saved event state. Missing

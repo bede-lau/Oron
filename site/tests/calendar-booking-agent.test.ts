@@ -64,6 +64,12 @@ function fixture(t:Context){
    throw new Error('Unexpected Telegram method '+method);
   }
   if(url.hostname==='api.openai.com'){
+   const request=body as Data;
+   if(Array.isArray(request.tools)&&request.tools.some((tool:Data)=>tool.type==='web_search')){
+    const content='Yakiniku London: 12 Yakiniku Street, London W1A 1AA. Official location page. [source]';
+    return Response.json({output:[{type:'web_search_call',action:{sources:[{url:'https://yakiniku.example/london'}]}},{type:'message',content:[{type:'output_text',text:content,annotations:[{type:'url_citation',url:'https://yakiniku.example/london',title:'Yakiniku London',start_index:content.indexOf('[source]'),end_index:content.length}]}]}]});
+   }
+   if(request.text?.format?.name==='calendar_venue_resolution')return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({status:'found',name:'Yakiniku London',address:'12 Yakiniku Street, London W1A 1AA',url:'https://yakiniku.example/london',candidates:[],question:null,addressClaims:[{sourceIndex:0,name:'Yakiniku London',address:'12 Yakiniku Street, London W1A 1AA'}]})}]}]});
    if(environment.MODEL_FIRST_ROUTER!=='false'){
     const decision=modelDecisions.shift();assert.ok(decision,'a model-selected tool is queued for every user turn');routingRequests.push(body as Data);
     return Response.json({output:[{type:'function_call',name:decision.name,arguments:JSON.stringify(decision.arguments)}],usage:{input_tokens:11,output_tokens:4}});
@@ -123,14 +129,22 @@ test('every chat turn is model-routed first, and a pending booking retains its t
  assert.equal(started.completion.status,'needs_input');
  f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule a dinner',title:'Bede <> Kassandra',date:'2026-10-23',startTime:'17:30',endTime:null,durationMinutes:90,location:'Yakiniku London',description:null,venueSearchQuery:null});
  const drafted=await ask('owner','For Friday, call it "Bede <> Kassandra" and set it for 5:30pm at Yakiniku London',false,undefined,started.conversation.id);
- assert.equal(f.modelCalls(),3,'each human turn, including a simple acknowledgement, makes exactly one required model-to-tool routing call');
+ assert.equal(f.modelCalls(),5,'three routed turns plus public search and deterministic candidate selection');
+ assert.equal(f.routingRequests.length,3,'each human turn, including a simple acknowledgement, makes exactly one required model-to-tool routing call');
  assert.equal(f.modelDecisions.length,0);
- assert.equal(drafted.route.reason,'calendar_booking_handoff');
- assert.equal(drafted.completion.status,'approval_required');
- assert.equal(drafted.reply.summary,'Draft’s ready. Have a look, then tap Approve & run when you’re good');
+ assert.equal(drafted.route.reason,'calendar_venue_lookup');
+ assert.equal(drafted.completion.status,'needs_input');
+ assert.match(drafted.reply.summary,/Is that the right one/);
  const action=await ownerActions().get('owner',drafted.actionIds[0]);
- assert.deepEqual(action.payload,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London',description:'',location:'Yakiniku London'});
- assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'model selection cannot bypass owner approval');
+ assert.deepEqual(action.payload,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London',description:'',location:''});
+ f.enqueueModelDecision('reply_directly',{reply:'Yes, that’s the one'});
+ const confirmed=await ask('owner','yes, that’s the one',false,undefined,started.conversation.id);
+ assert.equal(confirmed.completion.status,'approval_required');
+ assert.equal(f.modelCalls(),6);assert.equal(f.routingRequests.length,4);
+ const confirmedAction=await ownerActions().get('owner',drafted.actionIds[0]);
+ assert.deepEqual(confirmedAction.payload,{kind:'calendar',calendarId:'primary',title:'Bede <> Kassandra',start:'2026-10-23T16:30:00.000Z',end:'2026-10-23T18:00:00.000Z',timeZone:'Europe/London',description:'',location:'Yakiniku London, 12 Yakiniku Street, London W1A 1AA'});
+ assert.equal(confirmedAction.status,'draft');
+ assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'model selection and venue confirmation cannot bypass owner approval');
  for(const request of f.routingRequests){
   assert.equal(request.tool_choice,'required');assert.equal(request.parallel_tool_calls,false);
   assert.equal(request.model,'gpt-6-luna');assert.ok(Array.isArray(request.tools)&&request.tools.some((tool:Data)=>tool.name==='prepare_calendar_booking'));
