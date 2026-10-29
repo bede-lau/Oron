@@ -345,14 +345,15 @@ async function handle(request:Request){
    throw new HttpError(404,'Job not found.');
   }
   if(path[0]==='followups'){
+   let followupId='';try{followupId=path[1]?decodeURIComponent(path[1]):'';}catch{throw new HttpError(400,'Invalid follow-up ID.');}
    if(method==='GET')return json({followups:await listFollowups(owner)});
    if(method==='POST'&&!path[1])return json(await createFollowup(owner,await jsonBody(request)),201);
-   if(method==='DELETE'&&path[1]){if(!await deleteFollowup(owner,path[1]))throw new HttpError(404,'Follow-up not found.');return json({ok:true});}
-   if(method==='POST'&&path[1]&&!path[2]){const result=await updateFollowup(owner,path[1],await jsonBody(request));if(!result)throw new HttpError(404,'Follow-up not found.');return json(result);}
-   if(method==='POST'&&path[2]==='snooze')return json(await snoozeFollowup(owner,path[1],(await jsonBody(request)).until));
-   if(method==='POST'&&path[2]==='dismiss')return json(await dismissFollowup(owner,path[1]));
-   if(method==='POST'&&path[2]==='stop')return json(await stopFollowup(owner,path[1]));
-   if(method==='POST'&&path[2]==='resume'){const result=await resumeWatch(owner,path[1]);if(!result)throw new HttpError(404,'Watch not found.');return json(result);}
+   if(method==='DELETE'&&path[1]){if(!await deleteFollowup(owner,followupId))throw new HttpError(404,'Follow-up not found.');return json({ok:true});}
+   if(method==='POST'&&path[1]&&!path[2]){const result=await updateFollowup(owner,followupId,await jsonBody(request));if(!result)throw new HttpError(404,'Follow-up not found.');return json(result);}
+   if(method==='POST'&&path[2]==='snooze')return json(await snoozeFollowup(owner,followupId,(await jsonBody(request)).until));
+   if(method==='POST'&&path[2]==='dismiss')return json(await dismissFollowup(owner,followupId));
+   if(method==='POST'&&path[2]==='stop')return json(await stopFollowup(owner,followupId));
+   if(method==='POST'&&path[2]==='resume'){const result=await resumeWatch(owner,followupId);if(!result)throw new HttpError(404,'Watch not found.');return json(result);}
   }
   if(path[0]==='learning'){
    if(path[1]==='memory-proposals'){
