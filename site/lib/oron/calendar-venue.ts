@@ -28,6 +28,9 @@ function hasPublicAreaShape(value:string,explicitlyLabeled=false):boolean{
  const placeDescriptors=new Set(['strand','campus','station','airport','park','university','branch','office','street','road','square','island','beach','valley','bay','lake','river','point','hill','heights','village','town','market','wharf','quay','palace','museum','church','cathedral','abbey','bridge','terminal']);
  return explicitlyLabeled&&parts.length===2&&hasLocalPublicPlaceEvidence(parts[0])&&placeDescriptors.has(parts[1]);
 }
+export function isRecognizedPublicArea(value:string):boolean{
+ return hasOfflinePlaceName(value)||hasLocalPublicPlaceEvidence(value);
+}
 function overlapsPrivateText(value:string,privateText:string):boolean{
  const candidate=placeNormalized(value).match(/[\p{L}\p{N}]+/gu)||[];
  const source=placeNormalized(privateText).match(/[\p{L}\p{N}]+/gu)||[];

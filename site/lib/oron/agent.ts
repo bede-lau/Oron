@@ -66,7 +66,7 @@ import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
 import {activePendingEvent,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
-import {canEditVenue,confirmsVenueCandidate,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
+import {canEditVenue,confirmsVenueCandidate,isRecognizedPublicArea,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
 import {modelStageReceipt,type ModelStageReceipt} from './web-research';
 import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-counts';
 import {resumeNotionPageQuestion} from './notion-page-reference';
@@ -470,12 +470,21 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
   const privateTitle=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.title:'';
   const existingLocation=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.location:'';
-  const areaAnswer=!!previous&&['needs_area','needs_branch','no_match'].includes(previous.status);
+  const previousCandidates=(previousLookup?.candidates||[]).filter(item=>item&&typeof item.name==='string'&&typeof item.address==='string'&&typeof item.url==='string'&&!!safeVenueUrl(item.url));
+  const candidateClue=venueChoiceClue(message);
+  const candidateReplyMatches=previousCandidates.some(item=>{
+   const name=item.name.normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
+   const address=item.address.normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
+   const answer=message.trim().normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase();
+   return answer===name||answer===address||!!candidateClue&&(venueTextMatchesChoice(name,candidateClue)||venueTextMatchesChoice(address,candidateClue));
+  });
+  const refinementSpan=previousCandidates.length>1&&!candidateReplyMatches?publicVenueSpan(message,'',true):null;
+  const candidateAreaAnswer=!!refinementSpan&&isRecognizedPublicArea(refinementSpan);
+  const areaAnswer=!!previous&&(['needs_area','needs_branch','no_match'].includes(previous.status)||candidateAreaAnswer);
   const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?.query?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
   const privateDetails=[action.payload.kind==='calendar'?action.payload.description:'',existingLocation].filter(Boolean).join('\n');
   const privateContext=venueAnchor?.privateContext??request;
   const query=publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,privateDetails,areaAnswer,privateContext);
-  const previousCandidates=(previousLookup?.candidates||[]).filter(item=>item&&typeof item.name==='string'&&typeof item.address==='string'&&typeof item.url==='string'&&!!safeVenueUrl(item.url));
   const confirmed=confirmsVenueCandidate(message);
   const selectCandidate=(items:VenueCandidate[]):VenueCandidate|null=>{
    if(/^(?:yes|yep|yeah|correct|no|nope|nah|neither|both|either|maybe|that(?:’s|'s| is) (?:it|the one|right)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?|which one)(?:[.!\s]*)$/i.test(message))return null;
@@ -500,7 +509,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const receipts:ModelStageReceipt[]=[...dispatchReceipts];
   if(!canEdit)summary='That draft changed, so I left it alone. Open the latest Calendar draft before continuing';
   else if(options.allowAutoWeb===false||sourceIds!==undefined){state=previous?{...previous}:state;summary='Public lookup is restricted for this turn, so I left the draft unchanged';}
-  else if(previousCandidates.length>1&&!chosen){
+  else if(previousCandidates.length>1&&!chosen&&!candidateAreaAnswer){
    state={...state,candidates:previousCandidates};
    summary=confirmed?'Which one do you mean? Reply with its number or name.':'Which one is right? Reply with its number or name.';
   }
