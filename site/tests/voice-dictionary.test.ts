@@ -50,6 +50,19 @@ test('shortforms stay conversational and never weaken a safety-critical error or
   assert.match(ORON_PERSONA, /Be candid about uncertainty and errors, with one useful next step/);
 });
 
+test('texting guidance supports relaxed chat while retaining precise and formal content', () => {
+  const words = new Set(ORON_VOICE_DICTIONARY.map(entry => entry.word));
+  assert.ok(words.has('haha'));
+  assert.ok(words.has('lmao'));
+  assert.match(ORON_PERSONA, /lowercase when it feels natural/i);
+  assert.match(ORON_PERSONA, /casual question may omit its final question mark when it is unmistakably a question/i);
+  assert.match(ORON_PERSONA, /use one when needed for clarity or to ask for an exact detail/i);
+  assert.match(ORON_PERSONA, /standard wording for those cases and for formal writing/i);
+  assert.match(ORON_PERSONA, /Never change quoted source text or identifiers/);
+  assert.match(ORON_PERSONA, /only when the moment warrants laughter/i);
+  assert.match(ORON_PERSONA, /avoid emojis unless the user explicitly asks/i);
+});
+
 test('action acknowledgements, drafts, errors, cancellations and receipts stay short across every action type', () => {
   for (const payload of payloads) {
     const verified = actionStatusReply(action(payload, 'succeeded', true));
