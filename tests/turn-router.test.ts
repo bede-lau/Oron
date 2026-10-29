@@ -20,6 +20,23 @@ registerHooks({
 });
 const {routeUserTurn,calendarBookingRequest}=await import('../lib/oron/turn-router.ts');
 
+test('social routing receives texting guidance while the selected reply remains intact',async t=>{
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ const requests:Data[]=[];
+ globalThis.fetch=async(_input,init)=>{
+  requests.push(JSON.parse(String(init?.body)));
+  return Response.json({output:[{type:'function_call',name:'reply_directly',arguments:JSON.stringify({reply:'haha that is funny'})}]});
+ };
+ const result=await routeUserTurn({message:'lol that was funny',priorTurns:[],timeZone:'Europe/London',webAllowed:false,selectedSources:false,attachments:[]});
+ assert.equal(result.tool,'reply_directly');
+ assert.equal(result.arguments.reply,'haha that is funny');
+ assert.match(String(requests[0]!.instructions),/lowercase when natural/i);
+ assert.match(String(requests[0]!.instructions),/only for something actually funny/i);
+ assert.match(String(requests[0]!.instructions),/avoid emojis unless the user explicitly asks/i);
+ assert.match(String(requests[0]!.instructions),/does not authorize or claim an external write/i);
+ assert.equal(requests[0]!.store,false);
+});
+
 test('model is required to choose a tool, and forbidden public search is absent from the offered tools',async t=>{
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
  const requests:Data[]=[];
