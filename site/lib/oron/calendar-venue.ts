@@ -6,6 +6,7 @@ import {verifyVenuePublicPages} from './venue-public-page';
 export {safeVenueUrl} from './venue-url';
 import type {ActionRecord,CalendarLocationCandidate} from './action-types';
 import {isActionCancellation,isFreshCalendarScheduleRequest,isPausedReadDetour} from './action-continuation';
+import {hasOfflinePlaceName} from './place-data/index';
 
 export type PendingLocationLookup={v:1;actionId:string;revision:number;query:string;validatedPublicQuery?:true;payloadHash?:string;mode:'append'|'confirm';explicitConfirmation?:boolean;status:'pending'|'needs_area'|'needs_branch'|'no_match'|'unavailable'|'resolved';candidate?:CalendarLocationCandidate;updatedAt:number};
 export type VenueResolution={status:'found';candidate:CalendarLocationCandidate;evidence:WebResearch}|{status:'candidates';candidates:CalendarLocationCandidate[];evidence:WebResearch}|{status:'needs_area'|'needs_branch'|'no_match'|'unavailable';question:string;evidence?:WebResearch};
@@ -91,7 +92,9 @@ export function publicVenueSpan(humanText:string,previousQuery='',areaAnswer=fal
   const rejectedReply=/^(?:yes|yep|yeah|yup|no|nope|nah|not|neither|both|either|correct|right|ok|okay|thanks?|thank you|hi|hello|hey|what|where|when|why|how|who|can|could|would|should|is|are|was|were|please|weather|agenda|status|cancel)\b/i.test(areaText);
   const privateOrUnrelated=/\b(?:my|our|your|home|house|apartment|flat|private|personal|tomorrow|today|tonight|tmr|attendees?|participants?|description|notes?|password|secret|token|email|phone)\b/i.test(areaText);
   const areaCore=areaText.replace(/\s+(?:branch|campus|office|area|city)$/i,'').trim();
-  const areaHasEvidence=words(areaCore).length<=1||hasPublicAreaShape(areaCore,!!labeledArea);
+  // Exact full-name membership broadens multiword area answers while keeping
+  // the existing label, private-text, address, and credential gates in force.
+  const areaHasEvidence=hasOfflinePlaceName(areaText)||words(areaCore).length<=1||hasLocalPublicPlaceEvidence(areaCore)||hasOfflinePlaceName(areaCore)||hasPublicAreaShape(areaCore,!!labeledArea);
   span=areaText&&!rejectedReply&&!privateOrUnrelated&&areaHasEvidence&&!literalVenueAddress(areaText)&&redactCredentials(areaText)===areaText?areaText:'';
   if(!span)return null;
  }
