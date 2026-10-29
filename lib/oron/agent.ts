@@ -471,7 +471,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const privateTitle=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.title:'';
   const existingLocation=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.location:'';
   const areaAnswer=!!previous&&['needs_area','needs_branch'].includes(previous.status);
-  const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
+  const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?.query?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
   const privateDetails=[action.payload.kind==='calendar'?action.payload.description:'',existingLocation].filter(Boolean).join('\n');
   const privateContext=venueAnchor?.privateContext??request;
   const query=publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,privateDetails,areaAnswer,privateContext);
