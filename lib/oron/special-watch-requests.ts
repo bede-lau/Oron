@@ -1,0 +1,33 @@
+import { appleProductId } from './apple-price';
+import { GOV_NEWS_FEED } from './gov-news';
+
+export type SpecialWatchRequest =
+  | { condition: 'apple_price'; url: string; thresholdPence: number; intervalMinutes: number }
+  | { condition: 'gov_news'; url: typeof GOV_NEWS_FEED; topic: string; intervalMinutes: number };
+
+/** Narrow explicit requests only: never infer price, currency, topic or consent. */
+export function parseSpecialWatchRequest(message: string): SpecialWatchRequest | null {
+  const text = message.trim();
+  if (!/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track|let me know|notify me|alert me)\b/i.test(text) || /\b(?:don't|do not|never|hypothetically)\b/i.test(text)) return null;
+  const frequency = /\b(?:daily|every day)\b/i.test(text) ? 1440 : /\b(?:weekly|every week)\b/i.test(text) ? 10080 : /\b(?:hourly|every hour)\b/i.test(text) ? 60 : 360;
+  const interval = text.match(/\bevery\s+(\d{1,3})\s*(minutes?|hours?|days?)\b/i);
+  if (/\bevery\b/i.test(text) && !interval && !/\bevery (?:day|hour|week)\b/i.test(text)) throw new TypeError('Choose a supported interval between one hour and seven days.');
+  const minutes = interval ? Number(interval[1]) * (/^day/i.test(interval[2]) ? 1440 : /^hour/i.test(interval[2]) ? 60 : 1) : frequency;
+  if (minutes < 60 || minutes > 10080) throw new TypeError('Choose a check interval between one hour and seven days.');
+  if (/\b(?:gov\.uk|government)\s+news\b/i.test(text)) {
+    const match = text.match(/\b(?:gov\.uk|government)\s+news\s+about\s+(.+?)(?:\s+(?:daily|weekly|hourly|every\s+.+))?[.!]?$/i);
+    const topic = match?.[1]?.trim() || '';
+    if (!topic || topic.length > 100 || /[\r\n\u0000-\u001f]/.test(topic)) throw new TypeError('Tell me the exact topic for the GOV.UK news watch.');
+    return { condition: 'gov_news', url: GOV_NEWS_FEED, topic, intervalMinutes: minutes };
+  }
+  const links = text.match(/https:\/\/[^\s<>"']+/gi) || [];
+  if (!links.some(link => /^https:\/\/apps\.apple\.com\//i.test(link))) return null;
+  if (links.length !== 1) throw new TypeError('Please provide one App Store link per watch.');
+  const input = links[0].replace(/[.,;!?)]*$/, '');
+  const productId = appleProductId(input);
+  const amount = text.match(/\b(?:below|under|less than)\s*(?:£|GBP\s*)(\d{1,7})(?:\.(\d{1,2}))?\b/i);
+  if (!amount) throw new TypeError('Tell me the price threshold in pounds, for example “below £5”.');
+  const thresholdPence = Number(amount[1]) * 100 + Number((amount[2] || '').padEnd(2, '0'));
+  if (!Number.isSafeInteger(thresholdPence) || thresholdPence <= 0) throw new TypeError('Choose a price above £0.');
+  return { condition: 'apple_price', url: `https://apps.apple.com/gb/app/id${productId}`, thresholdPence, intervalMinutes: minutes };
+}

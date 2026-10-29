@@ -1,3 +1,5 @@
+import {parsePublicWatchRequest,confirmPublicWatch,type PublicWatchProposal} from './public-watch-store';
+import {parseSpecialWatchRequest} from './special-watch-requests';
 import {selectMemoriesOnLexicalMiss} from './memory-select';
 import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
@@ -160,6 +162,49 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
  const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
  priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
+ // Watch proposals are code-owned metadata on the immediately preceding assistant
+ // turn. Only an explicit confirmation in the same conversation can activate one.
+ if(!options.generatedPrompt&&options.allowAutoWeb!==false&&sourceIds===undefined&&!attachments.length){
+  const saveWatchReply=async(reply:AssistantReply,proposal?:PublicWatchProposal,awaitingUrl=false)=>{
+   const completion={status:'evidence_ready' as const,checks:[],limitations:[]};
+   return await saveDeterministicAnswer({reply,completion,details:{...(proposal?{watchProposal:proposal}:{}),...(awaitingUrl?{watchAwaitingUrl:{request:message}}:{})},reason:'public_watch_setup',sourceRevisions:[],anchor:false});
+  };
+  const lastWatchTurn=priorTurns.at(-1);
+  const lastWatchProposal=lastWatchTurn?.role==='assistant'?(lastWatchTurn as Data).watchProposal as PublicWatchProposal|undefined:undefined;
+  if(/^(?:please\s+)?confirm watch[.!]?$/i.test(message.trim())||(lastWatchProposal&&/^(?:yes|yes please|confirm)[.!]?$/i.test(message.trim()))){
+   const last=lastWatchTurn;const proposal=lastWatchProposal;
+   if(!last?.id||!proposal)return await saveWatchReply({summary:'There is no current watch proposal in this conversation. Ask me to watch a supported page first.',sections:[],sources:[],followUp:null});
+   let watch:Awaited<ReturnType<typeof confirmPublicWatch>>;
+   try{watch=await confirmPublicWatch(owner,conversation.id,last.id,proposal,options.turn);}
+   catch(error){
+    const detail=error instanceof Error?error.message:'The public page could not be checked.';
+    return await saveWatchReply({summary:`I could not verify that watch was saved: ${detail}`,sections:[],sources:[],followUp:proposal.expiresAt>Date.now()?'Reply “confirm watch” to retry, or check your watch list.':'Please request the watch again.'},proposal.expiresAt>Date.now()?proposal:undefined);
+   }
+   const summary=proposal.condition==='apple_price'?`App price watch saved. The current GB listing price is £${(watch.lastPricePence/100).toFixed(2)}. I will alert when it falls below £${(proposal.thresholdPence/100).toFixed(2)}. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='gov_news'?`GOV.UK news watch saved for “${proposal.topic}”. I will check the latest 20 feed entries every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:`Watch saved for ${watch.sourceUrl}. I will check for page changes every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`;
+   return await saveWatchReply({summary,sections:[],sources:[],followUp:null});
+  }
+  let special:ReturnType<typeof parseSpecialWatchRequest>=null;
+  try{special=parseSpecialWatchRequest(message);}catch(error){return await saveWatchReply({summary:error instanceof Error?error.message:'I could not prepare that watch.',sections:[],sources:[],followUp:null});}
+  if(special){
+   const proposal:PublicWatchProposal={...special,id:crypto.randomUUID(),expiresAt:Date.now()+30*60_000};
+   const summary=proposal.condition==='apple_price'?`I can monitor this GB App Store app and alert when its listing price is below £${(proposal.thresholdPence/100).toFixed(2)}, checking every ${proposal.intervalMinutes} minutes. Subscriptions and in-app purchases are excluded. ${proposal.url}`:`I can monitor GOV.UK news for the exact phrase “${proposal.topic}” within the latest 20 feed entries, checking every ${proposal.intervalMinutes} minutes. New matches will be sent to Telegram.`;
+   return await saveWatchReply({summary,sections:[],sources:[],followUp:'Reply “confirm watch” to start.'},proposal);
+  }
+  let watchRequest:ReturnType<typeof parsePublicWatchRequest>=null;
+  const waiting=lastWatchTurn?.role==='assistant'?(lastWatchTurn as Data).watchAwaitingUrl:null;
+  const answersLink=waiting&&typeof waiting.request==='string'&&/^https:\/\/\S+$/i.test(message.trim());
+  try{watchRequest=parsePublicWatchRequest(answersLink?`${waiting.request} ${message.trim()}`:message);}catch(error){return await saveWatchReply({summary:error instanceof Error?error.message:'I could not use that page link.',sections:[],sources:[],followUp:null});}
+  if(watchRequest){
+   const proposal:PublicWatchProposal={...watchRequest,id:crypto.randomUUID(),condition:'page_change',expiresAt:Date.now()+30*60_000};
+   return await saveWatchReply({summary:`I can watch ${proposal.url} for changes to its public text every ${proposal.intervalMinutes} minutes and notify you through Telegram, subject to your quiet hours. The first successful read becomes the baseline.`,sections:[],sources:[],followUp:'Reply “confirm watch” to start, or send a new watch request with a different interval.'},proposal);
+  }
+  if(/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track)\b/i.test(message.trim())&&/\b(?:page|website|webpage|site)\b/i.test(message)&&!/https?:\/\//i.test(message)&&!/\b(?:price|deal|discount)\b/i.test(message)){
+   return await saveWatchReply({summary:'I can check a supported public page for changes.',sections:[],sources:[],followUp:'Send me the page link. Currently I can watch www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com.'},undefined,true);
+  }
+  if(/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track|let me know|notify me|alert me)\b/i.test(message.trim())&&/https:\/\//i.test(message)&&/\b(?:price|below|under|deal|discount)\b|[$£€]/i.test(message)){
+   return await saveWatchReply({summary:'I can currently watch supported page text for changes, but I cannot reliably monitor a price threshold yet.',sections:[],sources:[],followUp:null});
+  }
+ }
  const lastTurn=priorTurns.at(-1);
  const resumedNotion=sourceIds===undefined&&!attachments.length&&lastTurn?.role==='assistant'?resumeNotionPageQuestion(message.trim(),(lastTurn as Data).notionDisambiguation):null;
  if(resumedNotion&&directSourceRequest(resumedNotion))message=resumedNotion;

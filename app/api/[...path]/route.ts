@@ -13,7 +13,7 @@ import {deleteChatAttachments,fetchChatAttachment,queueChatAttachmentCleanup,sav
 import {MAX_CHAT_ATTACHMENT_TOTAL_BYTES} from '@/lib/oron/attachment-types';
 import {saveBot,linkBot,pollBot,registerWebhook,disconnectBot,webhookStatus,drainTelegram} from '@/lib/oron/telegram';
 import {getBriefStatus,setBriefPreferences,tickScheduled} from '@/lib/oron/scheduling';
-import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions} from '@/lib/oron/followups';
+import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions,resumeWatch} from '@/lib/oron/followups';
 import {ActionProviderError} from '@/lib/oron/action-providers';
 import {ownerActions,actionCapabilities,ActionError} from '@/lib/oron/actions';
 import {formsStore,FormError} from '@/lib/oron/forms';
@@ -352,6 +352,7 @@ async function handle(request:Request){
    if(method==='POST'&&path[2]==='snooze')return json(await snoozeFollowup(owner,path[1],(await jsonBody(request)).until));
    if(method==='POST'&&path[2]==='dismiss')return json(await dismissFollowup(owner,path[1]));
    if(method==='POST'&&path[2]==='stop')return json(await stopFollowup(owner,path[1]));
+   if(method==='POST'&&path[2]==='resume'){const result=await resumeWatch(owner,path[1]);if(!result)throw new HttpError(404,'Watch not found.');return json(result);}
   }
   if(path[0]==='learning'){
    if(path[1]==='memory-proposals'){

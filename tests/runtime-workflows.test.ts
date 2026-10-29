@@ -88,9 +88,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   throw new Error(`Unexpected fetch to ${url.origin}`);
 }) as typeof fetch;
 
-const { keyGet, keySet, put, get, saveSettings, seal, unseal } = await import('../lib/oron/store.ts');
+const { keyGet, keySet, put, get, remove, saveSettings, seal, unseal } = await import('../lib/oron/store.ts');
 const { getBriefStatus, setBriefPreferences, tickScheduled } = await import('../lib/oron/scheduling.ts');
-const { createFollowup, listFollowups, snoozeFollowup, dismissFollowup, stopFollowup, checkDueWatches, deliverDueFollowups } = await import('../lib/oron/followups.ts');
+const { createFollowup, listFollowups, snoozeFollowup, dismissFollowup, stopFollowup, resumeWatch, deleteFollowup, checkDueWatches, deliverDueFollowups } = await import('../lib/oron/followups.ts');
 const { serviceAccessEnabled } = await import('../lib/oron/service-capability.ts');
 const { serviceTick } = await import('../lib/oron/service.ts');
 const {checkBotConnection,sendPlainText,TelegramDeliveryError}=await import('../lib/oron/telegram.ts');
@@ -463,4 +463,215 @@ test('Google reauthorization without a returned refresh token never retains a pr
   assert.equal(saved.googleRefreshToken,undefined);
   assert.notEqual(saved.googleConnectionId,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
  }finally{globalThis.fetch=originalFetch;delete runtimeEnv.GOOGLE_CLIENT_ID;delete runtimeEnv.GOOGLE_CLIENT_SECRET;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;delete runtimeEnv.SITE_ORIGIN;fake.close();}
+});
+
+test('watch alerts cite only the saved source and report snapshot freshness', async () => {
+  const fake = await fixture();
+  try {
+    const source = await put(owner, 'source', { title: 'Student support', content: 'Applications open', status: 'ready', accessStatus: 'available', url: 'https://example.com/support', syncedAt: now - 60_000 });
+    const watch = await createFollowup(owner, { title: 'Scholarship updates', kind: 'watch', sourceId: source.id, sourceUrl: 'https://unrelated.example/', dueAt: now - 1000 });
+    assert.equal(watch.sourceUrl, 'https://example.com/support');
+    await put(owner, 'source', { ...source, content: 'Applications close soon', syncedAt: now - 30_000 }, source.id);
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    const payload = telegramCalls.find(call => call.method === 'sendMessage')?.payload;
+    const message = String(payload?.text);
+    assert.deepEqual(payload?.link_preview_options, { is_disabled: true });
+    assert.match(message, /https:\/\/example\.com\/support/);
+    assert.match(message, new RegExp(new Date(now - 30_000).toISOString().replaceAll('.', '\\.')));
+    assert.doesNotMatch(message, /unrelated\.example/);
+  } finally { fake.close(); }
+});
+
+test('future watches do not crowd out an older due watch', async () => {
+  const fake = await fixture();
+  try {
+    const source = await put(owner, 'source', { title: 'Updates', content: 'Before', status: 'ready', accessStatus: 'available' });
+    const due = await createFollowup(owner, { title: 'Due watch', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+    for (let i = 0; i < 25; i++) await createFollowup(owner, { title: `Future ${i}`, kind: 'watch', sourceId: source.id, dueAt: now + 3_600_000 });
+    await put(owner, 'source', { ...source, content: 'After' }, source.id);
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal((await get(owner, 'watch', due.id))?.monitorState, 'watching');
+  } finally { fake.close(); }
+});
+
+test('a watch stopped while delivery is in flight remains stopped', async () => {
+  const fake = await fixture();
+  const originalFetch = globalThis.fetch;
+  try {
+    const source = await put(owner, 'source', { title: 'Updates', content: 'Before', status: 'ready', accessStatus: 'available' });
+    const watch = await createFollowup(owner, { title: 'Watch updates', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+    await put(owner, 'source', { ...source, content: 'After' }, source.id);
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/sendMessage')) await stopFollowup(owner, watch.id);
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal((await get(owner, 'watch', watch.id))?.status, 'stopped');
+    assert.equal(await checkDueWatches(owner, now + 3_600_000, 'UTC', { start: '00:00', end: '00:00' }), 0);
+  } finally { globalThis.fetch = originalFetch; fake.close(); }
+});
+
+
+test('a watch stopped before dispatch cannot send or be restored by a stale worker', async () => {
+  const fake = await fixture();
+  const originalRun = D1Statement.prototype.run;
+  let targetId = '';
+  let intercepted = false;
+  try {
+    const source = await put(owner, 'source', { title: 'Updates', content: 'Before', status: 'ready', accessStatus: 'available' });
+    const watch = await createFollowup(owner, { title: 'Watch updates', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+    targetId = watch.id;
+    await put(owner, 'source', { ...source, content: 'After' }, source.id);
+    D1Statement.prototype.run = async function () {
+      const result = await originalRun.call(this);
+      if (!intercepted && this.sql.startsWith('INSERT OR IGNORE INTO keys') && String(this.values[0]).startsWith(`watch-delivery:${targetId}:`)) {
+        intercepted = true;
+        await stopFollowup(owner, targetId);
+      }
+      return result;
+    };
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    assert.equal((await get(owner, 'watch', watch.id))?.status, 'stopped');
+    assert.equal(telegramCalls.filter(call => call.method === 'sendMessage').length, 0);
+    assert.equal((await resumeWatch(owner, watch.id))?.status, 'active');
+  } finally { D1Statement.prototype.run = originalRun; fake.close(); }
+});
+
+
+test('removing a source before watch dispatch prevents its notification', async () => {
+  const fake = await fixture();
+  const originalRun = D1Statement.prototype.run;
+  let intercepted = false;
+  try {
+    const source = await put(owner, 'source', { title: 'Updates', content: 'Before', status: 'ready', accessStatus: 'available' });
+    const watch = await createFollowup(owner, { title: 'Watch updates', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+    await put(owner, 'source', { ...source, content: 'After' }, source.id);
+    D1Statement.prototype.run = async function () {
+      const result = await originalRun.call(this);
+      if (!intercepted && this.sql.startsWith('INSERT OR IGNORE INTO keys') && String(this.values[0]).startsWith(`watch-delivery:${watch.id}:`)) {
+        intercepted = true;
+        await remove(owner, 'source', source.id);
+      }
+      return result;
+    };
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    assert.equal(telegramCalls.filter(call => call.method === 'sendMessage').length, 0);
+  } finally { D1Statement.prototype.run = originalRun; fake.close(); }
+});
+
+test('public page retrieval failures remain visible and do not count as unchanged checks', async () => {
+  const fake = await fixture();
+  const originalFetch = globalThis.fetch;
+  try {
+    const source = await put(owner, 'source', { provider: 'public-page', title: 'Public page', url: 'https://www.gov.uk/example', content: 'Original', status: 'ready', accessStatus: 'available', revision: 1, syncedAt: now - 10000 });
+    const watch = await createFollowup(owner, { title: 'Public updates', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+    const lastCheckedAt = watch.lastCheckedAt;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'www.gov.uk' && url.pathname === '/robots.txt') return new Response('User-agent: *\nAllow: /', { headers: { 'content-type': 'text/plain' } });
+      if (url.hostname === 'www.gov.uk') return new Response('Unavailable', { status: 503 });
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 0);
+    const saved = await get(owner, 'watch', watch.id);
+    assert.equal(saved?.monitorState, 'source_check_failed');
+    assert.equal(saved?.lastCheckedAt, lastCheckedAt);
+    assert.equal(telegramCalls.filter(call => call.method === 'sendMessage').length, 0);
+  } finally { globalThis.fetch = originalFetch; fake.close(); }
+});
+
+
+test('deleting a public watch removes its unused source but keeps a shared source', async () => {
+  const fake = await fixture();
+  try {
+    const source = await put(owner, 'source', { provider: 'public-page', title: 'Public page', url: 'https://www.gov.uk/example', content: 'Original', status: 'ready', accessStatus: 'available', revision: 1 });
+    const watch = await createFollowup(owner, { title: 'Public updates', kind: 'watch', sourceId: source.id });
+    const shared = await createFollowup(owner, { title: 'Also watching', kind: 'watch', sourceId: source.id });
+    assert.equal(await deleteFollowup(owner, watch.id), true);
+    assert.ok(await get(owner, 'source', source.id), 'another watch still references the source');
+    assert.equal(await deleteFollowup(owner, shared.id), true);
+    assert.equal(await get(owner, 'source', source.id), null);
+  } finally { fake.close(); }
+});
+
+test('a stale public source can recover on its next scheduled check', async () => {
+  const fake = await fixture();
+  const originalFetch = globalThis.fetch;
+  try {
+    const source = await put(owner, 'source', { provider: 'public-page', title: 'Public page', url: 'https://www.gov.uk/example', content: 'Original', status: 'ready', accessStatus: 'available', revision: 1 });
+    const watch = await createFollowup(owner, { title: 'Public updates', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+    await put(owner, 'source', { ...source, status: 'stale' }, source.id);
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'www.gov.uk' && url.pathname === '/robots.txt') return new Response('User-agent: *\nAllow: /', { headers: { 'content-type': 'text/plain' } });
+      if (url.hostname === 'www.gov.uk') return new Response('Updated', { headers: { 'content-type': 'text/plain' } });
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), 1);
+    assert.equal((await get(owner, 'source', source.id))?.status, 'ready');
+    assert.equal((await get(owner, 'watch', watch.id))?.monitorState, 'watching');
+  } finally { globalThis.fetch = originalFetch; fake.close(); }
+});
+
+test('overlapping public-page checks lease fetches and deliver one alert', async () => {
+  const fake = await fixture();
+  const originalFetch = globalThis.fetch;
+  let arrivals = 0;
+  let releasePage: (() => void) | undefined;
+  let reportStarted: (() => void) | undefined;
+  const barrier = new Promise<void>(resolve => { releasePage = resolve; });
+  const started = new Promise<void>(resolve => { reportStarted = resolve; });
+  try {
+    const source = await put(owner, 'source', { provider: 'public-page', title: 'Public page', url: 'https://www.gov.uk/example', content: 'Original', status: 'ready', accessStatus: 'available', revision: 1 });
+    const watch = await createFollowup(owner, { title: 'Public updates', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'www.gov.uk' && url.pathname === '/robots.txt') return new Response('User-agent: *\nAllow: /', { headers: { 'content-type': 'text/plain' } });
+      if (url.hostname === 'www.gov.uk') { arrivals++; reportStarted?.(); await barrier; return new Response('Updated', { headers: { 'content-type': 'text/plain' } }); }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    const first = checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' });
+    await started;
+    // The scheduler's supplied time can predate this watch's actual acquisition.
+    const leaseRow = fake.sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`monitor-fetch:${watch.id}`) as { value: string };
+    assert.ok(JSON.parse(leaseRow.value).until > Date.now(), 'fetch lease must start when the watch is acquired');
+    const second = await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' });
+    releasePage?.();
+    assert.equal((await first) + second, 1);
+    assert.equal(arrivals, 1);
+    assert.equal(telegramCalls.filter(call => call.method === 'sendMessage').length, 1);
+    assert.equal((await get(owner, 'watch', watch.id))?.monitorState, 'watching');
+  } finally { releasePage?.(); globalThis.fetch = originalFetch; fake.close(); }
+});
+
+test('provider budgets and fetch leases bound overlapping requests', async () => {
+  const fake = await fixture();
+  try {
+    const {reserveMonitorRead,claimMonitorFetch,releaseMonitorFetch}=await import('../lib/oron/monitor-limits.ts');
+    const first = await claimMonitorFetch('provider:apple', now);assert.ok(first);
+    assert.equal(await claimMonitorFetch('provider:apple', now),null);
+    await releaseMonitorFetch('provider:apple', first);
+    for(let i=0;i<15;i++) assert.equal(await reserveMonitorRead('apple',now),true);
+    assert.equal(await reserveMonitorRead('apple',now),false);
+    assert.equal(await reserveMonitorRead('apple',now+60_000),true);
+  } finally { fake.close(); }
+});
+
+test('legacy watch receipts are honored on the first versioned observation', async () => {
+  for (const status of ['sent', 'uncertain', 'failed'] as const) {
+    const fake = await fixture();
+    try {
+      const source = await put(owner, 'source', { title: 'Updates', content: 'Before', status: 'ready', accessStatus: 'available' });
+      const watch = await createFollowup(owner, { title: 'Legacy watch', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+      await put(owner, 'source', { ...source, content: 'After' }, source.id);
+      const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('After'));
+      const hash = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+      fake.sqlite.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').run(`watch-delivery:${watch.id}:${hash}`, JSON.stringify({ status, startedAt: now - 1000 }), now);
+      assert.equal(await checkDueWatches(owner, now, 'UTC', { start: '00:00', end: '00:00' }), status === 'failed' ? 1 : 0);
+      assert.equal(telegramCalls.filter(call => call.method === 'sendMessage').length, status === 'failed' ? 1 : 0);
+      const saved = await get(owner, 'watch', watch.id);
+      assert.equal(saved?.observationVersion, 1);
+      assert.equal(saved?.monitorState, status === 'uncertain' ? 'delivery_uncertain' : 'watching');
+    } finally { fake.close(); }
+  }
 });
