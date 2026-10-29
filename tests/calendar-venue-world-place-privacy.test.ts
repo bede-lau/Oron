@@ -147,6 +147,86 @@ test('a bare Cape Town answer after British Consulate no-match reuses the same d
  assert.equal(fixture.requests.some(call=>call.url.includes('googleapis.com')&&call.method!=='GET'),false);
 });
 
+async function pendingBritishConsulateCandidates(context:{after:(fn:()=>void)=>void}){
+ const fixture=venueFixture(context);await fixture.connect();
+ const title='Private Consulate Planning';
+ const request='Create a calendar draft titled "Private Consulate Planning" for 5 November 2026, 11am to noon Europe/London at British Consulate. Draft only. Do not approve it or create a Calendar event.';
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('British Consulate'),title,date:'2026-11-05',startTime:'11:00',endTime:'12:00',durationMinutes:60,location:null,description:'Private appointment details',contextMode:'new_event'});
+ const initialCandidates=[
+  {name:'British Consulate Los Angeles',address:'123 Example Street, Los Angeles, CA 90001',url:'https://consulate.example/los-angeles'},
+  {name:'British Consulate San Francisco',address:'456 Example Street, San Francisco, CA 94102',url:'https://consulate.example/san-francisco'},
+ ];
+ fixture.webResults.push({output:[
+  {type:'web_search_call',action:{sources:initialCandidates.map(item=>({url:item.url}))}},
+  ...initialCandidates.map(item=>{const content=`${item.name}: ${item.address}. Official visit page. [source]`;return {type:'message',content:[{type:'output_text',text:content,annotations:[{type:'url_citation',url:item.url,title:item.name,start_index:content.indexOf('[source]'),end_index:content.length}]}]};}),
+ ]});
+ fixture.selections.push({status:'candidates',name:null,address:null,url:null,candidates:initialCandidates,question:null});
+ const first=await ask('owner',request);
+ assert.equal(first.completion.status,'needs_input');assert.equal(first.actionIds.length,1);
+ const actionId=first.actionIds[0]!;const before=await ownerActions().get('owner',actionId);
+ assert.equal(before.status,'draft');assert.equal(before.payload.kind,'calendar');
+ assert.deepEqual(first.reply.sections[0].items,initialCandidates.map((item,index)=>`${index+1}. ${item.name}, ${item.address}`));
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.candidates.length,2);
+ return {fixture,first,actionId,before,title,initialCandidates};
+}
+
+test('a new Cape Town city after two British Consulate candidates searches the exact refined public query',async context=>{
+ const {fixture,first,actionId,before,title,initialCandidates}=await pendingBritishConsulateCandidates(context);
+ const place={name:'British Consulate Cape Town',address:'1 Example Street, Cape Town, 8001',url:'https://consulate.example/cape-town'};
+ fixture.webResults.push(venueWebResult(place));fixture.selections.push({status:'found',...place,question:null});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('British Consulate Cape Town'),title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,contextMode:'continue_event'});
+ const answer=await ask('owner','Cape Town',false,undefined,first.conversation.id);
+ assert.equal(answer.completion.status,'needs_input');assert.deepEqual(answer.actionIds,[actionId]);
+ assert.deepEqual(answer.reply.sources.map(source=>source.url),[place.url]);
+ const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
+ assert.equal(searches.length,2,'the distinct city clarification must perform a fresh public lookup');
+ assert.match(String(searches.at(-1)!.input),/British Consulate Cape Town/);
+ const selector=fixture.models.find(body=>body.text?.format?.name==='calendar_venue_resolution'&&String(body.input).includes('British Consulate Cape Town'));
+ assert.ok(selector);assert.equal(JSON.parse(String(selector.input)).venueKeywords,'British Consulate Cape Town');
+ for(const body of fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')||body.text?.format?.name==='calendar_venue_resolution')){
+  const payload=String(body.input);
+  for(const privateValue of [title,'Private appointment details','2026-11-05','11:00','12:00','5 November 2026','Europe/London'])assert.equal(payload.includes(privateValue),false,`research payload leaked ${privateValue}`);
+ }
+ const updated=await ownerActions().get('owner',actionId);
+ assert.equal(updated.revision,before.revision);assert.deepEqual(updated.payload,before.payload,'lookup does not change the draft before confirmation');
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.mode,'confirm');
+ assert.equal((fixture.assistant()!.actionIntent.pendingLocationLookup.candidates||[]).some((item:{name:string})=>initialCandidates.some(initial=>initial.name===item.name)),false,'stale Los Angeles and San Francisco choices are replaced');
+ assert.equal(fixture.requests.some(call=>call.url.includes('googleapis.com')&&call.method!=='GET'),false);
+ fixture.enqueue('reply_directly',{reply:'Added the verified location to the same draft'});
+ const confirmed=await ask('owner','yes please',false,undefined,first.conversation.id);
+ assert.equal(confirmed.completion.status,'approval_required');assert.deepEqual(confirmed.actionIds,[actionId]);
+ const final=await ownerActions().get('owner',actionId);
+ assert.equal(final.revision,before.revision+1);assert.equal(final.status,'draft');assert.equal(final.payload.kind,'calendar');
+ if(final.payload.kind==='calendar'&&before.payload.kind==='calendar'){
+  assert.equal(final.payload.title,title);assert.equal(final.payload.description,before.payload.description);
+  assert.equal(final.payload.start,before.payload.start);assert.equal(final.payload.end,before.payload.end);
+  assert.equal(final.payload.location,`${place.name}, ${place.address}`);
+ }
+ assert.equal(fixture.requests.some(call=>call.url.includes('googleapis.com')&&call.method!=='GET'),false);
+});
+
+for(const reply of ['Alice Springs confidential review','Unknownville Heights','no'])test(`non-city-choice reply ${reply} does not guess between British Consulate candidates`,async context=>{
+ const {fixture,first,actionId,before,initialCandidates}=await pendingBritishConsulateCandidates(context);
+ const searchesBefore=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
+ fixture.enqueue('reply_directly',{reply:'Which British Consulate should I use?' });
+ const answer=await ask('owner',reply,false,undefined,first.conversation.id);
+ assert.equal(answer.completion.status,'needs_input');assert.deepEqual(answer.actionIds,[actionId]);
+ assert.equal(fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length,searchesBefore);
+ assert.deepEqual(await ownerActions().get('owner',actionId),before);
+ assert.deepEqual(fixture.assistant()!.actionIntent.pendingLocationLookup.candidates.map((item:{name:string})=>item.name),initialCandidates.map(item=>item.name));
+ assert.equal(fixture.requests.some(call=>call.url.includes('googleapis.com')&&call.method!=='GET'),false);
+});
+
+test('cancel while two British Consulate candidates are pending makes no Calendar write or venue search',async context=>{
+ const {fixture,first,actionId,before}=await pendingBritishConsulateCandidates(context);
+ const searchesBefore=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
+ fixture.enqueue('reply_directly',{reply:'Cancelled the pending venue lookup'});
+ await ask('owner','cancel',false,undefined,first.conversation.id);
+ assert.equal(fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length,searchesBefore);
+ assert.deepEqual(await ownerActions().get('owner',actionId),before);
+ assert.equal(fixture.requests.some(call=>call.url.includes('googleapis.com')&&call.method!=='GET'),false);
+});
+
 for(const collision of ['Alex Paris','Paris Smith','Kuala Lumpur private','Unknownville Heights','42 Market Road, Bristol','phone 1234567890','SECRET-771 Paris']){
  test(`ambiguous or private area reply ${collision} causes no new search or draft mutation`,async context=>{
   const {fixture,action}=await pendingBranch(context);
