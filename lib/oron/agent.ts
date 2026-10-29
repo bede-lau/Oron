@@ -470,7 +470,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   }
   const privateTitle=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.title:'';
   const existingLocation=action.payload.kind==='calendar'||action.payload.kind==='calendar-update'?action.payload.location:'';
-  const areaAnswer=!!previous&&['needs_area','needs_branch'].includes(previous.status);
+  const areaAnswer=!!previous&&['needs_area','needs_branch','no_match'].includes(previous.status);
   const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?.query?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
   const privateDetails=[action.payload.kind==='calendar'?action.payload.description:'',existingLocation].filter(Boolean).join('\n');
   const privateContext=venueAnchor?.privateContext??request;
@@ -540,7 +540,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  if(!freshCalendarTask&&!isActionStatusQuestion(message)&&attachments.length===0&&venueAnchor&&explicitVenueLookup){
   const action=await ownerActions().get(owner,venueAnchor.actionId);
   if(action.payload.kind==='calendar'||action.payload.kind==='calendar-update'&&(modelFirst||venueAnchor.state)){
-   const areaAnswer=venueAnchor.state&&['needs_area','needs_branch'].includes(venueAnchor.state.status)&&! /\b(?:instead|different venue|actually|i meant)\b/i.test(message);
+   const areaAnswer=venueAnchor.state&&['needs_area','needs_branch','no_match'].includes(venueAnchor.state.status)&&! /\b(?:instead|different venue|actually|i meant)\b/i.test(message);
    const raw=venueQueryArgument||(areaAnswer?publicVenueSpan(message,'',true):message);
    const query=areaAnswer&&!String(raw).toLocaleLowerCase().includes(venueAnchor.state!.query.toLocaleLowerCase())?`${venueAnchor.state!.query} ${raw}`:venueQueryArgument||publicVenueSpan(message,venueAnchor.state?.query||venueAnchor.publicQuery||'');
    return answerVenueLookup(action,query,venueAnchor.request,venueAnchor.state,venueAnchor.turnId,false,venueAnchor.publicQuery);

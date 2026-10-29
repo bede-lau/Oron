@@ -140,7 +140,7 @@ export function locationLookupRequested(message:string,pending:PendingLocationLo
  if(pending&&['unavailable','no_match'].includes(pending.status)&&/^(?:please\s+)?(?:retry|try again|yes)[.!\s]*$/i.test(message))return true;
  if(/\b(?:find|look\s*up|search|google|verify)\b/i.test(message)&&(/\b(?:location|address|venue|campus|office|restaurant|branch|landmark)\b/i.test(message)||!!pending&&/\b(?:google|online|web|internet)\b/i.test(message)))return true;
  if(pending&&pending.status!=='resolved'&&/\b(?:description|location)\b/i.test(message))return true;
- return !!pending&&['needs_area','needs_branch'].includes(pending.status)&&message.length<=100&&!/[?\n]/.test(message)&&! /\b(?:weather|agenda|email|task|thanks|hello|cancel|status|book|schedule|event)\b/i.test(message);
+ return !!pending&&['needs_area','needs_branch','no_match'].includes(pending.status)&&message.length<=100&&!/[?\n]/.test(message)&&! /\b(?:weather|agenda|email|task|thanks|hello|cancel|status|book|schedule|event)\b/i.test(message);
 }
 
 export function locationLookupFromTurns(turns:Data[],message=''):{actionId:string;state:PendingLocationLookup|null;request:string;privateContext:string;turnId?:string;publicQuery?:string;appendRequested?:boolean}|null{
@@ -181,7 +181,7 @@ export function locationLookupFromTurns(turns:Data[],message=''):{actionId:strin
   if(turn.role!=='user')continue;
   const human=text(turn.content,12000),nextAssistant=history.slice(index+1,lastIndex+1).find(item=>item.role==='assistant');
   const nextIntent=nextAssistant?.actionIntent as Data|undefined,nextLookup=nextIntent?.actionId===actionId?readLocationLookup(nextIntent.pendingLocationLookup):null;
-  const areaAnswer=!!previousLookup&&['needs_area','needs_branch'].includes(previousLookup.status);
+  const areaAnswer=!!previousLookup&&['needs_area','needs_branch','no_match'].includes(previousLookup.status);
   const publicSpan=publicVenueSpan(human,previousLookup?.query||'',areaAnswer);
   const checkedQuery=publicSpan&&publicVenueQuery(publicSpan,human,'',previousLookup?.query||'','',areaAnswer);
   let verifiedSpan=nextLookup?.validatedPublicQuery===true&&checkedQuery&&normalized(checkedQuery)===normalized(nextLookup.query)?publicSpan:'';
