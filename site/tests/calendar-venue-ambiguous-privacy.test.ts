@@ -64,6 +64,39 @@ for(const city of ['Hong Kong','Kuala Lumpur'])test(`active branch clarification
  assert.equal(fixture.requests.some(request=>request.url.includes('www.googleapis.com')&&request.method!=='GET'),false,'venue confirmation must not write to Google Calendar');
 });
 
+test('a city answer keeps an explicitly requested venue from the original synthetic draft request',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ const title='ORON-TEST-v149-20261029-BRITISH-CONSULATE';
+ const request='Create a calendar draft titled "ORON-TEST-v149-20261029-BRITISH-CONSULATE" for 3 November 2026, 11am to noon Europe/London at British Consulate. Draft only. Do not approve it or create a Calendar event.';
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('British Consulate'),title,date:'2026-11-03',startTime:'11:00',endTime:'12:00',durationMinutes:60,location:null,description:null,contextMode:'new_event'});
+ const first=await ask('owner',request);
+ assert.equal(first.completion.status,'needs_input');assert.equal(first.actionIds.length,1);
+ const actionId=first.actionIds[0]!;
+ const before=await ownerActions().get('owner',actionId);
+ assert.equal(before.status,'draft');assert.equal(before.payload.kind,'calendar');
+ const initialState=fixture.assistant()!.actionIntent.pendingLocationLookup;
+ assert.equal(initialState.actionId,actionId);assert.equal(initialState.revision,before.revision);
+
+ const venue={name:'British Consulate Hong Kong',address:'1 Supreme Court Road, Admiralty, Hong Kong',url:'https://consulate.example/hong-kong'};
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Hong Kong'),contextMode:'continue_event'});
+ fixture.webResults.push(venueWebResult(venue));fixture.selections.push({status:'found',...venue,question:null});
+ const answer=await ask('owner','Hong Kong',false,undefined,first.conversation.id);
+ assert.equal(answer.completion.status,'needs_input');assert.deepEqual(answer.actionIds,[actionId]);
+ const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
+ assert.equal(searches.length,1,'the city clarification performs one public search');
+ const query='British Consulate Hong Kong';
+ assert.match(String(searches[0]!.input),new RegExp(query));
+ for(const privateField of [title,'2026-11-03','11:00','12:00','3 November 2026'])assert.equal(String(searches[0]!.input).includes(privateField),false,`public search leaked private draft field ${privateField}`);
+ const selector=fixture.models.find(body=>body.text?.format?.name==='calendar_venue_resolution');
+ assert.ok(selector);assert.equal(JSON.parse(String(selector.input)).venueKeywords,query);
+ for(const privateField of [title,'2026-11-03','11:00','12:00','3 November 2026'])assert.equal(String(selector.input).includes(privateField),false,`venue selector leaked private draft field ${privateField}`);
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.query,query);
+ const after=await ownerActions().get('owner',actionId);
+ assert.equal(after.id,before.id);assert.equal(after.revision,before.revision);assert.equal(after.status,'draft');assert.deepEqual(after.payload,before.payload);
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.mode,'confirm');
+ assert.equal(fixture.requests.some(request=>request.url.includes('googleapis.com')&&request.method!=='GET'),false,'venue lookup must not write to Google Calendar');
+});
+
 for(const reply of ['Jordan Lee','in Jordan Lee','Jordan Lee branch','New Jordan Lee','NIGHTJAR-PRIVATE-771','sk-proj-ABCDEF1234567890xyz','42 Market Road, Bristol','What is the weather?','cancel'])test(`branch clarification rejects private, credential, address or unrelated reply “${reply}”`,async context=>{
  const {fixture,action}=await pendingAcmeBranch(context);
  const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
