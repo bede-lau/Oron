@@ -91,6 +91,62 @@ test('known city Alice Springs remains eligible when absent from private context
  assert.equal(fixture.requests.some(request=>request.url.includes('googleapis.com')&&request.method!=='GET'),false);
 });
 
+test('a bare Cape Town answer after British Consulate no-match reuses the same draft and only searches public venue plus city',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();
+ const title='Oron venue test';
+ const request='Create a calendar draft titled "Oron venue test" for 5 November 2026, 11am to noon Europe/London at British Consulate. Draft only. Do not approve it or create a Calendar event.';
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('British Consulate'),title,date:'2026-11-05',startTime:'11:00',endTime:'12:00',durationMinutes:60,location:null,description:null,contextMode:'new_event'});
+ fixture.webResults.push({output:[
+  {type:'web_search_call',action:{sources:[]}},
+  {type:'message',content:[{type:'output_text',text:'No matching British Consulate venue was verified.'}]},
+ ]});
+ const first=await ask('owner',request);
+ assert.equal(first.completion.status,'needs_input');assert.equal(first.actionIds.length,1);
+ const actionId=first.actionIds[0]!;
+ const before=await ownerActions().get('owner',actionId);
+ assert.equal(before.status,'draft');assert.equal(before.payload.kind,'calendar');
+ if(before.payload.kind!=='calendar')throw new Error('Expected the requested calendar draft');
+ assert.equal(before.payload.title,title);
+ assert.equal(before.payload.start,'2026-11-05T11:00:00.000Z');assert.equal(before.payload.end,'2026-11-05T12:00:00.000Z');
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.status,'no_match');
+ const searchesBefore=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
+
+ const place={name:'British Consulate Cape Town',address:'1 Example Street, Cape Town, 8001',url:'https://consulate.example/cape-town'};
+ fixture.webResults.push(venueWebResult(place));fixture.selections.push({status:'found',...place,question:null});
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,contextMode:'continue_event'});
+ const answer=await ask('owner','Cape Town',false,undefined,first.conversation.id);
+ assert.equal(answer.completion.status,'needs_input');assert.deepEqual(answer.actionIds,[actionId]);
+ assert.equal(answer.reply.sources.some(source=>source.url===place.url),true);
+ const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
+ assert.equal(searches.length,searchesBefore+1,'the bare city refinement performs one public venue lookup');
+ const query='British Consulate Cape Town';
+ assert.match(String(searches.at(-1)!.input),new RegExp(query));
+ const selector=fixture.models.find(body=>body.text?.format?.name==='calendar_venue_resolution'&&String(body.input).includes(query));
+ assert.ok(selector);assert.equal(JSON.parse(String(selector.input)).venueKeywords,query);
+ for(const body of [searches.at(-1)!,selector])for(const privateField of [title,'2026-11-05','11:00','12:00','5 November 2026','Europe/London'])assert.equal(String(body.input).includes(privateField),false,`research leaked private draft field ${privateField}`);
+ const afterLookup=await ownerActions().get('owner',actionId);
+ assert.equal(afterLookup.id,before.id);assert.equal(afterLookup.revision,before.revision);assert.equal(afterLookup.status,'draft');
+ assert.deepEqual(afterLookup.payload,before.payload,'lookup must leave the draft and times unchanged pending confirmation');
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.mode,'confirm');
+ assert.equal(fixture.requests.some(call=>call.url.includes('googleapis.com')&&call.method!=='GET'),false);
+
+ fixture.enqueue('reply_directly',{reply:'Added the verified location to the same draft'});
+ const confirmed=await ask('owner','yes please',false,undefined,first.conversation.id);
+ assert.equal(confirmed.completion.status,'approval_required');assert.deepEqual(confirmed.actionIds,[actionId]);
+ const updated=await ownerActions().get('owner',actionId);
+ assert.equal(updated.revision,before.revision+1);assert.equal(updated.status,'draft');assert.equal(updated.payload.kind,'calendar');
+ if(updated.payload.kind==='calendar'){
+  assert.equal(updated.payload.title,title);assert.equal(updated.payload.start,before.payload.start);assert.equal(updated.payload.end,before.payload.end);
+  assert.equal(updated.payload.location,`${place.name}, ${place.address}`);
+ }
+ const searchesAfterConfirm=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
+ fixture.enqueue('reply_directly',{reply:'What date and time do you mean?' });
+ await ask('owner','What is the weather?',false,undefined,first.conversation.id);
+ assert.equal(fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length,searchesAfterConfirm,'unrelated control must not trigger another venue search');
+ assert.deepEqual(await ownerActions().get('owner',actionId),updated,'unrelated control must leave the confirmed draft unchanged');
+ assert.equal(fixture.requests.some(call=>call.url.includes('googleapis.com')&&call.method!=='GET'),false);
+});
+
 for(const collision of ['Alex Paris','Paris Smith','Kuala Lumpur private','Unknownville Heights','42 Market Road, Bristol','phone 1234567890','SECRET-771 Paris']){
  test(`ambiguous or private area reply ${collision} causes no new search or draft mutation`,async context=>{
   const {fixture,action}=await pendingBranch(context);

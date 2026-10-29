@@ -171,6 +171,38 @@ test('no match and conflicting evidence preserve the event and typed lookup',asy
  }
 });
 
+test('a city answer after no-match resumes venue lookup instead of reopening calendar details',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('British Consulate'),contextMode:'continue_event'});
+ fixture.selections.push({status:'no_match',name:null,address:null,url:null,question:null});
+ await ask('owner','Find British Consulate and add its address to location',false,undefined,'venue-conversation');
+ const noMatch=fixture.assistant()!.actionIntent.pendingLocationLookup;
+ assert.equal(noMatch.status,'no_match');assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ assert.equal(locationLookupRequested('Cape Town',noMatch,undefined),true);
+ assert.equal(locationLookupRequested('What is the status?',noMatch,undefined),false);
+ assert.equal(locationLookupRequested('Add another event tomorrow',noMatch,undefined),false);
+ assert.equal(locationLookupRequested('cancel',noMatch,undefined),false);
+ assert.equal(locationLookupRequested('yes',noMatch,undefined),true,'existing retry wording remains routed through lookup handling');
+ assert.equal(publicVenueQuery('yes','yes',action.payload.kind==='calendar'?action.payload.title:'','British Consulate','',true,'Create a calendar draft'),null,'retry wording cannot become a public query');
+ const venue={name:'British Consulate Cape Town',address:'Cape Town, South Africa',url:'https://www.gov.za/consular/cape-town'};
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Cape Town'),contextMode:'continue_event'});
+ fixture.webResults.push(venueWebResult(venue));fixture.selections.push({status:'found',...venue,question:null});
+ const second=await ask('owner','Cape Town',false,undefined,'venue-conversation');
+ assert.equal(second.completion.status,'needs_input');assert.deepEqual(second.actionIds,[action.id]);
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.query,'British Consulate Cape Town');
+ assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.mode,'confirm');
+ assert.match(second.reply.summary,/Is that the right one/);
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload,'research must not change the draft before confirmation');
+ const research=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).at(-1);
+ assert.ok(research);assert.match(String(research.input),/British Consulate Cape Town/);
+ assert.doesNotMatch(String(research.input),/Oron venue test|2026-11-05|11am|noon/);
+ await confirmVenue(fixture);
+ const updated=await ownerActions().get('owner',action.id);
+ assert.deepEqual(updated.payload,{...action.payload,location:`${venue.name}, ${venue.address}`});
+ assert.equal(updated.status,'draft');assert.equal(updated.revision,action.revision+1);
+ assert.equal(fixture.requests.some(request=>request.url.includes('googleapis.com')&&request.method!=='GET'),false);
+});
+
 test('unsupported addresses and hostile source URLs cannot revise the draft',async context=>{
  const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
  for(const selected of [{...candidate,address:'Invented address'}, {...candidate,url:'https://127.0.0.1/admin'}, {...candidate,url:'https://other.example/unsupported'}]){
