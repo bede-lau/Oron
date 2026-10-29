@@ -534,6 +534,7 @@ export default function Settings({
           </Button>
         </div>}
       </Form>
+      <p className="settings-attribution">Place-name data: <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>. Latest record modified 28 October 2026. Licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a></p>
       </div>
     </section>
   );

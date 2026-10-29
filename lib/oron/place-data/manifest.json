@@ -1,0 +1,27 @@
+{
+  "source": "GeoNames cities15000 extract",
+  "sourceUrl": "https://download.geonames.org/export/dump/cities15000.zip",
+  "sourceReadmeUrl": "https://download.geonames.org/export/dump/readme.txt",
+  "sourceLicense": "Creative Commons Attribution 4.0 International (CC BY 4.0)",
+  "sourceLicenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "attribution": "GeoNames (https://www.geonames.org/)",
+  "sourceArchiveSha256": "4791f2ff95b6788322ca8c5ff990189d43674532c96c502156d8ef1956cc112c",
+  "sourceTsvSha256": "60ccddf9f7c6de10356a5d37337b9f8cab01ceb96f1eae7fb1e2c5af12188a77",
+  "sourceLatestRecordModificationDate": "2026-10-28",
+  "rows": 34191,
+  "populatedPlaceRows": 34191,
+  "uniqueNormalizedNames": 32780,
+  "includedColumns": [
+    "name",
+    "asciiname"
+  ],
+  "excludedColumns": [
+    "alternatenames",
+    "coordinates",
+    "population",
+    "timezone",
+    "administrative codes"
+  ],
+  "normalization": "NFKC, remove combining marks after NFD, lowercase, underscores to spaces, apostrophe variants to ASCII apostrophe, collapse whitespace",
+  "generatedData": "names.generated.ts"
+}

@@ -255,7 +255,9 @@ test('single-word and exact public-area answers are accepted only during an acti
   assert.equal(publicVenueSpan(area,previous,true),area,`${area} should be accepted as a short clarification`);
   assert.equal(publicVenueQuery(area,area,'Private calendar title',previous,'Private event notes',true),`${previous} ${area}`);
  }
- for(const area of ['Greater Manchester','St. Louis','Soho, London']){
+ assert.equal(publicVenueSpan('St. Louis',previous,true),'St. Louis','the offline gazetteer recognizes exact full place names');
+ assert.equal(publicVenueQuery('St. Louis','St. Louis','Private calendar title',previous,'Private event notes',true),`${previous} St. Louis`);
+ for(const area of ['Greater Manchester','Soho, London']){
   assert.equal(publicVenueSpan(area,previous,true),null,`${area} lacks exact local public-place evidence`);
   assert.equal(publicVenueQuery(area,area,'Private calendar title',previous,'Private event notes',true),null);
  }
@@ -279,13 +281,27 @@ test('ambiguous bare multiword names require an explicit location cue without a 
  }
 });
 
-test('ambiguous city evidence fails closed when the runtime has no timezone identifiers',()=>{
+test('offline place-name evidence works without runtime timezone identifiers and unknown names fail closed',()=>{
  const descriptor=Object.getOwnPropertyDescriptor(Intl,'supportedValuesOf');
  try{
   Object.defineProperty(Intl,'supportedValuesOf',{configurable:true,value:undefined});
-  assert.equal(publicVenueSpan('Hong Kong','Acme office',true),null);
-  assert.equal(publicVenueQuery('Hong Kong','Hong Kong','Private calendar title','Acme office','',true),null);
+  assert.equal(publicVenueSpan('Hong Kong','Acme office',true),'Hong Kong');
+  assert.equal(publicVenueQuery('Hong Kong','Hong Kong','Private calendar title','Acme office','',true),'Acme office Hong Kong');
+  assert.equal(publicVenueSpan('Qzxqvville Unknown','Acme office',true),null);
+  assert.equal(publicVenueQuery('Qzxqvville Unknown','Qzxqvville Unknown','Private calendar title','Acme office','',true),null);
  }finally{if(descriptor)Object.defineProperty(Intl,'supportedValuesOf',descriptor);}
+});
+
+test('exact city names ending in City are checked before legacy suffix stripping, with privacy gates intact',()=>{
+ const previous='Acme office';
+ for(const place of ['Ho Chi Minh City','Mexico City']){
+  assert.equal(publicVenueSpan(place,previous,true),place);
+  assert.equal(publicVenueQuery(place,place,'Private calendar title',previous,'Private event notes',true),`${previous} ${place}`);
+ }
+ assert.equal(publicVenueSpan('Alice Springs private',previous,true),null,'a private suffix must not match the city name');
+ assert.equal(publicVenueQuery('Alice Springs private','Alice Springs private','Private calendar title',previous,'',true),null);
+ assert.equal(publicVenueQuery('Alice Springs','Alice Springs','Dinner with Alice Springs',previous,'',true),null,'a genuine gazetteer homonym overlapping the private event title remains blocked');
+ assert.equal(publicVenueQuery('Alice Springs','Alice Springs','Private calendar title',previous,'',true,'Alice Springs is the attendee'),null,'a homonym in private conversation context remains blocked');
 });
 
 test('area labels and branch suffixes cannot turn person names into public places',()=>{
@@ -298,7 +314,7 @@ test('area labels and branch suffixes cannot turn person names into public place
   assert.equal(publicVenueSpan(reply,previous,true),reply.replace(/^in\s+/i,''),reply);
   assert.equal(publicVenueQuery(reply,reply,'Private calendar title',previous,'Private event notes',true),`${previous} ${reply.replace(/^in\s+/i,'')}`,reply);
  }
- for(const reply of ['Greater Manchester','Greater Manchester branch','St. Louis','Soho, London']){
+ for(const reply of ['Greater Manchester','Greater Manchester branch','Soho, London']){
   assert.equal(publicVenueSpan(reply,previous,true),null,reply);
   assert.equal(publicVenueQuery(reply,reply,'Private calendar title',previous,'Private event notes',true),null,reply);
  }
