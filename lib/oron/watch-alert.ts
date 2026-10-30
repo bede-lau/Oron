@@ -48,6 +48,7 @@ export function formatGovNewsAlert(input: { topic: string; items: { title:string
 import type { SearchWatchItem } from './public-search-watch';
 import type { PublisherFeedItem } from './publisher-feed';
 import type { MastodonWatchItem } from './mastodon-watch';
+import type { BlueskyWatchItem } from './bluesky-watch';
 
 
 /** A restrained digest of citation-linked public search matches, never a verified price/stock alert. */
@@ -96,6 +97,25 @@ export function formatMastodonDigest(input:{handle:string;items:MastodonWatchIte
     ...(input.items.length>visible.length?[`${input.items.length-visible.length} more statuses are in the watch results.`]:[]),
     '',
     'Public statuses from this mastodon.social account only. Replies and boosts are excluded; older and deleted statuses may be missed.',
+    `Checked: ${new Date(input.checkedAt).toISOString()}`,
+  ].join('\n');
+}
+
+/** A bounded public Bluesky digest paired with DID-stable post permalinks. */
+export function formatBlueskyDigest(input:{handle:string;items:BlueskyWatchItem[];checkedAt:number;currentMatches?:boolean}):string {
+  const visible=input.items.slice(0,8);
+  return [
+    input.currentMatches?'Current Bluesky posts':'New or edited Bluesky posts',
+    compact(input.handle,100),
+    '',
+    ...visible.flatMap(item=>[
+      `• ${item.summary?compact(item.summary,320):'Public post'}`,
+      ...(item.createdAt?[`  Published: ${item.createdAt}`]:[]),
+      `  ${item.url}`,
+    ]),
+    ...(input.items.length>visible.length?[`${input.items.length-visible.length} more posts are in the watch results.`]:[]),
+    '',
+    'Public posts from this exact Bluesky account identity only. Replies and reposts are excluded; older and deleted posts may be missed.',
     `Checked: ${new Date(input.checkedAt).toISOString()}`,
   ].join('\n');
 }

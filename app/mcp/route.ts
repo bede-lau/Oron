@@ -13,7 +13,7 @@ const tools=[
  {name:'oron_status',description:'Read the private assistant delivery status, without reading source bodies.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'oron_refresh_memory',description:'Refresh a bounded batch of the owner\'s saved Gmail, Notion and Drive selections and learn useful source-backed personal memories when automatic memory is enabled. No messages or external writes.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'oron_run_updates',description:'Poll the owner bot, refresh selected saved sources and run due briefs and reminders once. No purchases or external form submissions.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
- {name:'oron_check_watches',description:'Check only due public page, government news, Apple price, TechCrunch feed, and public research watches for the current owner. This does not poll Telegram, refresh connected apps, or run briefs, reminders, memory, inbox, or jobs.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
+ {name:'oron_check_watches',description:'Check only due public page, government news, Apple price, TechCrunch feed, public research, and confirmed Mastodon or Bluesky account watches for the current owner. Social account checks read public posts only and do not publish, like, reply, or follow. This does not poll Telegram, refresh connected apps, or run briefs, reminders, memory, inbox, or jobs.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 function publicWatchTickReceipt(raw:string|null){
  if(!raw)return null;

@@ -1,11 +1,13 @@
 import { appleProductId } from './apple-price';
 import { GOV_NEWS_FEED } from './gov-news';
+import { isBlueskyHandle } from './bluesky-watch';
 
 export type SpecialWatchRequest =
   | { condition: 'apple_price'; url: string; thresholdPence: number; intervalMinutes: number }
   | { condition: 'gov_news'; url: typeof GOV_NEWS_FEED; topic: string; intervalMinutes: number }
   | { condition: 'publisher_feed'; feedId: 'techcrunch'; query: string | null; intervalMinutes: number }
   | { condition: 'mastodon_account'; username: string; intervalMinutes: number }
+  | { condition: 'bluesky_account'; username: string; intervalMinutes: number }
   | { condition: 'topic_watch'; query: string; intervalMinutes: number };
 
 /** Narrow explicit requests only: never infer price, currency, topic or consent. */
@@ -19,6 +21,7 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
   if (minutes < 60 || minutes > 10080) throw new TypeError('Choose a check interval between one hour and seven days.');
   const links = text.match(/https:\/\/[^\s<>"']+/gi) || [];
   const accountAddresses = [...text.matchAll(/(?:^|\s)@([A-Za-z0-9_][A-Za-z0-9_.-]{0,29})@mastodon\.social\b/giu)];
+  const blueskyAddresses = [...text.matchAll(/(?:^|\s)@([A-Za-z0-9][A-Za-z0-9.-]{1,252})(?=\b|$)/giu)].filter(match => isBlueskyHandle(match[1]));
   if (accountAddresses.length > 1) throw new TypeError('Provide one Mastodon account per watch.');
   const accountAddress = accountAddresses[0];
   const mastodonLink = links.find(link => /mastodon\.social/i.test(link));
@@ -37,6 +40,25 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
     if (!username) throw new TypeError('Provide an exact account such as @name@mastodon.social.');
     return { condition: 'mastodon_account', username: username.toLowerCase(), intervalMinutes: minutes };
   }
+  const blueskyLink = links.find(link => /bsky\.app/i.test(link));
+  if (blueskyLink || blueskyAddresses.length) {
+    if (blueskyAddresses.length > 1 || links.length > 1 || accountAddress) throw new TypeError('Provide one Bluesky account per watch.');
+    let username = blueskyAddresses[0]?.[1];
+    if (blueskyLink) {
+      let url: URL;
+      try { url = new URL(blueskyLink.replace(/[.,;!?)]*$/, '')); }
+      catch { throw new TypeError('Use a profile link on bsky.app.'); }
+      const match = url.origin === 'https://bsky.app' && /^\/profile\/([^/]+)\/?$/u.exec(url.pathname);
+      let pathHandle: string | undefined;
+      try { pathHandle = match ? decodeURIComponent(match[1]) : undefined; } catch { /* Invalid encoded handle. */ }
+      if (!pathHandle || !isBlueskyHandle(pathHandle) || url.search || url.hash || url.username || url.password || url.port) throw new TypeError('Use one exact Bluesky profile link in the form https://bsky.app/profile/handle.bsky.social.');
+      if (username && username.toLowerCase() !== pathHandle.toLowerCase()) throw new TypeError('The Bluesky handle and profile link do not match.');
+      username = pathHandle;
+    }
+    if (!username || !isBlueskyHandle(username)) throw new TypeError('Provide one exact Bluesky handle such as @name.bsky.social.');
+    return { condition: 'bluesky_account', username: username.toLowerCase(), intervalMinutes: minutes };
+  }
+  if (links.some(link => /bsky|bluesky/i.test(link))) throw new TypeError('Only exact profile links on bsky.app are supported for Bluesky watches.');
   if (links.some(link => /mastodon/i.test(link))) throw new TypeError('Only exact local profile links on mastodon.social are supported.');
   if (/\b(?:gov\.uk|government)\s+news\b/i.test(text)) {
     const match = text.match(/\b(?:gov\.uk|government)\s+news\s+about\s+(.+?)(?:\s+(?:daily|weekly|hourly|every\s+.+))?[.!]?$/i);

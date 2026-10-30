@@ -35,7 +35,7 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
   const [intervalMinutes, setIntervalMinutes] = useState("360");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const sources = state.sources.filter(source => source.status === "ready" && source.accessStatus !== "revoked" && !["public-page", "apple-price", "gov-news", "mastodon-account"].includes(source.provider));
+  const sources = state.sources.filter(source => source.status === "ready" && source.accessStatus !== "revoked" && !["public-page", "apple-price", "gov-news", "mastodon-account", "bluesky-account"].includes(source.provider));
   const triggerReady = state.brief?.triggerReady === true;
   const deliveryReady = state.brief?.deliveryReady === true;
   const setupReady = triggerReady && deliveryReady;
@@ -121,7 +121,7 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       await refresh();
       const count = result.matchCount ?? 0;
       const condition = watches.find(watch => watch.id === id)?.condition;
-      const label = condition === "publisher_feed" ? "current TechCrunch feed item" : condition === "mastodon_account" ? "current public Mastodon status" : "current search-cited match";
+      const label = condition === "publisher_feed" ? "current TechCrunch feed item" : condition === "mastodon_account" ? "current public Mastodon status" : condition === "bluesky_account" ? "current public Bluesky post" : "current search-cited match";
       setNotice(result.notified
         ? `Checked now: sent a digest with ${count} ${label}${count === 1 ? "" : label === "current TechCrunch feed item" ? "s" : "es"} to Telegram. These may not be new discoveries.`
         : result.checked
@@ -163,13 +163,14 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       {watch.condition === "topic_watch" && <p>{watch.coverage || "Publicly indexed search results only."} {watch.evidenceLevel === "search_cited" ? "Search-cited matches; these may not be new." : ""}</p>}
       {watch.condition === "publisher_feed" && <p>{watch.coverage || "TechCrunch RSS feed only."} Current feed matches may not be new.</p>}
       {watch.condition === "mastodon_account" && <p>{watch.coverage || "Public statuses from this exact mastodon.social account; replies and boosts are excluded."} Current statuses may not be new. Older and deleted statuses may be missed.</p>}
+      {watch.condition === "bluesky_account" && <p>{watch.coverage || "Public posts from this exact Bluesky account identity; replies and reposts are excluded."} Current posts may not be new. Older and deleted posts may be missed.</p>}
       <p>Last snapshot check: {stamp(watch.lastCheckedAt)} · Next check: {watch.status === "active" ? setupReady ? stamp(watch.dueAt) : "Waiting for setup" : watch.status === "snoozed" ? stamp(watch.snoozedUntil) : "Paused"}</p>
       {watch.condition === "topic_watch" && typeof watch.lastMatchCount === "number" && <p>Last check found {watch.lastMatchCount} current search-cited match{watch.lastMatchCount === 1 ? "" : "es"}.</p>}
       {watch.condition === "publisher_feed" && typeof watch.lastMatchCount === "number" && <p>Last check found {watch.lastMatchCount} current TechCrunch feed item{watch.lastMatchCount === 1 ? "" : "s"}.</p>}
       {watch.lastCheckAttemptAt && watch.monitorState === "source_check_failed" ? <p>Last attempt: {stamp(watch.lastCheckAttemptAt)}</p> : null}
       {monitorMessage(watch) && <p>{monitorMessage(watch)}</p>}
       {watch.stopReason && <p>{watch.stopReason}</p>}
-      {["topic_watch", "publisher_feed", "mastodon_account"].includes(watch.condition || "") && watch.status === "active" && <Button type="button" variant="outline" disabled={busy} onClick={() => void checkNow(watch.id)}>{watch.condition === "mastodon_account" ? "Check now and send current statuses" : "Check now and send current matches"}</Button>}{["topic_watch", "publisher_feed", "mastodon_account"].includes(watch.condition || "") && watch.status === "active" ? " " : null}
+      {["topic_watch", "publisher_feed", "mastodon_account", "bluesky_account"].includes(watch.condition || "") && watch.status === "active" && <Button type="button" variant="outline" disabled={busy} onClick={() => void checkNow(watch.id)}>{watch.condition === "mastodon_account" ? "Check now and send current statuses" : watch.condition === "bluesky_account" ? "Check now and send current posts" : "Check now and send current matches"}</Button>}{["topic_watch", "publisher_feed", "mastodon_account", "bluesky_account"].includes(watch.condition || "") && watch.status === "active" ? " " : null}
       {watch.status === "active" ? <><Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "stop")}>Pause</Button>{" "}<Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "snooze")}>Snooze 24h</Button></> : ["stopped", "snoozed"].includes(watch.status) ? <Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "resume")}>Resume</Button> : null}{" "}
       <Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "delete")}>Delete</Button>
     </li>)}</ul> : <p>No watches yet.</p>}
