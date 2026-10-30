@@ -47,6 +47,7 @@ export function formatGovNewsAlert(input: { topic: string; items: { title:string
 }
 import type { SearchWatchItem } from './public-search-watch';
 import type { PublisherFeedItem } from './publisher-feed';
+import type { MastodonWatchItem } from './mastodon-watch';
 
 
 /** A restrained digest of citation-linked public search matches, never a verified price/stock alert. */
@@ -77,5 +78,24 @@ export function formatPublisherFeedAlert(input:{publisher:string;feedTitle:strin
     `${input.publisher} RSS. Titles are shown as supplied by the publisher; open the article for full content.`,
     `Checked: ${new Date(input.checkedAt).toISOString()}`,
     `Feed: ${input.feedUrl}`,
+  ].join('\n');
+}
+
+/** A bounded public Mastodon digest; each excerpt is paired with its stable status permalink. */
+export function formatMastodonDigest(input:{handle:string;items:MastodonWatchItem[];checkedAt:number;currentMatches?:boolean}):string {
+  const visible=input.items.slice(0,8);
+  return [
+    input.currentMatches?'Current Mastodon statuses':'New or edited Mastodon statuses',
+    compact(input.handle,80),
+    '',
+    ...visible.flatMap(item=>[
+      `• ${item.summary?compact(item.summary,320):'Public status'}`,
+      ...(item.createdAt?[`  Published: ${item.createdAt}`]:[]),
+      `  ${item.url}`,
+    ]),
+    ...(input.items.length>visible.length?[`${input.items.length-visible.length} more statuses are in the watch results.`]:[]),
+    '',
+    'Public statuses from this mastodon.social account only. Replies and boosts are excluded; older and deleted statuses may be missed.',
+    `Checked: ${new Date(input.checkedAt).toISOString()}`,
   ].join('\n');
 }

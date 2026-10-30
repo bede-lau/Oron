@@ -14,7 +14,7 @@ export function publicWatchUrl(input: unknown): string {
   return url.href;
 }
 
-async function readBounded(response: Response, limit: number): Promise<string> {
+export async function readBounded(response: Response, limit: number): Promise<string> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > limit) { await response.body?.cancel(); throw new Error('The public page is too large to monitor.'); }
   if (!response.body) throw new Error('The public page returned no readable content.');

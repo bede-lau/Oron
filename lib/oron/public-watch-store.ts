@@ -12,6 +12,7 @@ import { searchStructuredWeb, type StructuredSearchCandidate, type StructuredWeb
 import { buildSearchWatchSnapshot, canonicalPublicSearchUrl, qualifySearchWatchItem, type SearchWatchSnapshot } from './public-search-watch';
 import { planWebRetrieval } from './retrieval-strategy';
 import { PUBLISHER_FEEDS, readPublisherFeed, type PublisherFeedId } from './publisher-feed';
+import { readMastodonAccount, MastodonWatchError } from './mastodon-watch';
 
 export type PublicWatchProposal = ({ url: string; intervalMinutes: number; condition: 'page_change' } | SpecialWatchRequest) & { id: string; expiresAt: number };
 export type ParsedPublicWatchRequest = { url:string;intervalMinutes:number } | { condition:'topic_watch';query:string;intervalMinutes:number };
@@ -96,11 +97,12 @@ function mergeStructuredResults(first:StructuredWebSearchResult,second:Structure
   return {...second,items:[...first.items,...second.items],consultedURLs:[...new Set([...first.consultedURLs,...second.consultedURLs])],actionSourceCount:first.actionSourceCount+second.actionSourceCount,toolCallCount:first.toolCallCount+second.toolCallCount,limitation:second.limitation||first.limitation};
 }
 
-export function monitorProviderKey(provider: string, url: string): 'apple' | 'gov' | 'scot' | 'wales' | 'github' | 'search' | 'publisher' {
+export function monitorProviderKey(provider: string, url: string): 'apple' | 'gov' | 'scot' | 'wales' | 'github' | 'search' | 'publisher' | 'mastodon' {
   if (provider === 'apple-price') return 'apple';
   if (provider === 'gov-news') return 'gov';
   if (provider === 'web-search-watch') return 'search';
   if (provider === 'publisher-feed') return 'publisher';
+  if (provider === 'mastodon-account') return 'mastodon';
   const host = new URL(publicWatchUrl(url)).hostname;
   if (host === 'www.gov.scot') return 'scot';
   if (host === 'www.gov.wales') return 'wales';
@@ -123,6 +125,17 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
     if (provider === 'gov-news') {
       const value = await readGovNews(topic || '', fetch, delay => { cooldown = delay; });
       return { title:`GOV.UK news: ${topic}`, url:value.sourceUrl, content:JSON.stringify(value.items), checkedAt:value.checkedAt, coverage:value.coverage };
+    }
+    if (provider === 'mastodon-account') {
+      if (!topic || !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,29}$/u.test(topic)) throw new TypeError('Choose one exact mastodon.social account.');
+      try {
+        const value = await readMastodonAccount(topic);
+        const content = JSON.stringify({ account:value.account, items:value.items, coverage:value.coverage });
+        return { title:`Mastodon ${value.account.handle}`, url:value.account.url, content, checkedAt:value.checkedAt, coverage:value.coverage };
+      } catch (error) {
+        if (error instanceof MastodonWatchError) throw new HttpError(error.status, error.message);
+        throw error;
+      }
     }
     if (provider === 'web-search-watch') {
       if (!topic || topic.length > 240) throw new TypeError('Add a public search watch question.');
@@ -173,26 +186,27 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
 export async function confirmPublicWatch(owner: string, conversationId: string, proposalMessageId: string, proposal: PublicWatchProposal, turn: TurnFence | undefined) {
   if (!turn || turn.conversationId !== conversationId) throw new HttpError(409, 'Please confirm this watch in the current conversation.');
   if (!/^[0-9a-f-]{36}$/i.test(proposal.id) || !Number.isInteger(proposal.intervalMinutes) || proposal.intervalMinutes < 60 || proposal.intervalMinutes > 10080 || !Number.isFinite(proposal.expiresAt) || proposal.expiresAt <= Date.now()) throw new HttpError(409, 'That watch proposal has expired. Please ask again.');
-  const provider = proposal.condition === 'apple_price' ? 'apple-price' : proposal.condition === 'gov_news' ? 'gov-news' : proposal.condition === 'topic_watch' ? 'web-search-watch' : proposal.condition === 'publisher_feed' ? 'publisher-feed' : 'public-page';
+  const provider = proposal.condition === 'apple_price' ? 'apple-price' : proposal.condition === 'gov_news' ? 'gov-news' : proposal.condition === 'topic_watch' ? 'web-search-watch' : proposal.condition === 'publisher_feed' ? 'publisher-feed' : proposal.condition === 'mastodon_account' ? 'mastodon-account' : 'public-page';
   if (proposal.condition === 'page_change') publicWatchUrl(proposal.url);
   else if (proposal.condition === 'apple_price') { appleProductId(proposal.url); if (!Number.isSafeInteger(proposal.thresholdPence) || proposal.thresholdPence <= 0) throw new HttpError(400, 'Choose a valid price threshold.'); }
   else if (proposal.condition === 'gov_news') { if (proposal.url !== GOV_NEWS_FEED || !proposal.topic || proposal.topic.length > 100) throw new HttpError(400, 'Choose a valid news topic.'); }
   else if (proposal.condition === 'publisher_feed') { if (!Object.hasOwn(PUBLISHER_FEEDS,proposal.feedId) || proposal.query!==null&&(typeof proposal.query!=='string'||proposal.query.length>180)) throw new HttpError(400, 'Choose a supported publisher feed.'); }
+  else if (proposal.condition === 'mastodon_account') { if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,29}$/u.test(proposal.username)) throw new HttpError(400, 'Choose one exact mastodon.social account.'); }
   else if (proposal.condition === 'topic_watch') { if (!proposal.query || proposal.query.length < 3 || proposal.query.length > 240 || /[\r\n\u0000-\u001f]/.test(proposal.query)) throw new HttpError(400, 'Choose a short public search question.'); }
   else throw new HttpError(400, 'Unsupported watch type.');
   const idHash = await digest(`${owner}\n${conversationId}\n${proposal.id}`); const sourceId = `public-source:${idHash}`; const watchId = `public-watch:${idHash}`;
   const existing = await get(owner, 'watch', watchId);
   if (existing) return existing;
-  const sourceUrl = proposal.condition === 'topic_watch' ? 'https://api.openai.com/v1/responses' : proposal.condition === 'publisher_feed' ? PUBLISHER_FEEDS[proposal.feedId].feedUrl : proposal.url;
-  const topic = proposal.condition === 'gov_news' ? proposal.topic : proposal.condition === 'topic_watch' ? proposal.query : proposal.condition === 'publisher_feed' ? proposal.query||undefined : undefined;
+  const sourceUrl = proposal.condition === 'topic_watch' ? 'https://api.openai.com/v1/responses' : proposal.condition === 'publisher_feed' ? PUBLISHER_FEEDS[proposal.feedId].feedUrl : proposal.condition === 'mastodon_account' ? `https://mastodon.social/@${proposal.username}` : proposal.url;
+  const topic = proposal.condition === 'gov_news' ? proposal.topic : proposal.condition === 'topic_watch' ? proposal.query : proposal.condition === 'publisher_feed' ? proposal.query||undefined : proposal.condition === 'mastodon_account' ? proposal.username : undefined;
   const now = Date.now();
   const deferredSearch=proposal.condition==='topic_watch';
   const snapshot = deferredSearch
     ? {title:`Public search: ${proposal.query.slice(0,120)}`,url:sourceUrl,content:JSON.stringify({items:[],checkedAt:now,query:proposal.query,coverage:'Initial public search baseline is pending.',evidenceLevel:'search_cited',limitation:'The first scheduled check establishes the baseline without alerting on existing results.'} satisfies SearchWatchSnapshot),checkedAt:now,coverage:'Initial public search baseline is pending.',receipts:[],partialReason:'The first scheduled check establishes the baseline without alerting on existing results.'}
     : await readMonitorSource(owner, provider, sourceUrl, topic,proposal.condition==='publisher_feed'?proposal.feedId:undefined);
   const observedHash = await digest(snapshot.content);
-  const source = { provider, title:snapshot.title, url:snapshot.url, content:snapshot.content, status:'ready', accessStatus:'available', revision:1, syncedAt:snapshot.checkedAt, syncMode:'watch-only', coverage:snapshot.coverage, receipts:snapshot.receipts || [], partialReason:snapshot.partialReason || null, ...(proposal.condition === 'gov_news' ? {topic:proposal.topic} : {}), ...(proposal.condition === 'topic_watch' ? {query:proposal.query} : {}), ...(proposal.condition === 'publisher_feed' ? {feedId:proposal.feedId,query:proposal.query} : {}) };
-  const baseline = proposal.condition === 'apple_price' ? { thresholdPence:proposal.thresholdPence, priceMatched:JSON.parse(snapshot.content).pricePence < proposal.thresholdPence, lastPricePence:JSON.parse(snapshot.content).pricePence } : proposal.condition === 'gov_news' ? { seenNewsIds:JSON.parse(snapshot.content).map((item:{id:string})=>item.id) } : proposal.condition === 'topic_watch' ? { searchSnapshot:JSON.parse(snapshot.content), searchItemHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]), query:proposal.query, baselinePending:true } : proposal.condition==='publisher_feed'?{publisherItemIds:JSON.parse(snapshot.content).items.map((item:{id:string})=>item.id),query:proposal.query}:{};
+  const source = { provider, title:snapshot.title, url:snapshot.url, content:snapshot.content, status:'ready', accessStatus:'available', revision:1, syncedAt:snapshot.checkedAt, syncMode:'watch-only', coverage:snapshot.coverage, receipts:snapshot.receipts || [], partialReason:snapshot.partialReason || null, ...(proposal.condition === 'gov_news' ? {topic:proposal.topic} : {}), ...(proposal.condition === 'topic_watch' ? {query:proposal.query} : {}), ...(proposal.condition === 'publisher_feed' ? {feedId:proposal.feedId,query:proposal.query} : {}), ...(proposal.condition === 'mastodon_account' ? {username:proposal.username} : {}) };
+  const baseline = proposal.condition === 'apple_price' ? { thresholdPence:proposal.thresholdPence, priceMatched:JSON.parse(snapshot.content).pricePence < proposal.thresholdPence, lastPricePence:JSON.parse(snapshot.content).pricePence } : proposal.condition === 'gov_news' ? { seenNewsIds:JSON.parse(snapshot.content).map((item:{id:string})=>item.id) } : proposal.condition === 'topic_watch' ? { searchSnapshot:JSON.parse(snapshot.content), searchItemHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]), query:proposal.query, baselinePending:true } : proposal.condition==='publisher_feed'?{publisherItemIds:JSON.parse(snapshot.content).items.map((item:{id:string})=>item.id),query:proposal.query}:proposal.condition==='mastodon_account'?{mastodonStatusHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]),username:proposal.username}:{};
   const watch = { title:source.title.slice(0,240), detail:source.coverage, kind:'watch', condition:proposal.condition, sourceUrl:snapshot.url, sourceId, observedHash, intervalMinutes:proposal.intervalMinutes, lastCheckedAt:deferredSearch?null:snapshot.checkedAt, dueAt:deferredSearch?now:now+proposal.intervalMinutes*60_000, status:'active', createdBy:'owner', monitorState:deferredSearch?'baseline_pending':'watching', ...baseline };
   const fence = turnFenceGuard(owner, turn);
   const proposalGuard = ` AND EXISTS (SELECT 1 FROM records message WHERE message.owner=? AND message.kind='message' AND message.id=? AND json_extract(message.data,'$.role')='assistant' AND json_extract(message.data,'$.conversationId')=? AND json_extract(message.data,'$.watchProposal')=?)`;
@@ -207,11 +221,16 @@ export async function confirmPublicWatch(owner: string, conversationId: string, 
 
 /** Refresh exactly the source revision read by the watch; deletion and edits fence stale reads. */
 export async function refreshPublicWatchSource(owner: string, source: RecordItem, watchStartedAt?:number): Promise<RecordItem> {
-  if (!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider)) throw new TypeError('This is not a supported public watch source.');
+  if (!['public-page','apple-price','gov-news','web-search-watch','publisher-feed','mastodon-account'].includes(source.provider)) throw new TypeError('This is not a supported public watch source.');
   const prior = storedData(source);
   const raw = await db().prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").bind(owner, source.id).first<{data:string}>();
   if (!raw || JSON.stringify(JSON.parse(raw.data)) !== JSON.stringify(prior)) throw new HttpError(409, 'The watched source changed before refresh.');
-  const snapshot = await readMonitorSource(owner, source.provider, source.url, source.topic || source.query,source.provider==='publisher-feed'?source.feedId as PublisherFeedId:undefined,watchStartedAt);
+  const snapshot = await readMonitorSource(owner, source.provider, source.url, source.topic || source.query || source.username,source.provider==='publisher-feed'?source.feedId as PublisherFeedId:undefined,watchStartedAt);
+  if(source.provider==='mastodon-account'){
+    let previous:unknown,current:unknown;
+    try{previous=JSON.parse(String(source.content||'')).items;current=JSON.parse(snapshot.content).items;}catch{throw new HttpError(503,'Mastodon returned an invalid snapshot. The previous baseline was kept.');}
+    if(Array.isArray(previous)&&previous.length>0&&Array.isArray(current)&&current.length===0)throw new HttpError(503,'Mastodon returned an empty status window. The previous baseline was kept.');
+  }
   const next = { ...prior, title:snapshot.title, content:snapshot.content, syncedAt:snapshot.checkedAt, coverage:snapshot.coverage, receipts:snapshot.receipts || [], partialReason:snapshot.partialReason || null, status:'ready', revision:Number(source.revision || 0)+1 };
   const result = await db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND data=?").bind(JSON.stringify(next), snapshot.checkedAt, owner, source.id, raw.data).run();
   if (!result.meta.changes) throw new HttpError(409, 'The watched source changed during refresh.');

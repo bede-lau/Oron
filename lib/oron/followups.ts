@@ -1,12 +1,13 @@
 import { db, get, list, put, remove, runtime, settings, type RecordItem } from './store';
-import { isQuietTime, localDateTime, zonedTimeToUtc, type QuietHours } from './schedule-time';
+import { addLocalDays, isQuietTime, localDateTime, zonedTimeToUtc, type QuietHours } from './schedule-time';
 import { sendPlainText } from './telegram';
 import { refreshPublicWatchSource } from './public-watch-store';
-import { formatWatchAlert, updatedPageExcerpt, formatApplePriceAlert, formatGovNewsAlert, formatPublicSearchDigest, formatPublisherFeedAlert } from './watch-alert';
+import { formatWatchAlert, updatedPageExcerpt, formatApplePriceAlert, formatGovNewsAlert, formatPublicSearchDigest, formatPublisherFeedAlert, formatMastodonDigest } from './watch-alert';
 import { changedSearchWatchItems, qualifySearchWatchItem, type SearchWatchItem, type SearchWatchSnapshot } from './public-search-watch';
 import { claimMonitorFetch, releaseMonitorFetch } from './monitor-limits';
 import { HttpError } from './auth';
 import { PUBLISHER_FEEDS, type PublisherFeedItem, type PublisherFeedSnapshot } from './publisher-feed';
+import type { MastodonWatchItem } from './mastodon-watch';
 
 export type FollowupStatus = 'active' | 'snoozed' | 'dismissed' | 'stopped' | 'completed';
 export type FollowupKind = 'followup' | 'watch' | 'decision';
@@ -116,7 +117,7 @@ export async function resumeWatch(owner: string, id: string) {
   if (!watch) return null;
   if (!['stopped', 'snoozed'].includes(watch.status)) throw new TypeError('Only a paused or snoozed watch can be resumed.');
   const source = typeof watch.sourceId === 'string' ? await get(owner, 'source', watch.sourceId) : null;
-  if (!source || (source.status !== 'ready' && !(['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider) && source.status === 'stale')) || source.accessStatus === 'revoked') throw new TypeError('Reconnect the watched source before resuming.');
+  if (!source || (source.status !== 'ready' && !(['public-page','apple-price','gov-news','web-search-watch','publisher-feed','mastodon-account'].includes(source.provider) && source.status === 'stale')) || source.accessStatus === 'revoked') throw new TypeError('Reconnect the watched source before resuming.');
   if (!await saveWatchProgress(owner, watch, { status: 'active', dueAt: Date.now(), snoozedUntil: null, stoppedAt: null, stopReason: null, monitorState: 'watching' })) {
     throw new TypeError('The watch changed. Refresh it and try again.');
   }
@@ -127,11 +128,11 @@ export async function deleteFollowup(owner: string, id: string) {
   const item = await findFollowup(owner, id);
   if (!item) return false;
   const source = item.kind === 'watch' && typeof item.sourceId === 'string' ? await get(owner, 'source', item.sourceId) : null;
-  if (source && ['public-page', 'apple-price', 'gov-news','web-search-watch','publisher-feed'].includes(source.provider)) {
+  if (source && ['public-page', 'apple-price', 'gov-news','web-search-watch','publisher-feed','mastodon-account'].includes(source.provider)) {
     // A public watch owns its snapshot unless another record still references it.
     // Delete both in one batch so a deleted watch cannot leave an unused capture.
     const removeWatch = db().prepare("DELETE FROM records WHERE owner=? AND kind='watch' AND id=? AND json_extract(data,'$.sourceId')=?").bind(owner, id, source.id);
-    const removeUnusedSource = db().prepare("DELETE FROM records WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.provider') IN ('public-page','apple-price','gov-news','web-search-watch','publisher-feed') AND NOT EXISTS (SELECT 1 FROM records other WHERE other.owner=? AND other.id<>? AND instr(other.data,?)>0)").bind(owner, source.id, owner, source.id, source.id);
+    const removeUnusedSource = db().prepare("DELETE FROM records WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.provider') IN ('public-page','apple-price','gov-news','web-search-watch','publisher-feed','mastodon-account') AND NOT EXISTS (SELECT 1 FROM records other WHERE other.owner=? AND other.id<>? AND instr(other.data,?)>0)").bind(owner, source.id, owner, source.id, source.id);
     const results = await db().batch([removeWatch, removeUnusedSource]);
     return !!results[0].meta.changes;
   }
@@ -261,7 +262,7 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
   // permanently starve older watches as their peers keep updating.
   const dueExpr = "CASE WHEN json_extract(data,'$.status')='snoozed' THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END";
   const rows = await db().prepare(`SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='watch'
-    AND COALESCE(json_extract(data,'$.condition'),'') NOT IN ('topic_watch','publisher_feed')
+    AND COALESCE(json_extract(data,'$.condition'),'') NOT IN ('topic_watch','publisher_feed','mastodon_account')
     AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${dueExpr}) IN ('integer','real')
     AND ${dueExpr}>0 AND ${dueExpr}<=? ORDER BY ${dueExpr},id LIMIT ?`).bind(owner, now, Math.max(1,Math.min(20,Math.floor(limit)||1))).all<{id:string;data:string;created_at:number;updated_at:number}>();
   const dueWatches = (rows.results || []).map(row => ({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at}));
@@ -272,7 +273,7 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
   let notified = 0;
   for (const item of dueWatches) {
     if (item.status !== 'active' && item.status !== 'snoozed') continue;
-    if (item.condition === 'topic_watch'||item.condition==='publisher_feed') continue; // handled only by the isolated monitor route
+    if (item.condition === 'topic_watch'||item.condition==='publisher_feed'||item.condition==='mastodon_account') continue; // handled by the source-specific monitor route
     if(item.status==='snoozed'&&!await saveWatchProgress(owner,item,{status:'active',snoozedUntil:null}))continue;
     const dueAt = item.status === 'snoozed' ? item.snoozedUntil : item.dueAt;
     if (!validDue(dueAt) || dueAt > now) continue;
@@ -287,11 +288,11 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
       await saveWatchProgress(owner, item, { status: 'stopped', stopReason: 'The watched source is no longer available.', stoppedAt: now });
       continue;
     }
-    if (source.status !== 'ready' && !(['public-page','apple-price','gov-news'].includes(source.provider) && source.status === 'stale')) {
+    if (source.status !== 'ready' && !(['public-page','apple-price','gov-news','mastodon-account'].includes(source.provider) && source.status === 'stale')) {
       await saveWatchProgress(owner, item, { monitorState: 'waiting_for_source', dueAt: now + 60 * 60_000 });
       continue;
     }
-    const managed = ['public-page','apple-price','gov-news'].includes(source.provider);
+    const managed = ['public-page','apple-price','gov-news','mastodon-account'].includes(source.provider);
     const lease = managed ? await claimMonitorFetch(item.id) : null;
     if (managed && !lease) continue;
     try {
@@ -413,7 +414,7 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:{sendDiges
   const source=await get(owner,'source',item.sourceId);
   if(!source||source.provider!=='publisher-feed'||source.feedId!=='techcrunch'||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The publisher feed source is no longer available.'});return {checked:false,notified:false,reason:'The publisher feed source is unavailable.'};}
   if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The publisher feed source is not ready.');return {checked:false,notified:false,reason:'The publisher feed source is not ready.'};}
-  if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId&&(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
+  if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
   const lease=await claimMonitorFetch(item.id,now,60_000);if(!lease)return {checked:false,notified:false,reason:'This publisher feed is already checking.'};
   try {
     const latest=await get(owner,'watch',item.id);
@@ -457,6 +458,66 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:{sendDiges
     return {checked:saved,notified:false,reason:'No new TechCrunch feed items matched this watch.',matchCount:0,preview:[]};
   } catch {await deferWatchRetry(owner,item,now,'The TechCrunch feed could not be refreshed.');return {checked:false,notified:false,reason:'The TechCrunch feed could not be refreshed.'};}
   finally {await releaseMonitorFetch(item.id,lease);}
+}
+async function runMastodonWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
+  if(item.kind!=='watch'||item.condition!=='mastodon_account'||item.status!=='active'||typeof item.sourceId!=='string'||typeof item.username!=='string')return {checked:false,notified:false,reason:'This active Mastodon account watch is unavailable.'};
+  if(options.automatic&&isQuietTime(now,'Europe/London',{start:'22:00',end:'07:00'})){
+    const local=localDateTime(now,'Europe/London');
+    const date=local.time>='22:00'?addLocalDays(local.date,1):local.date;
+    const dueAt=zonedTimeToUtc(date,'07:00','Europe/London');
+    const saved=await saveWatchProgress(owner,item,{monitorState:'quiet_hours_deferred',dueAt,lastCheckAttemptAt:now});
+    return {checked:saved,notified:false,reason:'Automatic Mastodon checks are held until quiet hours end.'};
+  }
+  const source=await get(owner,'source',item.sourceId);
+  if(!source||source.provider!=='mastodon-account'||source.username!==item.username||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The Mastodon account source is no longer available.'});return {checked:false,notified:false,reason:'The Mastodon account source is unavailable.'};}
+  if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The Mastodon account source is not ready.');return {checked:false,notified:false,reason:'The Mastodon account source is not ready.'};}
+  if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
+  const lease=await claimMonitorFetch(item.id,now,60_000);if(!lease)return {checked:false,notified:false,reason:'This Mastodon watch is already checking.'};
+  try {
+    const latest=await get(owner,'watch',item.id);
+    if(!latest||latest.status!=='active'||latest.condition!=='mastodon_account'||latest.sourceId!==source.id||latest.username!==item.username)return {checked:false,notified:false,reason:'The Mastodon watch changed before its check began.'};
+    const refreshed=await refreshPublicWatchSource(owner,source);
+    let snapshot:{account:{handle:string};items:MastodonWatchItem[];coverage:string};
+    try { snapshot=JSON.parse(refreshed.content) as typeof snapshot; } catch { throw new HttpError(503,'Mastodon returned an invalid watch snapshot. The previous baseline was kept.'); }
+    if(!snapshot||snapshot.account?.handle!==`@${item.username}@mastodon.social`||!Array.isArray(snapshot.items)||!Number.isFinite(refreshed.syncedAt)||snapshot.items.some(status=>!status||typeof status.id!=='string'||typeof status.contentHash!=='string'||typeof status.url!=='string'))throw new HttpError(503,'Mastodon returned an invalid watch snapshot. The previous baseline was kept.');
+    const previous=Array.isArray(latest.mastodonStatusHashes)?latest.mastodonStatusHashes.filter((row:unknown):row is [string,string]=>Array.isArray(row)&&typeof row[0]==='string'&&typeof row[1]==='string'):[];
+    const prior=new Map(previous);
+    const changed=snapshot.items.filter(status=>prior.get(status.id)!==status.contentHash);
+    const currentMatches=options.sendDigest===true;
+    const visible=currentMatches?snapshot.items:changed;
+    if(!currentMatches&&!options.automatic)return {checked:true,notified:false,reason:'Mastodon preview only; use the explicit current-status digest to send to Telegram.',matchCount:visible.length,preview:[]};
+    const merged=new Map(previous);for(const status of snapshot.items)merged.set(status.id,status.contentHash);
+    const hashes=[...merged.entries()].slice(-500);
+    const interval=Number.isInteger(latest.intervalMinutes)&&latest.intervalMinutes>=15&&latest.intervalMinutes<=10080?latest.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
+    const baselinePatch={mastodonStatusHashes:hashes,observedHash:await hashContent(refreshed.content),observationVersion:Number(latest.observationVersion||0)+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000,coverage:snapshot.coverage};
+    if(!visible.length){const saved=await saveWatchProgress(owner,latest,baselinePatch,refreshed);return {checked:saved,notified:false,reason:'No new public statuses were found in the current Mastodon window.',matchCount:0,preview:[]};}
+    const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN))return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};
+    const semanticHash=await hashContent(visible.map(status=>`${status.id}:${status.contentHash}`).sort().join('\n'));
+    const receiptKey=currentMatches?`watch-manual:${item.id}:${now}:${semanticHash}`:`watch-delivery:${item.id}:${Number(latest.observationVersion||0)}:${semanticHash}`;
+    const claim=await claimWatchNotification(receiptKey,now);
+    if(claim!=='claimed')return {checked:true,notified:false,reason:'This Mastodon digest was already sent or its delivery status is uncertain.',matchCount:visible.length,preview:[]};
+    if(!await saveWatchProgress(owner,latest,{monitorState:currentMatches?'sending_manual':'sending'},refreshed)){await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();return {checked:false,notified:false,reason:'The Mastodon watch changed during its check.'};}
+    try { await sendPlainText(owner,formatMastodonDigest({handle:snapshot.account.handle,items:visible,checkedAt:Number(refreshed.syncedAt),currentMatches})); }
+    catch(error) {
+      const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
+      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();
+      await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
+      return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:visible.length,preview:[]};
+    }
+    try { await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'sent',startedAt:now,sentAt:Date.now()} satisfies DeliveryState),Date.now(),receiptKey).run(); }
+    catch { return {checked:true,notified:true,reason:'Telegram accepted the Mastodon digest; its receipt could not be updated, so duplicate delivery is suppressed.',matchCount:visible.length,preview:[]}; }
+    try {
+      const saved=await saveWatchProgress(owner,latest,{...baselinePatch,lastNotifiedHash:semanticHash},refreshed);
+      return {checked:saved,notified:true,reason:currentMatches?'Sent a requested digest of current public Mastodon statuses.':'Sent new or edited public Mastodon statuses.',matchCount:visible.length,preview:[]};
+    } catch {
+      return {checked:false,notified:true,reason:'Telegram accepted the Mastodon digest; watch progress could not be saved, and its sent receipt prevents duplicate delivery.',matchCount:visible.length,preview:[]};
+    }
+  } catch(error) {
+    const rateLimited=error instanceof HttpError&&error.status===429;
+    const reason=rateLimited?'The Mastodon instance is rate limited; the previous baseline was kept.':error instanceof HttpError?(error.message.includes('previous baseline was kept')?error.message:`${error.message} The previous baseline was kept.`):'The Mastodon account could not be refreshed; the previous baseline was kept.';
+    await deferWatchRetry(owner,item,now,reason,rateLimited?'rate_limited':'source_check_failed');
+    return {checked:false,notified:false,reason};
+  } finally {await releaseMonitorFetch(item.id,lease);}
 }
 async function runSearchWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='topic_watch'||item.status!=='active'||typeof item.sourceId!=='string')return {checked:false,notified:false,reason:'This active public search watch is unavailable.'};
@@ -565,6 +626,7 @@ export async function runPublicWatchNow(owner:string,watchId:string,options:{sen
   const item=validId(watchId)?await get(owner,'watch',watchId):null;
   if(!item)return {checked:false,notified:false,reason:'Watch not found.'};
   if(item.condition==='publisher_feed')return runPublisherWatch(owner,item,options,now);
+  if(item.condition==='mastodon_account')return runMastodonWatch(owner,item,{sendDigest:options.sendDigest===true},now);
   return runSearchWatch(owner,item,{sendDigest:options.sendDigest===true},now);
 }
 
@@ -579,12 +641,12 @@ export async function checkDuePublicWatches(owner:string,now=Date.now()):Promise
     if(!await saveWatchProgress(owner,item,{status:'active',snoozedUntil:null}))return {checked:0,notified:0};
     const resumed=await get(owner,'watch',item.id);if(!resumed)return {checked:0,notified:0};item=resumed;
   }
-  if(item.condition!=='topic_watch'&&item.condition!=='publisher_feed') {
-    const conventional=await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='watch' AND COALESCE(json_extract(data,'$.condition'),'') NOT IN ('topic_watch','publisher_feed') AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${dueExpr}) IN ('integer','real') AND ${dueExpr}>0 AND ${dueExpr}<=? ORDER BY ${dueExpr},id LIMIT 2`).bind(owner,now).all<{id:string}>();
+  if(item.condition!=='topic_watch'&&item.condition!=='publisher_feed'&&item.condition!=='mastodon_account') {
+    const conventional=await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='watch' AND COALESCE(json_extract(data,'$.condition'),'') NOT IN ('topic_watch','publisher_feed','mastodon_account') AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${dueExpr}) IN ('integer','real') AND ${dueExpr}>0 AND ${dueExpr}<=? ORDER BY ${dueExpr},id LIMIT 2`).bind(owner,now).all<{id:string}>();
     const checked=conventional.results?.length||0;
     const notified=checked?await checkDueWatches(owner,now,'Europe/London',{start:'22:00',end:'07:00'},2):0;
     return {checked,notified};
   }
-  const result=item.condition==='publisher_feed'?await runPublisherWatch(owner,item,{automatic:true},now):await runSearchWatch(owner,item,{automatic:true},now);
+  const result=item.condition==='publisher_feed'?await runPublisherWatch(owner,item,{automatic:true},now):item.condition==='mastodon_account'?await runMastodonWatch(owner,item,{automatic:true},now):await runSearchWatch(owner,item,{automatic:true},now);
   return {checked:result.checked?1:0,notified:result.notified?1:0};
 }

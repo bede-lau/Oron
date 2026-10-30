@@ -5,6 +5,7 @@ export type SpecialWatchRequest =
   | { condition: 'apple_price'; url: string; thresholdPence: number; intervalMinutes: number }
   | { condition: 'gov_news'; url: typeof GOV_NEWS_FEED; topic: string; intervalMinutes: number }
   | { condition: 'publisher_feed'; feedId: 'techcrunch'; query: string | null; intervalMinutes: number }
+  | { condition: 'mastodon_account'; username: string; intervalMinutes: number }
   | { condition: 'topic_watch'; query: string; intervalMinutes: number };
 
 /** Narrow explicit requests only: never infer price, currency, topic or consent. */
@@ -16,13 +17,33 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
   if (/\bevery\b/i.test(text) && !interval && !/\bevery (?:day|hour|week)\b/i.test(text)) throw new TypeError('Choose a supported interval between one hour and seven days.');
   const minutes = interval ? Number(interval[1]) * (/^day/i.test(interval[2]) ? 1440 : /^hour/i.test(interval[2]) ? 60 : 1) : frequency;
   if (minutes < 60 || minutes > 10080) throw new TypeError('Choose a check interval between one hour and seven days.');
+  const links = text.match(/https:\/\/[^\s<>"']+/gi) || [];
+  const accountAddresses = [...text.matchAll(/(?:^|\s)@([A-Za-z0-9_][A-Za-z0-9_.-]{0,29})@mastodon\.social\b/giu)];
+  if (accountAddresses.length > 1) throw new TypeError('Provide one Mastodon account per watch.');
+  const accountAddress = accountAddresses[0];
+  const mastodonLink = links.find(link => /mastodon\.social/i.test(link));
+  if (mastodonLink || accountAddress) {
+    if (links.length > 1) throw new TypeError('Provide one Mastodon profile per watch.');
+    let username = accountAddress?.[1];
+    if (mastodonLink) {
+      let url: URL;
+      try { url = new URL(mastodonLink.replace(/[.,;!?)]*$/, '')); }
+      catch { throw new TypeError('Use a profile link on mastodon.social.'); }
+      const match = url.origin === 'https://mastodon.social' && /^\/@([A-Za-z0-9_][A-Za-z0-9_.-]{0,29})\/?$/u.exec(url.pathname);
+      if (!match || url.search || url.hash || url.username || url.password || url.port) throw new TypeError('Use one profile link in the form https://mastodon.social/@name. Post links and other Mastodon instances are not supported.');
+      if (username && username.toLowerCase() !== match[1].toLowerCase()) throw new TypeError('The account handle and profile link do not match.');
+      username = match[1];
+    }
+    if (!username) throw new TypeError('Provide an exact account such as @name@mastodon.social.');
+    return { condition: 'mastodon_account', username: username.toLowerCase(), intervalMinutes: minutes };
+  }
+  if (links.some(link => /mastodon/i.test(link))) throw new TypeError('Only exact local profile links on mastodon.social are supported.');
   if (/\b(?:gov\.uk|government)\s+news\b/i.test(text)) {
     const match = text.match(/\b(?:gov\.uk|government)\s+news\s+about\s+(.+?)(?:\s+(?:daily|weekly|hourly|every\s+.+))?[.!]?$/i);
     const topic = match?.[1]?.trim() || '';
     if (!topic || topic.length > 100 || /[\r\n\u0000-\u001f]/.test(topic)) throw new TypeError('Tell me the exact topic for the GOV.UK news watch.');
     return { condition: 'gov_news', url: GOV_NEWS_FEED, topic, intervalMinutes: minutes };
   }
-  const links = text.match(/https:\/\/[^\s<>"']+/gi) || [];
   if (!links.length && /\btechcrunch\b/i.test(text)) {
     const topicMatch=text.match(/\b(?:about|on)\s+(.+?)(?=\s+(?:daily|weekly|hourly|every\s+\d{1,3}\s*(?:minutes?|hours?|days?)|every\s+(?:day|hour|week))\b|[.!?]|$)/i);
     const query=topicMatch?.[1]?.replace(/\btechcrunch\b/ig,'').trim()||null;
