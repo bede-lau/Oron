@@ -187,7 +187,7 @@ test('a city answer after no-match resumes venue lookup instead of reopening cal
  const venue={name:'British Consulate Cape Town',address:'Cape Town, South Africa',url:'https://www.gov.za/consular/cape-town'};
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Cape Town'),contextMode:'continue_event'});
  fixture.webResults.push(venueWebResult(venue));fixture.selections.push({status:'found',...venue,question:null});
- const second=await ask('owner','Cape Town',false,undefined,'venue-conversation');
+ const second=await ask('owner','in Cape Town',false,undefined,'venue-conversation');
  assert.equal(second.completion.status,'needs_input');assert.deepEqual(second.actionIds,[action.id]);
  assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.query,'British Consulate Cape Town');
  assert.equal(fixture.assistant()!.actionIntent.pendingLocationLookup.mode,'confirm');

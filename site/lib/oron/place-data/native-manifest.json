@@ -1,0 +1,98 @@
+{
+  "source": "GeoNames cities15000 + alternateNamesV2 + countryInfo extracts",
+  "sourceUrls": [
+    "https://download.geonames.org/export/dump/cities15000.zip",
+    "https://download.geonames.org/export/dump/alternateNamesV2.zip",
+    "https://download.geonames.org/export/dump/countryInfo.txt"
+  ],
+  "sourceReadmeUrl": "https://download.geonames.org/export/dump/readme.txt",
+  "sourceLicense": "Creative Commons Attribution 4.0 International (CC BY 4.0)",
+  "sourceLicenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "attribution": "GeoNames (https://www.geonames.org/)",
+  "changes": "Filtered alternate names to preferred or countryInfo-declared-language native-script populated-place names with no Latin letters; excluded pseudo-language, colloquial, historic, ended, future-start and unparseable-period aliases. Short names are limited to countryInfo-declared languages, at least two Unicode letters, and spellings that map to one geonameId in the filtered city subset. Preserved Unicode spelling using NFC/NFKC normalization for lookup. Country/language values are used only during generation and are not included in output.",
+  "asOfDate": "2026-10-30",
+  "sourceArchives": [
+    {
+      "name": "cities15000.zip",
+      "sha256": "c89ba6601c29c98a717ef8ad021cdebe47f0de3f1c2ebe0a66f5fe7d60cdc352",
+      "bytes": 3364651
+    },
+    {
+      "name": "alternateNamesV2.zip",
+      "sha256": "296abd79a20616cb63bfc923fe788ef4113fd8f02a74a0da9ffeb030a63f2180",
+      "bytes": 205170688
+    }
+  ],
+  "sourceTsvs": [
+    {
+      "name": "cities15000.txt",
+      "sha256": "dd200e5a20eac24577bdf169debd68cdbdf554dbb559d1135c1fc37c2eadcea3",
+      "bytes": 8544863
+    },
+    {
+      "name": "alternateNamesV2.txt",
+      "sha256": "183fed6d470dc0423a6ce7935b20cbce9e2853d77b3b94b33e1407c340559f21",
+      "bytes": 787104427
+    }
+  ],
+  "countryInfo": {
+    "name": "countryInfo-geonames.txt",
+    "sourceUrl": "https://download.geonames.org/export/dump/countryInfo.txt",
+    "sha256": "5c710efde90ee4cca15001c9f6a97ae7a74c7020b365504913ddc3afeb6d3671",
+    "bytes": 32115,
+    "rows": 252,
+    "languageField": "GeoNames declared language codes, comma-separated; base code is matched to alternate-name language tags"
+  },
+  "sourceLatestCityModificationDate": "2026-10-28",
+  "counts": {
+    "cityRows": 34193,
+    "countryRows": 252,
+    "alternateRows": 19252732,
+    "cityJoinedRows": 491064,
+    "preferredRows": 2229,
+    "localLanguageRows": 18546,
+    "candidateNativeScriptRows": 19378,
+    "shortNameRows": 65,
+    "shortNameAcceptedRows": 61,
+    "shortNameRejectedCountry": 29,
+    "shortNameRejectedLetters": 3,
+    "shortNameRejectedAmbiguous": 4,
+    "uniqueAliases": 19120,
+    "uniqueShortAliases": 61,
+    "invalidCityRows": 0,
+    "invalidCountryRows": 0,
+    "invalidAlternateRows": 0,
+    "excludedFlags": 3591,
+    "expiredRows": 53,
+    "futureOrUnknownFromRows": 2,
+    "unknownToRows": 1,
+    "excludedLanguageRows": 152512,
+    "excludedLanguageMatchRows": 145315,
+    "excludedNonNativeRows": 170179,
+    "emptyNameRows": 1
+  },
+  "includedColumns": [
+    "geonameid join",
+    "alternateNameId",
+    "isolanguage",
+    "alternateName",
+    "isPreferredName",
+    "countryInfo declared-language eligibility",
+    "short-name eligibility flag"
+  ],
+  "excludedColumns": [
+    "all coordinates",
+    "population",
+    "country and administrative fields",
+    "asciiname transliterations",
+    "nonpreferred names outside the declared language list",
+    "pseudo-language entries",
+    "colloquial/historic names",
+    "ended or unparseable periods",
+    "future or unparseable start periods",
+    "short names failing local-language, two-letter, or unique-feature requirements"
+  ],
+  "normalization": "NFC then NFKC, lowercase with locale und, underscores to spaces, apostrophe variants to ASCII apostrophe, collapse whitespace; combining marks are preserved",
+  "generatedData": "native-names.generated.ts",
+  "generatedDataBytes": 2794531
+}

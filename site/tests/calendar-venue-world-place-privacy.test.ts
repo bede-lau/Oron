@@ -39,7 +39,8 @@ async function pendingBranch(context:{after:(fn:()=>void)=>void},options:BranchO
 
 test('GeoNames membership documentation explains that a match does not identify the phrase referent',()=>{
  const readme=readFileSync(new URL('../lib/oron/place-data/README.md',import.meta.url),'utf8');
- assert.match(readme,/not proof that a phrase refers to a place or not a person/i);
+ assert.match(readme,/does not prove that a phrase refers to a place/i);
+ assert.match(readme,/establish that a name is not a person/i);
 });
 
 for(const collision of [
@@ -52,7 +53,7 @@ for(const collision of [
  assert.equal(publicVenueSpan('Alice Springs','Acme office',true),'Alice Springs','Alice Springs is in the offline city index');
  const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
  fixture.enqueue('reply_directly',{reply:'Which city or branch should I check?' });
- const answer=await ask('owner','Alice Springs',false,undefined,'venue-conversation');
+ const answer=await ask('owner','in Alice Springs',false,undefined,'venue-conversation');
  assert.equal(answer.completion.status,'needs_input');
  assert.equal(fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length,searches);
  assert.deepEqual(await ownerActions().get('owner',action.id),action);
@@ -64,7 +65,7 @@ test('known city Alice Springs remains eligible when absent from private context
  const place={name:'Acme office Alice Springs',address:'123 Example Street, Alice Springs, NT 0870',url:'https://acme.example/alice-springs'};
  fixture.webResults.push(venueWebResult(place));fixture.selections.push({status:'found',...place,question:null});
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Acme office Alice Springs'),contextMode:'continue_event'});
- const found=await ask('owner','Alice Springs',false,undefined,'venue-conversation');
+ const found=await ask('owner','in Alice Springs',false,undefined,'venue-conversation');
  assert.equal(found.completion.status,'needs_input');assert.deepEqual(found.reply.sources.map(source=>source.url),[place.url]);
  const webSearches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
  const selectors=fixture.models.filter(body=>body.text?.format?.name==='calendar_venue_resolution');
@@ -114,7 +115,7 @@ test('a bare Cape Town answer after British Consulate no-match reuses the same d
  const place={name:'British Consulate Cape Town',address:'1 Example Street, Cape Town, 8001',url:'https://consulate.example/cape-town'};
  fixture.webResults.push(venueWebResult(place));fixture.selections.push({status:'found',...place,question:null});
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,contextMode:'continue_event'});
- const answer=await ask('owner','Cape Town',false,undefined,first.conversation.id);
+ const answer=await ask('owner','in Cape Town',false,undefined,first.conversation.id);
  assert.equal(answer.completion.status,'needs_input');assert.deepEqual(answer.actionIds,[actionId]);
  assert.equal(answer.reply.sources.some(source=>source.url===place.url),true);
  const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
@@ -175,7 +176,7 @@ test('a new Cape Town city after two British Consulate candidates searches the e
  const place={name:'British Consulate Cape Town',address:'1 Example Street, Cape Town, 8001',url:'https://consulate.example/cape-town'};
  fixture.webResults.push(venueWebResult(place));fixture.selections.push({status:'found',...place,question:null});
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs('British Consulate Cape Town'),title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,contextMode:'continue_event'});
- const answer=await ask('owner','Cape Town',false,undefined,first.conversation.id);
+ const answer=await ask('owner','in Cape Town',false,undefined,first.conversation.id);
  assert.equal(answer.completion.status,'needs_input');assert.deepEqual(answer.actionIds,[actionId]);
  assert.deepEqual(answer.reply.sources.map(source=>source.url),[place.url]);
  const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
@@ -253,7 +254,7 @@ test('exact offline city clarification keeps private draft fields out of researc
  fixture.webResults.push(webResult);
  fixture.selections.push({status:'candidates',name:null,address:null,url:null,candidates:options,question:null});
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Acme office São Paulo'),contextMode:'continue_event'});
- const found=await ask('owner','São Paulo',false,undefined,'venue-conversation');
+ const found=await ask('owner','in São Paulo',false,undefined,'venue-conversation');
  assert.equal(found.completion.status,'needs_input');
  assert.deepEqual(found.reply.sections[0].items,options.map((item,index)=>`${index+1}. ${item.name}, ${item.address}`));
  assert.deepEqual(found.reply.sources.map(source=>source.url),options.map(item=>item.url));
