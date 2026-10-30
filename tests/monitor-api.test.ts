@@ -173,3 +173,36 @@ test('private service watch tick records only monitor state and is separately ga
   assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('last-service-tick:owner'), undefined);
   assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('automation-sync-cursor:owner'), undefined);
 });
+
+test('MCP watch check records an isolated tick receipt and status exposes counts without result bodies', async t => {
+  const { sqlite } = fixture(t);
+  const { POST: mcpPost } = await import('../app/mcp/route.ts');
+  const call = (name: string) => mcpPost(new Request('https://oron.test/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
+  }));
+
+  environment.SERVICE_TICKS_ENABLED = 'false';
+  assert.equal((await call('oron_check_watches')).status, 403, 'the MCP tool uses the isolated service guard');
+  environment.SERVICE_TICKS_ENABLED = 'true';
+  const response = await call('oron_check_watches');
+  assert.equal(response.status, 200);
+  const payload = await response.json() as Data;
+  const receipt = payload.result?.structuredContent as Data;
+  assert.equal(typeof receipt.startedAt, 'number');
+  assert.equal(typeof receipt.completedAt, 'number');
+  assert.deepEqual(receipt.result, { checked: 0, notified: 0 });
+  assert.equal(receipt.error, null);
+  assert.deepEqual(JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('last-public-watch-tick:owner')?.value)), receipt);
+  assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('last-service-tick:owner'), undefined, 'no broad owner tick ran');
+  assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('automation-sync-cursor:owner'), undefined, 'no connected-source refresh ran');
+
+  sqlite.prepare('INSERT INTO keys VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(
+    'last-public-watch-tick:owner', JSON.stringify({ startedAt: 10, completedAt: 20, result: { checked: 3, notified: 1, privateBody: 'fixture source body' }, error: null }), Date.now(),
+  );
+  const statusResponse = await call('oron_status');
+  const statusPayload = await statusResponse.json() as Data;
+  const status = statusPayload.result?.structuredContent as Data;
+  assert.deepEqual(status.lastPublicWatchTick, { startedAt: 10, completedAt: 20, checked: 3, notified: 1, error: null });
+  assert.doesNotMatch(JSON.stringify(status), /fixture source body/);
+});

@@ -1,6 +1,5 @@
 import {ownerUser,HttpError} from '@/lib/oron/auth';
-import {serviceOwner,serviceTick} from '@/lib/oron/service';
-import {checkDuePublicWatches} from '@/lib/oron/followups';
+import {serviceOwner,serviceTick,serviceWatchTick} from '@/lib/oron/service';
 import {getBriefStatus} from '@/lib/oron/scheduling';
 import {keyGet} from '@/lib/oron/store';
 import {webhookStatus} from '@/lib/oron/telegram';
@@ -16,6 +15,20 @@ const tools=[
  {name:'oron_run_updates',description:'Poll the owner bot, refresh selected saved sources and run due briefs and reminders once. No purchases or external form submissions.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'oron_check_watches',description:'Check only due public page, government news, Apple price, TechCrunch feed, and public research watches for the current owner. This does not poll Telegram, refresh connected apps, or run briefs, reminders, memory, inbox, or jobs.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
+function publicWatchTickReceipt(raw:string|null){
+ if(!raw)return null;
+ try{
+  const receipt=JSON.parse(raw) as {startedAt?:unknown;completedAt?:unknown;result?:unknown;error?:unknown};
+  const result=receipt.result&&typeof receipt.result==='object'?receipt.result as {checked?:unknown;notified?:unknown}:null;
+  return {
+   startedAt:typeof receipt.startedAt==='number'&&Number.isFinite(receipt.startedAt)?receipt.startedAt:null,
+   completedAt:typeof receipt.completedAt==='number'&&Number.isFinite(receipt.completedAt)?receipt.completedAt:null,
+   checked:typeof result?.checked==='number'&&Number.isSafeInteger(result.checked)?result.checked:null,
+   notified:typeof result?.notified==='number'&&Number.isSafeInteger(result.notified)?result.notified:null,
+   error:typeof receipt.error==='string'?receipt.error.slice(0,240):null
+  };
+ }catch{return null;}
+}
 export async function POST(request:Request){
  let rpc:{jsonrpc?:string;method?:string;id?:string|number|null;params?:{name?:string;arguments?:unknown}}|undefined;
  const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -35,11 +48,11 @@ export async function POST(request:Request){
    if(rpc.params?.name==='oron_status'){
     let transport:{mode:'webhook'|'private-polling'|'unknown';confirmed:boolean}={mode:'private-polling',confirmed:false};
     try{const webhook=await webhookStatus(owner);transport={mode:webhook.active?'webhook':'private-polling',confirmed:webhook.active};}catch{transport={mode:'unknown',confirmed:false};}
-    data={brief:await getBriefStatus(owner),lastTick:await keyGet('last-service-tick:'+owner),transport};
+    data={brief:await getBriefStatus(owner),lastTick:await keyGet('last-service-tick:'+owner),lastPublicWatchTick:publicWatchTickReceipt(await keyGet('last-public-watch-tick:'+owner)),transport};
    }
    else if(rpc.params?.name==='oron_refresh_memory')data=await refreshPersonalMemory(owner);
    else if(rpc.params?.name==='oron_run_updates')data=await serviceTick(owner);
-   else if(rpc.params?.name==='oron_check_watches')data=await checkDuePublicWatches(owner);
+   else if(rpc.params?.name==='oron_check_watches')data=await serviceWatchTick(owner);
    else data=await runOnboardingTool(owner,rpc.params?.name??'',rpc.params?.arguments);
    result={content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,isError:false};
   }else return response({jsonrpc:'2.0',id:rpc.id??null,error:{code:-32601,message:'Method not found.'}});
