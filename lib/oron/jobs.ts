@@ -17,7 +17,7 @@ export const JOB_RUN_KIND='job-run';
 export const JOB_LIMITS={maxActiveJobs:50,maxTitleChars:120,maxTextChars:4_000,leaseMs:4*60_000,missedGraceMs:30*60_000,maxRunsListed:20,maxDailyRuns:50,maxDeferrals:6} as const;
 
 export type JobSchedule={type:'once';date:string;time:string}|{type:'daily';time:string}|{type:'weekly';weekday:number;time:string};
-export type JobAction={type:'reminder';text:string}|{type:'prompt';prompt:string}|{type:'skill-improve'};
+export type JobAction={type:'reminder';text:string}|{type:'prompt';prompt:string}|{type:'skill-improve'}|{type:'accountability';goalId:string};
 export type JobStatus='active'|'paused'|'cancelled'|'completed';
 export type MissedPolicy='catch_up_once'|'skip';
 export type Job=RecordItem&{
@@ -148,9 +148,17 @@ export async function acknowledgeRun(owner:string,jobId:string,runId:string,rece
 export type JobExecutor=(owner:string,job:Job)=>Promise<void>;
 /** The occurrence was not attempted (conversation busy): release it and keep the schedule for the next tick. */
 export class JobDeferredError extends Error{constructor(message:string){super(message);this.name='JobDeferredError';}}
+class JobSkippedError extends Error{}
 
 async function defaultExecutor(owner:string,job:Job){
  if(job.action.type==='reminder'){await sendPlainText(owner,`Reminder: ${job.action.text}`);return;}
+ if(job.action.type==='accountability'){
+  const {sendGoalCheckin}=await import('./accountability');
+  const outcome=await sendGoalCheckin(owner,job.action.goalId,job.id);
+  if(outcome==='inactive')throw new JobSkippedError('The goal is paused or no longer current.');
+  if(outcome==='not_ready')throw new JobDeferredError('Link your Telegram account to receive check-ins.');
+  return;
+ }
  if(job.action.type==='skill-improve'){
   // Background curation: proposals only, never promotion; a no-op while the opt-in is off.
   const {proposeImprovement,improvementEnabled}=await import('./skill-improvement');
@@ -224,7 +232,7 @@ export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=
    await emitEvent(owner,{type:'job.run.skipped',key:run.id,now});
    report.skipped++;continue;
   }
-  if(!canDeliver){report.deferred++;continue;}
+  if(!canDeliver||(job.action.type==='accountability'&&!prefs.telegramUserId)){report.deferred++;continue;}
   const run=await claimOccurrence(owner,job,scheduledFor,now);
   if(!run)continue;
   try{
@@ -234,6 +242,7 @@ export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=
    await emitEvent(owner,{type:'job.run.sent',key:run.id,now});
    report.sent++;
   }catch(error){
+   if(error instanceof JobSkippedError){await finishRun(owner,run,{status:'skipped',reason:'goal_inactive'},now);await advance(owner,job,'skipped',scheduledFor,now);report.skipped++;continue;}
    if(error instanceof JobDeferredError&&(job.deferrals||0)<JOB_LIMITS.maxDeferrals){await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running'`).bind(owner,run.id).run();const bump=jsonSet({deferrals:(job.deferrals||0)+1});await db().prepare(`UPDATE records SET data=${bump.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=?`).bind(...bump.values,now,owner,job.id).run();report.deferred++;continue;}
    const uncertain=error instanceof TelegramDeliveryError&&error.uncertain;
    const message=error instanceof Error?error.message.slice(0,160):'job_failed';

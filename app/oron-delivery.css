@@ -87,6 +87,22 @@
 .brief-dateline { flex-wrap: wrap; row-gap: 8px; }
 .brief-dateline > span { min-width: 0; overflow-wrap: anywhere; }
 
+/* Goal controls inherit the delivery card's quiet, task-focused styling. */
+.goal-form { display: grid; gap: 14px; min-width: 0; }
+.goal-field { display: grid; gap: 6px; min-width: 0; }
+.goal-field label { color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
+.goal-field input,.goal-field select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; }
+.goal-field select { padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); color: var(--foreground); font: inherit; }
+.goal-field select:focus-visible { outline: 2px solid var(--ring, var(--primary)); outline-offset: 2px; }
+.goal-schedule-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.goal-form > p,.goal-list p { margin: 0; color: var(--muted-foreground); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.goal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.goal-actions button { min-height: 44px; }
+.goal-list { display: grid; gap: 16px; padding: 0; margin: 0; list-style: none; }
+.goal-list li { display: grid; gap: 6px; padding-top: 16px; border-top: 1px solid var(--border); }
+.goal-list h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.goal-panel > p[role="status"]:empty { display: none; }
+
 @media (max-width: 760px) {
   .brief-schedule-fields { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .brief-advanced { border-top: 1px solid var(--border); padding-top: 6px; }

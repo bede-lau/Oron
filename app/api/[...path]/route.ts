@@ -26,6 +26,7 @@ import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,serviceWatchTick,markSchedulerConnected} from '@/lib/oron/service';
 import {runPublicWatchNow} from '@/lib/oron/followups';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
+import {createGoal,listGoals,changeGoal,deleteGoal,checkGoalNow} from '@/lib/oron/accountability';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {specialistProfilesData} from '@/lib/oron/specialists';
 import {failoverSettings,configuredProviders,providerCooldown,recentReceipts,probeFailover} from '@/lib/oron/generation-failover';
@@ -333,6 +334,12 @@ async function handle(request:Request){
    if(method==='GET'&&path[1]==='events'&&!path[2])return json({deadLetters:(await listDeadLetters(owner,50)).map(redactEvent)});
    if(method==='POST'&&path[1]==='events'&&path[2]&&path[3]==='dismiss'&&!path[4]){const event=await dismissDeadLetter(owner,decodeURIComponent(path[2]));if(!event)throw new HttpError(404,'That event is not an open dead letter.');return json(redactEvent(event));}
    throw new HttpError(404,'Not found.');
+  }
+  if(path[0]==='goals'){
+   if(method==='GET'&&!path[1])return json({goals:await listGoals(owner)});
+   if(method==='POST'&&!path[1])return json(await createGoal(owner,await jsonBody(request)),201);
+   if(method==='POST'&&path[1]&&!path[2]){let id:string;try{id=decodeURIComponent(path[1]);}catch{throw new HttpError(400,'Invalid goal ID.');}if(id.length>200)throw new HttpError(400,'Invalid goal ID.');const input=await jsonBody(request);return json(input.operation==='delete'?await deleteGoal(owner,id,input.version):input.operation==='check'?await checkGoalNow(owner,id,input.version,input.requestId):await changeGoal(owner,id,input));}
+   throw new HttpError(404,'Goal not found.');
   }
   if(path[0]==='jobs'){
    if(method==='GET'&&!path[1])return json({jobs:await listJobs(owner),summary:await jobsSummary(owner)});

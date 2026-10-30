@@ -346,7 +346,15 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
-   if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
+   const goalReplyId=Number(message.reply_to_message?.message_id);
+   const goalReply=!voiceDerived&&Number.isSafeInteger(goalReplyId)&&/^(?:done|finished|completed|later|defer|not yet|skip|skip this|pause|stop)[.!\s]*$/i.test(message.text.trim())&&await keyGet(`goal-checkin:${owner}:${goalReplyId}`);
+   if(goalReply){
+    if(!await beginDelivery('goal check-in response'))return;deliveryStarted=true;
+    const {answerGoalCheckin}=await import('./accountability');
+    const answer=await answerGoalCheckin(owner,goalReplyId,String(message.chat.id),String(message.from.id),message.text.trim());
+    await call(token,'sendMessage',{chat_id:message.chat.id,text:answer||'That check-in is no longer available'});
+   }
+   else if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
    else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}
    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
