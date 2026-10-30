@@ -23,7 +23,8 @@ import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
-import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
+import {serviceOwner,serviceTick,serviceWatchTick,markSchedulerConnected} from '@/lib/oron/service';
+import {runPublicWatchNow} from '@/lib/oron/followups';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {specialistProfilesData} from '@/lib/oron/specialists';
@@ -78,6 +79,7 @@ async function handle(request:Request){
    const owner=await serviceOwner();
    if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));
    if(path[1]==='tick')return json(await serviceTick(owner));
+   if(path[1]==='watches'&&!path[2])return json(await serviceWatchTick(owner));
    if(path[1]==='memory-learn'){const text=await request.text();let body:Record<string,unknown>={};if(text){try{body=JSON.parse(text);}catch{throw new HttpError(400,'The request could not be read.');}}if(body.limit!==undefined&&(typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');return json(await refreshAutoMemory(owner,{limit:body.limit as number|undefined}));}
    if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
    if(path[1]==='telegram-status')return json(await webhookStatus(owner));
@@ -351,6 +353,7 @@ async function handle(request:Request){
    if(method==='DELETE'&&path[1]){if(!await deleteFollowup(owner,followupId))throw new HttpError(404,'Follow-up not found.');return json({ok:true});}
    if(method==='POST'&&path[1]&&!path[2]){const result=await updateFollowup(owner,followupId,await jsonBody(request));if(!result)throw new HttpError(404,'Follow-up not found.');return json(result);}
    if(method==='POST'&&path[2]==='snooze')return json(await snoozeFollowup(owner,followupId,(await jsonBody(request)).until));
+   if(method==='POST'&&path[2]==='check'&&!path[3]){const body=await jsonBody(request);if(body.sendDigest!==undefined&&typeof body.sendDigest!=='boolean')throw new HttpError(400,'Choose whether to send the current matches digest.');return json(await runPublicWatchNow(owner,followupId,{sendDigest:body.sendDigest as boolean|undefined}));}
    if(method==='POST'&&path[2]==='dismiss')return json(await dismissFollowup(owner,followupId));
    if(method==='POST'&&path[2]==='stop')return json(await stopFollowup(owner,followupId));
    if(method==='POST'&&path[2]==='resume'){const result=await resumeWatch(owner,followupId);if(!result)throw new HttpError(404,'Watch not found.');return json(result);}

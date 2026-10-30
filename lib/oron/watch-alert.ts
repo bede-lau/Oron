@@ -45,3 +45,37 @@ export function formatGovNewsAlert(input: { topic: string; items: { title:string
   const visible = input.items.slice(0, 5);
   return ['GOV.UK news update', `Topic: ${compact(input.topic, 100)}`, '', ...visible.flatMap(item => [`• ${compact(item.title, 240)}`, `  ${item.url}`]), ...(input.items.length > visible.length ? [`${input.items.length - visible.length} more matching entries are in the feed.`] : []), '', 'Coverage: latest 20 feed entries; exact phrase match.', `Source checked: ${new Date(input.checkedAt).toISOString()}`, `Feed: ${input.sourceUrl}`, 'Contains public sector information licensed under the Open Government Licence v3.0: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/'].join('\n');
 }
+import type { SearchWatchItem } from './public-search-watch';
+import type { PublisherFeedItem } from './publisher-feed';
+
+
+/** A restrained digest of citation-linked public search matches, never a verified price/stock alert. */
+export function formatPublicSearchDigest(input: { query:string; items:SearchWatchItem[]; checkedAt:number; coverage:string; currentMatches?:boolean }): string {
+  const rows=input.items.slice(0,5).flatMap(item=>[
+    `• ${compact(item.title,180)}`,
+    ...(item.eventDate ? [`  Event date: ${item.eventDate.value.slice(0,10)}`] : []),
+    ...(item.location ? [`  Place: ${compact(item.location.value,100)}`] : []),
+    ...(item.price ? [`  ${item.price.value.amount===0&&item.price.value.unit==='one_time'&&/\b(?:entry|admission|ticket)\b/iu.test(item.price.claimExcerpt)?'Free entry/admission listed (search summary)':`Search summary reports: ${item.price.value.currency==='unknown'?`${item.price.value.amount} (currency not stated)`:item.price.value.currency+' '+item.price.value.amount}${item.price.value.unit==='unknown'?'':item.price.value.unit==='one_time'?' (one-time)':` per ${item.price.value.unit}`}`}`] : []),
+    ...(item.availability ? [`  Search summary reports: ${item.availability.value.state.replace('_',' ')}`] : []),
+    `  Why it matched: ${compact(item.summary,320) || 'The cited result matched the watch topic.'}`,
+    `  Source: ${item.url}`,
+  ]);
+  return [input.currentMatches?'Quick heads-up 👀 Current matches for your watch:':'Quick heads-up 👀 New or changed search results for your watch:',compact(input.query,180),'',...(rows.length?rows:['No qualifying cited matches on this check.']),...(input.items.length>5?[`${input.items.length-5} more matches are available in the watch results.`]:[]),'',`Checked: ${new Date(input.checkedAt).toISOString()}`,`Coverage: ${compact(input.coverage,500)}`,'Prices and availability are search-summary claims, not direct page verification. Publicly indexed social results may be incomplete.'].join('\n');
+}
+
+/** Preserve publisher feed titles verbatim and pair every title with its original article link. */
+export function formatPublisherFeedAlert(input:{publisher:string;feedTitle:string;feedUrl:string;items:PublisherFeedItem[];checkedAt:number;query?:string|null;currentMatches?:boolean}):string {
+  const visible=input.items.slice(0,5);
+  return [
+    input.currentMatches?'Publisher feed matches':'New publisher feed items',
+    input.publisher,
+    ...(input.query?[`Topic: ${compact(input.query,160)}`]:[]),
+    '',
+    ...visible.flatMap(item=>[`• ${item.title}`,`  ${item.url}`,...(item.publishedAt?[`  Published: ${item.publishedAt}`]:[])]),
+    ...(input.items.length>visible.length?[`${input.items.length-visible.length} more items are in the feed.`]:[]),
+    '',
+    `${input.publisher} RSS. Titles are shown as supplied by the publisher; open the article for full content.`,
+    `Checked: ${new Date(input.checkedAt).toISOString()}`,
+    `Feed: ${input.feedUrl}`,
+  ].join('\n');
+}

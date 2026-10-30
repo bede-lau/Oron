@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatWatchAlert, updatedPageExcerpt, formatApplePriceAlert, formatGovNewsAlert } from '../lib/oron/watch-alert.ts';
+import { formatWatchAlert, updatedPageExcerpt, formatApplePriceAlert, formatGovNewsAlert, formatPublicSearchDigest } from '../lib/oron/watch-alert.ts';
 
 test('public page excerpts preserve the updated words without inventing a change', () => {
   assert.equal(updatedPageExcerpt('Applications open on Monday for students', 'Applications open on Tuesday for students'), 'Applications open on Tuesday for students');
@@ -28,4 +28,15 @@ test('structured price and news alerts include exact facts and clear source link
   assert.match(price,/GB listing price: £4.99/); assert.match(price,/below £6.00/); assert.match(price,/in-app purchases are excluded/);
   const news = formatGovNewsAlert({topic:'student finance',items:[{title:'Support update',url:'https://www.gov.uk/government/news/support',updatedAt:'2026-10-29T12:00:00Z'}],checkedAt:Date.parse('2026-10-29T12:00:00Z'),sourceUrl:'https://www.gov.uk/search/news-and-communications.atom'});
   assert.match(news,/Topic: student finance/); assert.match(news,/https:\/\/www\.gov\.uk\/government\/news\/support/); assert.match(news,/latest 20 feed entries/);
+});
+
+test('a supported zero one-time price renders as free entry rather than an unknown currency amount', () => {
+  const url='https://saladdaysmarket.co.uk/market';
+  const text=formatPublicSearchDigest({
+    query:'London market',checkedAt:Date.parse('2026-10-29T12:00:00Z'),coverage:'Search-cited results.',
+    items:[{id:'event-1',url,title:'Salad Days market',summary:'Free entry at The Ministry.',publisher:'Salad Days',publishedAt:null,updatedAt:null,eventDate:null,location:null,
+      price:{value:{amount:0,currency:'unknown',unit:'one_time'},evidence:'search_cited',sourceUrl:url,claimExcerpt:'Free entry'},availability:null,variant:null,evidenceLevel:'search_cited',conflictingFacts:false,retrievedAt:'2026-10-29T12:00:00.000Z',contentHash:'event-hash'}],
+  });
+  assert.match(text,/Free entry\/admission listed \(search summary\)/i);
+  assert.doesNotMatch(text,/unknown\s+0/);
 });

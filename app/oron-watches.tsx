@@ -11,7 +11,12 @@ type Watch = {
   title: string;
   sourceId: string;
   status: string;
+  condition?: string;
+  feedId?: string;
   monitorState?: string;
+  evidenceLevel?: string;
+  coverage?: string;
+  lastMatchCount?: number;
   intervalMinutes?: number;
   lastCheckedAt?: number;
   lastCheckAttemptAt?: number;
@@ -86,6 +91,22 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
     } catch (error) { onError(error instanceof Error ? error.message : "Could not update the watch."); }
     finally { setBusy(false); }
   };
+  const checkNow = async (id: string) => {
+    if (busy) return;
+    setBusy(true); setNotice("");
+    try {
+      const result = await request<{ checked: boolean; notified: boolean; reason: string; matchCount?: number }>(`/api/followups/${encodeURIComponent(id)}/check`, { method: "POST", body: JSON.stringify({ sendDigest: true }) });
+      await refresh();
+      const count = result.matchCount ?? 0;
+      const label = watches.find(watch => watch.id === id)?.condition === "publisher_feed" ? "current TechCrunch feed item" : "current search-cited match";
+      setNotice(result.notified
+        ? `Checked now: sent a digest with ${count} ${label}${count === 1 ? "" : label === "current TechCrunch feed item" ? "s" : "es"} to Telegram. These may not be new discoveries.`
+        : result.checked
+          ? `Checked now: ${count} ${label}${count === 1 ? "" : label === "current TechCrunch feed item" ? "s" : "es"}. ${result.reason}`
+          : `Watch was not checked. ${result.reason}`);
+    } catch (error) { onError(error instanceof Error ? error.message : "Could not check this watch now."); }
+    finally { setBusy(false); }
+  };
   const stamp = (value?: number) => {
     if (!value || !Number.isFinite(new Date(value).getTime())) return "Not yet";
     return new Date(value).toLocaleString();
@@ -93,6 +114,7 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
   return <Card render={<section />} className="brief-schedule-card" aria-labelledby="watches-title">
     <div className="brief-schedule-head"><div><h2 id="watches-title">Source watches</h2><p>Get a Telegram update when a saved source changes.</p></div></div>
     <p>Watches compare saved snapshots. Connected sources need to refresh, and automatic updates need a working trigger and paired Telegram.</p>
+    <p>Public research watch matches are search-cited and may not be new. Prices and availability are not directly verified.</p>
     <p role="status">{setupMessage}</p>
     <form onSubmit={create} className="brief-schedule-form">
       <label htmlFor="watch-title">Watch name</label>
@@ -113,10 +135,15 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
     <p role="status" aria-live="polite">{notice}</p>
     {watches.length ? <ul>{watches.map(watch => <li key={watch.id}>
       <strong>{watch.title}</strong> · {watch.status === "active" ? setupReady ? "Saved · waiting for checks" : "Saved · setup needed" : watch.status === "stopped" ? "Paused" : watch.status === "snoozed" ? "Snoozed" : watch.status}
+      {watch.condition === "topic_watch" && <p>{watch.coverage || "Publicly indexed search results only."} {watch.evidenceLevel === "search_cited" ? "Search-cited matches; these may not be new." : ""}</p>}
+      {watch.condition === "publisher_feed" && <p>{watch.coverage || "TechCrunch RSS feed only."} Current feed matches may not be new.</p>}
       <p>Last snapshot check: {stamp(watch.lastCheckedAt)} · Next check: {watch.status === "active" ? setupReady ? stamp(watch.dueAt) : "Waiting for setup" : watch.status === "snoozed" ? stamp(watch.snoozedUntil) : "Paused"}</p>
+      {watch.condition === "topic_watch" && typeof watch.lastMatchCount === "number" && <p>Last check found {watch.lastMatchCount} current search-cited match{watch.lastMatchCount === 1 ? "" : "es"}.</p>}
+      {watch.condition === "publisher_feed" && typeof watch.lastMatchCount === "number" && <p>Last check found {watch.lastMatchCount} current TechCrunch feed item{watch.lastMatchCount === 1 ? "" : "s"}.</p>}
       {watch.lastCheckAttemptAt && watch.monitorState === "source_check_failed" ? <p>Last attempt: {stamp(watch.lastCheckAttemptAt)}</p> : null}
       {monitorMessage(watch) && <p>{monitorMessage(watch)}</p>}
       {watch.stopReason && <p>{watch.stopReason}</p>}
+      {["topic_watch", "publisher_feed"].includes(watch.condition || "") && watch.status === "active" && <Button type="button" variant="outline" disabled={busy} onClick={() => void checkNow(watch.id)}>Check now and send current matches</Button>}{["topic_watch", "publisher_feed"].includes(watch.condition || "") && watch.status === "active" ? " " : null}
       {watch.status === "active" ? <><Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "stop")}>Pause</Button>{" "}<Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "snooze")}>Snooze 24h</Button></> : ["stopped", "snoozed"].includes(watch.status) ? <Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "resume")}>Resume</Button> : null}{" "}
       <Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "delete")}>Delete</Button>
     </li>)}</ul> : <p>No watches yet.</p>}

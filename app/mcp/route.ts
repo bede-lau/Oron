@@ -1,5 +1,6 @@
 import {ownerUser,HttpError} from '@/lib/oron/auth';
 import {serviceOwner,serviceTick} from '@/lib/oron/service';
+import {checkDuePublicWatches} from '@/lib/oron/followups';
 import {getBriefStatus} from '@/lib/oron/scheduling';
 import {keyGet} from '@/lib/oron/store';
 import {webhookStatus} from '@/lib/oron/telegram';
@@ -12,7 +13,8 @@ const tools=[
  ...onboardingTools,
  {name:'oron_status',description:'Read the private assistant delivery status, without reading source bodies.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
  {name:'oron_refresh_memory',description:'Refresh a bounded batch of the owner\'s saved Gmail, Notion and Drive selections and learn useful source-backed personal memories when automatic memory is enabled. No messages or external writes.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
- {name:'oron_run_updates',description:'Poll the owner bot, refresh selected saved sources and run due briefs and reminders once. No purchases or external form submissions.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
+ {name:'oron_run_updates',description:'Poll the owner bot, refresh selected saved sources and run due briefs and reminders once. No purchases or external form submissions.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+ {name:'oron_check_watches',description:'Check only due public page, government news, Apple price, TechCrunch feed, and public research watches for the current owner. This does not poll Telegram, refresh connected apps, or run briefs, reminders, memory, inbox, or jobs.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 export async function POST(request:Request){
  let rpc:{jsonrpc?:string;method?:string;id?:string|number|null;params?:{name?:string;arguments?:unknown}}|undefined;
@@ -28,7 +30,7 @@ export async function POST(request:Request){
   else if(rpc.method==='tools/call'){
    const identity=await getChatGPTUser();
    const owner=identity?(await ownerUser(request)).userId:await serviceOwner();
-   if(['oron_status','oron_run_updates','oron_refresh_memory'].includes(rpc.params?.name??''))noArguments(rpc.params?.arguments);
+   if(['oron_status','oron_run_updates','oron_refresh_memory','oron_check_watches'].includes(rpc.params?.name??''))noArguments(rpc.params?.arguments);
    let data:unknown;
    if(rpc.params?.name==='oron_status'){
     let transport:{mode:'webhook'|'private-polling'|'unknown';confirmed:boolean}={mode:'private-polling',confirmed:false};
@@ -37,6 +39,7 @@ export async function POST(request:Request){
    }
    else if(rpc.params?.name==='oron_refresh_memory')data=await refreshPersonalMemory(owner);
    else if(rpc.params?.name==='oron_run_updates')data=await serviceTick(owner);
+   else if(rpc.params?.name==='oron_check_watches')data=await checkDuePublicWatches(owner);
    else data=await runOnboardingTool(owner,rpc.params?.name??'',rpc.params?.arguments);
    result={content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,isError:false};
   }else return response({jsonrpc:'2.0',id:rpc.id??null,error:{code:-32601,message:'Method not found.'}});

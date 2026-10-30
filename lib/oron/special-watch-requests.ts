@@ -3,12 +3,14 @@ import { GOV_NEWS_FEED } from './gov-news';
 
 export type SpecialWatchRequest =
   | { condition: 'apple_price'; url: string; thresholdPence: number; intervalMinutes: number }
-  | { condition: 'gov_news'; url: typeof GOV_NEWS_FEED; topic: string; intervalMinutes: number };
+  | { condition: 'gov_news'; url: typeof GOV_NEWS_FEED; topic: string; intervalMinutes: number }
+  | { condition: 'publisher_feed'; feedId: 'techcrunch'; query: string | null; intervalMinutes: number }
+  | { condition: 'topic_watch'; query: string; intervalMinutes: number };
 
 /** Narrow explicit requests only: never infer price, currency, topic or consent. */
 export function parseSpecialWatchRequest(message: string): SpecialWatchRequest | null {
   const text = message.trim();
-  if (!/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track|let me know|notify me|alert me)\b/i.test(text) || /\b(?:don't|do not|never|hypothetically)\b/i.test(text)) return null;
+  if (!/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track|let me know|notify me(?:\s+when)?|alert(?: me)?(?:\s+when)?)\b/i.test(text) || /\b(?:don't|do not|never|hypothetically)\b/i.test(text)) return null;
   const frequency = /\b(?:daily|every day)\b/i.test(text) ? 1440 : /\b(?:weekly|every week)\b/i.test(text) ? 10080 : /\b(?:hourly|every hour)\b/i.test(text) ? 60 : 360;
   const interval = text.match(/\bevery\s+(\d{1,3})\s*(minutes?|hours?|days?)\b/i);
   if (/\bevery\b/i.test(text) && !interval && !/\bevery (?:day|hour|week)\b/i.test(text)) throw new TypeError('Choose a supported interval between one hour and seven days.');
@@ -21,6 +23,20 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
     return { condition: 'gov_news', url: GOV_NEWS_FEED, topic, intervalMinutes: minutes };
   }
   const links = text.match(/https:\/\/[^\s<>"']+/gi) || [];
+  if (!links.length && /\btechcrunch\b/i.test(text)) {
+    const topicMatch=text.match(/\b(?:about|on)\s+(.+?)(?=\s+(?:daily|weekly|hourly|every\s+\d{1,3}\s*(?:minutes?|hours?|days?)|every\s+(?:day|hour|week))\b|[.!?]|$)/i);
+    const query=topicMatch?.[1]?.replace(/\btechcrunch\b/ig,'').trim()||null;
+    if(query&&query.length>180)throw new TypeError('Keep the TechCrunch topic under 180 characters.');
+    return {condition:'publisher_feed',feedId:'techcrunch',query,intervalMinutes:minutes};
+  }
+  if (!links.length) {
+    const query = text.replace(/^(?:(?:please|can you|could you|would you)\s+)*(?:watch|monitor|track|let me know|notify me(?:\s+when)?|alert(?: me)?(?:\s+when)?)\s+/i, '')
+      .replace(/\b(?:daily|weekly|hourly|every\s+\d{1,3}\s*(?:minutes?|hours?|days?)|every\s+(?:day|hour|week))\b/ig, '')
+      .replace(/[.!?]+$/g, '').trim();
+    if (/\b(?:this|that|the)\s+(?:page|website|webpage|site)\b/i.test(query)) return null;
+    if (!query || query.length < 3 || query.length > 240 || /[\r\n\u0000-\u001f]/.test(query)) return null;
+    return { condition: 'topic_watch', query, intervalMinutes: minutes };
+  }
   if (!links.some(link => /^https:\/\/apps\.apple\.com\//i.test(link))) return null;
   if (links.length !== 1) throw new TypeError('Please provide one App Store link per watch.');
   const input = links[0].replace(/[.,;!?)]*$/, '');
