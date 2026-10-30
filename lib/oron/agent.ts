@@ -73,6 +73,7 @@ import {modelStageReceipt,type ModelStageReceipt} from './web-research';
 import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-counts';
 import {resumeNotionPageQuestion} from './notion-page-reference';
 import type {BookingDraft} from './calendar-booking';
+import {independentPublicSearchCandidate,independentPublicSearchQuery,withoutIanaTimeZones} from './independent-public-search';
 const replySchema={type:'object',additionalProperties:false,required:['summary','sections','sources','followUp','calendarLocationCandidate'],properties:{summary:{type:'string',minLength:1,maxLength:replyLimits.summary},sections:{type:'array',maxItems:replyLimits.sections,items:{type:'object',additionalProperties:false,required:['title','items'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sectionTitle},items:{type:'array',maxItems:replyLimits.itemsPerSection,items:{type:'string',minLength:1,maxLength:replyLimits.item}}}}},sources:{type:'array',maxItems:replyLimits.sources,items:{type:'object',additionalProperties:false,required:['title','url'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sourceTitle},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}},followUp:{type:['string','null'],maxLength:replyLimits.followUp},calendarLocationCandidate:{type:['object','null'],additionalProperties:false,required:['name','address','url'],properties:{name:{type:'string',minLength:1,maxLength:200},address:{type:'string',minLength:1,maxLength:300},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}}};
 function venueChoiceClue(value:string):string|null{
  const normalized=value.trim().normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase().replace(/\b(?:the|branch|campus|location|venue|option|one|please|use|choose|pick|i|mean|meant)\b/g,' ').replace(/\s+/g,' ').trim().replace(/^(?:in|at)\s+/,'');
@@ -229,7 +230,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const pendingLocationState=initialVenueAnchor?.state;
  const pendingLocationClarification=!!pendingLocationState&&['needs_area','needs_branch','no_match'].includes(pendingLocationState.status);
  const pendingPublicLocationConsent=pendingLocationState?.status==='needs_public_lookup_confirmation';
- const plainLocationReply=!!pendingLocationState&&!/[?\n]/.test(message)&&message.length<=200&&!/^(?:thanks?|thank you|hi|hello|hey|weather|agenda|status|cancel)[.!\s]*$/i.test(message);
+ const plainLocationReply=!!pendingLocationState&&!/[?\n]/.test(message)&&message.length<=200&&!independentPublicSearchCandidate(message)&&!/^(?:thanks?|thank you|hi|hello|hey|weather|agenda|status|cancel)[.!\s]*$/i.test(message);
  const asksToProceedWithPendingVenue=/\b(?:look\s+(?:it|that|this)\s+up|look\s+up\s+(?:it|that|this|the\s+(?:venue|location|address))|search\s+(?:for\s+)?(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|find\s+(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|google\s+(?:it|that|this)|check\s+(?:it|that|this|the\s+(?:venue|location|address)))\b/i.test(message);
  const consentReply=!!pendingLocationState&&pendingPublicLocationConsent&&(
   confirmsPublicLocationSearch(message)||declinesPublicLocationSearch(message)||plainLocationReply||asksToProceedWithPendingVenue
@@ -238,6 +239,44 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const explicitVenueLookup=!!initialVenueAnchor&&(privacyGatedLocationReply||locationLookupRequested(message,initialVenueAnchor.state,undefined)||venueCandidateAnswer||singleCandidateConfirmation||!!initialVenueAnchor.publicQuery&&/\b(?:google|online|web|internet)\b/i.test(message)&&/\b(?:find|search|look\s*up)\b/i.test(message)||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
  const restrictedVenueLookup=privacyGatedLocationReply||explicitVenueLookup&&(options.allowAutoWeb===false||sourceIds!==undefined);
  const routeInput={message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null};
+ // A pending public-location consent is an information boundary. Independent
+ // searches are parsed from this human turn alone, before the router or any
+ // private-context retrieval can see the pending event or venue state.
+ if(pendingPublicLocationConsent&&!consentReply&&!isActionCancellation(message)&&!isActionStatusQuestion(message)&&!isFreshCalendarScheduleRequest(message)&&independentPublicSearchCandidate(message)){
+  const lookup=initialVenueAnchor!;
+  const state=lookup.state!;
+  const candidate=state.candidate;
+  const candidateList=(state as PendingLocationLookup&{candidates?:Array<{name:string;address:string}>}).candidates||[];
+  pausedEventMarker={v:1,eventTurnId:lookup.turnId??null};
+  const answerWithoutSearch=async(summary:string)=>saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:'needs_input' as const,checks:[{id:'public_search_query',status:'missing' as const,detail:'A self-contained public search query is needed.'}],limitations:['The pending venue search consent and Calendar draft remain unchanged.']},details:{},reason:'independent_public_search_needs_clarification',sourceRevisions:[],anchor:false});
+  let currentAction:ActionRecord;
+  try{currentAction=await ownerActions().get(owner,state.actionId);}catch{return answerWithoutSearch('I can’t check the current Calendar draft safely, so the public search is paused. The venue search is still waiting');}
+  if(!currentAction||currentAction.conversationId!==conversation.id||currentAction.status!=='draft'||!['calendar','calendar-update'].includes(currentAction.payload.kind))return answerWithoutSearch('I can’t check the current Calendar draft safely, so the public search is paused. The venue search is still waiting');
+  const payloadText=(value:unknown,field='',depth=0,seen=new Set<object>()):string[]=>{
+   if(depth>8||value===null||value===undefined)return [];
+   if(typeof value==='string'){
+    if(/^(?:color|colorId)$/i.test(field))return [];
+    if(/^(?:timeZone|timezone)$/i.test(field)){
+     try{new Intl.DateTimeFormat('en',{timeZone:value}).format();return [];}catch{/* invalid timezone text remains protected */}
+    }
+    return [value];
+   }
+   if(typeof value!=='object'||seen.has(value))return [];
+   seen.add(value);
+   return Array.isArray(value)?value.flatMap(item=>payloadText(item,field,depth+1,seen)):Object.entries(value).flatMap(([key,item])=>payloadText(item,key,depth+1,seen));
+  };
+  const query=independentPublicSearchQuery(message,[withoutIanaTimeZones(lookup.request),withoutIanaTimeZones(lookup.privateContext),lookup.publicQuery||'',state.query,state.areaName||'',candidate?.name||'',candidate?.address||'',...candidateList.flatMap(item=>[item.name,item.address]),...payloadText(currentAction.payload)]);
+  if(!query)return answerWithoutSearch('Send the separate search as “Search the web for [topic]”. I’ll keep the venue search waiting');
+  if(options.allowAutoWeb===false||sourceIds!==undefined)return answerWithoutSearch('Public web search is unavailable for this turn. The venue search is still waiting for your confirmation');
+  reportStage(options.onStage,enteredStages,'public_research');
+  const research=await latency.measure('public_research',()=>researchWeb(query));
+  const receipts=research.receipts|| (research.receipt?[research.receipt]:[]);
+  const accounting={v:1,stages:receipts,usageStatus:receipts.length&&receipts.every(stage=>stage.usage)?'reported':receipts.some(stage=>stage.usage)?'partial':receipts.length?'unavailable':'not_used',costStatus:receipts.length?'unknown':'not_used',costUsd:receipts.length?null:0,searchCount:receipts.length&&receipts.every(stage=>stage.searchCount!==null)?receipts.reduce((count,stage)=>count+(stage.searchCount||0),0):null,limitation:'Provider billing and complete token/tool prices are unavailable. This is not a zero-cost operation.'};
+  const sources=research.citations.map(citation=>({title:citation.title,url:citation.url})).filter((source,index,all)=>all.findIndex(item=>item.url===source.url)===index).slice(0,replyLimits.sources);
+  const reply=withoutRenderedTerminalPeriod(normalizeAssistantReply({summary:research.content||'I couldn’t find reliable public information for that search.',sections:[],sources,followUp:null}));
+  const completion={status:research.content?'evidence_ready' as const:'incomplete' as const,checks:[{id:'public_search',status:research.content?'satisfied' as const:'missing' as const,detail:research.content?'Public evidence was returned for the separate question.':'No public evidence was returned.'}],limitations:[accounting.limitation]};
+  return saveDeterministicAnswer({reply,completion,details:{},reason:'independent_public_search_consent_detour',sourceRevisions:[],anchor:false,publicWeb:true,modelAccounting:accounting,timeoutMs:90000});
+ }
  // Typed deterministic calendar read: a clear owner agenda request with an
  // explicit day or bounded range is served from Calendar even when the router
  // is unreachable, times out, or labels the turn with an unrelated tool.
@@ -572,7 +611,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   let summary='',candidate=chosen|| (singleConfirmed?previous?.candidate:undefined),usedWeb=false;
   let evidence:Awaited<ReturnType<typeof resolveCalendarVenue>>['evidence'];
   const receipts:ModelStageReceipt[]=[...dispatchReceipts];
-  if(!canEdit)summary='That draft changed, so I left it alone. Open the latest Calendar draft before continuing';
+  if(!canEdit){
+   if(consentWasPending)state={...previousLookup!};
+   summary='That draft changed, so I left it alone. Open the latest Calendar draft before continuing';
+  }
   else if(options.allowAutoWeb===false||sourceIds!==undefined){state=previous?{...previous}:state;summary='Public lookup is restricted for this turn, so I left the draft unchanged';}
   else if(consentWasPending&&!consentGranted&&!consentDeclined){state={...previousLookup!,updatedAt:Date.now()};summary=`Do you mean ${areaName||'that name'} as a public location? I’ll search for ${previousLookup!.query}. Reply yes to allow that search`}
   else if(consentDeclined){state={...previousLookup!,status:'needs_area',query:previousLookup!.baseQuery||'',baseQuery:undefined,areaName:undefined,candidate:undefined,updatedAt:Date.now()};summary='What public city or branch should I check? Say “in [city]” or “[name] branch”'}
