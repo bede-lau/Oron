@@ -7,6 +7,8 @@ import { Card } from "@/components/ui/card";
 import { Archive, BookOpen, Check, ChevronDown, CircleAlert, Clock3, Sun } from "lucide-react";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { PageIllustration } from "./oron-ui";
+import { Watches } from "./oron-watches";
+import { Goals } from "./oron-goals";
 import { SourceStatus } from "@/components/oron/source-status";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -187,6 +189,8 @@ export default function Brief({
           {state.brief?.lastRun?.error && <p className="brief-delivery-error"><CircleAlert size={14} aria-hidden="true" /> {state.brief.lastRun.error}</p>}
         </div>}
       </Card>
+      <Goals timeZone={safeSavedTimeZone} onError={onError} deliveryReady={state.brief?.deliveryReady===true} triggerReady={state.brief?.triggerReady===true} />
+      <Watches state={state} onError={onError} />
       <div className="brief-overview">
           <div className={brief ? "brief-reading" : "brief-intro"}>
             {brief ? <ReplyCard reply={brief} /> : <>

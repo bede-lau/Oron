@@ -16,7 +16,7 @@ test('a bare city narrows only the validated venue query and keeps the same draf
  const branch={name:'Acme office London Strand',address:'Strand, London',url:'https://acme.example/strand'};
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Acme office London'),contextMode:'continue_event'});
  fixture.webResults.push(venueWebResult(branch));fixture.selections.push({status:'found',...branch,question:null});
- const second=await ask('owner','London',false,undefined,'venue-conversation');
+ const second=await ask('owner','in London',false,undefined,'venue-conversation');
  assert.equal(second.completion.status,'needs_input');assert.deepEqual(second.actionIds,[action.id]);
  const research=fixture.models.filter(body=>body.tools?.some((item:{type:string})=>item.type==='web_search')).at(-1);
  assert.ok(research);assert.match(String(research.input),/Acme office London/,`reply=${JSON.stringify(second.reply)} route=${JSON.stringify(second.route)}`);
