@@ -68,7 +68,7 @@ import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
 import {activePendingEvent,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
-import {canEditVenue,confirmsVenueCandidate,isRecognizedPublicArea,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
+import {canEditVenue,confirmsVenueCandidate,confirmsPublicLocationSearch,declinesPublicLocationSearch,isAmbiguousBarePublicArea,isRecognizedPublicArea,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
 import {modelStageReceipt,type ModelStageReceipt} from './web-research';
 import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-counts';
 import {resumeNotionPageQuestion} from './notion-page-reference';
@@ -226,8 +226,17 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   return !!clue&&[candidate.name,candidate.address].some(value=>venueTextMatchesChoice(value,clue));
  }));
  const singleCandidateConfirmation=!!initialVenueAnchor?.state?.candidate&&affirmativeVenueReply;
- const explicitVenueLookup=!!initialVenueAnchor&&(locationLookupRequested(message,initialVenueAnchor.state,undefined)||venueCandidateAnswer||singleCandidateConfirmation||!!initialVenueAnchor.publicQuery&&/\b(?:google|online|web|internet)\b/i.test(message)&&/\b(?:find|search|look\s*up)\b/i.test(message)||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
- const restrictedVenueLookup=explicitVenueLookup&&(options.allowAutoWeb===false||sourceIds!==undefined);
+ const pendingLocationState=initialVenueAnchor?.state;
+ const pendingLocationClarification=!!pendingLocationState&&['needs_area','needs_branch','no_match'].includes(pendingLocationState.status);
+ const pendingPublicLocationConsent=pendingLocationState?.status==='needs_public_lookup_confirmation';
+ const plainLocationReply=!!pendingLocationState&&!/[?\n]/.test(message)&&message.length<=200&&!/^(?:thanks?|thank you|hi|hello|hey|weather|agenda|status|cancel)[.!\s]*$/i.test(message);
+ const asksToProceedWithPendingVenue=/\b(?:look\s+(?:it|that|this)\s+up|look\s+up\s+(?:it|that|this|the\s+(?:venue|location|address))|search\s+(?:for\s+)?(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|find\s+(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|google\s+(?:it|that|this)|check\s+(?:it|that|this|the\s+(?:venue|location|address)))\b/i.test(message);
+ const consentReply=!!pendingLocationState&&pendingPublicLocationConsent&&(
+  confirmsPublicLocationSearch(message)||declinesPublicLocationSearch(message)||plainLocationReply||asksToProceedWithPendingVenue
+ );
+ const privacyGatedLocationReply=(pendingLocationClarification&&plainLocationReply)||consentReply;
+ const explicitVenueLookup=!!initialVenueAnchor&&(privacyGatedLocationReply||locationLookupRequested(message,initialVenueAnchor.state,undefined)||venueCandidateAnswer||singleCandidateConfirmation||!!initialVenueAnchor.publicQuery&&/\b(?:google|online|web|internet)\b/i.test(message)&&/\b(?:find|search|look\s*up)\b/i.test(message)||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
+ const restrictedVenueLookup=privacyGatedLocationReply||explicitVenueLookup&&(options.allowAutoWeb===false||sourceIds!==undefined);
  const routeInput={message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null};
  // Typed deterministic calendar read: a clear owner agenda request with an
  // explicit day or bounded range is served from Calendar even when the router
@@ -492,7 +501,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   ||isFreshCalendarScheduleRequest(message)
  );
  operationModel=dispatch?.model||'deterministic';
- if(dispatch?.tool==='search_public_web')web=true;
+ if(dispatch?.tool==='search_public_web'&&!pendingPublicLocationConsent)web=true;
+ if(pendingPublicLocationConsent)web=false;
  const venueAnchor=initialVenueAnchor;
  const routedVenueQuery=dispatch?.tool==='prepare_calendar_booking'?dispatch.arguments.venueSearchQuery:undefined;
  const answerVenueLookup=async(action:ActionRecord,rawQuery:unknown,request:string,previous:PendingLocationLookup|null=null,anchorId?:string,newDraft=false,inheritedQuery='')=>{
@@ -500,6 +510,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   type CandidateLookup=PendingLocationLookup&{candidates?:VenueCandidate[]};
   let previousLookup=previous as CandidateLookup|null;
   let canEdit=canEditVenue(action,conversation.id,previous);
+  const consentWasPending=previousLookup?.status==='needs_public_lookup_confirmation';
+  if(consentWasPending){
+   const currentHash=await actionHash(normalizeAction(action.payload));
+   if(previousLookup!.actionId!==action.id||previousLookup!.revision!==action.revision||!previousLookup!.payloadHash||previousLookup!.payloadHash!==currentHash)canEdit=false;
+  }
   if(!canEdit&&previousLookup&&previousLookup.actionId===action.id&&previousLookup.revision+1===action.revision&&action.conversationId===conversation.id&&action.status==='draft'&&previousLookup.payloadHash){
    const payloadHash=await actionHash(normalizeAction(action.payload));
    const inspected=action as ActionRecord&{targetPayloadHash?:string;targetConnectionHash?:string;targetInspectedAt?:number};
@@ -530,7 +545,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const trustedPreviousQuery=previous?.validatedPublicQuery===true?previous.query:previous?.query?publicVenueQuery(previous.query,request,privateTitle)||'':inheritedQuery;
   const privateDetails=[action.payload.kind==='calendar'?action.payload.description:'',existingLocation].filter(Boolean).join('\n');
   const privateContext=venueAnchor?.privateContext??request;
-  const query=publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,privateDetails,areaAnswer,privateContext);
+  const consentGranted=consentWasPending&&confirmsPublicLocationSearch(message);
+  const consentDeclined=consentWasPending&&declinesPublicLocationSearch(message);
+  const areaName=areaAnswer?publicVenueSpan(message,'',true):consentWasPending?previousLookup!.areaName||null:null;
+  const query=consentWasPending?(consentGranted?previousLookup!.query:null):publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,privateDetails,areaAnswer,privateContext);
+  const requiresPublicConsent=!consentWasPending&&!!previous&&areaAnswer&&!!areaName&&isAmbiguousBarePublicArea(areaName,message)&&!!query;
   const confirmed=confirmsVenueCandidate(message);
   const selectCandidate=(items:VenueCandidate[]):VenueCandidate|null=>{
    if(/^(?:yes|yep|yeah|correct|no|nope|nah|neither|both|either|maybe|that(?:’s|'s| is) (?:it|the one|right)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?|which one)(?:[.!\s]*)$/i.test(message))return null;
@@ -549,12 +568,15 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const chosen=previousCandidates.length>1?selectCandidate(previousCandidates):null;
   const singleConfirmed=!!previous?.candidate&&previousCandidates.length<2&&confirmed;
   const lookupPayloadHash=previousLookup?.payloadHash||(!previous?await actionHash(normalizeAction(action.payload)):undefined);
-  let state:CandidateLookup={v:1,actionId:action.id,revision:previous?.revision??action.revision,query:query||trustedPreviousQuery||'',...(query||trustedPreviousQuery?{validatedPublicQuery:true as const}:{}),...(lookupPayloadHash?{payloadHash:lookupPayloadHash}:{}),mode:'confirm',status:'pending',updatedAt:Date.now()};
+  let state:CandidateLookup={v:1,actionId:action.id,revision:previous?.revision??action.revision,query:consentWasPending?previousLookup!.query:query||trustedPreviousQuery||'',...(consentWasPending||query||trustedPreviousQuery?{validatedPublicQuery:true as const}:{}),...(lookupPayloadHash?{payloadHash:lookupPayloadHash}:{}),mode:'confirm',status:'pending',updatedAt:Date.now()};
   let summary='',candidate=chosen|| (singleConfirmed?previous?.candidate:undefined),usedWeb=false;
   let evidence:Awaited<ReturnType<typeof resolveCalendarVenue>>['evidence'];
   const receipts:ModelStageReceipt[]=[...dispatchReceipts];
   if(!canEdit)summary='That draft changed, so I left it alone. Open the latest Calendar draft before continuing';
   else if(options.allowAutoWeb===false||sourceIds!==undefined){state=previous?{...previous}:state;summary='Public lookup is restricted for this turn, so I left the draft unchanged';}
+  else if(consentWasPending&&!consentGranted&&!consentDeclined){state={...previousLookup!,updatedAt:Date.now()};summary=`Do you mean ${areaName||'that name'} as a public location? I’ll search for ${previousLookup!.query}. Reply yes to allow that search`}
+  else if(consentDeclined){state={...previousLookup!,status:'needs_area',query:previousLookup!.baseQuery||'',baseQuery:undefined,areaName:undefined,candidate:undefined,updatedAt:Date.now()};summary='What public city or branch should I check? Say “in [city]” or “[name] branch”'}
+  else if(requiresPublicConsent){state={...state,status:'needs_public_lookup_confirmation',query:query!,baseQuery:trustedPreviousQuery||undefined,areaName:areaName!,validatedPublicQuery:true};summary=`Do you mean ${areaName} as a public location? I’ll search for ${query}. Reply yes to allow that search`}
   else if(previousCandidates.length>1&&!chosen&&!candidateAreaAnswer){
    state={...state,candidates:previousCandidates};
    summary=confirmed?'Which one do you mean? Reply with its number or name.':'Which one is right? Reply with its number or name.';
@@ -819,7 +841,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Novel nontrivial workflows enter the adaptive path once and never also run the legacy synthesis/action path.
  // A completed event or a paused-event read detour never enters the adaptive
  // workflow path: the detour answer must be saved with its pausedEvent marker.
- const workflowResult=eventChainDraft||pausedEvent?null:await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:['status','cancel','capabilities'].includes(intent.intent),continuation:!!activeContinuation,linkedResearch:sourceIds===undefined&&wantsLinkedResearch(message)&&/\b(?:gmail|e-?mails?|inbox)\b/i.test(message),stages:[...enteredStages]});
+ const workflowResult=eventChainDraft||pausedEvent||pendingPublicLocationConsent?null:await maybeRunWorkflowTurn({owner,message,conversation,sourceIds,web,attachments,options,controlIntent:['status','cancel','capabilities'].includes(intent.intent),continuation:!!activeContinuation,linkedResearch:sourceIds===undefined&&wantsLinkedResearch(message)&&/\b(?:gmail|e-?mails?|inbox)\b/i.test(message),stages:[...enteredStages]});
  if(workflowResult){completed=true;return {...workflowResult,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};}
  const liveActionCapabilities=intent.intent==='prepare'||intent.intent==='capabilities'||activeContinuation?.kind==='clarification'?await actionCapabilities(owner):undefined;
  let recentActions:ActionRecord[]=[];
@@ -1292,7 +1314,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  const context=buildKnowledgeContext(ranked,retrievalQuestion,namedRequest?60_000:CHAT_CONTEXT_LIMITS.sources.maxCharsPerRecord).map(({record:s,content})=>{const parent=scoped.sources.find(x=>x.id===s.sourceId)!;const live=parent.provider==='gmail'&&gmailSearch.documents.some(d=>d.id===s.id);const drive=liveDrive.documents.some(d=>d.id===s.id);const notion=liveNotion.documents.some(d=>d.id===s.id);return {id:s.id,sourceId:parent.id,title:s.title,url:sourceCitationUrl({...s,id:parent.id},runtime().SITE_ORIGIN),capturedAt:new Date(s.capturedAt||parent.syncedAt||parent.createdAt||parent.updatedAt).toISOString(),freshness:drive?'retrieved live from Google Drive':notion?'retrieved live from Notion':live?'retrieved live from Gmail':parent.status==='stale'?'saved capture; latest refresh failed':'saved capture; not fetched live for this request',partial:!!(s.partial||(!drive&&!notion&&(parent.indexTruncated||parent.partial)))||content.length<String(s.content||'').length,content};});
  const memoryContext=buildKnowledgeContext(rankedMemories,message,CHAT_CONTEXT_LIMITS.memories.maxCharsPerRecord);
  const wikiContext=buildKnowledgeContext(rankedWiki,message,CHAT_CONTEXT_LIMITS.wiki.maxCharsPerRecord);
- const linkedResearchRequested=sourceIds===undefined&&options.allowAutoWeb!==false&&(!dispatch||dispatch.tool==='search_personal_sources')&&wantsLinkedResearch(requestText)&&taskPlan.sourceStrategy.providers.includes('gmail');
+ const linkedResearchRequested=!pendingPublicLocationConsent&&sourceIds===undefined&&options.allowAutoWeb!==false&&(!dispatch||dispatch.tool==='search_personal_sources')&&wantsLinkedResearch(requestText)&&taskPlan.sourceStrategy.providers.includes('gmail');
  const route=selectRoute(message,sourceIds!==undefined?false:web,options.escalate===true,linkedResearchRequested,dispatch?.arguments.needsCalculation===true);
  if(dispatch)route.web=dispatch.tool==='search_public_web';
  if(!dispatch&&(pendingCalendarDraft||pendingCalendarResearch)&&sourceIds===undefined&&options.allowAutoWeb!==false)route.web=true;
@@ -1300,6 +1322,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  if(directRequest?.provider==='drive')route.web=false;
  // Personal mailbox questions never go to a public web-search provider.
  if(gmailSearch.status!=='skipped'||/\b(gmail|(?:my|our)\s+(?:e?mails?|inbox)|(?:e?mail|inbox)\s+history)\b/i.test(message))route.web=false;
+ // A pending venue consent authorizes only its exact affirmative reply. Other
+ // turns may still answer unrelated detours, but they cannot launch public research.
+ if(pendingPublicLocationConsent&&!confirmsPublicLocationSearch(message))route.web=false;
  const contextHistory=[...new Map([...history,...previousSessions.flatMap(match=>match.adjacent?[match.message,match.adjacent.message]:[match.message])].map(item=>[item.id,item])).values()];
  // Message-level lineage: every saved turn this answer may draw on, checked again at each dependent write.
  const contextMessageRefs=[...new Map([...contextHistory.map(item=>({id:item.id,conversationId:item.conversationId})),...(threadDigest&&!mailboxOnly?threadDigest.record.messageRefs.map(ref=>({id:ref.id,conversationId:ref.conversationId})):[])].map(ref=>[ref.id,ref])).values()];
