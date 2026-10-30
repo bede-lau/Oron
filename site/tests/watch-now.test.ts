@@ -1,0 +1,273 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { registerHooks } from 'node:module';
+
+const runtimeEnv: Record<string, unknown> = {};
+(globalThis as Record<string, unknown>).__oronWatchTestEnv = runtimeEnv;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'cloudflare:workers') return { url: 'data:text/javascript,export const env=globalThis.__oronWatchTestEnv', shortCircuit: true };
+    if (specifier === '@/app/chatgpt-auth') return { url: 'data:text/javascript,export const getChatGPTUser=async()=>null', shortCircuit: true };
+    if (specifier.startsWith('@/')) return { url: new URL(`../${specifier.slice(2)}${specifier.endsWith('.ts') ? '' : '.ts'}`, import.meta.url).href, shortCircuit: true };
+    if (specifier.startsWith('.') && !/\.[A-Za-z0-9]+$/.test(specifier)) return nextResolve(`${specifier}.ts`, context);
+    return nextResolve(specifier, context);
+  },
+});
+
+type SqlValue = string | number | null | Uint8Array;
+class D1Statement {
+  private database: DatabaseSync;
+  private sql: string;
+  private values: SqlValue[];
+  constructor(database: DatabaseSync, sql: string, values: SqlValue[] = []) { this.database = database; this.sql = sql; this.values = values; }
+  bind(...values: SqlValue[]) { return new D1Statement(this.database, this.sql, values); }
+  async first<T>() { return (this.database.prepare(this.sql).get(...this.values) as T | undefined) || null; }
+  async all<T>() { return { results: this.database.prepare(this.sql).all(...this.values) as T[] }; }
+  async run() { const result = this.database.prepare(this.sql).run(...this.values); return { success: true, meta: { changes: Number(result.changes) } }; }
+}
+class D1Fixture {
+  sqlite = new DatabaseSync(':memory:');
+  constructor() {
+    this.sqlite.exec(`CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL);
+      CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
+      CREATE TABLE telegram_updates(id INTEGER PRIMARY KEY,status TEXT NOT NULL,payload TEXT,reply TEXT,attempts INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL);
+      CREATE INDEX records_owner_kind ON records(owner,kind,updated_at);`);
+  }
+  prepare(sql: string) { return new D1Statement(this.sqlite, sql); }
+  async batch(statements: D1Statement[]) { this.sqlite.exec('BEGIN'); try { const results = []; for (const statement of statements) results.push(await statement.run()); this.sqlite.exec('COMMIT'); return results; } catch (error) { this.sqlite.exec('ROLLBACK'); throw error; } }
+  close() { this.sqlite.close(); }
+}
+
+const { keySet, get } = await import('../lib/oron/store.ts');
+const { runPublicWatchNow } = await import('../lib/oron/followups.ts');
+const { planWebRetrieval } = await import('../lib/oron/retrieval-strategy.ts');
+const owner = 'watch-owner';
+const defaultQuery = 'Notify me when Nike Air Max 90 size 8 is under £80 and in stock in London.';
+let query = defaultQuery;
+let missingEventDate = false;
+let includeEventFacts = false;
+const articleUrls = Array.from({ length: 4 }, (_, index) => `https://shop${index + 1}.example.com/nike-air-max-90`);
+const telegramMessages: string[] = [];
+let fetchCount = 0;
+let holdFirstSearch: { entered: () => void; release: Promise<void> } | null = null;
+let currentPrice = 74.99;
+let publisherFeedBody: string | null = null;
+let publisherFeedContentType = 'application/rss+xml; charset=utf-8';
+
+function dateLabel(value: string) {
+  return new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+function modelResearchResponse(now: number) {
+  const items = articleUrls.map((url, index) => {
+    const publishedAt = new Date(now - (24 + index) * 60 * 60_000).toISOString();
+    const date = dateLabel(publishedAt);
+    const eventClaim = `Salad Days Christmas Market in London on Sunday 8 November 2026. Free entry. Published ${date}.`;
+    const productClaim = `Nike Air Max 90 size 8 is in stock in London for £${currentPrice.toFixed(2)}, published ${date}`;
+    const eventSearch = query.includes('pop-up');
+    const summary = eventSearch ? eventClaim : productClaim;
+    const fact = (value: unknown, evidenceText: string) => ({ value, sourceUrl: url, evidenceText });
+    return {
+    sourceUrl: url, title: eventSearch ? 'Salad Days Christmas Market — Sunday' : 'Nike Air Max 90 size 8 in stock',
+    summary,
+    publishedAt: fact(publishedAt.slice(0, 10), `Published ${date}`), updatedAt: null,
+    location: fact('London', 'in London'),
+    eventDate: eventSearch && includeEventFacts ? fact('2026-11-08', 'Sunday 8 November 2026') : null,
+    price: missingEventDate ? null : eventSearch ? fact({ amount: 0, currency: 'unknown', unit: 'one_time' }, 'Free entry') : fact({ amount: currentPrice, currency: 'GBP', unit: 'unknown' }, `£${currentPrice.toFixed(2)}`),
+    availability: missingEventDate || eventSearch ? null : fact({ state: 'available', value: 'in stock' }, 'in stock'),
+    variant: missingEventDate || eventSearch ? null : fact('Nike Air Max 90 size 8', 'Nike Air Max 90 size 8'),
+    unknowns: missingEventDate ? ['eventDate', 'price'] : [], conflictingFacts: false,
+    };
+  });
+  return {
+    status:'completed', model:'gpt-6-sol', usage:{input_tokens:800,output_tokens:400},
+    output:[
+      {type:'web_search_call',action:{sources:articleUrls.map((url,index)=>({url,title:`Shop ${index+1}`}))}},
+      {type:'message',content:[{type:'output_text',text:JSON.stringify({items})}]},
+    ],
+  };
+}
+async function fixture(t: { after: (callback: () => void) => void }, sourceSnapshotItems: unknown[] = [], searchQuery = defaultQuery, withEventFacts = false) {
+  const fake = new D1Fixture();
+  query = searchQuery;
+  includeEventFacts = withEventFacts;
+  missingEventDate = searchQuery.includes('pop-up') && !withEventFacts;
+  runtimeEnv.DB = fake as unknown as D1Database;
+  runtimeEnv.OPENAI_API_KEY = 'test-only';
+  runtimeEnv.OPENAI_MODEL_DEFAULT = 'gpt-6-sol';
+  runtimeEnv.TELEGRAM_BOT_TOKEN = '12345:test-token';
+  fetchCount = 0; telegramMessages.length = 0; holdFirstSearch = null; currentPrice = 74.99; publisherFeedBody = null; publisherFeedContentType = 'application/rss+xml; charset=utf-8';
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === 'api.telegram.org') {
+      const payload = JSON.parse(String(init?.body || '{}')) as { text?: string };
+      telegramMessages.push(payload.text || '');
+      return Response.json({ ok: true, result: { message_id: telegramMessages.length } });
+    }
+    if (url.hostname === 'techcrunch.com' && url.pathname === '/feed/') {
+      assert.equal(init?.method, 'GET');
+      assert.equal(init?.redirect, 'manual');
+      return new Response(publisherFeedBody || '', { headers: { 'content-type': publisherFeedContentType } });
+    }
+    if (url.hostname !== 'api.openai.com' || url.pathname !== '/v1/responses') throw new Error(`Unexpected network request to ${url.origin}`);
+    const body = JSON.parse(String(init?.body || '{}')) as { text?: { format?: { name?: string } }; reasoning?: { effort?: string }; tools?: Array<{ search_context_size?: string }>; max_tool_calls?: number; max_output_tokens?: number };
+    fetchCount++;
+    if (holdFirstSearch) { holdFirstSearch.entered(); await holdFirstSearch.release; }
+    assert.equal(body.text?.format?.name, 'public_watch_search_items');
+    const plan = planWebRetrieval(query);
+    assert.equal(body.reasoning?.effort, plan.effort === 'low' ? 'low' : 'medium', 'structured monitoring caps model reasoning to low/medium');
+    assert.equal(body.tools?.[0]?.search_context_size, plan.contextSize, 'the search context retains the adaptive plan depth');
+    assert.ok((body.max_tool_calls || 0) <= 36);
+    assert.ok((body.max_output_tokens || 0) <= 12000);
+    return Response.json(modelResearchResponse(Date.now()));
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; fake.close(); });
+
+  const now = Date.now();
+  await keySet(`settings:${owner}`, JSON.stringify({ telegramChatId: 'private-chat', telegramUserId: 'private-user', briefEnabled: false }));
+  const source = {
+    provider: 'web-search-watch', title: `Public search: ${query}`, url: 'https://api.openai.com/v1/responses',
+    content: JSON.stringify({ items: sourceSnapshotItems, checkedAt: now, query, coverage: 'Fixture public search.', evidenceLevel: 'search_cited' }),
+    status: 'ready', accessStatus: 'available', revision: 1, syncedAt: now, syncMode: 'watch-only', coverage: 'Fixture public search.', query,
+  };
+  const watch = {
+    title: source.title, detail: source.coverage, kind: 'watch', condition: 'topic_watch', sourceUrl: source.url,
+    sourceId: 'source-target', query, startedAt: now - 10 * 24 * 60 * 60_000, baselineAt: now - 10 * 24 * 60 * 60_000,
+    observedHash: 'baseline', intervalMinutes: 60, lastCheckedAt: now - 60 * 60_000, dueAt: now - 1,
+    status: 'active', monitorState: 'watching', searchSnapshot: JSON.parse(source.content), observationVersion: 0,
+  };
+  const insert = (id: string, recordOwner: string, kind: string, data: unknown, createdAt = now - 1000) => fake.sqlite.prepare('INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(id, recordOwner, kind, JSON.stringify(data), createdAt, now - 1000);
+  insert('source-target', owner, 'source', source);
+  insert('watch-target', owner, 'watch', watch, watch.startedAt);
+  insert('source-private', 'other-owner', 'source', source);
+  insert('watch-private', 'other-owner', 'watch', { ...watch, sourceId: 'source-private' }, watch.startedAt);
+  insert('unrelated-due', owner, 'watch', { kind: 'watch', condition: 'page_change', sourceId: 'unrelated-source', status: 'active', dueAt: now - 100 });
+  return { fake, now };
+}
+
+test('run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent', { concurrency: false }, async t => {
+  const { fake, now } = await fixture(t);
+  const denied = await runPublicWatchNow('other-owner', 'watch-target', {}, now);
+  assert.equal(denied.checked, false);
+  assert.equal(denied.reason, 'Watch not found.');
+  assert.equal(fetchCount, 0);
+
+  const preview = await runPublicWatchNow(owner, 'watch-target', {}, now);
+  assert.equal(preview.checked, true);
+  assert.equal(preview.notified, false);
+  assert.equal(preview.matchCount, 4, `runner reason: ${preview.reason}; fetches: ${fetchCount}`);
+  assert.equal(fetchCount, 1, 'the structured runner returns search candidates in one model response');
+  assert.equal(telegramMessages.length, 0, 'run-now does not send unless the owner opts into a digest');
+
+  const digest = await runPublicWatchNow(owner, 'watch-target', { sendDigest: true }, now + 1);
+  assert.equal(digest.notified, true);
+  assert.equal(telegramMessages.length, 1);
+  assert.match(telegramMessages[0]!, /Current matches/);
+  assert.match(telegramMessages[0]!, /Nike Air Max 90 size 8 in stock/);
+  assert.match(telegramMessages[0]!, /https:\/\/shop1\.example\.com\/nike-air-max-90/);
+  assert.match(telegramMessages[0]!, /GBP 74\.99/);
+  assert.match(telegramMessages[0]!, /Prices and availability are search-summary claims, not direct page verification/);
+
+  const duplicate = await runPublicWatchNow(owner, 'watch-target', { sendDigest: true }, now + 1);
+  assert.equal(duplicate.notified, false);
+  assert.equal(telegramMessages.length, 1, 'the same explicit digest receipt cannot send twice');
+  const unrelated = await fake.sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='watch' AND id=?").get(owner, 'unrelated-due') as { data: string };
+  assert.equal(JSON.parse(unrelated.data).dueAt, now - 100, 'the selected watch runner does not invoke scheduler work for unrelated due watches');
+});
+
+test('automatic watch checks send only newly changed qualifying facts', { concurrency: false }, async t => {
+  const { now } = await fixture(t);
+  const daytime = new Date(now); daytime.setUTCHours(12, 0, 0, 0);
+  const changed = await runPublicWatchNow(owner, 'watch-target', {}, daytime.getTime());
+  assert.equal(changed.notified, true, `runner reason: ${changed.reason}; fetches: ${fetchCount}`);
+  assert.equal(telegramMessages.length, 1);
+  assert.match(telegramMessages[0]!, /New or changed search results/);
+
+  const duplicate = await runPublicWatchNow(owner, 'watch-target', {}, daytime.getTime() + 1);
+  assert.equal(duplicate.notified, false);
+  assert.equal(telegramMessages.length, 1, 'unchanged facts do not repeat an automatic alert');
+});
+
+test('an event watch with missing event dates returns partial coverage and sends no match alert', { concurrency: false }, async t => {
+  const searchQuery = 'Monitor London pop-up markets in November 2026 across multiple independent organizer and venue sources; alert me when exact event dates, locations, prices or ticketing change.';
+  const { now } = await fixture(t, [], searchQuery);
+  const result = await runPublicWatchNow(owner, 'watch-target', {}, now);
+  assert.equal(result.checked, true);
+  assert.equal(result.notified, false);
+  assert.match(result.reason, /incomplete|event date/i);
+  assert.equal(result.matchCount, 0);
+  assert.equal(telegramMessages.length, 0);
+  const source = await get(owner, 'source', 'source-target');
+  assert.match(String(source?.partialReason), /event date/i, 'missing required facts are persisted as a coverage limitation');
+  const watch = await get(owner, 'watch', 'watch-target');
+  assert.equal(watch?.monitorState, 'partial');
+});
+
+test('run-now preview exposes the exact event date and price unit for a qualifying citation-linked event', { concurrency: false }, async t => {
+  const searchQuery = 'Monitor Salad Days London pop-up market for 8 November 2026; alert me if the entry price changes.';
+  const { now } = await fixture(t, [], searchQuery, true);
+  const result = await runPublicWatchNow(owner, 'watch-target', {}, now);
+  assert.equal(result.checked, true);
+  assert.equal(result.matchCount, 4, `runner reason: ${result.reason}; search calls: ${fetchCount}`);
+  assert.equal(result.preview?.[0]?.eventDate, '2026-11-08T00:00:00.000Z');
+  assert.equal(result.preview?.[0]?.price?.unit, 'one_time');
+  assert.equal(result.notified, false, 'a baseline preview never sends Telegram');
+  assert.equal(telegramMessages.length, 0);
+});
+
+test('the 240-second watch lease fences an overlapping run after the old 60-second window', { concurrency: false }, async t => {
+  const { now } = await fixture(t);
+  let entered!: () => void;
+  let release!: () => void;
+  const enteredSearch = new Promise<void>(resolve => { entered = resolve; });
+  const releaseSearch = new Promise<void>(resolve => { release = resolve; });
+  holdFirstSearch = { entered, release: releaseSearch };
+  const first = runPublicWatchNow(owner, 'watch-target', {}, Date.now());
+  let enteredTimeout!: ReturnType<typeof setTimeout>;
+  await Promise.race([enteredSearch, new Promise<void>((_, reject) => { enteredTimeout = setTimeout(() => reject(new Error('The mocked search did not reach its overlap barrier within 10 seconds.')), 10_000); })])
+    .finally(() => clearTimeout(enteredTimeout));
+  const overlapping = await runPublicWatchNow(owner, 'watch-target', {}, Date.now() + 61_000);
+  assert.equal(overlapping.checked, false);
+  assert.match(overlapping.reason, /already checking/i);
+  assert.equal(fetchCount, 1, 'the second run must not reach OpenAI after 61 seconds');
+  release();
+  holdFirstSearch = null;
+  const completed = await first;
+  assert.equal(completed.checked, true);
+  assert.equal(fetchCount, 1);
+  assert.equal(now > 0, true);
+});
+
+test('publisher run-now preserves TechCrunch title, canonical article link and attribution while omitting stale or undated items', { concurrency: false }, async t => {
+  const { fake, now } = await fixture(t);
+  const freshDate = new Date(now - 24 * 60 * 60_000).toUTCString();
+  publisherFeedContentType = 'application/atom+xml; charset=utf-8';
+  publisherFeedBody = '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>TechCrunch</title>'
+    + '<entry><id>tc-fresh</id><title>Gen Z student housing startup raises seed round</title><link rel="alternate" href="https://techcrunch.com/2026/10/28/student-housing-startup/?utm_source=rss#story"/><summary>A new rental marketplace for students.</summary><updated>' + freshDate + '</updated></entry>'
+    + '<entry><id>tc-old</id><title>Old student housing story</title><link rel="alternate" href="https://techcrunch.com/2025/01/01/old-housing/"/><published>2025-01-01T10:00:00Z</published><updated>2025-01-01T10:00:00Z</updated></entry>'
+    + '<entry><id>tc-undated</id><title>Undated student housing story</title><link rel="alternate" href="https://techcrunch.com/2026/10/28/undated-housing/"/><summary>Recently appeared but no publisher timestamp.</summary></entry>'
+    + '</feed>';
+  const feedUrl = 'https://techcrunch.com/feed/';
+  const startedAt = now - 7 * 24 * 60 * 60_000;
+  const source = { provider: 'publisher-feed', feedId: 'techcrunch', title: 'TechCrunch', url: feedUrl, content: JSON.stringify({ feedId: 'techcrunch', feedTitle: 'TechCrunch', feedUrl, checkedAt: startedAt, items: [], coverage: 'Latest TechCrunch RSS items only.' }), status: 'ready', accessStatus: 'available', revision: 1, syncedAt: startedAt, syncMode: 'watch-only', coverage: 'Latest TechCrunch RSS items only.' };
+  const watch = { title: 'TechCrunch student housing', detail: source.coverage, kind: 'watch', condition: 'publisher_feed', feedId: 'techcrunch', query: null, sourceUrl: feedUrl, sourceId: 'source-techcrunch', startedAt, intervalMinutes: 60, status: 'active', monitorState: 'watching', publisherItemIds: [] };
+  const insert = (id: string, kind: string, data: unknown, createdAt: number) => fake.sqlite.prepare('INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(id, owner, kind, JSON.stringify(data), createdAt, now);
+  insert('source-techcrunch', 'source', source, startedAt);
+  insert('watch-techcrunch', 'watch', watch, startedAt);
+
+  const result = await runPublicWatchNow(owner, 'watch-techcrunch', { sendDigest: true }, now);
+  assert.equal(result.checked, true);
+  assert.equal(result.notified, true);
+  assert.equal(result.matchCount, 1);
+  assert.deepEqual(result.preview?.map(item => item.title), ['Gen Z student housing startup raises seed round']);
+  assert.equal(result.preview?.[0]?.url, 'https://techcrunch.com/2026/10/28/student-housing-startup/');
+  assert.equal(result.preview?.[0]?.publishedAt, null, 'updatedAt-only feed items must not be presented as publication-dated');
+  assert.equal(result.preview?.[0]?.evidenceLevel, 'publisher_feed');
+  assert.match(telegramMessages[0]!, /TechCrunch/);
+  assert.match(telegramMessages[0]!, /Gen Z student housing startup raises seed round/);
+  assert.match(telegramMessages[0]!, /https:\/\/techcrunch\.com\/2026\/10\/28\/student-housing-startup\//);
+  assert.match(telegramMessages[0]!, /TechCrunch RSS/);
+  assert.doesNotMatch(telegramMessages[0]!, /Published:/, 'the digest must not relabel updatedAt as publication time');
+  assert.doesNotMatch(telegramMessages[0]!, /Old student housing story|Undated student housing story/);
+});

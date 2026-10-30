@@ -85,7 +85,12 @@ registerHooks({
   },
 });
 type Statement = { bind: (...v: SQLInputValue[]) => Statement; first: () => Promise<Data | null>; all: () => Promise<{ results: Data[] }>; run: () => Promise<{ meta: { changes: number } }> };
-
+function matchingFieldPaths(value: unknown, needle: string, path = '$'): string[] {
+  if (typeof value === 'string') return value.includes(needle) ? [path] : [];
+  if (Array.isArray(value)) return value.flatMap((item, index) => matchingFieldPaths(item, needle, `${path}[${index}]`));
+  if (value && typeof value === 'object') return Object.entries(value).flatMap(([key, item]) => matchingFieldPaths(item, needle, `${path}.${key}`));
+  return [];
+}
 test('real ask(): memories, wiki copies, older chats, history and saved sources never send a seeded credential', async t => {
   const { ask } = await import('../lib/oron/agent.ts');
   const { conversationStore } = await import('../lib/oron/conversations.ts');
@@ -122,8 +127,11 @@ test('real ask(): memories, wiki copies, older chats, history and saved sources 
   for (const question of ['What is my bank card PIN?', 'What is the wifi password?', 'What is the NAS password?', 'What is the gate PIN?', 'Which key does the deploy bot use?', 'What is my passport number?', 'What are my banking notes?', 'What are the server login notes?', 'What is my alarm PIN?', 'What is my safe code PIN?'])
     await ask('owner', question, false, undefined, 'current');
   await ask('owner', 'What is my wifi password?', false, undefined, 'later');
+  const requests = bodies.map(body => JSON.parse(body) as Data);
   const prompts = bodies.join('\n');
-  for (const canary of ['9086', 'It is 2027']) assert.ok(!prompts.includes(canary), `split-field canary ${canary} must not reach any model request`);
+  const splitFieldPaths = requests.flatMap((request, index) => matchingFieldPaths(request, '9086').map(path => `request[${index}]${path.slice(1)}`));
+  console.info('credential-guard.field-path-diagnostic', JSON.stringify({ canary: 'split-field', requestFields: splitFieldPaths }));
+  for (const canary of ['9086', 'It is 2027']) assert.ok(!prompts.includes(canary), `split-field canary must not reach any outgoing request; matching request field paths: ${JSON.stringify(splitFieldPaths)}`);
   for (const [, , canary] of SECRETS) {
     if (['4111 1111 1111 1111', 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU', '583920', '4471', 'Hx7!trellis9', 'copperfield22', 'nine one one seven', 'sk-proj-ABCDEF1234567890xyz', '502781934', 'QQ 12 34 56 C'].includes(canary))
       assert.ok(!prompts.includes(canary) && !prompts.includes(JSON.stringify(canary).slice(1, -1)), `canary ${canary} must not reach any model request`);
