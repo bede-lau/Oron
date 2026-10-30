@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -27,6 +27,9 @@ type Watch = {
 
 export function Watches({ state, onError }: { state: State; onError: (message: string) => void }) {
   const [watches, setWatches] = useState<Watch[]>([]);
+  const [watchListStatus, setWatchListStatus] = useState<"loading" | "loaded" | "error">("loading");
+  const watchLoadSequence = useRef(0);
+  const mounted = useRef(false);
   const [sourceId, setSourceId] = useState("");
   const [title, setTitle] = useState("");
   const [intervalMinutes, setIntervalMinutes] = useState("360");
@@ -59,16 +62,34 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       default: return null;
     }
   };
-  const refresh = async () => {
-    const result = await request<{ followups: Watch[] }>("/api/followups");
-    setWatches(result.followups.filter((item: Watch & { kind?: string }) => item.kind === "watch"));
+  const loadWatches = async (sequence: number) => {
+    try {
+      const result = await request<{ followups: Watch[] }>("/api/followups");
+      if (mounted.current && sequence === watchLoadSequence.current) {
+        setWatches(result.followups.filter((item: Watch & { kind?: string }) => item.kind === "watch"));
+        setWatchListStatus("loaded");
+      }
+    } catch (error) {
+      if (mounted.current && sequence === watchLoadSequence.current) setWatchListStatus("error");
+      throw error;
+    }
+  };
+  const refresh = () => {
+    const sequence = ++watchLoadSequence.current;
+    setWatchListStatus("loading");
+    return loadWatches(sequence);
   };
   useEffect(() => {
-    let active = true;
-    void request<{ followups: (Watch & { kind?: string })[] }>("/api/followups")
-      .then(result => { if (active) setWatches(result.followups.filter(item => item.kind === "watch")); })
-      .catch(() => { if (active) onError("Could not load watches."); });
-    return () => { active = false; };
+    mounted.current = true;
+    const sequence = ++watchLoadSequence.current;
+    const initialLoad = loadWatches(sequence);
+    void initialLoad.catch(() => {
+      if (mounted.current && sequence === watchLoadSequence.current) onError("Could not load watches.");
+    });
+    return () => {
+      mounted.current = false;
+      watchLoadSequence.current += 1;
+    };
   }, [onError]);
   const create = async (event: FormEvent) => {
     event.preventDefault();
@@ -135,7 +156,9 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       {!sources.length && <p>Add a ready source before creating a watch.</p>}
     </form>
     <p role="status" aria-live="polite">{notice}</p>
-    {watches.length ? <ul>{watches.map(watch => <li key={watch.id}>
+    {watchListStatus === "loading" ? <p role="status" aria-live="polite">Loading watches…</p>
+      : watchListStatus === "error" ? <p role="alert">Could not load watches. <Button type="button" variant="outline" disabled={busy} onClick={() => { void refresh().catch(() => onError("Could not load watches.")); }}>Try again</Button></p>
+      : watches.length ? <ul>{watches.map(watch => <li key={watch.id}>
       <strong>{watch.title}</strong> · {watch.status === "active" ? setupReady ? "Saved · waiting for checks" : "Saved · setup needed" : watch.status === "stopped" ? "Paused" : watch.status === "snoozed" ? "Snoozed" : watch.status}
       {watch.condition === "topic_watch" && <p>{watch.coverage || "Publicly indexed search results only."} {watch.evidenceLevel === "search_cited" ? "Search-cited matches; these may not be new." : ""}</p>}
       {watch.condition === "publisher_feed" && <p>{watch.coverage || "TechCrunch RSS feed only."} Current feed matches may not be new.</p>}
