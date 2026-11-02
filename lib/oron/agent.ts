@@ -145,7 +145,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  // Set once dialogue state is known: a read-only detour answer is marked so the pending event resumes after it.
  let pausedEventMarker:{v:1;eventTurnId:string|null}|null=null;
  const withPausedEvent=(details:Data):Data=>pausedEventMarker&&!details.actionIntent&&!details.calendarTask&&!(Array.isArray(details.actionIds)&&details.actionIds.length)?{...details,pausedEvent:pausedEventMarker}:details;
- const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[];autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string;preserveSectionText?:boolean;publicWeb?:boolean;modelAccounting?:Data})=>{
+ // A Calendar draft's payload is explicit and its duplicate/free-busy checks are live provider reads, so the owner's saved
+// Calendar collections are an access dependency (connected, not revoked/forgotten/expired), not a content snapshot:
+// a periodic collection re-sync between draft and approval must not invalidate the draft.
+const accessFenced=(refs:{id:string;revision:number}[])=>refs.map(ref=>({...ref,fence:'access' as const}));
+const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[];autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string;preserveSectionText?:boolean;publicWeb?:boolean;modelAccounting?:Data})=>{
   const stages:ModelStageReceipt[]=args.modelAccounting?.stages||[];
   const usage=stages.some(stage=>stage.usage)?stages.reduce((total,stage)=>({input_tokens:total.input_tokens+Number(stage.usage?.input_tokens||0),output_tokens:total.output_tokens+Number(stage.usage?.output_tokens||0)}),{input_tokens:0,output_tokens:0}):null;
   const route={tier:'fast' as const,model:stages.at(-1)?.model||operationModel,web:args.publicWeb===true,reason:args.reason,maxOutputTokens:args.publicWeb?3400:0,maxToolCalls:args.publicWeb?3:0,timeoutMs:args.timeoutMs??0,estimatedMaxCostUsd:stages.length||args.publicWeb?null:0};
@@ -818,7 +822,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
      const normalized=normalizeAction(payload),generation=await ownerActions().cancelledGeneration(owner,conversation.id,normalized),hash=await actionHash(normalized);
      const failures=(await Promise.all((await ownerActions().list(owner)).filter(action=>action.status==='failed').map(async action=>await actionHash(normalizeAction(action.payload))===hash))).filter(Boolean).length;
      const idempotencyKey=options.turn?await turnActionKey(options.turn):`calendar-update:${hash}:${generation}:${failures}`;
-     return ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:guard,turn:options.turn,contextMessageRefs});
+     return ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:accessFenced(calendarSourceRevisions),memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:guard,turn:options.turn,contextMessageRefs});
     },
    },{pausedIntent:decision.kind==='read'&&legacyIntent?.status==='needs_input'&&latestAssistantNeedsInput}));
    const details:Data={...(result.task?{calendarTask:result.task}:{}),...(result.calendarAgenda?{calendarAgenda:result.calendarAgenda}:{}),...(result.draft&&result.actionIds.length?{actionIntent:actionIntentFor(message,'drafted',result.actionIds[0])}:{})};
@@ -1179,7 +1183,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const sibling=await activeSibling();
   if(sibling)return await saveControlReply(sibling.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(sibling),[sibling]);
   let action:ActionRecord;
-  try{action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,...(evidenceAllDay?{}:{availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now}}),...(identity?{eventIdentity:identity}:{}),...(evidenceRefs.length?{evidenceRefs}:{})});}
+  try{action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:accessFenced(calendarSourceRevisions),memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,...(evidenceAllDay?{}:{availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now}}),...(identity?{eventIdentity:identity}:{}),...(evidenceRefs.length?{evidenceRefs}:{})});}
   catch(error){
    if(error instanceof ActionError&&error.message===DUPLICATE_IDENTITY_MESSAGE){const raced=await activeSibling();if(raced)return await saveControlReply(raced.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(raced),[raced]);}
    // The live connection/provenance guard inside the insert rejected the save (account or context changed): say so, keep nothing.

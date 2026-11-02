@@ -38,22 +38,23 @@ export function sourceContextGuard(owner: string, references: readonly SourceCon
           AND ((field.key IN ('memoryIds','wikiIds','outcomeIds') AND field.type='array')
             OR (field.key IN ('memoryId','approvedMemoryId','pageId','outcomeId','taskCaptureId') AND field.type IN ('text','integer')))
           AND reference.type NOT IN ('array','object','null')
-      ), source_refs(owner,id,revision,expires_at) AS (
-        SELECT context.owner,source.value,NULL,NULL
+      ), source_refs(owner,id,revision,expires_at,fence) AS (
+        SELECT context.owner,source.value,NULL,NULL,NULL
         FROM contexts context CROSS JOIN json_each(context.data,'$.sourceIds') source
         UNION ALL
-        SELECT context.owner,source.value,NULL,NULL
+        SELECT context.owner,source.value,NULL,NULL,NULL
         FROM contexts context CROSS JOIN json_each(context.data,'$.contextSourceIds') source
         UNION ALL
-        SELECT context.owner,source.value,NULL,NULL
+        SELECT context.owner,source.value,NULL,NULL,NULL
         FROM contexts context CROSS JOIN json_each(context.data,'$.meta.sourceIds') source
         UNION ALL
         SELECT context.owner,CASE WHEN source.type='object' THEN json_extract(source.value,'$.id') END,
           CASE WHEN source.type='object' THEN COALESCE(json_extract(source.value,'$.revision'),json_extract(source.value,'$.syncedAt')) END,
-          CASE WHEN source.type='object' THEN json_extract(source.value,'$.expiresAt') END
+          CASE WHEN source.type='object' THEN json_extract(source.value,'$.expiresAt') END,
+          CASE WHEN source.type='object' THEN json_extract(source.value,'$.fence') END
         FROM contexts context CROSS JOIN json_each(context.data,'$.sourceRevisions') source
         UNION ALL
-        SELECT context.owner,context.id,NULL,NULL
+        SELECT context.owner,context.id,NULL,NULL,NULL
         FROM contexts context WHERE context.kind='source'
       )
       SELECT 1
@@ -66,7 +67,9 @@ export function sourceContextGuard(owner: string, references: readonly SourceCon
             OR COALESCE(json_extract(source.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
             OR (json_extract(source.data,'$.expiresAt') IS NOT NULL
               AND CAST(json_extract(source.data,'$.expiresAt') AS REAL)<=?)
-            OR (ref.revision IS NOT NULL AND COALESCE(
+            OR (ref.revision IS NOT NULL
+              AND NOT (COALESCE(ref.fence,'')='access' AND COALESCE(json_extract(source.data,'$.provider'),'')='calendar')
+              AND COALESCE(
               json_extract(source.data,'$.revision'),json_extract(source.data,'$.syncedAt'),source.updated_at
             )<>ref.revision)
             OR (ref.expires_at IS NOT NULL AND CAST(ref.expires_at AS REAL)<=?)

@@ -30,6 +30,13 @@ export type AvailabilityRecheck={status:'free'}|{status:'busy';detail:string}|{s
 export type DuplicateRecheck={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'ambiguous';detail:string;candidates:{id:string;url:string;title:string}[]}|{status:'unavailable';detail:string};
 export const DUPLICATE_IDENTITY_MESSAGE='An open draft or booked copy of this event already exists. Review that one instead of creating another.';
 const ACTIVE_STATUSES="('draft','approved','executing','succeeded')";
+const SUPERSEDED_MESSAGE='Superseded: its source context changed before approval, so a fresh identical draft replaced it.';
+type SourceRef={id:string;revision:number;fence?:'access'};
+/** Access-fenced refs (saved Calendar collections an explicit booking only needs access to) match by id; snapshot refs must match exactly. */
+function sameSourceRefs(left:SourceRef[]|undefined,right:SourceRef[]|undefined){
+ const key=(ref:SourceRef)=>ref.fence==='access'?`${ref.id}:access`:`${ref.id}:${ref.revision}`;
+ return JSON.stringify((left||[]).map(key))===JSON.stringify((right||[]).map(key));
+}
 export const reservationRecordId=(owner:string,identityKey:string)=>`calendar-reservation:${owner}:${identityKey}`;
 type Row={id:string;data:string;created_at:number;updated_at:number};
 const text=(v:unknown,name:string,max:number,empty=false)=>{if(typeof v!=='string'||v.length>max||!empty&&!v.trim()||v.includes('\0'))throw new ActionError(400,`Provide ${name} under ${max} characters.`);return v.trim();};
@@ -88,7 +95,7 @@ export function normalizeAction(value:unknown):ActionPayload{
  throw new ActionError(400,'Choose email, calendar, task, or Notion.');
 }
 export async function actionHash(value:unknown){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');}
-const provenanceGuard=`AND NOT EXISTS(SELECT 1 FROM json_each(?) ref LEFT JOIN records s ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id') WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale') OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten') OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?) OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision')) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt'))) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))`;
+const provenanceGuard=`AND NOT EXISTS(SELECT 1 FROM json_each(?) ref LEFT JOIN records s ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id') WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale') OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten') OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND json_extract(s.data,'$.expiresAt')<=?) OR (NOT (COALESCE(json_extract(ref.value,'$.fence'),'')='access' AND COALESCE(json_extract(s.data,'$.provider'),'')='calendar') AND COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt'))) AND NOT EXISTS(SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS(SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND w.updated_at=json_extract(ref.value,'$.updatedAt')))`;
 const INSPECTION_WINDOW_MS=10*60_000;
 export function actionsStore(database:D1Database,deps:ActionDependencies){
  const now=deps.now||Date.now;
@@ -161,6 +168,17 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!result.meta.changes)throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');return record({...old,data:JSON.stringify(data),updated_at:updated});
  }
  function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
+ /** True when a still-unattempted sibling fails its own provenance/lineage guards and was cancelled as superseded. */
+ async function supersedeStale(owner:string,sibling:Row){
+  const a=record(sibling);
+  if(!['draft','approved'].includes(a.status))return false;
+  const refs=contextReferences(a),forget=forgottenContextGuard(owner,refs),source=sourceContextGuard(owner,refs,now()),lineage=contextMessagesGuard(owner,lineageOf(a)),evidence=evidenceGuard(owner,(await memoryEvidenceChain(owner,a)).snapshots);
+  const valid=await database.prepare(`SELECT 1 FROM records WHERE owner=? AND kind='action' AND id=? ${provenanceGuard} ${forget.sql} ${source.sql}${lineage.sql}${evidence.sql}`).bind(owner,a.id,...guards(a,owner),...forget.bindings,...source.bindings,...lineage.bindings,...evidence.bindings).first();
+  if(valid)return false;
+  const data=JSON.parse(sibling.data) as Record<string,unknown>;delete data.approval;
+  const cancelled=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? AND json_extract(data,'$.status') IN ('draft','approved')`).bind(JSON.stringify({...data,status:'cancelled',error:SUPERSEDED_MESSAGE,revision:a.revision+1}),now(),owner,a.id,sibling.data).run();
+  return !!cancelled.meta.changes;
+ }
  async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck;
   /** Owner-scoped canonical event identity: at most one active draft/booking per identity (checked in the same insert). */
   eventIdentity?:EventIdentity;evidenceRefs?:EvidenceRef[];
@@ -194,18 +212,22 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const connectionBindings=lookupConnectionGuard?[`settings:${owner}`,'$.'+lookupConnectionGuard.field,lookupConnectionGuard.value]:[];
   if(identityGuard&&extraGuard)extraGuard.bindings[extraGuard.bindings.length-2]=id;
   const insertSql=`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}${connectionSql}${fence.sql}${lineage.sql}${evidence.sql}${extraGuard?.sql??''}${key===undefined?'':' ON CONFLICT(id) DO NOTHING'}`;
-  const created=await database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings,...connectionBindings,...fence.bindings,...lineage.bindings,...evidence.bindings,...(extraGuard?.bindings??[])).run();
+  const insert=()=>database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings,...connectionBindings,...fence.bindings,...lineage.bindings,...evidence.bindings,...(extraGuard?.bindings??[])).run();
+  const created=await insert();
   if(created.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
   // A same-key retry replays its own matching draft first; only a distinct active sibling is a duplicate.
   const existing=key===undefined?null:await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
   if(!existing&&eventIdentity){
-   const sibling=await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='action' AND id<>? AND json_extract(data,'$.eventIdentity.key')=? AND json_extract(data,'$.status') IN ${ACTIVE_STATUSES} LIMIT 1`).bind(owner,id,eventIdentity.key).first<{id:string}>();
+   const sibling=await database.prepare(`SELECT * FROM records WHERE owner=? AND kind='action' AND id<>? AND json_extract(data,'$.eventIdentity.key')=? AND json_extract(data,'$.status') IN ${ACTIVE_STATUSES} LIMIT 1`).bind(owner,id,eventIdentity.key).first<Row>();
+   // An unattempted sibling whose own provenance no longer holds can never be approved; it is superseded
+   // (cancelled with the reason, same conditional-write discipline) and the fresh draft is inserted once more.
+   if(sibling&&await supersedeStale(owner,sibling)){const retried=await insert();if(retried.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});}
    if(sibling)throw new ActionError(409,DUPLICATE_IDENTITY_MESSAGE);
   }
   if(key===undefined)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   if(!existing)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   const saved=record(existing);
-  if(saved.conversationId!==recordContext.conversationId||JSON.stringify(saved.payload)!==JSON.stringify(normalized)||JSON.stringify(saved.sourceRevisions||[])!==JSON.stringify(recordContext.sourceRevisions||[])||JSON.stringify(saved.memoryRevisions||[])!==JSON.stringify(recordContext.memoryRevisions||[])||JSON.stringify(saved.wikiRevisions||[])!==JSON.stringify(recordContext.wikiRevisions||[]))throw new ActionError(409,'This deduplicated action key belongs to a different request.');
+  if(saved.conversationId!==recordContext.conversationId||JSON.stringify(saved.payload)!==JSON.stringify(normalized)||!sameSourceRefs(saved.sourceRevisions as SourceRef[]|undefined,recordContext.sourceRevisions as SourceRef[]|undefined)||JSON.stringify(saved.memoryRevisions||[])!==JSON.stringify(recordContext.memoryRevisions||[])||JSON.stringify(saved.wikiRevisions||[])!==JSON.stringify(recordContext.wikiRevisions||[]))throw new ActionError(409,'This deduplicated action key belongs to a different request.');
   if(saved.status==='cancelled')throw new ActionError(409,'This action was cancelled. Prepare a new action draft.');
   const existingRefs=contextReferences(saved),existingForgetGuard=forgottenContextGuard(owner,existingRefs),existingSourceGuard=sourceContextGuard(owner,existingRefs,now()),existingLineage=contextMessagesGuard(owner,lineageOf(saved)),existingEvidence=evidenceGuard(owner,(await memoryEvidenceChain(owner,saved)).snapshots);
   const validated=await database.prepare(`SELECT * FROM records WHERE owner=? AND kind='action' AND id=? ${provenanceGuard} ${existingForgetGuard.sql} ${existingSourceGuard.sql}${existingLineage.sql}${existingEvidence.sql}${connectionSql}`).bind(owner,id,...guards(saved,owner),...existingForgetGuard.bindings,...existingSourceGuard.bindings,...existingLineage.bindings,...existingEvidence.bindings,...connectionBindings).first<Row>();
