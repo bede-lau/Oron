@@ -5,7 +5,7 @@ import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
 import {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS,type TurnOutcome} from './turns';
 import {ownerActions} from './actions';
-import {actionHash} from './actions-store';
+import {ActionError,actionHash} from './actions-store';
 import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
 import {calendarColorLabel} from './calendar-colors';
@@ -286,9 +286,12 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  await answerActionCallback(token,query.id,challenge.kind==='confirm'?'Running once…':'Checking status…');
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
- catch{
+ catch(error){
   try{updated=await ownerActions().get(owner,action.id);}catch{await sendActionText(token,chatId,'I couldn’t confirm the result. Check the action in Oron.');return 'sending' as const;}
-  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){await sendActionText(token,chatId,'That review changed. Send /review for a fresh one.');return 'sending' as const;}
+  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){
+   // The store's own 409 reason (source context, connection, inspection) is the useful answer; keep it, with the way forward.
+   await sendActionText(token,chatId,error instanceof ActionError?`${error.message} Send /review for a fresh one.`:'That review changed. Send /review for a fresh one.');return 'sending' as const;
+  }
  }
  await sendActionOutcome(owner,updated,chatId,userId,token);
  return 'sending' as const;

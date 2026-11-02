@@ -347,11 +347,11 @@ test('R14: a status answer inherits the checked action’s exact lineage; revoki
  calendar.events=[event('dinner-fri','Dinner with Kassandra',friday.date,'19:00','20:30')];
  const edit=await ask('owner','I want to edit the dinner on Friday');
  await ask('owner','move it to 8pm',false,undefined,edit.conversation.id);
- const action=rows('action')[0];assert.deepEqual(action.sourceRevisions,[{id:'team-source',revision:1}]);
+ const action=rows('action')[0];assert.deepEqual(action.sourceRevisions,[{id:'team-source',revision:1,fence:'access'}]);
  const status=await ask('owner','did it go through?',false,undefined,edit.conversation.id);
  assert.equal(status.route.reason,'live_action_state');
  const saved=rows('message').find(row=>row.id===status.id)!;
- assert.deepEqual(saved.sourceRevisions,[{id:'team-source',revision:1}],'the control answer carries the action’s exact source revision');
+ assert.deepEqual(saved.sourceRevisions,[{id:'team-source',revision:1,fence:'access'}],'the control answer carries the action’s exact source revision');
  const [outcome]=outcomeFor(status.id);assert.ok(outcome?.sourceIds.includes('team-source'));
  assert.doesNotMatch(JSON.stringify(rows('outcome-outbox')),/Dinner with Kassandra/);
  const proposals=memoryProposalStore(environment.DB as D1Database);
