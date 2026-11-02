@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import {createServer} from "vite";
+import react from "@vitejs/plugin-react";
+import test from "node:test";
+import {createRequire} from "node:module";
+import {createServer as createNetServer} from "node:net";
+import {join} from "node:path";
+
+const require=createRequire(import.meta.url);
+let playwright;
+try{playwright=require("playwright");}catch{playwright=require(join(process.env.HOME,".cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright"));}
+const {chromium}=playwright;
+
+const goalResponse=(status)=>({goals:[{id:"goal-1",version:"v1",title:"Refresh test goal",nextStep:"One small step",tone:"gentle",status,timeZone:"Europe/London",schedule:{type:"weekly",time:"09:00",weekday:1},lastResponse:null,nextCheckAt:status==="active"?Date.now()+60_000:null,jobStatus:status,lastDelivery:"sent"}],schedulerReceipt:null});
+async function freePort(){
+ const probe=createNetServer();await new Promise((resolve,reject)=>{probe.once("error",reject);probe.listen(0,"127.0.0.1",resolve);});
+ const address=probe.address();assert.ok(address&&typeof address!=="string");const port=address.port;
+ await new Promise((resolve,reject)=>probe.close(error=>error?reject(error):resolve()));return port;
+}
+
+test("Goals refresh on Brief return and focus, and ignore older overlapping reads",{timeout:30_000},async t=>{
+ const port=await freePort();
+ const server=await createServer({configFile:false,root:process.cwd(),appType:"spa",plugins:[react()],resolve:{alias:{"@":process.cwd()}},server:{host:"127.0.0.1",port,strictPort:true}});
+ await server.listen();
+ let browser=null;
+ t.after(async()=>{await browser?.close();await server.close();});
+ const address=server.httpServer.address();assert.ok(address&&typeof address!=="string");
+ browser=await chromium.launch({headless:true});
+ const page=await browser.newPage();const pageErrors=[];page.on("pageerror",error=>pageErrors.push(error.message));
+ await page.goto(`http://127.0.0.1:${port}/tests/goal-refresh-harness.html`);
+ const requestCount=()=>page.evaluate(()=>window.__goalRequests.length);
+ const waitForRequestCount=count=>page.waitForFunction(expected=>window.__goalRequests.length>=expected,count);
+ const respond=(index,status)=>page.evaluate(async({index,value})=>window.__act(async()=>{window.__goalRequests[index].resolve(value);await new Promise(resolve=>setTimeout(resolve,0));}),{index,value:goalResponse(status)});
+ await waitForRequestCount(1);
+
+ const initialCount=await requestCount();
+ await page.evaluate(async()=>{await window.__act(()=>window.__setGoalsActive(false));await window.__act(()=>window.__setGoalsActive(true));});
+ await waitForRequestCount(initialCount+1);
+ const latestIndex=await requestCount()-1;
+ await respond(latestIndex,"paused");
+ await page.getByText("paused · weekly on Monday at 09:00 (Europe/London)").waitFor();
+ for(let index=0;index<latestIndex;index++)await respond(index,"active");
+ await page.waitForTimeout(50);
+ assert.match(await page.locator(".goal-list li").innerText(),/^Refresh test goal[\s\S]*paused/,"late active data must not overwrite the newer paused response");
+
+ const beforePairedEvents=await requestCount();
+ await page.evaluate(()=>window.__act(()=>{window.dispatchEvent(new Event("focus"));document.dispatchEvent(new Event("visibilitychange"));}));
+ await waitForRequestCount(beforePairedEvents+1);
+ await page.waitForTimeout(450);
+ assert.equal(await requestCount(),beforePairedEvents+1,"focus and visibility events from one return coalesce to a single read");
+ await respond(beforePairedEvents,"active");
+ await page.getByText("active · weekly on Monday at 09:00 (Europe/London)").waitFor();
+
+ await page.waitForTimeout(410);
+ const beforeExternalPause=await requestCount();
+ await page.evaluate(()=>window.__act(()=>window.dispatchEvent(new Event("focus"))));
+ await waitForRequestCount(beforeExternalPause+1);
+ await respond(beforeExternalPause,"paused");
+ await page.getByText("paused · weekly on Monday at 09:00 (Europe/London)").waitFor();
+
+ const beforePendingAction=await requestCount();
+ await page.getByRole("button",{name:"Resume check-ins"}).evaluate(element=>window.__act(()=>element.click()));
+ await waitForRequestCount(beforePendingAction+1);
+ assert.equal(await page.evaluate(index=>window.__goalRequests[index].method,beforePendingAction),"POST");
+ await page.evaluate(()=>window.__unmountGoals());
+ await page.evaluate(async({index,value})=>window.__act(async()=>{window.__goalRequests[index].resolve(value);await new Promise(resolve=>setTimeout(resolve,0));}),{index:beforePendingAction,value:{status:"active"}});
+ await page.waitForTimeout(50);
+ assert.equal(await requestCount(),beforePendingAction+1,"a completed action after unmount must not start a refresh");
+ assert.deepEqual(await page.evaluate(()=>window.__errors),[]);
+ assert.deepEqual(pageErrors,[]);
+});

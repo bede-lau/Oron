@@ -16,11 +16,13 @@ import { type StateUpdater, type Navigate, type Reply, type State, request, toDa
 
 
 export default function Brief({
+  active,
   state,
   onState,
   onError,
   onNavigate,
 }: {
+  active: boolean;
   state: State;
   onState: StateUpdater;
   onError: (e: string) => void;
@@ -189,7 +191,7 @@ export default function Brief({
           {state.brief?.lastRun?.error && <p className="brief-delivery-error"><CircleAlert size={14} aria-hidden="true" /> {state.brief.lastRun.error}</p>}
         </div>}
       </Card>
-      <Goals timeZone={safeSavedTimeZone} onError={onError} deliveryReady={state.brief?.deliveryReady===true} triggerReady={state.brief?.triggerReady===true} />
+      <Goals active={active} timeZone={safeSavedTimeZone} onError={onError} deliveryReady={state.brief?.deliveryReady===true} triggerReady={state.brief?.triggerReady===true} />
       <Watches state={state} onError={onError} />
       <div className="brief-overview">
           <div className={brief ? "brief-reading" : "brief-intro"}>
