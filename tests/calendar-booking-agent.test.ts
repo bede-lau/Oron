@@ -580,17 +580,20 @@ test('a pre-fix snapshot-fenced draft that went stale is superseded by a fresh i
  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked','$.status','revoked') WHERE id='bdea4557'").run();
  await assert.rejects(actions.execute('owner',fresh.id,approved.revision),/source context changed/,'a revoked collection still fails closed');
  assert.equal(f.inserted.length,0);
- // The Telegram tap on a draft whose guard fails reports the store's reason, not the generic text.
+ // The Telegram tap on this approved draft, once its collection is revoked, reports the store's reason, not the generic text.
+ // /review re-presents the SAME saved draft with a fresh exact challenge while the collection is healthy; the tap then fails closed.
  const {handleUpdate}=await import('../lib/oron/telegram.ts');
  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','available','$.status','ready') WHERE id='bdea4557'").run();
- await handleUpdate({update_id:1,message:{message_id:1,text:LIVE_V170_TEXT,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+ await handleUpdate({update_id:1,message:{message_id:1,text:`/review ${fresh.id}`,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
  const review=f.telegram.sent.find(item=>item.text.startsWith('Here’s the calendar draft:'));
- if(review){
-  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked','$.status','revoked') WHERE id='bdea4557'").run();
-  await handleUpdate({update_id:2,callback_query:{id:'cb-2',data:f.telegram.buttons.at(-1)!.callback_data,from:{id:9001,is_bot:false},message:{message_id:review.message_id,chat:{id:7001,type:'private'}}}});
-  assert.match(f.telegram.sent.at(-1)!.text,/source context changed.*Send \/review for a fresh one\./);
-  assert.equal(f.inserted.length,0);
- }
+ assert.ok(review,'the approved draft is re-presented for review in Telegram: '+f.telegram.sent.map(item=>item.text).join(' | '));
+ const button=f.telegram.buttons.find(item=>item.message_id===review.message_id&&item.label==='Approve & run');
+ assert.ok(button,'the review card carries the Approve & run button');
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked','$.status','revoked') WHERE id='bdea4557'").run();
+ await handleUpdate({update_id:2,callback_query:{id:'cb-2',data:button.callback_data,from:{id:9001,is_bot:false},message:{message_id:review.message_id,chat:{id:7001,type:'private'}}}});
+ assert.match(f.telegram.sent.at(-1)!.text,/source context changed.*Send \/review for a fresh one\./,'the tap reports the store’s reason, not the generic text');
+ assert.equal(f.inserted.length,0);
+ assert.equal((await actions.get('owner',fresh.id)).status,'approved','the draft stays unattempted');
 });
 
 test('the access fence is honoured only for Calendar collections: a forged access marker on a Gmail ref still fails on revision drift, and revoked or expired collections still block approval',async t=>{
