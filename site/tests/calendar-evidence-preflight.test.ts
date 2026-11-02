@@ -32,6 +32,7 @@ const {ownerActions}=await import('../lib/oron/actions.ts');
 const {DUPLICATE_IDENTITY_MESSAGE,reservationRecordId}=await import('../lib/oron/actions-store.ts');
 const {renderTelegramReply}=await import('../lib/oron/format.ts');
 const {eventIdentity}=await import('../lib/oron/calendar-evidence.ts');
+const {parseBookingRequest}=await import('../lib/oron/calendar-booking.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
@@ -101,7 +102,7 @@ function fixture(t:Context){
   }
   throw new Error('Unexpected request '+method+' '+url.href);
  };
- const connect=async(options:{gmail?:boolean;token?:string}={})=>{sqlite.prepare('INSERT OR REPLACE INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal(options.token??'calendar-token','owner'),googleExpires:NOW+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events',...(options.gmail===false?[]:['https://www.googleapis.com/auth/gmail.readonly'])],googleConnectionId:'calendar-connection'}));};
+ const connect=async(options:{gmail?:boolean;token?:string}={})=>{sqlite.prepare('INSERT OR REPLACE INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal(options.token??'calendar-token','owner'),googleExpires:Date.now()+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events',...(options.gmail===false?[]:['https://www.googleapis.com/auth/gmail.readonly'])],googleConnectionId:'calendar-connection'}));};
  const gmailListCalls=()=>f.requests.filter(item=>item.url.hostname==='gmail.googleapis.com'&&item.url.pathname==='/gmail/v1/users/me/messages').length;
  const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
  const reservations=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='calendar-reservation'").all() as {id:string;data:string}[];
@@ -469,4 +470,21 @@ test('E2 coverage: more candidate dates than the bounded read covers never yield
  assert.ok(f.calendarLists>=1&&f.calendarLists<=3,`bounded read (${f.calendarLists} dates)`);
  assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
  assert.equal(latestAssistant(f).booking.anchorDate,undefined);
+});
+
+test('live v169 regression: a 24-hour "from HH:mm to HH:mm" first message is parsed, drafted, approved, executed and read back with exact endpoints and no Gmail read',async t=>{
+ const f=fixture(t);t.mock.timers.setTime(Date.UTC(2026,10,2,4,30));await f.connect();
+ const message='Book a calendar event on 3 November 2026 from 22:15 to 22:20 Europe/London called "Oron Calendar preflight verification 20261102", no guests, no location, no notes';
+ const parsed=parseBookingRequest(message,{timeZone:'Europe/London',now:Date.now(),calendarId:'primary'} as never);
+ assert.equal(parsed?.kind,'draft');
+ if(parsed?.kind==='draft'){assert.equal(parsed.payload.start,'2026-11-03T22:15:00+00:00');assert.equal(parsed.payload.end,'2026-11-03T22:20:00+00:00');assert.equal(parsed.payload.title,'Oron Calendar preflight verification 20261102');}
+ const drafted=await ask('owner',message);
+ assert.equal(drafted.completion.status,'approval_required',drafted.reply.summary);assert.doesNotMatch(drafted.reply.summary,/What time on/);
+ const action=await ownerActions().get('owner',drafted.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');
+ if(action.payload.kind==='calendar'){assert.equal(action.payload.start,'2026-11-03T22:15:00.000Z');assert.equal(action.payload.end,'2026-11-03T22:20:00.000Z');assert.equal(action.payload.title,'Oron Calendar preflight verification 20261102');assert.equal(action.payload.location,'');assert.equal(action.payload.description,'');assert.equal(action.payload.timeZone,'Europe/London');}
+ assert.equal(f.gmailListCalls(),0,'a personal booking never searches Gmail');
+ await f.approve(action.id);const done=await f.execute(action.id);
+ assert.equal(done.status,'succeeded');assert.equal(done.receipt?.verified,true);
+ assert.equal(f.inserted.length,1);assert.equal((f.inserted[0].start as Data).dateTime,'2026-11-03T22:15:00.000Z');assert.equal((f.inserted[0].end as Data).dateTime,'2026-11-03T22:20:00.000Z');assert.equal(f.inserted[0].summary,'Oron Calendar preflight verification 20261102');
 });
