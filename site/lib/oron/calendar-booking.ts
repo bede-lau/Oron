@@ -13,7 +13,7 @@ import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseK
 export type BookingTurn={id?:string;role:string;availability?:unknown;booking?:unknown;createdAt?:number};
 export type BookingSlot={start:number;end:number;timeZone:string;calendarId:string;kind:AvailabilityKind;from:'offered'|'fixed'|'explicit';durationMinutes?:number};
 export type OptionalField='location'|'description';
-export type PendingBooking={pending:true;request:string;slot:BookingSlot|null;options:BookingSlot[];title:string|null;location:string|null;description:string|null;omitted:OptionalField[];missing:'title'|'time'|'choice';token?:string;availabilityMessageId:string|null;colorId?:string|null;venueSearchQuery?:string|null};
+export type PendingBooking={pending:true;request:string;slot:BookingSlot|null;options:BookingSlot[];title:string|null;location:string|null;description:string|null;omitted:OptionalField[];missing:'title'|'time'|'choice';token?:string;availabilityMessageId:string|null;colorId?:string|null;venueSearchQuery?:string|null;/** Absolute date resolved from the original request at request time; later answers keep it. */anchorDate?:string|null};
 export type BookingDraft={kind:'draft';payload:CalendarAction;slot:BookingSlot;assumed:string[];availabilityMessageId:string|null;request:string;omitted:OptionalField[]};
 export type BookingClarification={kind:'clarify';question:string;pending:PendingBooking};
 export type BookingAck={kind:'ack';actionId:string;fields:OptionalField[]};
@@ -107,7 +107,8 @@ function readPending(value:unknown):PendingBooking|null{
  const omitted=Array.isArray(value.omitted)?value.omitted.filter((item):item is OptionalField=>item==='location'||item==='description'):[];
  const missing=value.missing==='title'||value.missing==='time'||value.missing==='choice'?value.missing:null;
  if(!missing)return null;
- return {pending:true,request:value.request,slot,options,title:text(value.title),location:text(value.location),description:text(value.description),omitted,missing,...(text(value.token)?{token:text(value.token)!}:{}),availabilityMessageId:text(value.availabilityMessageId),...(isCalendarEventColorId(value.colorId)?{colorId:value.colorId}:{}),...(text(value.venueSearchQuery)?{venueSearchQuery:text(value.venueSearchQuery)!.slice(0,200)}:{})};
+ const anchorDate=typeof value.anchorDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value.anchorDate)?value.anchorDate:null;
+ return {pending:true,request:value.request,slot,options,title:text(value.title),location:text(value.location),description:text(value.description),omitted,missing,...(text(value.token)?{token:text(value.token)!}:{}),availabilityMessageId:text(value.availabilityMessageId),...(isCalendarEventColorId(value.colorId)?{colorId:value.colorId}:{}),...(text(value.venueSearchQuery)?{venueSearchQuery:text(value.venueSearchQuery)!.slice(0,200)}:{}),...(anchorDate?{anchorDate}:{})};
 }
 function readSlot(value:unknown):BookingSlot|null{
  if(!isRecord(value)||typeof value.start!=='number'||typeof value.end!=='number'||value.end<=value.start||!validTimeZone(value.timeZone)||typeof value.calendarId!=='string')return null;
@@ -162,6 +163,22 @@ function parseClock(text:string,evening:boolean):string|{ambiguous:string}|{inva
  return written?{invalid:(written[1]||written[2]).trim()}:null;
 }
 const localDate=(slot:BookingSlot)=>localDateTime(slot.start,slot.timeZone).date;
+const CLOCK_RANGE=/\b(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\s*(?:-|–|—|\bto\b|\buntil\b|\btill\b)\s*(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\b/i;
+const hourOf=(value:string)=>parseInt(value,10);
+/** "10am to 6pm", "9 to 7:30pm", "1 - 3pm" in a first message: the stated end, when its start is the parsed clock. */
+function parseRange(outside:string,evening:boolean):{start:string;end:string}|null{
+ const match=CLOCK_RANGE.exec(outside);
+ if(!match)return null;
+ const startMeridiem=match[2]?.toLowerCase(),endMeridiem=match[4]?.toLowerCase();
+ const inferredStart=startMeridiem??(endMeridiem?(endMeridiem==='pm'&&hourOf(match[1])<hourOf(match[3])?'pm':'am'):undefined);
+ const inferredEnd=endMeridiem??(startMeridiem==='am'&&hourOf(match[3])<hourOf(match[1])?'pm':startMeridiem);
+ const start=clockValue(match[1],inferredStart,evening),end=clockValue(match[3],inferredEnd,evening);
+ return typeof start==='string'&&typeof end==='string'&&end!==start?{start,end}:null;
+}
+function parseRangeEnd(outside:string,startClock:string,evening:boolean):string|null{
+ const range=parseRange(outside,evening);
+ return range&&range.start===startClock?range.end:null;
+}
 function sameDay(slot:BookingSlot,startDate:string,endDate:string){const date=localDate(slot);return date>=startDate&&date<=endDate;}
 
 type Selection={slot:BookingSlot}|{ambiguous:BookingSlot[]}|{clarify:'time';date:string}|{clarify:'date'}|{clarify:'meridiem';token:string}|{clarify:'invalidDate';token:string}|{clarify:'invalidClock';token:string}|{past:BookingSlot}|null;
@@ -175,14 +192,20 @@ function selectSlot(text:string,options:BookingSlot[],kind:AvailabilityKind,dura
  const evening=kind==='dinner'||/\b(?:evening|tonight|night)\b/i.test(outside);
  const scope=parseScope(outside,today);
  if(scope&&'invalid' in scope){const at=outside.toLowerCase().indexOf(scope.invalid);return {clarify:'invalidDate',token:at>=0?outside.slice(at,at+scope.invalid.length):scope.invalid};}
- const clock=parseClock(outside,evening);
+ const parsedClock=parseClock(outside,evening);
+ // "9 to 10:30am" settles the bare start's am/pm, and "from 22:15 to 22:20" (24-hour, no am/pm, no "at") is a
+ // stated range too: whenever no single clock was found or it is ambiguous, a parsed range supplies the start.
+ const clock=parsedClock===null||(typeof parsedClock==='object'&&'ambiguous' in parsedClock)?parseRange(outside,evening)?.start??parsedClock:parsedClock;
  if(clock&&typeof clock==='object')return 'invalid' in clock?{clarify:'invalidClock',token:clock.invalid}:{clarify:'meridiem',token:clock.ambiguous};
  const calendarId=options[0]?.calendarId||'primary';
  const dated=scope?options.filter(slot=>sameDay(slot,scope.startDate,scope.endDate)):options;
- const explicit=(date:string,time:string):Selection=>{const start=zonedTimeToUtc(date,time,timeZone);const slot:BookingSlot={start,end:start+durationMinutes*60_000,timeZone,calendarId,kind,from:'explicit',durationMinutes};return start<now?{past:slot}:{slot};};
+ const rangeEnd=typeof clock==='string'?parseRangeEnd(outside,clock,evening):null;
+ // A stated range ("10am to 6pm") fixes the exact end; otherwise the kind's default length applies.
+ const ranged=(slot:BookingSlot):BookingSlot=>{if(!rangeEnd)return slot;const end=zonedTimeToUtc(localDate(slot),rangeEnd,slot.timeZone);return end>slot.start?{...slot,end,from:'explicit',durationMinutes:minutes(end-slot.start)}:slot;};
+ const explicit=(date:string,time:string):Selection=>{const start=zonedTimeToUtc(date,time,timeZone);const slot=ranged({start,end:start+durationMinutes*60_000,timeZone,calendarId,kind,from:'explicit',durationMinutes});return start<now?{past:slot}:{slot};};
  if(clock){
   const byTime=dated.filter(slot=>localDateTime(slot.start,slot.timeZone).time===clock);
-  if(byTime.length===1)return {slot:byTime[0]};
+  if(byTime.length===1)return {slot:ranged(byTime[0])};
   if(byTime.length>1)return {ambiguous:byTime};
   const days=[...new Set(dated.map(localDate))];
   const date=scope?(scope.startDate===scope.endDate?scope.startDate:null):days.length===1?days[0]:null;
@@ -227,7 +250,7 @@ function buildDraft(offered:BookingSlot,title:string,optional:Optional,assumed:s
 function selectionQuestion(selection:Exclude<Selection,{slot:BookingSlot}|null>,base:Omit<PendingBooking,'missing'>,kind:AvailabilityKind,hadOptions:boolean):BookingClarification{
  if('ambiguous' in selection)return {kind:'clarify',question:choiceQuestion(selection.ambiguous),pending:{...base,options:selection.ambiguous,missing:'choice'}};
  if('past' in selection)return {kind:'clarify',question:`${slotLabel(selection.past)} has already passed. What day and time should I check instead?`,pending:{...base,missing:'time'}};
- if(selection.clarify==='time')return {kind:'clarify',question:`What time on ${shortDate(selection.date)}?`,pending:{...base,missing:'time'}};
+ if(selection.clarify==='time')return {kind:'clarify',question:`What time on ${shortDate(selection.date)}?`,pending:{...base,missing:'time',anchorDate:selection.date}};
  if(selection.clarify==='meridiem')return {kind:'clarify',question:`Did you mean ${selection.token}am or ${selection.token}pm?`,pending:{...base,missing:'time',token:selection.token}};
  if(selection.clarify==='invalidDate')return {kind:'clarify',question:`“${selection.token}” isn’t a real date. Which date should I book?`,pending:{...base,missing:'time',token:selection.token}};
  if(selection.clarify==='invalidClock')return {kind:'clarify',question:`“${selection.token}” isn’t a valid time. What time should I book (for example 7pm or 19:30)?`,pending:{...base,missing:'time',token:selection.token}};
@@ -273,7 +296,7 @@ export function parseBookingRequest(message:string,options:BookingParseOptions):
  if(!selection)return selectionQuestion({clarify:'date'},base,kind,!!recent?.slots.length);
  if(!('slot' in selection))return selectionQuestion(selection,base,kind,!!recent?.slots.length);
  const slot=withDuration(selection.slot,explicitDuration);
- if(slot.from==='explicit'&&!explicitDuration&&inheritedDuration===null)assumed.push(`${durationMinutes} min`);
+ if(slot.from==='explicit'&&!explicitDuration&&inheritedDuration===null&&slot.durationMinutes===durationMinutes)assumed.push(`${durationMinutes} min`);
  if(stale&&slot.from!=='explicit')return {kind:'clarify',question:`I checked ${slotLabel(bookedInterval(slot))} on ${new Date(recent!.checkedAt!).toISOString().slice(0,10)}. Want me to check again and draft it if it’s still free?`,pending:{...base,slot,missing:'choice',options:[slot]}};
  if(!title)return {kind:'clarify',question:`What should I call it? (${slotLabel(bookedInterval(slot))})`,pending:{...base,slot,missing:'title'}};
  return buildDraft(slot,title,optional,assumed,recent?.messageId||null,text);
@@ -298,6 +321,20 @@ function completePending(pending:PendingBooking,answer:string,now:number,timeZon
   if(!title)return null;
  }else if(pending.missing==='choice'&&YES.test(answer)&&pending.options.length===1){
   slot=pending.options[0];
+ }else if(pending.anchorDate&&!pending.token&&!parseScope(unquoted(answer),localDateTime(now,timeZone).date)&&!ORDINAL.test(answer)&&!REFERENCE.test(answer)&&typeof parseClock(answer,kind==='dinner'||/\b(?:evening|tonight|night)\b/i.test(answer))==='string'){
+  // The original request fixed the day; a later time-only answer keeps that absolute date even if "sunday" would now mean another week.
+  const evening=kind==='dinner'||/\b(?:evening|tonight|night)\b/i.test(answer);
+  const clock=parseClock(answer,evening) as string;
+  const start=zonedTimeToUtc(pending.anchorDate,clock,timeZone);
+  // "9am to 7:30pm": a stated range sets the end directly.
+  const halves=unquoted(answer).split(/\s*(?:-|–|—|\bto\b|\buntil\b|\btill\b)\s*/i);
+  const endClock=halves.length===2?parseClock(halves[1],evening):null;
+  const rangeEnd=typeof endClock==='string'?zonedTimeToUtc(pending.anchorDate,endClock,timeZone):null;
+  const anchored:BookingSlot=rangeEnd!==null&&rangeEnd>start?{start,end:rangeEnd,timeZone,calendarId:pending.options[0]?.calendarId||pending.slot?.calendarId||'primary',kind,from:'explicit',durationMinutes:minutes(rangeEnd-start)}:{start,end:start+durationMinutes*60_000,timeZone,calendarId:pending.options[0]?.calendarId||pending.slot?.calendarId||'primary',kind,from:'explicit',durationMinutes};
+  if(start<now)return {kind:'clarify',question:`${slotLabel(anchored)} has already passed. What day and time should I check instead?`,pending:{...base,missing:'time'}};
+  slot=anchored;
+  if(rangeEnd===null&&!explicitDuration&&!pending.options.length&&!pending.slot)assumed.push(`${durationMinutes} min`);
+  if(!title&&kind!=='general'){title=capitalise(kind);assumed.push(`title “${title}”`);}
  }else{
   const meridiem=pending.token&&MERIDIEM_ANSWER.exec(answer.trim());
   const today=localDateTime(now,timeZone).date;

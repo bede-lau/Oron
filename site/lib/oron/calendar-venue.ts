@@ -7,8 +7,9 @@ export {safeVenueUrl} from './venue-url';
 import type {ActionRecord,CalendarLocationCandidate} from './action-types';
 import {isActionCancellation,isFreshCalendarScheduleRequest,isPausedReadDetour} from './action-continuation';
 import {hasOfflinePlaceName} from './place-data/index';
+import {hasOfflineNativePlaceName} from './place-data/native-index';
 
-export type PendingLocationLookup={v:1;actionId:string;revision:number;query:string;validatedPublicQuery?:true;payloadHash?:string;mode:'append'|'confirm';explicitConfirmation?:boolean;status:'pending'|'needs_area'|'needs_branch'|'no_match'|'unavailable'|'resolved';candidate?:CalendarLocationCandidate;updatedAt:number};
+export type PendingLocationLookup={v:1;actionId:string;revision:number;query:string;baseQuery?:string;areaName?:string;validatedPublicQuery?:true;payloadHash?:string;mode:'append'|'confirm';explicitConfirmation?:boolean;status:'pending'|'needs_area'|'needs_branch'|'needs_public_lookup_confirmation'|'no_match'|'unavailable'|'resolved';candidate?:CalendarLocationCandidate;updatedAt:number};
 export type VenueResolution={status:'found';candidate:CalendarLocationCandidate;evidence:WebResearch}|{status:'candidates';candidates:CalendarLocationCandidate[];evidence:WebResearch}|{status:'needs_area'|'needs_branch'|'no_match'|'unavailable';question:string;evidence?:WebResearch};
 const text=(value:unknown,max=200)=>typeof value==='string'?value.trim().slice(0,max):'';
 const words=(value:string):string[]=>value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
@@ -29,7 +30,21 @@ function hasPublicAreaShape(value:string,explicitlyLabeled=false):boolean{
  return explicitlyLabeled&&parts.length===2&&hasLocalPublicPlaceEvidence(parts[0])&&placeDescriptors.has(parts[1]);
 }
 export function isRecognizedPublicArea(value:string):boolean{
- return hasOfflinePlaceName(value)||hasLocalPublicPlaceEvidence(value);
+ return hasOfflinePlaceName(value)||hasOfflineNativePlaceName(value)||hasLocalPublicPlaceEvidence(value);
+}
+function explicitPublicAreaCue(value:string):boolean{
+ return /^(?:in|near|around|city\s*:|area\s*:|branch\s*:)/i.test(value.trim())||/\s+(?:branch|campus|office|area|city)$/i.test(value.trim());
+}
+export function isAmbiguousBarePublicArea(value:string,sourceText=value):boolean{
+ return !explicitPublicAreaCue(sourceText)&&isRecognizedPublicArea(value);
+}
+export function confirmsPublicLocationSearch(message:string):boolean{
+ const value=message.trim().normalize('NFKC').toLocaleLowerCase().replace(/[.!\s]+$/g,'');
+ return /^(?:yes|y|yes please|yes search|search it|go ahead|do that)$/.test(value);
+}
+export function declinesPublicLocationSearch(message:string):boolean{
+ const value=message.trim().normalize('NFKC').toLocaleLowerCase().replace(/[.!\s]+$/g,'');
+ return /^(?:no|n|no thanks|don't search|do not search|not that|neither)$/.test(value);
 }
 function overlapsPrivateText(value:string,privateText:string):boolean{
  const candidate=placeNormalized(value).match(/[\p{L}\p{N}]+/gu)||[];
@@ -69,7 +84,7 @@ function validatedAddressClaims(value:unknown,sources:VenueClaimContext[]):Expli
  return claims;
 }
 const venueSelectionSchema={type:'object',additionalProperties:false,properties:{status:{type:'string',enum:['found','candidates','needs_area','needs_branch','no_match']},name:{type:['string','null']},address:{type:['string','null']},url:{type:['string','null']},candidates:{type:'array',maxItems:3,items:{type:'object',additionalProperties:false,properties:{name:{type:'string'},address:{type:'string'},url:{type:'string'}},required:['name','address','url']}},question:{type:['string','null']},addressClaims:{type:'array',maxItems:24,items:{type:'object',additionalProperties:false,properties:{sourceIndex:{type:'integer',minimum:0},name:{type:'string'},address:{type:'string'}},required:['sourceIndex','name','address']}}},required:['status','name','address','url','candidates','question','addressClaims']};
-const statuses=new Set(['pending','needs_area','needs_branch','no_match','unavailable','resolved']);
+const statuses=new Set(['pending','needs_area','needs_branch','needs_public_lookup_confirmation','no_match','unavailable','resolved']);
 
 export function readLocationLookup(value:unknown):PendingLocationLookup|null{
  if(!value||typeof value!=='object')return null;
@@ -97,7 +112,7 @@ export function publicVenueSpan(humanText:string,previousQuery='',areaAnswer=fal
   const areaCore=areaText.replace(/\s+(?:branch|campus|office|area|city)$/i,'').trim();
   // Exact full-name membership broadens multiword area answers while keeping
   // the existing label, private-text, address, and credential gates in force.
-  const areaHasEvidence=hasOfflinePlaceName(areaText)||words(areaCore).length<=1||hasLocalPublicPlaceEvidence(areaCore)||hasOfflinePlaceName(areaCore)||hasPublicAreaShape(areaCore,!!labeledArea);
+  const areaHasEvidence=hasOfflinePlaceName(areaText)||hasOfflineNativePlaceName(areaText)||hasLocalPublicPlaceEvidence(areaText)||hasLocalPublicPlaceEvidence(areaCore)||hasOfflinePlaceName(areaCore)||hasOfflineNativePlaceName(areaCore)||hasPublicAreaShape(areaCore,!!labeledArea);
   span=areaText&&!rejectedReply&&!privateOrUnrelated&&areaHasEvidence&&!literalVenueAddress(areaText)&&redactCredentials(areaText)===areaText?areaText:'';
   if(!span)return null;
  }
@@ -106,7 +121,7 @@ export function publicVenueSpan(humanText:string,previousQuery='',areaAnswer=fal
  span=span.split(/\s+(?:with|for|about|regarding|concerning|because|whose|attendees?|participants?|description|notes?|tomorrow|today|tmr|tonight|next|on)\b|\s+(?:and|then)\s+(?:add|append|put|fill|set|update|confirm|book|schedule|discuss|invite|send|bring)\b|\s+at\s+(?=\d)|(?<!\b(?:st|dr|mt|rd|ave))\.\s+|[!?]\s+|,\s*(?=[^,.;!?]{1,70}\b(?:is|are|will|joins?|joining|coming|attending)\b)|[;\n]/i)[0]
   .replace(/^(?:(?:the|a|an)\s+)?(?:(?:location|address|venue)\s+(?:for|of)\s+)?/i,'')
   .replace(/\s+(?:location|address|again|please|online|on google)(?:[.!?]*)$/i,'').replace(/[,?.!]+$/,'').trim();
- if(span&&words(span).some(word=>word.length>2&&!['it','that','there','this','the','location','address','venue'].includes(word)))return span.length<=200?span:null;
+ if(span&&(words(span).some(word=>word.length>2&&!['it','that','there','this','the','location','address','venue'].includes(word))||isRecognizedPublicArea(span)))return span.length<=200?span:null;
  return previousQuery||null;
 }
 
@@ -120,14 +135,14 @@ export function publicVenueQuery(_value:unknown,humanText:string,privateTitle:st
  const queryWords=words(query);
  const delimitedPublicSpan=!!span&&/\b(?:with|for|about|regarding|concerning|whose|attendees?|participants?)\b/i.test(humanText);
  if(!areaAnswer&&!/\b(?:location|address|venue|place|campus|office|restaurant|branch|landmark|museum|school|theat(?:er|re)|gallery|hotel|park|hall|library|cafe|pub|studio|station|university)\b|\bat\s+/i.test(humanText)&&!delimitedPublicSpan&&!queryWords.every(word=>words(previousQuery).includes(word)||['official','address','location','venue'].includes(word)))return null;
- if(!queryWords.some(word=>word.length>2&&!['official','address','location','venue','find','google','online','search','the','for','and','it'].includes(word)))return null;
+ if(!queryWords.some(word=>word.length>2&&!['official','address','location','venue','find','google','online','search','the','for','and','it'].includes(word))&&!isRecognizedPublicArea(span))return null;
  return query;
 }
 
 export function publicBookingVenueQuery(humanText:string):string|null{
  const span=publicVenueSpan(humanText);
  if(!span||span.length>120||/[;:\n]/u.test(span)||literalVenueAddress(span)||/\b(?:my|our|your|home|house|apartment|flat|private|personal|project|usual|somewhere|unknown|tbd)\b/i.test(span))return null;
- if(!words(span).some(word=>word.length>2&&!['the','and','main','new','local','public'].includes(word)))return null;
+ if(!words(span).some(word=>word.length>2&&!['the','and','main','new','local','public'].includes(word))&&!isRecognizedPublicArea(span))return null;
  return publicVenueQuery(span,humanText,'');
 }
 
@@ -138,6 +153,7 @@ export function confirmsVenueCandidate(message:string){
 
 export function locationLookupRequested(message:string,pending:PendingLocationLookup|null,venueQuery:unknown){
  if(/\b(?:new|another|separate)\s+(?:event|meeting|booking|draft)\b/i.test(message)||/\b(?:cancel|what(?:'s| is) the status|did you|is it done|was it booked)\b/i.test(message))return false;
+ if(pending?.status==='needs_public_lookup_confirmation')return confirmsPublicLocationSearch(message)||declinesPublicLocationSearch(message);
  if(text(venueQuery))return true;
  if(pending?.candidate&&pending.mode==='confirm'&&confirmsVenueCandidate(message))return true;
  if(pending&&['unavailable','no_match'].includes(pending.status)&&/^(?:please\s+)?(?:retry|try again|yes)[.!\s]*$/i.test(message))return true;

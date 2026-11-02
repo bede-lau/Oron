@@ -5,7 +5,7 @@ import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
 import {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS,type TurnOutcome} from './turns';
 import {ownerActions} from './actions';
-import {actionHash} from './actions-store';
+import {ActionError,actionHash} from './actions-store';
 import {actionStatusReply} from './action-replies';
 import type {ActionPayload,ActionRecord} from './action-types';
 import {calendarColorLabel} from './calendar-colors';
@@ -286,9 +286,12 @@ async function processActionCallback(owner:string,token:string,query:Data,claimI
  await answerActionCallback(token,query.id,challenge.kind==='confirm'?'Running once…':'Checking status…');
  let updated:ActionRecord;
  try{updated=challenge.kind==='confirm'?await ownerActions().confirmAndExecute(owner,action.id,challenge.revision):await ownerActions().reconcile(owner,action.id);}
- catch{
+ catch(error){
   try{updated=await ownerActions().get(owner,action.id);}catch{await sendActionText(token,chatId,'I couldn’t confirm the result. Check the action in Oron.');return 'sending' as const;}
-  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){await sendActionText(token,chatId,'That review changed. Send /review for a fresh one.');return 'sending' as const;}
+  if(!['executing','unknown','succeeded','failed','cancelled'].includes(updated.status)){
+   // The store's own 409 reason (source context, connection, inspection) is the useful answer; keep it, with the way forward.
+   await sendActionText(token,chatId,error instanceof ActionError?`${error.message} Send /review for a fresh one.`:'That review changed. Send /review for a fresh one.');return 'sending' as const;
+  }
  }
  await sendActionOutcome(owner,updated,chatId,userId,token);
  return 'sending' as const;
@@ -346,7 +349,15 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
-   if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
+   const goalReplyId=Number(message.reply_to_message?.message_id);
+   const goalReply=!voiceDerived&&Number.isSafeInteger(goalReplyId)&&/^(?:done|finished|completed|later|defer|not yet|skip|skip this|pause|stop)[.!\s]*$/i.test(message.text.trim())&&await keyGet(`goal-checkin:${owner}:${goalReplyId}`);
+   if(goalReply){
+    if(!await beginDelivery('goal check-in response'))return;deliveryStarted=true;
+    const {answerGoalCheckin}=await import('./accountability');
+    const answer=await answerGoalCheckin(owner,goalReplyId,String(message.chat.id),String(message.from.id),message.text.trim());
+    await call(token,'sendMessage',{chat_id:message.chat.id,text:answer||'That check-in is no longer available'});
+   }
+   else if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
    else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}
    else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its

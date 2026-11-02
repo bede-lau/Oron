@@ -1268,3 +1268,21 @@ test('an operational failure on the second evidence-anchor read is uncertainty, 
   assert.equal(next.status, 200, 'the next read succeeds');
   assert.equal((await next.json() as Data).id, draft.id);
 });
+
+test('encoded public-watch IDs work in the watch control routes', async t => {
+  const { insert, sqlite } = fixture(t);
+  sqlite.prepare('INSERT INTO keys VALUES(?,?,?)').run('owner', 'owner', 1);
+  (globalThis as Data).__oronTurnTestUser = { userId: 'owner' };
+  t.after(() => { delete (globalThis as Data).__oronTurnTestUser; });
+  const sourceId = 'public-source:fixture', watchId = 'public-watch:fixture';
+  insert(sourceId, 'source', { provider:'public-page', status:'ready', accessStatus:'available', content:'Snapshot' });
+  insert(watchId, 'watch', { title:'Fixture', kind:'watch', status:'active', sourceId, dueAt:Date.now()+60_000 });
+  const path=`https://oron.test/api/followups/${encodeURIComponent(watchId)}`;
+  const post=(suffix:string, body:Data={})=>POST(new Request(`${path}/${suffix}`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) }));
+  assert.equal((await post('stop')).status,200);
+  assert.equal((await post('resume')).status,200);
+  assert.equal((await post('snooze',{until:Date.now()+120_000})).status,200);
+  assert.equal((await ROUTE_DELETE(new Request(path,{method:'DELETE'}))).status,200);
+  assert.equal(sqlite.prepare('SELECT id FROM records WHERE id=?').get(watchId),undefined);
+  assert.equal(sqlite.prepare('SELECT id FROM records WHERE id=?').get(sourceId),undefined);
+});

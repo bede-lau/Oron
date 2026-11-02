@@ -253,15 +253,23 @@ async function calendar(action: CalendarAction, token: string, executionId: stri
   const calendarId = encodeURIComponent(action.calendarId);
   const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events`);
   const allDay=action.allDay===true;
-  const inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title, description: action.description || undefined, location: action.location || undefined, colorId: action.colorId || undefined, start: allDay?{date:action.start}:{ dateTime: action.start, timeZone: action.timeZone }, end: allDay?{date:action.end}:{ dateTime: action.end, timeZone: action.timeZone } }) }, true);
+  let inserted: Json, alreadyPresent = false;
+  try {
+    inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title, description: action.description || undefined, location: action.location || undefined, colorId: action.colorId || undefined, start: allDay?{date:action.start}:{ dateTime: action.start, timeZone: action.timeZone }, end: allDay?{date:action.end}:{ dateTime: action.end, timeZone: action.timeZone } }) }, true);
+  } catch (error) {
+    // Google does not guarantee duplicate-id detection at creation; when it does report one, verify the
+    // existing event exactly instead of claiming a creation. The owner-scoped reservation remains the race guard.
+    if (!(error instanceof ActionProviderError) || error.status !== 409) throw error;
+    inserted = { id }; alreadyPresent = true;
+  }
   const eventId = typeof inserted.id === "string" ? inserted.id : id;
   if (eventId !== id || !/^[a-v0-9]{5,1024}$/.test(eventId)) throw new ActionProviderError(502, "unknown", "Calendar returned an event identifier that could not be verified.");
   const get = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`);
   const event = await uncertainReadback(request("calendar", get, token), "Calendar may have created the event, but its details could not be confirmed.");
   const eventStart=object(event.start),eventEnd=object(event.end);
   const timeMatches=allDay?eventStart.date===action.start&&eventEnd.date===action.end:Date.parse(String(eventStart.dateTime))===Date.parse(action.start)&&eventStart.timeZone===action.timeZone&&Date.parse(String(eventEnd.dateTime))===Date.parse(action.end)&&eventEnd.timeZone===action.timeZone;
-  if (event.id !== id || event.summary !== action.title || !timeMatches || String(event.description ?? "") !== action.description || String(event.location ?? "") !== action.location || !calendarColorMatches(event, action)) throw new ActionProviderError(502, "unknown", "Calendar created an event, but its details could not be verified.");
-  return receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event created and verified.");
+  if (event.id !== id || event.summary !== action.title || !timeMatches || String(event.description ?? "") !== action.description || String(event.location ?? "") !== action.location || !calendarColorMatches(event, action)) throw new ActionProviderError(alreadyPresent ? 409 : 502, alreadyPresent ? "failed" : "unknown", alreadyPresent ? "An event with this identity already exists with different details. Nothing was added." : "Calendar created an event, but its details could not be verified.");
+  return receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), alreadyPresent ? "Calendar event already present and verified; nothing new was created." : "Calendar event created and verified.");
 }
 
 function calendarEventSnapshot(event: Json): { start: string; end: string; location: string; etag: string; updated: string } | null {

@@ -528,3 +528,104 @@ test('R14 payload invalidated: source revoke + memory forget after the draft loa
  assert.equal(f.count('memory-proposal'),proposals);
  assert.equal(f.modelCalls(),0);assert.equal(f.inserted.length,0);
 });
+
+const LIVE_V170_TEXT='Book a calendar event on 3 November 2026 from 22:15 to 22:20 Europe/London called "Oron Calendar preflight verification 20261102", no guests, no location, no notes';
+const LIVE_V170_PAYLOAD={kind:'calendar',calendarId:'primary',title:'Oron Calendar preflight verification 20261102',start:'2026-11-03T22:15:00.000Z',end:'2026-11-03T22:20:00.000Z',timeZone:'Europe/London',description:'',location:''};
+const calendarCollection=(title:string,revision:number)=>({provider:'calendar',title,status:'ready',accessStatus:'available',revision,syncedAt:NOW-120_000,selection:{calendarId:'primary'}});
+const resync=(f:ReturnType<typeof fixture>,id:string,revision:number)=>f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',?,'$.syncedAt',?),updated_at=? WHERE id=? AND kind='source'").run(revision,NOW+30_000,NOW+30_000,id);
+
+test('live v170 regression: a background re-sync of the saved Calendar collections between the Telegram draft card and the Approve tap does not invalidate an explicit booking',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});
+ f.insert('bdea4557','source',calendarCollection('v149 production smoke Calendar read',1160));
+ f.insert('9a02dfa1','source',calendarCollection('Calendar events',1725));
+ const {handleUpdate}=await import('../lib/oron/telegram.ts');
+ const message=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+ await handleUpdate(message(1,LIVE_V170_TEXT));
+ assert.equal(f.modelCalls(),0);assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,0);
+ const [draft]=await ownerActions().list('owner');
+ assert.equal(draft.status,'draft');assert.deepEqual(draft.payload,LIVE_V170_PAYLOAD);
+ assert.deepEqual(draft.sourceRevisions,[{id:'bdea4557',revision:1160,fence:'access'},{id:'9a02dfa1',revision:1725,fence:'access'}],'collections are an access dependency, not a snapshot');
+ const review=f.telegram.sent.find(item=>item.text.startsWith('Here’s the calendar draft:'));assert.ok(review);
+ assert.deepEqual(f.telegram.buttons.map(button=>button.label),['Approve & run']);
+ // Periodic collection syncs land between the card and the tap (live: 1160->1163, 1725->1728).
+ resync(f,'bdea4557',1163);resync(f,'9a02dfa1',1728);
+ await handleUpdate({update_id:2,callback_query:{id:'cb-2',data:f.telegram.buttons[0].callback_data,from:{id:9001,is_bot:false},message:{message_id:review!.message_id,chat:{id:7001,type:'private'}}}});
+ assert.equal(f.telegram.answers.at(-1),'Running once…');
+ assert.equal(f.telegram.sent.at(-1)!.text,'Booked',f.telegram.sent.map(item=>item.text).join(' | '));
+ assert.equal(f.inserted.length,1);
+ assert.deepEqual((f.inserted[0] as Data).start,{dateTime:'2026-11-03T22:15:00.000Z',timeZone:'Europe/London'});
+ assert.deepEqual((f.inserted[0] as Data).end,{dateTime:'2026-11-03T22:20:00.000Z',timeZone:'Europe/London'});
+ assert.equal((f.inserted[0] as Data).summary,'Oron Calendar preflight verification 20261102');
+ const [done]=await ownerActions().list('owner');
+ assert.equal(done.status,'succeeded');assert.equal(done.receipt?.verified,true);
+ // A revoked collection is still an access failure for later writes on another draft of the same shape.
+});
+
+test('a pre-fix snapshot-fenced draft that went stale is superseded by a fresh identical booking, while revocation still blocks approval with the store’s own reason in Telegram',async t=>{
+ const f=fixture(t);await f.connect({telegram:true});
+ f.insert('bdea4557','source',calendarCollection('v149 production smoke Calendar read',1160));
+ f.insert('c-old','conversation',{title:'Old',messageCount:0});f.insert('c-new','conversation',{title:'New',messageCount:0});
+ const actions=ownerActions();
+ const stale=await actions.create('owner',LIVE_V170_PAYLOAD,{conversationId:'c-old',sourceRevisions:[{id:'bdea4557',revision:1160}],memoryRevisions:[],wikiRevisions:[]});
+ resync(f,'bdea4557',1163);
+ await assert.rejects(actions.inspect('owner',stale.id,stale.revision),/source context changed/,'the old snapshot fence still fails closed');
+ const fresh=await actions.create('owner',LIVE_V170_PAYLOAD,{conversationId:'c-new',sourceRevisions:[{id:'bdea4557',revision:1163,fence:'access'}],memoryRevisions:[],wikiRevisions:[]});
+ const superseded=await actions.get('owner',stale.id);
+ assert.equal(superseded.status,'cancelled');assert.match(String(superseded.error),/^Superseded:/);
+ assert.equal(fresh.status,'draft');assert.equal(f.actionCount(),2);
+ const inspected=await actions.inspect('owner',fresh.id,fresh.revision);
+ resync(f,'bdea4557',1164);
+ const approved=await actions.approve('owner',inspected.id,inspected.revision);
+ assert.equal(approved.status,'approved','a re-sync after inspection does not invalidate the access-fenced draft');
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked','$.status','revoked') WHERE id='bdea4557'").run();
+ await assert.rejects(actions.execute('owner',fresh.id,approved.revision),/source context changed/,'a revoked collection still fails closed');
+ assert.equal(f.inserted.length,0);
+ // The Telegram tap on this approved draft, once its collection is revoked, reports the store's reason, not the generic text.
+ // /review re-presents the SAME saved draft with a fresh exact challenge while the collection is healthy; the tap then fails closed.
+ const {handleUpdate}=await import('../lib/oron/telegram.ts');
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','available','$.status','ready') WHERE id='bdea4557'").run();
+ await handleUpdate({update_id:1,message:{message_id:1,text:`/review ${fresh.id}`,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+ const review=f.telegram.sent.find(item=>item.text.startsWith('Here’s the calendar draft:'));
+ assert.ok(review,'the approved draft is re-presented for review in Telegram: '+f.telegram.sent.map(item=>item.text).join(' | '));
+ const button=f.telegram.buttons.find(item=>item.message_id===review.message_id&&item.label==='Approve & run');
+ assert.ok(button,'the review card carries the Approve & run button');
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked','$.status','revoked') WHERE id='bdea4557'").run();
+ await handleUpdate({update_id:2,callback_query:{id:'cb-2',data:button.callback_data,from:{id:9001,is_bot:false},message:{message_id:review.message_id,chat:{id:7001,type:'private'}}}});
+ assert.match(f.telegram.sent.at(-1)!.text,/source context changed.*Send \/review for a fresh one\./,'the tap reports the store’s reason, not the generic text');
+ assert.equal(f.inserted.length,0);
+ assert.equal((await actions.get('owner',fresh.id)).status,'approved','the draft stays unattempted');
+});
+
+test('the access fence is honoured only for Calendar collections: a forged access marker on a Gmail ref still fails on revision drift, and revoked or expired collections still block approval',async t=>{
+ const f=fixture(t);await f.connect();
+ f.insert('c','conversation',{title:'C',messageCount:0});
+ f.insert('mail','source',{provider:'gmail',title:'Selected Gmail messages',status:'ready',accessStatus:'available',revision:5,syncedAt:NOW-120_000});
+ f.insert('cal','source',calendarCollection('Calendar events',40));
+ const actions=ownerActions();
+ const context=(sourceRevisions:{id:string;revision:number;fence?:'access'}[],extra:Data={})=>({conversationId:'c',sourceRevisions,memoryRevisions:[],wikiRevisions:[],...extra}) as Parameters<typeof actions.create>[2];
+ // provenanceGuard: Gmail evidence stays an exact snapshot even when the stored ref claims fence:'access'.
+ const forged=await actions.create('owner',LIVE_V170_PAYLOAD,context([{id:'mail',revision:5,fence:'access'}]));
+ resync(f,'mail',6);
+ await assert.rejects(actions.inspect('owner',forged.id,forged.revision),/source context changed/);
+ // sourceContextGuard: the same forged marker inside a referenced task-capture context is ignored too.
+ f.insert('cap-mail','task-capture',{conversationId:'c',sourceIds:[],sourceRevisions:[{id:'mail',revision:6,fence:'access'}],memoryIds:[],wikiIds:[]});
+ const viaCapture=await actions.create('owner',{...LIVE_V170_PAYLOAD,title:'Capture-fenced Gmail'},context([],{taskCaptureId:'cap-mail'}));
+ resync(f,'mail',7);
+ await assert.rejects(actions.inspect('owner',viaCapture.id,viaCapture.revision),/source context changed/);
+ // A Calendar collection ref inside a task-capture context with the access fence survives a re-sync.
+ f.insert('cap-cal','task-capture',{conversationId:'c',sourceIds:[],sourceRevisions:[{id:'cal',revision:40,fence:'access'}],memoryIds:[],wikiIds:[]});
+ const calendarFenced=await actions.create('owner',{...LIVE_V170_PAYLOAD,title:'Capture-fenced Calendar'},context([{id:'cal',revision:40,fence:'access'}],{taskCaptureId:'cap-cal'}));
+ resync(f,'cal',41);
+ const inspected=await actions.inspect('owner',calendarFenced.id,calendarFenced.revision);
+ assert.equal(inspected.status,'draft');
+ // Revoked: blocks approval despite the access fence.
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked','$.status','revoked') WHERE id='cal'").run();
+ await assert.rejects(actions.approve('owner',inspected.id,inspected.revision),/source context changed/,'a revoked collection blocks approval');
+ // Expired: blocks approval despite the access fence.
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','available','$.status','ready','$.expiresAt',?) WHERE id='cal'").run(NOW-1);
+ await assert.rejects(actions.approve('owner',inspected.id,inspected.revision),/source context changed/,'an expired collection blocks approval');
+ // Healthy again: approval proceeds on the unchanged draft.
+ f.sqlite.prepare("UPDATE records SET data=json_remove(data,'$.expiresAt') WHERE id='cal'").run();
+ const approved=await actions.approve('owner',inspected.id,inspected.revision);
+ assert.equal(approved.status,'approved');assert.equal(f.inserted.length,0);
+});

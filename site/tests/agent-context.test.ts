@@ -295,3 +295,163 @@ test('ordinary model replies keep earlier segments and trim the rendered follow-
  assert.equal(result.reply.followUp,'What should we do next');
  assert.equal(renderAssistantReply(result.reply).text,'The answer is ready.\n\nDetails\n• First point.\n• Last point.\n\nWhat should we do next');
 });
+
+test('public-page watch is proposed in chat, confirmed once, and refreshes before delivery', async t => {
+ const {insert,sqlite}=fixture(t);
+ const {executeTurn}=await import('../lib/oron/turns.ts');
+ const {checkDueWatches}=await import('../lib/oron/followups.ts');
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({telegramChatId:'fixture-chat'}));
+ environment.TELEGRAM_BOT_TOKEN='12345:abcdefghijklmnopqrstuvwxyz';t.after(()=>{delete environment.TELEGRAM_BOT_TOKEN;});
+ let version='Original';let pageReads=0;const messages:string[]=[];
+ globalThis.fetch=(async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname==='www.gov.uk'){
+   assert.equal(init?.redirect,'manual');
+   if(url.pathname==='/robots.txt')return new Response('User-agent: *\nAllow: /',{headers:{'content-type':'text/plain'}});
+   pageReads++;return new Response(`<h1>${version}</h1>`,{headers:{'content-type':'text/html'}});
+  }
+  if(url.hostname==='api.telegram.org'){
+   messages.push(String(JSON.parse(String(init?.body)).text));return Response.json({ok:true,result:{message_id:1}});
+  }
+  throw new Error(`Unexpected outbound request: ${url.hostname}`);
+ }) as typeof fetch;
+ const run=async(key:string,message:string)=>executeTurn({owner:'owner',conversationId:'current',key,requestHash:key,channel:'web'},turn=>ask('owner',message,false,undefined,'current',{turn,deferMemoryJob:true}));
+ const proposed=await run('watch-propose','Watch https://www.gov.uk/example daily');
+ assert.equal(proposed.kind,'completed');assert.equal(pageReads,0,'proposal alone does not fetch or create a watch');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,0);
+ const confirmed=await run('watch-confirm','confirm watch');
+ assert.equal(confirmed.kind,'completed');assert.equal(pageReads,1);
+ const row=sqlite.prepare("SELECT id,data FROM records WHERE kind='watch'").get();assert.ok(row);
+ const watch=JSON.parse(String(row.data));assert.equal(watch.intervalMinutes,1440);assert.equal(watch.sourceUrl,'https://www.gov.uk/example');
+ const repeated=await run('watch-confirm-repeat','confirm watch');assert.equal(repeated.kind,'completed');assert.equal(pageReads,1);assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,1);
+ version='Updated';const now=Date.now();sqlite.prepare("UPDATE records SET data=json_set(data,'$.dueAt',?) WHERE id=?").run(now-1,row.id);
+ assert.equal(await checkDueWatches('owner',now,'UTC',{start:'00:00',end:'00:00'}),1, JSON.stringify({pageReads,messages,watch:sqlite.prepare("SELECT data FROM records WHERE id=?").get(row.id)}));
+ assert.equal(pageReads,2);assert.match(messages[0],/https:\/\/www\.gov\.uk\/example/);assert.match(messages[0],/Updated page excerpt: Updated/);
+ assert.equal(await checkDueWatches('owner',now+1,'UTC',{start:'00:00',end:'00:00'}),0);
+});
+
+test('watch proposals reject unsupported requests and confirmation cannot cross conversations', async t => {
+ const {insert,sqlite}=fixture(t);const {executeTurn}=await import('../lib/oron/turns.ts');
+ insert('one','conversation',{title:'New chat',preview:'',messageCount:0});insert('two','conversation',{title:'New chat',preview:'',messageCount:0});
+ globalThis.fetch=(async()=>{throw new Error('Unexpected network request');}) as typeof fetch;
+ const run=async(conversationId:string,key:string,message:string)=>executeTurn({owner:'owner',conversationId,key,requestHash:key,channel:'web'},turn=>ask('owner',message,false,undefined,conversationId,{turn,deferMemoryJob:true}));
+ const unsupported=await run('one','watch-price','Watch https://www.gov.uk/example if the price is under £50');
+ assert.equal(unsupported.kind,'completed');if(unsupported.kind==='completed')assert.match(unsupported.result.reply.summary,/cannot reliably monitor a price/);
+ const proposed=await run('one','watch-propose-2','Monitor https://www.gov.uk/example every hour');assert.equal(proposed.kind,'completed');
+ const wrongConversation=await run('two','watch-confirm-wrong','confirm watch');
+ assert.equal(wrongConversation.kind,'completed');if(wrongConversation.kind==='completed')assert.match(wrongConversation.result.reply.summary,/no current watch proposal/i);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,0);
+});
+
+test('watch request parsing rejects ambiguous links and unsupported intervals', async () => {
+ const {parsePublicWatchRequest}=await import('../lib/oron/public-watch-store.ts');
+ assert.equal(parsePublicWatchRequest('Let me know when https://www.gov.uk/example changes every week')?.intervalMinutes,10080);
+ assert.equal(parsePublicWatchRequest('Do not watch https://www.gov.uk/example'),null);
+ assert.equal(parsePublicWatchRequest('Watch https://www.gov.uk/example if the price is under £50'),null);
+ assert.throws(()=>parsePublicWatchRequest('Watch https://www.gov.uk/a and https://www.gov.uk/b'),/one page/);
+ assert.throws(()=>parsePublicWatchRequest('Watch https://www.gov.uk/a every month'),/interval/);
+});
+
+test('a missing watch link can be supplied in the next chat turn and explicitly confirmed', async t => {
+ const {insert,sqlite}=fixture(t);const {executeTurn}=await import('../lib/oron/turns.ts');
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ let reads=0;globalThis.fetch=(async input=>{
+  const url=new URL(String(input));assert.equal(url.hostname,'www.gov.uk');
+  if(url.pathname==='/robots.txt')return new Response('User-agent: *\nAllow: /',{headers:{'content-type':'text/plain'}});
+  reads++;return new Response('A public page',{headers:{'content-type':'text/plain'}});
+ }) as typeof fetch;
+ const run=async(key:string,message:string)=>executeTurn({owner:'owner',conversationId:'current',key,requestHash:key,channel:'web'},turn=>ask('owner',message,false,undefined,'current',{turn,deferMemoryJob:true}));
+ const missing=await run('watch-missing','Can you watch this page daily?');assert.equal(missing.kind,'completed');if(missing.kind==='completed')assert.match(missing.result.reply.followUp||'',/page link/);
+ const preview=await run('watch-link','https://www.gov.uk/example');assert.equal(preview.kind,'completed');assert.equal(reads,0);
+ const confirmed=await run('watch-yes','yes');assert.equal(confirmed.kind,'completed');assert.equal(reads,1);
+ const row=sqlite.prepare("SELECT data FROM records WHERE kind='watch'").get();assert.ok(row);assert.equal(JSON.parse(String(row.data)).intervalMinutes,1440);
+});
+
+test('a temporary page outage preserves the watch proposal for a safe retry', async t => {
+ const {insert,sqlite}=fixture(t);const {executeTurn}=await import('../lib/oron/turns.ts');
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ let unavailable=true;let pageReads=0;
+ globalThis.fetch=(async input=>{
+  const url=new URL(String(input));assert.equal(url.hostname,'www.gov.uk');
+  if(unavailable)return new Response('Unavailable',{status:503});
+  if(url.pathname==='/robots.txt')return new Response('User-agent: *\nAllow: /',{headers:{'content-type':'text/plain'}});
+  pageReads++;return new Response('A public page',{headers:{'content-type':'text/plain'}});
+ }) as typeof fetch;
+ const run=async(key:string,message:string)=>executeTurn({owner:'owner',conversationId:'current',key,requestHash:key,channel:'web'},turn=>ask('owner',message,false,undefined,'current',{turn,deferMemoryJob:true}));
+ await run('retry-propose','Watch https://www.gov.uk/example every hour');
+ const failed=await run('retry-first','confirm watch');assert.equal(failed.kind,'completed');if(failed.kind==='completed')assert.match(failed.result.reply.followUp||'',/retry/);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,0);
+ unavailable=false;const retried=await run('retry-second','confirm watch');assert.equal(retried.kind,'completed');
+ assert.equal(pageReads,1);assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,1);
+});
+
+test('App Store watch alerts only when the GB price crosses below the confirmed threshold', async t => {
+ const {insert,sqlite}=fixture(t);const {executeTurn}=await import('../lib/oron/turns.ts');const {checkDueWatches}=await import('../lib/oron/followups.ts');
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({telegramChatId:'fixture-chat'}));
+ environment.TELEGRAM_BOT_TOKEN='12345:abcdefghijklmnopqrstuvwxyz';t.after(()=>{delete environment.TELEGRAM_BOT_TOKEN;});
+ let price=6.99;const messages:string[]=[];
+ globalThis.fetch=(async(input,init)=>{const url=new URL(String(input));
+  if(url.hostname==='itunes.apple.com')return Response.json({resultCount:1,results:[{trackId:123,trackName:'Study App',kind:'software',currency:'GBP',price}]});
+  if(url.hostname==='api.telegram.org'){messages.push(String(JSON.parse(String(init?.body)).text));return Response.json({ok:true,result:{message_id:messages.length}});}
+  throw new Error(`Unexpected outbound request: ${url.hostname}`);
+ }) as typeof fetch;
+ const run=async(key:string,message:string)=>executeTurn({owner:'owner',conversationId:'current',key,requestHash:key,channel:'web'},turn=>ask('owner',message,false,undefined,'current',{turn,deferMemoryJob:true}));
+ const proposed=await run('price-propose','Watch https://apps.apple.com/gb/app/id123 below £6 daily');assert.equal(proposed.kind,'completed');
+ const confirmed=await run('price-confirm','confirm watch');assert.equal(confirmed.kind,'completed');if(confirmed.kind==='completed')assert.match(confirmed.result.reply.summary,/£6\.99/);
+ const row=sqlite.prepare("SELECT id FROM records WHERE kind='watch'").get();assert.ok(row);
+ const check=async()=>{const at=Date.now();sqlite.prepare("UPDATE records SET data=json_set(data,'$.dueAt',?) WHERE id=?").run(at-1,row.id);return checkDueWatches('owner',at,'UTC',{start:'00:00',end:'00:00'});};
+ price=4.99;assert.equal(await check(),1);assert.match(messages[0],/£4\.99/);assert.match(messages[0],/below £6\.00/);
+ price=4.50;assert.equal(await check(),0,'a second price below the same threshold is not a new crossing');
+ price=6.99;assert.equal(await check(),0);price=4.99;assert.equal(await check(),1,'a later threshold crossing notifies again');assert.equal(messages.length,2);
+});
+
+test('GOV.UK news watch sends new literal matches once and ignores reordering', async t => {
+ const {insert,sqlite}=fixture(t);const {executeTurn}=await import('../lib/oron/turns.ts');const {checkDueWatches}=await import('../lib/oron/followups.ts');
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({telegramChatId:'fixture-chat'}));
+ environment.TELEGRAM_BOT_TOKEN='12345:abcdefghijklmnopqrstuvwxyz';t.after(()=>{delete environment.TELEGRAM_BOT_TOKEN;});
+ const entry=(path:string,title:string)=>`<entry><id>tag:www.gov.uk,2005:${path}</id><updated>2026-10-29T12:00:00Z</updated><link rel="alternate" href="https://www.gov.uk${path}"/><title>${title}</title><summary>Student finance guidance</summary></entry>`;
+ let xml=`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><id>tag:www.gov.uk,2005:/search/news-and-communications</id><title>GOV.UK news</title><updated>2026-10-29T12:00:00Z</updated>${entry('/government/news/old','Student finance old')}</feed>`;
+ const messages:string[]=[];globalThis.fetch=(async(input,init)=>{const url=new URL(String(input));
+  if(url.hostname==='www.gov.uk'&&url.pathname==='/robots.txt')return new Response('User-agent: *\nAllow: /',{headers:{'content-type':'text/plain'}});
+  if(url.hostname==='www.gov.uk')return new Response(xml,{headers:{'content-type':'application/atom+xml'}});
+  if(url.hostname==='api.telegram.org'){messages.push(String(JSON.parse(String(init?.body)).text));return Response.json({ok:true,result:{message_id:messages.length}});}
+  throw new Error(`Unexpected outbound request: ${url.hostname}`);
+ }) as typeof fetch;
+ const run=async(key:string,message:string)=>executeTurn({owner:'owner',conversationId:'current',key,requestHash:key,channel:'web'},turn=>ask('owner',message,false,undefined,'current',{turn,deferMemoryJob:true}));
+ assert.equal((await run('news-propose','Watch GOV.UK news about student finance daily')).kind,'completed');const confirmed=await run('news-confirm','confirm watch');assert.equal(confirmed.kind,'completed');
+ const row=sqlite.prepare("SELECT id FROM records WHERE kind='watch'").get();assert.ok(row, confirmed.kind==='completed'?confirmed.result.reply.summary:'confirmation failed');
+ const old=entry('/government/news/old','Student finance old'), fresh=entry('/government/news/new','Student finance new');
+ const check=async()=>{const at=Date.now();sqlite.prepare("UPDATE records SET data=json_set(data,'$.dueAt',?) WHERE id=?").run(at-1,row.id);return checkDueWatches('owner',at,'UTC',{start:'00:00',end:'00:00'});};
+ xml=`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><id>tag:www.gov.uk,2005:/search/news-and-communications</id><title>GOV.UK news</title><updated>2026-10-29T12:00:00Z</updated>${fresh}${old}</feed>`;assert.equal(await check(),1);assert.match(messages[0],/Student finance new/);assert.match(messages[0],/https:\/\/www\.gov\.uk\/government\/news\/new/);
+ xml=`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><id>tag:www.gov.uk,2005:/search/news-and-communications</id><title>GOV.UK news</title><updated>2026-10-29T12:00:00Z</updated>${old}${fresh}</feed>`;assert.equal(await check(),0);assert.equal(messages.length,1);
+});
+
+test('no-automatic-web mode cannot confirm a public watch or fetch its source', async t => {
+ const {insert,sqlite}=fixture(t);const {executeTurn}=await import('../lib/oron/turns.ts');
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ let publicReads=0;
+ globalThis.fetch=(async(input,init)=>{
+  const target=new URL(String(input));
+  if(target.hostname==='www.gov.uk'){publicReads++;throw new Error('Unexpected public read');}
+  assert.equal(target.hostname,'api.openai.com');const body=JSON.parse(String(init?.body));
+  if(isActionClassifier(body))return actionClassifierResponse();
+  return modelResponse(reply);
+ }) as typeof fetch;
+ const run=(key:string,message:string,allowAutoWeb:boolean)=>executeTurn({owner:'owner',conversationId:'current',key,requestHash:key,channel:'web'},turn=>ask('owner',message,false,undefined,'current',{turn,deferMemoryJob:true,allowAutoWeb}));
+ assert.equal((await run('private-watch-proposal','Watch https://www.gov.uk/example daily',true)).kind,'completed');
+ assert.equal((await run('private-watch-confirm','confirm watch',false)).kind,'completed');
+ assert.equal(publicReads,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,0);
+});
+
+test('explicit watch setup uses the deterministic confirmation path in model-first mode', async t => {
+ const {insert,sqlite}=fixture(t);const {executeTurn}=await import('../lib/oron/turns.ts');
+ insert('current','conversation',{title:'New chat',preview:'',messageCount:0});
+ const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ globalThis.fetch=(async()=>{throw new Error('Watch proposal must not call a provider or model');}) as typeof fetch;
+ const result=await executeTurn({owner:'owner',conversationId:'current',key:'model-first-watch',requestHash:'model-first-watch',channel:'web'},turn=>ask('owner','Watch https://www.gov.uk/example daily',false,undefined,'current',{turn,deferMemoryJob:true}));
+ assert.equal(result.kind,'completed');
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,0);
+ if(result.kind==='completed')assert.match(result.result.reply.followUp||'',/confirm watch/i);
+});

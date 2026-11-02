@@ -38,7 +38,7 @@ for(const city of ['Hong Kong','Kuala Lumpur'])test(`active branch clarification
  const venue={name:`Acme office ${city}`,address:`88 Harbour Road, ${city}`,url:`https://acme.example/${city.toLowerCase().replace(/ /g,'-')}`};
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs(`Acme office ${city}`),contextMode:'continue_event'});
  fixture.webResults.push(venueWebResult(venue));fixture.selections.push({status:'found',...venue,question:null});
- const found=await ask('owner',city,false,undefined,'venue-conversation');
+ const found=await ask('owner',`in ${city}`,false,undefined,'venue-conversation');
  assert.equal(found.completion.status,'needs_input');assert.deepEqual(found.actionIds,[action.id]);
  const web=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
  assert.equal(web.length,2,'the only new public search is the venue plus clarified city');
@@ -80,7 +80,7 @@ test('a city answer keeps an explicitly requested venue from the original synthe
  const venue={name:'British Consulate Hong Kong',address:'1 Supreme Court Road, Admiralty, Hong Kong',url:'https://consulate.example/hong-kong'};
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Hong Kong'),contextMode:'continue_event'});
  fixture.webResults.push(venueWebResult(venue));fixture.selections.push({status:'found',...venue,question:null});
- const answer=await ask('owner','Hong Kong',false,undefined,first.conversation.id);
+ const answer=await ask('owner','in Hong Kong',false,undefined,first.conversation.id);
  assert.equal(answer.completion.status,'needs_input');assert.deepEqual(answer.actionIds,[actionId]);
  const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
  assert.equal(searches.length,1,'the city clarification performs one public search');
@@ -199,7 +199,7 @@ test('a private phrase clipped from the original lookup stays blocked after one 
  fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Acme office Hong Kong'),contextMode:'continue_event'});
  fixture.webResults.push(venueWebResult(hongKong));
  fixture.selections.push({status:'needs_branch',name:null,address:null,url:null,question:'Which Acme office branch in Hong Kong?' });
- const narrowed=await ask('owner','Hong Kong',false,undefined,'venue-conversation');
+ const narrowed=await ask('owner','in Hong Kong',false,undefined,'venue-conversation');
  assert.equal(narrowed.completion.status,'needs_input');assert.deepEqual(narrowed.actionIds,[action.id]);
  const afterNarrowing=fixture.assistant()!.actionIntent.pendingLocationLookup;
  assert.equal(afterNarrowing.status,'needs_branch');assert.equal(afterNarrowing.actionId,action.id);assert.equal(afterNarrowing.revision,action.revision);
@@ -225,7 +225,7 @@ test('stale revision, unrelated action and multiple candidate choices fail close
   const manual=await ownerActions().edit('owner',action.id,action.revision,{...action.payload,location:'Owner-entered location'});
   const searches=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
   fixture.enqueue('reply_directly',{reply:'That draft changed, so I left it alone'});
-  await ask('owner','Hong Kong',false,undefined,'venue-conversation');
+  await ask('owner','in Hong Kong',false,undefined,'venue-conversation');
   assert.equal(fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length,searches);
   assert.deepEqual(await ownerActions().get('owner',action.id),manual);
  }
@@ -247,7 +247,7 @@ test('stale revision, unrelated action and multiple candidate choices fail close
   fixture.enqueue('prepare_calendar_booking',{...bookingArgs('Acme office Hong Kong'),contextMode:'continue_event'});
   fixture.webResults.push(venueCandidatesResult(options));
   fixture.selections.push({status:'candidates',name:null,address:null,url:null,candidates:options,question:null,addressClaims:options.map((venue,sourceIndex)=>({sourceIndex,name:venue.name,address:venue.address}))});
-  const answer=await ask('owner','Hong Kong',false,undefined,'venue-conversation');
+  const answer=await ask('owner','in Hong Kong',false,undefined,'venue-conversation');
   assert.equal(answer.completion.status,'needs_input');assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
   const state=fixture.assistant()!.actionIntent.pendingLocationLookup;
   assert.equal(state.candidates.length,2,'multiple locations must remain a choice');

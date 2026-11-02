@@ -133,7 +133,7 @@ test('P3-2 integration: marker-only url_citation provenance supplies bounded mod
  const result=await ask('owner',MESSAGE,false,undefined,'current');
  assert.equal(result.workflow?.status,'succeeded');
  const evidence=f.rows('workflow-child')[0].evidence as Data[];
- assert.deepEqual(evidence.map(e=>[e.url,e.binding,e.snippet]),[['https://example.org/fair','model_claim_context','Model claim context (not a fetched source quote): The Example Fair opens on 14 March 2031. 【1†source】'],['https://example.org/parking','limited_summary','Limited summary (not a fetched source quote; no usable citation span was supplied).']]);
+ assert.deepEqual(evidence.map(e=>[e.url,e.binding,e.snippet]),[['https://example.org/fair','model_claim_context','Model claim context (not a fetched source quote): The Example Fair opens on 14 March 2031.'],['https://example.org/parking','limited_summary','Limited summary (not a fetched source quote; no usable citation span was supplied).']]);
  assert.match(calls.synthInputs[0],/The Example Fair opens on 14 March 2031/,'bounded same-part claim context reaches synthesis');
 });
 test('P3-3 seeded-run integration: conservative recovery claims a new fence and a fresh child; a crashed child is never re-dispatched and a legacy run without requestText is refused',async t=>{

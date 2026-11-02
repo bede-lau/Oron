@@ -66,7 +66,7 @@ export function venueFixture(context:Context,provider?:typeof fetch,publicProvid
    const sources=JSON.parse(body.input).sources as {context:string;name?:string;address?:string}[];
    const addressClaims=sources.flatMap((source,sourceIndex)=>{
     if(source.name&&source.address)return [{sourceIndex,name:source.name,address:source.address}];
-    const match=source.context.match(/^(.+?): (.+?)\. Official visit page\./)||source.context.match(/^(.+?)\. Address: (.+?)\. \[source\]/);
+    const match=source.context.match(/^(.+?): (.+?)\. Official visit page\./)||source.context.match(/^(.+?)\. Address: (.+?)\. \[source\]/)||source.context.match(/^(.+?)\. Address: (.+?)\.$/);
     return match?[{sourceIndex,name:match[1],address:match[2]}]:[];
    });
    return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({addressClaims,...(selections.shift()||{status:'found',...candidate,question:null})})}]}]});

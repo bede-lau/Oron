@@ -13,7 +13,7 @@ import {deleteChatAttachments,fetchChatAttachment,queueChatAttachmentCleanup,sav
 import {MAX_CHAT_ATTACHMENT_TOTAL_BYTES} from '@/lib/oron/attachment-types';
 import {saveBot,linkBot,pollBot,registerWebhook,disconnectBot,webhookStatus,drainTelegram} from '@/lib/oron/telegram';
 import {getBriefStatus,setBriefPreferences,tickScheduled} from '@/lib/oron/scheduling';
-import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions} from '@/lib/oron/followups';
+import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions,resumeWatch} from '@/lib/oron/followups';
 import {ActionProviderError} from '@/lib/oron/action-providers';
 import {ownerActions,actionCapabilities,ActionError} from '@/lib/oron/actions';
 import {formsStore,FormError} from '@/lib/oron/forms';
@@ -23,8 +23,10 @@ import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
-import {serviceOwner,serviceTick,markSchedulerConnected} from '@/lib/oron/service';
+import {serviceOwner,serviceTick,serviceGoalTick,serviceWatchTick,markSchedulerConnected} from '@/lib/oron/service';
+import {runPublicWatchNow} from '@/lib/oron/followups';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
+import {createGoal,listGoals,changeGoal,deleteGoal,checkGoalNow} from '@/lib/oron/accountability';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {specialistProfilesData} from '@/lib/oron/specialists';
 import {failoverSettings,configuredProviders,providerCooldown,recentReceipts,probeFailover} from '@/lib/oron/generation-failover';
@@ -78,6 +80,8 @@ async function handle(request:Request){
    const owner=await serviceOwner();
    if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));
    if(path[1]==='tick')return json(await serviceTick(owner));
+   if(path[1]==='goals')return json(await serviceGoalTick(owner));
+   if(path[1]==='watches'&&!path[2])return json(await serviceWatchTick(owner));
    if(path[1]==='memory-learn'){const text=await request.text();let body:Record<string,unknown>={};if(text){try{body=JSON.parse(text);}catch{throw new HttpError(400,'The request could not be read.');}}if(body.limit!==undefined&&(typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');return json(await refreshAutoMemory(owner,{limit:body.limit as number|undefined}));}
    if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
    if(path[1]==='telegram-status')return json(await webhookStatus(owner));
@@ -332,6 +336,12 @@ async function handle(request:Request){
    if(method==='POST'&&path[1]==='events'&&path[2]&&path[3]==='dismiss'&&!path[4]){const event=await dismissDeadLetter(owner,decodeURIComponent(path[2]));if(!event)throw new HttpError(404,'That event is not an open dead letter.');return json(redactEvent(event));}
    throw new HttpError(404,'Not found.');
   }
+  if(path[0]==='goals'){
+   if(method==='GET'&&!path[1])return json({goals:await listGoals(owner),schedulerReceipt:await (await import('@/lib/oron/accountability')).goalTickReceipt(owner)});
+   if(method==='POST'&&!path[1])return json(await createGoal(owner,await jsonBody(request)),201);
+   if(method==='POST'&&path[1]&&!path[2]){let id:string;try{id=decodeURIComponent(path[1]);}catch{throw new HttpError(400,'Invalid goal ID.');}if(id.length>200)throw new HttpError(400,'Invalid goal ID.');const input=await jsonBody(request);return json(input.operation==='delete'?await deleteGoal(owner,id,input.version):input.operation==='check'?await checkGoalNow(owner,id,input.version,input.requestId):await changeGoal(owner,id,input));}
+   throw new HttpError(404,'Goal not found.');
+  }
   if(path[0]==='jobs'){
    if(method==='GET'&&!path[1])return json({jobs:await listJobs(owner),summary:await jobsSummary(owner)});
    if(method==='POST'&&!path[1])return json(await createJob(owner,{...await jsonBody(request),source:'web'}),201);
@@ -345,13 +355,16 @@ async function handle(request:Request){
    throw new HttpError(404,'Job not found.');
   }
   if(path[0]==='followups'){
+   let followupId='';try{followupId=path[1]?decodeURIComponent(path[1]):'';}catch{throw new HttpError(400,'Invalid follow-up ID.');}
    if(method==='GET')return json({followups:await listFollowups(owner)});
    if(method==='POST'&&!path[1])return json(await createFollowup(owner,await jsonBody(request)),201);
-   if(method==='DELETE'&&path[1]){if(!await deleteFollowup(owner,path[1]))throw new HttpError(404,'Follow-up not found.');return json({ok:true});}
-   if(method==='POST'&&path[1]&&!path[2]){const result=await updateFollowup(owner,path[1],await jsonBody(request));if(!result)throw new HttpError(404,'Follow-up not found.');return json(result);}
-   if(method==='POST'&&path[2]==='snooze')return json(await snoozeFollowup(owner,path[1],(await jsonBody(request)).until));
-   if(method==='POST'&&path[2]==='dismiss')return json(await dismissFollowup(owner,path[1]));
-   if(method==='POST'&&path[2]==='stop')return json(await stopFollowup(owner,path[1]));
+   if(method==='DELETE'&&path[1]){if(!await deleteFollowup(owner,followupId))throw new HttpError(404,'Follow-up not found.');return json({ok:true});}
+   if(method==='POST'&&path[1]&&!path[2]){const result=await updateFollowup(owner,followupId,await jsonBody(request));if(!result)throw new HttpError(404,'Follow-up not found.');return json(result);}
+   if(method==='POST'&&path[2]==='snooze')return json(await snoozeFollowup(owner,followupId,(await jsonBody(request)).until));
+   if(method==='POST'&&path[2]==='check'&&!path[3]){const body=await jsonBody(request);if(body.sendDigest!==undefined&&typeof body.sendDigest!=='boolean')throw new HttpError(400,'Choose whether to send the current matches digest.');return json(await runPublicWatchNow(owner,followupId,{sendDigest:body.sendDigest as boolean|undefined}));}
+   if(method==='POST'&&path[2]==='dismiss')return json(await dismissFollowup(owner,followupId));
+   if(method==='POST'&&path[2]==='stop')return json(await stopFollowup(owner,followupId));
+   if(method==='POST'&&path[2]==='resume'){const result=await resumeWatch(owner,followupId);if(!result)throw new HttpError(404,'Watch not found.');return json(result);}
   }
   if(path[0]==='learning'){
    if(path[1]==='memory-proposals'){

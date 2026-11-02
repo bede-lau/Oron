@@ -4,6 +4,8 @@ import {actionsStore,actionHash,ActionError,type ActionConnection} from './actio
 import {executeProviderAction,reconcileProviderAction,inspectNotionActionTarget,inspectGoogleTaskListTarget,ActionProviderError} from './action-providers';
 import type {ActionCapabilities,ActionPayload,AvailabilityCheck} from './action-types';
 import {readCalendarBusy} from './calendar-availability';
+import {recheckCalendarDuplicate} from './calendar-evidence';
+import type {EventIdentity} from './action-types';
 import {localDateTime} from './schedule-time';
 export {ActionError};
 const sendScope='https://www.googleapis.com/auth/gmail.send',calendarScope='https://www.googleapis.com/auth/calendar.events',tasksScope='https://www.googleapis.com/auth/tasks';
@@ -64,4 +66,8 @@ async function recheckAvailability(owner:string,payload:ActionPayload,check:Avai
  const local=localDateTime(start,payload.timeZone),until=localDateTime(end,payload.timeZone);
  return read.busy.some(item=>item.end>start&&item.start<end)?{status:'busy' as const,detail:`${local.weekday} ${local.date} ${local.time}–${until.time} (${payload.timeZone}) is no longer free on your calendar, so this event was not added. Ask for a new time to get a fresh draft.`}:{status:'free' as const};
 }
-export function ownerActions(){return actionsStore(db(),{connection,recheckAvailability,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c,options)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id,options)});}
+async function recheckDuplicate(owner:string,payload:ActionPayload,identity:EventIdentity){
+ if(payload.kind!=='calendar')return {status:'clear' as const};
+ return recheckCalendarDuplicate(owner,payload,identity);
+}
+export function ownerActions(){return actionsStore(db(),{connection,recheckAvailability,recheckDuplicate,execute:async(owner,payload,id,c)=>{let tokens;try{tokens=await credentials(owner,payload,c);}catch{throw new ActionProviderError(409,'failed','Connection verification failed before any external write.');}return executeProviderAction(payload,tokens,id);},reconcile:async(owner,payload,id,c,options)=>reconcileProviderAction(payload,await credentials(owner,payload,c),id,options)});}

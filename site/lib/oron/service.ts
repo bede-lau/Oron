@@ -4,6 +4,7 @@ import {syncAllSources} from './sources';
 import {drainTelegram,pollBot,webhookStatus} from './telegram';
 import {tickScheduled,getBriefStatus} from './scheduling';
 import {serviceAccessEnabled} from './service-capability';
+import {checkDuePublicWatches} from './followups';
 
 // Dispatch validates Site service access before this private Worker receives a request.
 // This endpoint never supplies connected-app consent or exposes provider credentials.
@@ -36,6 +37,36 @@ export async function serviceTick(owner:string){
  await keySet('last-service-tick:'+owner,new Date().toISOString());
  result.brief=await getBriefStatus(owner);
  return result;
+}
+/** Narrow F02 trigger for an explicitly scheduled accountability check-in. */
+export async function serviceGoalTick(owner:string,now=Date.now()){
+ if(!serviceAccessEnabled({siteOwnerPrivate:runtime().SITE_OWNER_PRIVATE,serviceTicksEnabled:runtime().SERVICE_TICKS_ENABLED}))throw new HttpError(403,'Private Site service access is not enabled.');
+ const key=`last-goal-tick:${owner}`,startedAt=Date.now();
+ await keySet(key,JSON.stringify({startedAt,completedAt:null,result:null,error:null}));
+ try{
+  const result=await (await import('./jobs')).tickAccountabilityJobs(owner,now);
+  const receipt={startedAt,completedAt:Date.now(),result,error:null};await keySet(key,JSON.stringify(receipt));return receipt;
+ }catch(error){
+  const receipt={startedAt,completedAt:Date.now(),result:null,error:error instanceof HttpError?error.message:'Goal check-ins need attention.'};
+  await keySet(key,JSON.stringify(receipt));return receipt;
+ }
+}
+/** The public-watch service route is deliberately isolated from the full owner tick. */
+export async function serviceWatchTick(owner:string,now=Date.now()){
+ if(!serviceAccessEnabled({siteOwnerPrivate:runtime().SITE_OWNER_PRIVATE,serviceTicksEnabled:runtime().SERVICE_TICKS_ENABLED}))throw new HttpError(403,'Private Site service access is not enabled.');
+ const key='last-public-watch-tick:'+owner;
+ const startedAt=Date.now();
+ await keySet(key,JSON.stringify({startedAt,completedAt:null,result:null,error:null}));
+ try{
+  const result=await checkDuePublicWatches(owner,now);
+  const receipt={startedAt,completedAt:Date.now(),result,error:null};
+  await keySet(key,JSON.stringify(receipt));
+  return receipt;
+ }catch(error){
+  const receipt={startedAt,completedAt:Date.now(),result:{checked:0,notified:0},error:error instanceof HttpError?error.message:'Public watch check failed.'};
+  await keySet(key,JSON.stringify(receipt));
+  return receipt;
+ }
 }
 export async function markSchedulerConnected(owner:string,automationId:string){
  const prefs=await settings(owner);await saveSettings(owner,{...prefs,schedulerConnected:true,schedulerAutomationId:automationId});
