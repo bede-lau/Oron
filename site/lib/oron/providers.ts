@@ -47,6 +47,9 @@ const DEFAULT_MAX_CONTENT_CHARS = 20_000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_ITEMS = 20;
 const GMAIL_DETAIL_CONCURRENCY = 3;
+const MAX_CALENDAR_PART_CHARS = 64_000;
+const MAX_CALENDAR_ATTACHMENT_BYTES = 256_000;
+const MAX_CALENDAR_ATTACHMENTS = 2;
 const MAX_NOTION_BLOCK_PAGES = 10;
 const NOTION_ID_RE = /^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DRIVE_ID_RE = /^[A-Za-z0-9_-]{5,200}$/;
@@ -811,13 +814,64 @@ export class GoogleClient extends ReadOnlyProvider {
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true));
   }
 
-  private async readGmailMessage(messageId: string, partial: boolean, requireExactId = false): Promise<SourceDocument> {
+  /**
+   * Bounded search that also captures text/calendar MIME parts and .ics attachments
+   * (metadata.calendarParts, metadata.attachmentsRead) for invitation evidence.
+   */
+  async listGmailWithCalendarParts(query: string, limit = MAX_ITEMS): Promise<SourceDocument[]> {
+    if (typeof query !== "string" || !query.trim() || query.length > 200 || /[\r\n\0]/.test(query)) {
+      throw new TypeError("Gmail query must be at most 200 characters.");
+    }
+    const maxResults = boundedCount(limit);
+    const listUrl = new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages");
+    listUrl.searchParams.set("q", query.trim());
+    listUrl.searchParams.set("maxResults", String(Math.min(maxResults, MAX_ITEMS)));
+    const { rows: refs, partial } = await this.listPages(listUrl, "messages", maxResults);
+    const messageIds = refs.map(ref => ref?.id).filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id));
+    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, false, true));
+  }
+
+  /** Inline text/calendar bodies plus at most two small .ics attachments, each bounded. */
+  private async collectCalendarParts(messageId: string, payload: unknown): Promise<{ parts: string[]; attachmentsRead: number }> {
+    const parts: string[] = [];
+    let attachmentsRead = 0;
+    const pending: { part: unknown; depth: number }[] = [{ part: payload, depth: 0 }];
+    let visited = 0;
+    const attachments: string[] = [];
+    while (pending.length && visited++ < 1000) {
+      const current = pending.pop()!;
+      if (current.depth > 32) continue;
+      const value = plainObject(current.part);
+      const body = plainObject(value.body);
+      const mime = typeof value.mimeType === "string" ? value.mimeType.toLowerCase() : "";
+      const filename = typeof value.filename === "string" ? value.filename.toLowerCase() : "";
+      const calendarLike = mime === "text/calendar" || mime === "application/ics" || filename.endsWith(".ics");
+      if (calendarLike && typeof body.data === "string") {
+        try { parts.push(decodeBase64Url(body.data).slice(0, MAX_CALENDAR_PART_CHARS)); } catch { /* Ignore malformed individual MIME parts. */ }
+      } else if (calendarLike && typeof body.attachmentId === "string" && /^[A-Za-z0-9_-]{1,512}$/.test(body.attachmentId) && (typeof body.size !== "number" || body.size <= MAX_CALENDAR_ATTACHMENT_BYTES)) {
+        attachments.push(body.attachmentId);
+      }
+      if (Array.isArray(value.parts)) {
+        for (let index = value.parts.length - 1; index >= 0; index--) pending.push({ part: value.parts[index], depth: current.depth + 1 });
+      }
+    }
+    for (const attachmentId of attachments.slice(0, MAX_CALENDAR_ATTACHMENTS)) {
+      const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
+      const attachment = await this.requestJson(url, this.accessToken);
+      if (typeof attachment.data !== "string" || attachment.data.length > MAX_CALENDAR_ATTACHMENT_BYTES * 2) continue;
+      try { parts.push(decodeBase64Url(attachment.data).slice(0, MAX_CALENDAR_PART_CHARS)); attachmentsRead++; } catch { /* Ignore malformed attachments. */ }
+    }
+    return { parts, attachmentsRead };
+  }
+
+  private async readGmailMessage(messageId: string, partial: boolean, requireExactId = false, withCalendarParts = false): Promise<SourceDocument> {
     const detailUrl = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}`);
     detailUrl.searchParams.set("format", "full");
     const message = await this.requestJson(detailUrl, this.accessToken);
     if (requireExactId && message.id !== messageId) {
       throw new ProviderApiError("Google", "Gmail returned a different message than the requested ID.", 502);
     }
+    const calendar = withCalendarParts ? await this.collectCalendarParts(messageId, message.payload) : null;
     const headers = Array.isArray(message.payload?.headers) ? message.payload.headers : [];
     const header = (name: string): string => {
       const found = headers.find((item: Data) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
@@ -861,6 +915,7 @@ export class GoogleClient extends ReadOnlyProvider {
         labels: Array.isArray(message.labelIds) ? message.labelIds : [],
         snippet,
         retrievedAt: new Date().toISOString(),
+        ...(calendar ? { calendarParts: calendar.parts, attachmentsRead: calendar.attachmentsRead } : {}),
       },
     };
   }

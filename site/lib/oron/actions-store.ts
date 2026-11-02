@@ -1,4 +1,4 @@
-import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions,AvailabilityCheck} from './action-types';
+import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions,AvailabilityCheck,EventIdentity,EvidenceRef} from './action-types';
 import {forgottenContextGuard} from './private-context-guard.ts';
 import {sourceContextGuard} from './source-context-guard.ts';
 import type {GoogleConnectionGuard} from './conversations';
@@ -24,8 +24,12 @@ function evidenceGuard(owner:string,snapshots?:EvidenceSnapshot[]){
 }
 export class ActionError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 export type ActionConnection={fingerprint:string;accountId?:string;guards:{path:string;value:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'}};
-export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;recheckAvailability?:(owner:string,payload:ActionPayload,check:AvailabilityCheck)=>Promise<AvailabilityRecheck>;now?:()=>number};
+export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;recheckAvailability?:(owner:string,payload:ActionPayload,check:AvailabilityCheck)=>Promise<AvailabilityRecheck>;now?:()=>number;recheckDuplicate?:(owner:string,payload:ActionPayload,identity:EventIdentity)=>Promise<DuplicateRecheck>};
 export type AvailabilityRecheck={status:'free'}|{status:'busy';detail:string}|{status:'unavailable';detail:string};
+export type DuplicateRecheck={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'unavailable';detail:string};
+export const DUPLICATE_IDENTITY_MESSAGE='An open draft or booked copy of this event already exists. Review that one instead of creating another.';
+const ACTIVE_STATUSES="('draft','approved','executing','succeeded')";
+export const reservationRecordId=(owner:string,identityKey:string)=>`calendar-reservation:${owner}:${identityKey}`;
 type Row={id:string;data:string;created_at:number;updated_at:number};
 const text=(v:unknown,name:string,max:number,empty=false)=>{if(typeof v!=='string'||v.length>max||!empty&&!v.trim()||v.includes('\0'))throw new ActionError(400,`Provide ${name} under ${max} characters.`);return v.trim();};
 function only(input:Record<string,unknown>,keys:string[]){if(Object.keys(input).some(k=>!keys.includes(k)))throw new ActionError(400,'Unsupported action fields. Review the exact supported fields.');}
@@ -157,9 +161,13 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
  }
  function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
  async function create(owner:string,payload:unknown,context:(Pick<ActionRecord,'conversationId'|'sourceRevisions'|'memoryRevisions'|'wikiRevisions'>&{idempotencyKey?:string;lookupConnectionGuard?:GoogleConnectionGuard;turn?:TurnFence|null;contextMessageRefs?:ContextMessageRef[];autoMemoryGuards?:{memoryId:string;kind:string;id:string;raw:string}[];availabilityCheck?:AvailabilityCheck;
+  /** Owner-scoped canonical event identity: at most one active draft/booking per identity (checked in the same insert). */
+  eventIdentity?:EventIdentity;evidenceRefs?:EvidenceRef[];
   /** A caller-owned atomic guard (e.g. a live workflow-run fence), checked in the same insert. */
   extraGuard?:{sql:string;bindings:(string|number)[]}})={}){
-  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,availabilityCheck,extraGuard,...recordContext}=context;
+  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,availabilityCheck,eventIdentity,evidenceRefs,extraGuard:callerGuard,...recordContext}=context;
+  const identityGuard=eventIdentity?{sql:` AND NOT EXISTS (SELECT 1 FROM records sibling WHERE sibling.owner=? AND sibling.kind='action' AND json_extract(sibling.data,'$.eventIdentity.key')=? AND json_extract(sibling.data,'$.status') IN ${ACTIVE_STATUSES})`,bindings:[owner,eventIdentity.key] as (string|number)[]}:null;
+  const extraGuard=identityGuard||callerGuard?{sql:`${callerGuard?.sql??''}${identityGuard?.sql??''}`,bindings:[...(callerGuard?.bindings??[]),...(identityGuard?.bindings??[])]}:undefined;
   // Learned-memory evidence read for this draft must be byte-identical at insert time
   // (checked only, never persisted: the raw snapshots stay out of action data).
   // Snapshots taken at model preparation (catch changes during preparation) AND the current
@@ -174,7 +182,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const lineage=contextMessagesGuard(owner,contextMessageRefs);
   const key=idempotencyKey===undefined?undefined:text(idempotencyKey,'an action idempotency key',200);
   if(key!==undefined&&!recordContext.conversationId)throw new ActionError(400,'A conversation ID is required for keyed action creation.');
-  const normalized=normalizeAction(payload),data={payload:normalized,keyedCreate:key!==undefined,initialPayloadHash:await actionHash(normalized),...(lookupConnectionGuard?{lookupIdentity:{field:lookupConnectionGuard.field,hash:await actionHash(lookupConnectionGuard.value)}}:{}),status:'draft',revision:1,...recordContext,...(availabilityCheck?{availabilityCheck}:{}),...(contextMessageRefs?.length?{contextMessageRefs:contextMessageRefs.map(ref=>({id:ref.id,conversationId:ref.conversationId}))}:{}),...(chain.refs.length?{memoryEvidenceRefs:chain.refs}:{}),sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
+  const normalized=normalizeAction(payload),data={payload:normalized,keyedCreate:key!==undefined,initialPayloadHash:await actionHash(normalized),...(lookupConnectionGuard?{lookupIdentity:{field:lookupConnectionGuard.field,hash:await actionHash(lookupConnectionGuard.value)}}:{}),status:'draft',revision:1,...recordContext,...(availabilityCheck?{availabilityCheck}:{}),...(eventIdentity?{eventIdentity}:{}),...(evidenceRefs?.length?{evidenceRefs}:{}),...(contextMessageRefs?.length?{contextMessageRefs:contextMessageRefs.map(ref=>({id:ref.id,conversationId:ref.conversationId}))}:{}),...(chain.refs.length?{memoryEvidenceRefs:chain.refs}:{}),sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
   const refs=[...(data.sourceIds||[]).map(id=>({kind:'source',id})),...(data.memoryIds||[]).map(id=>({kind:'memory',id})),...(data.wikiIds||[]).map(id=>({kind:'wiki-page',id})),...(typeof data.conversationId==='string'?[{kind:'conversation',id:data.conversationId}]:[])];
   const forgetGuard=forgottenContextGuard(owner,refs),sourceGuard=sourceContextGuard(owner,refs,t);
   const connectionSql=lookupConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
@@ -182,6 +190,10 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const insertSql=`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}${connectionSql}${fence.sql}${lineage.sql}${evidence.sql}${extraGuard?.sql??''}${key===undefined?'':' ON CONFLICT(id) DO NOTHING'}`;
   const created=await database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings,...connectionBindings,...fence.bindings,...lineage.bindings,...evidence.bindings,...(extraGuard?.bindings??[])).run();
   if(created.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
+  if(eventIdentity){
+   const sibling=await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.eventIdentity.key')=? AND json_extract(data,'$.status') IN ${ACTIVE_STATUSES} LIMIT 1`).bind(owner,eventIdentity.key).first<{id:string}>();
+   if(sibling)throw new ActionError(409,DUPLICATE_IDENTITY_MESSAGE);
+  }
   if(key===undefined)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   const existing=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
   if(!existing)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
@@ -264,6 +276,11 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(connection.target||a.target){
    if(!connection.target||!a.target||JSON.stringify(a.target)!==JSON.stringify(connection.target)||data.targetConnectionHash!==connection.fingerprint||data.targetPayloadHash!==hash||typeof data.targetInspectedAt!=='number'||now()-data.targetInspectedAt>INSPECTION_WINDOW_MS)throw new ActionError(409,'Verify and review the exact destination again. The connected account or inspection changed.');
   }
+  if(a.eventIdentity&&deps.recheckDuplicate&&payload.kind==='calendar'){
+   const duplicate=await deps.recheckDuplicate(owner,payload,a.eventIdentity);
+   if(duplicate.status==='unavailable')throw new ActionError(409,duplicate.detail);
+   if(duplicate.status==='existing'){await update(owner,old,{...data,payload,status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection);throw new ActionError(409,duplicate.detail);}
+  }
   return update(owner,old,{...data,payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash,connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);
  }
  async function execute(owner:string,id:string,v:unknown){
@@ -277,7 +294,27 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    if(recheck.status==='unavailable')throw new ActionError(409,recheck.detail);
    if(recheck.status==='busy'){await update(owner,old,{...JSON.parse(old.data),status:'failed',error:recheck.detail,revision:a.revision+1},connection,true);return get(owner,id);}
   }
-  const executionId=a.approval.id;
+  // Evidence-backed events: a live duplicate recheck, then the owner-scoped atomic reservation.
+  // The reservation row (one per owner + canonical identity) is the cross-action race guard;
+  // it binds the exact approved payload hash, target calendar and connection identity.
+  let executionId=a.approval.id;
+  if(a.eventIdentity&&payload.kind==='calendar'){
+   if(deps.recheckDuplicate){
+    const duplicate=await deps.recheckDuplicate(owner,payload,a.eventIdentity);
+    if(duplicate.status==='unavailable')throw new ActionError(409,duplicate.detail);
+    if(duplicate.status==='existing'){await update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection,true);return get(owner,id);}
+   }
+   const reservationId=reservationRecordId(owner,a.eventIdentity.key),t=now();
+   const reservation={identityKey:a.eventIdentity.key,source:a.eventIdentity.source,actionId:id,payloadHash:a.approval.hash,calendarId:payload.calendarId,connectionHash:a.approval.connectionHash,...(a.approval.accountId!==undefined?{accountId:a.approval.accountId}:{}),createdAt:t};
+   const reserved=await database.prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'calendar-reservation',?,?,? WHERE NOT EXISTS (SELECT 1 FROM records WHERE id=?)").bind(reservationId,owner,JSON.stringify(reservation),t,t,reservationId).run();
+   if(!reserved.meta.changes){
+    const held=await database.prepare("SELECT data FROM records WHERE owner=? AND kind='calendar-reservation' AND id=?").bind(owner,reservationId).first<{data:string}>();
+    const current=held?JSON.parse(held.data) as Record<string,unknown>:null;
+    if(!current||current.actionId!==id){await update(owner,old,{...JSON.parse(old.data),status:'failed',approval:undefined,error:'Another approved copy of this event was already being added to your calendar, so this one was not sent. Check that event before trying again.',revision:a.revision+1},connection,true);return get(owner,id);}
+    if(current.payloadHash!==a.approval.hash||current.calendarId!==payload.calendarId||current.connectionHash!==a.approval.connectionHash)throw new ActionError(409,'This event’s reservation belongs to a different approved payload or connection. Review a fresh draft.');
+   }
+   executionId='calendar-identity:'+a.eventIdentity.key;
+  }
   const claimed=await update(owner,old,{...JSON.parse(old.data),status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true);
   // Commit the one-use authorization before sending. A crash leaves executing,
   // which is reconciliation-only; no route can silently send it a second time.
@@ -285,6 +322,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   try{receipt=await deps.execute(owner,payload,executionId,connection);status=receipt.verified?'succeeded':'unknown';if(!receipt.verified)error='The provider response needs read-back verification. Reconcile without resending.';}catch(e){const failure=e as {outcome?:string;message?:string};status=failure.outcome==='failed'?'failed':'unknown';error=failure.outcome?'The provider '+(status==='failed'?'rejected this action. Check connection permissions and review a new draft.':'outcome could not be verified. Reconcile before taking any further action.'):'The result is uncertain. Reconcile; this action will not be sent again.';}
   const data={...JSON.parse((await row(owner,id)).data),status,receipt,error,revision:claimed.revision+1};
   await database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND json_extract(data,'$.executionId')=? AND json_extract(data,'$.status')='executing'").bind(JSON.stringify(data),now(),owner,id,executionId).run();
+  // A definitive provider rejection frees the identity for a fresh draft; an uncertain outcome keeps it until reconciled.
+  if(status==='failed'&&a.eventIdentity)await database.prepare("DELETE FROM records WHERE owner=? AND kind='calendar-reservation' AND id=? AND json_extract(data,'$.actionId')=?").bind(owner,reservationRecordId(owner,a.eventIdentity.key),id).run();
   return get(owner,id);
  }
  async function confirmAndExecute(owner:string,id:string,v:unknown){

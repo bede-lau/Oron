@@ -30,9 +30,10 @@ import {selectResearchLinks,selectPriorResearchLinks,readResearchResourceUrls,le
 import {assessTaskCompletion,bindVerifiedConfigurationCitation,requestsUnavailableAction} from './task-completion';
 import {lookupResearchReceiptLinks} from './research-receipts';
 import {ownerActions,actionCapabilities} from './actions';
-import type {ActionRecord,PendingCalendarAction,PendingCalendarUpdateLocation} from './action-types';
+import type {ActionRecord,PendingCalendarAction,PendingCalendarUpdateLocation,EvidenceRef,CalendarAction} from './action-types';
 import {liveCapabilityReply,actionStatusReply} from './action-replies';
-import {actionHash,normalizeAction} from './actions-store';
+import {actionHash,normalizeAction,ActionError,DUPLICATE_IDENTITY_MESSAGE} from './actions-store';
+import {describeOutsideEvent,eventIdentity,formatInterval,runCalendarEvidencePreflight} from './calendar-evidence';
 import {prepareActionProposal,completePendingCalendarEndTime,parseExplicitCalendarStart,parseRestaurantCalendarDraft,parseRestaurantSearchTerm,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
@@ -44,7 +45,7 @@ import {assertOperation,operationFor,sourceProviderFor} from './integration-oper
 import {readCalendarAgenda} from './calendar-agenda';
 import {formatCalendarAgendaReply} from './calendar-agenda-reply';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
-import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,priorPendingBooking,type BookingSlot} from './calendar-booking';
+import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,priorPendingBooking,isoWithOffset,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
 import {actionIntentFor,findActionContinuation,isActionCancellation,isActionDetailAnswer,isActionStatusQuestion,isPendingActionResearchFollowup,isFreshCalendarScheduleRequest,isPausedReadDetour,type ActionIntent} from './action-continuation';
@@ -1039,18 +1040,63 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const completion={status,checks:[{id:'external_action_receipt',status:'missing' as const,detail}],limitations:[detail]};
    return await saveDeterministicAnswer({reply,completion,details:{...extra,actionIntent:actionIntentFor(bookingAnchor,intentStatus,actionIds[0],lineageId||eventChain?.anchorMessageId||undefined,undefined,undefined,eventChainDraft&&eventChainState?eventChainState:undefined)},reason:route.reason,sourceRevisions,contextMessageRefs,guard,actionIds,timeoutMs:route.timeoutMs,conflict:'The conversation or Google connection changed while Oron was preparing this event. Ask again.'});
   };
-  if(bookingPlan.kind==='clarify')return await saveBooking(plain(bookingPlan.question),'needs_input','One detail is needed before a calendar draft can be prepared; nothing has been drafted.',{booking:bookingPlan.pending});
-  if(bookingPlan.kind==='ack'){
-   const drafted=recentActions.find(action=>action.id===bookingPlan.actionId);
+  // Evidence preflight: a booking that names an outside event or accepted invitation gets one
+  // bounded Gmail confirmation search and a live duplicate lookup BEFORE any question, draft or
+  // free/busy read. An existing copy is success (zero writes); a unique email becomes an
+  // evidence-backed draft behind the same Approve & run gate; ambiguity asks one question.
+  let evidenceIdentity:{uid:string|null;calendars:string[]}|null=null;
+  let evidencePlan:BookingDraft|null=null;
+  let evidenceRefs:EvidenceRef[]=[];
+  let evidenceSummary:string|null=null;
+  let evidenceNote:string|null=null;
+  const sourcesOf=(refs:EvidenceRef[])=>refs.map(ref=>({title:ref.title,url:ref.url}));
+  const eventRows=(title:string,start:number,end:number,allDay:boolean,location:string|null)=>[title,formatInterval(start,end,bookingZone,allDay),...(location?[location]:[])];
+  const outsideEvent=bookingPlan.kind!=='ack'&&!eventChainDraft?describeOutsideEvent(bookingAnchor):null;
+  if(outsideEvent&&bookingPlan.kind!=='ack'){
+   const pendingPlan=bookingPlan.kind==='clarify'?bookingPlan.pending:null;
+   const draftPlan=bookingPlan.kind==='draft'?bookingPlan:null;
+   const userSlot=draftPlan?{start:draftPlan.slot.start,end:draftPlan.slot.end}:pendingPlan?.slot?{start:pendingPlan.slot.start,end:pendingPlan.slot.end}:null;
+   const anchorDate=userSlot?localDateTime(userSlot.start,bookingZone).date:pendingPlan?.anchorDate??null;
+   const preflightCalendars=[...new Set(['primary',...(await agendaCalendars()).map(calendar=>calendar.id)])];
+   let preflightGuard:GoogleConnectionGuard|undefined;
+   const keepGuard=(guard:GoogleConnectionGuard)=>{preflightGuard=guard;};
+   const preflight=await latency.measure('document_retrieval',()=>runCalendarEvidencePreflight({owner,event:outsideEvent,anchorDate,timeZone:bookingZone,calendarIds:preflightCalendars,now:Date.now(),user:{title:draftPlan?.payload.title??pendingPlan?.title??null,location:draftPlan?.payload.location||pendingPlan?.location||null,slot:userSlot},options:{gmail:{onConnectionGuard:keepGuard},calendar:{onConnectionGuard:keepGuard}}}));
+   const keepKnown=(known:{title:string|null;location:string|null;date:string|null}):PendingBooking=>({pending:true,request:bookingAnchor,slot:pendingPlan?.slot??null,options:pendingPlan?.options??[],title:known.title,location:known.location,description:pendingPlan?.description??draftPlan?.payload.description??null,omitted:pendingPlan?.omitted??draftPlan?.omitted??[],missing:pendingPlan?.missing??'time',availabilityMessageId:lineageId,...(known.date?{anchorDate:known.date}:{})});
+   if(preflight.kind==='existing'){
+    const event=preflight.event;
+    const reply=withoutRenderedTerminalPeriod({summary:'Already on your calendar, no need to add it again',sections:[{title:'Calendar',items:eventRows(event.title||outsideEvent.name,event.start,event.end,event.allDay,event.location||null)}],sources:sourcesOf(preflight.refs),followUp:null});
+    const completion={status:'evidence_ready' as const,checks:[{id:'calendar_existing_event',status:'satisfied' as const,detail:preflight.evidence?'The acceptance email and the live calendar both show this event. No draft or write was made.':'The live calendar already shows this event. No draft or write was made.'}],limitations:[]};
+    return await saveDeterministicAnswer({reply,completion,details:{booking:{pending:false,existingEventId:event.id},evidenceRefs:preflight.refs},reason:'calendar_existing_invite',sourceRevisions:[],contextMessageRefs,guard:preflightGuard,timeoutMs:route.timeoutMs,conflict:'The conversation or Google connection changed while Oron was checking this event. Ask again.'});
+   }
+   if(preflight.kind==='ambiguous')return await saveBooking({summary:preflight.question,sections:[],sources:sourcesOf(preflight.refs),followUp:null},'needs_input','The evidence is ambiguous, so one answer is needed before a draft. Nothing has been drafted.',{booking:keepKnown(preflight.known),evidenceRefs:preflight.refs},[],preflightGuard);
+   if(preflight.kind==='unavailable'){
+    if(bookingPlan.kind==='clarify')return await saveBooking(plain(`${preflight.detail.replace(/[.]+$/,'')}. ${bookingPlan.question}`),'needs_input','Evidence could not be read, and one detail is needed before a draft. Nothing has been drafted.',{booking:keepKnown({...preflight.known,title:preflight.known.title??bookingPlan.pending.title,location:preflight.known.location??bookingPlan.pending.location})});
+    evidenceNote=preflight.detail.replace(/[.]+$/,'');
+   }
+   if(preflight.kind==='evidence'){
+    const draft=preflight.draft;
+    const colorId=draftPlan?.payload.colorId??pendingPlan?.colorId??null;
+    const payload:CalendarAction={kind:'calendar',calendarId:draft.calendarId,title:draft.title,start:isoWithOffset(draft.start,draft.timeZone),end:isoWithOffset(draft.end,draft.timeZone),timeZone:draft.timeZone,description:draftPlan?.payload.description??pendingPlan?.description??'',location:draft.location,...(colorId?{colorId}:{})};
+    const evidenceSlot:BookingSlot={start:draft.start,end:draft.end,timeZone:draft.timeZone,calendarId:draft.calendarId,kind:draftPlan?.slot.kind??'general',from:'explicit',durationMinutes:Math.round((draft.end-draft.start)/60_000)};
+    evidencePlan={kind:'draft',payload,slot:evidenceSlot,assumed:preflight.overrides,availabilityMessageId:lineageId,request:bookingAnchor,omitted:draftPlan?.omitted??pendingPlan?.omitted??[]};
+    evidenceRefs=preflight.refs;
+    evidenceIdentity={uid:preflight.evidence.uid,calendars:preflightCalendars};
+    evidenceSummary=preflight.overrides.length?`Found the acceptance email. Drafted it with ${preflight.overrides.join(' and ')}`:'Found the acceptance email. Drafted it for review';
+   }else if(bookingPlan.kind==='draft')evidenceIdentity={uid:null,calendars:preflightCalendars};
+  }
+  const plan:BookingPlan=evidencePlan??bookingPlan;
+  if(plan.kind==='clarify')return await saveBooking(plain(plan.question),'needs_input','One detail is needed before a calendar draft can be prepared; nothing has been drafted.',{booking:plan.pending});
+  if(plan.kind==='ack'){
+   const drafted=recentActions.find(action=>action.id===plan.actionId);
   if(!drafted||drafted.payload.kind!=='calendar'||!['draft','approved'].includes(drafted.status))return await saveControlReply(drafted?actionStatusReply(drafted):{summary:'There’s no open calendar draft to update. Want me to check a time and make one?',sections:[],sources:[],followUp:null},drafted?[drafted]:[]);
    // Never claim a field is blank when the saved draft still carries a value; the card is the truth.
-   const filled=bookingPlan.fields.filter(field=>drafted.payload.kind==='calendar'&&drafted.payload[field]);
+   const filled=plan.fields.filter(field=>drafted.payload.kind==='calendar'&&drafted.payload[field]);
    if(filled.length)return await saveControlReply({summary:`The saved draft still has ${filled.map(field=>`${field==='description'?'notes':field} “${drafted.payload.kind==='calendar'?drafted.payload[field]:''}”`).join(' and ')}. I can’t change a reviewed draft from chat; edit it on the card or cancel it and I’ll draft again without ${filled.length===1?'it':'them'}.`,sections:[],sources:[],followUp:null},[drafted]);
-   const names=bookingPlan.fields.map(field=>field==='description'?'notes':field);
-   return await saveBooking(plain(`Got it, ${names.join(' and ')} stay${names.length===1?'s':''} blank. Approve the card when you’re ready.`),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:{pending:false,actionId:drafted.id,omitted:bookingPlan.fields}},[drafted.id],undefined,'drafted');
+   const names=plan.fields.map(field=>field==='description'?'notes':field);
+   return await saveBooking(plain(`Got it, ${names.join(' and ')} stay${names.length===1?'s':''} blank. Approve the card when you’re ready.`),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:{pending:false,actionId:drafted.id,omitted:plan.fields}},[drafted.id],undefined,'drafted');
   }
-  const slot=bookingPlan.slot;
-  const pendingAgain=(missing:'choice'|'time',options:BookingSlot[])=>({pending:true,request:bookingPlan.request,slot:null,options,title:bookingPlan.payload.title,location:bookingPlan.payload.location||null,description:bookingPlan.payload.description||null,omitted:bookingPlan.omitted,missing,availabilityMessageId:lineageId,colorId:bookingPlan.payload.colorId||null});
+  const slot=plan.slot;
+  const pendingAgain=(missing:'choice'|'time',options:BookingSlot[])=>({pending:true,request:plan.request,slot:null,options,title:plan.payload.title,location:plan.payload.location||null,description:plan.payload.description||null,omitted:plan.omitted,missing,availabilityMessageId:lineageId,colorId:plan.payload.colorId||null});
   // Fresh read of the whole day on primary plus explicitly connected calendars (no
   // calendarList): the exact interval must still be free right before a draft exists.
   const calendarSources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
@@ -1070,16 +1116,32 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const availabilityIntent={kind:slot.kind,durationMinutes,dayStart:defaults.dayStart,dayEnd:defaults.dayEnd,scope,calendars:read.calendars,fixedStart:null,timeZone:slot.timeZone,checkedAt:now,offered:options.map(item=>({start:item.start,end:item.end}))};
    return await saveBooking(plain(describeBookingConflict(slot,alternatives)),'needs_input','The selected interval is no longer free, so no draft was prepared.',{availability:availabilityIntent,booking:pendingAgain(options.length?'choice':'time',options)},[],bookingGuard,'needs_input',calendarSourceRevisions);
   }
-  const newVenueQuery=eventChainState?.venueSearchQuery||routedVenueQuery||retainedVenueQuery||publicBookingVenueQuery(message);
-  const normalized=normalizeAction(newVenueQuery?{...bookingPlan.payload,location:''}:bookingPlan.payload);
+  const newVenueQuery=evidenceRefs.length&&plan.payload.location?null:(eventChainState?.venueSearchQuery||routedVenueQuery||retainedVenueQuery||publicBookingVenueQuery(message));
+  const normalized=normalizeAction(newVenueQuery?{...plan.payload,location:''}:plan.payload);
   const generation=await ownerActions().cancelledGeneration(owner,conversation.id,normalized);
   const payloadHash=await actionHash(normalized);
   const failures=(await Promise.all(recentActions.filter(action=>action.status==='failed').map(async action=>await actionHash(normalizeAction(action.payload))===payloadHash))).filter(Boolean).length;
   const idempotencyKey=options.turn?await turnActionKey(options.turn):'chat-action:'+payloadHash+':'+generation+':'+failures;
-  const action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now}});
-  const bookingRecord={pending:false,actionId:action.id,slot:{start:slot.start,end:slot.end,timeZone:slot.timeZone,calendarId:slot.calendarId},omitted:bookingPlan.omitted,availabilityMessageId:lineageId};
+  // Outside-event drafts carry an owner-scoped canonical identity: one active draft or booking per
+  // identity (checked inside the insert), and the execute-time reservation uses the same key.
+  const identity=evidenceIdentity&&normalized.kind==='calendar'?await eventIdentity(owner,{uid:evidenceIdentity.uid,title:normalized.title,start:normalized.start,end:normalized.end,calendarId:normalized.calendarId,calendars:evidenceIdentity.calendars}):undefined;
+  const activeSibling=async()=>identity?(await ownerActions().list(owner)).find(item=>item.eventIdentity?.key===identity.key&&['draft','approved','executing','succeeded'].includes(item.status)):undefined;
+  const sibling=await activeSibling();
+  if(sibling)return await saveControlReply(sibling.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(sibling),[sibling]);
+  let action:ActionRecord;
+  try{action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now},...(identity?{eventIdentity:identity}:{}),...(evidenceRefs.length?{evidenceRefs}:{})});}
+  catch(error){
+   if(error instanceof ActionError&&error.message===DUPLICATE_IDENTITY_MESSAGE){const raced=await activeSibling();if(raced)return await saveControlReply(raced.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(raced),[raced]);}
+   throw error;
+  }
+  const bookingRecord={pending:false,actionId:action.id,slot:{start:slot.start,end:slot.end,timeZone:slot.timeZone,calendarId:slot.calendarId},omitted:plan.omitted,availabilityMessageId:lineageId};
   if(newVenueQuery&&action.status==='draft')return answerVenueLookup(action,newVenueQuery,bookingAnchor,null,undefined,true);
-  if(action.status==='draft')return await saveBooking(plain(describeBookingDraft(bookingPlan,calendarsLabel(read.calendars))),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
+  if(action.status==='draft'&&evidenceSummary){
+   const payload=action.payload.kind==='calendar'?action.payload:null;
+   const reply:AssistantReply={summary:evidenceSummary,sections:[{title:'Calendar',items:eventRows(payload?.title||plan.payload.title,slot.start,slot.end,false,payload?.location||null)}],sources:sourcesOf(evidenceRefs),followUp:null};
+   return await saveBooking(reply,'approval_required','An evidence-backed draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord,evidenceRefs},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
+  }
+  if(action.status==='draft')return await saveBooking(plain(evidenceNote?`${describeBookingDraft(plan,calendarsLabel(read.calendars))}. ${evidenceNote}`:describeBookingDraft(plan,calendarsLabel(read.calendars))),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
   return await saveBooking(actionStatusReply(action),action.status==='approved'?'approval_required':'incomplete',`Saved action status: ${action.status}.`,{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
  }
  if(intent.intent==='capabilities'&&liveActionCapabilities)return await saveControlReply(liveCapabilityReply(liveActionCapabilities));
