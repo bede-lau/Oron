@@ -89,7 +89,9 @@ test('title agreement is conservative',()=>{
  assert.equal(titlesAgree('Dentist','DevDay Hackathon'),false);
  assert.equal(titlesAgree('Hack the planet dinner','codex hack',['codex','hack']),false,'one shared term out of two is not enough');
  assert.equal(titlesAgree('London Hackathon','Paris Hackathon'),false,'one shared token at the same time is a different event');
- assert.equal(titlesAgree('DevDay Community Hackathon: London','DevDay Hackathon London'),true);
+ assert.equal(titlesAgree('DevDay Community Hackathon: London','DevDay Hackathon London'),false,'a dropped word is a candidate to ask about, never confirmation');
+ assert.equal(titlesAgree('London Tech Meetup','London Tech Meetup Afterparty'),false,'containment at the same time and venue is a different event');
+ assert.equal(titlesAgree('Registration approved for DevDay Community Hackathon: London','DevDay Community Hackathon: London'),true,'a known confirmation-subject alias is the same title');
 });
 
 const existing={id:'evt1',status:'confirmed',summary:'DevDay Community Hackathon: London',start:{dateTime:'2026-11-01T09:00:00Z'},end:{dateTime:'2026-11-01T19:30:00Z'},location:'Hoxton Docks, 55 Laburnum St, London E2 8BD',iCalUID:'devday-ldn-2026@luma',eventType:'fromGmail',htmlLink:'https://www.google.com/calendar/event?eid=evt1'};

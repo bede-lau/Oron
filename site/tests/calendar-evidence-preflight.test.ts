@@ -31,6 +31,7 @@ const {seal}=await import('../lib/oron/store.ts');
 const {ownerActions}=await import('../lib/oron/actions.ts');
 const {DUPLICATE_IDENTITY_MESSAGE,reservationRecordId}=await import('../lib/oron/actions-store.ts');
 const {renderTelegramReply}=await import('../lib/oron/format.ts');
+const {eventIdentity}=await import('../lib/oron/calendar-evidence.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
@@ -57,7 +58,7 @@ function fixture(t:Context){
  environment.BUCKET={put:async()=>undefined,get:async()=>null,delete:async()=>undefined,list:async()=>({objects:[],truncated:false})};
  const original=globalThis.fetch;
  t.after(()=>{globalThis.fetch=original;});
- const f={mailbox:[] as Mail[],events:[] as CalendarEvent[],inserted:[] as Data[],requests:[] as {url:URL;method:string;body:Data|null}[],gmailStatus:200,calendarStatus:200,conflictIds:new Set<string>(),queries:[] as string[]};
+ const f={mailbox:[] as Mail[],events:[] as CalendarEvent[],inserted:[] as Data[],requests:[] as {url:URL;method:string;body:Data|null}[],gmailStatus:200,calendarStatus:200,conflictIds:new Set<string>(),queries:[] as string[],calendarLists:0,onCalendarList:null as null|((count:number)=>Promise<void>)};
  const eventJson=(event:CalendarEvent)=>({id:event.id,status:event.status??'confirmed',summary:event.summary,start:{dateTime:event.start,timeZone:'Europe/London'},end:{dateTime:event.end,timeZone:'Europe/London'},location:event.location??'',iCalUID:event.iCalUID??`${event.id}@google.com`,htmlLink:'https://calendar.google.com/calendar/event?eid='+event.id,eventType:event.iCalUID?'fromGmail':'default'});
  const insertedJson=(body:Data)=>({id:body.id,htmlLink:'https://calendar.google.com/event?eid='+body.id,status:'confirmed',summary:body.summary,start:body.start,end:body.end,location:body.location??'',description:body.description??'',iCalUID:`${body.id}@google.com`});
  globalThis.fetch=async(input,init)=>{
@@ -83,6 +84,7 @@ function fixture(t:Context){
   }
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='GET'){
    if(f.calendarStatus!==200)return new Response('{}',{status:f.calendarStatus});
+   f.calendarLists+=1;await f.onCalendarList?.(f.calendarLists);
    const min=Date.parse(url.searchParams.get('timeMin')!),max=Date.parse(url.searchParams.get('timeMax')!);
    const items=[...f.events.filter(event=>!event.hidden).map(eventJson),...f.inserted.map(insertedJson)].filter(item=>{const start=Date.parse(String((item.start as Data).dateTime)),end=Date.parse(String((item.end as Data).dateTime));return end>min&&start<max;});
    return Response.json({items});
@@ -99,7 +101,7 @@ function fixture(t:Context){
   }
   throw new Error('Unexpected request '+method+' '+url.href);
  };
- const connect=async(options:{gmail?:boolean}={})=>{sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:NOW+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events',...(options.gmail===false?[]:['https://www.googleapis.com/auth/gmail.readonly'])],googleConnectionId:'calendar-connection'}));};
+ const connect=async(options:{gmail?:boolean;token?:string}={})=>{sqlite.prepare('INSERT OR REPLACE INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal(options.token??'calendar-token','owner'),googleExpires:NOW+3_600_000,googleScopes:['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events',...(options.gmail===false?[]:['https://www.googleapis.com/auth/gmail.readonly'])],googleConnectionId:'calendar-connection'}));};
  const gmailListCalls=()=>f.requests.filter(item=>item.url.hostname==='gmail.googleapis.com'&&item.url.pathname==='/gmail/v1/users/me/messages').length;
  const actionCount=()=>(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n;
  const reservations=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='calendar-reservation'").all() as {id:string;data:string}[];
@@ -292,4 +294,137 @@ test('a legacy draft without eventIdentity still executes once under the owner-s
  assert.equal(done.status,'succeeded');assert.equal(f.inserted.length,1);
  const held=f.reservations();assert.equal(held.length,1);assert.equal(JSON.parse(held[0].data).actionId,id);
  assert.equal(JSON.parse(held[0].data).payloadHash,done.approval?.hash??JSON.parse(held[0].data).payloadHash);
+});
+
+const latestAssistant=(f:{sqlite:DatabaseSync})=>JSON.parse(String((f.sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").get() as {data:string}).data));
+
+test('A: an evidence draft and an ordinary create of the same event share one canonical key; the ordinary create is a blocked sibling and a mixed-identity race inserts once',async t=>{
+ const f=fixture(t);await f.connect();f.mailbox.push(ACCEPTANCE);
+ const drafted=await ask('owner',LIVE);const evidenceAction=await ownerActions().get('owner',drafted.actionIds[0]);
+ assert.equal(evidenceAction.eventIdentity?.uid,UID,'the UID stays as lookup evidence');
+ const ordinary=await eventIdentity('owner',{title:EXPECTED.title,start:EXPECTED.start,end:EXPECTED.end,calendarId:'primary',calendars:['primary'],allDay:false,timeZone:'Europe/London'});
+ assert.equal(ordinary.key,evidenceAction.eventIdentity?.key,'UID-backed and payload identities of the same event are one key');
+ await assert.rejects(ownerActions().create('owner',EXPECTED,{conversationId:'other',sourceRevisions:[],memoryRevisions:[],wikiRevisions:[]}),new RegExp(DUPLICATE_IDENTITY_MESSAGE.slice(0,30)),'an ordinary create of the same event cannot bypass the evidence draft');
+ // A second copy that slipped in with a plain payload identity (no UID) races the evidence draft at execution.
+ const row=f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(evidenceAction.id) as {data:string};
+ const copy=JSON.parse(row.data);copy.eventIdentity={...ordinary,source:'payload'};delete copy.evidenceRefs;
+ f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('ordinary-copy','owner','action',JSON.stringify(copy),NOW,NOW);
+ await Promise.all([f.approve(evidenceAction.id),f.approve('ordinary-copy')]);
+ const results=await Promise.allSettled([f.execute(evidenceAction.id),f.execute('ordinary-copy')]);
+ const states=results.map(result=>result.status==='fulfilled'?result.value.status:'rejected');
+ assert.equal(f.inserted.length,1,`one reservation row admits one insert (${states.join(',')})`);
+ assert.equal(states.filter(state=>state==='succeeded').length,1);assert.equal(f.reservations().length,1);
+});
+
+test('B: a Google account change between the evidence preflight and the free/busy read drafts nothing and persists no known fields or refs',async t=>{
+ const f=fixture(t);await f.connect();f.mailbox.push(ACCEPTANCE);
+ // The preflight's Calendar read (list #1) completes on the first account; the account changes before the free/busy read.
+ let swapAfter=false;f.onCalendarList=async count=>{if(count===1)swapAfter=true;};
+ const original=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{const response=await original(input,init);if(swapAfter){swapAfter=false;await f.connect({token:'other-account-token'});}return response;};
+ const result=await ask('owner',LIVE);
+ assert.match(result.reply.summary,/Google connection changed/);assert.equal(result.completion.status,'incomplete');
+ assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
+ const saved=latestAssistant(f);
+ assert.deepEqual(saved.booking,{pending:false});assert.equal(saved.evidenceRefs,undefined);
+ assert.equal(JSON.stringify(saved).includes('Hoxton Docks'),false,'no field from the earlier account is kept');
+});
+
+test('B: a Google account change after the reads but before the draft save is rejected by the create guard with zero actions',async t=>{
+ const f=fixture(t);await f.connect();f.mailbox.push(ACCEPTANCE);
+ let swapped=false;
+ f.onCalendarList=async count=>{if(count===2){swapped=true;queueMicrotask(()=>{});}};
+ const original=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{const response=await original(input,init);if(swapped){swapped=false;await f.connect({token:'other-account-token'});}return response;};
+ const result=await ask('owner',LIVE);
+ assert.match(result.reply.summary,/connection or conversation changed[\s\S]*Nothing has been drafted/);
+ assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
+});
+
+test('C: a same-time same-venue afterparty is a question, never confirmation of the requested event',async t=>{
+ const f=fixture(t);await f.connect();
+ f.mailbox.push({id:'m-meetup',subject:"You're in! London Tech Meetup",from:'Luma <hi@luma.com>',body:'You have been accepted.\nSunday, November 1\n6:00 PM - 9:00 PM GMT\nLocation\nSecond Home, London'});
+ f.events.push({id:'after1',summary:'London Tech Meetup Afterparty',start:'2026-11-01T18:00:00Z',end:'2026-11-01T21:00:00Z',location:'Second Home, London'});
+ const result=await ask('owner','I got accepted for the london tech meetup on sunday, can you add it to my calendar');
+ assert.doesNotMatch(result.reply.summary,/Already on your calendar/);
+ assert.match(result.reply.summary,/already has London Tech Meetup Afterparty[\s\S]*Is that the same event/);
+ assert.equal(result.completion.status,'needs_input');assert.equal(f.actionCount(),0);
+});
+
+test('C: an unresolved similar event blocks approval (draft kept, candidates recorded) and execution (approval kept, zero inserts)',async t=>{
+ const f=fixture(t);await f.connect();
+ const drafted=await ask('owner','book a call monday 9 to 10:30am called "Range check", no location, no notes');
+ const id=drafted.actionIds[0];
+ f.events.push({id:'after2',summary:'Range check afterparty',start:'2026-11-02T09:00:00Z',end:'2026-11-02T10:30:00Z'});
+ await assert.rejects(f.approve(id),/confirm it is a separate event/);
+ const kept=await ownerActions().get('owner',id);
+ assert.equal(kept.status,'draft');assert.deepEqual(kept.unresolvedMatches?.map(item=>item.id),['after2']);
+ f.events.length=0;
+ const approved=await f.approve(id);assert.equal(approved.status,'approved');
+ f.events.push({id:'after3',summary:'Range check afterparty',start:'2026-11-02T09:00:00Z',end:'2026-11-02T10:30:00Z'});
+ await assert.rejects(f.execute(id),/confirm it is a separate event/);
+ assert.equal((await ownerActions().get('owner',id)).status,'approved');assert.equal(f.inserted.length,0);assert.equal(f.reservations().length,0);
+});
+
+test('D: a multi-day all-day ICS keeps its exclusive end date in the evidence draft',async t=>{
+ const f=fixture(t);await f.connect();
+ const ics=`BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:${UID}\r\nSUMMARY:DevDay Community Hackathon: London\r\nDTSTART;VALUE=DATE:20261101\r\nDTEND;VALUE=DATE:20261103\r\nLOCATION:Hoxton Docks\r\nEND:VEVENT\r\nEND:VCALENDAR`;
+ f.mailbox.push({...ACCEPTANCE,body:"Hi Bede, you've been accepted to the OpenAI Codex hackathon.\n\nSunday, November 1 to Monday, November 2\nLocation\nHoxton Docks",ics});
+ const drafted=await ask('owner',LIVE);
+ assert.equal(drafted.completion.status,'approval_required');
+ const action=await ownerActions().get('owner',drafted.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');if(action.payload.kind==='calendar'){assert.equal(action.payload.allDay,true);assert.equal(action.payload.start,'2026-11-01');assert.equal(action.payload.end,'2026-11-03','the ICS DTEND is preserved, not date+1');}
+});
+
+test('D: ambiguous emails with an explicitly supplied slot keep that slot and the known fields instead of asking for them again',async t=>{
+ const f=fixture(t);await f.connect();
+ f.mailbox.push(ACCEPTANCE,{id:'m-other',subject:"You're in! Codex Hack Night",from:'Partiful <hi@partiful.com>',body:'You are accepted to Codex Hack Night.\nSunday, November 1\n6:00 PM - 9:00 PM GMT\nLocation: Second Home'});
+ const asked=await ask('owner','I got accepted for codex hack on sunday 10am to 6pm, can you add it to my calendar');
+ assert.match(asked.reply.summary,/more than one email/);assert.equal(f.actionCount(),0);
+ const saved=latestAssistant(f);
+ // Two emails leave the title open, so that is the one thing still missing; the explicit 10am to 6pm slot and the date are kept.
+ assert.equal(saved.booking.pending,true);assert.equal(saved.booking.missing,'title');
+ assert.equal(saved.booking.slot?.start,Date.UTC(2026,10,1,10));assert.equal(saved.booking.slot?.end,Date.UTC(2026,10,1,18));
+ assert.equal(saved.booking.anchorDate,'2026-11-01');
+ assert.equal(f.calendarLists,1,'the live calendar was read before the question');
+});
+
+test('E: two matching confirmation emails are settled by the one matching existing invitation: Calendar read, correct match reported, zero drafts',async t=>{
+ const f=fixture(t);await f.connect();f.events.push(INVITE);
+ f.mailbox.push(ACCEPTANCE,{id:'m-other',subject:"You're in! Codex Hack Night",from:'Partiful <hi@partiful.com>',body:'You are accepted to Codex Hack Night.\nSunday, November 1\n6:00 PM - 9:00 PM GMT\nLocation: Second Home'});
+ const result=await ask('owner',LIVE);
+ assert.match(result.reply.summary,/Already on your calendar/);assert.doesNotMatch(result.reply.summary,/more than one email/);
+ assert.ok(f.calendarLists>=1,'the live calendar was read');assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
+ const rows=result.reply.sections[0]?.items??[];assert.ok(rows.some(row=>row.includes('DevDay Community Hackathon: London')));
+ assert.ok(result.reply.sources.some(source=>source.url.includes('m-accept')),'the settling email is the cited one');
+});
+
+test('E: an unresolved email ambiguity still reads the live calendar before asking its one question',async t=>{
+ const f=fixture(t);await f.connect();
+ f.mailbox.push(ACCEPTANCE,{id:'m-other',subject:"You're in! Codex Hack Night",from:'Partiful <hi@partiful.com>',body:'You are accepted to Codex Hack Night.\nSunday, November 1\n6:00 PM - 9:00 PM GMT\nLocation: Second Home'});
+ const asked=await ask('owner',LIVE);
+ assert.match(asked.reply.summary,/more than one email/);assert.equal(f.calendarLists,1,'Calendar was read before the question');
+ assert.ok(f.gmailListCalls()>=1);assert.equal(f.actionCount(),0);
+});
+
+test('F: repeating a completed ordinary quoted personal booking recognises the existing event: no Gmail read, Calendar read before any conflict question, no new draft or insert',async t=>{
+ const f=fixture(t);await f.connect();
+ const message='book dinner saturday at 7pm called "Bede <> Kassandra", no location, no notes';
+ const drafted=await ask('owner',message);
+ assert.equal(drafted.completion.status,'approval_required');
+ await f.approve(drafted.actionIds[0]);const done=await f.execute(drafted.actionIds[0]);
+ assert.equal(done.status,'succeeded');assert.equal(f.inserted.length,1);
+ const before=f.calendarLists;
+ const again=await ask('owner',message);
+ assert.match(again.reply.summary,/Already on your calendar/);assert.doesNotMatch(again.reply.summary,/free|instead|other time/i);
+ assert.equal(f.gmailListCalls(),0,'a personal booking never searches Gmail');assert.ok(f.calendarLists>before,'the live calendar was read');
+ assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,1);assert.deepEqual(again.actionIds,[]);
+});
+
+test('F: a similar personal event on the same evening is a question before free/busy, not a clash and not a draft',async t=>{
+ const f=fixture(t);await f.connect();
+ f.events.push({id:'sim1',summary:'Bede <> Kassandra drinks',start:'2026-10-31T19:00:00Z',end:'2026-10-31T20:30:00Z'});
+ const result=await ask('owner','book dinner saturday at 7pm called "Bede <> Kassandra", no location, no notes');
+ assert.match(result.reply.summary,/already has Bede <> Kassandra drinks[\s\S]*Is that the same event/);
+ assert.equal(result.completion.status,'needs_input');assert.equal(f.actionCount(),0);assert.equal(f.gmailListCalls(),0);
 });

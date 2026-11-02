@@ -194,6 +194,8 @@ test('C-21: every normal action is independently inspected, approved, executed o
     if (url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/profile')) return Response.json({ emailAddress: 'owner@example.test' });
     if (url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/send') && method === 'POST') { writes.push('email'); return Response.json({ id: 'c21mail' }); }
     if (url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/c21mail')) return Response.json({ payload: { mimeType: 'text/plain', headers: [{ name: 'To', value: 'owner@example.test' }, { name: 'From', value: 'owner@example.test' }, { name: 'Subject', value: 'C21 email' }], body: { data: btoa('C21 email body').replace(/=+$/,'') } } });
+    // The live duplicate read before approval/execution: an empty day listing (no existing copy).
+    if (url.hostname === 'www.googleapis.com' && url.pathname === '/calendar/v3/calendars/primary/events' && method === 'GET') return Response.json({ items: [] });
     if (url.hostname === 'www.googleapis.com' && url.pathname === '/calendar/v3/calendars/primary/events' && method === 'POST') { writes.push('calendar'); calendarBody = body; return Response.json({ id: body.id }); }
     if (url.hostname === 'www.googleapis.com' && /\/calendar\/v3\/calendars\/primary\/events\/a[a-f0-9]{40}$/.test(url.pathname)) return Response.json({ ...(calendarBody || {}), id: url.pathname.split('/').at(-1), htmlLink: 'https://calendar.google.com/calendar/event?eid=c21' });
     if (url.hostname === 'tasks.googleapis.com' && /^\/tasks\/v1\/users\/@me\/lists\/(?:@|%40)default$/.test(url.pathname)) return Response.json({ id: '@default', title: 'My Tasks' });

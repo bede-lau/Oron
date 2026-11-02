@@ -27,7 +27,7 @@ export class ActionError extends Error { status:number; constructor(status:numbe
 export type ActionConnection={fingerprint:string;accountId?:string;guards:{path:string;value:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'}};
 export type ActionDependencies={connection:(owner:string,payload:ActionPayload)=>Promise<ActionConnection>;execute:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection)=>Promise<ActionProviderReceipt>;reconcile:(owner:string,payload:ActionPayload,id:string,connection:ActionConnection,options?:ActionReconcileOptions)=>Promise<ActionProviderReceipt|null>;recheckAvailability?:(owner:string,payload:ActionPayload,check:AvailabilityCheck)=>Promise<AvailabilityRecheck>;now?:()=>number;recheckDuplicate?:(owner:string,payload:ActionPayload,identity:EventIdentity)=>Promise<DuplicateRecheck>};
 export type AvailabilityRecheck={status:'free'}|{status:'busy';detail:string}|{status:'unavailable';detail:string};
-export type DuplicateRecheck={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'unavailable';detail:string};
+export type DuplicateRecheck={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'ambiguous';detail:string;candidates:{id:string;url:string;title:string}[]}|{status:'unavailable';detail:string};
 export const DUPLICATE_IDENTITY_MESSAGE='An open draft or booked copy of this event already exists. Review that one instead of creating another.';
 const ACTIVE_STATUSES="('draft','approved','executing','succeeded')";
 export const reservationRecordId=(owner:string,identityKey:string)=>`calendar-reservation:${owner}:${identityKey}`;
@@ -310,6 +310,8 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    const duplicate=await deps.recheckDuplicate(owner,payload,identity);
    if(duplicate.status==='unavailable')throw new ActionError(409,duplicate.detail);
    if(duplicate.status==='existing'){await update(owner,old,{...data,payload,status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection);throw new ActionError(409,duplicate.detail);}
+   // A merely similar event is an unresolved match: the draft stays a draft, with the candidates recorded for review.
+   if(duplicate.status==='ambiguous'){await update(owner,old,{...data,payload,status:'draft',approval:undefined,unresolvedMatches:duplicate.candidates,revision:a.revision+1},connection);throw new ActionError(409,duplicate.detail);}
   }
   return update(owner,old,{...data,...(identity?{eventIdentity:identity}:{}),payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash,connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);
  }
@@ -324,6 +326,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    const duplicate=await deps.recheckDuplicate(owner,payload,identity);
    if(duplicate.status==='unavailable')throw new ActionError(409,duplicate.detail);
    if(duplicate.status==='existing'){await update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection,true);return get(owner,id);}
+   if(duplicate.status==='ambiguous')throw new ActionError(409,duplicate.detail);
   }
   // An availability-backed booking re-reads its current exact interval right before the
   // write. Busy now: the attempt fails with no provider call. Unreadable: nothing is claimed or sent.

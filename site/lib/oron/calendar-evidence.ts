@@ -386,18 +386,15 @@ function eventUrl(value:unknown,id:string){
  * carries at least two significant tokens; or at least 80% of the smaller token set shared with two
  * or more shared tokens. Owner shorthand ("codex hack") never agrees with a longer title by itself.
  */
-export function titlesAgree(left:string,right:string,terms:string[]=[]):boolean{
+/** Confirmation-grade title agreement: normalized exact equality, or equality after the known confirmation-subject
+ * aliases ("Registration approved for X", "You're in! X") are stripped. Containment and token overlap are never
+ * confirmation ("London Tech Meetup" vs "London Tech Meetup Afterparty"); callers treat them as ambiguity only. */
+export function titlesAgree(left:string,right:string,_terms:string[]=[]):boolean{
  const a=titleKey(left),b=titleKey(right);
  if(!a||!b)return false;
  if(a===b)return true;
- const ta=[...new Set(tokens(a))],tb=[...new Set(tokens(b))];
- if(!ta.length||!tb.length)return false;
- const shorter=a.length<=b.length?a:b,shorterTokens=a.length<=b.length?ta:tb;
- if((a.includes(b)||b.includes(a))&&shorterTokens.length>=2&&shorter.length>=8)return true;
- const shared=ta.filter(token=>tb.includes(token)).length;
- if(shared>=2&&shared/Math.min(ta.length,tb.length)>=0.8)return true;
- if(terms.length>=2){const hits=terms.filter(term=>(EXPANSIONS[term]??[term]).map(option=>option.replace(/"/g,'')).some(option=>ta.some(token=>token===option||token.startsWith(option))));return hits.length===terms.length&&terms.length>=Math.max(2,ta.length-1);}
- return false;
+ const aliasA=titleKey(cleanSubjectTitle(left)),aliasB=titleKey(cleanSubjectTitle(right));
+ return !!aliasA&&!!aliasB&&aliasA===aliasB;
 }
 /** Venue agreement when both sides state one: the shorter normalized venue must appear in the longer. */
 export function venuesAgree(left:string|null|undefined,right:string|null|undefined):boolean|null{
@@ -496,17 +493,18 @@ export async function eventIdentity(owner:string,input:{uid?:string|null;title:s
  const calendars=[...new Set([input.calendarId,...input.calendars])];
  const allDay=input.allDay===true;
  const start=allDay?input.start:new Date(input.start).toISOString(),end=allDay?input.end:new Date(input.end).toISOString();
- // A UID identifies one occurrence on one target calendar: a different date or calendar is a different event.
- const occurrence=allDay?input.start:localDateTime(Date.parse(input.start),validTimeZone(input.timeZone)?input.timeZone:'UTC').date;
- if(input.uid)return {key:await sha256(JSON.stringify({v:2,owner,uid:input.uid,occurrence,calendarId:input.calendarId})),source:'ics-uid',uid:input.uid,calendars};
- return {key:await sha256(JSON.stringify({v:2,owner,title:titleKey(input.title),start,end,allDay,calendarId:input.calendarId})),source:'title-interval',calendars};
+ // One canonical key for evidence-backed, ordinary and legacy creates of the same event: owner + target calendar +
+ // normalized title + exact interval (or all-day dates). The ICS UID is kept as lookup evidence, never as the key,
+ // so an evidence draft and an ordinary draft of the same event share one reservation row.
+ const key=await sha256(JSON.stringify({v:3,owner,title:titleKey(input.title),start,end,allDay,calendarId:input.calendarId}));
+ return input.uid?{key,source:'ics-uid',uid:input.uid,calendars}:{key,source:'title-interval',calendars};
 }
 export function reservationId(owner:string,identityKey:string){return `calendar-reservation:${owner}:${identityKey}`;}
 
 // ----------------------------------------------------------------- Preflight
 
 export type PreflightInput={owner:string;event:OutsideEvent;anchorDate:string|null;timeZone:string;calendarIds:string[];now:number;user:{title:string|null;location:string|null;slot:{start:number;end:number}|null};options?:{gmail?:EvidenceSearchOptions;calendar?:InviteLookupOptions}};
-export type PreflightDraft={title:string;start:number;end:number;timeZone:string;location:string;calendarId:string;allDay:boolean;date:string};
+export type PreflightDraft={title:string;start:number;end:number;timeZone:string;location:string;calendarId:string;allDay:boolean;date:string;/** Exclusive end date for all-day events (multi-day ICS DTEND preserved). */endDate:string};
 export type PreflightResult=
  |{kind:'existing';event:ExistingInvite;evidence:EmailEvidence|null;refs:EvidenceRef[];guard?:GoogleConnectionGuard}
  |{kind:'evidence';evidence:EmailEvidence;draft:PreflightDraft;refs:EvidenceRef[];overrides:string[];guard?:GoogleConnectionGuard}
@@ -534,23 +532,24 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
  const gmail=await searchEventEvidence(owner,event,{date:input.anchorDate,timeZone},gmailOptions);
  const knownNow={title:input.user.title,location:input.user.location,date:input.anchorDate};
  if(guardConflict)return {kind:'unavailable',detail:'The Google connection changed while Oron was checking the email',known:knownNow,refs:[]};
- if(gmail.status==='searched'&&gmail.conflicts>0)return {kind:'ambiguous',question:`The email I found for ${event.name} gives conflicting event details, so I can’t draft from it. What are the exact date, start and end times?`,known:knownNow,refs:[],guard};
- let evidence:EmailEvidence|null=null;
- if(gmail.status==='searched'&&gmail.messages.length>1){
-  const distinct=gmail.messages.filter((item,index,all)=>all.findIndex(other=>titleKey(other.title)===titleKey(item.title)&&other.start===item.start&&other.end===item.end)===index);
-  if(distinct.length>1){
-   const described=distinct.slice(0,3).map(item=>`${item.title}${item.start!==null&&item.end!==null?` (${formatInterval(item.start,item.end,timeZone,item.allDay)})`:''}`);
-   return {kind:'ambiguous',question:`I found more than one email that could be it: ${described.join('; ')}. Which one should I use?`,known:{title:input.user.title,location:input.user.location,date:input.anchorDate},refs:distinct.slice(0,3).map(gmailRef)};
-  }
-  evidence=distinct[0]??gmail.messages[0];
- }else if(gmail.status==='searched'&&gmail.messages.length===1)evidence=gmail.messages[0];
+ // Distinct confirmation candidates. Contradictory (conflicts) or several distinct emails are "unresolved": they are
+ // never silently treated as approval to create, but the live Calendar is still read first so a unique matching
+ // invitation can settle the question without asking the owner.
+ const candidates=gmail.status==='searched'?gmail.messages.filter((item,index,all)=>all.findIndex(other=>titleKey(other.title)===titleKey(item.title)&&other.start===item.start&&other.end===item.end)===index):[];
+ const unresolvedEmails=gmail.status==='searched'&&(gmail.conflicts>0||candidates.length>1);
+ const evidence:EmailEvidence|null=!unresolvedEmails&&candidates.length===1?candidates[0]:null;
+ const emailQuestion=()=>gmail.conflicts>0&&candidates.length<=1
+  ?`The email I found for ${event.name} gives conflicting event details, so I can’t draft from it. What are the exact date, start and end times?`
+  :`I found more than one email that could be it: ${candidates.slice(0,3).map(item=>`${item.title}${item.start!==null&&item.end!==null?` (${formatInterval(item.start,item.end,timeZone,item.allDay)})`:''}`).join('; ')}. Which one should I use?`;
  const title=input.user.title??evidence?.title??null;
- const date=input.anchorDate??evidence?.date??null;
+ const candidateDate=candidates.length&&candidates.every(item=>item.date===candidates[0].date)?candidates[0].date:null;
+ const date=input.anchorDate??evidence?.date??candidateDate;
  const slot=input.user.slot??(evidence&&evidence.start!==null&&evidence.end!==null?{start:evidence.start,end:evidence.end}:null);
  const location=input.user.location??evidence?.location??null;
  const known={title,location,date};
- const refs=evidence?[gmailRef(evidence)]:[];
+ const refs=evidence?[gmailRef(evidence)]:candidates.slice(0,3).map(gmailRef);
  if(!date){
+  if(unresolvedEmails)return {kind:'ambiguous',question:emailQuestion(),known,refs,guard};
   if(gmail.status==='unavailable')return {kind:'unavailable',detail:gmail.detail,known,refs};
   return {kind:'none',detail:gmail.detail};
  }
@@ -558,6 +557,12 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
  const lookup=await findExistingInvite(owner,{calendarIds:input.calendarIds,date,timeZone,title,terms:event.terms,start:slot?.start??null,end:slot?.end??null,uid:evidence?.uid??null,location,explicitTitle:!!input.user.title,explicitTime:!!input.user.slot},calendarOptions);
  if(guardConflict)return {kind:'unavailable',detail:'The Google connection changed while Oron was checking your calendar',known,refs};
  if(lookup.status==='unavailable')return {kind:'unavailable',detail:`I couldn’t read your calendar to check for an existing copy (${lookup.reason})`,known,refs,guard};
+ if(unresolvedEmails){
+  // Exactly one candidate email matching exactly one existing invitation (ICS UID, or exact interval with an agreeing title) settles it.
+  const settled=candidates.map(candidate=>({candidate,events:lookup.events.filter(item=>(candidate.uid&&item.iCalUID===candidate.uid)||(candidate.start!==null&&candidate.end!==null&&item.start===candidate.start&&item.end===candidate.end&&titlesAgree(item.title,candidate.title)))})).filter(entry=>entry.events.length===1);
+  if(settled.length===1&&gmail.conflicts===0)return {kind:'existing',event:settled[0].events[0],evidence:settled[0].candidate,refs:[calendarRef(settled[0].events[0]),gmailRef(settled[0].candidate)],guard};
+  return {kind:'ambiguous',question:emailQuestion(),known,refs:[...lookup.events.slice(0,3).map(calendarRef),...refs],guard};
+ }
  if(lookup.status==='match')return {kind:'existing',event:lookup.event,evidence,refs:[calendarRef(lookup.event),...refs],guard};
  if(lookup.status==='ambiguous'){
   const listed=lookup.events.slice(0,3).map(item=>`${item.title||'(untitled)'} (${formatInterval(item.start,item.end,timeZone,item.allDay)})`);
@@ -570,19 +575,26 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
  const overrides:string[]=[];
  if(input.user.slot&&evidence.start!==null&&evidence.end!==null&&(evidence.start!==input.user.slot.start||evidence.end!==input.user.slot.end))overrides.push(`your time ${formatInterval(input.user.slot.start,input.user.slot.end,timeZone)} over the email’s ${formatInterval(evidence.start,evidence.end,timeZone,evidence.allDay)}`);
  if(input.user.title&&titleKey(input.user.title)!==titleKey(evidence.title))overrides.push(`your title “${input.user.title}”`);
- return {kind:'evidence',evidence,draft:{title,start:slot.start,end:slot.end,timeZone,location:location??'',calendarId:'primary',allDay,date},refs,overrides,guard};
+ const endDate=allDay?localDateTime(slot.end,timeZone).date:addLocalDays(date,1);
+ return {kind:'evidence',evidence,draft:{title,start:slot.start,end:slot.end,timeZone,location:location??'',calendarId:'primary',allDay,date,endDate},refs,overrides,guard};
 }
 
 /** Approve/execute-time duplicate recheck for evidence-backed drafts: identity or exact interval match blocks the write. */
-export async function recheckCalendarDuplicate(owner:string,payload:{calendarId:string;title:string;start:string;end:string;timeZone:string;allDay?:boolean;location?:string},identity:EventIdentity,options:InviteLookupOptions={}):Promise<{status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'unavailable';detail:string}>{
+export type DuplicateRecheckResult={status:'clear'}|{status:'existing';detail:string;event:{id:string;url:string;title:string}}|{status:'ambiguous';detail:string;candidates:{id:string;url:string;title:string}[]}|{status:'unavailable';detail:string};
+export async function recheckCalendarDuplicate(owner:string,payload:{calendarId:string;title:string;start:string;end:string;timeZone:string;allDay?:boolean;location?:string},identity:EventIdentity,options:InviteLookupOptions={}):Promise<DuplicateRecheckResult>{
  const allDay=payload.allDay===true;
  const zone=validTimeZone(payload.timeZone)?payload.timeZone:'Europe/London';
  const start=allDay?zonedTimeToUtc(payload.start,'00:00',zone):Date.parse(payload.start),end=allDay?zonedTimeToUtc(payload.end,'00:00',zone):Date.parse(payload.end);
  if(!Number.isFinite(start)||!Number.isFinite(end))return {status:'unavailable',detail:'The event times could not be re-checked, so nothing was added.'};
  const date=allDay?payload.start:localDateTime(start,zone).date;
- const lookup=await findExistingInvite(owner,{calendarIds:[payload.calendarId,...identity.calendars],date,timeZone:zone,title:payload.title,start,end,uid:identity.uid??null,location:payload.location||null},options);
+ const terms=[...new Set(tokens(titleKey(payload.title)))].filter(token=>token.length>=3);
+ const lookup=await findExistingInvite(owner,{calendarIds:[payload.calendarId,...identity.calendars],date,timeZone:zone,title:payload.title,terms,start,end,uid:identity.uid??null,location:payload.location||null},options);
  if(lookup.status==='unavailable')return {status:'unavailable',detail:`The calendar could not be checked for an existing copy before adding this event (${lookup.reason}). Nothing was added; try again.`};
  const blocking=lookup.events.find(event=>event.level==='identity')??lookup.events.find(event=>event.level==='exact');
  if(blocking)return {status:'existing',detail:`${blocking.title||'This event'} is already on your calendar for ${formatInterval(blocking.start,blocking.end,payload.timeZone,blocking.allDay)}, so nothing was added`,event:{id:blocking.id,url:blocking.url,title:blocking.title}};
+ // A merely similar event (same day, overlapping title) is an unresolved match: it never silently authorizes the write.
+ const near=(event:ExistingInvite)=>{const a=titleKey(event.title),b=titleKey(payload.title);return (event.start===start&&event.end===end)||(!!a&&!!b&&(a.includes(b)||b.includes(a)));};
+ const similar=lookup.events.filter(event=>event.level==='similar'&&near(event)).filter(event=>!(identity.separateFrom??[]).includes(event.id));
+ if(similar.length)return {status:'ambiguous',detail:`Your calendar already has ${similar.slice(0,3).map(event=>`${event.title||'(untitled)'} (${formatInterval(event.start,event.end,payload.timeZone,event.allDay)})`).join(' and ')}. Nothing was added; confirm it is a separate event before this draft can run.`,candidates:similar.slice(0,5).map(event=>({id:event.id,url:event.url,title:event.title}))};
  return {status:'clear'};
 }

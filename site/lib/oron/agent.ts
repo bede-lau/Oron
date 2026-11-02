@@ -33,7 +33,7 @@ import {ownerActions,actionCapabilities} from './actions';
 import type {ActionRecord,PendingCalendarAction,PendingCalendarUpdateLocation,EvidenceRef,CalendarAction} from './action-types';
 import {liveCapabilityReply,actionStatusReply} from './action-replies';
 import {actionHash,normalizeAction,ActionError,DUPLICATE_IDENTITY_MESSAGE} from './actions-store';
-import {describeOutsideEvent,eventIdentity,formatInterval,runCalendarEvidencePreflight} from './calendar-evidence';
+import {describeOutsideEvent,eventIdentity,formatInterval,runCalendarEvidencePreflight,sameGuard,recheckCalendarDuplicate} from './calendar-evidence';
 import {prepareActionProposal,completePendingCalendarEndTime,parseExplicitCalendarStart,parseRestaurantCalendarDraft,parseRestaurantSearchTerm,requestsSupportedAction,classifyActionTurn} from './action-preparation';
 import {prepareLinkedCalendarEvent} from './calendar-event-link';
 import {findExistingCalendarEvent} from './calendar-existing';
@@ -1052,6 +1052,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const sourcesOf=(refs:EvidenceRef[])=>refs.map(ref=>({title:ref.title,url:ref.url}));
   const eventRows=(title:string,start:number,end:number,allDay:boolean,location:string|null)=>[title,formatInterval(start,end,bookingZone,allDay),...(location?[location]:[])];
   let evidenceAllDay=false;
+  // One Google account guard spans the evidence preflight, the free/busy read and the draft save.
+  let preflightGuard:GoogleConnectionGuard|undefined;
   const outsideEvent=bookingPlan.kind!=='ack'?describeOutsideEvent(bookingAnchor):null;
   if(outsideEvent&&bookingPlan.kind!=='ack'){
    const pendingPlan=bookingPlan.kind==='clarify'?bookingPlan.pending:null;
@@ -1059,11 +1061,11 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    const userSlot=draftPlan?{start:draftPlan.slot.start,end:draftPlan.slot.end}:pendingPlan?.slot?{start:pendingPlan.slot.start,end:pendingPlan.slot.end}:null;
    const anchorDate=userSlot?localDateTime(userSlot.start,bookingZone).date:pendingPlan?.anchorDate??null;
    const preflightCalendars=[...new Set(['primary',...(await agendaCalendars()).map(calendar=>calendar.id)])];
-   let preflightGuard:GoogleConnectionGuard|undefined;
-   const keepGuard=(guard:GoogleConnectionGuard)=>{preflightGuard=guard;};
+   const keepGuard=(guard:GoogleConnectionGuard)=>{preflightGuard=preflightGuard??guard;};
    const preflight=await latency.measure('document_retrieval',()=>runCalendarEvidencePreflight({owner,event:outsideEvent,anchorDate,timeZone:bookingZone,calendarIds:preflightCalendars,now:Date.now(),user:{title:draftPlan?.payload.title??pendingPlan?.title??null,location:draftPlan?.payload.location||pendingPlan?.location||null,slot:userSlot},options:{gmail:{onConnectionGuard:keepGuard},calendar:{onConnectionGuard:keepGuard}}}));
    preflightGuard=preflight.guard??preflightGuard;
-   const keepKnown=(known:{title:string|null;location:string|null;date:string|null}):PendingBooking=>({pending:true,request:bookingAnchor,slot:pendingPlan?.slot??null,options:pendingPlan?.options??[],title:known.title,location:known.location,description:pendingPlan?.description??draftPlan?.payload.description??null,omitted:pendingPlan?.omitted??draftPlan?.omitted??[],missing:pendingPlan?.missing??'time',availabilityMessageId:lineageId,...(known.date?{anchorDate:known.date}:{})});
+   // Known fields survive an ambiguity question: an explicitly supplied complete slot is kept as the one option, never asked again.
+   const keepKnown=(known:{title:string|null;location:string|null;date:string|null}):PendingBooking=>({pending:true,request:bookingAnchor,slot:draftPlan?.slot??pendingPlan?.slot??null,options:pendingPlan?.options??(draftPlan?[draftPlan.slot]:[]),title:known.title,location:known.location,description:pendingPlan?.description??draftPlan?.payload.description??null,omitted:pendingPlan?.omitted??draftPlan?.omitted??[],missing:pendingPlan?.missing??(draftPlan?'choice':'time'),availabilityMessageId:lineageId,...(known.date?{anchorDate:known.date}:{})});
    if(preflight.kind==='existing'){
     const event=preflight.event;
     const reply=withoutRenderedTerminalPeriod({summary:'Already on your calendar, no need to add it again',sections:[{title:'Calendar',items:eventRows(event.title||outsideEvent.name,event.start,event.end,event.allDay,event.location||null)}],sources:sourcesOf(preflight.refs),followUp:null});
@@ -1072,7 +1074,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    }
    if(preflight.kind==='ambiguous')return await saveBooking({summary:preflight.question,sections:[],sources:sourcesOf(preflight.refs),followUp:null},'needs_input','The evidence is ambiguous, so one answer is needed before a draft. Nothing has been drafted.',{booking:keepKnown(preflight.known),evidenceRefs:preflight.refs},[],preflightGuard);
    if(preflight.kind==='unavailable'){
-    if(bookingPlan.kind==='clarify')return await saveBooking(plain(`${preflight.detail.replace(/[.]+$/,'')}. ${bookingPlan.question}`),'needs_input','Evidence could not be read, and one detail is needed before a draft. Nothing has been drafted.',{booking:keepKnown({...preflight.known,title:preflight.known.title??bookingPlan.pending.title,location:preflight.known.location??bookingPlan.pending.location})});
+    if(bookingPlan.kind==='clarify')return await saveBooking(plain(`${preflight.detail.replace(/[.]+$/,'')}. ${bookingPlan.question}`),'needs_input','Evidence could not be read, and one detail is needed before a draft. Nothing has been drafted.',{booking:keepKnown({...preflight.known,title:preflight.known.title??bookingPlan.pending.title,location:preflight.known.location??bookingPlan.pending.location})},[],preflightGuard);
     evidenceNote=preflight.detail.replace(/[.]+$/,'');
    }
    if(preflight.kind==='evidence'){
@@ -1080,7 +1082,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
     const colorId=draftPlan?.payload.colorId??pendingPlan?.colorId??null;
     // An all-day ICS stays an all-day event; it is never silently turned into a timed one.
     evidenceAllDay=draft.allDay;
-    const payload:CalendarAction=draft.allDay?{kind:'calendar',calendarId:draft.calendarId,title:draft.title,start:draft.date,end:addLocalDays(draft.date,1),timeZone:draft.timeZone,description:draftPlan?.payload.description??pendingPlan?.description??'',location:draft.location,allDay:true,...(colorId?{colorId}:{})}:{kind:'calendar',calendarId:draft.calendarId,title:draft.title,start:isoWithOffset(draft.start,draft.timeZone),end:isoWithOffset(draft.end,draft.timeZone),timeZone:draft.timeZone,description:draftPlan?.payload.description??pendingPlan?.description??'',location:draft.location,...(colorId?{colorId}:{})};
+    const payload:CalendarAction=draft.allDay?{kind:'calendar',calendarId:draft.calendarId,title:draft.title,start:draft.date,end:draft.endDate,timeZone:draft.timeZone,description:draftPlan?.payload.description??pendingPlan?.description??'',location:draft.location,allDay:true,...(colorId?{colorId}:{})}:{kind:'calendar',calendarId:draft.calendarId,title:draft.title,start:isoWithOffset(draft.start,draft.timeZone),end:isoWithOffset(draft.end,draft.timeZone),timeZone:draft.timeZone,description:draftPlan?.payload.description??pendingPlan?.description??'',location:draft.location,...(colorId?{colorId}:{})};
     const evidenceSlot:BookingSlot={start:draft.start,end:draft.end,timeZone:draft.timeZone,calendarId:draft.calendarId,kind:draftPlan?.slot.kind??'general',from:'explicit',durationMinutes:Math.round((draft.end-draft.start)/60_000)};
     evidencePlan={kind:'draft',payload,slot:evidenceSlot,assumed:preflight.overrides,availabilityMessageId:lineageId,request:bookingAnchor,omitted:draftPlan?.omitted??pendingPlan?.omitted??[]};
     evidenceRefs=preflight.refs;
@@ -1108,9 +1110,27 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const calendarSourceRevisions=calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}));
   const slotDate=localDateTime(slot.start,slot.timeZone).date;
   const dayStart=zonedTimeToUtc(slotDate,'00:00',slot.timeZone),dayEnd=Math.max(zonedTimeToUtc(addLocalDays(slotDate,1),'00:00',slot.timeZone),slot.end);
-  let bookingGuard:GoogleConnectionGuard|undefined;
+  let bookingGuard:GoogleConnectionGuard|undefined,guardChanged=false;
   const now=Date.now();
-  const read=await latency.measure('document_retrieval',()=>readCalendarBusy(owner,calendarIds,dayStart,dayEnd,slot.timeZone,{onConnectionGuard:guard=>{bookingGuard=guard;}}));
+  // Ordinary complete bookings (no outside event, so no Gmail): the conservative live duplicate read runs on the known
+  // payload BEFORE free/busy and before any draft. An existing copy is success, never a clash.
+  if(!evidencePlan&&plan.payload.kind==='calendar'){
+   const payloadIdentity={...(await eventIdentity(owner,{title:plan.payload.title,start:plan.payload.start,end:plan.payload.end,calendarId:plan.payload.calendarId,calendars:calendarIds,allDay:plan.payload.allDay,timeZone:plan.payload.timeZone})),source:'payload' as const};
+   const duplicate=await latency.measure('document_retrieval',()=>recheckCalendarDuplicate(owner,plan.payload as CalendarAction,payloadIdentity,{onConnectionGuard:guard=>{if(!sameGuard(preflightGuard,guard))guardChanged=true;preflightGuard=preflightGuard??guard;}}));
+   if(guardChanged)return await saveBooking(plain('The Google connection changed while Oron was checking your calendar. Nothing has been drafted. Ask again'),'incomplete','The Google account changed during the duplicate check, so nothing was saved.',{booking:{pending:false}},[],undefined,'needs_input',calendarSourceRevisions);
+   if(duplicate.status==='existing'){
+    const reply=withoutRenderedTerminalPeriod({summary:'Already on your calendar, no need to add it again',sections:[{title:'Calendar',items:eventRows(duplicate.event.title||plan.payload.title,slot.start,slot.end,plan.payload.allDay===true,plan.payload.location||null)}],sources:[{title:duplicate.event.title||plan.payload.title,url:duplicate.event.url}],followUp:null});
+    const completion={status:'evidence_ready' as const,checks:[{id:'calendar_existing_event',status:'satisfied' as const,detail:'The live calendar already shows this event. No draft or write was made.'}],limitations:[]};
+    return await saveDeterministicAnswer({reply,completion,details:{booking:{pending:false,existingEventId:duplicate.event.id}},reason:'calendar_existing_invite',sourceRevisions:calendarSourceRevisions,contextMessageRefs,guard:preflightGuard,timeoutMs:route.timeoutMs,conflict:'The conversation or Google connection changed while Oron was checking this event. Ask again.'});
+   }
+   if(duplicate.status==='ambiguous')return await saveBooking(plain(`${duplicate.detail.split('. Nothing was added')[0]}. Is that the same event, or should I add a separate one?`),'needs_input','A similar event already exists, so one answer is needed before a draft. Nothing has been drafted.',{booking:pendingAgain('choice',[slot])},[],preflightGuard);
+   if(duplicate.status==='unavailable')return await saveBooking(plain(describeBookingUnavailable(slot,duplicate.detail)),'incomplete','The live duplicate check could not read the calendar, so no draft was prepared.',{booking:pendingAgain('choice',[slot])},[],undefined,'needs_input',calendarSourceRevisions);
+  }
+  const read=await latency.measure('document_retrieval',()=>readCalendarBusy(owner,calendarIds,dayStart,dayEnd,slot.timeZone,{onConnectionGuard:guard=>{if(!sameGuard(preflightGuard,guard))guardChanged=true;bookingGuard=guard;}}));
+  // The account behind the evidence must be the account behind the free/busy read and the draft. A change between
+  // the reads fails here: no known fields, refs or draft are persisted from the earlier account.
+  if(guardChanged||(preflightGuard&&!bookingGuard))return await saveBooking(plain('The Google connection changed while Oron was preparing this event. Nothing has been drafted. Ask again'),'incomplete','The Google account changed between the evidence check and the calendar read, so nothing was saved.',{booking:{pending:false}},[],undefined,'needs_input',calendarSourceRevisions);
+  bookingGuard=bookingGuard??preflightGuard;
   if(read.status!=='complete')return await saveBooking(plain(describeBookingUnavailable(slot,read.reason)),'incomplete','The fresh calendar re-check failed, so no draft was prepared.',{booking:pendingAgain('choice',[slot])},[],undefined,'needs_input',calendarSourceRevisions);
   if(!evidenceAllDay&&read.busy.some(item=>item.end>slot.start&&item.start<slot.end)){
    const durationMinutes=Math.round((slot.end-slot.start)/60_000),defaults=KIND_DEFAULTS[slot.kind];
@@ -1136,6 +1156,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   try{action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,...(evidenceAllDay?{}:{availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now}}),...(identity?{eventIdentity:identity}:{}),...(evidenceRefs.length?{evidenceRefs}:{})});}
   catch(error){
    if(error instanceof ActionError&&error.message===DUPLICATE_IDENTITY_MESSAGE){const raced=await activeSibling();if(raced)return await saveControlReply(raced.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(raced),[raced]);}
+   // The live connection/provenance guard inside the insert rejected the save (account or context changed): say so, keep nothing.
+   if(error instanceof ActionError)return await saveBooking(plain('The Google connection or conversation changed while Oron was saving this draft. Nothing has been drafted. Ask again'),'incomplete','The live connection guard rejected the draft save, so nothing was saved.',{booking:{pending:false}},[],undefined,'needs_input',calendarSourceRevisions);
    throw error;
   }
   const bookingRecord={pending:false,actionId:action.id,slot:{start:slot.start,end:slot.end,timeZone:slot.timeZone,calendarId:slot.calendarId},omitted:plan.omitted,availabilityMessageId:lineageId};
@@ -1654,7 +1676,10 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
     preparedAction=action;
     reply=action.status==='draft'?{summary:'Draft’s ready. Have a look, then tap Approve & run when you’re good.',sections:[],sources:[],followUp:null}:actionStatusReply(action);
    }else if(proposal.clarification){actionClarification=proposal.clarification;reply={summary:actionClarification,sections:[],sources:[],followUp:null};}else{readOnlyActionCandidate=true;}
-  }catch{actionClarification='Open Drafts → Action review to add the exact details.';reply={summary:'I couldn’t make that draft just now. Add the details in Drafts and try again.',sections:[],sources:[],followUp:actionClarification};}
+  }catch(error){
+   if(error instanceof ActionError&&error.message===DUPLICATE_IDENTITY_MESSAGE){actionClarification='Open Drafts → Action review to find the existing copy.';reply={summary:'An open draft or booked copy of this event already exists, so I didn’t make another. Review that one instead',sections:[],sources:[],followUp:actionClarification};}
+   else{actionClarification='Open Drafts → Action review to add the exact details.';reply={summary:'I couldn’t make that draft just now. Add the details in Drafts and try again.',sections:[],sources:[],followUp:actionClarification};}
+  }
  }
  reply=withoutRenderedTerminalPeriod(reply);
  const assessedCompletion=assessTaskCompletion(reply,{mailboxRequested:taskPlan.sourceStrategy.providers.includes('gmail'),mailboxStatus:gmailSearch.status,mailboxMatches:gmailSearch.documents.length,linksRequested:linkedResearchRequested,pagesRead:linkedEvidence?.pages.filter(p=>p.content.trim()).length||0,linkFailures:linkedEvidence?.trace.filter(t=>t.outcome==='failed'||t.outcome==='skipped').length||0,linkedUrls:linkedEvidence?.pages.filter(p=>p.content.trim()).map(p=>p.url),requiredTargetUrls:linkedResearchRequested&&/\b(?:model|config(?:uration)?)\b/i.test(taskPlan.topic.join(' ')+' '+message)?evidenceAssessment.urls:undefined,targetValues:evidenceAssessment.identifiers,externalActionRequested:!readOnlyActionCandidate&&requestsUnavailableAction(message)});

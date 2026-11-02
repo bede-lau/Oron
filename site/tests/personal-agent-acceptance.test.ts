@@ -1628,6 +1628,9 @@ test('PA-52 Telegram wording keeps the complete event through city, restaurant c
  const action=JSON.parse(String(sqlite.prepare("SELECT data FROM records WHERE kind='action' ORDER BY created_at DESC LIMIT 1").get()?.data));
  assert.equal(action.status,'draft');assert.equal(action.payload.kind,'calendar');
  assert.equal(action.payload.title,'Oron live QA dinner');
+ // One active draft or booking per owner-scoped event identity: the later conversations below draft the same title and
+ // interval, so this first draft is cancelled first (otherwise the second create is refused as an existing copy).
+ await ownerActions().cancel('owner',String((sqlite.prepare("SELECT id FROM records WHERE kind='action' ORDER BY created_at DESC LIMIT 1").get() as {id:string}).id));
  assert.equal(action.payload.start,'2026-10-24T18:00:00.000Z');
  assert.equal(action.payload.end,'2026-10-24T19:30:00.000Z');
  assert.equal(action.payload.location,`${candidate.name}, ${candidate.address}`);
