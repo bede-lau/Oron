@@ -1,4 +1,21 @@
-# Oron
+<h1 align="center">Oron</h1>
+<p align="center"><b>A single-owner assistant for grounded research and reviewed workflows.</b></p>
+
+## ▍At a glance
+
+```mermaid
+flowchart LR
+ A["Web app / paired Telegram"] --> B["Assistant"]
+ C["Configured connected sources"] --> B
+ D["Public web research"] --> B
+ B --> E["Grounded answers + knowledge"]
+ B --> F["Reviewable drafts"]
+ B --> G["Briefs + scheduled delivery"]
+```
+
+Connected services require owner configuration. Shopping is research only, and unsupported external forms require manual handoff.
+
+---
 
 Oron is a private, single-owner personal assistant for grounded answers from connected sources, public web research, shopping research, reviewed form drafts, daily briefs, and a personal knowledge wiki. The web app supports text, image, and document attachments. Telegram can provide paired access to the same assistant.
 
