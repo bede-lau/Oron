@@ -27,7 +27,9 @@ const question=(field:AccountabilitySetupDraft['waitingFor'])=>({
 export function isAccountabilitySetupIntent(text:string){
  const value=text.trim();
  if(/^(?:summari[sz]e|quote|repeat|translate|explain|what does)\b/i.test(value)||/^['"“‘][\s\S]*['"”’]$/.test(value))return false;
- return /^(?:(?:please|could you|can you|i want to|i'd like to|i would like to)\s+)?(?:set up|create|start|track|keep me accountable|help me stay on track|help me finish|help me study)\b/i.test(value)
+ const direct=/^(?:(?:please|could you|can you|i want to|i'd like to|i would like to)\s+)?(?:set up|create|start|track|keep me accountable|help me stay on track|help me finish|help me study)\b/i.test(value);
+ const wantsGoal=/^(?:i want|i'd like|i would like|i need)\s+(?:to\s+set\s+up\s+)?(?:a|an)\b[\s\S]{0,100}\b(?:study|assignment|coursework|exam|dissertation|commitment|unfinished)\s+goal\b/i.test(value);
+ return (direct||wantsGoal)
   && /\b(?:study|studying|assignment|coursework|exam|dissertation|commitment|goal|unfinished|finish)\b/i.test(value);
 }
 
@@ -44,8 +46,42 @@ function explicitCadence(text:string):AccountabilitySetupDraft['cadence']{
  return daily?{type:'daily',time}:{type:'weekly',time,weekday:weekdays.indexOf(match[1])};
 }
 function explicitGoal(text:string){
+ const exactCall=/\b(?:call it|name it)\s+exactly\s*[:=]?\s*(.+?)(?=\s+(?:the\s+)?next step\b|$)/i.exec(text);
+ if(exactCall)return clean(exactCall[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),120);
+ const labelled=/\bgoal(?: title)?\b[^:\n]{0,120}:\s*(.+?)(?=\s+(?:the\s+)?next step\b|\n|$)/i.exec(text);
+ if(labelled)return clean(labelled[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),120);
  const match=/\b(?:help me study|track my study goal(?: of)?|keep me accountable for|help me finish)\s+(.+?)(?=\s+(?:daily|weekly|tomorrow|by\s+|at\s+)\b|[.!?]|$)/i.exec(text);
  return match?clean(match[1],120):null;
+}
+function explicitNextStep(text:string){
+ const match=/\b(?:the\s+)?next step\s*(?::|is\b|should be\b)\s*(.+?)(?=\s+(?:the\s+)?(?:check-ins?|schedule|time zone|tone)\b|\n|$)/i.exec(text);
+ return match?clean(match[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),500):null;
+}
+function explicitTimeZone(text:string){
+ const schedule=/\b(?:daily(?:\s+at)?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|weekly(?:\s+on)?\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b([\s\S]*)/i.exec(text);
+ const candidate=/^\s*(?:in\s+|time\s+zone\s*[:=]?\s*)?([A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)(?=$|[\s.,;!?])/i.exec(schedule?.[1]??'')?.[1];
+ if(!candidate)return null;
+ try{new Intl.DateTimeFormat('en',{timeZone:candidate}).format();return candidate;}catch{return null;}
+}
+function reviewSummary(draft:AccountabilitySetupDraft,telegramReady:boolean){
+ const cadence=draft.cadence!;
+ const schedule=`${cadence.type==='daily'?'Daily':`Weekly on ${weekdays[cadence.weekday!]}`} at ${cadence.time}`;
+ const delivery=telegramReady?'Telegram paired chat':'Telegram paired chat (not connected yet; delivery requires setup in Settings)';
+ return `Please review this goal setup:\n\nGoal: ${draft.goal}\nNext step: ${draft.nextStep}\nCheck-ins: ${schedule}\nTime zone: ${draft.timeZone}\nTone: ${draft.tone}\nDelivery: ${delivery}\n\nNothing has been saved or scheduled yet. Reply “confirm goal” to create it, or “cancel goal” to discard it.`;
+}
+function correctReviewedDraft(message:string,draft:AccountabilitySetupDraft){
+ const next={...draft};let changed=false;
+ const goal=/\b(?:set|change|update)\s+(?:the\s+)?goal(?:\s+title)?\s+exactly\s+to\s*[:=]?\s*(.+?)(?=\s+(?:and\s+)?keep\s+(?:the\s+)?next step\b|$)/i.exec(message)
+  ||/\b(?:set|change|update)\s+(?:the\s+)?goal title\s+to\s*[:=]?\s*(.+?)(?=\n|$)/i.exec(message);
+ if(goal){const value=clean(goal[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),120);if(value){next.goal=value;changed=true;}}
+ const step=/\b(?:keep|set|change|update)\s+(?:the\s+)?next step\s+(?:exactly\s+)?(?:as|to)\s*[:=]?\s*(.+?)(?=\n|$)/i.exec(message);
+ if(step){const value=clean(step[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),500);if(value){next.nextStep=value;changed=true;}}
+ if(/^\s*(?:please\s+)?(?:set|change|update)\b/i.test(message)&&/\b(?:check-?ins?|schedule|cadence|time)\b/i.test(message)){
+  const cadence=explicitCadence(message),timeZone=explicitTimeZone(message);
+  if(cadence){next.cadence=cadence;changed=true;}
+  if(timeZone){next.timeZone=timeZone;changed=true;}
+ }
+ return changed?next:null;
 }
 
 export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults:{timeZone?:string;tone?:'gentle'|'direct';telegramReady?:boolean}={}){
@@ -57,15 +93,18 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
  if(!existing){
   if(!isAccountabilitySetupIntent(message))return null;
   const draft=blank();
-  draft.goal=explicitGoal(message);draft.cadence=explicitCadence(message);
-  if(defaults.timeZone){try{new Intl.DateTimeFormat('en',{timeZone:defaults.timeZone}).format();draft.timeZone=defaults.timeZone;}catch{/* invalid profile value is never used */}}
+  draft.goal=explicitGoal(message);draft.nextStep=explicitNextStep(message);draft.cadence=explicitCadence(message);
+  if(draft.cadence){const timeZone=explicitTimeZone(message);if(timeZone)draft.timeZone=timeZone;}
+  if(!draft.timeZone&&defaults.timeZone){try{new Intl.DateTimeFormat('en',{timeZone:defaults.timeZone}).format();draft.timeZone=defaults.timeZone;}catch{/* invalid profile value is never used */}}
   draft.tone=defaults.tone??null;
   draft.waitingFor=nextMissing(draft);
   return {kind:'reply' as const,summary:question(draft.waitingFor),draft};
  }
  if(existing.waitingFor==='confirmation'){
-  if(!/^confirm goal[.!]?$/i.test(message))return {kind:'reply' as const,summary:'Nothing has been saved yet. Reply “confirm goal” to create this goal and enable its check-ins, or “cancel goal” to discard it.',draft:existing};
-  return {kind:'confirm' as const,draft:existing};
+  if(/^confirm goal[.!]?$/i.test(message))return {kind:'confirm' as const,draft:existing};
+  const corrected=correctReviewedDraft(message,existing);
+  if(corrected)return {kind:'reply' as const,summary:reviewSummary(corrected,defaults.telegramReady===true),draft:corrected};
+  return {kind:'reply' as const,summary:'Nothing has been saved yet. To edit the review, state the exact goal title or next step you want, or change the check-in schedule. Reply “confirm goal” to create it, or “cancel goal” to discard it.',draft:existing};
  }
  const draft={...existing};
  if(draft.waitingFor==='goal'){
@@ -77,7 +116,7 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
  }else if(draft.waitingFor==='cadence'){
   const parsed=explicitCadence(message);
   if(!parsed)return {kind:'reply' as const,summary:'Please give the cadence explicitly as “daily at HH:MM” or “weekly on Tuesday at HH:MM”. 24-hour time or am/pm is fine.',draft};
-  draft.cadence=parsed;draft.waitingFor='timeZone';
+  draft.cadence=parsed;draft.timeZone=explicitTimeZone(message)||draft.timeZone;draft.waitingFor='timeZone';
  }else if(draft.waitingFor==='timeZone'){
   const value=clean(message,100);
   if(!value)return {kind:'reply' as const,summary:'Please give a valid IANA time zone such as Europe/London or America/New_York.',draft};
@@ -92,10 +131,7 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
  }
  draft.waitingFor=nextMissing(draft);
  if(draft.waitingFor!=='confirmation')return {kind:'reply' as const,summary:question(draft.waitingFor),draft};
- const cadence=draft.cadence!;
- const schedule=`${cadence.type==='daily'?'Daily':`Weekly on ${weekdays[cadence.weekday!]}`} at ${cadence.time}`;
- const delivery=defaults.telegramReady?'Telegram paired chat':'Telegram paired chat (not connected yet; delivery requires setup in Settings)';
- return {kind:'reply' as const,summary:`Please review this goal setup:\n\nGoal: ${draft.goal}\nNext step: ${draft.nextStep}\nCheck-ins: ${schedule}\nTime zone: ${draft.timeZone}\nTone: ${draft.tone}\nDelivery: ${delivery}\n\nNothing has been saved or scheduled yet. Reply “confirm goal” to create it, or “cancel goal” to discard it.`,draft};
+ return {kind:'reply' as const,summary:reviewSummary(draft,defaults.telegramReady===true),draft};
 }
 
 export function accountabilityGoalInput(draft:AccountabilitySetupDraft):Data{

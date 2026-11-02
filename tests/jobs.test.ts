@@ -354,6 +354,34 @@ test('conversational goal setup captures explicit details, reviews Telegram deli
  assert.equal(accountabilitySetupFromTurn('cancel goal',{accountabilitySetup:review?.draft??null})?.draft,null);
 });
 
+test('F02 setup captures explicitly labeled fields, accepts combined cadence/time zone, and revises review before confirmation',async()=>{
+ const title='F02 CONVERSATIONAL SETUP TEST — temporary — 2026-11-02';
+ const firstText='I want to set up a temporary study goal for this F02 conversation test: F02 CONVERSATIONAL SETUP TEST — temporary — 2026-11-02. The next step is one short study question.';
+ const first=accountabilitySetupFromTurn(firstText,null,{timeZone:'Europe/London'});
+ assert.ok(first);assert.equal(first.kind,'reply');assert.equal(first.draft?.goal,title);assert.equal(first.draft?.nextStep,'one short study question');assert.equal(first.draft?.cadence,null);assert.equal(first.draft?.waitingFor,'cadence');
+ const combined=accountabilitySetupFromTurn('Weekly on Tuesday at 16:30 Pacific/Auckland.',{accountabilitySetup:first.draft});
+ assert.ok(combined);assert.equal(combined.draft?.cadence?.type,'weekly');assert.equal(combined.draft?.timeZone,'Pacific/Auckland');assert.equal(combined.draft?.waitingFor,'tone');
+ const review=accountabilitySetupFromTurn('Gentle.',{accountabilitySetup:combined.draft});assert.ok(review);assert.equal(review.draft?.waitingFor,'confirmation');
+ const correction=accountabilitySetupFromTurn(`Please set the goal title exactly to: ${title}. Keep the next step as Complete one short study question.`,{accountabilitySetup:review.draft});
+ assert.ok(correction);assert.equal(correction.kind,'reply');assert.equal(correction.draft?.goal,title);assert.equal(correction.draft?.nextStep,'Complete one short study question');assert.match(correction.summary,/Nothing has been saved or scheduled yet/);
+ const scheduleCorrection=accountabilitySetupFromTurn('Please change the check-in schedule to daily at 19:00 America/New_York.',{accountabilitySetup:correction.draft});
+ assert.ok(scheduleCorrection);assert.equal(scheduleCorrection.kind,'reply');assert.equal(scheduleCorrection.draft?.cadence?.type,'daily');assert.equal(scheduleCorrection.draft?.timeZone,'America/New_York');
+ const confirm=accountabilitySetupFromTurn('confirm goal',{accountabilitySetup:scheduleCorrection.draft});assert.ok(confirm);assert.equal(confirm.kind,'confirm');
+ const natural='I want a temporary weekly study goal for this F02 conversation test. Call it exactly F02 CONVERSATIONAL SETUP TEST — temporary — 2026-11-02. The next step is one short study question.';
+ const second=accountabilitySetupFromTurn(natural,null,{timeZone:'Europe/London'});
+ assert.ok(second);assert.equal(second.draft?.goal,title);assert.equal(second.draft?.nextStep,'one short study question');assert.equal(second.draft?.cadence,null);
+ const explicitZone=accountabilitySetupFromTurn('help me study biology daily at 19:00 America/New_York',null,{timeZone:'Europe/London'});
+ assert.ok(explicitZone);assert.equal(explicitZone.draft?.timeZone,'America/New_York','an explicit schedule zone overrides the profile default');
+ const unrelatedZone=accountabilitySetupFromTurn('I want to set up a study goal: Compare Pacific/Auckland and UTC. The next step is read one source. Daily at 19:00.',null,{timeZone:'America/Chicago'});
+ assert.ok(unrelatedZone);assert.equal(unrelatedZone.draft?.timeZone,'America/Chicago','zones mentioned in goal wording do not override the profile default');
+ const punctuated=accountabilitySetupFromTurn('I want to set up a study goal: Prep for Ph.D. exam. The next step is review one question.',null,{timeZone:'Europe/London'});
+ assert.ok(punctuated);assert.equal(punctuated.draft?.goal,'Prep for Ph.D. exam');
+ const quoted=accountabilitySetupFromTurn('I want a temporary study goal. Call it exactly “Prep for Ph.D. exam.” The next step is review one question.',null,{timeZone:'Europe/London'});
+ assert.ok(quoted);assert.equal(quoted.draft?.goal,'Prep for Ph.D. exam.','punctuation inside an exact quoted title is preserved');
+ const correctedPunctuation=accountabilitySetupFromTurn('Please set the goal title exactly to “Prep for Ph.D. exam.” and keep the next step as Review the Ph.D. notes.',{accountabilitySetup:{...review.draft,goal:'Old title'}});
+ assert.ok(correctedPunctuation);assert.equal(correctedPunctuation.draft?.goal,'Prep for Ph.D. exam.','punctuation inside an exact quoted correction is preserved');assert.equal(correctedPunctuation.draft?.nextStep,'Review the Ph.D. notes');
+});
+
 test('replaying one conversational goal proposal returns its existing goal without a second schedule',async t=>{
  const {sqlite}=fixture(t);const proposalId='11111111-1111-4111-8111-111111111111';
  const input={title:'Study biology',nextStep:'Read chapter one',schedule:{type:'daily',time:'09:00'},timeZone:'Europe/London',tone:'gentle'};
