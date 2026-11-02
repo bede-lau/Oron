@@ -193,8 +193,9 @@ function selectSlot(text:string,options:BookingSlot[],kind:AvailabilityKind,dura
  const scope=parseScope(outside,today);
  if(scope&&'invalid' in scope){const at=outside.toLowerCase().indexOf(scope.invalid);return {clarify:'invalidDate',token:at>=0?outside.slice(at,at+scope.invalid.length):scope.invalid};}
  const parsedClock=parseClock(outside,evening);
- // "9 to 10:30am": an explicit end settles the bare start's am/pm before any clarification.
- const clock=parsedClock&&typeof parsedClock==='object'&&'ambiguous' in parsedClock?parseRange(outside,evening)?.start??parsedClock:parsedClock;
+ // "9 to 10:30am" settles the bare start's am/pm, and "from 22:15 to 22:20" (24-hour, no am/pm, no "at") is a
+ // stated range too: whenever no single clock was found or it is ambiguous, a parsed range supplies the start.
+ const clock=parsedClock===null||(typeof parsedClock==='object'&&'ambiguous' in parsedClock)?parseRange(outside,evening)?.start??parsedClock:parsedClock;
  if(clock&&typeof clock==='object')return 'invalid' in clock?{clarify:'invalidClock',token:clock.invalid}:{clarify:'meridiem',token:clock.ambiguous};
  const calendarId=options[0]?.calendarId||'primary';
  const dated=scope?options.filter(slot=>sameDay(slot,scope.startDate,scope.endDate)):options;
