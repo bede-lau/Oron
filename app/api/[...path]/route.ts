@@ -23,7 +23,7 @@ import {vaultStore,GithubVaultBridge} from '@/lib/oron/vault';
 import {learningStore} from '@/lib/oron/learning';
 import {memoryProposalStore,MemoryProposalConflict} from '@/lib/oron/memory-proposals';
 import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
-import {serviceOwner,serviceTick,serviceWatchTick,markSchedulerConnected} from '@/lib/oron/service';
+import {serviceOwner,serviceTick,serviceGoalTick,serviceWatchTick,markSchedulerConnected} from '@/lib/oron/service';
 import {runPublicWatchNow} from '@/lib/oron/followups';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {createGoal,listGoals,changeGoal,deleteGoal,checkGoalNow} from '@/lib/oron/accountability';
@@ -80,6 +80,7 @@ async function handle(request:Request){
    const owner=await serviceOwner();
    if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));
    if(path[1]==='tick')return json(await serviceTick(owner));
+   if(path[1]==='goals')return json(await serviceGoalTick(owner));
    if(path[1]==='watches'&&!path[2])return json(await serviceWatchTick(owner));
    if(path[1]==='memory-learn'){const text=await request.text();let body:Record<string,unknown>={};if(text){try{body=JSON.parse(text);}catch{throw new HttpError(400,'The request could not be read.');}}if(body.limit!==undefined&&(typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');return json(await refreshAutoMemory(owner,{limit:body.limit as number|undefined}));}
    if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
@@ -336,7 +337,7 @@ async function handle(request:Request){
    throw new HttpError(404,'Not found.');
   }
   if(path[0]==='goals'){
-   if(method==='GET'&&!path[1])return json({goals:await listGoals(owner)});
+   if(method==='GET'&&!path[1])return json({goals:await listGoals(owner),schedulerReceipt:await (await import('@/lib/oron/accountability')).goalTickReceipt(owner)});
    if(method==='POST'&&!path[1])return json(await createGoal(owner,await jsonBody(request)),201);
    if(method==='POST'&&path[1]&&!path[2]){let id:string;try{id=decodeURIComponent(path[1]);}catch{throw new HttpError(400,'Invalid goal ID.');}if(id.length>200)throw new HttpError(400,'Invalid goal ID.');const input=await jsonBody(request);return json(input.operation==='delete'?await deleteGoal(owner,id,input.version):input.operation==='check'?await checkGoalNow(owner,id,input.version,input.requestId):await changeGoal(owner,id,input));}
    throw new HttpError(404,'Goal not found.');

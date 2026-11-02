@@ -211,12 +211,12 @@ async function advance(owner:string,job:Job,status:JobRunStatus,ranAt:number,now
 
 export type JobsTickReport={due:number;sent:number;failed:number;uncertain:number;skipped:number;deferred:number;quietUntil?:number};
 
-export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=defaultExecutor):Promise<JobsTickReport>{
+async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accountabilityOnly:boolean):Promise<JobsTickReport>{
  const prefs=await settings(owner);
  const hours=normalizeQuietHours(prefs.quietHours);
  const report:JobsTickReport={due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};
  const canDeliver=!!prefs.telegramChatId&&(!!prefs.telegramToken||!!runtime().TELEGRAM_BOT_TOKEN);
- const due=(await listJobs(owner)).filter(job=>job.status==='active'&&job.nextRunAt!==null&&job.nextRunAt<=now).slice(0,JOB_LIMITS.maxDailyRuns);
+ const due=(await listJobs(owner)).filter(job=>job.status==='active'&&job.nextRunAt!==null&&job.nextRunAt<=now&&(!accountabilityOnly||job.action.type==='accountability')).slice(0,JOB_LIMITS.maxDailyRuns);
  for(const job of due){
   report.due++;
   const scheduledFor=job.nextRunAt!;
@@ -255,6 +255,10 @@ export async function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=
  }
  return report;
 }
+
+export function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=defaultExecutor){return tickJobsFor(owner,now,executor,false);}
+/** Isolated F02 scheduler path: it can deliver only explicitly configured goal check-ins. */
+export function tickAccountabilityJobs(owner:string,now=Date.now()){return tickJobsFor(owner,now,defaultExecutor,true);}
 
 export async function jobsSummary(owner:string,now=Date.now()){
  const jobs=await listJobs(owner);

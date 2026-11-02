@@ -38,6 +38,19 @@ export async function serviceTick(owner:string){
  result.brief=await getBriefStatus(owner);
  return result;
 }
+/** Narrow F02 trigger for an explicitly scheduled accountability check-in. */
+export async function serviceGoalTick(owner:string,now=Date.now()){
+ if(!serviceAccessEnabled({siteOwnerPrivate:runtime().SITE_OWNER_PRIVATE,serviceTicksEnabled:runtime().SERVICE_TICKS_ENABLED}))throw new HttpError(403,'Private Site service access is not enabled.');
+ const key=`last-goal-tick:${owner}`,startedAt=Date.now();
+ await keySet(key,JSON.stringify({startedAt,completedAt:null,result:null,error:null}));
+ try{
+  const result=await (await import('./jobs')).tickAccountabilityJobs(owner,now);
+  const receipt={startedAt,completedAt:Date.now(),result,error:null};await keySet(key,JSON.stringify(receipt));return receipt;
+ }catch(error){
+  const receipt={startedAt,completedAt:Date.now(),result:null,error:error instanceof HttpError?error.message:'Goal check-ins need attention.'};
+  await keySet(key,JSON.stringify(receipt));return receipt;
+ }
+}
 /** The public-watch service route is deliberately isolated from the full owner tick. */
 export async function serviceWatchTick(owner:string,now=Date.now()){
  if(!serviceAccessEnabled({siteOwnerPrivate:runtime().SITE_OWNER_PRIVATE,serviceTicksEnabled:runtime().SERVICE_TICKS_ENABLED}))throw new HttpError(403,'Private Site service access is not enabled.');
