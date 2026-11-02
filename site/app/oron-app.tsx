@@ -485,7 +485,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
         </div>
         <Suspense fallback={<div className="chat-load-status" role="status"><Spinner /> Loading page…</div>}>
         {visited.includes("agents") && <div className="workspace-view" hidden={page !== "agents"}><Agents active={page === "agents"} state={state} requestRun={requestRun} onNavigate={navigate} onPrompt={async (text, conversationId, scope) => { const opened = await chatCommandsRef.current?.handoff(text, conversationId, scope); if (opened) { pendingChatFocus.current = true; navigate("chat"); } return !!opened; }} /></div>}
-        {visited.includes("brief") && <div className="workspace-view" hidden={page !== "brief"}><Brief state={state} onState={updateState} onError={setError} onNavigate={navigate} /></div>}
+        {visited.includes("brief") && <div className="workspace-view" hidden={page !== "brief"}><Brief active={page === "brief"} state={state} onState={updateState} onError={setError} onNavigate={navigate} /></div>}
         {visited.includes("drafts") && <div className="workspace-view" hidden={page !== "drafts"}>
           <Drafts
             state={state}

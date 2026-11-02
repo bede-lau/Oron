@@ -1,5 +1,5 @@
 "use client";
-import {useCallback,useEffect,useState,type FormEvent} from "react";
+import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
 import {Button} from "@/components/ui/button";
 import {Card} from "@/components/ui/card";
 import {Input} from "@/components/ui/input";
@@ -10,21 +10,38 @@ type Goal={id:string;version:string;title:string;nextStep:string;tone:"gentle"|"
 type GoalReceipt={startedAt:number;completedAt:number|null;result:{due?:number;sent?:number;failed?:number;uncertain?:number;skipped?:number;deferred?:number}|null;error:string|null}|null;
 const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 
-export function Goals({timeZone,onError,deliveryReady,triggerReady}:{timeZone:string;onError:(message:string)=>void;deliveryReady:boolean;triggerReady:boolean}){
+export function Goals({active,timeZone,onError,deliveryReady,triggerReady}:{active:boolean;timeZone:string;onError:(message:string)=>void;deliveryReady:boolean;triggerReady:boolean}){
  const confirm=useConfirm();
  const [goals,setGoals]=useState<Goal[]>([]),[receipt,setReceipt]=useState<GoalReceipt>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
+ const latestFetch=useRef(0),lastFocusRefreshAt=useRef(0),mounted=useRef(false);
  const [title,setTitle]=useState(""),[step,setStep]=useState(""),[frequency,setFrequency]=useState<"daily"|"weekly">("weekly"),[weekday,setWeekday]=useState(1),[time,setTime]=useState("18:00"),[goalTimeZone,setGoalTimeZone]=useState(timeZone),[tone,setTone]=useState<"gentle"|"direct">("gentle"),[editing,setEditing]=useState<Goal|null>(null),[notice,setNotice]=useState("");
- const refresh=useCallback(async()=>{try{const data=await request<{goals:Goal[];schedulerReceipt:GoalReceipt}>("/api/goals");setGoals(data.goals);setReceipt(data.schedulerReceipt);}catch(error){onError(error instanceof Error?error.message:"Could not load goals.");}finally{setLoading(false);}},[onError]);
- useEffect(()=>{let cancelled=false;void request<{goals:Goal[];schedulerReceipt:GoalReceipt}>("/api/goals").then(data=>{if(!cancelled){setGoals(data.goals);setReceipt(data.schedulerReceipt);}}).catch(error=>{if(!cancelled)onError(error instanceof Error?error.message:"Could not load goals.");}).finally(()=>{if(!cancelled)setLoading(false);});return()=>{cancelled=true;};},[onError]);
+ const refresh=useCallback(async(force=true)=>{
+  if(!mounted.current)return;
+  const startedAt=Date.now();if(!force){if(startedAt-lastFocusRefreshAt.current<400)return;lastFocusRefreshAt.current=startedAt;}
+  const fetchId=++latestFetch.current;
+  try{const data=await request<{goals:Goal[];schedulerReceipt:GoalReceipt}>("/api/goals");if(fetchId===latestFetch.current){setGoals(data.goals);setReceipt(data.schedulerReceipt);}}
+  catch(error){if(fetchId===latestFetch.current)onError(error instanceof Error?error.message:"Could not load goals.");}
+  finally{if(fetchId===latestFetch.current)setLoading(false);}
+ },[onError]);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;latestFetch.current+=1;};},[]);
+ useEffect(()=>{
+  if(!active)return;
+  const initialRefresh=window.setTimeout(()=>{void refresh();},0);
+  const onFocus=()=>{void refresh(false);};
+  const onVisibility=()=>{if(document.visibilityState==="visible")void refresh(false);};
+  window.addEventListener("focus",onFocus);document.addEventListener("visibilitychange",onVisibility);
+  return()=>{window.clearTimeout(initialRefresh);window.removeEventListener("focus",onFocus);document.removeEventListener("visibilitychange",onVisibility);latestFetch.current+=1;};
+ },[active,refresh]);
  useEffect(()=>{if(!editing)setGoalTimeZone(timeZone);},[timeZone,editing]);
  const reset=()=>{setEditing(null);setTitle("");setStep("");setFrequency("weekly");setWeekday(1);setTime("18:00");setGoalTimeZone(timeZone);setTone("gentle");};
  const edit=(goal:Goal)=>{setEditing(goal);setTitle(goal.title);setStep(goal.nextStep);setFrequency(goal.schedule.type);setWeekday(goal.schedule.weekday??1);setTime(goal.schedule.time);setGoalTimeZone(goal.timeZone);setTone(goal.tone);};
  const save=async(event:FormEvent)=>{event.preventDefault();if(busy)return;setBusy(true);setNotice("");try{
   const data={title,nextStep:step,tone,timeZone:goalTimeZone,schedule:frequency==="daily"?{type:"daily",time}:{type:"weekly",weekday,time}};
   await request(editing?`/api/goals/${encodeURIComponent(editing.id)}`:"/api/goals",{method:"POST",body:JSON.stringify(editing?{...data,operation:"edit",version:editing.version}:data)});
+  if(!mounted.current)return;
   setNotice(editing?"Goal updated.":"Goal saved.");reset();await refresh();
- }catch(error){onError(error instanceof Error?error.message:"Could not save that goal.");}finally{setBusy(false);}};
- const act=async(goal:Goal,operation:string)=>{if(busy)return;if(operation==="delete"&&!(await confirm("Delete this goal and its check-in history?")))return;setBusy(true);setNotice("");try{await request(`/api/goals/${encodeURIComponent(goal.id)}`,{method:"POST",body:JSON.stringify({operation,version:goal.version,...(operation==="check"?{requestId:crypto.randomUUID()}:{})})});setNotice(operation==="done"?"Marked done. Check-ins paused.":operation==="pause"?"Check-ins paused.":operation==="resume"?"Check-ins resumed.":operation==="delete"?"Goal deleted.":operation==="check"?"Check-in sent to Telegram.":"The upcoming check-in was skipped.");await refresh();}catch(error){onError(error instanceof Error?error.message:"Could not update that goal.");await refresh();}finally{setBusy(false);}};
+ }catch(error){if(mounted.current)onError(error instanceof Error?error.message:"Could not save that goal.");}finally{if(mounted.current)setBusy(false);}};
+ const act=async(goal:Goal,operation:string)=>{if(busy)return;if(operation==="delete"&&!(await confirm("Delete this goal and its check-in history?")))return;setBusy(true);setNotice("");try{await request(`/api/goals/${encodeURIComponent(goal.id)}`,{method:"POST",body:JSON.stringify({operation,version:goal.version,...(operation==="check"?{requestId:crypto.randomUUID()}:{})})});if(!mounted.current)return;setNotice(operation==="done"?"Marked done. Check-ins paused.":operation==="pause"?"Check-ins paused.":operation==="resume"?"Check-ins resumed.":operation==="delete"?"Goal deleted.":operation==="check"?"Check-in sent to Telegram.":"The upcoming check-in was skipped.");await refresh();}catch(error){if(mounted.current){onError(error instanceof Error?error.message:"Could not update that goal.");await refresh();}}finally{if(mounted.current)setBusy(false);}};
  return <Card render={<section aria-labelledby="goals-title" />} className="brief-schedule-card goal-panel">
   <div className="brief-schedule-head"><div><h2 id="goals-title">Study goals and commitments</h2><p>Set up or edit a goal here. Pick a small next step and check-in time; reply to Telegram check-ins with done, later, skip, pause or stop.</p></div></div>
   <form onSubmit={save} className="goal-form">

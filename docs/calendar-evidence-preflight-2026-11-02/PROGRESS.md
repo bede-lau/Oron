@@ -179,6 +179,18 @@ Owner asked for a WIP checkpoint commit+push of the feature branch now (no PR). 
 - Gates after edit 49: targeted 16 suites 367/367; full backend 2062 tests, 2061 pass, 1 fail (pre-existing v165 monitor-api digest test); build EXIT=0; tsc exit 0. Committed as E1/E2 checkpoint.
 
 ## v168 reconciliation (owner, 2026-11-02): Sites v168 = a99ea00 (tree 6de53e6), branch codex/calendar-preflight-site-source advanced 6d640e7 -> 1822eba -> 38264c0 -> a99ea00. 10 files changed from v165; only agent.ts overlaps (two imports + F02 goal-setup block near base line 165) => merge, not replace; other 9 paths = exact a99 blobs, one file per command with checkpoints. Then goal suites + Calendar suites, tsc, backend, build on the combined tree; final app-source commit must descend from a99ea00 for the Sites push.
+- E1/E2 committed as 4433308 (not yet pushed). Fetched origin/codex/calendar-preflight-site-source = a99ea00, tree 6de53e6 (verified); diff 6d640e7..a99ea00 = the 10 announced files (+441/-14).
+- v168 file 1/10 app/oron-app.tsx: blob fb594b0 = a99ea00 blob (verified).
+- v168 file 2/10 app/oron-brief-page.tsx: blob c4f2fdd = a99ea00 blob (verified).
+- v168 file 3/10 app/oron-goals.tsx: blob 28edf10 = a99ea00 blob (verified).
+- v168 file 4/10 lib/oron/accountability-conversation.ts: blob b527a8a = a99ea00 blob (verified).
+- v168 file 5/10 lib/oron/accountability.ts: blob 2f0d13d = a99ea00 blob (verified).
+- v168 file 6/10 lib/oron/agent.ts: MERGE (two imports + F02 goal-setup block after earlyFenced/priorTurns, before Watch proposals) into this branch's agent.ts: all 26 added lines present verbatim and the 24-line block contiguous, tsc exit 0.
+- v168 file 7/10 tests/goal-refresh-harness.html: blob 814ef61 = a99ea00 blob (verified).
+- v168 file 8/10 tests/goal-refresh-harness.tsx: blob da0fbcb = a99ea00 blob (verified).
+- v168 file 9/10 tests/goal-refresh-ui.test.mjs: blob 84196a4 = a99ea00 blob (verified).
+- v168 file 10/10 tests/jobs.test.ts: blob a797692 = a99ea00 blob (verified).
+- After 10/10: site/ differs from the a99ea00 tree only in this task's 12 files (8 lib + 4 tests); no a99 file missing. jobs/monitor/calendar suites 115/116 (pre-existing monitor digest failure only). `npx tsc --noEmit` now reports TS2352 in tests/goal-refresh-harness.tsx (an exact v168 blob): pristine a99ea00 worktree reports the same TS2352 (plus a scheduler-ingress TS2307 that only comes from the worktree lacking the outer scheduler-service dir) => pre-existing in v168, left untouched; tsc is otherwise clean on the combined tree. Combined final tree gates: npm run test:backend 2068 tests, 2067 pass, 1 fail (pre-existing v165/v168 monitor-api digest test, fails identically on pristine Sites source); npm run build EXIT=0; tsc clean apart from the pre-existing v168 tests/goal-refresh-harness.tsx TS2352. Committed and pushed to PR #8.
 
 ## Remaining risks
 - Live acceptance (read-only, real Hoxton Docks invite, unchanged event count) still to run after review; no live write.

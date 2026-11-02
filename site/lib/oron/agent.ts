@@ -75,6 +75,8 @@ import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-count
 import {resumeNotionPageQuestion} from './notion-page-reference';
 import type {BookingDraft} from './calendar-booking';
 import {independentPublicSearchCandidate,independentPublicSearchQuery,withoutIanaTimeZones} from './independent-public-search';
+import {createGoal} from './accountability';
+import {accountabilityGoalInput,accountabilitySetupFromTurn} from './accountability-conversation';
 const replySchema={type:'object',additionalProperties:false,required:['summary','sections','sources','followUp','calendarLocationCandidate'],properties:{summary:{type:'string',minLength:1,maxLength:replyLimits.summary},sections:{type:'array',maxItems:replyLimits.sections,items:{type:'object',additionalProperties:false,required:['title','items'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sectionTitle},items:{type:'array',maxItems:replyLimits.itemsPerSection,items:{type:'string',minLength:1,maxLength:replyLimits.item}}}}},sources:{type:'array',maxItems:replyLimits.sources,items:{type:'object',additionalProperties:false,required:['title','url'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sourceTitle},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}},followUp:{type:['string','null'],maxLength:replyLimits.followUp},calendarLocationCandidate:{type:['object','null'],additionalProperties:false,required:['name','address','url'],properties:{name:{type:'string',minLength:1,maxLength:200},address:{type:'string',minLength:1,maxLength:300},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}}};
 function venueChoiceClue(value:string):string|null{
  const normalized=value.trim().normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase().replace(/\b(?:the|branch|campus|location|venue|option|one|please|use|choose|pick|i|mean|meant)\b/g,' ').replace(/\s+/g,' ').trim().replace(/^(?:in|at)\s+/,'');
@@ -164,6 +166,30 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
  let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
  const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
  priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
+ // F02 setup is deterministic and proposal-only: only exact owner turns can advance
+ // the current thread's code-owned draft, and only its explicit confirmation creates a goal.
+ if(!options.generatedPrompt&&sourceIds===undefined&&!attachments.length){
+  const previousAssistant=priorTurns.at(-1)?.role==='assistant'?priorTurns.at(-1) as Data:null;
+  const prefs=await settings(owner);
+  const transition=accountabilitySetupFromTurn(message,previousAssistant,{timeZone:typeof prefs.timeZone==='string'?prefs.timeZone:undefined,telegramReady:!!prefs.telegramChatId&&!!prefs.telegramUserId});
+  if(transition){
+   let summary=transition.kind==='confirm'?'':transition.summary,setup=transition.draft;
+   if(transition.kind==='confirm'){
+    try{
+     const telegramReady=!!prefs.telegramChatId&&!!prefs.telegramUserId;
+     const goal=await createGoal(owner,accountabilityGoalInput(transition.draft),Date.now(),transition.draft.proposalId,options.turn);
+     const scheduleText=goal.schedule.type==='weekly'?`weekly on ${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][goal.schedule.weekday]}`:'daily';
+     summary=`Goal saved and check-in schedule created${telegramReady?' for your paired Telegram chat':'; Telegram delivery is pending setup in Settings'}.\n\nGoal: ${goal.title}\nNext step: ${goal.nextStep}\nTime: ${scheduleText} at ${goal.schedule.time} (${goal.timeZone})\nTone: ${goal.tone}`;
+     setup=null;
+    }catch(error){
+     summary=`I couldn’t save that goal. ${error instanceof Error?error.message:'Please try again.'} Nothing else was changed. Reply “confirm goal” to retry, or “cancel goal” to discard it.`;
+    }
+   }
+   const completion={status:setup?'needs_input':'evidence_ready',checks:[],limitations:[]};
+   const details:Data=setup?{accountabilitySetup:setup}:transition.kind==='confirm'?{accountabilityGoalSetup:{proposalId:transition.draft.proposalId,status:'created'}}:{};
+   return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion,details,reason:'accountability_goal_conversation',sourceRevisions:[],anchor:false,conflict:'This conversation changed. Reload it before continuing.'});
+  }
+ }
  // Watch proposals are code-owned metadata on the immediately preceding assistant
  // turn. Only an explicit confirmation in the same conversation can activate one.
  if(!options.generatedPrompt&&options.allowAutoWeb!==false&&sourceIds===undefined&&!attachments.length){
