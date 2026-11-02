@@ -1,6 +1,7 @@
 import {db, get, keyGet, keySet, list, settings, type Data, type RecordItem} from './store';
 import {HttpError} from './auth';
 import {JOB_KIND, JOB_LIMITS, nextOccurrence, validateJobInput, type JobSchedule} from './jobs';
+import {turnFenceGuard,type TurnFence} from './turn-guard';
 
 /** Owner-authored goals are separate from learned memories and external actions. */
 export type Goal = RecordItem & {
@@ -32,7 +33,15 @@ export async function goalTickReceipt(owner:string){
 }
 export async function getGoal(owner:string,id:string){return await get(owner,'accountability-goal',id) as Goal|null;}
 
-export async function createGoal(owner:string,input:Data,now=Date.now()){
+export async function createGoal(owner:string,input:Data,now=Date.now(),proposalId?:string,turn?:TurnFence){
+ if(proposalId!==undefined&&!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(proposalId))throw new HttpError(400,'Use a valid goal proposal.');
+ const proposalKey=proposalId?`accountability-setup:${owner}:${proposalId}`:null;
+ if(proposalKey){
+  const raw=await keyGet(proposalKey);if(raw){let prior:Data|null=null;try{prior=JSON.parse(raw) as Data;}catch{/* Invalid proposal claims remain closed. */}
+   if(typeof prior?.goalId==='string'){const existing=await getGoal(owner,prior.goalId);if(existing)return existing;}
+   throw new HttpError(409,'This goal proposal is already being processed or is no longer available.');
+  }
+ }
  const prefs=await settings(owner), parsed=fields(input,typeof prefs.timeZone==='string'?prefs.timeZone:'Europe/London');
  const active=(await list(owner,JOB_KIND,200)).filter(j=>j.status==='active'||j.status==='paused');
  if(active.length>=JOB_LIMITS.maxActiveJobs)throw new HttpError(409,'Too many scheduled jobs. Cancel one first.');
@@ -40,11 +49,18 @@ export async function createGoal(owner:string,input:Data,now=Date.now()){
  const id=crypto.randomUUID(),jobId=crypto.randomUUID(),version=crypto.randomUUID();
  const goal={...parsed,status:'active',jobId,version,lastResponse:null,lastResponseAt:null};
  const job={title:parsed.title,schedule:parsed.schedule,action:{type:'accountability',goalId:id},timeZone:parsed.timeZone,respectQuietHours:true,missedPolicy:'catch_up_once',source:'web',status:'active',nextRunAt,runCount:0};
- await db().batch([
-  db().prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,'accountability-goal',?,?,?)").bind(id,owner,JSON.stringify(goal),now,now),
-  db().prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,'job',?,?,?)").bind(jobId,owner,JSON.stringify(job),now,now),
- ]);
- return (await getGoal(owner,id))!;
+ const fence=turnFenceGuard(owner,turn),hasGuard=!!proposalKey||!!turn;
+ const goalWhere=` WHERE 1=1${proposalKey?" AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.goalId')=?)":''}${fence.sql}`;
+ const statements=proposalKey?[db().prepare(`INSERT OR IGNORE INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${fence.sql}`).bind(proposalKey,JSON.stringify({goalId:id}),now,...fence.bindings)]:[];
+ statements.push(db().prepare(hasGuard?`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'accountability-goal',?,?,?${goalWhere}`:"INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,'accountability-goal',?,?,?)").bind(...[id,owner,JSON.stringify(goal),now,now,...(proposalKey?[proposalKey,id]:[]),...fence.bindings]));
+ statements.push(db().prepare(hasGuard?`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'job',?,?,?${goalWhere}`:"INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,'job',?,?,?)").bind(...[jobId,owner,JSON.stringify(job),now,now,...(proposalKey?[proposalKey,id]:[]),...fence.bindings]));
+ await db().batch(statements);
+ if(proposalKey){const raw=await keyGet(proposalKey);let prior:Data|null=null;try{prior=raw?JSON.parse(raw) as Data:null;}catch{/* Invalid proposal claims remain closed. */}
+  if(typeof prior?.goalId==='string'&&prior.goalId!==id){const existing=await getGoal(owner,prior.goalId);if(existing)return existing;}
+  if(prior?.goalId!==id){if(!prior&&turn)throw new HttpError(409,'This conversation was cancelled before the goal could be saved.');throw new HttpError(409,'This goal proposal was already used.');}
+ }
+ const created=await getGoal(owner,id);if(!created)throw new HttpError(409,'This conversation was cancelled before the goal could be saved.');
+ return created;
 }
 
 /** Version checks fence concurrent edits and ensure the associated job moves with the goal. */

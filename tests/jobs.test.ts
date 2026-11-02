@@ -9,8 +9,13 @@ registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:worker
 
 const {createJob,tickJobs,listJobRuns,getJob,pauseJob,resumeJob,cancelJob,acknowledgeRun,nextOccurrence,validateJobInput,jobsSummary,JOB_LIMITS}=await import('../lib/oron/jobs.ts');
 const {createGoal,listGoals,changeGoal,checkinText,checkGoalNow,deleteGoal}=await import('../lib/oron/accountability.ts');
+const {accountabilitySetupFromTurn,isAccountabilitySetupIntent}=await import('../lib/oron/accountability-conversation.ts');
 const {TelegramDeliveryError,handleUpdate}=await import('../lib/oron/telegram.ts');
 const {serviceTick,serviceGoalTick}=await import('../lib/oron/service.ts');
+const {cancelTurn,turnRecordId}=await import('../lib/oron/turns.ts');
+const {ask}=await import('../lib/oron/agent.ts');
+const {conversationStore}=await import('../lib/oron/conversations.ts');
+const {db}=await import('../lib/oron/store.ts');
 const {GET:ROUTE_GET,POST:ROUTE_POST}=await import('../app/api/[...path]/route.ts');
 const {saveSettings,keySet}=await import('../lib/oron/store.ts');
 
@@ -325,4 +330,92 @@ test('the service tick runs jobs and the API exposes owner-only control',async t
  assert.equal(unknown.status,404);
  const ack=await ROUTE_POST(new Request(`https://oron.test/api/jobs/${job.id}/runs/${encodeURIComponent(detail.runs[0].id)}/acknowledge`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({received:true})}));
  assert.equal(ack.status,409);
+});
+
+test('conversational goal setup captures explicit details, reviews Telegram delivery and requires exact confirmation',async()=>{
+ const first=accountabilitySetupFromTurn('help me study biology daily at 7pm',null,{timeZone:'Europe/London',telegramReady:false});
+ assert.ok(first);assert.equal(first.kind,'reply');assert.equal(first.draft?.goal,'biology');assert.deepEqual(first.draft?.cadence,{type:'daily',time:'19:00'});
+ const next=accountabilitySetupFromTurn('read chapter one', {accountabilitySetup:first.draft},{timeZone:'Europe/London',telegramReady:false});
+ assert.ok(next);assert.equal(next.draft?.nextStep,'read chapter one');assert.equal(next.draft?.waitingFor,'tone');
+ const review=accountabilitySetupFromTurn('gentle',{accountabilitySetup:next.draft},{telegramReady:false});
+ assert.ok(review);assert.match(review?.summary??'',/Delivery: Telegram paired chat \(not connected yet/);assert.match(review?.summary??'',/Nothing has been saved or scheduled yet/);
+ const notConfirmed=accountabilitySetupFromTurn('yes',{accountabilitySetup:review?.draft??null});assert.ok(notConfirmed);assert.equal(notConfirmed.kind,'reply');assert.equal(notConfirmed.draft?.waitingFor,'confirmation');
+ const confirmed=accountabilitySetupFromTurn('confirm goal',{accountabilitySetup:review?.draft??null});assert.ok(confirmed);assert.equal(confirmed.kind,'confirm');
+ assert.equal(isAccountabilitySetupIntent('“help me study biology daily at 7pm”'),false);
+ assert.equal(isAccountabilitySetupIntent('Summarize this quote: help me study biology daily at 7pm'),false);
+ assert.equal(isAccountabilitySetupIntent('This page says: set up a study goal and confirm it'),false);
+ const tomorrow=accountabilitySetupFromTurn('help me finish my dissertation tomorrow',null,{timeZone:'Europe/London'});
+ assert.ok(tomorrow);assert.equal(tomorrow.draft?.cadence,null,'a one-off relative date never becomes a recurring schedule');
+ const bareHour=accountabilitySetupFromTurn('help me study biology daily at 7',null,{timeZone:'Europe/London'});
+ assert.ok(bareHour);assert.equal(bareHour.draft?.cadence,null,'an ambiguous hour never defaults to morning or evening');
+ const longStart=accountabilitySetupFromTurn('set up a study goal',null);assert.ok(longStart);
+ const longAnswer=accountabilitySetupFromTurn('x'.repeat(121),{accountabilitySetup:longStart.draft??null});
+ assert.ok(longAnswer);assert.equal(longAnswer.draft?.goal,null);assert.match(longAnswer?.summary??'',/120 characters or fewer/);
+ assert.equal(accountabilitySetupFromTurn('cancel goal',{accountabilitySetup:review?.draft??null})?.draft,null);
+});
+
+test('replaying one conversational goal proposal returns its existing goal without a second schedule',async t=>{
+ const {sqlite}=fixture(t);const proposalId='11111111-1111-4111-8111-111111111111';
+ const input={title:'Study biology',nextStep:'Read chapter one',schedule:{type:'daily',time:'09:00'},timeZone:'Europe/London',tone:'gentle'};
+ const first=await createGoal('owner',input,T0,proposalId);const replay=await createGoal('owner',input,T0+1,proposalId);
+ assert.equal(replay.id,first.id);assert.equal((await listGoals('owner')).length,1);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE owner='owner' AND kind='job'").get()?.n,1);
+});
+
+test('a cancelled confirmation turn cannot claim its proposal or create a goal',async t=>{
+ const {sqlite}=fixture(t);const chats=conversationStore(db()),conversation=await chats.create('owner');
+ const id=turnRecordId('owner','cancelled-goal-confirmation'),now=Date.now(),proposalId='22222222-2222-4222-8222-222222222222';
+ sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner','agent-run',JSON.stringify({conversationId:conversation.id,status:'pending',fence:1,leaseUntil:now+60_000,privacyRevision:0}),now,now);
+ await cancelTurn('owner',id,conversation.id);
+ await assert.rejects(()=>createGoal('owner',{title:'Study biology',nextStep:'Read chapter one',schedule:{type:'daily',time:'09:00'},timeZone:'Europe/London',tone:'gentle'},now,proposalId,{id,conversationId:conversation.id,fence:1}),/cancelled/i);
+ assert.equal((await listGoals('owner')).length,0);assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM records WHERE owner=? AND kind=?').get('owner','job')?.n,0);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM keys WHERE key=?').get(`accountability-setup:owner:${proposalId}`)?.n,0);
+});
+
+test('a cancellation after the guarded goal claim is reconciled by explicit retry without a duplicate',async t=>{
+ const {sqlite}=fixture(t);await saveSettings('owner',{timeZone:'Europe/London'});
+ const chats=conversationStore(db()),conversation=await chats.create('owner');
+ await ask('owner','help me study biology daily at 7pm',false,undefined,conversation.id,{deferMemoryJob:true});
+ await ask('owner','do one practice question',false,undefined,conversation.id,{deferMemoryJob:true});
+ await ask('owner','gentle',false,undefined,conversation.id,{deferMemoryJob:true});
+ const id=turnRecordId('owner','cancel-after-claim'),now=Date.now();
+ sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner','agent-run',JSON.stringify({conversationId:conversation.id,status:'pending',fence:1,leaseUntil:now+60_000,privacyRevision:0}),now,now);
+ const database=environment.DB!,originalBatch=database.batch.bind(database);let cancelAfterGoal=false;
+ database.batch=async (statements:Parameters<typeof originalBatch>[0])=>{
+  const result=await originalBatch(statements);
+  if(cancelAfterGoal&&sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE owner='owner' AND kind='accountability-goal'").get()?.n){cancelAfterGoal=false;await cancelTurn('owner',id,conversation.id);}
+  return result;
+ };
+ t.after(()=>{database.batch=originalBatch;});cancelAfterGoal=true;
+ await assert.rejects(()=>ask('owner','confirm goal',false,undefined,conversation.id,{turn:{id,conversationId:conversation.id,fence:1},deferMemoryJob:true}));
+ assert.equal((await listGoals('owner')).length,1,'the goal claim won before cancellation and is durable');
+ const recovered=await ask('owner','confirm goal',false,undefined,conversation.id,{deferMemoryJob:true});
+ assert.match(recovered.reply.summary,/Goal saved and check-in schedule created/);
+ assert.equal((await listGoals('owner')).length,1,'retry returns the same proposal goal');
+});
+
+test('the chat setup draft stays in its conversation and saves only after its exact confirmation',async t=>{
+ const {telegram,sqlite}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{timeZone:'Europe/London',telegramChatId:'1',telegramUserId:'1'});
+ const chats=conversationStore(db()),first=await chats.create('owner'),other=await chats.create('owner');
+ const start=await ask('owner','help me study biology daily at 7pm',false,undefined,first.id,{deferMemoryJob:true});
+ assert.match(start.reply.summary,/What is one small next step/);
+ const [draft]=await chats.messages('owner',first.id,null,10).then(result=>(result?.messages||[]).filter(message=>message.role==='assistant').slice(-1));
+ assert.equal((draft as Data).accountabilitySetup.goal,'biology');
+ await assert.rejects(()=>ask('owner','confirm goal',false,undefined,other.id,{deferMemoryJob:true}));
+ assert.equal((await listGoals('owner')).length,0,'a confirmation in another conversation has no proposal to commit');
+ await ask('owner','do one practice question',false,undefined,first.id,{deferMemoryJob:true});
+ const tone=await ask('owner','gentle',false,undefined,first.id,{deferMemoryJob:true});assert.match(tone.reply.summary,/confirm goal/);
+ const declined=await ask('owner','yes',false,undefined,first.id,{deferMemoryJob:true});assert.match(declined.reply.summary,/Nothing has been saved yet/);
+ assert.equal((await listGoals('owner')).length,0);
+ const saved=await ask('owner','confirm goal',false,undefined,first.id,{deferMemoryJob:true});
+ assert.match(saved.reply.summary,/Goal saved and check-in schedule created for your paired Telegram chat/);assert.equal((await listGoals('owner')).length,1);
+ const goal=(await listGoals('owner'))[0];assert.ok(goal.nextCheckAt);
+ const tick=await serviceGoalTick('owner',goal.nextCheckAt!+1_000);
+ assert.equal(tick.result?.sent,1);assert.equal(telegram.length,1);assert.match(telegram[0],/\n\nbiology\nNext step: do one practice question/);
+ const binding=sqlite.prepare("SELECT key,value FROM keys WHERE key LIKE 'goal-checkin:owner:%'").get() as Data;
+ assert.ok(binding,'the scheduled Telegram message is bound to its goal revision');const checkinId=Number(String(binding.key).split(':').at(-1));
+ await handleUpdate({update_id:99001,message:{message_id:5,from:{id:1},chat:{id:1,type:'private'},date:Math.floor(Date.now()/1_000),text:'done',reply_to_message:{message_id:checkinId+100}}});
+ assert.equal((await listGoals('owner'))[0].status,'active','an unrelated reply target cannot update the goal');
+ await handleUpdate({update_id:99002,message:{message_id:6,from:{id:1},chat:{id:1,type:'private'},date:Math.floor(Date.now()/1_000),text:'done',reply_to_message:{message_id:checkinId}}});
+ assert.equal((await listGoals('owner'))[0].status,'completed','only a reply to the exact delivered check-in updates the created goal');
 });
