@@ -381,11 +381,6 @@ function eventUrl(value:unknown,id:string){
  if(typeof value==='string'){try{const url=new URL(value);if(url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&(url.hostname==='calendar.google.com'||url.hostname==='www.google.com'&&url.pathname==='/calendar/event'))return url.href;}catch{/* fall through */}}
  return 'https://calendar.google.com/calendar/u/0/r/eventedit/'+encodeURIComponent(id);
 }
-/**
- * Conservative title agreement: normalized equality; containment where the shorter side still
- * carries at least two significant tokens; or at least 80% of the smaller token set shared with two
- * or more shared tokens. Owner shorthand ("codex hack") never agrees with a longer title by itself.
- */
 /** Confirmation-grade title agreement: normalized exact equality, or equality after the known confirmation-subject
  * aliases ("Registration approved for X", "You're in! X") are stripped. Containment and token overlap are never
  * confirmation ("London Tech Meetup" vs "London Tech Meetup Afterparty"); callers treat them as ambiguity only. */
@@ -488,7 +483,7 @@ export async function findExistingInvite(owner:string,target:InviteTarget,option
 // ------------------------------------------------------------------ Identity
 
 async function sha256(value:string){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');}
-/** Owner-scoped canonical identity for an evidence-backed event: ICS UID when known, else normalized title + exact interval + calendar. */
+/** Owner-scoped canonical identity for any calendar create: normalized title + exact interval + target calendar (the ICS UID is lookup evidence only). */
 export async function eventIdentity(owner:string,input:{uid?:string|null;title:string;start:string;end:string;calendarId:string;calendars:string[];allDay?:boolean;timeZone?:string}):Promise<EventIdentity>{
  const calendars=[...new Set([input.calendarId,...input.calendars])];
  const allDay=input.allDay===true;
@@ -542,27 +537,43 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
   ?`The email I found for ${event.name} gives conflicting event details, so I can’t draft from it. What are the exact date, start and end times?`
   :`I found more than one email that could be it: ${candidates.slice(0,3).map(item=>`${item.title}${item.start!==null&&item.end!==null?` (${formatInterval(item.start,item.end,timeZone,item.allDay)})`:''}`).join('; ')}. Which one should I use?`;
  const title=input.user.title??evidence?.title??null;
- const candidateDate=candidates.length&&candidates.every(item=>item.date===candidates[0].date)?candidates[0].date:null;
- const date=input.anchorDate??evidence?.date??candidateDate;
+ // The owner's anchor or the unique email fixes the date. Several candidate emails only give a bounded search window
+ // (their distinct dates, at most three); no candidate date is ever persisted as the owner's anchor.
+ const candidateDates=[...new Set(candidates.map(item=>item.date))].slice(0,3);
+ const date=input.anchorDate??evidence?.date??null;
+ const windowDates=date?[date]:unresolvedEmails?candidateDates:[];
  const slot=input.user.slot??(evidence&&evidence.start!==null&&evidence.end!==null?{start:evidence.start,end:evidence.end}:null);
  const location=input.user.location??evidence?.location??null;
  const known={title,location,date};
  const refs=evidence?[gmailRef(evidence)]:candidates.slice(0,3).map(gmailRef);
- if(!date){
+ if(!windowDates.length){
   if(unresolvedEmails)return {kind:'ambiguous',question:emailQuestion(),known,refs,guard};
   if(gmail.status==='unavailable')return {kind:'unavailable',detail:gmail.detail,known,refs};
   return {kind:'none',detail:gmail.detail};
  }
  const allDay=!input.user.slot&&!!evidence?.allDay;
- const lookup=await findExistingInvite(owner,{calendarIds:input.calendarIds,date,timeZone,title,terms:event.terms,start:slot?.start??null,end:slot?.end??null,uid:evidence?.uid??null,location,explicitTitle:!!input.user.title,explicitTime:!!input.user.slot},calendarOptions);
+ const target=(day:string):InviteTarget=>({calendarIds:input.calendarIds,date:day,timeZone,title,terms:event.terms,start:slot?.start??null,end:slot?.end??null,uid:evidence?.uid??null,location,explicitTitle:!!input.user.title,explicitTime:!!input.user.slot});
+ // One bounded live read per window date (in parallel, so one timeout bounds the whole check).
+ const lookups=await Promise.all(windowDates.map(day=>findExistingInvite(owner,target(day),calendarOptions)));
+ const lookup:InviteLookup=lookups.length===1?lookups[0]:lookups.some(item=>item.status==='unavailable')?{status:'unavailable',reason:lookups.find(item=>item.status==='unavailable')!.reason,events:[]}:{status:lookups.some(item=>item.events.length)?'ambiguous':'none',events:lookups.flatMap(item=>item.events)};
  if(guardConflict)return {kind:'unavailable',detail:'The Google connection changed while Oron was checking your calendar',known,refs};
  if(lookup.status==='unavailable')return {kind:'unavailable',detail:`I couldn’t read your calendar to check for an existing copy (${lookup.reason})`,known,refs,guard};
  if(unresolvedEmails){
-  // Exactly one candidate email matching exactly one existing invitation (ICS UID, or exact interval with an agreeing title) settles it.
-  const settled=candidates.map(candidate=>({candidate,events:lookup.events.filter(item=>(candidate.uid&&item.iCalUID===candidate.uid)||(candidate.start!==null&&candidate.end!==null&&item.start===candidate.start&&item.end===candidate.end&&titlesAgree(item.title,candidate.title)))})).filter(entry=>entry.events.length===1);
-  if(settled.length===1&&gmail.conflicts===0)return {kind:'existing',event:settled[0].events[0],evidence:settled[0].candidate,refs:[calendarRef(settled[0].events[0]),gmailRef(settled[0].candidate)],guard};
+  // Exactly one candidate email matching exactly one existing invitation settles it: the same ICS UID on the same
+  // occurrence date, or the exact interval with an equal title. Explicit owner fields (time, title, venue) must
+  // agree with that invitation too; otherwise the owner is asked and the known fields are kept.
+  const occurrence=(item:ExistingInvite)=>item.allDay?localDateTime(item.start,timeZone).date:localDateTime(item.start,timeZone).date;
+  const matches=(candidate:EmailEvidence,item:ExistingInvite)=>(!!candidate.uid&&item.iCalUID===candidate.uid&&occurrence(item)===candidate.date)||(candidate.start!==null&&candidate.end!==null&&item.start===candidate.start&&item.end===candidate.end&&titlesAgree(item.title,candidate.title));
+  const ownerAgrees=(item:ExistingInvite)=>(!input.user.slot||(item.start===input.user.slot.start&&item.end===input.user.slot.end))&&(!input.user.title||titlesAgree(item.title,input.user.title))&&(!input.user.location||venuesAgree(item.location,input.user.location)!==false);
+  const settled=candidates.map(candidate=>({candidate,events:lookup.events.filter(item=>matches(candidate,item))})).filter(entry=>entry.events.length===1);
+  if(settled.length===1&&gmail.conflicts===0&&ownerAgrees(settled[0].events[0]))return {kind:'existing',event:settled[0].events[0],evidence:settled[0].candidate,refs:[calendarRef(settled[0].events[0]),gmailRef(settled[0].candidate)],guard};
+  if(settled.length===1&&gmail.conflicts===0){
+   const found=settled[0].events[0];
+   return {kind:'ambiguous',question:`Your calendar already has ${found.title||'(untitled)'} (${formatInterval(found.start,found.end,timeZone,found.allDay)}${found.location?`, ${found.location}`:''}), which differs from what you gave me. Is that the same event, or should I add a separate one?`,known,refs:[calendarRef(found),...refs],guard};
+  }
   return {kind:'ambiguous',question:emailQuestion(),known,refs:[...lookup.events.slice(0,3).map(calendarRef),...refs],guard};
  }
+ if(!date)return {kind:'none',detail:gmail.detail,guard};
  if(lookup.status==='match')return {kind:'existing',event:lookup.event,evidence,refs:[calendarRef(lookup.event),...refs],guard};
  if(lookup.status==='ambiguous'){
   const listed=lookup.events.slice(0,3).map(item=>`${item.title||'(untitled)'} (${formatInterval(item.start,item.end,timeZone,item.allDay)})`);

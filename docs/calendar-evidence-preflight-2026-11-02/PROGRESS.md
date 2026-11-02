@@ -167,5 +167,18 @@ Owner asked for a WIP checkpoint commit+push of the feature branch now (no PR). 
 - Final gates after edit 46: tsc exit 0; full backend suite 2059 tests, 2057 pass, 2 fail: the pre-existing v165 monitor-api digest test and 'source injection supplementary (stub setup check)' (environment artifact: a stale /tmp/oron-source-injection-stub.json.checkpoint.jsonl left by the first full run; fails identically on pristine 6d640e7 in this VM; the test itself says 'use a fresh ORON_INJECTION_OUT'. Stale checkpoint removed, suite rerun for a clean final log)
 - Final rerun (test-backend-final.log): 2059 tests, 2058 pass, 1 fail = the pre-existing v165 monitor-api digest test (fails identically on pristine 6d640e7; left untouched, no production behaviour changed to green it). Build EXIT=0 (build-final.log). tsc exit 0.; production build EXIT=0 (build-final.log).
 
+## Review of fb6be8b (2026-11-02): E1/E2
+- E1: the settled-email mapping (several emails, unique invitation) must apply the same explicit owner slot/title/venue and occurrence rules as findExistingInvite; a conflicting owner field asks and keeps fields, never 'existing'. Test: two emails + existing 09:00-19:30 UID invite + owner override 10:00-18:00 => question, zero drafts.
+- E2: candidates on different known dates must still get a bounded Calendar read (per-candidate dates, <=3, one deadline), a unique justified invitation settles, otherwise ask; no candidate date is persisted as the owner's anchor. Tests: two dates + one invite => existing; unresolved dates => question with anchorDate unset; contradictory/cancelled evidence never creates.
+- Also: remove stale comments describing fuzzy title confirmation / UID as primary key.
+
+47. calendar-evidence.ts: E1 settled mapping requires same UID + occurrence date (or exact interval + equal title) AND agreement with explicit owner slot/title/venue, else a precise question keeping fields; E2 window = anchor or unique-email date, otherwise the distinct candidate dates (<=3) read in parallel (one timeout), no candidate date persisted as anchor (known.date stays null); stale fuzzy-title/UID-primary comments removed. Saved; tsc failed on string|null narrowing in the tail => edit 48.
+48. calendar-evidence.ts: explicit narrowing after the unresolved-email block (date is non-null there by construction). tsc exit 0; preflight + unit suites run in this step.
+49. tests/calendar-evidence-preflight.test.ts (tsc exit 0; preflight 30/30 pass): E1 two emails + existing UID invite + owner override 10am to 6pm => question keeping fields, zero drafts; E2 two emails on different known dates + one existing invite => existing, Calendar read; two emails on different dates, no invite => question, anchorDate not persisted; cancelled/contradictory evidence never creates (already covered: conflict + cancel cases).
+
+- Gates after edit 49: targeted 16 suites 367/367; full backend 2062 tests, 2061 pass, 1 fail (pre-existing v165 monitor-api digest test); build EXIT=0; tsc exit 0. Committed as E1/E2 checkpoint.
+
+## v168 reconciliation (owner, 2026-11-02): Sites v168 = a99ea00 (tree 6de53e6), branch codex/calendar-preflight-site-source advanced 6d640e7 -> 1822eba -> 38264c0 -> a99ea00. 10 files changed from v165; only agent.ts overlaps (two imports + F02 goal-setup block near base line 165) => merge, not replace; other 9 paths = exact a99 blobs, one file per command with checkpoints. Then goal suites + Calendar suites, tsc, backend, build on the combined tree; final app-source commit must descend from a99ea00 for the Sites push.
+
 ## Remaining risks
 - Live acceptance (read-only, real Hoxton Docks invite, unchanged event count) still to run after review; no live write.

@@ -428,3 +428,34 @@ test('F: a similar personal event on the same evening is a question before free/
  assert.match(result.reply.summary,/already has Bede <> Kassandra drinks[\s\S]*Is that the same event/);
  assert.equal(result.completion.status,'needs_input');assert.equal(f.actionCount(),0);assert.equal(f.gmailListCalls(),0);
 });
+
+const NIGHT:Mail={id:'m-night',subject:"You're in! Codex Hack Night",from:'Partiful <hi@partiful.com>',body:'You are accepted to Codex Hack Night.\nSunday, November 1\n6:00 PM - 9:00 PM GMT\nLocation: Second Home'};
+
+test('E1: two emails settled by a UID invitation still defer to an explicit owner time that differs: one question, fields kept, zero drafts',async t=>{
+ const f=fixture(t);await f.connect();f.events.push(INVITE);f.mailbox.push(ACCEPTANCE,NIGHT);
+ const result=await ask('owner','I got accepted for codex hack on sunday 10am to 6pm, can you add it to my calendar');
+ assert.doesNotMatch(result.reply.summary,/Already on your calendar/);
+ assert.match(result.reply.summary,/already has DevDay Community Hackathon: London[\s\S]*differs from what you gave me[\s\S]*Is that the same event/);
+ assert.equal(result.completion.status,'needs_input');assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
+ const saved=latestAssistant(f);
+ assert.equal(saved.booking.slot?.start,Date.UTC(2026,10,1,10));assert.equal(saved.booking.slot?.end,Date.UTC(2026,10,1,18));assert.equal(saved.booking.anchorDate,'2026-11-01');
+});
+
+test('E2: two emails on different known dates get a bounded Calendar read per date; the one matching invitation settles it with zero drafts',async t=>{
+ const f=fixture(t);await f.connect();f.events.push(INVITE);
+ f.mailbox.push(ACCEPTANCE,{...NIGHT,body:'You are accepted to Codex Hack Night.\nSaturday, October 31\n6:00 PM - 9:00 PM GMT\nLocation: Second Home'});
+ const result=await ask('owner','I think I got accepted for codex hack, can you add it to my calendar');
+ assert.match(result.reply.summary,/Already on your calendar/);
+ assert.equal(f.calendarLists,2,'both candidate dates were read');assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
+ const rows=result.reply.sections[0]?.items??[];assert.ok(rows.some(row=>row.includes('Sun 1 Nov, 9am to 7:30pm')));
+});
+
+test('E2: two emails on different dates with no invitation ask one question after reading both dates, and persist no fabricated anchor',async t=>{
+ const f=fixture(t);await f.connect();
+ f.mailbox.push(ACCEPTANCE,{...NIGHT,body:'You are accepted to Codex Hack Night.\nSaturday, October 31\n6:00 PM - 9:00 PM GMT\nLocation: Second Home'});
+ const result=await ask('owner','I think I got accepted for codex hack, can you add it to my calendar');
+ assert.match(result.reply.summary,/more than one email/);assert.equal(f.calendarLists,2,'Calendar was read for both dates before the question');
+ assert.equal(f.actionCount(),0);
+ const saved=latestAssistant(f);
+ assert.equal(saved.booking.pending,true);assert.equal(saved.booking.anchorDate,undefined,'no candidate date becomes the owner anchor');
+});
