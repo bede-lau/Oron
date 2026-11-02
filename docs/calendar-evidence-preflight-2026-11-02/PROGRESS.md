@@ -241,10 +241,11 @@ Review of e93bb24: production guard design accepted; one test correction: the su
 Final gates on this tree: wider targeted regression 14 suites 314/314; full backend 2073 tests / 2072 pass / 1 fail (the documented pre-existing monitor digest test only); build EXIT=0; tsc exit 0. Committed and pushed to PR #8; app-root child of a464027 (owner relaxed the direct-5e2dd2c parent, fast-forward only) + immutable archive follow.
 69 detail: assert.ok(review) + the Approve button must exist, then the callback runs unconditionally with the store-reason and zero-insert assertions.
 
-## Live acceptance (v171, source 1d0a079, 2026-11-02, owner-run, read-only verification by native Google Calendar)
+## Live acceptance (v171, source 1d0a079, 2026-11-02, owner-authorized Telegram test, read-only verification by native Google Calendar)
 - Exact Telegram message 'Book a calendar event on 3 November 2026 from 22:15 to 22:20 Europe/London called "Oron Calendar preflight verification 20261102", no guests, no location, no notes' at 05:20Z: correct review card; Approve & run => 'Booked'. Action status succeeded (revision 5), receipt verified=true ('Calendar event created and verified'). Independent native Calendar read: exactly one confirmed event, 3 Nov 22:15Z-22:20Z.
 - Repeat of the identical Telegram request at 05:21Z: 'Already on your calendar, no need to add it again'; independent read still one event, same id.
 - The stale v170 draft (snapshot-fenced, revision 2) is now status cancelled (revision 3), reason 'Superseded'.
+- What each proof covers: the live run proves stale-draft recovery after a collection sync plus a fresh approval; the automated real-SQLite Telegram callback regression (tests/calendar-booking-agent.test.ts) specifically proves a collection sync BETWEEN the new card and the approval tap still books once.
 - Original hackathon message (Nov 1 anchor) at 04:24Z: existing Hoxton Docks invitation reported, no question asked; native before/after/final count 1, same event, unchanged.
 - Earlier live stages: v169 (94e3795) passed the invitation flow but exposed the 24-hour range parse (fixed in 5e2dd2c); v170 (5e2dd2c) exposed the collection re-sync 409 on approval (fixed in 1d0a079).
 
@@ -252,4 +253,3 @@ Final gates on this tree: wider targeted regression 14 suites 314/314; full back
 - Resolved by live acceptance: ordinary booking approval after a collection re-sync; 24-hour first-message ranges; duplicate recognition on repeat; invitation confirmation without a question.
 - Still open: the goal UI harness (tests/goal-refresh-ui.test.mjs) cannot run in Devin Cloud (needs the local Codex browser runtime); the pre-existing monitor digest test fails identically on the pristine Sites baseline; identity.separateFrom (owner decision 'this similar event is separate') has store support but no chat capture yet.
 
-- Live acceptance (read-only, real Hoxton Docks invite, unchanged event count) still to run after review; no live write.
