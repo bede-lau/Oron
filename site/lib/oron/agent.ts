@@ -1051,7 +1051,8 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   let evidenceNote:string|null=null;
   const sourcesOf=(refs:EvidenceRef[])=>refs.map(ref=>({title:ref.title,url:ref.url}));
   const eventRows=(title:string,start:number,end:number,allDay:boolean,location:string|null)=>[title,formatInterval(start,end,bookingZone,allDay),...(location?[location]:[])];
-  const outsideEvent=bookingPlan.kind!=='ack'&&!eventChainDraft?describeOutsideEvent(bookingAnchor):null;
+  let evidenceAllDay=false;
+  const outsideEvent=bookingPlan.kind!=='ack'?describeOutsideEvent(bookingAnchor):null;
   if(outsideEvent&&bookingPlan.kind!=='ack'){
    const pendingPlan=bookingPlan.kind==='clarify'?bookingPlan.pending:null;
    const draftPlan=bookingPlan.kind==='draft'?bookingPlan:null;
@@ -1061,6 +1062,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    let preflightGuard:GoogleConnectionGuard|undefined;
    const keepGuard=(guard:GoogleConnectionGuard)=>{preflightGuard=guard;};
    const preflight=await latency.measure('document_retrieval',()=>runCalendarEvidencePreflight({owner,event:outsideEvent,anchorDate,timeZone:bookingZone,calendarIds:preflightCalendars,now:Date.now(),user:{title:draftPlan?.payload.title??pendingPlan?.title??null,location:draftPlan?.payload.location||pendingPlan?.location||null,slot:userSlot},options:{gmail:{onConnectionGuard:keepGuard},calendar:{onConnectionGuard:keepGuard}}}));
+   preflightGuard=preflight.guard??preflightGuard;
    const keepKnown=(known:{title:string|null;location:string|null;date:string|null}):PendingBooking=>({pending:true,request:bookingAnchor,slot:pendingPlan?.slot??null,options:pendingPlan?.options??[],title:known.title,location:known.location,description:pendingPlan?.description??draftPlan?.payload.description??null,omitted:pendingPlan?.omitted??draftPlan?.omitted??[],missing:pendingPlan?.missing??'time',availabilityMessageId:lineageId,...(known.date?{anchorDate:known.date}:{})});
    if(preflight.kind==='existing'){
     const event=preflight.event;
@@ -1076,7 +1078,9 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
    if(preflight.kind==='evidence'){
     const draft=preflight.draft;
     const colorId=draftPlan?.payload.colorId??pendingPlan?.colorId??null;
-    const payload:CalendarAction={kind:'calendar',calendarId:draft.calendarId,title:draft.title,start:isoWithOffset(draft.start,draft.timeZone),end:isoWithOffset(draft.end,draft.timeZone),timeZone:draft.timeZone,description:draftPlan?.payload.description??pendingPlan?.description??'',location:draft.location,...(colorId?{colorId}:{})};
+    // An all-day ICS stays an all-day event; it is never silently turned into a timed one.
+    evidenceAllDay=draft.allDay;
+    const payload:CalendarAction=draft.allDay?{kind:'calendar',calendarId:draft.calendarId,title:draft.title,start:draft.date,end:addLocalDays(draft.date,1),timeZone:draft.timeZone,description:draftPlan?.payload.description??pendingPlan?.description??'',location:draft.location,allDay:true,...(colorId?{colorId}:{})}:{kind:'calendar',calendarId:draft.calendarId,title:draft.title,start:isoWithOffset(draft.start,draft.timeZone),end:isoWithOffset(draft.end,draft.timeZone),timeZone:draft.timeZone,description:draftPlan?.payload.description??pendingPlan?.description??'',location:draft.location,...(colorId?{colorId}:{})};
     const evidenceSlot:BookingSlot={start:draft.start,end:draft.end,timeZone:draft.timeZone,calendarId:draft.calendarId,kind:draftPlan?.slot.kind??'general',from:'explicit',durationMinutes:Math.round((draft.end-draft.start)/60_000)};
     evidencePlan={kind:'draft',payload,slot:evidenceSlot,assumed:preflight.overrides,availabilityMessageId:lineageId,request:bookingAnchor,omitted:draftPlan?.omitted??pendingPlan?.omitted??[]};
     evidenceRefs=preflight.refs;
@@ -1108,7 +1112,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const now=Date.now();
   const read=await latency.measure('document_retrieval',()=>readCalendarBusy(owner,calendarIds,dayStart,dayEnd,slot.timeZone,{onConnectionGuard:guard=>{bookingGuard=guard;}}));
   if(read.status!=='complete')return await saveBooking(plain(describeBookingUnavailable(slot,read.reason)),'incomplete','The fresh calendar re-check failed, so no draft was prepared.',{booking:pendingAgain('choice',[slot])},[],undefined,'needs_input',calendarSourceRevisions);
-  if(read.busy.some(item=>item.end>slot.start&&item.start<slot.end)){
+  if(!evidenceAllDay&&read.busy.some(item=>item.end>slot.start&&item.start<slot.end)){
    const durationMinutes=Math.round((slot.end-slot.start)/60_000),defaults=KIND_DEFAULTS[slot.kind];
    const scope={label:'on '+shortDate(slotDate),startDate:slotDate,endDate:slotDate};
    const alternatives=freeSlots({durationMinutes,dayStart:defaults.dayStart,dayEnd:defaults.dayEnd,scope,timeZone:slot.timeZone},read.busy,now).slice(0,3);
@@ -1124,12 +1128,12 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   const idempotencyKey=options.turn?await turnActionKey(options.turn):'chat-action:'+payloadHash+':'+generation+':'+failures;
   // Outside-event drafts carry an owner-scoped canonical identity: one active draft or booking per
   // identity (checked inside the insert), and the execute-time reservation uses the same key.
-  const identity=evidenceIdentity&&normalized.kind==='calendar'?await eventIdentity(owner,{uid:evidenceIdentity.uid,title:normalized.title,start:normalized.start,end:normalized.end,calendarId:normalized.calendarId,calendars:evidenceIdentity.calendars}):undefined;
+  const identity=evidenceIdentity&&normalized.kind==='calendar'?await eventIdentity(owner,{uid:evidenceIdentity.uid,title:normalized.title,start:normalized.start,end:normalized.end,calendarId:normalized.calendarId,calendars:evidenceIdentity.calendars,allDay:normalized.allDay,timeZone:normalized.timeZone}):undefined;
   const activeSibling=async()=>identity?(await ownerActions().list(owner)).find(item=>item.eventIdentity?.key===identity.key&&['draft','approved','executing','succeeded'].includes(item.status)):undefined;
   const sibling=await activeSibling();
   if(sibling)return await saveControlReply(sibling.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(sibling),[sibling]);
   let action:ActionRecord;
-  try{action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now},...(identity?{eventIdentity:identity}:{}),...(evidenceRefs.length?{evidenceRefs}:{})});}
+  try{action=await ownerActions().create(owner,normalized,{conversationId:conversation.id,sourceRevisions:calendarSourceRevisions,memoryRevisions:[],wikiRevisions:[],idempotencyKey,lookupConnectionGuard:bookingGuard,turn:options.turn,contextMessageRefs,...(evidenceAllDay?{}:{availabilityCheck:{calendars:read.calendars,start:slot.start,end:slot.end,checkedAt:now}}),...(identity?{eventIdentity:identity}:{}),...(evidenceRefs.length?{evidenceRefs}:{})});}
   catch(error){
    if(error instanceof ActionError&&error.message===DUPLICATE_IDENTITY_MESSAGE){const raced=await activeSibling();if(raced)return await saveControlReply(raced.status==='succeeded'?{summary:'Already booked from an earlier request, nothing new to add',sections:[],sources:sourcesOf(evidenceRefs),followUp:null}:actionStatusReply(raced),[raced]);}
    throw error;
@@ -1138,7 +1142,7 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
   if(newVenueQuery&&action.status==='draft')return answerVenueLookup(action,newVenueQuery,bookingAnchor,null,undefined,true);
   if(action.status==='draft'&&evidenceSummary){
    const payload=action.payload.kind==='calendar'?action.payload:null;
-   const reply:AssistantReply={summary:evidenceSummary,sections:[{title:'Calendar',items:eventRows(payload?.title||plan.payload.title,slot.start,slot.end,false,payload?.location||null)}],sources:sourcesOf(evidenceRefs),followUp:null};
+   const reply:AssistantReply={summary:evidenceSummary,sections:[{title:'Calendar',items:eventRows(payload?.title||plan.payload.title,slot.start,slot.end,evidenceAllDay,payload?.location||null)}],sources:sourcesOf(evidenceRefs),followUp:null};
    return await saveBooking(reply,'approval_required','An evidence-backed draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord,evidenceRefs},[action.id],bookingGuard,'drafted',calendarSourceRevisions);
   }
   if(action.status==='draft')return await saveBooking(plain(evidenceNote?`${describeBookingDraft(plan,calendarsLabel(read.calendars))}. ${evidenceNote}`:describeBookingDraft(plan,calendarsLabel(read.calendars))),'approval_required','A draft exists and needs owner approval. No external change has occurred.',{booking:bookingRecord},[action.id],bookingGuard,'drafted',calendarSourceRevisions);

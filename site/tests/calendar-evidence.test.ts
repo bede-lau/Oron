@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {describeOutsideEvent,evidenceQueries,parseIcsEvents,parseEventText,parseEmailEvidence,cleanSubjectTitle,titlesAgree,findExistingInvite,eventIdentity,formatInterval} from '../lib/oron/calendar-evidence.ts';
+import {describeOutsideEvent,evidenceQueries,parseIcsEvents,parseEventText,parseEmailEvidence,cleanSubjectTitle,titlesAgree,titlesOverlap,venuesAgree,findExistingInvite,eventIdentity,formatInterval,readEmailEvidence} from '../lib/oron/calendar-evidence.ts';
 import {parseBookingRequest} from '../lib/oron/calendar-booking.ts';
 
 // Friday 30 Oct 2026 22:11 Europe/London (GMT), the moment of the live report.
@@ -14,7 +14,8 @@ const START=Date.UTC(2026,10,1,9,0),END=Date.UTC(2026,10,1,19,30);
 test('named outside events are recognised and personal bookings are not',()=>{
  assert.deepEqual(describeOutsideEvent(LIVE),{name:'codex hack',terms:['codex','hack'],quoted:false});
  assert.equal(describeOutsideEvent('book dinner friday at 7pm'),null);
- assert.equal(describeOutsideEvent('Can you book that slot as "Bede <> Kassandra", no location yet, no notes')?.quoted,true);
+ assert.equal(describeOutsideEvent('Can you book that slot as "Bede <> Kassandra" at 7pm friday'),null,'a quoted title alone is a personal booking, not an outside event');
+ assert.equal(describeOutsideEvent('add the "AI Builders Summit" I got accepted to on sunday')?.quoted,true);
  assert.deepEqual(describeOutsideEvent('add the DevDay hackathon on Sunday to my calendar')?.terms,['devday','hackathon']);
  assert.deepEqual(describeOutsideEvent('can you put the AI summit in my calendar for tomorrow 9am')?.name,'AI summit');
  assert.equal(describeOutsideEvent('schedule a meeting with Kass on Friday'),null);
@@ -49,13 +50,28 @@ test('email text evidence covers Luma, Eventbrite, Google invitation and plain a
  const plain=parseEventText('Codex Hackathon acceptance','Congratulations! You have been accepted to the Codex Hackathon.\nThe event takes place on 1st November from 9am to 7:30pm at Hoxton Docks (55 Laburnum St, London E2 8BD).',anchor);
  assert.deepEqual(plain,{title:'Codex Hackathon',date:'2026-11-01',start:'09:00',end:'19:30',zone:null,location:'Hoxton Docks (55 Laburnum St, London E2 8BD)'});
  assert.equal(parseEventText('Confirmed: Demo Day','Your spot is confirmed. Sat 7 Nov, 1 - 3pm, Venue: The Shard',{date:'2026-11-07',timeZone:ZONE,now:NOW})?.start,'13:00');
- // The anchored date is a hard constraint: an email about a different day is not evidence.
+ // The anchored date is a hard constraint: another day, another Sunday, a bare weekday or another year is not evidence.
  assert.equal(parseEventText('Accepted: Other Hack','See you Saturday 7 November, 10am - 4pm',anchor),null);
+ assert.equal(parseEventText('Accepted: Other Hack','See you Sunday 8 November, 10am - 4pm',anchor),null,'the wrong Sunday is never mapped onto the anchored one');
+ assert.equal(parseEventText('Accepted: Other Hack','See you on Sunday, 10am - 4pm',anchor),null,'a bare weekday is not a date');
+ assert.equal(parseEventText('Accepted: Old Hack','It took place on 1 November 2025, 10am - 4pm',anchor),null,'a different explicit year is a different date');
+ assert.equal(parseEventText('Accepted: Hack','Sunday 1 November 2026, 10am - 4pm',anchor)?.start,'10:00');
  assert.equal(cleanSubjectTitle("Re: Fwd: You're in! DevDay Community Hackathon: London - Luma"),'DevDay Community Hackathon: London');
 });
 
 test('a message becomes evidence only with an anchored event; ICS wins over text and attachment reads are reported honestly',()=>{
- const base={id:'gmail:m1',title:"You're in! DevDay Community Hackathon: London",url:'',content:'Sunday, November 1\n10:00 AM - 6:00 PM GMT'};
+ const base={id:'gmail:m1',title:"You're in! DevDay Community Hackathon: London",url:'',content:'Sunday, November 1\n9:00 AM - 7:30 PM GMT'};
+ const request={name:'codex hack',terms:['codex','hack'],quoted:false};
+ // Contradictory details (ICS 09:00 vs text 10:00), several VEVENTs, METHOD:CANCEL and cancelled text never become a draft.
+ assert.equal(readEmailEvidence({...base,content:'Sunday, November 1\n10:00 AM - 6:00 PM GMT',metadata:{messageId:'m1',calendarParts:[ICS]}} as never,anchor).reason,'conflict');
+ assert.equal(readEmailEvidence({...base,metadata:{messageId:'m1',calendarParts:[ICS,ICS.replace('devday-ldn-2026@luma','other@luma').replace('SUMMARY:DevDay Community Hackathon: London','SUMMARY:Side quest')]}} as never,anchor).reason,'conflict');
+ assert.equal(readEmailEvidence({...base,metadata:{messageId:'m1',calendarParts:[ICS.replace('BEGIN:VCALENDAR','BEGIN:VCALENDAR\r\nMETHOD:CANCEL')]}} as never,anchor).reason,'cancelled');
+ assert.equal(readEmailEvidence({...base,title:'Cancelled: DevDay Community Hackathon: London',content:'This event has been cancelled. Sunday, November 1',metadata:{messageId:'m1'}} as never,anchor).reason,'cancelled');
+ // Relevance: an unrelated hackathon acceptance never fills the requested booking.
+ assert.equal(readEmailEvidence({...base,title:"You're in! Quantum Finance Hackathon",content:'You have been accepted. Sunday, November 1\n9:00 AM - 7:30 PM GMT',metadata:{messageId:'m4'}} as never,anchor,request).reason,'irrelevant');
+ assert.equal(readEmailEvidence({...base,content:'You have been accepted to the Codex track.\nSunday, November 1\n9:00 AM - 7:30 PM GMT',metadata:{messageId:'m5'}} as never,anchor,request).reason,'ok');
+ assert.equal(cleanSubjectTitle('Registration approved for DevDay Community Hackathon: London'),'DevDay Community Hackathon: London');
+ assert.equal(cleanSubjectTitle('Your registration for DevDay Community Hackathon: London is approved'),'DevDay Community Hackathon: London');
  const withIcs=parseEmailEvidence({...base,metadata:{messageId:'m1',from:'Luma <hi@luma.com>',calendarParts:[ICS],attachmentsRead:1}} as never,anchor)!;
  assert.equal(withIcs.start,START);assert.equal(withIcs.end,END);assert.equal(withIcs.uid,'devday-ldn-2026@luma');assert.equal(withIcs.hasIcs,true);assert.equal(withIcs.attachmentsRead,1);
  assert.equal(withIcs.location,'Hoxton Docks, 55 Laburnum St, London E2 8BD');
@@ -66,10 +82,14 @@ test('a message becomes evidence only with an anchored event; ICS wins over text
 });
 
 test('title agreement is conservative',()=>{
- assert.equal(titlesAgree('DevDay Community Hackathon: London','codex hack',['codex','hack']),true);
+ assert.equal(titlesAgree('DevDay Community Hackathon: London','codex hack',['codex','hack']),false,'a missing owner term is never strong agreement');
+ assert.equal(titlesOverlap('DevDay Community Hackathon: London',['codex','hack']),true,'one expanded term overlaps: enough to ask');
+ assert.equal(titlesOverlap('Dentist',['codex','hack']),false);
  assert.equal(titlesAgree('DevDay Community Hackathon: London','DevDay Community Hackathon London'),true);
  assert.equal(titlesAgree('Dentist','DevDay Hackathon'),false);
  assert.equal(titlesAgree('Hack the planet dinner','codex hack',['codex','hack']),false,'one shared term out of two is not enough');
+ assert.equal(titlesAgree('London Hackathon','Paris Hackathon'),false,'one shared token at the same time is a different event');
+ assert.equal(titlesAgree('DevDay Community Hackathon: London','DevDay Hackathon London'),true);
 });
 
 const existing={id:'evt1',status:'confirmed',summary:'DevDay Community Hackathon: London',start:{dateTime:'2026-11-01T09:00:00Z'},end:{dateTime:'2026-11-01T19:30:00Z'},location:'Hoxton Docks, 55 Laburnum St, London E2 8BD',iCalUID:'devday-ldn-2026@luma',eventType:'fromGmail',htmlLink:'https://www.google.com/calendar/event?eid=evt1'};
@@ -86,6 +106,13 @@ test('the live duplicate lookup matches identity or exact interval, treats simil
  assert.equal(similar.status,'ambiguous','a different interval with the same title asks instead of confirming');
  const ignored=await findExistingInvite('owner',{...target},{token,fetcher:listing([{...existing,status:'cancelled'},{...existing,id:'evt2',attendees:[{self:true,responseStatus:'declined'}]},{...existing,id:'evt3',summary:'Dentist',iCalUID:'other'}])});
  assert.equal(ignored.status,'none');
+ const overlapOnly=await findExistingInvite('owner',{...target,uid:null},{token,fetcher:listing([{...existing,iCalUID:undefined}])});
+ assert.equal(overlapOnly.status,'ambiguous','terms alone ("codex hack" vs the hackathon title) ask, never confirm');
+ const venueDiffers=await findExistingInvite('owner',{...target,uid:null,title:'DevDay Community Hackathon: London',start:START,end:END,location:'Kings Place, London'},{token,fetcher:listing([{...existing,iCalUID:undefined}])});
+ assert.equal(venueDiffers.status,'ambiguous','same title and time at a different stated venue is a question');
+ assert.equal(venuesAgree('Hoxton Docks','Hoxton Docks, 55 Laburnum St, London E2 8BD'),true);
+ const uidOtherTime=await findExistingInvite('owner',{...target,start:Date.UTC(2026,10,1,10),end:END,explicitTime:true},{token,fetcher:listing([existing])});
+ assert.equal(uidOtherTime.status,'ambiguous','a UID match with an explicitly different owner time is not completion');
  const twoIdentities=await findExistingInvite('owner',target,{token,fetcher:listing([existing,{...existing,id:'evt9'}])});
  assert.equal(twoIdentities.status,'ambiguous');
  for(const response of [()=>new Response(null,{status:403}),()=>Response.json({items:null}),()=>Response.json({items:[],nextPageToken:'more'}),()=>Response.json({items:[],padding:'x'.repeat(256_001)})]){

@@ -16,7 +16,7 @@ export type NotionAction={kind:'notion';pageId:string;text:string};
 export type ActionPayload=EmailAction|CalendarAction|CalendarUpdateAction|TaskAction|NotionAction;
 export type ActionProviderReceipt={provider:'gmail'|'calendar'|'tasks'|'notion';externalId:string;url:string;verified:boolean;detail:string};
 export type ActionReconcileOptions={receipt?:ActionProviderReceipt;notBefore?:number;manual?:boolean};
-export type EventIdentity={key:string;source:'ics-uid'|'title-interval';uid?:string;calendars:string[]};
+export type EventIdentity={key:string;source:'ics-uid'|'title-interval'|'payload';uid?:string;calendars:string[]};
 export type EvidenceRef={kind:'gmail'|'calendar';id:string;url:string;title:string};
 export type ActionRecord={executionStartedAt?:number;availabilityCheck?:AvailabilityCheck;eventIdentity?:EventIdentity;evidenceRefs?:EvidenceRef[];duplicateOf?:{id:string;url:string;title:string};target?:{id:string;title:string;url:string;type:'page'|'account'};id:string;revision:number;payload:ActionPayload;status:'draft'|'approved'|'executing'|'succeeded'|'failed'|'unknown'|'cancelled';createdAt:number;updatedAt:number;approval?:{id:string;hash:string;expiresAt:number;connectionHash:string;accountId?:string;target?:{id:string;title:string;url:string;type:'page'|'account'}};receipt?:ActionProviderReceipt;error?:string;executionId?:string;conversationId?:string;sourceRevisions?:{id:string;revision:number}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[]};
 /** Calendar updates use the same Google Calendar permission as calendar creation. */

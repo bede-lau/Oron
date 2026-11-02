@@ -6,6 +6,7 @@ import {contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFenc
 import {autoMemorySnapshots,filterEligibleAutoMemories} from './auto-memory.ts';
 import {evidenceAnchorScopeSql} from './evidence-anchor-sql.ts';
 import {isCalendarEventColorId} from './calendar-colors.ts';
+import {eventIdentity as canonicalEventIdentity} from './calendar-evidence.ts';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
 /** Durable, content-free evidence refs persisted on a draft (no raw source snapshot). */
@@ -148,7 +149,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(!['draft','approved'].includes(a.status)||!(a.memoryRevisions||[]).length)return 'intact';
   try{await memoryEvidenceChain(owner,a);return 'intact';}catch(error){return error instanceof ActionError?'invalid':'unknown';}
  }
- async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true,turn?:TurnFence|null){
+ async function update(owner:string,old:Row,data:Record<string,unknown>,connection?:ActionConnection,consume=false,checkProvenance=true,turn?:TurnFence|null,extra?:{sql:string;bindings:(string|number)[]}){
   const a=record(old),updated=now(),refs=contextReferences(a),forgetGuard=checkProvenance?forgottenContextGuard(owner,refs):{sql:'',bindings:[]},sourceGuard=checkProvenance?sourceContextGuard(owner,refs,updated):{sql:'',bindings:[]};
   // Recalled chat messages the draft was derived from must still exist for every edit/approval/execution,
   // and learned memories must still be eligible with byte-identical evidence in the same statement.
@@ -156,7 +157,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const evidence=checkProvenance?evidenceGuard(owner,await memoryEvidence(owner,a)):{sql:'',bindings:[] as string[]};
   // A chat-turn initiated transition (e.g. cancel from a control reply) also requires the turn fence.
   const fence=turnFenceGuard(owner,turn);
-  const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? ${checkProvenance?provenanceGuard:''} ${forgetGuard.sql} ${sourceGuard.sql}${lineage.sql}${evidence.sql}${fence.sql} ${connectionGuard(connection)} ${consume?"AND json_extract(data,'$.approval.expiresAt')>?":''}`).bind(JSON.stringify(data),updated,owner,old.id,old.data,...(checkProvenance?guards(a,owner):[]),...forgetGuard.bindings,...sourceGuard.bindings,...lineage.bindings,...evidence.bindings,...fence.bindings,...connectionValues(owner,connection),...(consume?[now()]:[])).run();
+  const result=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND data=? ${checkProvenance?provenanceGuard:''} ${forgetGuard.sql} ${sourceGuard.sql}${lineage.sql}${evidence.sql}${fence.sql} ${connectionGuard(connection)} ${consume?"AND json_extract(data,'$.approval.expiresAt')>?":''}${extra?.sql??''}`).bind(JSON.stringify(data),updated,owner,old.id,old.data,...(checkProvenance?guards(a,owner):[]),...forgetGuard.bindings,...sourceGuard.bindings,...lineage.bindings,...evidence.bindings,...fence.bindings,...connectionValues(owner,connection),...(consume?[now()]:[]),...(extra?.bindings??[])).run();
   if(!result.meta.changes)throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');return record({...old,data:JSON.stringify(data),updated_at:updated});
  }
  function revision(a:ActionRecord,v:unknown){if(!Number.isInteger(v)||v!==a.revision)throw new ActionError(409,'This action changed. Reload it before reviewing.');}
@@ -165,8 +166,12 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   eventIdentity?:EventIdentity;evidenceRefs?:EvidenceRef[];
   /** A caller-owned atomic guard (e.g. a live workflow-run fence), checked in the same insert. */
   extraGuard?:{sql:string;bindings:(string|number)[]}})={}){
-  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,availabilityCheck,eventIdentity,evidenceRefs,extraGuard:callerGuard,...recordContext}=context;
-  const identityGuard=eventIdentity?{sql:` AND NOT EXISTS (SELECT 1 FROM records sibling WHERE sibling.owner=? AND sibling.kind='action' AND json_extract(sibling.data,'$.eventIdentity.key')=? AND json_extract(sibling.data,'$.status') IN ${ACTIVE_STATUSES})`,bindings:[owner,eventIdentity.key] as (string|number)[]}:null;
+  const {idempotencyKey,lookupConnectionGuard,turn,contextMessageRefs,autoMemoryGuards,availabilityCheck,eventIdentity:suppliedIdentity,evidenceRefs,extraGuard:callerGuard,...recordContext}=context;
+  const normalizedPayload=normalizeAction(payload);
+  // Every calendar create carries an owner-scoped canonical identity, so no entry point (API, workflow,
+  // model-prepared or booking) can hold two active copies of one event. Evidence-backed callers supply theirs.
+  const eventIdentity=suppliedIdentity??(normalizedPayload.kind==='calendar'?{...(await canonicalEventIdentity(owner,{title:normalizedPayload.title,start:normalizedPayload.start,end:normalizedPayload.end,calendarId:normalizedPayload.calendarId,calendars:[normalizedPayload.calendarId],allDay:normalizedPayload.allDay,timeZone:normalizedPayload.timeZone})),source:'payload' as const}:undefined);
+  const identityGuard=eventIdentity?{sql:` AND NOT EXISTS (SELECT 1 FROM records sibling WHERE sibling.owner=? AND sibling.kind='action' AND sibling.id<>? AND json_extract(sibling.data,'$.eventIdentity.key')=? AND json_extract(sibling.data,'$.status') IN ${ACTIVE_STATUSES})`,bindings:[owner,'',eventIdentity.key] as (string|number)[]}:null;
   const extraGuard=identityGuard||callerGuard?{sql:`${callerGuard?.sql??''}${identityGuard?.sql??''}`,bindings:[...(callerGuard?.bindings??[]),...(identityGuard?.bindings??[])]}:undefined;
   // Learned-memory evidence read for this draft must be byte-identical at insert time
   // (checked only, never persisted: the raw snapshots stay out of action data).
@@ -182,20 +187,22 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const lineage=contextMessagesGuard(owner,contextMessageRefs);
   const key=idempotencyKey===undefined?undefined:text(idempotencyKey,'an action idempotency key',200);
   if(key!==undefined&&!recordContext.conversationId)throw new ActionError(400,'A conversation ID is required for keyed action creation.');
-  const normalized=normalizeAction(payload),data={payload:normalized,keyedCreate:key!==undefined,initialPayloadHash:await actionHash(normalized),...(lookupConnectionGuard?{lookupIdentity:{field:lookupConnectionGuard.field,hash:await actionHash(lookupConnectionGuard.value)}}:{}),status:'draft',revision:1,...recordContext,...(availabilityCheck?{availabilityCheck}:{}),...(eventIdentity?{eventIdentity}:{}),...(evidenceRefs?.length?{evidenceRefs}:{}),...(contextMessageRefs?.length?{contextMessageRefs:contextMessageRefs.map(ref=>({id:ref.id,conversationId:ref.conversationId}))}:{}),...(chain.refs.length?{memoryEvidenceRefs:chain.refs}:{}),sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
+  const normalized=normalizedPayload,data={payload:normalized,keyedCreate:key!==undefined,initialPayloadHash:await actionHash(normalized),...(lookupConnectionGuard?{lookupIdentity:{field:lookupConnectionGuard.field,hash:await actionHash(lookupConnectionGuard.value)}}:{}),status:'draft',revision:1,...recordContext,...(availabilityCheck?{availabilityCheck}:{}),...(eventIdentity?{eventIdentity}:{}),...(evidenceRefs?.length?{evidenceRefs}:{}),...(contextMessageRefs?.length?{contextMessageRefs:contextMessageRefs.map(ref=>({id:ref.id,conversationId:ref.conversationId}))}:{}),...(chain.refs.length?{memoryEvidenceRefs:chain.refs}:{}),sourceIds:recordContext.sourceRevisions?.map(x=>x.id)||[],memoryIds:recordContext.memoryRevisions?.map(x=>x.id)||[],wikiIds:recordContext.wikiRevisions?.map(x=>x.id)||[]},id=key===undefined?crypto.randomUUID():'action-'+await actionHash({owner,conversationId:recordContext.conversationId,key}),t=now();
   const refs=[...(data.sourceIds||[]).map(id=>({kind:'source',id})),...(data.memoryIds||[]).map(id=>({kind:'memory',id})),...(data.wikiIds||[]).map(id=>({kind:'wiki-page',id})),...(typeof data.conversationId==='string'?[{kind:'conversation',id:data.conversationId}]:[])];
   const forgetGuard=forgottenContextGuard(owner,refs),sourceGuard=sourceContextGuard(owner,refs,t);
   const connectionSql=lookupConnectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)`:'';
   const connectionBindings=lookupConnectionGuard?[`settings:${owner}`,'$.'+lookupConnectionGuard.field,lookupConnectionGuard.value]:[];
+  if(identityGuard&&extraGuard)extraGuard.bindings[extraGuard.bindings.length-2]=id;
   const insertSql=`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action',?,?,? WHERE 1=1 ${provenanceGuard} ${forgetGuard.sql} ${sourceGuard.sql}${connectionSql}${fence.sql}${lineage.sql}${evidence.sql}${extraGuard?.sql??''}${key===undefined?'':' ON CONFLICT(id) DO NOTHING'}`;
   const created=await database.prepare(insertSql).bind(id,owner,JSON.stringify(data),t,t,...guards({...data,id,createdAt:t,updatedAt:t} as ActionRecord,owner),...forgetGuard.bindings,...sourceGuard.bindings,...connectionBindings,...fence.bindings,...lineage.bindings,...evidence.bindings,...(extraGuard?.bindings??[])).run();
   if(created.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});
-  if(eventIdentity){
-   const sibling=await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.eventIdentity.key')=? AND json_extract(data,'$.status') IN ${ACTIVE_STATUSES} LIMIT 1`).bind(owner,eventIdentity.key).first<{id:string}>();
+  // A same-key retry replays its own matching draft first; only a distinct active sibling is a duplicate.
+  const existing=key===undefined?null:await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
+  if(!existing&&eventIdentity){
+   const sibling=await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='action' AND id<>? AND json_extract(data,'$.eventIdentity.key')=? AND json_extract(data,'$.status') IN ${ACTIVE_STATUSES} LIMIT 1`).bind(owner,id,eventIdentity.key).first<{id:string}>();
    if(sibling)throw new ActionError(409,DUPLICATE_IDENTITY_MESSAGE);
   }
   if(key===undefined)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
-  const existing=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
   if(!existing)throw new ActionError(409,'Source context changed. Prepare a fresh action draft.');
   const saved=record(existing);
   if(saved.conversationId!==recordContext.conversationId||JSON.stringify(saved.payload)!==JSON.stringify(normalized)||JSON.stringify(saved.sourceRevisions||[])!==JSON.stringify(recordContext.sourceRevisions||[])||JSON.stringify(saved.memoryRevisions||[])!==JSON.stringify(recordContext.memoryRevisions||[])||JSON.stringify(saved.wikiRevisions||[])!==JSON.stringify(recordContext.wikiRevisions||[]))throw new ActionError(409,'This deduplicated action key belongs to a different request.');
@@ -245,7 +252,26 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const result=await database.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='action' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.status')='cancelled' AND json_extract(data,'$.keyedCreate')=1 AND (json_extract(data,'$.initialPayloadHash')=? OR (json_extract(data,'$.initialPayloadHash') IS NULL AND json_extract(data,'$.payload')=json(?)))").bind(owner,conversationId,await actionHash(normalized),JSON.stringify(normalized)).first<{count:number}>();
   return Number(result?.count)||0;
  }
- async function edit(owner:string,id:string,v:unknown,payload:unknown,expectedStatus?:'draft',turn?:TurnFence|null){const old=await row(owner,id),a=record(old);revision(a,v);if(expectedStatus&&a.status!==expectedStatus||!['draft','approved'].includes(a.status))throw new ActionError(409,'This action has already been attempted, reviewed or cancelled.');const data=JSON.parse(old.data);delete data.approval;delete data.target;delete data.targetConnectionHash;delete data.targetInspectedAt;delete data.targetPayloadHash;return update(owner,old,{...data,payload:normalizeAction(payload),status:'draft',revision:a.revision+1},undefined,false,true,turn);}
+ async function edit(owner:string,id:string,v:unknown,payload:unknown,expectedStatus?:'draft',turn?:TurnFence|null){
+  const old=await row(owner,id),a=record(old);revision(a,v);
+  if(expectedStatus&&a.status!==expectedStatus||!['draft','approved'].includes(a.status))throw new ActionError(409,'This action has already been attempted, reviewed or cancelled.');
+  const data=JSON.parse(old.data);delete data.approval;delete data.target;delete data.targetConnectionHash;delete data.targetInspectedAt;delete data.targetPayloadHash;
+  const next=normalizeAction(payload);
+  // An edited calendar payload is a different canonical event: recompute the identity (evidence UID no longer
+  // vouches for changed details) and keep the one-active-copy rule inside the same conditional write.
+  let extra:{sql:string;bindings:(string|number)[]}|undefined;
+  if(next.kind==='calendar'){
+   const previous=a.payload.kind==='calendar'?a.payload:null;
+   const same=!!previous&&previous.title===next.title&&previous.start===next.start&&previous.end===next.end&&previous.calendarId===next.calendarId&&(previous.allDay===true)===(next.allDay===true);
+   if(!same||!a.eventIdentity){
+    const identity={...(await canonicalEventIdentity(owner,{title:next.title,start:next.start,end:next.end,calendarId:next.calendarId,calendars:a.eventIdentity?.calendars??[next.calendarId],allDay:next.allDay,timeZone:next.timeZone})),source:'payload' as const};
+    data.eventIdentity=identity;delete data.evidenceRefs;
+    extra={sql:` AND NOT EXISTS (SELECT 1 FROM records sibling WHERE sibling.owner=? AND sibling.kind='action' AND sibling.id<>? AND json_extract(sibling.data,'$.eventIdentity.key')=? AND json_extract(sibling.data,'$.status') IN ${ACTIVE_STATUSES})`,bindings:[owner,id,identity.key]};
+   }
+  }else{delete data.eventIdentity;delete data.evidenceRefs;}
+  try{return await update(owner,old,{...data,payload:next,status:'draft',revision:a.revision+1},undefined,false,true,turn,extra);}
+  catch(error){if(extra&&error instanceof ActionError){const sibling=await database.prepare(`SELECT id FROM records WHERE owner=? AND kind='action' AND id<>? AND json_extract(data,'$.eventIdentity.key')=? AND json_extract(data,'$.status') IN ${ACTIVE_STATUSES} LIMIT 1`).bind(owner,id,String(extra.bindings[2])).first<{id:string}>();if(sibling)throw new ActionError(409,DUPLICATE_IDENTITY_MESSAGE);}throw error;}
+ }
  /**
   * Verify the destination for review. Passive re-inspection of an unchanged draft
   * (same payload hash, exact target, connection fingerprint, inspection still fresh)
@@ -276,17 +302,29 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   if(connection.target||a.target){
    if(!connection.target||!a.target||JSON.stringify(a.target)!==JSON.stringify(connection.target)||data.targetConnectionHash!==connection.fingerprint||data.targetPayloadHash!==hash||typeof data.targetInspectedAt!=='number'||now()-data.targetInspectedAt>INSPECTION_WINDOW_MS)throw new ActionError(409,'Verify and review the exact destination again. The connected account or inspection changed.');
   }
-  if(a.eventIdentity&&deps.recheckDuplicate&&payload.kind==='calendar'){
-   const duplicate=await deps.recheckDuplicate(owner,payload,a.eventIdentity);
+  // Legacy drafts saved without an identity derive one from the exact payload here, so no row skips the duplicate
+  // check or the reservation. An unreadable calendar fails closed for every create: the reservation only stops Oron
+  // racing itself, never an imported or manual copy.
+  const identity=a.eventIdentity??(payload.kind==='calendar'?{...(await canonicalEventIdentity(owner,{title:payload.title,start:payload.start,end:payload.end,calendarId:payload.calendarId,calendars:[payload.calendarId],allDay:payload.allDay,timeZone:payload.timeZone})),source:'payload' as const}:undefined);
+  if(identity&&deps.recheckDuplicate&&payload.kind==='calendar'){
+   const duplicate=await deps.recheckDuplicate(owner,payload,identity);
    if(duplicate.status==='unavailable')throw new ActionError(409,duplicate.detail);
    if(duplicate.status==='existing'){await update(owner,old,{...data,payload,status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection);throw new ActionError(409,duplicate.detail);}
   }
-  return update(owner,old,{...data,payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash,connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);
+  return update(owner,old,{...data,...(identity?{eventIdentity:identity}:{}),payload,status:'approved',revision:a.revision+1,approval:{id:crypto.randomUUID(),hash,connectionHash:connection.fingerprint,accountId:connection.accountId,target:connection.target,expiresAt:now()+10*60000}},connection);
  }
  async function execute(owner:string,id:string,v:unknown){
   const old=await row(owner,id),a=record(old),payload=normalizeAction(a.payload);revision(a,v);
   if(a.status!=='approved'||!a.approval||a.approval.expiresAt<=now()||a.approval.hash!==await actionHash(payload))throw new ActionError(409,'A current approval of this exact action is required.');
   const connection=await bindLookupConnection(owner,a,await deps.connection(owner,a.payload));if(connection.fingerprint!==a.approval.connectionHash||(a.approval.accountId!==undefined&&connection.accountId!==a.approval.accountId)||a.payload.kind==='task'&&!a.approval.accountId||JSON.stringify(connection.target)!==JSON.stringify(a.approval.target))throw new ActionError(409,'The connected account changed. Review and approve again.');
+  // Duplicate recheck runs FIRST: an invite that appeared after approval is "already present", never a clash.
+  let executionId=a.approval.id;
+  const identity=a.eventIdentity??(payload.kind==='calendar'?{...(await canonicalEventIdentity(owner,{title:payload.title,start:payload.start,end:payload.end,calendarId:payload.calendarId,calendars:[payload.calendarId],allDay:payload.allDay,timeZone:payload.timeZone})),source:'payload' as const}:undefined);
+  if(identity&&payload.kind==='calendar'&&deps.recheckDuplicate){
+   const duplicate=await deps.recheckDuplicate(owner,payload,identity);
+   if(duplicate.status==='unavailable')throw new ActionError(409,duplicate.detail);
+   if(duplicate.status==='existing'){await update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection,true);return get(owner,id);}
+  }
   // An availability-backed booking re-reads its current exact interval right before the
   // write. Busy now: the attempt fails with no provider call. Unreadable: nothing is claimed or sent.
   if(a.availabilityCheck&&deps.recheckAvailability&&payload.kind==='calendar'){
@@ -297,15 +335,9 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   // Evidence-backed events: a live duplicate recheck, then the owner-scoped atomic reservation.
   // The reservation row (one per owner + canonical identity) is the cross-action race guard;
   // it binds the exact approved payload hash, target calendar and connection identity.
-  let executionId=a.approval.id;
-  if(a.eventIdentity&&payload.kind==='calendar'){
-   if(deps.recheckDuplicate){
-    const duplicate=await deps.recheckDuplicate(owner,payload,a.eventIdentity);
-    if(duplicate.status==='unavailable')throw new ActionError(409,duplicate.detail);
-    if(duplicate.status==='existing'){await update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,error:duplicate.detail,duplicateOf:duplicate.event,revision:a.revision+1},connection,true);return get(owner,id);}
-   }
-   const reservationId=reservationRecordId(owner,a.eventIdentity.key),t=now();
-   const reservation={identityKey:a.eventIdentity.key,source:a.eventIdentity.source,actionId:id,payloadHash:a.approval.hash,calendarId:payload.calendarId,connectionHash:a.approval.connectionHash,...(a.approval.accountId!==undefined?{accountId:a.approval.accountId}:{}),createdAt:t};
+  if(identity&&payload.kind==='calendar'){
+   const reservationId=reservationRecordId(owner,identity.key),t=now();
+   const reservation={identityKey:identity.key,source:identity.source,actionId:id,payloadHash:a.approval.hash,calendarId:payload.calendarId,connectionHash:a.approval.connectionHash,...(a.approval.accountId!==undefined?{accountId:a.approval.accountId}:{}),createdAt:t};
    const reserved=await database.prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'calendar-reservation',?,?,? WHERE NOT EXISTS (SELECT 1 FROM records WHERE id=?)").bind(reservationId,owner,JSON.stringify(reservation),t,t,reservationId).run();
    if(!reserved.meta.changes){
     const held=await database.prepare("SELECT data FROM records WHERE owner=? AND kind='calendar-reservation' AND id=?").bind(owner,reservationId).first<{data:string}>();
@@ -313,7 +345,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
     if(!current||current.actionId!==id){await update(owner,old,{...JSON.parse(old.data),status:'failed',approval:undefined,error:'Another approved copy of this event was already being added to your calendar, so this one was not sent. Check that event before trying again.',revision:a.revision+1},connection,true);return get(owner,id);}
     if(current.payloadHash!==a.approval.hash||current.calendarId!==payload.calendarId||current.connectionHash!==a.approval.connectionHash)throw new ActionError(409,'This event’s reservation belongs to a different approved payload or connection. Review a fresh draft.');
    }
-   executionId='calendar-identity:'+a.eventIdentity.key;
+   executionId='calendar-identity:'+identity.key;
   }
   const claimed=await update(owner,old,{...JSON.parse(old.data),status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true);
   // Commit the one-use authorization before sending. A crash leaves executing,
@@ -323,7 +355,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const data={...JSON.parse((await row(owner,id)).data),status,receipt,error,revision:claimed.revision+1};
   await database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND json_extract(data,'$.executionId')=? AND json_extract(data,'$.status')='executing'").bind(JSON.stringify(data),now(),owner,id,executionId).run();
   // A definitive provider rejection frees the identity for a fresh draft; an uncertain outcome keeps it until reconciled.
-  if(status==='failed'&&a.eventIdentity)await database.prepare("DELETE FROM records WHERE owner=? AND kind='calendar-reservation' AND id=? AND json_extract(data,'$.actionId')=?").bind(owner,reservationRecordId(owner,a.eventIdentity.key),id).run();
+  if(status==='failed'&&identity)await database.prepare("DELETE FROM records WHERE owner=? AND kind='calendar-reservation' AND id=? AND json_extract(data,'$.actionId')=?").bind(owner,reservationRecordId(owner,identity.key),id).run();
   return get(owner,id);
  }
  async function confirmAndExecute(owner:string,id:string,v:unknown){

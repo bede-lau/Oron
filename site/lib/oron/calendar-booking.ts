@@ -163,6 +163,22 @@ function parseClock(text:string,evening:boolean):string|{ambiguous:string}|{inva
  return written?{invalid:(written[1]||written[2]).trim()}:null;
 }
 const localDate=(slot:BookingSlot)=>localDateTime(slot.start,slot.timeZone).date;
+const CLOCK_RANGE=/\b(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\s*(?:-|–|—|\bto\b|\buntil\b|\btill\b)\s*(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\b/i;
+const hourOf=(value:string)=>parseInt(value,10);
+/** "10am to 6pm", "9 to 7:30pm", "1 - 3pm" in a first message: the stated end, when its start is the parsed clock. */
+function parseRange(outside:string,evening:boolean):{start:string;end:string}|null{
+ const match=CLOCK_RANGE.exec(outside);
+ if(!match)return null;
+ const startMeridiem=match[2]?.toLowerCase(),endMeridiem=match[4]?.toLowerCase();
+ const inferredStart=startMeridiem??(endMeridiem?(endMeridiem==='pm'&&hourOf(match[1])<hourOf(match[3])?'pm':'am'):undefined);
+ const inferredEnd=endMeridiem??(startMeridiem==='am'&&hourOf(match[3])<hourOf(match[1])?'pm':startMeridiem);
+ const start=clockValue(match[1],inferredStart,evening),end=clockValue(match[3],inferredEnd,evening);
+ return typeof start==='string'&&typeof end==='string'&&end!==start?{start,end}:null;
+}
+function parseRangeEnd(outside:string,startClock:string,evening:boolean):string|null{
+ const range=parseRange(outside,evening);
+ return range&&range.start===startClock?range.end:null;
+}
 function sameDay(slot:BookingSlot,startDate:string,endDate:string){const date=localDate(slot);return date>=startDate&&date<=endDate;}
 
 type Selection={slot:BookingSlot}|{ambiguous:BookingSlot[]}|{clarify:'time';date:string}|{clarify:'date'}|{clarify:'meridiem';token:string}|{clarify:'invalidDate';token:string}|{clarify:'invalidClock';token:string}|{past:BookingSlot}|null;
@@ -176,14 +192,19 @@ function selectSlot(text:string,options:BookingSlot[],kind:AvailabilityKind,dura
  const evening=kind==='dinner'||/\b(?:evening|tonight|night)\b/i.test(outside);
  const scope=parseScope(outside,today);
  if(scope&&'invalid' in scope){const at=outside.toLowerCase().indexOf(scope.invalid);return {clarify:'invalidDate',token:at>=0?outside.slice(at,at+scope.invalid.length):scope.invalid};}
- const clock=parseClock(outside,evening);
+ const parsedClock=parseClock(outside,evening);
+ // "9 to 10:30am": an explicit end settles the bare start's am/pm before any clarification.
+ const clock=parsedClock&&typeof parsedClock==='object'&&'ambiguous' in parsedClock?parseRange(outside,evening)?.start??parsedClock:parsedClock;
  if(clock&&typeof clock==='object')return 'invalid' in clock?{clarify:'invalidClock',token:clock.invalid}:{clarify:'meridiem',token:clock.ambiguous};
  const calendarId=options[0]?.calendarId||'primary';
  const dated=scope?options.filter(slot=>sameDay(slot,scope.startDate,scope.endDate)):options;
- const explicit=(date:string,time:string):Selection=>{const start=zonedTimeToUtc(date,time,timeZone);const slot:BookingSlot={start,end:start+durationMinutes*60_000,timeZone,calendarId,kind,from:'explicit',durationMinutes};return start<now?{past:slot}:{slot};};
+ const rangeEnd=typeof clock==='string'?parseRangeEnd(outside,clock,evening):null;
+ // A stated range ("10am to 6pm") fixes the exact end; otherwise the kind's default length applies.
+ const ranged=(slot:BookingSlot):BookingSlot=>{if(!rangeEnd)return slot;const end=zonedTimeToUtc(localDate(slot),rangeEnd,slot.timeZone);return end>slot.start?{...slot,end,from:'explicit',durationMinutes:minutes(end-slot.start)}:slot;};
+ const explicit=(date:string,time:string):Selection=>{const start=zonedTimeToUtc(date,time,timeZone);const slot=ranged({start,end:start+durationMinutes*60_000,timeZone,calendarId,kind,from:'explicit',durationMinutes});return start<now?{past:slot}:{slot};};
  if(clock){
   const byTime=dated.filter(slot=>localDateTime(slot.start,slot.timeZone).time===clock);
-  if(byTime.length===1)return {slot:byTime[0]};
+  if(byTime.length===1)return {slot:ranged(byTime[0])};
   if(byTime.length>1)return {ambiguous:byTime};
   const days=[...new Set(dated.map(localDate))];
   const date=scope?(scope.startDate===scope.endDate?scope.startDate:null):days.length===1?days[0]:null;
@@ -274,7 +295,7 @@ export function parseBookingRequest(message:string,options:BookingParseOptions):
  if(!selection)return selectionQuestion({clarify:'date'},base,kind,!!recent?.slots.length);
  if(!('slot' in selection))return selectionQuestion(selection,base,kind,!!recent?.slots.length);
  const slot=withDuration(selection.slot,explicitDuration);
- if(slot.from==='explicit'&&!explicitDuration&&inheritedDuration===null)assumed.push(`${durationMinutes} min`);
+ if(slot.from==='explicit'&&!explicitDuration&&inheritedDuration===null&&slot.durationMinutes===durationMinutes)assumed.push(`${durationMinutes} min`);
  if(stale&&slot.from!=='explicit')return {kind:'clarify',question:`I checked ${slotLabel(bookedInterval(slot))} on ${new Date(recent!.checkedAt!).toISOString().slice(0,10)}. Want me to check again and draft it if it’s still free?`,pending:{...base,slot,missing:'choice',options:[slot]}};
  if(!title)return {kind:'clarify',question:`What should I call it? (${slotLabel(bookedInterval(slot))})`,pending:{...base,slot,missing:'title'}};
  return buildDraft(slot,title,optional,assumed,recent?.messageId||null,text);

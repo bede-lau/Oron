@@ -4,13 +4,13 @@ import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
 import type {Data} from '../lib/oron/store';
 
-const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',SITE_OWNER_PRIVATE:'true',TELEGRAM_BOT_TOKEN:'fixture-telegram-token'};(globalThis as unknown as Data).__oronJobsEnv=environment;(globalThis as unknown as Data).__oronJobsUser={userId:'owner'};
+const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',SITE_OWNER_PRIVATE:'true',SERVICE_TICKS_ENABLED:'true',TELEGRAM_BOT_TOKEN:'fixture-telegram-token'};(globalThis as unknown as Data).__oronJobsEnv=environment;(globalThis as unknown as Data).__oronJobsUser={userId:'owner'};
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-jobs:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-jobs:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-jobs:env')return {format:'module',source:'export const env=globalThis.__oronJobsEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-jobs:identity')return {format:'module',source:'export const getChatGPTUser=async()=>globalThis.__oronJobsUser;',shortCircuit:true};return next(url,context);}});
 
 const {createJob,tickJobs,listJobRuns,getJob,pauseJob,resumeJob,cancelJob,acknowledgeRun,nextOccurrence,validateJobInput,jobsSummary,JOB_LIMITS}=await import('../lib/oron/jobs.ts');
 const {createGoal,listGoals,changeGoal,checkinText,checkGoalNow,deleteGoal}=await import('../lib/oron/accountability.ts');
 const {TelegramDeliveryError,handleUpdate}=await import('../lib/oron/telegram.ts');
-const {serviceTick}=await import('../lib/oron/service.ts');
+const {serviceTick,serviceGoalTick}=await import('../lib/oron/service.ts');
 const {GET:ROUTE_GET,POST:ROUTE_POST}=await import('../app/api/[...path]/route.ts');
 const {saveSettings,keySet}=await import('../lib/oron/store.ts');
 
@@ -44,22 +44,67 @@ test('goal check-ins are owner-scoped, explicit, quiet-hours aware and stop when
 test('goal edits and deferrals retain explicit owner state and use the next occurrence',async t=>{
  fixture(t);await saveSettings('owner',{telegramChatId:'1',timeZone:'Europe/London'});
  const goal=await createGoal('owner',{title:'Read',nextStep:'Ten pages',tone:'direct',schedule:{type:'weekly',weekday:1,time:'09:00'}},T0);
- const edited=await changeGoal('owner',goal.id,{operation:'edit',version:goal.version,title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'10:00'}},T0);
- assert.equal(edited.nextStep,'Five pages');assert.equal(edited.tone,'gentle');
+ const edited=await changeGoal('owner',goal.id,{operation:'edit',version:goal.version,title:'Read',nextStep:'Five pages',tone:'gentle',timeZone:'Europe/Paris',schedule:{type:'daily',time:'10:00'}},T0);
+ assert.equal(edited.nextStep,'Five pages');assert.equal(edited.tone,'gentle');assert.equal(edited.timeZone,'Europe/Paris');
  const deferred=await changeGoal('owner',goal.id,{operation:'defer',version:edited.version},T0);
- assert.equal(deferred.lastResponse,'deferred');assert.equal(deferred.status,'active');assert.equal((await getJob('owner',goal.jobId))!.nextRunAt,Date.parse('2026-03-03T10:00:00Z'));
+ assert.equal(deferred.lastResponse,'deferred');assert.equal(deferred.status,'active');assert.equal((await getJob('owner',goal.jobId))!.nextRunAt,Date.parse('2026-03-03T09:00:00Z'));
  const reply=await changeGoal('owner',goal.id,{operation:'skip',version:deferred.version},T0,true);
- assert.equal(reply.lastResponse,'skipped');assert.equal((await getJob('owner',goal.jobId))!.nextRunAt,Date.parse('2026-03-02T10:00:00Z'),'replying to a check-in does not skip the following scheduled check-in');
+ assert.equal(reply.lastResponse,'skipped');assert.equal((await getJob('owner',goal.jobId))!.nextRunAt,Date.parse('2026-03-02T09:00:00Z'),'replying to a check-in does not skip the following scheduled check-in');
  await assert.rejects(()=>createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'once',date:'2026-03-03',time:'10:00'}},T0),/daily or weekly/i);
 });
 test('paired Telegram replies update the bound goal once, and strangers cannot change it',async t=>{
  const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London',quietHours:{start:'22:00',end:'07:00'}});
  await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
  await tickJobs('owner',Date.parse('2026-03-02T09:00:01Z'));assert.equal(telegram.length,1);
+ const realNow=Date.now;let clock=Date.parse('2026-03-02T09:01:00Z');Date.now=()=>clock;t.after(()=>{Date.now=realNow;});
  const message={message_id:17,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text:'later',reply_to_message:{message_id:1}};
  const update={update_id:81234,message};await handleUpdate(update);assert.equal((await listGoals('owner'))[0].lastResponse,'deferred');assert.equal(telegram.length,2);
  await handleUpdate(update);assert.equal(telegram.length,2,'a duplicate update cannot send or change state twice');
  await handleUpdate({update_id:81235,message:{...message,from:{id:2},chat:{id:2,type:'private'},text:'done'}});assert.equal((await listGoals('owner'))[0].status,'active');
+ await handleUpdate({update_id:81236,message:{...message,from:{id:1},chat:{id:2,type:'private'},text:'done'}});assert.equal((await listGoals('owner'))[0].status,'active','the paired user cannot reply from another chat');
+ clock=Date.parse('2026-03-03T09:01:00Z');assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-03T09:00:01Z'))).result?.sent,1);assert.equal(telegram.length,3);
+ await handleUpdate({update_id:81237,message:{...message,message_id:19,text:'stop',reply_to_message:{message_id:3}}});
+ assert.equal((await listGoals('owner'))[0].status,'paused');assert.match(telegram.at(-1)!,/Future check-ins stopped/);
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-04T09:00:01Z'))).result?.sent,0);assert.equal(telegram.length,4);
+});
+test('done, pause, stop, defer and skip prevent an immediate future scheduler send',async t=>{
+ for(const operation of ['done','pause','stop','defer','skip'] as const){
+  const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+  const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+  await changeGoal('owner',goal.id,{operation,version:goal.version},T0+60_000);
+  const receipt=await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'));
+  assert.equal(receipt.result?.sent,0,`${operation} must suppress the current due send`);assert.equal(telegram.length,0,`${operation} must not send Telegram`);
+  if(operation==='defer'||operation==='skip')assert.equal((await getJob('owner',goal.jobId))?.nextRunAt,Date.parse('2026-03-03T09:00:00Z'));
+ }
+});
+test('paired Telegram replies for done, later, skip, pause and stop suppress an immediate duplicate send',async t=>{
+ const cases=[
+  {reply:'done',status:'completed',last:'done'},
+  {reply:'later',status:'active',last:'deferred'},
+  {reply:'skip',status:'active',last:'skipped'},
+  {reply:'pause',status:'paused',last:null},
+  {reply:'stop',status:'paused',last:null},
+ ] as const;
+ for(const [index,item] of cases.entries()){
+  const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+  const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+  assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'))).result?.sent,1);
+  const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:01:00Z');t.after(()=>{Date.now=realNow;});
+  await handleUpdate({update_id:90000+index,message:{message_id:20+index,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text:item.reply,reply_to_message:{message_id:1}}});
+  const updated=(await listGoals('owner'))[0]!;assert.equal(updated.status,item.status,item.reply);if(item.last)assert.equal(updated.lastResponse,item.last,item.reply);
+  const next=(await getJob('owner',goal.jobId))?.nextRunAt;
+  const retry=await serviceGoalTick('owner',Date.parse('2026-03-02T09:02:00Z'));
+  assert.equal(retry.result?.sent,0,item.reply);assert.equal(telegram.length,2,item.reply);
+  if(item.reply==='later'||item.reply==='skip')assert.equal(next,Date.parse('2026-03-03T09:00:00Z'),`${item.reply} keeps the next scheduled occurrence`);
+ }
+});
+test('a pause committed after the schedule claim but before send prevents Telegram delivery',async t=>{
+ const {telegram}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ const realDb=environment.DB as {prepare:(sql:string)=>{bind:(...values:SQLInputValue[])=>Data};batch:(statements:unknown[])=>Promise<unknown[]>};let goalReads=0;
+ environment.DB={...realDb,prepare(sql:string){const statement=realDb.prepare(sql);return {bind(...values:SQLInputValue[]){const bound=statement.bind(...values) as {run?:()=>Promise<unknown>;first?:()=>Promise<Data|null>;all?:()=>Promise<unknown>};if(sql.startsWith('SELECT * FROM records WHERE owner=? AND kind=? AND id=?')&&values[1]==='accountability-goal'&&values[2]===goal.id)return {...bound,first:async()=>{goalReads++;if(goalReads===3)await changeGoal('owner',goal.id,{operation:'pause',version:goal.version},Date.parse('2026-03-02T08:59:59Z'));return bound.first!();}};return bound;}};}};
+ try{const report=await tickJobs('owner',Date.parse('2026-03-02T09:00:01Z'));assert.equal(report.sent,0);assert.equal(report.skipped,1);assert.equal(goalReads,5);assert.equal(telegram.length,0);}
+ finally{environment.DB=realDb;}
 });
 test('explicit check-ins deduplicate and goal deletion removes only its own records',async t=>{
  const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
@@ -70,6 +115,30 @@ test('explicit check-ins deduplicate and goal deletion removes only its own reco
  await assert.rejects(()=>deleteGoal('other',goal.id,goal.version),/not found/i);
  await deleteGoal('owner',goal.id,goal.version);assert.equal((await listGoals('owner')).length,1);assert.equal((await listGoals('owner'))[0].id,other.id);
  assert.equal(await getJob('owner',goal.jobId),null);assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM keys WHERE key LIKE 'goal-checkin:owner:%'").get()!.n),0);
+});
+test('manual check-ins do not consume the scheduled run, and the F02 tick runs no unrelated jobs',async t=>{
+ const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'10:00'}},T0);
+ const manualId=crypto.randomUUID();assert.deepEqual(await checkGoalNow('owner',goal.id,goal.version,manualId),{sent:true});
+ const unrelated=await createJob('owner',reminder({title:'Water',schedule:{type:'daily',time:'09:00'}}),T0);
+ const receipt=await serviceGoalTick('owner',Date.parse('2026-03-02T10:00:01Z'));
+ assert.equal(receipt.error,null);assert.equal(receipt.result?.sent,1);assert.equal(telegram.length,2);
+ assert.match(telegram[0]!,/Read a page/);assert.match(telegram[1]!,/Read a page/);
+ assert.equal((await getJob('owner',unrelated.id))?.nextRunAt,Date.parse('2026-03-02T09:00:00Z'));
+ assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE owner='owner' AND kind='job-run' AND json_extract(data,'$.jobId')=?").get(unrelated.id)!.n),0);
+ assert.equal(JSON.parse((await (await import('../lib/oron/store.ts')).keyGet('last-goal-tick:owner'))!).result.sent,1);
+});
+test('an accepted scheduled check-in is never resent if its sent receipt write fails',async t=>{
+ const {telegram}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const realDb=environment.DB as {prepare:(sql:string)=>{bind:(...values:SQLInputValue[])=>Data};batch:(statements:unknown[])=>Promise<unknown[]>};
+ environment.DB={...realDb,prepare(sql:string){const statement=realDb.prepare(sql);return {bind(...values:SQLInputValue[]){const bound=statement.bind(...values) as {run:()=>Promise<unknown>;first?:()=>Promise<unknown>;all?:()=>Promise<unknown>};if(sql.includes('ON CONFLICT(key) DO UPDATE')&&String(values[0]).startsWith('goal-send:')&&JSON.parse(String(values[1])).status==='sent')return {run:async()=>{throw new Error('receipt storage unavailable');},first:bound.first,all:bound.all};return bound;}};}};
+ try{
+  const first=await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'));
+  assert.equal(first.result?.uncertain,1);assert.equal(telegram.length,1);
+ }finally{environment.DB=realDb;}
+ const retry=await serviceGoalTick('owner',Date.parse('2026-03-02T09:01:00Z'));
+ assert.equal(retry.result?.due,0);assert.equal(telegram.length,1);
 });
 test('goal delivery honors quiet hours and waits for a complete Telegram pairing',async t=>{
  const {telegram}=fixture(t);await saveSettings('owner',{telegramChatId:'1',timeZone:'Europe/London',quietHours:{start:'22:00',end:'07:00'}});

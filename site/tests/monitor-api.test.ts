@@ -206,3 +206,38 @@ test('MCP watch check records an isolated tick receipt and status exposes counts
   assert.deepEqual(status.lastPublicWatchTick, { startedAt: 10, completedAt: 20, checked: 3, notified: 1, error: null });
   assert.doesNotMatch(JSON.stringify(status), /fixture source body/);
 });
+
+test('MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt', async t => {
+  const { sqlite, insert } = fixture(t);
+  const { POST: mcpPost } = await import('../app/mcp/route.ts');
+  const call = (name: string) => mcpPost(new Request('https://oron.test/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
+  }));
+  sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('settings:owner', JSON.stringify({ telegramChatId: '1000', telegramUserId: '1000', timeZone: 'Europe/London' }), Date.now());
+  environment.SERVICE_TICKS_ENABLED = 'false';
+  assert.equal((await call('oron_check_goals')).status, 403, 'the scoped tool respects private service access');
+  environment.SERVICE_TICKS_ENABLED = 'true';
+  const created = await (await post('goals', { title: 'Study', nextStep: 'Read a page', tone: 'gentle', timeZone: 'Asia/Tokyo', schedule: { type: 'daily', time: '09:00' } })).json() as Data;
+  const linkedJob = sqlite.prepare('SELECT data FROM records WHERE id=?').get(created.jobId) as { data: string };
+  const job = JSON.parse(linkedJob.data) as Data;job.nextRunAt = Date.now() - 1;
+  sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(job), created.jobId);
+  insert('unrelated-due-reminder', 'job', { title: 'Do not run', action: { type: 'reminder', text: 'unrelated' }, schedule: { type: 'daily', time: '09:00' }, timeZone: 'UTC', respectQuietHours: true, missedPolicy: 'catch_up_once', source: 'web', status: 'active', nextRunAt: Date.now() - 1, runCount: 0 });
+  let telegramSends = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes('api.telegram.org')) return Response.json({ ok: true, result: { message_id: ++telegramSends } });
+    throw new Error(`Unexpected network request: ${String(input)}`);
+  }) as typeof fetch;
+  const response = await call('oron_check_goals');assert.equal(response.status, 200);
+  const payload = await response.json() as Data;const receipt = payload.result?.structuredContent as Data;
+  assert.equal(receipt.result.sent, 1);assert.equal(receipt.error, null);assert.equal(telegramSends, 1);
+  assert.deepEqual(JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('last-goal-tick:owner')?.value)), receipt);
+  assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('last-service-tick:owner'), undefined, 'the broad owner tick did not run');
+  assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('automation-sync-cursor:owner'), undefined, 'no connected-source refresh ran');
+  assert.equal(sqlite.prepare("SELECT id FROM records WHERE kind='job-run' AND json_extract(data,'$.jobId')='unrelated-due-reminder'").get(), undefined, 'the unrelated reminder was untouched');
+
+  sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({ startedAt: 10, completedAt: 20, result: { due: 1, sent: 1, privateBody: 'check-in text' }, error: null }), 'last-goal-tick:owner');
+  const statusPayload = await (await call('oron_status')).json() as Data;const status = statusPayload.result?.structuredContent as Data;
+  assert.deepEqual(status.lastGoalTick, { startedAt: 10, completedAt: 20, due: 1, sent: 1, failed: null, uncertain: null, skipped: null, deferred: null, error: null });
+  assert.doesNotMatch(JSON.stringify(status), /check-in text/);
+});
