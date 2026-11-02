@@ -8,24 +8,24 @@
 [1/5] analyze client references...
 [2Ktransforming...✓ 424 modules transformed.
 rendering chunks...
-✓ built in 2.48s
+✓ built in 1.95s
 [2/5] analyze server references...
 [2Ktransforming...✓ 8608 modules transformed.
 rendering chunks...
 [33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
-  - vinext:middleware-server-only (26%)
-  - vinext:css-data-url (15%)
-  - vinext:og-inline-fetch-assets (12%)
-  - alias (12%)
+  - vinext:middleware-server-only (30%)
+  - alias (17%)
+  - vinext:og-inline-fetch-assets (11%)
   - vinext:jsx-in-js (11%)
+  - vinext:css-data-url (10%)
 See https://rolldown.rs/options/checks#plugintimings for more details.
 
-✓ built in 7.58s
+✓ built in 6.99s
 [3/5] build rsc environment...
 [2Ktransforming...✓ 421 modules transformed.
 rendering chunks...
 computing gzip size...
-✓ built in 1.35s
+✓ built in 1.26s
 [4/5] build client environment...
 [2Ktransforming...✓ 12224 modules transformed.
 rendering chunks...
@@ -35,12 +35,20 @@ computing gzip size...
 - Using dynamic import() to code-split the application
 - Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
 - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
-✓ built in 6.80s
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - vinext:middleware-server-only (27%)
+  - vinext:css-data-url (14%)
+  - alias (14%)
+  - rsc:virtual-client-package (11%)
+  - vinext:og-inline-fetch-assets (10%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 7.42s
 [5/5] build ssr environment...
 [2Ktransforming...✓ 8671 modules transformed.
 rendering chunks...
 computing gzip size...
-✓ built in 5.06s
+✓ built in 5.20s
 [0m
   Route (app)
   ┌ ƒ /                      

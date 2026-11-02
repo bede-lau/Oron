@@ -539,7 +539,10 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
  const title=input.user.title??evidence?.title??null;
  // The owner's anchor or the unique email fixes the date. Several candidate emails only give a bounded search window
  // (their distinct dates, at most three); no candidate date is ever persisted as the owner's anchor.
- const candidateDates=[...new Set(candidates.map(item=>item.date))].slice(0,3);
+ const distinctDates=[...new Set(candidates.map(item=>item.date))];
+ const candidateDates=distinctDates.slice(0,3);
+ // Bounded read: with more candidate dates than one check reads, no 'unique existing' claim is possible; ask instead.
+ const dateCoverageIncomplete=!input.anchorDate&&!evidence&&distinctDates.length>candidateDates.length;
  const date=input.anchorDate??evidence?.date??null;
  const windowDates=date?[date]:unresolvedEmails?candidateDates:[];
  const slot=input.user.slot??(evidence&&evidence.start!==null&&evidence.end!==null?{start:evidence.start,end:evidence.end}:null);
@@ -566,8 +569,8 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
   const matches=(candidate:EmailEvidence,item:ExistingInvite)=>(!!candidate.uid&&item.iCalUID===candidate.uid&&occurrence(item)===candidate.date)||(candidate.start!==null&&candidate.end!==null&&item.start===candidate.start&&item.end===candidate.end&&titlesAgree(item.title,candidate.title));
   const ownerAgrees=(item:ExistingInvite)=>(!input.user.slot||(item.start===input.user.slot.start&&item.end===input.user.slot.end))&&(!input.user.title||titlesAgree(item.title,input.user.title))&&(!input.user.location||venuesAgree(item.location,input.user.location)!==false);
   const settled=candidates.map(candidate=>({candidate,events:lookup.events.filter(item=>matches(candidate,item))})).filter(entry=>entry.events.length===1);
-  if(settled.length===1&&gmail.conflicts===0&&ownerAgrees(settled[0].events[0]))return {kind:'existing',event:settled[0].events[0],evidence:settled[0].candidate,refs:[calendarRef(settled[0].events[0]),gmailRef(settled[0].candidate)],guard};
-  if(settled.length===1&&gmail.conflicts===0){
+  if(settled.length===1&&gmail.conflicts===0&&!dateCoverageIncomplete&&ownerAgrees(settled[0].events[0]))return {kind:'existing',event:settled[0].events[0],evidence:settled[0].candidate,refs:[calendarRef(settled[0].events[0]),gmailRef(settled[0].candidate)],guard};
+  if(settled.length===1&&gmail.conflicts===0&&!dateCoverageIncomplete){
    const found=settled[0].events[0];
    return {kind:'ambiguous',question:`Your calendar already has ${found.title||'(untitled)'} (${formatInterval(found.start,found.end,timeZone,found.allDay)}${found.location?`, ${found.location}`:''}), which differs from what you gave me. Is that the same event, or should I add a separate one?`,known,refs:[calendarRef(found),...refs],guard};
   }

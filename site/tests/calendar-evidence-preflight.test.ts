@@ -459,3 +459,14 @@ test('E2: two emails on different dates with no invitation ask one question afte
  const saved=latestAssistant(f);
  assert.equal(saved.booking.pending,true);assert.equal(saved.booking.anchorDate,undefined,'no candidate date becomes the owner anchor');
 });
+
+test('E2 coverage: more candidate dates than the bounded read covers never yields a unique-existing receipt, only the precise question',async t=>{
+ const f=fixture(t);await f.connect();f.events.push(INVITE);
+ const body=(day:string)=>`You are accepted to Codex Hack Night.\n${day}\n6:00 PM - 9:00 PM GMT\nLocation: Second Home`;
+ f.mailbox.push(ACCEPTANCE,{...NIGHT,id:'m-n1',body:body('Saturday, October 31')},{...NIGHT,id:'m-n2',subject:"You're in! Codex Hack Night 2",body:body('Monday, November 2')},{...NIGHT,id:'m-n3',subject:"You're in! Codex Hack Night 3",body:body('Tuesday, November 3')});
+ const result=await ask('owner','I think I got accepted for codex hack, can you add it to my calendar');
+ assert.doesNotMatch(result.reply.summary,/Already on your calendar/);assert.match(result.reply.summary,/more than one email/);
+ assert.ok(f.calendarLists>=1&&f.calendarLists<=3,`bounded read (${f.calendarLists} dates)`);
+ assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
+ assert.equal(latestAssistant(f).booking.anchorDate,undefined);
+});

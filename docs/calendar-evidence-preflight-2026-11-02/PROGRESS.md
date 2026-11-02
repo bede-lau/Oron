@@ -192,5 +192,14 @@ Owner asked for a WIP checkpoint commit+push of the feature branch now (no PR). 
 - v168 file 10/10 tests/jobs.test.ts: blob a797692 = a99ea00 blob (verified).
 - After 10/10: site/ differs from the a99ea00 tree only in this task's 12 files (8 lib + 4 tests); no a99 file missing. jobs/monitor/calendar suites 115/116 (pre-existing monitor digest failure only). `npx tsc --noEmit` now reports TS2352 in tests/goal-refresh-harness.tsx (an exact v168 blob): pristine a99ea00 worktree reports the same TS2352 (plus a scheduler-ingress TS2307 that only comes from the worktree lacking the outer scheduler-service dir) => pre-existing in v168, left untouched; tsc is otherwise clean on the combined tree. Combined final tree gates: npm run test:backend 2068 tests, 2067 pass, 1 fail (pre-existing v165/v168 monitor-api digest test, fails identically on pristine Sites source); npm run build EXIT=0; tsc clean apart from the pre-existing v168 tests/goal-refresh-harness.tsx TS2352. Committed and pushed to PR #8.
 
+## Review of a9563d2 (2026-11-02): two final items
+- Coverage: candidateDates slices to three; a settled unique match must not be claimed when other candidate dates were never read. Track incomplete coverage; ask the precise question instead. Test: >3 distinct dates, one matching invite => question, zero drafts.
+- tests/goal-refresh-harness.tsx TS2352: narrow harness-only fix (cast via unknown), mocked fetch and goal UI test preserved; tsc must be clean on the combined tree.
+50. calendar-evidence.ts (saved; tsc clean apart from the pre-existing harness TS2352): dateCoverageIncomplete when distinct candidate dates exceed the bounded three read; the no-anchor settle path returns 'existing' only with complete coverage, otherwise the email question with known fields and refs.
+
+51. tests/goal-refresh-harness.tsx (tsc exit 0 on the combined tree) line 10: `window as TestWindow` => `window as unknown as TestWindow`, exactly what TS2352 prescribes ('convert the expression to unknown first'); mocked fetch and the goal UI test unchanged, no production change.
+
+52. tests/calendar-evidence-preflight.test.ts (tsc exit 0 on the combined tree; preflight 31 + unit + booking-agent + existing + actions-store + jobs + c21 = 119/119; tests/goal-refresh-ui.test.mjs is NOT runnable in this VM: it needs Playwright/Chromium from Bede's codex runtime cache (MODULE_NOT_FOUND), so the harness fix is verified by tsc only; full backend 2069 tests / 2068 pass / 1 fail = the documented pre-existing monitor-api digest test; build EXIT=0). Committed and pushed to PR #8. four candidate emails on four distinct dates (no anchor) + one matching invite => the bounded read covers three dates, so the reply is the one question (no 'Already on your calendar'), zero drafts/inserts, no anchor persisted.
+
 ## Remaining risks
 - Live acceptance (read-only, real Hoxton Docks invite, unchanged event count) still to run after review; no live write.
