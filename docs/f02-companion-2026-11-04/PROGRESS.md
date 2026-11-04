@@ -34,3 +34,4 @@ Branch `codex/f02-companion-1793799599` from de0393fc (origin/main unchanged at 
 - Edit 24: AUDIT.md: whole-message progress/struggle patterns, crisis-hint fall-through for next-step payloads, general route as the safety-capable path.
 - Edit 24: AUDIT.md: whole-message progress/struggle patterns, crisis-hint fall-through for next-step payloads, general route as the safety-capable path.
 - After review fix 3: jobs.test.ts 32/32, focused regression 256/256, tsc clean, npm run build exit 0 (logs refreshed).
+- Edit 25: HANDOFF.md app-root chain ends at aed3a79d (outer c9327c1, site tree b01de705); archive oron-f02-site-source-aed3a79d40b7.tar.gz sha256 2267cb1b...9999.
