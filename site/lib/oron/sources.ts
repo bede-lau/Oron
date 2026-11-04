@@ -1,7 +1,7 @@
 import {NotionClient,GoogleClient,ProviderApiError,type SourceDocument} from './providers';
 import {googleToken} from './google';
 import {GitHubClient,validateRepo} from './github';
-import {get,list,put,remove,settings,saveSettings,seal,unseal,capture,deleteCaptures,db,runtime,keyGet,keySet,type Data} from './store';
+import {get,listSourceMetadata,put,remove,settings,saveSettings,seal,unseal,capture,deleteCaptures,db,runtime,keyGet,keySet,type Data} from './store';
 import {HttpError} from './auth';
 import {selectSyncBatch} from './sync-queue';
 import {normalizeSourceSelection,normalizeNotionReference,sourceFailureKind,type SourceSelection} from './source-selection';
@@ -179,7 +179,7 @@ async function purgeSourceDependents(owner:string,ids:string[]){
 }
 const BULK_SYNC_LIMIT=10;const BULK_SYNC_CONCURRENCY=3;
 export async function syncAllSources(owner:string,afterId?:string){
- const all=await list(owner,'source',200);const {batch,total,remaining,nextCursor}=selectSyncBatch(all.filter(source=>source.connectionMode!=='sites'&&!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider)),afterId,BULK_SYNC_LIMIT);
+ const all=await listSourceMetadata(owner,200);const {batch,total,remaining,nextCursor}=selectSyncBatch(all.filter(source=>source.connectionMode!=='sites'&&!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider)),afterId,BULK_SYNC_LIMIT);
  const results:{id:string;title:string;ok:boolean;error?:string}[]=new Array(batch.length);let workerIndex=0;
  const worker=async()=>{while(true){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id);results[index]={id:source.id,title:source.title,ok:true};}catch(error){results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
  await Promise.all(Array.from({length:Math.min(BULK_SYNC_CONCURRENCY,batch.length)},worker));const synced=results.filter(result=>result.ok).length;

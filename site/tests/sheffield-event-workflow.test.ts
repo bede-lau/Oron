@@ -25,7 +25,7 @@ function email(events: InvitationEventEvidence[] = [mainEvent, reception]): Invi
 function decision(overrides: { authorized?: number; accepted?: number; scope?: string; confidence?: number } = {}): DecisionResult {
   return { model: 'gpt-6-luna', answers: [
     { type: 'predicate', name: 'owner_explicitly_authorized_calendar_write', probability: overrides.authorized ?? 0.99 },
-    { type: 'predicate', name: 'email_confirms_accepted_invitation', probability: overrides.accepted ?? 0.99 },
+    { type: 'predicate', name: 'email_confirms_current_event', probability: overrides.accepted ?? 0.99 },
     { type: 'choice', name: 'requested_scope', choice: overrides.scope ?? 'primary_event', confidence: overrides.confidence ?? 0.99 },
   ] };
 }
@@ -52,36 +52,37 @@ function actionFixture(t: { after: (fn: () => void) => void }, execute: (owner: 
   });
   return { sqlite, store };
 }
-function dependencies(options: { messages?: InvitationEmailEvidence[]; decisions?: DecisionResult; matches?: CalendarEventSnapshot[]; availability?: 'free' | 'busy' | 'unknown'; agentTool?: boolean; toolArgs?: unknown; actions?: EmailInvitationBookingDependencies['actions']; getEvent?: CalendarEventSnapshot | null; calendarId?: string; calendarIds?: string[] } = {}) {
+function dependencies(options: { messages?: InvitationEmailEvidence[]; decisions?: DecisionResult; matches?: CalendarEventSnapshot[]; availability?: 'free' | 'busy' | 'unknown'; agentTool?: boolean; toolArgs?: unknown; actions?: EmailInvitationBookingDependencies['actions']; getEvent?: CalendarEventSnapshot | null; calendarId?: string; calendarIds?: string[]; failExecutionAt?: number } = {}) {
   const calls = { gmail: 0, decision: 0, agent: 0, find: 0, availability: 0, create: 0, inspect: 0, execute: 0, readback: 0, toolResult: null as unknown };
   let lastPayload: ActionPayload | null = null;
+  const order: string[] = [];
   const actions = options.actions ?? {
-    create: async (_owner: string, payload: ActionPayload) => { calls.create++; lastPayload = payload; return { id: 'action-1', revision: 1, payload, status: 'draft' } as ActionRecord; },
-    inspect: async (_owner: string, id: string, revision: unknown) => { calls.inspect++; return { id, revision: Number(revision) + 1, payload: lastPayload!, status: 'draft' } as ActionRecord; },
-    confirmAndExecute: async (_owner: string, id: string, revision: unknown) => { calls.execute++; return { id, revision: Number(revision) + 1, payload: lastPayload!, status: 'succeeded', receipt: { provider: 'calendar', externalId: 'calendar-event-1', url: 'https://calendar.google.com/calendar/event?eid=event', verified: true, detail: 'verified' } } as ActionRecord; },
+    create: async (_owner: string, payload: ActionPayload) => { calls.create++; order.push('create'); lastPayload = payload; return { id: `action-${calls.create}`, revision: 1, payload, status: 'draft' } as ActionRecord; },
+    inspect: async (_owner: string, id: string, revision: unknown) => { calls.inspect++; order.push('inspect'); return { id, revision: Number(revision) + 1, payload: lastPayload!, status: 'draft' } as ActionRecord; },
+    confirmAndExecute: async (_owner: string, id: string, revision: unknown) => { calls.execute++; order.push('execute'); const failed = calls.execute === options.failExecutionAt; return { id, revision: Number(revision) + 1, payload: lastPayload!, status: failed ? 'failed' : 'succeeded', ...(failed ? {} : { receipt: { provider: 'calendar', externalId: `calendar-event-${calls.execute}`, url: 'https://calendar.google.com/calendar/event?eid=event', verified: true, detail: 'verified' } }) } as ActionRecord; },
     get: async () => { throw new Error('not used'); },
   } as EmailInvitationBookingDependencies['actions'];
   const deps: EmailInvitationBookingDependencies = {
     actions,
-    gmail: { searchInvitationMessages: async input => { calls.gmail++; assert.equal(input.ownerId, ownerId); assert.equal(input.maxResults, 5); return options.messages ?? [email()]; } },
+    gmail: { searchInvitationMessages: async input => { calls.gmail++; assert.equal(input.ownerId, ownerId); assert.equal(input.maxResults, 8); return options.messages ?? [email()]; } },
     decisions: { createDecision: async input => { calls.decision++; assert.equal(input.questions.length, 3); return options.decisions ?? decision(); } } as OpenAIDecisionsApi,
     agents: { createAndRunSession: async (body: CreateSessionRequest, runOptions: CreateAndRunOptions) => {
       calls.agent++; assert.equal(body.stream, true); assert.deepEqual(body.environment, { type: 'none' });
       const tools = (body.agent?.tools ?? []) as Array<Record<string, unknown>>;
-      assert.deepEqual(tools[0], { type: 'function', name: 'book_primary_invitation_event', description: tools[0].description, parameters: { type: 'object', properties: {}, required: [], additionalProperties: false } });
+      assert.deepEqual(tools[0], { type: 'function', name: 'book_invitation_events', description: tools[0].description, parameters: { type: 'object', properties: {}, required: [], additionalProperties: false } });
       if (options.agentTool !== false) {
-        calls.toolResult = await runOptions.handleFunctionCall!({ type: 'function_call', turn_id: 'turn-1', call_id: 'call-1', name: 'book_primary_invitation_event', arguments: options.toolArgs ?? {} }, { id: 'session-1' } as AgentSession, new AbortController().signal);
+        calls.toolResult = await runOptions.handleFunctionCall!({ type: 'function_call', turn_id: 'turn-1', call_id: 'call-1', name: 'book_invitation_events', arguments: options.toolArgs ?? {} }, { id: 'session-1' } as AgentSession, new AbortController().signal);
       }
       return { session: { id: 'session-1' }, completion: { type: 'agent.session.turn.completed' } };
     } } as OpenAIAgentsApi,
     calendar: {
       getCalendarScope: async input => { assert.equal(input.ownerId, ownerId); return { primaryCalendarId: options.calendarId ?? 'primary', calendarIds: options.calendarIds ?? [options.calendarId ?? 'primary'] }; },
-      findCalendarMatches: async input => { calls.find++; assert.equal(input.ownerId, ownerId); assert.equal(input.calendarId, options.calendarId ?? 'primary'); assert.deepEqual(input.calendarIds, options.calendarIds ?? [options.calendarId ?? 'primary']); return options.matches ?? []; },
-      checkAvailability: async input => { calls.availability++; assert.equal(input.ownerId, ownerId); assert.deepEqual(input.calendarIds, options.calendarIds ?? [options.calendarId ?? 'primary']); return { status: options.availability ?? 'free' }; },
-      getEvent: async input => { calls.readback++; assert.equal(input.ownerId, ownerId); return options.getEvent === undefined ? snapshot() : options.getEvent; },
+      findCalendarMatches: async input => { calls.find++; order.push('find'); assert.equal(input.ownerId, ownerId); assert.equal(input.calendarId, options.calendarId ?? 'primary'); assert.deepEqual(input.calendarIds, options.calendarIds ?? [options.calendarId ?? 'primary']); return options.matches ?? []; },
+      checkAvailability: async input => { calls.availability++; order.push('availability'); assert.equal(input.ownerId, ownerId); assert.deepEqual(input.calendarIds, options.calendarIds ?? [options.calendarId ?? 'primary']); return { status: options.availability ?? 'free' }; },
+      getEvent: async input => { calls.readback++; order.push('readback'); assert.equal(input.ownerId, ownerId); if (options.getEvent !== undefined) return options.getEvent; const payload = lastPayload; return payload?.kind === 'calendar' ? { externalId: `calendar-event-${calls.execute}`, title: payload.title, start: payload.start, end: payload.end, timeZone: payload.timeZone, location: payload.location } : snapshot(); },
     },
   };
-  return { deps, calls, getPayload: () => lastPayload };
+  return { deps, calls, order, getPayload: () => lastPayload };
 }
 
 test('book primary accepted event with Decisions + Agents, skips duplicate ICS attachments and excludes optional reception', async () => {
@@ -135,11 +136,13 @@ test('no explicit owner write instruction means no Gmail lookup, Decisions, Agen
   assert.deepEqual(h.calls, { gmail: 0, decision: 0, agent: 0, find: 0, availability: 0, create: 0, inspect: 0, execute: 0, readback: 0, toolResult: null });
 });
 
-test('source owner mismatch, multiple invitation emails, and low-confidence Decisions fail closed', async () => {
+test('source owner mismatch fails closed while exact related emails deduplicate and low-confidence Decisions fail closed', async () => {
   const wrongOwner = dependencies({ messages: [{ ...email(), ownerId: 'other-owner' }] });
   assert.equal((await runOwnerEmailInvitationBooking(request, wrongOwner.deps)).status, 'failed');
   const multiple = dependencies({ messages: [email(), { ...email(), messageId: 'gmail-message-2' }] });
-  assert.equal((await runOwnerEmailInvitationBooking(request, multiple.deps)).status, 'needs_clarification');
+  const related = await runOwnerEmailInvitationBooking(request, multiple.deps);
+  assert.equal(related.status, 'created_verified');
+  if (related.status === 'created_verified') assert.equal(related.sources?.length, 2);
   const uncertain = dependencies({ decisions: decision({ authorized: 0.7 }) });
   assert.equal((await runOwnerEmailInvitationBooking(request, uncertain.deps)).status, 'denied');
   assert.equal(uncertain.calls.agent, 0);
@@ -153,6 +156,132 @@ test('ambiguous scope, optional classification, and conflicting duplicate ICS fa
   const conflict = dependencies({ messages: [email([mainEvent, { ...mainEvent, location: 'A different venue' }])] });
   assert.equal((await runOwnerEmailInvitationBooking(request, conflict.deps)).status, 'needs_clarification');
   assert.equal(conflict.calls.agent, 0);
+});
+
+test('related confirmation and newer explicit same-UID update resolve to the updated event with both source references', async () => {
+  const updatedEvent: InvitationEventEvidence = { ...mainEvent, start: '2026-11-13T10:00:00+00:00', end: '2026-11-13T21:00:00+00:00', evidenceText: 'Updated DTSTART and DTEND.' };
+  const original = { ...email([mainEvent]), threadId: 'hack-thread', receivedAt: '2026-10-20T09:00:00.000Z' };
+  const update = { ...email([updatedEvent]), messageId: 'gmail-message-update', threadId: 'hack-thread', subject: 'Hack for Impact schedule updated', bodyText: 'The schedule has been updated. The new event time is shown in the attached calendar.', receivedAt: '2026-10-22T09:00:00.000Z' };
+  const h = dependencies({ messages: [original, update], getEvent: snapshot(updatedEvent) });
+  const result = await runOwnerEmailInvitationBooking(request, h.deps);
+  assert.equal(result.status, 'created_verified');
+  if (result.status !== 'created_verified') return;
+  assert.equal(result.event.start, '2026-11-13T10:00:00.000Z');
+  assert.deepEqual(result.sources?.map(source => source.messageId), ['gmail-message-1', 'gmail-message-update']);
+  assert.equal(h.calls.create, 1);
+});
+
+test('a later timestamp without explicit update semantics does not supersede a same-UID event', async () => {
+  const changed: InvitationEventEvidence = { ...mainEvent, start: '2026-11-13T10:00:00+00:00', end: '2026-11-13T21:00:00+00:00' };
+  const first = { ...email([mainEvent]), threadId: 'hack-thread', receivedAt: '2026-10-20T09:00:00.000Z' };
+  const later = { ...email([changed]), messageId: 'gmail-message-later', threadId: 'hack-thread', subject: 'Hack for Impact', bodyText: 'Details attached.', receivedAt: '2026-10-22T09:00:00.000Z' };
+  const h = dependencies({ messages: [first, later] });
+  const result = await runOwnerEmailInvitationBooking(request, h.deps);
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /conflicting event revisions/i);
+  assert.equal(h.calls.find, 0);
+  assert.equal(h.calls.create, 0);
+});
+
+test('explicit same-UID update wording cannot merge revisions across distinct or missing Gmail threads', async () => {
+  const updated: InvitationEventEvidence = { ...mainEvent, start: '2026-11-13T10:00:00+00:00', end: '2026-11-13T21:00:00+00:00' };
+  const original = { ...email([mainEvent]), receivedAt: '2026-10-20T09:00:00.000Z' };
+  const updateBase = { ...email([updated]), messageId: 'gmail-message-update', subject: 'Hack for Impact schedule updated', bodyText: 'The schedule was updated to the new time.', receivedAt: '2026-10-22T09:00:00.000Z' };
+  for (const update of [{ ...updateBase, threadId: 'other-thread' }, { ...updateBase, threadId: null }]) {
+    const h = dependencies({ messages: [original, update] });
+    const result = await runOwnerEmailInvitationBooking(request, h.deps);
+    assert.equal(result.status, 'needs_clarification');
+    if (result.status === 'needs_clarification') assert.match(result.message, /conflicting event revisions/i);
+    assert.equal(h.calls.find, 0);
+    assert.equal(h.calls.create, 0);
+  }
+});
+
+test('a related cancellation prevents booking even when an earlier acceptance exists', async () => {
+  const accepted = { ...email([mainEvent]), receivedAt: '2026-10-20T09:00:00.000Z' };
+  const cancelled = { ...email([{ ...mainEvent, status: 'cancelled', evidenceText: 'METHOD:CANCEL' }]), messageId: 'gmail-message-cancel', subject: 'Cancelled: Hack for Impact Sheffield', status: 'cancelled' as const, receivedAt: '2026-10-22T09:00:00.000Z' };
+  const h = dependencies({ messages: [accepted, cancelled] });
+  const result = await runOwnerEmailInvitationBooking(request, h.deps);
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /cancellation/i);
+  assert.equal(h.calls.find, 0);
+  assert.equal(h.calls.create, 0);
+});
+
+test('explicit multiple-event request preflights every event before committing any action', async () => {
+  const second: InvitationEventEvidence = { ...mainEvent, uid: 'second-session@example.test', title: 'Hack for Impact: Sheffield second session', start: '2026-11-14T09:00:00+00:00', end: '2026-11-14T12:00:00+00:00', evidenceText: 'Second confirmed session.' };
+  const h = dependencies({ messages: [email([mainEvent, second])], decisions: decision({ scope: 'multiple_events' }) });
+  const result = await runOwnerEmailInvitationBooking({ ...request, ownerRequest: 'Please add both confirmed Hack for Impact sessions to my calendar.' }, h.deps);
+  assert.equal(result.status, 'multiple_completed');
+  if (result.status !== 'multiple_completed') return;
+  assert.deepEqual(result.events.map(item => item.status), ['created_verified', 'created_verified']);
+  const firstWrite = h.order.indexOf('create');
+  assert.ok(firstWrite > h.order.lastIndexOf('availability'), 'both availability checks finish before the first action is created');
+  assert.equal(h.calls.create, 2);
+  assert.equal(h.calls.execute, 2);
+});
+
+test('one conflict in a multi-event request blocks all writes during preflight', async () => {
+  const second: InvitationEventEvidence = { ...mainEvent, uid: 'second-session@example.test', title: 'Hack for Impact: Sheffield second session', start: '2026-11-14T09:00:00+00:00', end: '2026-11-14T12:00:00+00:00', evidenceText: 'Second confirmed session.' };
+  const h = dependencies({ messages: [email([mainEvent, second])], decisions: decision({ scope: 'multiple_events' }), availability: 'busy' });
+  const result = await runOwnerEmailInvitationBooking({ ...request, ownerRequest: 'Please add both confirmed Hack for Impact sessions to my calendar.' }, h.deps);
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /nothing was added/i);
+  assert.equal(h.calls.availability, 2, 'every event is checked before a decision is returned');
+  assert.equal(h.calls.create, 0);
+});
+
+test('plural requests do not combine emails from separate or unlinked Gmail threads', async () => {
+  const first = { ...email([mainEvent]), threadId: 'thread-a' };
+  const secondEvent: InvitationEventEvidence = { ...reception, optional: false };
+  const second = { ...email([secondEvent]), messageId: 'gmail-message-2', threadId: 'thread-b' };
+  const h = dependencies({ messages: [first, second], decisions: decision({ scope: 'multiple_events' }) });
+  const result = await runOwnerEmailInvitationBooking({ ...request, ownerRequest: 'Please add both confirmed event sessions to my calendar.' }, h.deps);
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /separate or unlinked conversations/i);
+  assert.equal(h.calls.decision, 0);
+  assert.equal(h.calls.create, 0);
+});
+
+test('all-day ICS evidence is preserved and fails closed before calendar checks', async () => {
+  const allDay = { ...mainEvent, allDay: true };
+  const h = dependencies({ messages: [email([allDay])] });
+  const result = await runOwnerEmailInvitationBooking(request, h.deps);
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /all-day.*date-only/i);
+  assert.equal(h.calls.find, 0);
+  assert.equal(h.calls.create, 0);
+});
+
+test('overlapping events inside a plural batch block all writes before commit', async () => {
+  const overlapping: InvitationEventEvidence = { ...mainEvent, uid: 'overlap@example.test', title: 'Overlapping workshop', start: '2026-11-13T12:00:00+00:00', end: '2026-11-13T14:00:00+00:00' };
+  const h = dependencies({ messages: [email([mainEvent, overlapping])], decisions: decision({ scope: 'multiple_events' }) });
+  const result = await runOwnerEmailInvitationBooking({ ...request, ownerRequest: 'Please add both confirmed sessions to my calendar.' }, h.deps);
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /overlap/i);
+  assert.equal(h.calls.find, 0);
+  assert.equal(h.calls.availability, 0);
+  assert.equal(h.calls.create, 0);
+});
+
+test('multi-event write returns an honest partial receipt when a later provider write fails', async () => {
+  const second: InvitationEventEvidence = { ...mainEvent, uid: 'second-session@example.test', title: 'Hack for Impact: Sheffield second session', start: '2026-11-14T09:00:00+00:00', end: '2026-11-14T12:00:00+00:00', evidenceText: 'Second confirmed session.' };
+  const h = dependencies({ messages: [email([mainEvent, second])], decisions: decision({ scope: 'multiple_events' }), failExecutionAt: 2 });
+  const result = await runOwnerEmailInvitationBooking({ ...request, ownerRequest: 'Please add both confirmed Hack for Impact sessions to my calendar.' }, h.deps);
+  assert.equal(result.status, 'partial');
+  if (result.status !== 'partial') return;
+  assert.deepEqual(result.events.map(item => item.status), ['created_verified', 'failed']);
+  assert.match(result.message, /completed part of the request/i);
+  assert.match(result.message, /calendar provider rejected/i);
+});
+
+test('quoted plural language cannot expand a one-event owner request into multiple writes', async () => {
+  const second: InvitationEventEvidence = { ...mainEvent, uid: 'second-session@example.test', title: 'Hack for Impact: Sheffield second session', start: '2026-11-14T09:00:00+00:00', end: '2026-11-14T12:00:00+00:00' };
+  const h = dependencies({ messages: [email([mainEvent, second])], decisions: decision({ scope: 'multiple_events' }) });
+  const result = await runOwnerEmailInvitationBooking({ ...request, ownerRequest: 'Please add the Sheffield event to my calendar; the email says “add both sessions.”' }, h.deps);
+  assert.equal(result.status, 'needs_clarification');
+  assert.equal(h.calls.find, 0);
+  assert.equal(h.calls.create, 0);
 });
 
 test('exact calendar duplicate is returned without availability check or new action', async () => {
@@ -206,7 +335,7 @@ test('Agents tool arguments are empty-only and repeated tool calls cannot execut
   const h = dependencies();
   const original = h.deps.agents.createAndRunSession;
   h.deps.agents = { createAndRunSession: async (body, options) => {
-    const action = { type: 'function_call', turn_id: 'turn-1', call_id: 'call-1', name: 'book_primary_invitation_event', arguments: {} } as AgentFunctionAction;
+    const action = { type: 'function_call', turn_id: 'turn-1', call_id: 'call-1', name: 'book_invitation_events', arguments: {} } as AgentFunctionAction;
     assert.ok(options?.handleFunctionCall);
     await options.handleFunctionCall(action, { id: 'session-1' } as AgentSession, new AbortController().signal);
     const second = await options.handleFunctionCall(action, { id: 'session-1' } as AgentSession, new AbortController().signal);

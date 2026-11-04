@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createEmailInvitationBookingProvider, type EmailInvitationProviderOverrides } from '../lib/oron/email-invitation-provider.ts';
 import type { AgentSession, CreateAndRunOptions, CreateSessionRequest } from '../lib/oron/openai-agents-api.ts';
 import type { DecisionResult } from '../lib/oron/openai-decisions-api.ts';
+import type { OpenAIDecisionsApi } from '../lib/oron/openai-decisions-api.ts';
 import type { EmailInvitationBookingDependencies } from '../lib/oron/sheffield-event-workflow.ts';
 import type { ActionPayload } from '../lib/oron/action-types.ts';
 import { GoogleClient } from '../lib/oron/providers.ts';
@@ -18,12 +19,13 @@ const ics = [
 ].join('\r\n');
 const decision: DecisionResult = { model: 'gpt-6-luna', answers: [
   { type: 'predicate', name: 'owner_explicitly_authorized_calendar_write', probability: 0.99 },
-  { type: 'predicate', name: 'email_confirms_accepted_invitation', probability: 0.99 },
+  { type: 'predicate', name: 'email_confirms_current_event', probability: 0.99 },
   { type: 'choice', name: 'requested_scope', choice: 'primary_event', confidence: 0.99 },
 ] };
 
 function provider(overrides: Partial<EmailInvitationProviderOverrides> = {}) {
   let settingsReads = 0;
+  let capturedDecisionInput: unknown;
   const base = {
     getRuntime: () => ({ OPENAI_API_KEY: 'test-key' }),
     getSettings: async (ownerId: string) => {
@@ -46,9 +48,9 @@ function provider(overrides: Partial<EmailInvitationProviderOverrides> = {}) {
     createOpenAIClients: (apiKey: string) => {
       assert.equal(apiKey, 'test-key');
       return {
-        decisions: { createDecision: async () => decision },
+        decisions: { createDecision: async (input: Parameters<OpenAIDecisionsApi['createDecision']>[0]) => { capturedDecisionInput = input.input; return decision; } },
         agents: { createAndRunSession: async (_body: CreateSessionRequest, options: CreateAndRunOptions) => {
-          const action = { type: 'function_call', turn_id: 'turn', call_id: 'call', name: 'book_primary_invitation_event', arguments: {} as unknown } as const;
+          const action = { type: 'function_call', turn_id: 'turn', call_id: 'call', name: 'book_invitation_events', arguments: {} as unknown } as const;
           await options.handleFunctionCall?.(action, { id: 'session' } as AgentSession, new AbortController().signal);
           return { session: { id: 'session' }, completion: { type: 'agent.session.turn.completed' } };
         } },
@@ -60,7 +62,7 @@ function provider(overrides: Partial<EmailInvitationProviderOverrides> = {}) {
     } as unknown as EmailInvitationBookingDependencies['actions']),
     fetcher: async () => { throw new Error('unexpected external request'); },
   } satisfies EmailInvitationProviderOverrides;
-  return { run: createEmailInvitationBookingProvider({ ...base, ...overrides }), getSettingsReads: () => settingsReads };
+  return { run: createEmailInvitationBookingProvider({ ...base, ...overrides }), getSettingsReads: () => settingsReads, getDecisionInput: () => capturedDecisionInput };
 }
 
 test('production binder uses runtime key, owner Gmail source and asks to narrow calendar scope above six', async () => {
@@ -139,7 +141,7 @@ function actualMimeProvider(attachmentIds: string[], unreadableId?: string, cale
     fetcher: async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith('/gmail/v1/users/me/messages')) return Response.json({ messages: [{ id: 'message-1' }] });
-      if (url.pathname.endsWith('/gmail/v1/users/me/messages/message-1')) return Response.json({ id: 'message-1', internalDate: String(Date.parse('2026-10-01T12:00:00Z')), snippet: '', payload: gmailMimePayload(attachmentIds) });
+      if (url.pathname.endsWith('/gmail/v1/users/me/messages/message-1')) return Response.json({ id: 'message-1', threadId: 'thread-1', internalDate: String(Date.parse('2026-10-01T12:00:00Z')), snippet: '', payload: gmailMimePayload(attachmentIds) });
       const attachmentMatch = /\/messages\/message-1\/attachments\/([^/]+)$/.exec(url.pathname);
       if (attachmentMatch) {
         const id = attachmentMatch[1];
@@ -185,7 +187,26 @@ test('actual Gmail MIME reader completes two equivalent ICS attachments and veri
   const result = await h.run(request);
   assert.equal(result.status, 'created_verified');
   assert.equal(h.writes(), 1);
-  assert.deepEqual(h.fetchedAttachments, ['attachment-1', 'attachment-2']);
+  assert.deepEqual(h.fetchedAttachments, ['attachment-1', 'attachment-2', 'attachment-1', 'attachment-2']);
+});
+
+test('actual Gmail MIME reader preserves VCALENDAR METHOD:CANCEL after VEVENT extraction', async () => {
+  const cancellation = ics.replace('BEGIN:VCALENDAR', 'BEGIN:VCALENDAR\r\nMETHOD:CANCEL');
+  const h = actualMimeProvider(['attachment-1'], undefined, cancellation);
+  const result = await h.run(request);
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /cancellation/i);
+  assert.equal(h.writes(), 0);
+});
+
+test('actual Gmail MIME reader preserves all-day semantics and refuses a timed substitute', async () => {
+  const allDay = ics.replace('DTSTART;TZID=Europe/London:20261113T090000', 'DTSTART;VALUE=DATE:20261113')
+    .replace('DTEND;TZID=Europe/London:20261113T200000', 'DTEND;VALUE=DATE:20261114');
+  const h = actualMimeProvider(['attachment-1'], undefined, allDay);
+  const result = await h.run(request);
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /all-day.*date-only/i);
+  assert.equal(h.writes(), 0);
 });
 
 test('repeat booking recognizes the created Google event despite its provider-generated iCalUID', async () => {
@@ -209,7 +230,7 @@ test('repeat booking recognizes the created Google event despite its provider-ge
   if (repeated.status === 'already_exists') assert.equal(repeated.event.externalId, 'calendar-event-1');
   assert.equal(h.writes(), 1, 'repeat must not create a second action');
   assert.equal(h.availabilityChecks(), 1, 'duplicate match must short-circuit before availability');
-  assert.deepEqual(h.fetchedAttachments, ['attachment-1', 'attachment-2', 'attachment-1', 'attachment-2']);
+  assert.deepEqual(h.fetchedAttachments, ['attachment-1', 'attachment-2', 'attachment-1', 'attachment-2', 'attachment-1', 'attachment-2', 'attachment-1', 'attachment-2']);
 });
 
 test('actual Gmail MIME reader blocks booking when a third ICS attachment is omitted', async () => {
@@ -240,6 +261,15 @@ test('actual Gmail MIME reader rejects malformed and truncated ICS before bookin
   assert.equal(oversized.writes(), 0);
 });
 
+test('production binder does not turn an incomplete empty Gmail search into a not-found result', async () => {
+  const incomplete = Object.assign(new Error('incomplete'), { name: 'GoogleIncompleteSearchError' });
+  const h = provider({ createGoogleReader: () => ({ listGmailWithCalendarParts: async () => { throw incomplete; } }) });
+  const result = await h.run(request);
+  assert.equal(result.status, 'failed');
+  if (result.status === 'failed') assert.match(result.message, /incomplete search/i);
+  assert.equal(h.getDecisionInput(), undefined, 'incomplete Gmail coverage never reaches Decisions');
+});
+
 test('Gmail MIME reader flags a deeply nested calendar subtree it cannot fully inspect', async () => {
   let calendar: Record<string, unknown> = { mimeType: 'text/calendar', body: { data: Buffer.from(ics).toString('base64url') } };
   for (let depth = 0; depth < 34; depth++) calendar = { mimeType: 'multipart/mixed', parts: [calendar] };
@@ -251,4 +281,35 @@ test('Gmail MIME reader flags a deeply nested calendar subtree it cannot fully i
   const [document] = await client.listGmailWithCalendarParts('subject:fixture', 1);
   assert.equal(document.metadata.calendarPartsIncomplete, true);
   assert.deepEqual(document.metadata.calendarParts, []);
+});
+
+test('production Gmail binder gathers related confirmation and update messages across both bounded searches', async () => {
+  const updatedIcs = ics.replace('DTSTART;TZID=Europe/London:20261113T090000', 'DTSTART;TZID=Europe/London:20261113T100000')
+    .replace('DTEND;TZID=Europe/London:20261113T200000', 'DTEND;TZID=Europe/London:20261113T210000');
+  const document = (id: string, title: string, content: string, calendar: string, updatedAt: string) => ({
+    id: `gmail:${id}`, title, url: `https://mail.google.com/mail/u/0/#all/${id}`, content, updatedAt,
+    metadata: { messageId: id, partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: [calendar], attachmentsRead: 1 },
+  });
+  const messages = [
+    document('acceptance-1', 'Hack for Impact Sheffield acceptance', body, ics, '2026-10-20T09:00:00.000Z'),
+    document('update-2', 'Hack for Impact Sheffield schedule updated', 'The schedule has been updated; use the revised attached calendar.', updatedIcs, '2026-10-22T09:00:00.000Z'),
+  ];
+  const queries: string[] = [];
+  let decisionInput: unknown;
+  const h = provider({
+    createGoogleReader: () => ({ listGmailWithCalendarParts: async query => { queries.push(query); return [messages[queries.length - 1] ?? messages[1]] as never; } }),
+    createOpenAIClients: (() => ({
+      decisions: { createDecision: async (input: Parameters<OpenAIDecisionsApi['createDecision']>[0]) => { decisionInput = input.input; return decision; } },
+      agents: { createAndRunSession: async () => ({ session: { id: 'session-no-tool' }, completion: { type: 'agent.session.turn.completed' } }) },
+    })) as NonNullable<EmailInvitationProviderOverrides['createOpenAIClients']>,
+  });
+  const result = await h.run(request);
+  assert.equal(result.status, 'needs_clarification', 'the fixture agent did not request a write');
+  assert.equal(queries.length, 2);
+  assert.ok(queries.every(query => !/\b(?:email|accepted|confirmation|update)\b/i.test(query)), 'request-status words do not narrow the Gmail event search');
+  const requestData = JSON.parse(String((decisionInput as Array<{ content: string }>)[1].content));
+  assert.deepEqual(requestData.gmail_messages.map((message: { messageId?: string; subject: string }) => message.subject).sort(), [
+    'Hack for Impact Sheffield acceptance', 'Hack for Impact Sheffield schedule updated',
+  ]);
+  assert.ok(JSON.stringify(requestData.gmail_messages).includes('2026-10-22T09:00:00.000Z'));
 });

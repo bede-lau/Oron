@@ -49,6 +49,7 @@ export default function OronHealth() {
           <p data-status={state.data.status}><strong>{LABEL[state.data.status]}</strong> · checked {when(state.data.checkedAt)}</p>
           <dl className="oron-health__grid">
             <div><dt>Last tick</dt><dd>{when(state.data.scheduler.lastTick)}</dd></div>
+            <div><dt>Email monitoring</dt><dd>{state.data.proactiveEmail.status} · Gmail {state.data.proactiveEmail.connectionStatus} · last successful poll {when(state.data.proactiveEmail.lastSuccessAt)}{state.data.proactiveEmail.queued ? ` · ${state.data.proactiveEmail.queued} queued` : ""}</dd></div>
             <div><dt>Jobs</dt><dd>{state.data.jobs.active} active · {state.data.jobs.uncertainRuns} unconfirmed</dd></div>
             <div><dt>Telegram</dt><dd>{state.data.telegram.linked ? "Linked" : "Not linked"} · {state.data.telegram.exhausted} exhausted</dd></div>
             <div><dt>Workflows waiting</dt><dd>{state.data.workflows.waiting}</dd></div>
