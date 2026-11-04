@@ -1,4 +1,4 @@
-=== signed full tick, idle (status 200): 56 statements, 30 distinct
+=== signed full tick, idle (status 200): 58 statements, 32 distinct
  15 SELECT value FROM keys WHERE key=?
   6 SELECT * FROM records WHERE owner=? AND kind=? AND id=?
   5 INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
@@ -18,9 +18,11 @@
   1 SELECT id FROM records WHERE owner=? AND kind='event' AND json_extract(data,'$.status') IN ('recorded','failed') AND json_extract(data,'$.type') IN (?
   1 DELETE FROM records WHERE owner=? AND kind='voice-transcript' AND json_extract(data,'$.expiresAt')<=?
   1 DELETE FROM records WHERE owner=? AND kind='skill-trace' AND json_extract(data,'$.consumedBy') IS NULL AND created_at<=?
+  1 SELECT value,updated_at FROM keys WHERE key=?
   1 UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'
+  1 INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CASE WHEN ? THEN excluded.update
   1 SELECT cleanup.* FROM records cleanup WHERE cleanup.owner=? AND cleanup.kind='inbox-image-cleanup' AND (json_extract(cleanup.data,'$.ready')=1 OR clea
-  1 DELETE FROM keys WHERE (substr(key,1,length(?))=? OR substr(key,1,length(?))=?) AND CASE WHEN json_valid(value) THEN CAST(json_extract(value,'$.expire
+  1 DELETE FROM keys WHERE (rowid IN (SELECT rowid FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND substr(key,1,length(?))=?) OR rowid 
   1 SELECT * FROM records WHERE owner=? AND kind=? AND (json_extract(data,'$.status')='queued' OR (json_extract(data,'$.status')='generating' AND COALESCE
   1 SELECT * FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status')='draft' AND json_extract(data,'$.notification') IS NULL AND json_extr
   1 SELECT * FROM records WHERE owner=? AND kind=? ORDER BY created_at DESC,id LIMIT 100
