@@ -17,7 +17,8 @@ export function db(){if(!env.DB)throw new Error('Storage is not ready.');return 
 export type Data=Record<string,any>;
 export type RecordItem=Data & {id:string;createdAt:number;updatedAt:number};
 export async function list(owner:string,kind:string,limit=100):Promise<RecordItem[]>{
- const r=await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?').bind(owner,kind,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
+ const internalSourceFilter=kind==='source'?" AND COALESCE(json_extract(data,'$.internalOnly'),0)<>1":'';
+ const r=await db().prepare(`SELECT * FROM records WHERE owner=? AND kind=?${internalSourceFilter} ORDER BY updated_at DESC LIMIT ?`).bind(owner,kind,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
  return (r.results||[]).map(x=>({...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}));
 }
 /**
@@ -26,7 +27,7 @@ export async function list(owner:string,kind:string,limit=100):Promise<RecordIte
  * Worker merely to be discarded at the API boundary.
  */
 export async function listSourceMetadata(owner:string,limit=100):Promise<RecordItem[]>{
- const r=await db().prepare("SELECT id,json_remove(data,'$.content','$.captureKey') AS data,created_at,updated_at FROM records WHERE owner=? AND kind='source' ORDER BY updated_at DESC LIMIT ?").bind(owner,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
+ const r=await db().prepare("SELECT id,json_remove(data,'$.content','$.captureKey') AS data,created_at,updated_at FROM records WHERE owner=? AND kind='source' AND COALESCE(json_extract(data,'$.internalOnly'),0)<>1 ORDER BY updated_at DESC LIMIT ?").bind(owner,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
  return (r.results||[]).map(x=>({...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}));
 }
 export async function get(owner:string,kind:string,id:string):Promise<RecordItem|null>{

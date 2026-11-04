@@ -31,6 +31,7 @@ export async function serviceTick(owner:string){
  try{result.events=await (await import('./event-consumer')).consumeEvents(owner);}catch{result.events={error:'Background events need attention.'};}
  try{result.voiceTranscriptsPurged=await (await import('./voice-input')).purgeExpiredTranscripts(owner);}catch{result.voiceTranscriptsPurged=null;}
  try{result.skillTracesPurged=await (await import('./skill-improvement')).purgeExpiredTraces(owner);}catch{result.skillTracesPurged=null;}
+ try{result.whatsappAdvisories=await (await import('./inbox-advisory')).drainWhatsAppAdvisories(owner,{limit:3});}catch{result.whatsappAdvisories={processed:0,error:'WhatsApp invitation advisories need attention.'};}
  try{result.personalInbox=await (await import('./inbox')).ownerInbox().drain(owner);await (await import('./inbox-telegram')).deliverTelegramInbox(owner);}catch{result.personalInbox={error:'Personal reply drafts need attention in Settings.'};}
  try{result.workflows=await (await import('./workflow-chat')).tickWorkflows(owner);}catch{result.workflows={error:'Workflow progress needs attention.'};}
  try{const {refreshAutoMemory}=await import('./auto-memory');result.memoryLearning=await refreshAutoMemory(owner,{limit:4,budgetMs:15000});}catch{result.memoryLearning={error:'Memory learning needs attention.'};}

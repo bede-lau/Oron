@@ -5,7 +5,7 @@ import path from 'node:path';
 import { mkdtemp, rm, stat, writeFile, symlink } from 'node:fs/promises';
 import { LocalSpool, bindInstallationAccount, boundedTimestamp, eventKind, loadInstallationState, normalizeIncoming, normalizeJid, serviceRequest, settlePendingReceipts, shouldAcceptUpsert, validateDelivery, validatePrivateJid, validateSiteOrigin } from '../scripts/personal-inbox-bridge/core.mjs';
 import { BridgeRuntime } from '../scripts/personal-inbox-bridge/runtime.mjs';
-import { ensurePrivateDirectory } from '../scripts/personal-inbox-bridge/bridge.mjs';
+import { ensurePrivateDirectory, receiveOnlyRequested } from '../scripts/personal-inbox-bridge/bridge.mjs';
 
 const accountId = '447700900001@s.whatsapp.net';
 const privateJid = '447700900002@s.whatsapp.net';
@@ -140,11 +140,11 @@ test('bridge event handler ignores append history, processes notify batches and 
 test('failed invalidation forwarding remains durable and is retried before the next outbox poll', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wa-invalidate-'));
   const spool = new LocalSpool(root);
-  const calls = [];
+  const calls = []; let now = 1_000;
   let failed = false;
   try {
     await spool.init();
-    const runtime = new BridgeRuntime({ spool, request: async (endpoint, body) => {
+    const runtime = new BridgeRuntime({ spool, now: () => now, request: async (endpoint, body) => {
       calls.push([endpoint, body]);
       if (endpoint === 'invalidate' && !failed) { failed = true; throw new Error('temporarily unavailable'); }
       if (endpoint === 'outbox') return { delivery: null };
@@ -154,6 +154,9 @@ test('failed invalidation forwarding remains durable and is retried before the n
     runtime.generation = 7;
     await assert.rejects(runtime.onUpsert('notify', [msg({ protocolMessage: { type: 0 } })]), /temporarily unavailable/);
     assert.equal((await spool.list('queue-')).length, 1);
+    await assert.rejects(runtime.pump(), /cooling down/);
+    assert.deepEqual(calls.map(([endpoint]) => endpoint), ['invalidate']);
+    now += 5_000;
     await runtime.pump();
     assert.deepEqual(calls.map(([endpoint]) => endpoint), ['invalidate', 'invalidate', 'outbox']);
     assert.equal((await spool.list('queue-')).length, 0);
@@ -250,6 +253,37 @@ test('permanent event 4xx is quarantined and later FIFO events continue; transie
     assert.deepEqual(retryCalls, ['events']);
     assert.equal((await retrySpool.list('queue-')).length, 1);
   } finally { await rm(retryRoot, { recursive: true, force: true }); }
+});
+
+test('frequent incoming upserts stay durably queued while repeated outbox 500s back off independently from successful event posts', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wa-outbox-backoff-'));
+  const spool = new LocalSpool(root); const calls = []; let now = 1_000; let outboxFailures = 0;
+  try {
+    await spool.init();
+    const runtime = new BridgeRuntime({ spool, now: () => now, request: async (endpoint, body) => {
+      calls.push([endpoint, body.messageId]);
+      if (endpoint === 'outbox' && outboxFailures < 2) { outboxFailures++; const error = new Error('private server detail'); error.status = 500; throw error; }
+      return endpoint === 'outbox' ? { delivery: null } : {};
+    }, sendMessage: async () => assert.fail('no outbound delivery expected') });
+    runtime.setIdentity(accountId); runtime.generation = 13;
+
+    await assert.rejects(runtime.onUpsert('notify', [msg({ conversation: 'first' }, { id: 'one' })]));
+    await assert.rejects(runtime.onUpsert('notify', [msg({ conversation: 'second' }, { id: 'two' })]));
+    assert.equal(calls.filter(([endpoint]) => endpoint === 'outbox').length, 1, 'incoming upserts cannot retry outbox during its five second cooldown');
+    assert.equal((await spool.list('queue-')).length, 0, 'incoming events are still durably forwarded');
+
+    now += 5_000;
+    await assert.rejects(runtime.onUpsert('notify', [msg({ conversation: 'third' }, { id: 'three' })]));
+    await assert.rejects(runtime.onUpsert('notify', [msg({ conversation: 'fourth' }, { id: 'four' })]));
+    assert.equal(calls.filter(([endpoint]) => endpoint === 'outbox').length, 2, 'successful event posts do not reset the outbox failure backoff');
+
+    now += 10_000;
+    await runtime.onUpsert('notify', [msg({ conversation: 'fifth' }, { id: 'five' })]);
+    assert.equal(calls.filter(([endpoint]) => endpoint === 'outbox').length, 3, 'outbox resumes after cooldown');
+    assert.equal(calls.filter(([endpoint]) => endpoint === 'events').length, 5);
+    assert.equal((await spool.list('queue-')).length, 0);
+    assert.equal(JSON.stringify(calls).includes('private server detail'), false);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('stale generation 403 keeps old queue state and blocks outbox delivery', async () => {
@@ -360,6 +394,40 @@ test('bridge restart acknowledges an inflight WAL receipt as unknown and never i
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('receive-only mode forwards incoming messages and settles old ACKs without claiming or sending outbox work', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wa-receive-only-'));
+  const spool = new LocalSpool(root);
+  const calls = [];
+  let sends = 0;
+  try {
+    await spool.init();
+    await spool.write('receipt-known.json', { id: 'known', token: 'opaque-known', status: 'sent', providerMessageId: 'provider-known', accountId, generation: 6 });
+    await spool.write('receipt-uncertain.json', { id: 'uncertain', token: 'opaque-uncertain', status: 'inflight', accountId, generation: 6 });
+    const runtime = new BridgeRuntime({
+      spool, receiveOnly: true,
+      request: async (endpoint, body) => { calls.push([endpoint, body]); return endpoint === 'outbox' ? { delivery: { provider: 'whatsapp', accountId, chatId: privateJid, id: 'never-claim', token: 'opaque', text: 'must not send' } } : {}; },
+      sendMessage: async () => { sends++; return { key: { id: 'unexpected' } }; },
+    });
+    runtime.setIdentity(accountId); runtime.generation = 7;
+    await runtime.onUpsert('notify', [msg({ conversation: 'received safely' }, { id: 'incoming-receive-only' })]);
+    await runtime.pump();
+    assert.deepEqual(calls.map(([endpoint]) => endpoint), ['events', 'ack', 'ack']);
+    assert.deepEqual(calls.filter(([endpoint]) => endpoint === 'ack').map(([, body]) => [body.id, body.status, body.generation]), [
+      ['known', 'sent', 6], ['uncertain', 'unknown', 6],
+    ]);
+    assert.equal((await spool.list('queue-')).length, 0);
+    assert.equal((await spool.list('receipt-')).length, 0);
+    assert.equal(sends, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('receive-only environment switch requires the exact opt-in value', () => {
+  assert.equal(receiveOnlyRequested({}), false);
+  assert.equal(receiveOnlyRequested({ ORON_WA_RECEIVE_ONLY: '0' }), false);
+  assert.equal(receiveOnlyRequested({ ORON_WA_RECEIVE_ONLY: 'true' }), false);
+  assert.equal(receiveOnlyRequested({ ORON_WA_RECEIVE_ONLY: '1' }), true);
+});
+
 test('service requests use fixed HTTPS origin, bearer auth and reject redirects', async () => {
   assert.equal(validateSiteOrigin('https://oron.chatgpt.site'), 'https://oron.chatgpt.site');
   for (const bad of ['http://oron.chatgpt.site', 'https://evil.test', 'https://user@oron.chatgpt.site', 'https://oron.chatgpt.site/path']) assert.throws(() => validateSiteOrigin(bad));
@@ -393,11 +461,11 @@ test('service request passes a 45-second abort signal and propagates its timeout
 test('a timed-out service request leaves the durable event queued for retry and never sends', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wa-service-timeout-'));
   const spool = new LocalSpool(root); const calls = []; let eventAttempts = 0; let sends = 0;
-  const timeoutError = new DOMException('request deadline expired', 'TimeoutError');
+  const timeoutError = new DOMException('request deadline expired', 'TimeoutError'); let now = 1_000;
   try {
     await spool.init();
     const runtime = new BridgeRuntime({
-      spool,
+      spool, now: () => now,
       request: async (endpoint, body) => {
         calls.push(endpoint);
         if (endpoint === 'events') {
@@ -422,6 +490,9 @@ test('a timed-out service request leaves the durable event queued for retry and 
     assert.equal((await spool.list('queue-')).length, 1);
     assert.deepEqual(calls, ['events']);
     assert.equal(sends, 0);
+    await assert.rejects(runtime.pump(), /cooling down/);
+    assert.deepEqual(calls, ['events']);
+    now += 5_000;
     await runtime.pump();
     assert.equal((await spool.list('queue-')).length, 0);
     assert.deepEqual(calls, ['events', 'events', 'outbox']);

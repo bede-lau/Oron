@@ -7,8 +7,12 @@ const runtimeEnv: Record<string, unknown> = {};
 (globalThis as Record<string, unknown>).__oronWebhookTestEnv = runtimeEnv;
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === 'cloudflare:workers') return { url: 'data:text/javascript,export const env=globalThis.__oronWebhookTestEnv', shortCircuit: true };
+    if (specifier === 'cloudflare:workers') return { url: 'data:text/javascript,export const env=globalThis.__oronWebhookTestEnv; export const waitUntil=(promise)=>{ void promise; }', shortCircuit: true };
     if (specifier === './agent' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,export const ask=(...args)=>globalThis.__oronWebhookAsk(...args)', shortCircuit: true };
+    if (specifier === './inbox-advisory' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const handleWhatsAppAdvisoryTelegramUpdate=(...args)=>globalThis.__oronTelegramAdvisoryUpdate(...args); export const requestWhatsAppAdvisoryLookup=(...args)=>globalThis.__oronTelegramAdvisoryLookup(...args);'), shortCircuit: true };
+    if (specifier === './email-invitation-provider' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const runEmailInvitationBookingForOwner=(...args)=>globalThis.__oronTelegramInvitationBooking(...args);'), shortCircuit: true };
+    if (specifier === './whatsapp-meeting-booking' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const claimWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingClaim(...args); export const saveWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingSave(...args); export const completeWhatsAppMeetingFollowup=(...args)=>globalThis.__oronTelegramMeetingComplete(...args);'), shortCircuit: true };
+    if (specifier === './whatsapp-meeting-booking-provider' && context.parentURL?.endsWith('/lib/oron/telegram.ts')) return { url: 'data:text/javascript,' + encodeURIComponent('export const runWhatsAppMeetingBookingForOwner=(...args)=>globalThis.__oronTelegramMeetingRun(...args);'), shortCircuit: true };
     if (specifier.startsWith('@/')) return { url: new URL(`../${specifier.slice(2)}${specifier.endsWith('.ts') ? '' : '.ts'}`, import.meta.url).href, shortCircuit: true };
     if (specifier.startsWith('.') && !/\.[A-Za-z0-9]+$/.test(specifier)) return nextResolve(`${specifier}.ts`, context);
     return nextResolve(specifier, context);
@@ -52,6 +56,28 @@ let sentTokens: string[] = [];
 let sentChats: unknown[] = [];
 let sentPayloads: Array<Record<string, unknown>> = [];
 let telegramPerformanceLogs: string[] = [];
+let advisoryUpdateCalls: unknown[][] = [];
+let advisoryLookupCalls: unknown[][] = [];
+let invitationBookingCalls: unknown[][] = [];
+let advisoryUpdateResult = false;
+let advisoryLookupResult: { handled: boolean; message?: string } = { handled: false };
+let invitationBookingResult: unknown = { status: 'needs_clarification', message: 'I need the exact accepted event details before I can prepare a Calendar action.' };
+let meetingBookingResults: unknown[] = [];
+let meetingBookingCalls: unknown[][] = [];
+let meetingFollowups = new Map<number, Record<string, unknown>>();
+let completedMeetingFollowups: unknown[][] = [];
+Object.assign(globalThis, {
+  __oronTelegramAdvisoryUpdate: async (...args: unknown[]) => { advisoryUpdateCalls.push(args); return advisoryUpdateResult; },
+  __oronTelegramAdvisoryLookup: async (...args: unknown[]) => { advisoryLookupCalls.push(args); return advisoryLookupResult; },
+  __oronTelegramInvitationBooking: async (...args: unknown[]) => { invitationBookingCalls.push(args); return invitationBookingResult; },
+  __oronTelegramMeetingClaim: async (_owner: string, update: Record<string, any>) => {
+    const pending = meetingFollowups.get(Number(update.message?.reply_to_message?.message_id));
+    return pending && String(update.message?.chat?.id)===pending.chatId && String(update.message?.from?.id)===pending.userId ? { ...pending, claimUpdateId:update.update_id } : null;
+  },
+  __oronTelegramMeetingSave: async (_owner: string, input: Record<string, unknown>) => { meetingFollowups.set(Number(input.promptMessageId), { ...input, id:`meeting-followup-${input.promptMessageId}` }); },
+  __oronTelegramMeetingComplete: async (...args: unknown[]) => { completedMeetingFollowups.push(args); },
+  __oronTelegramMeetingRun: async (...args: unknown[]) => { meetingBookingCalls.push(args); return meetingBookingResults.shift(); },
+});
 const originalConsoleInfo = console.info;
 console.info = ((...args: Parameters<typeof console.info>) => {
   if (args[0] === 'oron.telegram.performance' && typeof args[1] === 'string') telegramPerformanceLogs.push(args[1]);
@@ -121,6 +147,16 @@ async function fixture() {
   sentChats = [];
   sentPayloads = [];
   telegramPerformanceLogs = [];
+  advisoryUpdateCalls = [];
+  advisoryLookupCalls = [];
+  invitationBookingCalls = [];
+  meetingBookingResults = [];
+  meetingBookingCalls = [];
+  meetingFollowups = new Map();
+  completedMeetingFollowups = [];
+  advisoryUpdateResult = false;
+  advisoryLookupResult = { handled: false };
+  invitationBookingResult = { status: 'needs_clarification', message: 'I need the exact accepted event details before I can prepare a Calendar action.' };
   askImpl = async () => ({ reply: { summary: 'Ready.', sections: [], sources: [], followUp: null } });
   await keySet('owner', owner);
   await saveSettings(owner, { telegramChatId: 'chat-1', telegramUserId: 'user-1' });
@@ -190,6 +226,38 @@ test('webhook processes an owner update once and refuses forged or invalid reque
     assert.equal(sends, 1);
     assert.equal((await webhookRequest(request(ownerUpdate), context)).status, 200);
     assert.equal(sends, 1, 'duplicate Telegram delivery is not replayed');
+  } finally { database.close(); }
+});
+
+test('apostrophized hiking lookup routes to retained WhatsApp and never falls through to Notion search', async () => {
+  const database = await fixture();
+  const context = { waitUntil() {} };
+  const text = 'Find Yan Jin’s WhatsApp invitation to go hiking on 15 November 2026 and check whether I’m free that day.';
+  const update = { update_id: 61002, message: { text, chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  advisoryLookupResult = { handled: true, message: 'I can only search retained WhatsApp messages. Please forward or resend the invitation.' };
+  try {
+    assert.equal((await webhookRequest(request(update), context)).status, 200);
+    assert.equal(advisoryLookupCalls.length, 1);
+    assert.equal(advisoryLookupCalls[0][0], owner);
+    assert.equal(advisoryLookupCalls[0][1], text);
+    assert.equal(advisoryLookupCalls[0][2], update.update_id);
+    assert.equal(askCalls, 0, 'the generic model/Notion path must not run');
+    assert.match(String(sentPayloads.at(-1)?.text), /retained WhatsApp messages/i);
+    assert.match(String(sentPayloads.at(-1)?.text), /forward or resend/i);
+  } finally { database.close(); }
+});
+
+test('catch-all API route dispatches Telegram webhook requests to the authenticated handler', async () => {
+  const database = await fixture();
+  try {
+    const { POST } = await import('../app/api/[...path]/route.ts');
+    const unlinked = { update_id: 61001, message: { message_id: 1, from: { id: 900, is_bot: false }, chat: { id: 900, type: 'private' }, text: 'hello' } };
+    const response = await POST(request(unlinked));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+    assert.equal(askCalls, 0, 'an unlinked sender must not reach the model');
+    const unauthorized = await POST(request(unlinked, 'wrong-secret'));
+    assert.equal(unauthorized.status, 401, 'the route preserves Telegram webhook authentication');
   } finally { database.close(); }
 });
 
@@ -322,6 +390,72 @@ test('webhook ignores non-owner messages without calling the model or Telegram',
     assert.equal((await webhookRequest(request(outsider), context)).status, 200);
     assert.equal(askCalls, 0);
     assert.equal(sends, 0);
+  } finally { database.close(); }
+});
+
+test('natural-language invitation booking is owner-bound and sends the verified workflow result', async () => {
+  const database = await fixture();
+  const context = { waitUntil() {} };
+  invitationBookingResult = {
+    status: 'created_verified',
+    event: { externalId: 'event-1', title: 'Sheffield Half Marathon', start: '2026-10-25T09:00:00.000Z', end: '2026-10-25T12:00:00.000Z', timeZone: 'Europe/London', location: 'Sheffield' },
+    source: { messageId: 'gmail-1', subject: 'Accepted: Sheffield Half Marathon' },
+  };
+  const update = { update_id: 65, message: { text: 'Please add the Sheffield Half Marathon event from my accepted email to my calendar', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  try {
+    assert.equal((await webhookRequest(request(update), context)).status, 200);
+    assert.equal(invitationBookingCalls.length, 1);
+    const [bookingRequest] = invitationBookingCalls[0] as [Record<string, unknown>];
+    assert.equal(bookingRequest.ownerId, owner);
+    assert.equal(bookingRequest.ownerRequest, update.message.text);
+    assert.equal(bookingRequest.executionId, `telegram:${token.split(':')[0]}:${update.update_id}`);
+    assert.equal(askCalls, 0, 'the dedicated owner-bound workflow handles this invitation request');
+    assert.equal(sends, 1);
+    assert.match(String(sentPayloads[0].text), /Google confirmed the event/);
+  } finally { database.close(); }
+});
+
+test('routine Telegram chat stays on the general path and a non-owner cannot trigger invitation booking', async () => {
+  const database = await fixture();
+  const context = { waitUntil() {} };
+  const routine = { update_id: 66, message: { text: 'Can you message me the weather later?', chat: { id: 'chat-1', type: 'private' }, from: { id: 'user-1', is_bot: false } } };
+  const outsider = { update_id: 67, message: { text: 'Please add the Sheffield Half Marathon event from my accepted email to my calendar', chat: { id: 'other-chat', type: 'private' }, from: { id: 'other-user', is_bot: false } } };
+  try {
+    assert.equal((await webhookRequest(request(routine), context)).status, 200);
+    assert.equal(askCalls, 1);
+    assert.equal(invitationBookingCalls.length, 0);
+    assert.equal((await webhookRequest(request(outsider), context)).status, 200);
+    assert.equal(invitationBookingCalls.length, 0, 'non-owner text never reaches the provider-bound workflow');
+  } finally { database.close(); }
+});
+
+test('WhatsApp meeting missing-time prompt is bound to its exact Telegram reply and resumed idempotently', async () => {
+  const database = await fixture();
+  const context = { waitUntil() {} };
+  const source = { id:'retained-1',eventHash:'hash-1',accountGeneration:'generation-1' };
+  const original = 'Find the meeting link Matt sent on WhatsApp and schedule the meeting';
+  meetingBookingResults = [
+    { status:'needs_clarification',followUp:'event_details',source,message:'The message is missing an exact time. Reply to this message with the date and time range.' },
+    { status:'created_verified',title:'Matt planning call',start:'2026-11-18T14:00:00Z',end:'2026-11-18T15:00:00Z',timeZone:'Europe/London' },
+  ];
+  const first = { update_id:68,message:{text:original,chat:{id:'chat-1',type:'private'},from:{id:'user-1',is_bot:false} } };
+  try {
+    assert.equal((await webhookRequest(request(first),context)).status,200);
+    assert.equal(meetingBookingCalls.length,1);
+    const saved = [...meetingFollowups.values()][0];
+    assert.equal(saved.ownerRequest,original);
+    assert.equal(saved.source && (saved.source as Record<string,unknown>).eventHash,'hash-1');
+    const reply = { update_id:69,message:{text:'18 November 2026, 2pm to 3pm',chat:{id:'chat-1',type:'private'},from:{id:'user-1',is_bot:false},reply_to_message:{message_id:Number(saved.promptMessageId)} } };
+    assert.equal((await webhookRequest(request(reply),context)).status,200);
+    assert.equal(meetingBookingCalls.length,2);
+    const [followupRequest] = meetingBookingCalls[1] as [Record<string,unknown>];
+    assert.equal(followupRequest.sourceQuery,original);
+    assert.equal(followupRequest.executionId,`telegram:${token.split(':')[0]}:${first.update_id}:whatsapp-meeting`);
+    assert.match(String(followupRequest.ownerRequest),/18 November 2026, 2pm to 3pm/);
+    assert.equal((followupRequest.expectedSource as Record<string,unknown>).eventHash,'hash-1');
+    assert.equal(askCalls,0);
+    assert.equal(sends,2);
+    assert.equal(completedMeetingFollowups.length,1);
   } finally { database.close(); }
 });
 

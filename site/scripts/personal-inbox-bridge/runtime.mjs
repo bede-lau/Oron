@@ -1,13 +1,19 @@
 import { MAX_TEXT_CHARS, boundedTimestamp, eventKind, extractMessageText, normalizeIncoming, normalizeJid, shouldAcceptUpsert, settlePendingReceipts, validateDelivery } from './core.mjs';
 
+const SERVICE_RETRY_BASE_MS = 5_000;
+const SERVICE_RETRY_MAX_MS = 60_000;
+
 export class BridgeRuntime {
-  constructor({ spool, request, sendMessage, sessionId, imageFor = async () => undefined, log = () => {} }) {
+  constructor({ spool, request, sendMessage, sessionId, imageFor = async () => undefined, log = () => {}, now = Date.now, receiveOnly = false }) {
     this.spool = spool;
     this.request = request;
+    this.now = now;
+    this.serviceBackoff = new Map();
     this.sendMessage = sendMessage;
     this.imageFor = imageFor;
     this.log = log;
     this.sessionId = sessionId;
+    this.receiveOnly = receiveOnly === true;
     this.accountId = null;
     this.generation = null;
     this.selfJids = [];
@@ -24,7 +30,7 @@ export class BridgeRuntime {
   connected() {
     return this.enqueue(async () => {
       this.generation = null;
-      const result = await this.request('connect', { provider: 'whatsapp', accountId: this.accountId, sessionId: this.sessionId });
+      const result = await this.callService('connect', { provider: 'whatsapp', accountId: this.accountId, sessionId: this.sessionId });
       const generation = result?.account?.generation;
       if (!(typeof result?.account?.id === 'string' && result.account.id) || !(Number.isSafeInteger(generation) || (typeof generation === 'string' && generation))) throw new Error('Service returned an invalid account identity');
       this.generation = generation;
@@ -37,6 +43,34 @@ export class BridgeRuntime {
     const current = this.serial.then(work);
     this.serial = current.catch(() => {});
     return current;
+  }
+
+  async callService(endpoint, body) {
+    const state = endpoint === 'ack' ? null : this.serviceBackoff.get(endpoint);
+    const remaining = (state?.retryAt || 0) - this.now();
+    if (remaining > 0) {
+      const error = new Error('Oron inbox service is cooling down after a transient failure');
+      error.status = 503;
+      error.retryAfterMs = remaining;
+      throw error;
+    }
+    try {
+      const result = await this.request(endpoint, body);
+      if (endpoint !== 'ack') this.serviceBackoff.delete(endpoint);
+      return result;
+    } catch (error) {
+      // HTTP 4xx except authorization are permanent and are handled by the caller.
+      // Auth failures receive the maximum quiet period; 5xx/network failures use capped exponential backoff.
+      if (!Number.isInteger(error?.status) || error.status >= 500 || error.status === 401 || error.status === 403) {
+        const count = state?.retryCount || 0;
+        const delay = error?.status === 401 || error?.status === 403
+          ? SERVICE_RETRY_MAX_MS
+          : Math.min(SERVICE_RETRY_BASE_MS * (2 ** count), SERVICE_RETRY_MAX_MS);
+        if (endpoint !== 'ack') this.serviceBackoff.set(endpoint, { retryAt: this.now() + delay, retryCount: count + 1 });
+        if (Number.isInteger(error?.status)) error.retryAfterMs = delay;
+      }
+      throw error;
+    }
   }
 
   invalidate(chatId, messageId) {
@@ -108,7 +142,7 @@ export class BridgeRuntime {
         entry.payload.generation = this.generation;
         await this.spool.write(name, entry);
       }
-      try { await this.request(endpoint, entry.payload); }
+      try { await this.callService(endpoint, entry.payload); }
       catch (error) {
         if (endpoint === 'events' && error?.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 403) {
           await this.spool.quarantine({ reason: `service_http_${error.status}`, provider: 'whatsapp', accountId: entry.payload.accountId, chatId: entry.payload.chatId, messageId: entry.payload.messageId });
@@ -128,7 +162,7 @@ export class BridgeRuntime {
         continue;
       }
       if (event.generation === undefined || event.generation === null) { event.generation = this.generation; await this.spool.write(name, event); }
-      try { await this.request('events', event); }
+      try { await this.callService('events', event); }
       catch (error) {
         if (error?.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 403) {
           await this.spool.quarantine({ reason: `service_http_${error.status}`, provider: 'whatsapp', accountId: event.accountId, chatId: event.chatId, messageId: event.messageId });
@@ -144,7 +178,7 @@ export class BridgeRuntime {
   async acknowledge(receipt) {
     if (!receipt.accountId || receipt.generation === undefined || receipt.generation === null) throw new Error('Delivery receipt has no original session generation');
     await this.spool.write(`receipt-${receipt.id}.json`, receipt);
-    await this.request('ack', {
+    await this.callService('ack', {
       id: receipt.id, token: receipt.token, status: receipt.status, provider: 'whatsapp', accountId: receipt.accountId, generation: receipt.generation,
       ...(receipt.providerMessageId ? { providerMessageId: receipt.providerMessageId } : {}),
     });
@@ -155,14 +189,15 @@ export class BridgeRuntime {
     if (!this.accountId) return;
     const hadReceipt = await settlePendingReceipts(this.spool, async (receipt) => {
       if (!receipt.accountId || receipt.generation === undefined || receipt.generation === null) throw new Error('Delivery receipt has no original session generation');
-      await this.request('ack', {
+      await this.callService('ack', {
         id: receipt.id, token: receipt.token, status: receipt.status, provider: 'whatsapp', accountId: receipt.accountId, generation: receipt.generation,
         ...(receipt.providerMessageId ? { providerMessageId: receipt.providerMessageId } : {}),
       });
     });
     if (hadReceipt) return;
+    if (this.receiveOnly) return;
     if (this.generation === null) throw new Error('Service account generation is not established');
-    const result = await this.request('outbox', { provider: 'whatsapp', accountId: this.accountId, generation: this.generation });
+    const result = await this.callService('outbox', { provider: 'whatsapp', accountId: this.accountId, generation: this.generation });
     if (!result?.delivery) return;
     const delivery = validateDelivery(result.delivery, this.accountId, this.selfJids);
     const receipt = { id: delivery.id, token: delivery.token, status: 'inflight', chatId: delivery.chatId, accountId: this.accountId, generation: this.generation };
