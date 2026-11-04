@@ -22,13 +22,13 @@ export function stripQuotedOwnerText(text: string): string {
 /** Broad dispatch hint only; the owner-bound workflow performs all authority and evidence checks. */
 export function isInvitationCalendarWriteCandidate(text: string): boolean {
   const ownerText = stripQuotedOwnerText(text);
+  if (/\b(?:do\s+not|don['’]t|never|should\s+not|shouldn['’]t)\s+(?:please\s+)?(?:add|put|schedule|book|create)\b/i.test(ownerText)) return false;
   const explicitWrite = /\b(?:add|put|schedule|book|create)\b/i.test(ownerText);
   const calendarTarget = /\b(?:my\s+)?(?:google\s+)?calendar\b/i.test(ownerText);
-  const emailSource = /\b(?:e-?mail)\b/i.test(ownerText);
-  const acceptedInvitation = /\b(?:accepted|registered|signed\s+up\s+for)\b/i.test(ownerText);
-  const eventTarget = /\b(?:event|invitation|race|marathon|hike|meeting|conference|concert|show|festival)\b/i.test(ownerText);
+  const emailSource = /\b(?:e-?mail|gmail|confirmation|confirmed|update|updated|invitation|invite|registration|booking)\b/i.test(ownerText);
+  const eventTarget = /\b(?:events?|sessions?|meetups?|races?|marathons?|hikes?|meetings?|conferences?|concerts?|shows?|festivals?|workshops?|webinars?|summits?|appointments?)\b/i.test(ownerText);
   const otherIntegrationWrite = /\b(?:email|e-mail)\s+(?:the|a|an|this|that|my|your|combined|updated|draft)\b.{0,80}\bto\b|\b(?:send|draft)\b.{0,60}\b(?:to|for)\b|\b(?:create|add|schedule|book)\b.{0,50}\b(?:task|notion|github|form|inbox|vault)\b|\b(?:save|export|submit|reply)\b.{0,60}\b(?:notion|github|form|inbox|whatsapp|telegram|vault)\b/i.test(ownerText);
-  return explicitWrite && calendarTarget && emailSource && acceptedInvitation && eventTarget && !otherIntegrationWrite;
+  return explicitWrite && calendarTarget && emailSource && eventTarget && !otherIntegrationWrite;
 }
 
 /** Separate dispatch hint for owner-requested meeting links found in retained WhatsApp context. */

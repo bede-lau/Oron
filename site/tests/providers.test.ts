@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { GoogleClient, NotionClient, ProviderApiError } from "../lib/oron/providers.ts";
+import { GoogleClient, GoogleIncompleteSearchError, NotionClient, ProviderApiError } from "../lib/oron/providers.ts";
 
 type Call = { url: URL; init: RequestInit };
 
@@ -217,6 +217,37 @@ async function testGmailInboxMetadataAndBase64UrlBody(): Promise<void> {
   assert.equal(docs[0].url, "https://mail.google.com/mail/u/0/#inbox/msg_1");
   assert.equal(calls.length, 2);
   assert.ok(calls.every((call) => call.init.method === undefined || call.init.method === "GET"));
+}
+
+async function testGmailHistoryProfileAndMessageAddedPagination():Promise<void>{
+ const {fetcher,calls}=mockFetcher((url,init)=>{
+  assert.equal(new Headers(init.headers).get('authorization'),'Bearer history-token');
+  if(url.pathname==='/gmail/v1/users/me/profile')return json({emailAddress:'owner@example.test',historyId:'123456'});
+  if(url.pathname==='/gmail/v1/users/me/history'){
+   assert.equal(url.searchParams.get('startHistoryId'),'123456');assert.equal(url.searchParams.get('historyTypes'),'messageAdded');assert.equal(url.searchParams.get('maxResults'),'20');
+   if(url.searchParams.has('pageToken')){assert.equal(url.searchParams.get('pageToken'),'page-two');return json({historyId:'123458',history:[{messagesAdded:[{message:{id:'msg_2'}}]}]});}
+   return json({historyId:'123457',nextPageToken:'page-two',history:[{messagesAdded:[{message:{id:'msg_1'}},{message:{id:'msg_1'}}]}]});
+  }
+  throw new Error(`Unexpected request ${url}`);
+ });
+ const client=new GoogleClient('history-token',{fetcher});
+ assert.deepEqual(await client.getGmailProfile(),{emailAddress:'owner@example.test',historyId:'123456'});
+ assert.deepEqual(await client.listGmailHistory('123456'),{historyId:'123457',nextPageToken:'page-two',messageIds:['msg_1']});
+ assert.deepEqual(await client.listGmailHistory('123456',{pageToken:'page-two'}),{historyId:'123458',nextPageToken:null,messageIds:['msg_2']});
+ assert.equal(calls.length,3);
+ let networkCalls=0;const invalid=new GoogleClient('token',{fetcher:(async()=>{networkCalls++;return json({});}) as typeof fetch});
+ await assert.rejects(invalid.listGmailHistory('not-a-cursor'),TypeError);assert.equal(networkCalls,0);
+ const malformed=new GoogleClient('token',{fetcher:(async()=>json({historyId:'123459',history:[{messagesAdded:[{message:{id:'bad id'}}]}]})) as typeof fetch});
+ await assert.rejects(malformed.listGmailHistory('123456'),ProviderApiError);
+}
+
+async function testGmailCalendarSearchExposesIncompleteEmptyPages():Promise<void>{
+ const {fetcher}=mockFetcher(url=>{
+  assert.equal(url.pathname,'/gmail/v1/users/me/messages');
+  return json({messages:[],nextPageToken:'page-two'});
+ });
+ const client=new GoogleClient('token',{fetcher,maxPages:1});
+ await assert.rejects(client.listGmailWithCalendarParts('subject:invitation',1),GoogleIncompleteSearchError);
 }
 
 async function testGmailDetailReadsAreBoundedOrderedAndStopAfterFailure(): Promise<void> {
@@ -464,6 +495,8 @@ await testNotionFetchesRootPaginationBeforeChildrenAndRendersTreeOrder();
 await testNotionReadPageDepthCursorAndCharacterCaps();
 await testConnectionChecksUseMetadataEndpointsOnly();
 await testGmailInboxMetadataAndBase64UrlBody();
+await testGmailHistoryProfileAndMessageAddedPagination();
+await testGmailCalendarSearchExposesIncompleteEmptyPages();
 await testGmailDetailReadsAreBoundedOrderedAndStopAfterFailure();
 await testExplicitGmailSpamTrashScope();
 await testDriveListAndPlaintextExport();

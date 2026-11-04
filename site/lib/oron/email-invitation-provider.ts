@@ -59,7 +59,7 @@ function optionalEvent(title: string, block: string, body: string): boolean | nu
   const nearby = index < 0 ? bodyLower.slice(0, 600) : bodyLower.slice(Math.max(0, index - 180), index + 400);
   return /\b(?:optional|separate\s+rsvp|rsvp\s+separately|additional\s+rsvp)\b/i.test(nearby) ? true : null;
 }
-function inviteEventFromEvidence(evidence: EmailEvidence, sourceText: string, optional: boolean | null, timezone: string): InvitationEventEvidence {
+function inviteEventFromEvidence(evidence: EmailEvidence, sourceText: string, optional: boolean | null, timezone: string, status: 'confirmed' | 'cancelled' = 'confirmed'): InvitationEventEvidence {
   return {
     uid: evidence.uid,
     title: evidence.title,
@@ -70,12 +70,16 @@ function inviteEventFromEvidence(evidence: EmailEvidence, sourceText: string, op
     optional,
     evidenceKind: evidence.hasIcs ? 'ics' : 'email_body',
     evidenceText: sourceText.slice(0, 4000),
+    status,
   };
 }
 function icsCandidateEvents(document: SourceDocument, outside: OutsideEvent, timezone: string, now: number): InvitationEventEvidence[] {
   const metadata = document.metadata && typeof document.metadata === 'object' ? document.metadata as Record<string, unknown> : {};
   const parts = Array.isArray(metadata.calendarParts) ? metadata.calendarParts.filter((part): part is string => typeof part === 'string') : [];
   const body = typeof document.content === 'string' ? document.content.slice(0, 24_000) : '';
+  // METHOD belongs to VCALENDAR, outside VEVENT. Parsing detached VEVENT blocks
+  // loses it, so retain the outer cancellation method explicitly.
+  const calendarCancellation = parts.some(part => /(?:^|\n)METHOD\s*:\s*CANCEL\s*(?:\n|$)/im.test(part.replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '')));
   const out: InvitationEventEvidence[] = [];
   for (const part of parts) for (const block of eventBlocks(part)) {
     const parsed = parseIcsEvents(block, timezone)[0];
@@ -84,14 +88,17 @@ function icsCandidateEvents(document: SourceDocument, outside: OutsideEvent, tim
     const read = readEmailEvidence(singleSource, { date: parsed.date, timeZone: timezone, now }, outside);
     const title = parsed.title ?? '';
     const optional = optionalEvent(title, block, body);
-    if (parsed.cancelled) continue;
+    if (parsed.cancelled || calendarCancellation) {
+      out.push({ uid: parsed.uid, title, start: parsed.start === null ? '' : new Date(parsed.start).toISOString(), end: parsed.end === null ? '' : new Date(parsed.end).toISOString(), allDay: parsed.allDay, timeZone: timezone, location: parsed.location ?? '', optional: optional ?? null, evidenceKind: 'ics', evidenceText: block.slice(0, 4000), status: 'cancelled' });
+      continue;
+    }
     if (read.evidence && read.reason === 'ok') {
-      out.push(inviteEventFromEvidence(read.evidence, block, optional === true ? true : false, timezone));
+      out.push({ ...inviteEventFromEvidence(read.evidence, block, optional === true ? true : false, timezone), allDay: parsed.allDay });
     } else if (optional === true) {
-      out.push({ uid: parsed.uid, title, start: parsed.start === null ? '' : new Date(parsed.start).toISOString(), end: parsed.end === null ? '' : new Date(parsed.end).toISOString(), timeZone: timezone, location: parsed.location ?? '', optional: true, evidenceKind: 'ics', evidenceText: block.slice(0, 4000) });
+      out.push({ uid: parsed.uid, title, start: parsed.start === null ? '' : new Date(parsed.start).toISOString(), end: parsed.end === null ? '' : new Date(parsed.end).toISOString(), allDay: parsed.allDay, timeZone: timezone, location: parsed.location ?? '', optional: true, evidenceKind: 'ics', evidenceText: block.slice(0, 4000) });
     } else {
       // Non-matching VEVENTs in the same accepted invitation stay visible as unresolved scope.
-      out.push({ uid: parsed.uid, title, start: parsed.start === null ? '' : new Date(parsed.start).toISOString(), end: parsed.end === null ? '' : new Date(parsed.end).toISOString(), timeZone: timezone, location: parsed.location ?? '', optional: null, evidenceKind: 'ics', evidenceText: block.slice(0, 4000) });
+      out.push({ uid: parsed.uid, title, start: parsed.start === null ? '' : new Date(parsed.start).toISOString(), end: parsed.end === null ? '' : new Date(parsed.end).toISOString(), allDay: parsed.allDay, timeZone: timezone, location: parsed.location ?? '', optional: null, evidenceKind: 'ics', evidenceText: block.slice(0, 4000) });
     }
   }
   return out;
@@ -110,6 +117,12 @@ function documentMessageId(document: SourceDocument): string {
 function documentSender(document: SourceDocument): string {
   const metadata = document.metadata && typeof document.metadata === 'object' ? document.metadata as Record<string, unknown> : {};
   return typeof metadata.from === 'string' ? metadata.from.slice(0, 500) : '';
+}
+function searchEventTerms(outside: OutsideEvent): OutsideEvent {
+  if (outside.quoted) return outside;
+  const statusWords = new Set(['accepted', 'acceptance', 'confirmation', 'confirmed', 'update', 'updated', 'email', 'gmail', 'invitation', 'invite', 'registration', 'registered', 'booking', 'booked', 'rsvp', 'calendar']);
+  const terms = outside.terms.filter(term => !statusWords.has(term.toLocaleLowerCase('en-GB')));
+  return terms.length ? { ...outside, terms } : outside;
 }
 function sourceSnapshotValid(before: OwnerSettings, after: OwnerSettings): boolean {
   return !!connectionIdentity(before) && sameGoogleConnection(before, after);
@@ -179,7 +192,7 @@ export function createEmailInvitationBookingProvider(overrides: EmailInvitationP
       gmail: {
         searchInvitationMessages: async input => {
           if (input.ownerId !== request.ownerId) throw new Error('Owner mismatch.');
-          outside ??= describeOutsideEvent(request.ownerRequest);
+          outside ??= (() => { const described = describeOutsideEvent(request.ownerRequest); return described ? searchEventTerms(described) : null; })();
           if (!outside) return [];
           const searchSnapshot = await getSettings(input.ownerId);
           if (!sourceSnapshotValid(initial, searchSnapshot)) throw new Error('Google connection changed.');
@@ -197,18 +210,22 @@ export function createEmailInvitationBookingProvider(overrides: EmailInvitationP
               if (!messageId || messages.has(messageId)) continue;
               const metadata = document.metadata && typeof document.metadata === 'object' ? document.metadata as Record<string, unknown> : {};
               const bodyText = typeof document.content === 'string' ? document.content.slice(0, 24_000) : '';
+              const title = typeof document.title === 'string' ? document.title.slice(0, 500) : '';
               const events = icsCandidateEvents(document, outside, timeZone, now());
               const candidates = events.length ? events : bodyCandidate(document, outside, timeZone, now());
-              if (!candidates.length) continue;
+              const cancellation = /\b(?:cancelled|canceled)\b/i.test(title) || /\b(?:event|registration|booking)\s+(?:has been|was|is now|is)\s+cancelled\b|\bwe regret to inform you.{0,120}\b(?:cancelled|canceled)\b/i.test(bodyText);
+              if (!candidates.length && !cancellation) continue;
               messages.set(messageId, {
-                ownerId: request.ownerId, messageId, sender: documentSender(document), subject: typeof document.title === 'string' ? document.title.slice(0, 500) : '', bodyText, events: candidates,
+                ownerId: request.ownerId, messageId, sender: documentSender(document), subject: title, bodyText, events: candidates,
+                threadId: typeof metadata.threadId === 'string' ? metadata.threadId : null,
+                receivedAt: document.updatedAt ?? null, ...(cancellation ? { status: 'cancelled' as const } : {}),
               });
             }
-            if (messages.size) break;
           }
           const after = await getSettings(input.ownerId);
           if (!sourceSnapshotValid(searchSnapshot, after)) throw new Error('Google connection changed during Gmail read.');
-          return [...messages.values()].slice(0, input.maxResults);
+          if (messages.size > input.maxResults) throw new Error('The matching Gmail message set is larger than the supported evidence window.');
+          return [...messages.values()].sort((a, b) => Date.parse(b.receivedAt ?? '') - Date.parse(a.receivedAt ?? ''));
         },
       },
       calendar: {

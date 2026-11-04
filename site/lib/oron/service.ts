@@ -13,8 +13,13 @@ export async function serviceOwner(){
  const owner=await keyGet('owner');if(!owner)throw new HttpError(409,'Open Oron once to link its owner.');
  return owner;
 }
+/** Narrow owner-only email watcher trigger for a dedicated private schedule. */
+export async function serviceEmailTick(owner:string){
+ return await (await import('./proactive-email')).checkProactiveEmail(owner);
+}
 export async function serviceTick(owner:string){
  const result:Record<string,unknown>={};
+ try{result.proactiveEmail=await (await import('./proactive-email')).checkProactiveEmail(owner);}catch{result.proactiveEmail={status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'};}
  const prefs=await settings(owner);
  if(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN){try{
   const webhook=await webhookStatus(owner);

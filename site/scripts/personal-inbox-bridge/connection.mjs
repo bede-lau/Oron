@@ -1,5 +1,6 @@
 const DEFAULT_RETRY_MS = 3_000;
 const MAX_RETRY_MS = 30_000;
+const STABLE_CONNECTION_MS = 60_000;
 const POLL_MS = 2_500;
 const POLL_RETRY_BASE_MS = 5_000;
 const POLL_RETRY_MAX_MS = 60_000;
@@ -23,6 +24,7 @@ export function createConnectionLifecycle({
   onPollUnavailable = () => {},
   retryBaseMs = DEFAULT_RETRY_MS,
   retryMaxMs = MAX_RETRY_MS,
+  stableConnectionMs = STABLE_CONNECTION_MS,
   pollMs = POLL_MS,
 }) {
   let started = false;
@@ -32,6 +34,7 @@ export function createConnectionLifecycle({
   let retryTimer = null;
   let pollTimer = null;
   let controller = null;
+  let stableTimer = null;
   let retryCount = 0;
   let pollRetryCount = 0;
 
@@ -41,13 +44,29 @@ export function createConnectionLifecycle({
   }
 
   function scheduleRetry() {
-    if (stopped || retryTimer !== null) return;
+    if (stopped || retryTimer !== null) return null;
     const delay = Math.min(retryBaseMs * (2 ** retryCount), retryMaxMs);
     retryCount++;
     retryTimer = timers.setTimeout(() => {
       retryTimer = null;
       void attempt();
     }, delay);
+    return delay;
+  }
+
+  function clearStableTimer() {
+    if (stableTimer !== null) timers.clearTimeout(stableTimer);
+    stableTimer = null;
+  }
+
+  function markConnected() {
+    if (stopped || retryTimer !== null) return false;
+    clearStableTimer();
+    stableTimer = timers.setTimeout(() => {
+      stableTimer = null;
+      if (!stopped) retryCount = 0;
+    }, stableConnectionMs);
+    return true;
   }
 
   async function attempt() {
@@ -59,7 +78,6 @@ export function createConnectionLifecycle({
       if (stopped) return;
       const version = validatedWebVersion(result);
       await connect(version);
-      retryCount = 0;
     } catch {
       if (!stopped) {
         // Provider errors can include credential-bearing URLs. Keep diagnostics fixed.
@@ -81,7 +99,8 @@ export function createConnectionLifecycle({
   function reconnect() {
     if (stopped || !started) return;
     stopPolling();
-    scheduleRetry();
+    clearStableTimer();
+    return scheduleRetry();
   }
 
   function schedulePoll(delay = pollMs) {
@@ -120,9 +139,33 @@ export function createConnectionLifecycle({
     stopped = true;
     if (retryTimer !== null) timers.clearTimeout(retryTimer);
     retryTimer = null;
+    clearStableTimer();
     stopPolling();
     controller?.abort();
   }
 
-  return { start, reconnect, startPolling, stopPolling, stop };
+  return { start, reconnect, markConnected, startPolling, stopPolling, stop };
+}
+
+const DISCONNECT_LABELS = new Map([
+  [401, 'logged_out'],
+  [408, 'connection_lost_or_timed_out'],
+  [411, 'multidevice_mismatch'],
+  [428, 'connection_closed'],
+  [440, 'connection_replaced'],
+  [500, 'bad_session'],
+  [503, 'service_unavailable'],
+  [515, 'restart_required'],
+]);
+
+export function formatDisconnectDiagnostic(status, openDurationMs, retryDelayMs) {
+  const code = Number.isSafeInteger(status) && status >= 100 && status <= 999 ? status : null;
+  const label = code === null ? 'unknown' : (DISCONNECT_LABELS.get(code) || 'other');
+  const seconds = value => Number.isFinite(value) && value >= 0
+    ? `${Math.round(value / 1_000)}s`
+    : 'unknown';
+  const retry = Number.isFinite(retryDelayMs) && retryDelayMs >= 0
+    ? `retrying in ${seconds(retryDelayMs)}`
+    : 'not retrying';
+  return `WhatsApp connection closed (${code ?? 'unknown'}: ${label}; open ${seconds(openDurationMs)}); ${retry}.`;
 }

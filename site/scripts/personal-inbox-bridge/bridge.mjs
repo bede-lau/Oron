@@ -6,7 +6,7 @@ import { chmod, mkdir, readdir, lstat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { LocalSpool, bindInstallationAccount, loadInstallationState, serviceRequest, validatePrivateJid, validateSiteOrigin, unwrapMessage, MAX_IMAGE_BYTES } from './core.mjs';
 import { BridgeRuntime } from './runtime.mjs';
-import { createConnectionLifecycle } from './connection.mjs';
+import { createConnectionLifecycle, formatDisconnectDiagnostic } from './connection.mjs';
 
 const defaultData = path.join(process.env.HOME || '.', '.oron', 'personal-inbox-whatsapp');
 
@@ -90,6 +90,7 @@ async function run() {
   let sock;
   let closing = false;
   let lifecycle;
+  let socketOpenedAt = null;
   const req = (endpoint, body) => serviceRequest({ origin: config.origin, token: config.token, endpoint, body });
   const receiveOnly = receiveOnlyRequested();
   const runtime = new BridgeRuntime({ spool, request: req, sendMessage: (...args) => sock.sendMessage(...args), sessionId: installation.sessionId, receiveOnly });
@@ -119,9 +120,21 @@ async function run() {
   };
   const handleConnectionUpdate = async ({ connection, qr: qrData, lastDisconnect }) => {
       if (qrData) qrTerminal.generate(qrData, { small: true });
-      if (connection === 'close') { lifecycle.stopPolling(); const code = lastDisconnect?.error?.output?.statusCode; console.log(`WhatsApp connection closed (${Number.isSafeInteger(code) ? code : 'unavailable'}).`); }
+      if (connection === 'close') {
+        lifecycle.stopPolling();
+        const code = lastDisconnect?.error?.output?.statusCode;
+        const openDuration = socketOpenedAt === null ? null : Date.now() - socketOpenedAt;
+        socketOpenedAt = null;
+        const loggedOut = code === DisconnectReason.loggedOut;
+        const retryDelay = !closing && !loggedOut ? lifecycle.reconnect() : null;
+        console.warn(formatDisconnectDiagnostic(code, openDuration, retryDelay));
+        if (loggedOut) console.error('WhatsApp session was logged out; remove the private auth folder and run again to relink.');
+        return;
+      }
       if (connection === 'open') {
         console.log('WhatsApp linked-device connection established.');
+        socketOpenedAt = Date.now();
+        lifecycle.markConnected();
         const own = sock.user?.id;
         const ownLid = sock.user?.lid;
         if (!validatePrivateJid(own?.replace(/:\d+@/, '@'))) { console.error('WhatsApp linked account has an unsupported identity'); await sock.logout(); return; }
@@ -135,8 +148,6 @@ async function run() {
         }
         lifecycle.startPolling();
       }
-      if (connection === 'close' && !closing && lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut) lifecycle.reconnect();
-      if (connection === 'close' && lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut) console.error('WhatsApp session was logged out; remove the private auth folder and run again to relink.');
   };
   lifecycle = createConnectionLifecycle({
     fetchVersion: ({ signal }) => fetchLatestWaWebVersion({ signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }),

@@ -41,6 +41,11 @@ export class ProviderApiError extends Error {
   }
 }
 
+/** A bounded Google search reached its page limit before proving the empty result complete. */
+export class GoogleIncompleteSearchError extends ProviderApiError {
+  constructor(){super('Google','Gmail search results are incomplete; no complete empty result can be confirmed.',206);this.name='GoogleIncompleteSearchError';}
+}
+
 const NOTION_VERSION = "2026-03-11";
 const DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
 const DEFAULT_MAX_CONTENT_CHARS = 20_000;
@@ -786,6 +791,37 @@ export class GoogleClient extends ReadOnlyProvider {
     await this.requestJson(new URL(endpoints[provider]),this.accessToken);
   }
 
+  async getGmailProfile(): Promise<{emailAddress:string;historyId:string}> {
+    const result=await this.requestJson(new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"),this.accessToken);
+    if(typeof result.historyId!=='string'||!/^\d{1,30}$/.test(result.historyId)||typeof result.emailAddress!=='string'||!result.emailAddress.includes('@'))throw new ProviderApiError('Google','Gmail returned an invalid mailbox profile.',502);
+    return {emailAddress:result.emailAddress,historyId:result.historyId};
+  }
+
+  async listGmailHistory(startHistoryId:string,options:{pageToken?:string;limit?:number}={}):Promise<{historyId:string;nextPageToken:string|null;messageIds:string[]}> {
+    if(typeof startHistoryId!=='string'||!/^\d{1,30}$/.test(startHistoryId))throw new TypeError('Invalid Gmail history cursor.');
+    const limit=options.limit??20;
+    if(!Number.isInteger(limit)||limit<1||limit>20)throw new TypeError('Gmail history limit must be between 1 and 20.');
+    if(options.pageToken!==undefined&&(typeof options.pageToken!=='string'||options.pageToken.length>1000||/[\r\n\0]/.test(options.pageToken)))throw new TypeError('Invalid Gmail history page token.');
+    const url=new URL('https://gmail.googleapis.com/gmail/v1/users/me/history');
+    url.searchParams.set('startHistoryId',startHistoryId);url.searchParams.set('historyTypes','messageAdded');url.searchParams.set('maxResults',String(limit));
+    if(options.pageToken)url.searchParams.set('pageToken',options.pageToken);
+    const result=await this.requestJson(url,this.accessToken);
+    if(typeof result.historyId!=='string'||!/^\d{1,30}$/.test(result.historyId))throw new ProviderApiError('Google','Gmail returned an invalid history cursor.',502);
+    if(result.history!==undefined&&!Array.isArray(result.history))throw new ProviderApiError('Google','Gmail returned an invalid history page.',502);
+    const messageIds:string[]=[];
+    for(const entry of Array.isArray(result.history)?result.history:[]){
+      if(entry?.messagesAdded!==undefined&&!Array.isArray(entry.messagesAdded))throw new ProviderApiError('Google','Gmail returned invalid message history.',502);
+      for(const added of Array.isArray(entry?.messagesAdded)?entry.messagesAdded:[]){
+        const id=added?.message?.id;
+        if(typeof id!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(id))throw new ProviderApiError('Google','Gmail returned an invalid message ID in history.',502);
+        messageIds.push(id);
+      }
+    }
+    if(result.nextPageToken!==undefined&&(typeof result.nextPageToken!=='string'||!result.nextPageToken||result.nextPageToken.length>1000||/[\r\n\0]/.test(result.nextPageToken)))throw new ProviderApiError('Google','Gmail returned an invalid history page token.',502);
+    const nextPageToken=typeof result.nextPageToken==='string'?result.nextPageToken:null;
+    return {historyId:result.historyId,nextPageToken,messageIds:[...new Set(messageIds)]};
+  }
+
   async listGmail(query = "in:inbox newer_than:30d", limit = MAX_ITEMS, selection: GmailSelection = {}): Promise<SourceDocument[]> {
     if (typeof query !== "string" || query.length > 200 || /[\r\n\0]/.test(query)) {
       throw new TypeError("Gmail query must be at most 200 characters.");
@@ -828,6 +864,7 @@ export class GoogleClient extends ReadOnlyProvider {
     listUrl.searchParams.set("maxResults", String(Math.min(maxResults, MAX_ITEMS)));
     const { rows: refs, partial } = await this.listPages(listUrl, "messages", maxResults);
     const messageIds = refs.map(ref => ref?.id).filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id));
+    if(partial&&!messageIds.length)throw new GoogleIncompleteSearchError();
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, false, true));
   }
 

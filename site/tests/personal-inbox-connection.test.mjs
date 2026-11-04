@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createConnectionLifecycle, validatedWebVersion } from '../scripts/personal-inbox-bridge/connection.mjs';
+import { createConnectionLifecycle, formatDisconnectDiagnostic, validatedWebVersion } from '../scripts/personal-inbox-bridge/connection.mjs';
 
 class FakeTimers {
   nextId = 1;
@@ -63,6 +63,44 @@ test('version fetch retries with bounded backoff and connects after a validated 
   assert.deepEqual(diagnostics, ['retrying']);
   assert.equal(JSON.stringify(diagnostics).includes('private token'), false);
   lifecycle.stop();
+});
+
+test('socket reconnect backoff persists until the socket has stayed open for the stable interval', async () => {
+  const timers = new FakeTimers(); const connects = [];
+  const lifecycle = createConnectionLifecycle({
+    fetchVersion: async () => current,
+    connect: version => connects.push(version),
+    timers,
+    retryBaseMs: 10,
+    retryMaxMs: 40,
+    stableConnectionMs: 60,
+  });
+  await lifecycle.start();
+  assert.equal(connects.length, 1);
+
+  lifecycle.markConnected();
+  assert.equal(lifecycle.reconnect(), 10);
+  timers.fireTimeout(); await flush();
+  assert.equal(connects.length, 2);
+
+  lifecycle.markConnected();
+  assert.equal(lifecycle.reconnect(), 20, 'a short-lived open socket must retain the failure backoff');
+  timers.fireTimeout(); await flush();
+  assert.equal(connects.length, 3);
+
+  lifecycle.markConnected();
+  const stableTimer = [...timers.timeouts.entries()].find(([, timer]) => timer.delay === 60)?.[0];
+  assert.ok(stableTimer, 'a stable-connection timer is armed after open');
+  timers.fireTimeout(stableTimer); await flush();
+  assert.equal(lifecycle.reconnect(), 10, 'a socket stable for the full interval resets the backoff');
+  lifecycle.stop();
+  assert.equal(timers.timeouts.size, 0);
+});
+
+test('disconnect diagnostic includes safe status categories and timing, never provider error text', () => {
+  assert.equal(formatDisconnectDiagnostic(408, 12_400, 8_000), 'WhatsApp connection closed (408: connection_lost_or_timed_out; open 12s); retrying in 8s.');
+  assert.equal(formatDisconnectDiagnostic(401, null, null), 'WhatsApp connection closed (401: logged_out; open unknown); not retrying.');
+  assert.equal(formatDisconnectDiagnostic(9999, 0, 3_000), 'WhatsApp connection closed (unknown: unknown; open 0s); retrying in 3s.');
 });
 
 test('reconnect and one-shot polling do not overlap, and shutdown cancels both', async () => {
