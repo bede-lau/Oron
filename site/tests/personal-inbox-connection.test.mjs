@@ -65,7 +65,7 @@ test('version fetch retries with bounded backoff and connects after a validated 
   lifecycle.stop();
 });
 
-test('reconnect and polling timers do not overlap, and shutdown cancels both', async () => {
+test('reconnect and one-shot polling do not overlap, and shutdown cancels both', async () => {
   const timers = new FakeTimers(); const connects = []; let pollCalls = 0; let releasePoll;
   const pollPending = new Promise(resolve => { releasePoll = resolve; });
   const lifecycle = createConnectionLifecycle({
@@ -74,25 +74,57 @@ test('reconnect and polling timers do not overlap, and shutdown cancels both', a
   });
   await lifecycle.start();
   lifecycle.startPolling(); lifecycle.startPolling();
-  assert.equal(timers.intervals.size, 1);
-  timers.tickIntervals(); await flush();
-  timers.tickIntervals(); await flush();
-  assert.equal(pollCalls, 1, 'a slow poll cannot overlap itself');
+  assert.equal(timers.timeouts.size, 1);
+  assert.equal([...timers.timeouts.values()][0].delay, 2_500);
+  const pollTimer = timers.timeouts.keys().next().value;
+  timers.fireTimeout(pollTimer); await flush();
+  lifecycle.startPolling();
+  assert.equal(timers.timeouts.size, 0, 'an in-flight poll cannot schedule an overlapping poll');
+  assert.equal(pollCalls, 1);
   lifecycle.reconnect(); lifecycle.reconnect();
   assert.equal(timers.timeouts.size, 1, 'only one reconnect timeout is pending');
-  assert.equal(timers.intervals.size, 0, 'polling stops while reconnecting');
   lifecycle.startPolling();
-  assert.equal(timers.intervals.size, 0, 'a late socket-open event cannot restart polling during reconnect');
+  assert.equal(timers.timeouts.size, 1, 'a late socket-open event cannot restart polling during reconnect');
   releasePoll(); await flush();
   timers.fireTimeout(); await flush();
   assert.equal(connects.length, 2);
   lifecycle.startPolling();
-  assert.equal(timers.intervals.size, 1);
+  assert.equal(timers.timeouts.size, 1);
   lifecycle.stop();
   assert.equal(timers.timeouts.size, 0);
   assert.equal(timers.intervals.size, 0);
-  timers.tickIntervals();
-  assert.equal(pollCalls, 1);
+});
+
+test('transient inbox polling errors back off exponentially to one minute and reset after success', async () => {
+  const timers = new FakeTimers(); const delays = []; let calls = 0;
+  const lifecycle = createConnectionLifecycle({
+    fetchVersion: async () => current, connect: () => {}, timers,
+    poll: async () => { calls++; if (calls <= 7) { const error = new Error('private response body'); error.status = 500; throw error; } },
+    onPollUnavailable: (status, delay) => delays.push([status, delay]),
+  });
+  await lifecycle.start(); lifecycle.startPolling();
+  const expected = [2_500, 5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000, 2_500];
+  for (const delay of expected) {
+    assert.equal([...timers.timeouts.values()][0].delay, delay);
+    timers.fireTimeout(); await flush();
+  }
+  assert.equal(calls, 9);
+  assert.deepEqual(delays, [[500, 5_000], [500, 10_000], [500, 20_000], [500, 40_000], [500, 60_000], [500, 60_000], [500, 60_000]]);
+  assert.equal(JSON.stringify(delays).includes('private response'), false);
+  lifecycle.stop();
+});
+
+test('unauthorized inbox polling halts instead of retrying and reports only status', async () => {
+  const timers = new FakeTimers(); const diagnostics = [];
+  const lifecycle = createConnectionLifecycle({
+    fetchVersion: async () => current, connect: () => {}, timers,
+    poll: async () => { const error = new Error('secret token or response'); error.status = 403; throw error; },
+    onPollUnauthorized: status => diagnostics.push(status),
+  });
+  await lifecycle.start(); lifecycle.startPolling(); timers.fireTimeout(); await flush();
+  assert.deepEqual(diagnostics, [403]);
+  assert.equal(timers.timeouts.size, 0);
+  lifecycle.stop();
 });
 
 test('shutdown aborts an in-flight version lookup and prevents a late socket connect', async () => {

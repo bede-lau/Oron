@@ -325,7 +325,7 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
   async function claimDelivery(owner: string, provider: InboxProvider, accountId: string) {
     // The delivery boundary runs only under the registered operation of exactly this provider.
     inboxOperationFor(provider);
-    const drafts = ((await database.prepare(`SELECT * FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.event.provider')=? AND json_extract(data,'$.event.accountId')=? AND json_extract(data,'$.status') IN ('approved','sending') ORDER BY created_at ASC LIMIT 20`).bind(owner, KIND, provider, accountId).all<Row>()).results ?? []).map(decode);
+    const drafts = ((await database.prepare(`SELECT * FROM records WHERE owner=? AND kind='inbox-draft' AND json_extract(data,'$.event.provider')=? AND json_extract(data,'$.event.accountId')=? AND json_extract(data,'$.status') IN ('approved','sending') ORDER BY created_at ASC LIMIT 20`).bind(owner, provider, accountId).all<Row>()).results ?? []).map(decode);
     for (const draft of drafts) {
       if (draft.status === 'sending' && (draft.delivery?.startedAt ?? 0) < now() - 120_000) {
         const old = await row(owner, draft.id), current = decode(old);
@@ -368,7 +368,7 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
   async function maintain(owner: string) {
     // Seven-day contact-content retention. IDs/fingerprints remain as replay tombstones.
     const cutoff = now() - 7 * MAX_EVENT_AGE;
-    await database.prepare(`UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'$.citations',json('[]'),'$.connectionGuards',json('[]'),'$.sourceIds',json('[]'),'$.memoryIds',json('[]'),'$.wikiIds',json('[]'),'$.status',CASE WHEN json_extract(data,'$.status') IN ('queued','generating','draft','approved') THEN 'superseded' WHEN json_extract(data,'$.status')='sending' THEN 'unknown' ELSE json_extract(data,'$.status') END),'$.review','$.lease','$.calendarCheck','$.imageKey','$.needsInput'),updated_at=? WHERE owner=? AND kind=? AND created_at<? AND (json_extract(data,'$.event.text')<>'' OR json_extract(data,'$.text')<>'')`).bind(now(), owner, KIND, cutoff).run();
+    await database.prepare(`UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'$.citations',json('[]'),'$.connectionGuards',json('[]'),'$.sourceIds',json('[]'),'$.memoryIds',json('[]'),'$.wikiIds',json('[]'),'$.status',CASE WHEN json_extract(data,'$.status') IN ('queued','generating','draft','approved') THEN 'superseded' WHEN json_extract(data,'$.status')='sending' THEN 'unknown' ELSE json_extract(data,'$.status') END),'$.review','$.lease','$.calendarCheck','$.imageKey','$.needsInput'),updated_at=? WHERE owner=? AND kind='inbox-draft' AND created_at<? AND (json_extract(data,'$.event.text')<>'' OR json_extract(data,'$.text')<>'')`).bind(now(), owner, cutoff).run();
     await cleanImages(owner);
     // Each subquery uses the BINARY key index; rowid keeps both branches in one atomic delete.
     const review = `inbox-review:${owner}:`, edit = `inbox-edit:${owner}:`;

@@ -52,7 +52,26 @@ async function serviceMetadata(owner: string, inbox: ReturnType<typeof ownerInbo
   };
 }
 /** Private Sites service-access boundary is checked by the caller before dispatch. */
-export async function inboxServiceRequest(owner: string, request: Request, operation: string) {
+type InboxServiceOptions = { waitUntil?: (work: Promise<unknown>) => void };
+
+async function scheduleWork(work: () => Promise<unknown>, options?: InboxServiceOptions) {
+  let start!: () => void;
+  const gate = new Promise<void>(resolve => { start = resolve; });
+  const pending = gate.then(work).catch(() => undefined);
+  if (options?.waitUntil) {
+    options.waitUntil(pending);
+    start();
+    return;
+  }
+  try {
+    const workers = await import('cloudflare:workers');
+    if (typeof workers.waitUntil === 'function') workers.waitUntil(pending);
+  } catch { /* Local tests and non-Worker runtimes rely on durable tick recovery. */ }
+  start();
+}
+
+/** Private Sites service-access boundary is checked by the caller before dispatch. */
+export async function inboxServiceRequest(owner: string, request: Request, operation: string, options?: InboxServiceOptions) {
   const inbox = ownerInbox(), body = operation === 'events' ? await eventBody(request) : await jsonBody(request);
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Provide a valid inbox request.');
   // These operations are authenticated by the private Site service-access boundary in
@@ -74,10 +93,16 @@ export async function inboxServiceRequest(owner: string, request: Request, opera
   const account = (await inbox.config(owner)).accounts.whatsapp;
   if (!account || typeof body.generation !== 'string' || account.generation !== body.generation || (operation !== 'ack' && account.id !== body.accountId)) throw new HttpError(403, 'This WhatsApp bridge is no longer connected. Reconnect it in Oron.');
   if (operation === 'events') {
-    const draft = await inbox.ingest(owner, body);
-    // Durability precedes acknowledgement. Model generation retries independently on ticks.
-    if (draft?.status === 'queued') { try { await inbox.process(owner, draft.id); } catch { /* The event is durably queued. */ } }
-    return { accepted: !!draft, id: draft?.id ?? null, status: draft ? (await inbox.get(owner, draft.id)).status : 'ignored' };
+    const advisoryApi = await import('./inbox-advisory');
+    // Persist the relevant live event before acknowledging the bridge. This path is
+    // independent of personal reply-draft settings and never backfills old messages.
+    const advisory = await advisoryApi.admitWhatsAppAdvisory(owner, body, account.generation);
+    const config = await inbox.config(owner);
+    const draft = config.enabled ? await inbox.ingest(owner, body) : null;
+    if (advisory?.shouldProcess) await scheduleWork(() => advisoryApi.processWhatsAppAdvisory(owner, advisory.id), options);
+    if (draft?.status === 'queued') await scheduleWork(() => inbox.process(owner, draft.id), options);
+    const accepted = !!advisory || !!draft;
+    return { accepted, id: draft?.id ?? advisory?.id ?? null, status: accepted ? 'queued' : 'ignored' };
   }
   if (operation === 'outbox') { await inbox.maintain(owner); return { delivery: await inbox.claimDelivery(owner, 'whatsapp', body.accountId) }; }
   if (operation === 'ack') {
@@ -85,7 +110,17 @@ export async function inboxServiceRequest(owner: string, request: Request, opera
     if (draft.event.provider !== 'whatsapp' || draft.accountGeneration !== account.generation || draft.event.accountId !== account.id) throw new HttpError(403, 'This delivery belongs to another connection.');
     const result = await inbox.acknowledge(owner, body); return { id: result.id, status: result.status };
   }
-  if (operation === 'invalidate') return inbox.invalidate(owner, body);
+  if (operation === 'invalidate') {
+    const result = await inbox.invalidate(owner, body);
+    const advisoryApi = await import('./inbox-advisory');
+    await advisoryApi.invalidateWhatsAppAdvisories(owner, {
+      accountId: account.id,
+      generation: account.generation,
+      ...(typeof body.chatId === 'string' ? { chatId: body.chatId } : {}),
+      ...(typeof body.messageId === 'string' ? { messageId: body.messageId } : {}),
+    });
+    return result;
+  }
   throw new HttpError(404, 'Inbox operation not found.');
 }
 /** Owner-authenticated UI controls. Exact revision is required for every decision. */
@@ -107,7 +142,16 @@ export async function inboxOwnerRequest(owner: string, request: Request, path: s
     if (body.enabled === true && (!s.telegramChatId || !s.telegramUserId)) throw new HttpError(409, 'Link your owner Telegram account before enabling reply drafts.');
     return { config: await inbox.configure(owner, body.enabled) };
   }
-  if (path[1] === 'disconnect') { await inbox.disconnect(owner, provider(body.provider)); return { ok: true }; }
+  if (path[1] === 'disconnect') {
+    const selectedProvider = provider(body.provider);
+    const previous = selectedProvider === 'whatsapp' ? (await inbox.config(owner)).accounts.whatsapp : null;
+    await inbox.disconnect(owner, selectedProvider);
+    if (previous) {
+      const advisoryApi = await import('./inbox-advisory');
+      await advisoryApi.invalidateWhatsAppAdvisories(owner, { accountId: previous.id, generation: previous.generation });
+    }
+    return { ok: true };
+  }
   if (path[1] === 'process') { const result = await inbox.drain(owner); await deliverTelegramInbox(owner); return result; }
   const id = path[1];
   if (path[2] === 'edit') return inbox.edit(owner, id, body.revision, body.text);

@@ -47,16 +47,22 @@ type FixtureOptions = {
 function fixture(t: { after: (fn: () => void) => void }, options: FixtureOptions = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  sqlite.exec('CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+  sqlite.exec(`CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE INDEX records_owner_kind ON records(owner,kind,updated_at);
+    CREATE INDEX records_inbox_delivery ON records(owner,json_extract(data,'$.event.provider'),json_extract(data,'$.event.accountId'),created_at) WHERE kind='inbox-draft' AND json_extract(data,'$.status') IN ('approved','sending');
+    CREATE INDEX records_inbox_expiry ON records(owner,created_at) WHERE kind='inbox-draft' AND (json_extract(data,'$.event.text')<>'' OR json_extract(data,'$.text')<>'');`);
+  const statements: string[] = [];
   const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
     bind: (...bound) => prepare(sql, bound),
-    first: async <T>() => (sqlite.prepare(sql).get(...values) ?? null) as T | null,
+    first: async <T>() => { statements.push(sql); return (sqlite.prepare(sql).get(...values) ?? null) as T | null; },
     all: async <T>() => {
+      statements.push(sql);
       const results = sqlite.prepare(sql).all(...values) as T[];
       if (sql.includes("json_extract(data,'$.status') IN ('approved','sending')")) options.afterDeliverySnapshot?.();
       return { results };
     },
-    run: async () => ({ success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
+    run: async () => { statements.push(sql); return { success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }; },
   });
   const database = {
     prepare,
@@ -112,7 +118,7 @@ function fixture(t: { after: (fn: () => void) => void }, options: FixtureOptions
   const update = (id: string, value: unknown, owner = 'owner') => sqlite.prepare('UPDATE records SET data=?,updated_at=? WHERE owner=? AND id=?').run(JSON.stringify(value), clock, owner, id);
   const advance = (by: number) => { clock += by; return clock; };
   const currentTime = () => clock;
-  return { sqlite, database, store, insert, read, update, advance, currentTime, generated, notified };
+  return { sqlite, database, store, insert, read, update, advance, currentTime, generated, notified, statements };
 }
 
 function event(overrides: Partial<InboxEvent> = {}): InboxEvent {
@@ -136,6 +142,21 @@ async function enable(f: ReturnType<typeof fixture>, provider: InboxEvent['provi
   await f.store.connect('owner', provider, accountId);
   await f.store.configure('owner', true);
 }
+
+test('outbox and inbox retention queries use bounded partial indexes', async t => {
+  const f = fixture(t);
+  await f.store.claimDelivery('owner', 'whatsapp', 'wa-account');
+  await f.store.maintain('owner');
+  const outbox = f.statements.find(sql => sql.includes("json_extract(data,'$.event.provider')=?") && sql.includes("json_extract(data,'$.status') IN ('approved','sending')"));
+  const retention = f.statements.find(sql => sql.startsWith('UPDATE records SET data=json_remove') && sql.includes("json_extract(data,'$.event.text')<>''"));
+  assert.ok(outbox, 'the real claim path issued its provider-bound query');
+  assert.ok(retention, 'the real maintenance path issued its retention query');
+  const outboxPlan = (f.sqlite.prepare(`EXPLAIN QUERY PLAN ${outbox}`).all('owner', 'whatsapp', 'wa-account') as { detail: string }[]).map(row => row.detail).join('\n');
+  const retentionPlan = (f.sqlite.prepare(`EXPLAIN QUERY PLAN ${retention}`).all(1, 'owner', 0) as { detail: string }[]).map(row => row.detail).join('\n');
+  assert.match(outboxPlan, /records_inbox_delivery/);
+  assert.doesNotMatch(outboxPlan, /TEMP B-TREE FOR ORDER BY/);
+  assert.match(retentionPlan, /records_inbox_expiry/);
+});
 
 test('inbox admission is private, inbound, non-bot, recent, account-bound, and disabled by default', async t => {
   const f = fixture(t);

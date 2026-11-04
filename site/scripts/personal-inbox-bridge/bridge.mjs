@@ -10,6 +10,10 @@ import { createConnectionLifecycle } from './connection.mjs';
 
 const defaultData = path.join(process.env.HOME || '.', '.oron', 'personal-inbox-whatsapp');
 
+export function receiveOnlyRequested(env = process.env) {
+  return env.ORON_WA_RECEIVE_ONLY === '1';
+}
+
 async function secretToken() {
   if (process.env.ORON_SERVICE_TOKEN?.trim()) return process.env.ORON_SERVICE_TOKEN.trim();
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('Set ORON_SERVICE_TOKEN or run in a terminal to enter it privately');
@@ -87,7 +91,9 @@ async function run() {
   let closing = false;
   let lifecycle;
   const req = (endpoint, body) => serviceRequest({ origin: config.origin, token: config.token, endpoint, body });
-  const runtime = new BridgeRuntime({ spool, request: req, sendMessage: (...args) => sock.sendMessage(...args), sessionId: installation.sessionId });
+  const receiveOnly = receiveOnlyRequested();
+  const runtime = new BridgeRuntime({ spool, request: req, sendMessage: (...args) => sock.sendMessage(...args), sessionId: installation.sessionId, receiveOnly });
+  if (receiveOnly) console.log('WhatsApp bridge receive-only mode enabled; incoming messages will be recorded and new outgoing deliveries will not be claimed.');
   const imageFor = async (m) => {
     let image;
     const message = unwrapMessage(m.message).imageMessage;
@@ -136,6 +142,8 @@ async function run() {
     fetchVersion: ({ signal }) => fetchLatestWaWebVersion({ signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }),
     connect: connectSocket,
     poll: () => { if (!closing) return runtime.generation === null ? runtime.connected() : runtime.pump(); },
+    onPollUnavailable: (status, delay) => console.error(`Oron inbox service unavailable${status ? ` (HTTP ${status})` : ''}; retrying in ${Math.round(delay / 1_000)} seconds.`),
+    onPollUnauthorized: status => console.error(`Oron bridge authorization failed (HTTP ${status}); reconnect the bridge in Oron settings.`),
     onUnavailable: () => console.error('Could not validate the current WhatsApp web revision; retrying shortly.'),
   });
   const stop = async () => { closing = true; lifecycle.stop(); await runtime.serial; try { sock?.end(undefined); } catch {} await spool.releaseLock(); };

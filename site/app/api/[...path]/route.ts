@@ -11,7 +11,7 @@ import {createSource,syncSource,syncAllSources,forgetSource,invalidateProviderSo
 import {checkIntegrations} from '@/lib/oron/integrations';
 import {deleteChatAttachments,fetchChatAttachment,queueChatAttachmentCleanup,saveChatAttachments} from '@/lib/oron/attachments';
 import {MAX_CHAT_ATTACHMENT_TOTAL_BYTES} from '@/lib/oron/attachment-types';
-import {saveBot,linkBot,pollBot,registerWebhook,disconnectBot,webhookStatus,drainTelegram} from '@/lib/oron/telegram';
+import {saveBot,linkBot,pollBot,registerWebhook,disconnectBot,webhookStatus,drainTelegram,webhookRequest} from '@/lib/oron/telegram';
 import {getBriefStatus,setBriefPreferences,tickScheduled} from '@/lib/oron/scheduling';
 import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions,resumeWatch} from '@/lib/oron/followups';
 import {ActionProviderError} from '@/lib/oron/action-providers';
@@ -106,7 +106,10 @@ async function handle(request:Request){
    }
    throw new HttpError(404,'Not found.');
   }
-  if(path.join('/')==='telegram/webhook')return json({error:'Webhook handler not available.'},503);
+  if(path.join('/')==='telegram/webhook'){
+   const workers=await import('cloudflare:workers');
+   return await webhookRequest(request,{waitUntil:promise=>workers.waitUntil(promise)});
+  }
   if(path[0]==='automation'&&method==='POST'){
    if(!constantTimeEqual(request.headers.get('Authorization')||'',`Bearer ${runtime().AUTOMATION_SECRET||'unset'}`)||!runtime().AUTOMATION_SECRET)throw new HttpError(401,'Unauthorized');
    const owner=await keyGet('owner');if(!owner)throw new HttpError(409,'Open the web app once to link the owner.');

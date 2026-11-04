@@ -832,36 +832,58 @@ export class GoogleClient extends ReadOnlyProvider {
   }
 
   /** Inline text/calendar bodies plus at most two small .ics attachments, each bounded. */
-  private async collectCalendarParts(messageId: string, payload: unknown): Promise<{ parts: string[]; attachmentsRead: number }> {
+  private async collectCalendarParts(messageId: string, payload: unknown): Promise<{ parts: string[]; attachmentsRead: number; incomplete: boolean }> {
     const parts: string[] = [];
     let attachmentsRead = 0;
+    let incomplete = false;
     const pending: { part: unknown; depth: number }[] = [{ part: payload, depth: 0 }];
     let visited = 0;
     const attachments: string[] = [];
+    const completeCalendarPart = (text: string) => {
+      const lines = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim().split("\n");
+      const begins = lines.filter(line => /^BEGIN:VEVENT[ \t]*$/i.test(line)).length;
+      const ends = lines.filter(line => /^END:VEVENT[ \t]*$/i.test(line)).length;
+      return !text.includes("\uFFFD") && /^BEGIN:VCALENDAR[ \t]*$/i.test(lines[0] ?? "") && /^END:VCALENDAR[ \t]*$/i.test(lines.at(-1) ?? "") && begins > 0 && begins === ends;
+    };
     while (pending.length && visited++ < 1000) {
       const current = pending.pop()!;
-      if (current.depth > 32) continue;
       const value = plainObject(current.part);
       const body = plainObject(value.body);
       const mime = typeof value.mimeType === "string" ? value.mimeType.toLowerCase() : "";
       const filename = typeof value.filename === "string" ? value.filename.toLowerCase() : "";
       const calendarLike = mime === "text/calendar" || mime === "application/ics" || filename.endsWith(".ics");
+      if (current.depth > 32) { incomplete = true; continue; }
       if (calendarLike && typeof body.data === "string") {
-        try { parts.push(decodeBase64Url(body.data).slice(0, MAX_CALENDAR_PART_CHARS)); } catch { /* Ignore malformed individual MIME parts. */ }
+        try {
+          const decoded = decodeBase64Url(body.data);
+          if (!completeCalendarPart(decoded) || decoded.length > MAX_CALENDAR_PART_CHARS) incomplete = true;
+          parts.push(decoded.slice(0, MAX_CALENDAR_PART_CHARS));
+        } catch { incomplete = true; }
       } else if (calendarLike && typeof body.attachmentId === "string" && /^[A-Za-z0-9_-]{1,512}$/.test(body.attachmentId) && (typeof body.size !== "number" || body.size <= MAX_CALENDAR_ATTACHMENT_BYTES)) {
         attachments.push(body.attachmentId);
+      } else if (calendarLike && !Array.isArray(value.parts)) {
+        // A calendar MIME leaf without inline data or a usable attachment handle is omitted evidence.
+        incomplete = true;
       }
       if (Array.isArray(value.parts)) {
         for (let index = value.parts.length - 1; index >= 0; index--) pending.push({ part: value.parts[index], depth: current.depth + 1 });
       }
     }
+    if (pending.length || attachments.length > MAX_CALENDAR_ATTACHMENTS) incomplete = true;
     for (const attachmentId of attachments.slice(0, MAX_CALENDAR_ATTACHMENTS)) {
       const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
-      const attachment = await this.requestJson(url, this.accessToken);
-      if (typeof attachment.data !== "string" || attachment.data.length > MAX_CALENDAR_ATTACHMENT_BYTES * 2) continue;
-      try { parts.push(decodeBase64Url(attachment.data).slice(0, MAX_CALENDAR_PART_CHARS)); attachmentsRead++; } catch { /* Ignore malformed attachments. */ }
+      let attachment: Data;
+      try { attachment = await this.requestJson(url, this.accessToken); }
+      catch { incomplete = true; continue; }
+      if (typeof attachment.data !== "string" || attachment.data.length > MAX_CALENDAR_ATTACHMENT_BYTES * 2) { incomplete = true; continue; }
+      try {
+        const decoded = decodeBase64Url(attachment.data);
+        if (!completeCalendarPart(decoded) || decoded.length > MAX_CALENDAR_PART_CHARS) incomplete = true;
+        parts.push(decoded.slice(0, MAX_CALENDAR_PART_CHARS));
+        attachmentsRead++;
+      } catch { incomplete = true; }
     }
-    return { parts, attachmentsRead };
+    return { parts, attachmentsRead, incomplete };
   }
 
   private async readGmailMessage(messageId: string, partial: boolean, requireExactId = false, withCalendarParts = false): Promise<SourceDocument> {
@@ -915,7 +937,7 @@ export class GoogleClient extends ReadOnlyProvider {
         labels: Array.isArray(message.labelIds) ? message.labelIds : [],
         snippet,
         retrievedAt: new Date().toISOString(),
-        ...(calendar ? { calendarParts: calendar.parts, attachmentsRead: calendar.attachmentsRead } : {}),
+        ...(calendar ? { calendarParts: calendar.parts, attachmentsRead: calendar.attachmentsRead, calendarPartsIncomplete: calendar.incomplete } : {}),
       },
     };
   }

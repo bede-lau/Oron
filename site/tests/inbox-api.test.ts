@@ -161,6 +161,48 @@ test('bridge operations require a current generation and matching delivery/accou
   await errorStatus(inboxServiceRequest(OWNER, request({ provider: 'whatsapp', accountId: ACCOUNT, generation: 'stale' }), 'invalidate'), 403);
 });
 
+test('realtime WhatsApp advisories persist while drafts are disabled and defer one processing attempt', async () => {
+  const generation = await connect();
+  runtimeEnv.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+  try {
+    const scheduled: Promise<unknown>[] = [];
+    const body = eventBody(generation, { text: 'Matt invited me to hike next Saturday', receivedAt: Date.now() });
+    const result = await inboxServiceRequest(OWNER, request(body), 'events', { waitUntil: work => scheduled.push(work) }) as { accepted: boolean; id: string | null; status: string };
+    assert.equal(result.accepted, true);
+    assert.ok(result.id?.startsWith('wa-advisory-'));
+    assert.equal(result.status, 'queued');
+    assert.equal(scheduled.length, 1, 'background processing is registered before returning');
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='inbox-draft'").get(OWNER)?.count, 0, 'drafts remain disabled');
+    await Promise.all(scheduled);
+
+    const replay = await inboxServiceRequest(OWNER, request(body), 'events', { waitUntil: work => scheduled.push(work) }) as { accepted: boolean; id: string | null };
+    assert.equal(replay.accepted, true);
+    assert.equal(replay.id, result.id);
+    assert.equal(scheduled.length, 1, 'a terminal duplicate is not scheduled again');
+  } finally { delete runtimeEnv.TOKEN_ENCRYPTION_KEY; }
+});
+
+test('meeting clarification follow-up is private, exact-prompt correlated, and claimed once', async () => {
+  const generation = await connect();
+  runtimeEnv.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+  await saveSettings(OWNER,{telegramChatId:'9001',telegramUserId:'9002'});
+  const meeting = await import('../lib/oron/whatsapp-meeting-booking.ts');
+  const state = { promptMessageId:321, chatId:'9001', userId:'9002', ownerRequest:'Find the meeting link Matt sent on WhatsApp and schedule it', sourceQuery:'Find the meeting link Matt sent on WhatsApp and schedule it', executionId:'telegram:1:2:whatsapp-meeting', conversationId:'conversation-1', source:{id:'retained-1',eventHash:'hash-1',accountGeneration:generation} };
+  try {
+    await meeting.saveWhatsAppMeetingFollowup(OWNER,state);
+    const update = { update_id:44, message:{ text:'18 November 2026, 2pm to 3pm', chat:{id:9001,type:'private'}, from:{id:9002,is_bot:false}, reply_to_message:{message_id:321} } };
+    const claimed = await meeting.claimWhatsAppMeetingFollowup(OWNER,update);
+    assert.equal(claimed?.executionId,state.executionId);
+    assert.equal(claimed?.source.accountGeneration,generation);
+    assert.equal(await meeting.claimWhatsAppMeetingFollowup(OWNER,update),null,'a concurrent duplicate cannot claim the same prompt');
+    await meeting.completeWhatsAppMeetingFollowup(OWNER,claimed!);
+    assert.equal(await meeting.claimWhatsAppMeetingFollowup(OWNER,update),null,'a completed clarification cannot be replayed');
+
+    const wrongChat = { ...update, update_id:45, message:{ ...update.message, chat:{id:9003,type:'private'}, reply_to_message:{message_id:321} } };
+    assert.equal(await meeting.claimWhatsAppMeetingFollowup(OWNER,wrongChat),null,'another private chat cannot use the owner continuation');
+  } finally { delete runtimeEnv.TOKEN_ENCRYPTION_KEY; }
+});
+
 test('streamed event bodies reject malformed shapes and enforce their byte limit while reading', async () => {
   const generation = await connect(); await store.configure(OWNER, true);
   for (const raw of ['null', '[]', '{broken']) {

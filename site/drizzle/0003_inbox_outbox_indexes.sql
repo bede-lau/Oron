@@ -1,0 +1,2 @@
+CREATE INDEX `records_inbox_delivery` ON `records` (`owner`,json_extract(`data`, '$.event.provider'),json_extract(`data`, '$.event.accountId'),`created_at`) WHERE `kind` = 'inbox-draft' AND json_extract(`data`, '$.status') IN ('approved','sending');--> statement-breakpoint
+CREATE INDEX `records_inbox_expiry` ON `records` (`owner`,`created_at`) WHERE `kind` = 'inbox-draft' AND (json_extract(`data`, '$.event.text') <> '' OR json_extract(`data`, '$.text') <> '');
