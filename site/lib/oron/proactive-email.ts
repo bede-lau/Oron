@@ -123,8 +123,8 @@ function alertText(event:MailEvent){
  return `${label}\nFrom: ${plain(event.from,220)||'Unknown sender'}\nSubject: ${plain(event.subject,300)||'(no subject)'}\n${event.url||linkFor(event.messageId)}\n\nFlagged for your review. Check the sender and details before acting.`;
 }
 function isExcluded(document:SourceDocument){
- const meta=document.metadata as Data,labels=Array.isArray(meta.labels)?meta.labels:[];
- return labels.some((label:unknown)=>['SPAM','TRASH','SENT','DRAFT'].includes(String(label).toUpperCase()));
+ const meta=document.metadata as Data,labels=Array.isArray(meta.labels)?meta.labels.filter((label:unknown)=>typeof label==='string').map((label:string)=>label.toUpperCase()):[];
+ return labels.some(label=>['SPAM','TRASH','DRAFT'].includes(label))||(labels.includes('SENT')&&!labels.includes('INBOX'));
 }
 function isMissingMessage(error:unknown){return error instanceof ProviderApiError&&error.status===404;}
 async function markIgnored(owner:string,lease:string,connectionId:string,id:string,now:number,reason:string){

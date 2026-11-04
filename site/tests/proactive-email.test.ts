@@ -54,6 +54,16 @@ test('new urgent messages are classified once and sent only to the linked privat
  assert.equal(duplicate.alertsSent,1,'the persisted counter remains cumulative');assert.equal(sends.length,1,'an already sent message is not delivered again');
 });
 
+test('meaningful INBOX messages with SENT labels still reach classification while excluded labels do not',async t=>{
+ const {save}=fixture(t);await save();let classified:string[]=[],sends=0;
+ const labels:Record<string,string[]>={'self-reminder':['INBOX','SENT'],'sent-only':['SENT'],'spam-inbox':['INBOX','SPAM'],'trash-inbox':['INBOX','TRASH'],'draft-inbox':['INBOX','DRAFT']};
+ const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:Object.keys(labels)}),readGmailMessages:async(ids:string[])=>ids.map(id=>{const document=message(id);return {...document,title:id==='self-reminder'?'Confirm your renewal by Friday':document.title,content:id==='self-reminder'?'Please confirm your renewal by Friday or service pauses.':document.content,metadata:{...document.metadata,from:id==='self-reminder'?'owner@example.test':document.metadata.from,to:id==='self-reminder'?'owner@example.test':undefined,labels:labels[id]}};})});
+ const result=await checkProactiveEmail('owner',deps({createClient,classify:async(documents)=>{classified=documents.map(document=>String(document.id));return documents.map(()=>({kind:'action_needed' as const,confidence:0.98}));},send:async()=>{sends++;}}));
+ assert.equal(result.alertsSent,1);assert.equal(sends,1);assert.deepEqual(classified,['gmail:self-reminder']);
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:self-reminder'))!).status,'sent');
+ for(const id of ['sent-only','spam-inbox','trash-inbox','draft-inbox'])assert.equal(JSON.parse((await keyGet(`proactive-email:owner:legacy:event:${id}`))!).status,'ignored');
+});
+
 test('history pagination keeps its old cursor until every new message is decided',async t=>{
  const {save}=fixture(t);await save();let page=0;
  const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async(_cursor:string,options?:{pageToken?:string})=>{page++;return options?.pageToken?{historyId:'102',nextPageToken:null,messageIds:['second']}:{historyId:'101',nextPageToken:'next',messageIds:['first']};},readGmailMessages:async(ids:string[])=>ids.map(message)});

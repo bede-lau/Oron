@@ -197,6 +197,57 @@ test('explicit same-UID update wording cannot merge revisions across distinct or
   }
 });
 
+test('a newer or undated pending application in the confirmation thread blocks before Decisions', async () => {
+  const confirmed = { ...email([mainEvent]), threadId: 'hack-thread', receivedAt: '2026-11-04T08:44:04.000Z' };
+  const pending: InvitationEmailEvidence = { ...email([]), messageId: 'application-pending', subject: 'Applied to Attend Hack for Impact: Sheffield', bodyText: 'The team will contact you to confirm your attendance.', threadId: 'hack-thread', status: 'pending', receivedAt: '2026-11-05T08:44:04.000Z' };
+  for (const message of [pending, { ...pending, receivedAt: null }]) {
+    const h = dependencies({ messages: [confirmed, message] });
+    const result = await runOwnerEmailInvitationBooking(request, h.deps);
+    assert.equal(result.status, 'needs_clarification');
+    if (result.status === 'needs_clarification') assert.match(result.message, /same thread is still pending/i);
+    assert.equal(h.calls.decision, 0);
+    assert.equal(h.calls.create, 0);
+  }
+});
+
+test('an older pending application in the same thread is superseded by the later confirmed message', async () => {
+  const confirmed = { ...email([mainEvent]), threadId: 'hack-thread', receivedAt: '2026-11-04T08:44:04.000Z' };
+  const pending: InvitationEmailEvidence = { ...email([]), messageId: 'application-pending', subject: 'Applied to Attend Hack for Impact: Sheffield', bodyText: 'The team will contact you to confirm your attendance.', threadId: 'hack-thread', status: 'pending', receivedAt: '2026-10-21T14:05:04.000Z' };
+  const h = dependencies({ messages: [confirmed, pending] });
+  assert.equal((await runOwnerEmailInvitationBooking(request, h.deps)).status, 'created_verified');
+  assert.equal(h.calls.decision, 1);
+  assert.equal(h.calls.create, 1);
+});
+
+test('a later same-thread confirmation supersedes pending only when event identity and chronology are clear', async () => {
+  const before = { ...email([mainEvent]), messageId: 'confirmation-before', threadId: 'hack-thread', receivedAt: '2026-10-20T09:00:00.000Z' };
+  const pending: InvitationEmailEvidence = { ...email([]), messageId: 'application-pending', subject: 'Applied to Attend Hack for Impact: Sheffield', bodyText: 'The team will contact you to confirm your attendance.', threadId: 'hack-thread', status: 'pending', receivedAt: '2026-10-21T09:00:00.000Z' };
+  const after = { ...email([mainEvent, reception]), messageId: 'confirmation-after', threadId: 'hack-thread', receivedAt: '2026-10-22T09:00:00.000Z' };
+  const current = dependencies({ messages: [before, pending, after] });
+  assert.equal((await runOwnerEmailInvitationBooking(request, current.deps)).status, 'created_verified');
+  assert.equal(current.calls.decision, 1);
+  assert.equal(current.calls.create, 1);
+
+  const omittedRequestedEvent = { ...email([reception]), messageId: 'confirmation-omitted-main', threadId: 'hack-thread', receivedAt: '2026-10-22T09:00:00.000Z' };
+  const omitted = dependencies({ messages: [before, pending, omittedRequestedEvent] });
+  const omittedResult = await runOwnerEmailInvitationBooking(request, omitted.deps);
+  assert.equal(omittedResult.status, 'needs_clarification');
+  if (omittedResult.status === 'needs_clarification') assert.match(omittedResult.message, /same thread is still pending/i);
+  assert.equal(omitted.calls.decision, 0);
+  assert.equal(omitted.calls.create, 0);
+
+  const differentIdentity = { ...email([{ ...mainEvent, uid: 'different-hack@example.test' }]), messageId: 'confirmation-other-event', threadId: 'hack-thread', receivedAt: '2026-10-22T09:00:00.000Z' };
+  const missingOrder = { ...after, receivedAt: null };
+  for (const latest of [differentIdentity, missingOrder]) {
+    const ambiguous = dependencies({ messages: [before, pending, latest] });
+    const result = await runOwnerEmailInvitationBooking(request, ambiguous.deps);
+    assert.equal(result.status, 'needs_clarification');
+    if (result.status === 'needs_clarification') assert.match(result.message, /same thread is still pending/i);
+    assert.equal(ambiguous.calls.decision, 0);
+    assert.equal(ambiguous.calls.create, 0);
+  }
+});
+
 test('a related cancellation prevents booking even when an earlier acceptance exists', async () => {
   const accepted = { ...email([mainEvent]), receivedAt: '2026-10-20T09:00:00.000Z' };
   const cancelled = { ...email([{ ...mainEvent, status: 'cancelled', evidenceText: 'METHOD:CANCEL' }]), messageId: 'gmail-message-cancel', subject: 'Cancelled: Hack for Impact Sheffield', status: 'cancelled' as const, receivedAt: '2026-10-22T09:00:00.000Z' };

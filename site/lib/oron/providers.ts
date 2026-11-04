@@ -868,6 +868,31 @@ export class GoogleClient extends ReadOnlyProvider {
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, false, true));
   }
 
+  /**
+   * Reads every message in one known Gmail thread with calendar MIME evidence.
+   * `threads.get` returns the complete thread in one response; over-limit or
+   * malformed threads are rejected instead of silently truncating revisions.
+   */
+  async getGmailThreadWithCalendarParts(threadId: string, limit = 8): Promise<SourceDocument[]> {
+    if (typeof threadId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(threadId)) throw new TypeError('Invalid Gmail thread ID.');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new TypeError('Gmail thread limit must be between 1 and 8.');
+    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(threadId)}`);
+    url.searchParams.set('format', 'full');
+    const thread = await this.requestJson(url, this.accessToken);
+    if (thread.id !== threadId || !Array.isArray(thread.messages) || thread.messages.length < 1 || thread.messages.length > limit) {
+      throw new ProviderApiError('Google', 'Gmail returned an incomplete or oversized thread.', 502);
+    }
+    const messageIds = thread.messages.map((message: Data) => message?.id);
+    if (messageIds.some((id: unknown) => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) || new Set(messageIds).size !== messageIds.length || thread.messages.some((message: Data) => message?.threadId !== threadId)) {
+      throw new ProviderApiError('Google', 'Gmail returned an invalid thread message set.', 502);
+    }
+    const documents = await mapWithConcurrency(messageIds as string[], GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, false, true, true));
+    if (documents.some(document => (document.metadata as Record<string, unknown>).threadId !== threadId || (document.metadata as Record<string, unknown>).calendarPartsIncomplete !== false)) {
+      throw new ProviderApiError('Google', 'Gmail thread message or calendar evidence was incomplete.', 502);
+    }
+    return documents;
+  }
+
   /** Inline text/calendar bodies plus at most two small .ics attachments, each bounded. */
   private async collectCalendarParts(messageId: string, payload: unknown): Promise<{ parts: string[]; attachmentsRead: number; incomplete: boolean }> {
     const parts: string[] = [];
