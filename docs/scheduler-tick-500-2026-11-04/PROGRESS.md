@@ -27,3 +27,4 @@
 - Edit 18: route.ts 503 overload mapping scoped to /api/scheduler/tick.
 - Edit 19: Goals line says remaining segments were skipped when the overload breaker tripped.
 - Round-2 edits 15-19 done; resilience 7/7; tsc clean; eslint clean after dropping a dead line. Next: focused run, inventory-after, build, commit, merge-tree + merged scratch worktree test vs origin/main e22fbd9, FINDINGS/PR update, report.
+- Round 2 committed 9743c641; merge-tree with origin/main e22fbd9 clean; scratch merge commit c0768286 (tree 01523de8, not pushed) in /home/ubuntu/repos/Oron-merged: 134/134 focused incl. v179 inbox-maintenance-index/codegraph/accountability-conversation; build exit 0 on branch. Remaining: regression on branch, tsc on merged, FINDINGS + PR update, push, report.
