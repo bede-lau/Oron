@@ -350,7 +350,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    const goalReplyId=Number(message.reply_to_message?.message_id);
-   const goalReply=!voiceDerived&&Number.isSafeInteger(goalReplyId)&&/^(?:done|finished|completed|later|defer|not yet|skip|skip this|pause|stop)[.!\s]*$/i.test(message.text.trim())&&await keyGet(`goal-checkin:${owner}:${goalReplyId}`);
+   const goalReply=!voiceDerived&&Number.isSafeInteger(goalReplyId)&&(await import('./accountability')).classifyCheckinReply(message.text).kind!=='unknown'&&await keyGet(`goal-checkin:${owner}:${goalReplyId}`);
    if(goalReply){
     if(!await beginDelivery('goal check-in response'))return;deliveryStarted=true;
     const {answerGoalCheckin}=await import('./accountability');
