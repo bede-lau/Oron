@@ -28,3 +28,4 @@ Branch `codex/f02-companion-1793799599` from de0393fc (origin/main unchanged at 
 - Edit 19: tests: handleUpdate regression for 11 mention/negation/question/mixed replies (no mutation) plus explicit commands and literal next-step punctuation.
 - Edit 20: AUDIT.md anchored revision commands paragraph.
 - After review fix 2: jobs.test.ts 31/31, focused regression 255/255, tsc clean, npm run build exit 0 (logs refreshed).
+- Edit 21: HANDOFF.md app-root chain ends at 721ef14f (outer 6d9895a, site tree 604d1a8a); archive oron-f02-site-source-721ef14fc5c4.tar.gz sha256 750af8b7...c73e.
