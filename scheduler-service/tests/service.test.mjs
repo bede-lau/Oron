@@ -91,3 +91,31 @@ test('private Site service access is scoped to the configured origin and never f
  assert.ok(readConfig({ENABLED:'true',ORON_SITE_URL:'https://user:password@site.example/private',ORON_SCHEDULER_SECRET:SECRET}).problems.length>0);
  const tooLarge=await sendTick(config,async()=>new Response('x'.repeat(4001)));assert.equal(tooLarge.ok,false);
 });
+
+function fixtureBody(body,status=200,headers={}){
+ const server=createServer((req,res)=>{let data='';req.on('data',c=>{data+=c;});req.on('end',()=>{res.writeHead(status,{'content-type':'application/json',...headers});res.end(JSON.stringify(body));});});
+ return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({url:`http://127.0.0.1:${server.address().port}`,close:()=>new Promise(d=>{server.closeAllConnections?.();server.close(()=>d());})})));
+}
+test('a degraded tick is reported as degraded, not ok, and the next wake waits the Site retry window instead of doubling a failure backoff',async t=>{
+ const site=await fixtureBody({ok:true,duplicate:false,degraded:{segment:'delivery',category:'database_overload',retryAfterMs:120000}});t.after(()=>site.close());
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-'));const logs=[];
+ const config={...readConfig({ENABLED:'true',ORON_SITE_URL:site.url,ORON_SCHEDULER_SECRET:SECRET,ORON_ALLOW_HTTP_FIXTURE:'true',ORON_STATE_FILE:join(dir,'state.json')}),interval:50};
+ const service=createService(config,{log:line=>logs.push(line)});await service.start();await service.stop();
+ const result=await service.tickOnce();
+ assert.equal(result.accepted,true);assert.deepEqual(result.degraded,{segment:'delivery',category:'database_overload'});assert.equal(result.retryAfterMs,120000);
+ const health=service.health();
+ assert.equal(health.lastStatus,'degraded:database_overload');assert.equal(health.failures,0,'a degraded tick is not a scheduler failure');assert.equal(health.nextDelayMs,120000);
+ assert.ok(logs.some(line=>line.includes('"status":"degraded:database_overload"')));
+ const state=JSON.parse(await readFile(join(dir,'state.json'),'utf8'));assert.equal(state.lastStatus,'degraded:database_overload');
+});
+test('a 503 with a retry window is a failure that waits that window and never exceeds the backoff ceiling',async t=>{
+ const site=await fixtureBody({error:'The database is busy. Try again shortly.',category:'database_overload',retryAfterMs:120000},503,{'retry-after':'120'});t.after(()=>site.close());
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-'));
+ const config={...readConfig({ENABLED:'true',ORON_SITE_URL:site.url,ORON_SCHEDULER_SECRET:SECRET,ORON_ALLOW_HTTP_FIXTURE:'true',ORON_STATE_FILE:join(dir,'state.json')}),interval:50};
+ const service=createService(config,{log:()=>{}});await service.start();await service.stop();
+ await service.tickOnce();
+ const health=service.health();assert.equal(health.lastStatus,'failed:503');assert.equal(health.failures,1);assert.equal(health.nextDelayMs,120000);
+ const huge=await fixtureBody({ok:true,degraded:{segment:'x',category:'database_overload',retryAfterMs:99_999_999}});t.after(()=>huge.close());
+ const capped=createService({...config,siteUrl:huge.url},{log:()=>{}});await capped.start();await capped.stop();await capped.tickOnce();
+ assert.equal(capped.health().nextDelayMs,LIMITS.backoffMaxMs);
+});

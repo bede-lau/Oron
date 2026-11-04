@@ -46,8 +46,19 @@ export async function verifySchedulerRequest(headers:Headers,path=SCHEDULER_PATH
  return {timestamp:Number(timestamp),nonce};
 }
 
+const PRUNE_EVERY_MS=15*60_000;
+/** Nonce pruning runs at most every 15 minutes and walks the keys primary key range, not a LIKE scan of the whole table. */
 async function pruneNonces(now:number){
- try{await db().prepare('DELETE FROM keys WHERE key LIKE ? AND updated_at<?').bind(NONCE_PREFIX+'%',now-SCHEDULER_LIMITS.nonceTtlSeconds*1000).run();}catch{/* pruning is best-effort */}
+ try{
+  const marked=await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE ?-CAST(keys.value AS INTEGER)>=?").bind(NONCE_PREFIX+'pruned',String(now),now,now,PRUNE_EVERY_MS).run();
+  if(!marked.meta.changes)return;
+  try{await db().prepare('DELETE FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND key<>? AND updated_at<?').bind(NONCE_PREFIX,NONCE_PREFIX.slice(0,-1)+String.fromCharCode(NONCE_PREFIX.charCodeAt(NONCE_PREFIX.length-1)+1),NONCE_PREFIX+'pruned',now-SCHEDULER_LIMITS.nonceTtlSeconds*1000).run();}
+  catch(error){
+   // A failed pass releases the claim so the next tick retries instead of skipping retention for the whole interval.
+   await db().prepare("UPDATE keys SET value='0',updated_at=? WHERE key=? AND value=?").bind(now,NONCE_PREFIX+'pruned',String(now)).run().catch(()=>undefined);
+   throw error;
+  }
+ }catch{/* pruning is best-effort */}
 }
 
 /** Collapse overlapping ticks: acquisition is one conditional upsert, so of two truly concurrent callers exactly one sees changes===1; the other gets a duplicate marker and does no work. */
