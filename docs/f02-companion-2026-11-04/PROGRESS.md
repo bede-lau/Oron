@@ -23,3 +23,4 @@ Branch `codex/f02-companion-1793799599` from de0393fc (origin/main unchanged at 
 - Edit 15: tests/jobs.test.ts fixture serialises D1 batches (atomic like production) so concurrent replies can be exercised; test clock advances between check-ins.
 - Edit 16: AUDIT.md revision contract paragraph.
 - After review fix: jobs.test.ts 30/30, focused regression 254/254, tsc clean, npm run build exit 0 (logs refreshed).
+- Edit 17: HANDOFF.md names the app-root commits (dcf6831b -> 3a96c60a). Outer head f6c5522 (site tree 348a0f68); archive oron-f02-site-source-3a96c60a2dc3.tar.gz sha256 133c04f6...e5f8.
