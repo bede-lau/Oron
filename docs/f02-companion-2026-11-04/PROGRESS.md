@@ -24,3 +24,7 @@ Branch `codex/f02-companion-1793799599` from de0393fc (origin/main unchanged at 
 - Edit 16: AUDIT.md revision contract paragraph.
 - After review fix: jobs.test.ts 30/30, focused regression 254/254, tsc clean, npm run build exit 0 (logs refreshed).
 - Edit 17: HANDOFF.md names the app-root commits (dcf6831b -> 3a96c60a). Outer head f6c5522 (site tree 348a0f68); archive oron-f02-site-source-3a96c60a2dc3.tar.gz sha256 133c04f6...e5f8.
+- Edit 18 (review fix 2): classifier revisions are whole-message anchored (exact standalone cadence/tone or explicit 'change/switch ... to' command); next-step payload kept literal (trim only), question payloads rejected.
+- Edit 19: tests: handleUpdate regression for 11 mention/negation/question/mixed replies (no mutation) plus explicit commands and literal next-step punctuation.
+- Edit 20: AUDIT.md anchored revision commands paragraph.
+- After review fix 2: jobs.test.ts 31/31, focused regression 255/255, tsc clean, npm run build exit 0 (logs refreshed).

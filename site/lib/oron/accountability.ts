@@ -211,11 +211,17 @@ export function classifyCheckinReply(text:string):CheckinReply{
  if(/^(?:skip|skip this)[.!\s]*$/i.test(t))return {kind:'skip'};
  if(/^stop[.!\s]*$/i.test(t))return {kind:'stop'};
  if(/^pause[.!\s]*$/i.test(t))return {kind:'pause'};
- const step=/^(?:(?:new|change|update|make)(?:\s+the|\s+my)?\s+)?next step\s*(?::|is|to|should be)\s*(.+)$/i.exec(t);
- if(step){const nextStep=step[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,'').trim();if(nextStep&&nextStep.length<=500)return {kind:'next-step',nextStep};}
- const cadence=explicitCadence(t);
- if(cadence)return {kind:'cadence',schedule:cadence.type==='weekly'?{type:'weekly',time:cadence.time,weekday:cadence.weekday??0}:{type:'daily',time:cadence.time},timeZone:explicitTimeZone(t)};
- const toneMatch=/^(?:(?:tone|be|go)\s*:?\s*(?:more\s+)?)?(gentle|direct)(?:\s+tone)?[.!\s]*$/i.exec(t);
+ // Revisions apply only when the whole reply is an explicit command or a standalone answer. Negations, questions,
+ // quoted or trailing mentions and mixed intent never match these anchored forms, so they stay on the general route.
+ const step=/^(?:(?:new|change|update|make|set)(?:\s+(?:the|my))?\s+)?next step\s*(?::|\s+is\b|\s+to\b|\s+should be\b)\s*:?\s*(.+)$/i.exec(t);
+ if(step){const nextStep=step[1].trim();if(nextStep&&nextStep.length<=500&&!/\?$/.test(nextStep))return {kind:'next-step',nextStep};return {kind:'unknown'};}
+ const cadenceCommand=/^(?:please\s+)?(?:(?:change|switch|move|set|make|update)(?:\s+(?:it|them|my|the))?(?:\s+(?:check-?ins?|schedule|cadence|time|reminders?))?\s+to\s+)?((?:daily(?:\s+at)?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|weekly(?:\s+on)?\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s+(?:in\s+|time\s+zone\s*[:=]?\s*)?[A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)?)\s*(?:please)?\s*[.!]?$/i.exec(t);
+ if(cadenceCommand){
+  const cadence=explicitCadence(cadenceCommand[1]);
+  if(cadence)return {kind:'cadence',schedule:cadence.type==='weekly'?{type:'weekly',time:cadence.time,weekday:cadence.weekday??0}:{type:'daily',time:cadence.time},timeZone:explicitTimeZone(cadenceCommand[1])};
+  return {kind:'unknown'};
+ }
+ const toneMatch=/^(?:please\s+)?(?:(?:tone|be|go)\s*:?\s*(?:more\s+)?|(?:change|switch|set|make)(?:\s+(?:it|the|my))?(?:\s+tone)?\s+to\s+)?(gentle|direct)(?:\s+tone)?\s*(?:please)?\s*[.!]?$/i.exec(t);
  if(toneMatch)return {kind:'tone',tone:toneMatch[1].toLowerCase() as Goal['tone']};
  if(PARTIAL_PATTERN.test(t))return {kind:'partial'};
  if(STRUGGLING_PATTERN.test(t))return {kind:'struggling'};

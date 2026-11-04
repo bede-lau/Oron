@@ -486,7 +486,9 @@ test('check-in reply classification keeps a narrow safety boundary and leaves am
  assert.deepEqual(kinds(['this deadline is killing me','dead tired after practice lol','I could die of boredom','my phone died so I missed it','can you remind me what the chapter covered?','not sure']),Array(6).fill('unknown'),'figurative or unrelated wording is not treated as a safety match and not as a goal update');
  assert.deepEqual(kinds(['Done!','not yet','skip this','Stop','pause']),['done','defer','skip','stop','pause']);
  assert.deepEqual(kinds(['started but ran out of time','made some progress','nope','didn’t get to it','too tired']),['partial','partial','struggling','struggling','struggling']);
- assert.deepEqual(classifyCheckinReply('change next step to "read one page"'),{kind:'next-step',nextStep:'read one page'});
+ assert.deepEqual(classifyCheckinReply('change next step to "read one page"'),{kind:'next-step',nextStep:'"read one page"'},'next-step payloads are kept literal');
+ assert.deepEqual(kinds(['do not change my schedule to daily at 9am','can I do daily at 9am?','I cannot do daily at 9am','she said "daily at 9am" lol','later, maybe daily at 9am','daily at 9am would be nice','don’t make it direct','is gentle better?','next step isn’t clear','next step: what was it again?','never mind the next step: skip it']),Array(11).fill('unknown'),'negations, questions, quoted or trailing mentions and mixed intent are not revisions');
+ assert.deepEqual(kinds(['change to daily at 9am','switch my check-ins to weekly on Monday at 7pm Europe/London','daily at 09:00.','set it to direct','change tone to gentle please']),['cadence','cadence','cadence','tone','tone']);
  assert.deepEqual(classifyCheckinReply('daily at 7'),{kind:'unknown'},'a bare hour without am/pm or minutes is not a cadence change');
  assert.deepEqual(classifyCheckinReply('be more gentle'),{kind:'tone',tone:'gentle'});
 });
@@ -536,4 +538,24 @@ test('a stale Telegram check-in cannot revise or act on a goal changed on the we
  assert.equal(boundThird.version,state.version,'the binding advances only to the version the winning reply produced');
  await send('done',third);state=await current();assert.equal(state.status,'completed','the thread stays usable after the winning reply');
  await send('later',third);assert.match(telegram.at(-1)!,/That check-in changed/);assert.equal((await current()).status,'completed','nothing acts on a completed goal from the old thread');
+});
+
+test('Telegram replies that merely mention a cadence, tone or next step never change the goal, while explicit commands do',async t=>{
+ const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'))).result?.sent,1);
+ const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:01:00Z');t.after(()=>{Date.now=realNow;});
+ let updateId=72000,messageId=80;
+ const send=async(text:string)=>{try{await handleUpdate({update_id:++updateId,message:{message_id:++messageId,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text,reply_to_message:{message_id:1}}});}catch{/* the general route has no model in this fixture; only the goal state matters here */}return (await listGoals('owner'))[0]!;};
+ const mentions=['do not change my schedule to daily at 9am','can I do daily at 9am?','I cannot do daily at 9am','she said "daily at 9am" lol','later, maybe daily at 9am','daily at 9am would be nice','don’t make it direct','is gentle better?','next step isn’t clear','next step: what was it again?','done with daily at 9am?'];
+ for(const text of mentions){
+  const sent=telegram.length;const state=await send(text);
+  assert.equal(state.version,goal.version,text);assert.deepEqual(state.schedule,{type:'daily',time:'09:00'},text);assert.equal(state.tone,'gentle',text);assert.equal(state.nextStep,'Five pages',text);assert.equal(state.status,'active',text);assert.equal(state.lastResponse,null,text);
+  assert.ok(!telegram.slice(sent).some(reply=>/Check-ins now|Tone set|Updated\. Next step/.test(reply)),text);
+ }
+ let state=await send('change to daily at 9am');assert.deepEqual(state.schedule,{type:'daily',time:'09:00'});assert.equal(telegram.at(-1),'Check-ins now daily at 09:00 (Europe/London)');
+ state=await send('switch my check-ins to weekly on Monday at 7pm Europe/London');assert.deepEqual(state.schedule,{type:'weekly',time:'19:00',weekday:1});
+ state=await send('set it to direct');assert.equal(state.tone,'direct');assert.equal(telegram.at(-1),'Tone set to direct');
+ state=await send('next step: email Dr. Lee re: Q3 (draft #2)!');assert.equal(state.nextStep,'email Dr. Lee re: Q3 (draft #2)!','literal next-step punctuation is preserved');assert.equal(telegram.at(-1),'Updated. Next step: email Dr. Lee re: Q3 (draft #2)!');
+ state=await send('later');assert.equal(state.lastResponse,'deferred');
 });
