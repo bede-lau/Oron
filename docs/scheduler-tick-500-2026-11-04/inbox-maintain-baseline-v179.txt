@@ -1,0 +1,1 @@
+BASELINE v179 maintain: 24 polls (one minute at 2.5 s) = 48 statements, 24 scrubbing UPDATEs, each walking 340 owner draft rows with json_extract per row; plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)

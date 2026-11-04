@@ -17,7 +17,7 @@ registerHooks({
 });
 const { inboxStore } = await import('../lib/oron/inbox.ts');
 
-type Statement = { bind: (...values: SQLInputValue[]) => Statement; run: () => Promise<{ meta: { changes: number } }> };
+type Statement = { bind: (...values: SQLInputValue[]) => Statement; first: () => Promise<Record<string, unknown> | null>; run: () => Promise<{ meta: { changes: number } }> };
 
 test('maintenance uses indexed literal ranges and preserves expiration and redaction', async t => {
   const sqlite = new DatabaseSync(':memory:');
@@ -26,6 +26,7 @@ test('maintenance uses indexed literal ranges and preserves expiration and redac
   const deletions: { sql: string; values: SQLInputValue[] }[] = [];
   const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
     bind: (...bound) => prepare(sql, bound),
+    first: async () => (sqlite.prepare(sql).get(...values) as Record<string, unknown> | undefined) ?? null,
     run: async () => {
       if (sql.startsWith('DELETE FROM keys')) deletions.push({ sql, values });
       return { meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } };
@@ -53,7 +54,7 @@ test('maintenance uses indexed literal ranges and preserves expiration and redac
   record.run('boundary', owner, 'inbox-draft', JSON.stringify(old), cutoff, 1);
   record.run('other', 'other-owner', 'inbox-draft', JSON.stringify(old), cutoff - 1, 1);
   await store.maintain(owner);
-  const remaining = (sqlite.prepare('SELECT key FROM keys ORDER BY key').all() as { key: string }[]).map(row => row.key);
+  const remaining = (sqlite.prepare('SELECT key FROM keys ORDER BY key').all() as { key: string }[]).map(row => row.key).filter(key => !key.startsWith('inbox-retention-through:'));
   assert.equal(remaining.length, 8);
   for (const key of [review + 'expired', review + 'boundary', edit + 'expired']) assert.ok(!remaining.includes(key));
   for (const key of [review + 'future', edit + 'future', review + 'invalid', edit + 'missing', review.slice(0, -1) + ';adjacent', review.slice(0, -1) + '9adjacent', `inbox-review:${owner.replace('%_', 'ZZ')}:other`, `inbox-other:${owner}:expired`]) assert.ok(remaining.includes(key));
@@ -92,11 +93,12 @@ test('indexed deletion matches original substr deletion for opaque owners and ke
       sqlite.prepare("DELETE FROM baseline WHERE (substr(key,1,length(?))=? OR substr(key,1,length(?))=?) AND CASE WHEN json_valid(value) THEN CAST(json_extract(value,'$.expiresAt') AS REAL)<=? ELSE 0 END").run(review, review, edit, edit, now);
       const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
         bind: (...bound) => prepare(sql, bound),
+        first: async () => (sqlite.prepare(sql).get(...values) as Record<string, unknown> | undefined) ?? null,
         run: async () => ({ meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
       });
       const store = inboxStore({ prepare } as unknown as D1Database, { now: () => now, generate: async () => { throw new Error('not used'); } });
       await store.maintain(owner);
-      const rows = (table: string) => sqlite.prepare(`SELECT typeof(key) AS type, hex(key) AS key, value FROM ${table} ORDER BY type,key`).all();
+      const rows = (table: string) => sqlite.prepare(`SELECT typeof(key) AS type, hex(key) AS key, value FROM ${table} WHERE CAST(key AS TEXT) NOT LIKE 'inbox-retention-through:%' ORDER BY type,key`).all();
       assert.deepEqual(rows('keys'), rows('baseline'), `owner ${JSON.stringify(owner)}`);
     } finally { sqlite.close(); }
   }

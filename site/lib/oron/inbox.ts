@@ -22,6 +22,7 @@ export type InboxDependencies = {
 const KIND = 'inbox-draft';
 const ACTIVE = ['queued', 'generating', 'draft', 'approved'];
 const MAX_EVENT_AGE = 24 * 60 * 60 * 1000;
+const RETENTION_MS = 7 * MAX_EVENT_AGE, FULL_RETENTION_PASS_MS = 60 * 60_000;
 export const INBOX_IMAGE_LIMIT = 4 * 1024 * 1024;
 export async function inboxHash(value: string) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))), b => b.toString(16).padStart(2, '0')).join('');
@@ -365,10 +366,25 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
     for (const draft of reviews) { try { await notify(owner, draft.id); } catch { /* Expose pending review in owner UI. */ } }
     return { pending: (await list(owner)).filter(d => ACTIVE.includes(d.status)).length };
   }
+  /** Seven-day contact-content retention. IDs/fingerprints remain as replay tombstones. */
+  async function scrub(owner: string, cutoff: number, from: number) {
+    await database.prepare(`UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'$.citations',json('[]'),'$.connectionGuards',json('[]'),'$.sourceIds',json('[]'),'$.memoryIds',json('[]'),'$.wikiIds',json('[]'),'$.status',CASE WHEN json_extract(data,'$.status') IN ('queued','generating','draft','approved') THEN 'superseded' WHEN json_extract(data,'$.status')='sending' THEN 'unknown' ELSE json_extract(data,'$.status') END),'$.review','$.lease','$.calendarCheck','$.imageKey','$.needsInput'),updated_at=? WHERE owner=? AND kind=? AND created_at>=? AND created_at<? AND (json_extract(data,'$.event.text')<>'' OR json_extract(data,'$.text')<>'')`).bind(now(), owner, KIND, from, cutoff).run();
+  }
   async function maintain(owner: string) {
-    // Seven-day contact-content retention. IDs/fingerprints remain as replay tombstones.
-    const cutoff = now() - 7 * MAX_EVENT_AGE;
-    await database.prepare(`UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'$.citations',json('[]'),'$.connectionGuards',json('[]'),'$.sourceIds',json('[]'),'$.memoryIds',json('[]'),'$.wikiIds',json('[]'),'$.status',CASE WHEN json_extract(data,'$.status') IN ('queued','generating','draft','approved') THEN 'superseded' WHEN json_extract(data,'$.status')='sending' THEN 'unknown' ELSE json_extract(data,'$.status') END),'$.review','$.lease','$.calendarCheck','$.imageKey','$.needsInput'),updated_at=? WHERE owner=? AND kind=? AND created_at<? AND (json_extract(data,'$.event.text')<>'' OR json_extract(data,'$.text')<>'')`).bind(now(), owner, KIND, cutoff).run();
+    // Per-call retention semantics are unchanged: any draft that has crossed the seven-day cutoff is scrubbed on the next
+    // call. The scrubbing UPDATE itself only runs when a bounded probe finds a row in (scrubbed-through, cutoff): the probe
+    // is one bounded SELECT ... LIMIT 1 on the existing records_owner_kind index (no json_extract per row) and returns nothing
+    // between crossings, so the bridge's 2.5 s
+    // outbox polls stop rewalking every draft row of the owner. A full, unbounded pass still runs once an hour as a safety
+    // net, and the watermark only advances after its UPDATE succeeded, so a failed pass is simply repeated next call.
+    const cutoff = now() - RETENTION_MS, markerKey = `inbox-retention-through:${owner}`;
+    const marker = await database.prepare('SELECT value,updated_at FROM keys WHERE key=?').bind(markerKey).first<{ value: string; updated_at: number }>();
+    const through = marker ? Number(marker.value) || 0 : 0, full = !marker || now() - marker.updated_at >= FULL_RETENTION_PASS_MS;
+    const due = full || !!await database.prepare(`SELECT 1 FROM records WHERE owner=? AND kind='inbox-draft' AND created_at>=? AND created_at<? LIMIT 1`).bind(owner, through, cutoff).first();
+    if (due) {
+      await scrub(owner, cutoff, full ? 0 : through);
+      await database.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CASE WHEN ? THEN excluded.updated_at ELSE keys.updated_at END').bind(markerKey, String(cutoff), now(), full ? 1 : 0).run();
+    }
     await cleanImages(owner);
     // Each subquery uses the BINARY key index; rowid keeps both branches in one atomic delete.
     const review = `inbox-review:${owner}:`, edit = `inbox-edit:${owner}:`;
