@@ -32,3 +32,16 @@ Tests: `site/tests/inbox-maintenance-probe.test.ts` (4) and `inbox-maintenance-i
 6. After an overload the tick's remaining segments are skipped by design; a Telegram or sources overload therefore also defers goal check-ins to the next clean tick (at most the 120 s retry window plus the tick interval).
 7. A signed tick still returned 500 live at 14:49 after PR #10 was first written; nothing on this branch is deployed, so none of it is recovery evidence. The simulated overload validates behaviour only. Recovery evidence can come only from the host: deploy to the private Site, watch one hour of Railway `/healthz` (`lastStatus`, `nextDelayMs`) and bridge outbox responses, and read D1 rows-read analytics before/after for the `UPDATE records SET data=json_remove(...)` statement.
 8. Not measured or changed: `claimDelivery`'s per-poll `SELECT ... json_extract(status) IN ('approved','sending')` over the owner's drafts, `cleanImages`'s per-poll scan of `inbox-image-cleanup` rows, and the codegraph claim cadence. Any of these can still contribute to the 10 s window.
+
+## Final review verdict (owner, 2026-11-04): do not deploy; PR #10 left as a draft
+
+Owner's limitations, recorded verbatim: "do not deploy the watermark. The EXPLAIN plan is only owner/kind, not a created_at range, so the probe can still scan every draft per poll; counting UPDATEs/SQL statements is not proof that D1 rows read fall. The documented direct-SQL/backfill and aged-content cases also weaken the existing per-poll retention guarantee."
+
+Accepted as stated: the probe's plan is `SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)`, so without a `created_at` index it may still read every draft row of the owner per poll; statement counts in fixtures are not a measurement of D1 rows read; the hourly pass is not the per-poll guarantee. Nothing on this branch is recovery evidence and nothing is deployed.
+
+## Handoff
+
+- Branch `codex/scheduler-tick-500-1793802661` (contains live v179 `main` e22fbd9 by merge commit 2a428569). Code commits ed503e94, 9743c641, acf1bee1; docs ba8b7ab6 and this one. PR #10 is a draft with these limitations in its description. No production or Desktop checkout was touched; no credentials used.
+- Safe to take separately, if wanted: the scheduler contract (degraded never `ok`, D1-evidence overload matcher, 503 + Retry-After on the scheduler path only, scheduler-service `degraded:` status and `nextDelayMs`), the job-run truth test, `pruneNonces` on the primary-key range, and `refreshAutoMemoryForTick`. Not safe to take as-is: the inbox `maintain` watermark (acf1bee1) for the reasons above.
+- Host-side evidence that would decide the inbox load question: D1 rows-read analytics for `UPDATE records SET data=json_remove(...)` and for the outbox poll's reads; bridge and codegraph request rates during one overloaded window; one real overloaded tick's Site log line to confirm the matcher. If a `created_at` range index is wanted, order it as a migration after the Desktop `0003_memory_pilot_index` / `0004_memory_pilot_cards` migrations (rollback `DROP INDEX IF EXISTS records_inbox_draft_created`); do not create it from isolates.
+- Local-only artefacts not committed: the statement-inventory harness used for `statement-inventory-*.txt` (a fixture `prepare` wrapper logging SQL per route call).
