@@ -370,10 +370,9 @@ export function inboxStore(database: D1Database, deps: InboxDependencies) {
     const cutoff = now() - 7 * MAX_EVENT_AGE;
     await database.prepare(`UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'$.citations',json('[]'),'$.connectionGuards',json('[]'),'$.sourceIds',json('[]'),'$.memoryIds',json('[]'),'$.wikiIds',json('[]'),'$.status',CASE WHEN json_extract(data,'$.status') IN ('queued','generating','draft','approved') THEN 'superseded' WHEN json_extract(data,'$.status')='sending' THEN 'unknown' ELSE json_extract(data,'$.status') END),'$.review','$.lease','$.calendarCheck','$.imageKey','$.needsInput'),updated_at=? WHERE owner=? AND kind=? AND created_at<? AND (json_extract(data,'$.event.text')<>'' OR json_extract(data,'$.text')<>'')`).bind(now(), owner, KIND, cutoff).run();
     await cleanImages(owner);
-    // D1 limits LIKE patterns to 50 bytes. Owner IDs are opaque and may be
-    // longer or contain wildcard characters, so compare literal prefixes.
-    const reviewPrefix=`inbox-review:${owner}:`,editPrefix=`inbox-edit:${owner}:`;
-    await database.prepare("DELETE FROM keys WHERE (substr(key,1,length(?))=? OR substr(key,1,length(?))=?) AND CASE WHEN json_valid(value) THEN CAST(json_extract(value,'$.expiresAt') AS REAL)<=? ELSE 0 END").bind(reviewPrefix,reviewPrefix,editPrefix,editPrefix,now()).run();
+    // Each subquery uses the BINARY key index; rowid keeps both branches in one atomic delete.
+    const review = `inbox-review:${owner}:`, edit = `inbox-edit:${owner}:`;
+    await database.prepare("DELETE FROM keys WHERE (rowid IN (SELECT rowid FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND substr(key,1,length(?))=?) OR rowid IN (SELECT rowid FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND substr(key,1,length(?))=?)) AND CASE WHEN json_valid(value) THEN CAST(json_extract(value,'$.expiresAt') AS REAL)<=? ELSE 0 END").bind(review, review.slice(0, -1) + ';', review, review, edit, edit.slice(0, -1) + ';', edit, edit, now()).run();
   }
   return { config, configure, connect, disconnect, ingest, process, get, list, edit, reject, approve, claimDelivery, acknowledge, invalidate, notify, drain, regenerate, maintain };
 }

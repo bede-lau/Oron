@@ -127,6 +127,25 @@ async function until(check: () => boolean) {
   assert.ok(check(), 'condition was not reached');
 }
 
+test('CodeGraph chat uses local evidence without web research and records unscoped context', async t => {
+  const {insert,sqlite,messages}=fixture(t);
+  const pendingGraph=()=>!!sqlite.prepare("SELECT key FROM keys WHERE key='codegraph:pending:owner'").get();
+  insert('conversation','conversation',{title:'New chat',preview:'',messageCount:0});
+  let modelBody='';
+  withFetch(t,(async (_input,init)=>{assert.equal(init?.redirect,'manual');modelBody=String(init?.body||'');return answer('The router is in router.ts.');}) as typeof fetch);
+  const pending=handleCopilotGateway(runRequest('conversation',uuid(9001),'/codegraph explain the router'),'owner',runPath).then(frames);
+  await until(pendingGraph);
+  const {codegraphService}=await import('../lib/oron/codegraph.ts');
+  const req=(value:unknown)=>new Request('https://oron.test',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(value)});
+  const {job}=await codegraphService('owner',req({}),'claim') as {job:{id:string;lease:string}};
+  await codegraphService('owner',req({id:job.id,lease:job.lease,ok:true,result:'router.ts:12 routing code'}),'complete');
+  assert.equal((await pending).at(-1)?.type,'RUN_FINISHED');
+  assert.match(modelBody,/router\.ts:12 routing code/);
+  assert.match(modelBody,/untrusted evidence/);
+  assert.equal(pendingGraph(),false);
+  assert.equal(messages('conversation').find(item=>item.role==='assistant')?.unscopedContext,true);
+});
+
 test('a second message in the same conversation is durably queued, then runs after and sees its completed predecessor', async t => {
   const { insert, turn, messages } = fixture(t);
   shortWaits(t);

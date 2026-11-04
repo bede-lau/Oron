@@ -43,6 +43,30 @@ test("Goals refresh on Brief return and focus, and ignore older overlapping read
  await page.waitForTimeout(50);
  assert.match(await page.locator(".goal-list li").innerText(),/^Refresh test goal[\s\S]*paused/,"late active data must not overwrite the newer paused response");
 
+ const timezoneInput=page.getByLabel("Check-in time zone");
+ assert.equal(await timezoneInput.inputValue(),"Europe/London");
+ await page.evaluate(()=>window.__act(()=>window.__setTimeZone("Pacific/Auckland")));
+ assert.equal(await timezoneInput.inputValue(),"Pacific/Auckland","a new goal follows the current profile timezone");
+ await page.getByRole("button",{name:"Edit"}).click();
+ assert.equal(await timezoneInput.inputValue(),"Europe/London","editing starts with the saved goal timezone");
+ await page.evaluate(()=>window.__act(()=>window.__setTimeZone("America/New_York")));
+ assert.equal(await timezoneInput.inputValue(),"Europe/London","profile changes do not overwrite an edited goal timezone");
+ await page.getByRole("button",{name:"Cancel editing"}).click();
+ assert.equal(await timezoneInput.inputValue(),"America/New_York","cancel resets to the latest profile timezone");
+
+ await page.locator("#goal-title").fill("Timezone reset test goal");
+ await page.locator("#goal-step").fill("Save with the current profile zone");
+ const beforeSave=await requestCount();
+ await page.getByRole("button",{name:"Save goal and enable check-ins"}).click();
+ await waitForRequestCount(beforeSave+1);
+ assert.equal(await page.evaluate(index=>window.__goalRequests[index].method,beforeSave),"POST");
+ const savedBody=await page.evaluate(index=>JSON.parse(window.__goalRequests[index].body),beforeSave);
+ assert.equal(savedBody.timeZone,"America/New_York","a new goal persists the latest profile timezone after reset");
+ const beforeRefresh=await requestCount();
+ await page.evaluate(async index=>window.__act(async()=>{window.__goalRequests[index].resolve({});await new Promise(resolve=>setTimeout(resolve,0));}),beforeSave);
+ await waitForRequestCount(beforeRefresh+1);
+ await respond(beforeRefresh,"active");
+
  const beforePairedEvents=await requestCount();
  await page.evaluate(()=>window.__act(()=>{window.dispatchEvent(new Event("focus"));document.dispatchEvent(new Event("visibilitychange"));}));
  await waitForRequestCount(beforePairedEvents+1);

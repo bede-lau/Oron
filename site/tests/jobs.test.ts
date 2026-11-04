@@ -8,7 +8,7 @@ const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-jobs:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-jobs:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-jobs:env')return {format:'module',source:'export const env=globalThis.__oronJobsEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-jobs:identity')return {format:'module',source:'export const getChatGPTUser=async()=>globalThis.__oronJobsUser;',shortCircuit:true};return next(url,context);}});
 
 const {createJob,tickJobs,listJobRuns,getJob,pauseJob,resumeJob,cancelJob,acknowledgeRun,nextOccurrence,validateJobInput,jobsSummary,JOB_LIMITS}=await import('../lib/oron/jobs.ts');
-const {createGoal,listGoals,changeGoal,checkinText,checkGoalNow,deleteGoal}=await import('../lib/oron/accountability.ts');
+const {createGoal,listGoals,changeGoal,checkinText,checkGoalNow,deleteGoal,classifyCheckinReply,answerGoalCheckin,SAFETY_REPLY}=await import('../lib/oron/accountability.ts');
 const {accountabilitySetupFromTurn,isAccountabilitySetupIntent}=await import('../lib/oron/accountability-conversation.ts');
 const {TelegramDeliveryError,handleUpdate}=await import('../lib/oron/telegram.ts');
 const {serviceTick,serviceGoalTick}=await import('../lib/oron/service.ts');
@@ -24,7 +24,9 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates (id INTEGER PRIMARY KEY, status TEXT NOT NULL, payload TEXT, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)');
  const prepare=(sql:string,values:SQLInputValue[]=[]):TestStatement=>({bind:(...bound:SQLInputValue[])=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)||null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
- environment.DB={prepare,batch:async(statements:TestStatement[])=>{sqlite.exec('BEGIN');try{const results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
+ let batchChain:Promise<unknown>=Promise.resolve();
+ const runBatch=async(statements:TestStatement[])=>{sqlite.exec('BEGIN');try{const results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}};
+ environment.DB={prepare,batch:(statements:TestStatement[])=>{const next=batchChain.catch(()=>undefined).then(()=>runBatch(statements));batchChain=next;return next;}};
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
  const telegram:string[]=[];
  globalThis.fetch=(async(url,init)=>{const target=String(url);if(target.startsWith('https://api.telegram.org/')){if(target.endsWith('/sendMessage')){const body=JSON.parse(String(init?.body));telegram.push(body.text);}return Response.json({ok:true,result:target.endsWith('/sendMessage')?{message_id:telegram.length}:[]});}throw new Error(`unexpected fetch ${target}`);}) as typeof fetch;
@@ -446,4 +448,134 @@ test('the chat setup draft stays in its conversation and saves only after its ex
  assert.equal((await listGoals('owner'))[0].status,'active','an unrelated reply target cannot update the goal');
  await handleUpdate({update_id:99002,message:{message_id:6,from:{id:1},chat:{id:1,type:'private'},date:Math.floor(Date.now()/1_000),text:'done',reply_to_message:{message_id:checkinId}}});
  assert.equal((await listGoals('owner'))[0].status,'completed','only a reply to the exact delivered check-in updates the created goal');
+});
+
+test('check-in replies put safety wording before any goal update, support partial and struggling replies without recording, and allow plan revision',async t=>{
+ const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'))).result?.sent,1);
+ assert.match(telegram[0],/^Checking in, no pressure if plans changed\. How did it go\?\n\nRead\nNext step: Five pages\n\n/);assert.match(telegram[0],/tell me what got in the way/);assert.doesNotMatch(telegram[0],/—/);
+ const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:01:00Z');t.after(()=>{Date.now=realNow;});
+ let updateId=70000,messageId=40;
+ const reply=async(text:string)=>{await handleUpdate({update_id:++updateId,message:{message_id:++messageId,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text,reply_to_message:{message_id:1}}});return (await listGoals('owner'))[0]!;};
+ let state=await reply('done but honestly I want to kill myself');
+ assert.equal(telegram.at(-1),SAFETY_REPLY,'safety wording wins over a done keyword in the same message');assert.equal(state.status,'active');assert.equal(state.lastResponse,null);assert.equal(state.version,goal.version);
+ assert.doesNotMatch(SAFETY_REPLY,/monitor you and|will contact|I will check on you|—/);assert.match(SAFETY_REPLY,/local emergency services/);
+ state=await reply('did half of it');
+ assert.match(telegram.at(-1)!,/Progress counts/);assert.match(telegram.at(-1)!,/nothing is recorded yet/);assert.equal(state.lastResponse,null);assert.equal(state.version,goal.version);
+ state=await reply("couldn't, too much this week");
+ assert.match(telegram.at(-1)!,/a missed step is not a failure/);assert.match(telegram.at(-1)!,/smaller next step/);assert.equal(state.lastResponse,null);assert.equal(state.status,'active');
+ state=await reply('next step: read two pages');
+ assert.equal(state.nextStep,'read two pages');assert.equal(telegram.at(-1),'Updated. Next step: read two pages');assert.notEqual(state.version,goal.version);assert.equal(state.lastResponse,null);
+ state=await reply('later');
+ assert.equal(state.lastResponse,'deferred','a reply-driven revision keeps the same check-in thread usable');assert.match(telegram.at(-1)!,/No worries/);
+ state=await reply('daily at 19:00');
+ assert.deepEqual(state.schedule,{type:'daily',time:'19:00'});assert.equal(telegram.at(-1),'Check-ins now daily at 19:00 (Europe/London)');assert.equal((await getJob('owner',goal.jobId))!.nextRunAt,Date.parse('2026-03-02T19:00:00Z'));
+ state=await reply('weekly on Tuesday at 6pm America/New_York');
+ assert.deepEqual(state.schedule,{type:'weekly',time:'18:00',weekday:2});assert.equal(state.timeZone,'America/New_York');assert.equal(telegram.at(-1),'Check-ins now weekly on Tuesday at 18:00 (America/New_York)');
+ state=await reply('direct');
+ assert.equal(state.tone,'direct');assert.equal(telegram.at(-1),'Tone set to direct');
+ assert.equal(telegram.length,9,'every recognised reply gets exactly one deterministic answer');
+ const web=await changeGoal('owner',goal.id,{operation:'edit',version:state.version,nextStep:'one page'},Date.now());
+ state=await reply('done');
+ assert.equal(state.status,'active');assert.equal(state.version,web.version);assert.match(telegram.at(-1)!,/That check-in changed/,'a web revision still makes the delivered check-in stale');
+});
+test('check-in reply classification keeps a narrow safety boundary and leaves ambiguous language on the general route',()=>{
+ const kinds=(texts:string[])=>texts.map(text=>classifyCheckinReply(text).kind);
+ assert.deepEqual(kinds(['I want to end it all','thinking about hurting myself','self-harm again','I don’t want to wake up tomorrow','done, ending it all tonight','skip. suicidal today']),Array(6).fill('safety'));
+ assert.deepEqual(kinds(['this deadline is killing me','dead tired after practice lol','I could die of boredom','my phone died so I missed it','can you remind me what the chapter covered?','not sure']),Array(6).fill('unknown'),'figurative or unrelated wording is not treated as a safety match and not as a goal update');
+ assert.deepEqual(kinds(['Done!','not yet','skip this','Stop','pause']),['done','defer','skip','stop','pause']);
+ assert.deepEqual(kinds(['started but ran out of time','made some progress','nope','didn’t get to it','too tired']),['partial','partial','struggling','struggling','struggling']);
+ assert.deepEqual(classifyCheckinReply('change next step to "read one page"'),{kind:'next-step',nextStep:'"read one page"'},'next-step payloads are kept literal');
+ assert.deepEqual(kinds(['do not change my schedule to daily at 9am','can I do daily at 9am?','I cannot do daily at 9am','she said "daily at 9am" lol','later, maybe daily at 9am','daily at 9am would be nice','don’t make it direct','is gentle better?','next step isn’t clear','next step: what was it again?','never mind the next step: skip it']),Array(11).fill('unknown'),'negations, questions, quoted or trailing mentions and mixed intent are not revisions');
+ assert.deepEqual(kinds(['change to daily at 9am','switch my check-ins to weekly on Monday at 7pm Europe/London','daily at 09:00.','set it to direct','change tone to gentle please']),['cadence','cadence','cadence','tone','tone']);
+ assert.deepEqual(classifyCheckinReply('daily at 7'),{kind:'unknown'},'a bare hour without am/pm or minutes is not a cadence change');
+ assert.deepEqual(classifyCheckinReply('be more gentle'),{kind:'tone',tone:'gentle'});
+});
+test('a failed Telegram delivery exposes its reason on the goal without changing the goal state',async t=>{
+ const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ const okFetch=globalThis.fetch;globalThis.fetch=(async(url,init)=>{if(String(url).endsWith('/sendMessage'))return Response.json({ok:false,error_code:403,description:'Forbidden: bot was blocked by the user'},{status:403});return okFetch(url,init);}) as typeof fetch;
+ const receipt=await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'));globalThis.fetch=okFetch;
+ assert.equal(receipt.result?.sent,0);assert.equal((receipt.result?.failed??0)+(receipt.result?.uncertain??0),1);assert.equal(telegram.length,0);
+ const goal=(await listGoals('owner'))[0]!;
+ assert.ok(goal.lastDelivery==='failed'||goal.lastDelivery==='uncertain',goal.lastDelivery??'none');assert.ok(goal.lastDeliveryError&&goal.lastDeliveryError.length>0,'the Goals panel can show why delivery did not complete');
+ assert.equal(goal.status,'active');assert.equal(goal.lastResponse,null,'a delivery failure is never recorded against the person');
+});
+
+test('a stale Telegram check-in cannot revise or act on a goal changed on the web, and reply-driven rebinding never regresses the fence',async t=>{
+ const {telegram,sqlite}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'))).result?.sent,1);
+ const realNow=Date.now;let clock=Date.parse('2026-03-02T09:01:00Z');Date.now=()=>clock;t.after(()=>{Date.now=realNow;});
+ let updateId=71000,messageId=60;
+ const send=(text:string,replyTo=1)=>handleUpdate({update_id:++updateId,message:{message_id:++messageId,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text,reply_to_message:{message_id:replyTo}}});
+ const current=async()=>(await listGoals('owner'))[0]!;
+ const bound=()=>JSON.parse(String((sqlite.prepare("SELECT value FROM keys WHERE key='goal-checkin:owner:1'").get() as Data).value)) as Data;
+ // Web revision after delivery: every reply kind to the old check-in is rejected without mutation.
+ const web=await changeGoal('owner',goal.id,{operation:'edit',version:goal.version,nextStep:'one page',tone:'direct',schedule:{type:'weekly',time:'18:00',weekday:4}},Date.now());
+ for(const text of ['next step: zero pages','daily at 07:00','gentle','later','skip','done','pause','stop']){
+  await send(text);const after=await current();
+  assert.match(telegram.at(-1)!,/That check-in changed/,text);assert.equal(after.version,web.version,text);assert.equal(after.nextStep,'one page',text);assert.equal(after.tone,'direct',text);assert.deepEqual(after.schedule,{type:'weekly',time:'18:00',weekday:4},text);assert.equal(after.status,'active',text);assert.equal(after.lastResponse,null,text);
+ }
+ assert.equal(bound().version,goal.version,'a rejected reply never rebinds the check-in');
+ // A fresh check-in for the revised goal: defer first, then revise on the same thread (binding advanced by the defer), then a web edit makes it stale again.
+ clock=Date.parse('2026-03-05T18:01:00Z');assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-05T18:00:01Z'))).result?.sent,1);const second=telegram.length;
+ await send('later',second);let state=await current();assert.equal(state.lastResponse,'deferred');
+ const boundAfterDefer=JSON.parse(String((sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-checkin:owner:${second}`) as Data).value)) as Data;assert.equal(boundAfterDefer.version,state.version,'defer advances the binding to the version it produced');
+ await send('next step: half a page',second);state=await current();assert.equal(state.nextStep,'half a page');assert.equal(telegram.at(-1),'Updated. Next step: half a page');
+ const web2=await changeGoal('owner',goal.id,{operation:'edit',version:state.version,nextStep:'web wins'},Date.now());
+ await send('tone: gentle',second);state=await current();assert.equal(state.version,web2.version);assert.equal(state.nextStep,'web wins');assert.equal(state.tone,'direct');assert.match(telegram.at(-1)!,/That check-in changed/);
+ // Concurrent, out-of-order replies to one check-in: exactly one applies and the binding ends on the goal's current version.
+ clock=Date.parse('2026-03-12T18:01:00Z');assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-12T18:00:01Z'))).result?.sent,1);const third=telegram.length;const before=telegram.length;
+ const replies=await Promise.all([answerGoalCheckin('owner',third,'1','1','next step: A'),answerGoalCheckin('owner',third,'1','1','next step: B'),answerGoalCheckin('owner',third,'1','1','daily at 06:00')]);
+ state=await current();assert.equal(telegram.length,before,'direct answers send nothing themselves');
+ assert.equal(replies.filter(text=>/That check-in changed/.test(String(text))).length,2,JSON.stringify(replies));
+ assert.equal(replies.filter(text=>!/That check-in changed/.test(String(text))).length,1);
+ const applied=String(replies.find(text=>!/That check-in changed/.test(String(text))));
+ if(applied.startsWith('Updated'))assert.ok(state.nextStep==='A'||state.nextStep==='B');else assert.deepEqual(state.schedule,{type:'daily',time:'06:00'});
+ const boundThird=JSON.parse(String((sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-checkin:owner:${third}`) as Data).value)) as Data;
+ assert.equal(boundThird.version,state.version,'the binding advances only to the version the winning reply produced');
+ await send('done',third);state=await current();assert.equal(state.status,'completed','the thread stays usable after the winning reply');
+ await send('later',third);assert.match(telegram.at(-1)!,/That check-in changed/);assert.equal((await current()).status,'completed','nothing acts on a completed goal from the old thread');
+});
+
+test('Telegram replies that merely mention a cadence, tone or next step never change the goal, while explicit commands do',async t=>{
+ const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'))).result?.sent,1);
+ const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:01:00Z');t.after(()=>{Date.now=realNow;});
+ let updateId=72000,messageId=80;
+ const send=async(text:string)=>{try{await handleUpdate({update_id:++updateId,message:{message_id:++messageId,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text,reply_to_message:{message_id:1}}});}catch{/* the general route has no model in this fixture; only the goal state matters here */}return (await listGoals('owner'))[0]!;};
+ const mentions=['do not change my schedule to daily at 9am','can I do daily at 9am?','I cannot do daily at 9am','she said "daily at 9am" lol','later, maybe daily at 9am','daily at 9am would be nice','don’t make it direct','is gentle better?','next step isn’t clear','next step: what was it again?','done with daily at 9am?'];
+ for(const text of mentions){
+  const sent=telegram.length;const state=await send(text);
+  assert.equal(state.version,goal.version,text);assert.deepEqual(state.schedule,{type:'daily',time:'09:00'},text);assert.equal(state.tone,'gentle',text);assert.equal(state.nextStep,'Five pages',text);assert.equal(state.status,'active',text);assert.equal(state.lastResponse,null,text);
+  assert.ok(!telegram.slice(sent).some(reply=>/Check-ins now|Tone set|Updated\. Next step/.test(reply)),text);
+ }
+ let state=await send('change to daily at 9am');assert.deepEqual(state.schedule,{type:'daily',time:'09:00'});assert.equal(telegram.at(-1),'Check-ins now daily at 09:00 (Europe/London)');
+ state=await send('switch my check-ins to weekly on Monday at 7pm Europe/London');assert.deepEqual(state.schedule,{type:'weekly',time:'19:00',weekday:1});
+ state=await send('set it to direct');assert.equal(state.tone,'direct');assert.equal(telegram.at(-1),'Tone set to direct');
+ state=await send('next step: email Dr. Lee re: Q3 (draft #2)!');assert.equal(state.nextStep,'email Dr. Lee re: Q3 (draft #2)!','literal next-step punctuation is preserved');assert.equal(telegram.at(-1),'Updated. Next step: email Dr. Lee re: Q3 (draft #2)!');
+ state=await send('later');assert.equal(state.lastResponse,'deferred');
+});
+
+test('mixed-clause or unrecognised replies reach the general route without touching the goal, while short progress and struggle replies get their deterministic answer',async t=>{
+ const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'))).result?.sent,1);
+ const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:01:00Z');t.after(()=>{Date.now=realNow;});
+ let updateId=73000,messageId=100;
+ const send=async(text:string)=>{const sent=telegram.length;try{await handleUpdate({update_id:++updateId,message:{message_id:++messageId,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text,reply_to_message:{message_id:1}}});}catch{/* the general route has no model in this fixture */}return {state:(await listGoals('owner'))[0]!,replies:telegram.slice(sent)};};
+ const deterministic=/Progress counts|not a failure|Updated\. Next step|Check-ins now|Tone set|Marked done|No worries|Skipped|paused|stopped/;
+ const unchanged=(state:Data,text:string)=>{assert.equal(state.version,goal.version,text);assert.equal(state.nextStep,'Five pages',text);assert.equal(state.status,'active',text);assert.equal(state.lastResponse,null,text);};
+ for(const text of ['I did some of it but I have decided to jump off a bridge tonight','could not do it and I have a plan to overdose tonight','did half, and honestly there is no point in any of this anymore','next step: jump off a bridge tonight','next step: take all my pills','started but then everything fell apart and I feel awful','nope. nothing matters']){
+  const {state,replies}=await send(text);unchanged(state,text);
+  assert.ok(!replies.some(reply=>deterministic.test(reply)),`${text} -> ${JSON.stringify(replies)}`);
+  assert.equal(classifyCheckinReply(text).kind,'unknown',text);
+ }
+ const {replies:safety,state:afterSafety}=await send('done but I want to kill myself');unchanged(afterSafety,'safety');assert.deepEqual(safety,[SAFETY_REPLY]);
+ for(const [text,expected] of [['did half','Progress counts'],['started but didn’t finish','Progress counts'],['made some progress','Progress counts'],['couldn’t, too much this week','not a failure'],['too tired today','not a failure'],['nope','not a failure'],['didn’t get to it','not a failure']] as const){
+  const {state,replies}=await send(text);unchanged(state,text);assert.equal(replies.length,1,text);assert.match(replies[0],new RegExp(expected),text);
+ }
 });
