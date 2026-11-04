@@ -201,8 +201,13 @@ export type CheckinReply=
  |{kind:'unknown'};
 const SAFETY_PATTERN=/\b(?:kill(?:ing)? myself|end(?:ing)? (?:my life|it all)|take my (?:own )?life|(?:want|going|plan(?:ning)?) to die|suicid(?:e|al)|self[- ]?harm(?:ing)?|(?:hurt|harm)(?:ing)? myself|don[’']?t want to (?:be alive|live|wake up)|no reason to live|better off dead)\b/i;
 export const SAFETY_REPLY='If you are in immediate danger or thinking about harming yourself, please contact your local emergency services now, or reach a person you trust nearby. I can\u2019t monitor you or contact anyone for you, and nothing about the goal was changed. Come back to it whenever you want';
-const PARTIAL_PATTERN=/\b(?:did (?:some|a bit|half|part|most)|some of it|most of it|half(?:way)?|started|made (?:some |a bit of |a little )?progress|got (?:some|a bit|a little) done|partly|partially|almost)\b/i;
-const STRUGGLING_PATTERN=/(?:\b(?:couldn[’']?t|could not|didn[’']?t|did not|haven[’']?t|have not|too (?:much|tired|busy|hard)|no time|overwhelmed|stressed|struggl(?:e|ed|ing)|fell behind|not done|nope)\b|^no[.!\s]*$)/i;
+// Short whole-message progress or struggle replies only. Anything longer, mixed-clause or unrecognised is 'unknown' and
+// stays on the general route, which carries the wellbeing guidance; these lists are deliberately narrow, not complete.
+const PARTIAL_PATTERN=/^(?:i\s+)?(?:(?:did|got|managed)\s+(?:some|a bit|a little|half|part|most)(?:\s+of\s+it)?(?:\s+done)?|(?:some|most|half)\s+of\s+it|half(?:way)?(?:\s+there|\s+done)?|started(?:\s+it)?(?:\s+but\s+(?:ran out of time|didn[’']?t finish|couldn[’']?t finish|not finished))?|made\s+(?:some|a bit of|a little)\s+progress|partly(?:\s+done)?|partially(?:\s+done)?|almost(?:\s+done|\s+there)?)[.!\s]*$/i;
+const STRUGGLING_PATTERN=/^(?:(?:i\s+)?(?:couldn[’']?t|could not|didn[’']?t|did not|haven[’']?t|have not)(?:\s+(?:do|get to|manage|finish|start))?(?:\s+it)?(?:\s+(?:yet|today|this week))?|(?:i(?:[’']m| am)\s+)?(?:too\s+(?:tired|busy|stressed|overwhelmed)|overwhelmed|stressed|struggling|behind|fell behind)(?:\s+(?:today|this week|right now|atm))?|no time(?:\s+(?:today|this week))?|not done(?:\s+yet)?|nope|no)(?:[,.]?\s*(?:too\s+(?:much|tired|busy|hard)|no time|sorry|stressed|overwhelmed|busy week|long day)(?:\s+(?:today|this week|right now))?)?[.!\s]*$/i;
+// Fall-through hints for the one free-text field (a next step): a payload mentioning any of these is not stored and goes to
+// the general route instead. This is a bounded hint list for storage, not a detector, and it does not claim completeness.
+const CRISIS_HINT=/\b(?:bridge|overdose|pills|jump(?:ing)?|hang(?:ing)?|cut(?:ting)? myself|die|dying|dead|death|hurt|harm|kill|suicide|suicidal|end it|goodbye|can[’']?t go on|give up on (?:life|everything)|no point|not worth)\b/i;
 export function classifyCheckinReply(text:string):CheckinReply{
  const t=text.trim();
  if(SAFETY_PATTERN.test(t))return {kind:'safety'};
@@ -214,7 +219,7 @@ export function classifyCheckinReply(text:string):CheckinReply{
  // Revisions apply only when the whole reply is an explicit command or a standalone answer. Negations, questions,
  // quoted or trailing mentions and mixed intent never match these anchored forms, so they stay on the general route.
  const step=/^(?:(?:new|change|update|make|set)(?:\s+(?:the|my))?\s+)?next step\s*(?::|\s+is\b|\s+to\b|\s+should be\b)\s*:?\s*(.+)$/i.exec(t);
- if(step){const nextStep=step[1].trim();if(nextStep&&nextStep.length<=500&&!/\?$/.test(nextStep))return {kind:'next-step',nextStep};return {kind:'unknown'};}
+ if(step){const nextStep=step[1].trim();if(nextStep&&nextStep.length<=500&&!/\?$/.test(nextStep)&&!CRISIS_HINT.test(nextStep))return {kind:'next-step',nextStep};return {kind:'unknown'};}
  const cadenceCommand=/^(?:please\s+)?(?:(?:change|switch|move|set|make|update)(?:\s+(?:it|them|my|the))?(?:\s+(?:check-?ins?|schedule|cadence|time|reminders?))?\s+to\s+)?((?:daily(?:\s+at)?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|weekly(?:\s+on)?\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s+(?:in\s+|time\s+zone\s*[:=]?\s*)?[A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)?)\s*(?:please)?\s*[.!]?$/i.exec(t);
  if(cadenceCommand){
   const cadence=explicitCadence(cadenceCommand[1]);

@@ -559,3 +559,23 @@ test('Telegram replies that merely mention a cadence, tone or next step never ch
  state=await send('next step: email Dr. Lee re: Q3 (draft #2)!');assert.equal(state.nextStep,'email Dr. Lee re: Q3 (draft #2)!','literal next-step punctuation is preserved');assert.equal(telegram.at(-1),'Updated. Next step: email Dr. Lee re: Q3 (draft #2)!');
  state=await send('later');assert.equal(state.lastResponse,'deferred');
 });
+
+test('mixed-clause or unrecognised replies reach the general route without touching the goal, while short progress and struggle replies get their deterministic answer',async t=>{
+ const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'))).result?.sent,1);
+ const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:01:00Z');t.after(()=>{Date.now=realNow;});
+ let updateId=73000,messageId=100;
+ const send=async(text:string)=>{const sent=telegram.length;try{await handleUpdate({update_id:++updateId,message:{message_id:++messageId,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text,reply_to_message:{message_id:1}}});}catch{/* the general route has no model in this fixture */}return {state:(await listGoals('owner'))[0]!,replies:telegram.slice(sent)};};
+ const deterministic=/Progress counts|not a failure|Updated\. Next step|Check-ins now|Tone set|Marked done|No worries|Skipped|paused|stopped/;
+ const unchanged=(state:Data,text:string)=>{assert.equal(state.version,goal.version,text);assert.equal(state.nextStep,'Five pages',text);assert.equal(state.status,'active',text);assert.equal(state.lastResponse,null,text);};
+ for(const text of ['I did some of it but I have decided to jump off a bridge tonight','could not do it and I have a plan to overdose tonight','did half, and honestly there is no point in any of this anymore','next step: jump off a bridge tonight','next step: take all my pills','started but then everything fell apart and I feel awful','nope. nothing matters']){
+  const {state,replies}=await send(text);unchanged(state,text);
+  assert.ok(!replies.some(reply=>deterministic.test(reply)),`${text} -> ${JSON.stringify(replies)}`);
+  assert.equal(classifyCheckinReply(text).kind,'unknown',text);
+ }
+ const {replies:safety,state:afterSafety}=await send('done but I want to kill myself');unchanged(afterSafety,'safety');assert.deepEqual(safety,[SAFETY_REPLY]);
+ for(const [text,expected] of [['did half','Progress counts'],['started but didn’t finish','Progress counts'],['made some progress','Progress counts'],['couldn’t, too much this week','not a failure'],['too tired today','not a failure'],['nope','not a failure'],['didn’t get to it','not a failure']] as const){
+  const {state,replies}=await send(text);unchanged(state,text);assert.equal(replies.length,1,text);assert.match(replies[0],new RegExp(expected),text);
+ }
+});
