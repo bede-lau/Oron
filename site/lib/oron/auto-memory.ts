@@ -250,11 +250,15 @@ export function usefulChatAnchor(content:string){
  return !question||/\b(?:i am|i'm|i've|i prefer|i like|i love|i hate|i live|i work|i usually|i always|i never|my (?:name|wife|husband|partner|birthday|address|email|phone|job|team|company))\b/i.test(value);
 }
 const BACKFILL_QUEUE_CAP=8,CHEAP_SKIP_LIMIT=20;
-export async function refreshAutoMemory(owner:string,options:{limit?:number;budgetMs?:number;cheapWhenDisabled?:boolean}={}){
+/** The background tick skips the learning-status counts (whole-kind scans over messages and jobs) while learning is off; it reports that skip, not invented numbers. */
+export async function refreshAutoMemoryForTick(owner:string,options:{limit?:number;budgetMs?:number}={}){
+ const prefs=await settings(owner);
+ if(prefs.memoryLearning?.enabled!==true)return {enqueued:0,processed:0,saved:0,updated:0,conflicts:0,rejected:0,remaining:null,hasMore:false,status:null,skippedReason:'disabled' as const};
+ return refreshAutoMemory(owner,options);
+}
+export async function refreshAutoMemory(owner:string,options:{limit?:number;budgetMs?:number}={}){
  const limit=limitOf(options.limit),start=Date.now();let enqueued=0,processed=0,saved=0,updated=0,rejected=0,conflicts=0;
  const prefs=await settings(owner);
- // The background tick must not pay for the full learning status (whole-kind counts over messages and jobs) while learning is off.
- if(options.cheapWhenDisabled&&prefs.memoryLearning?.enabled!==true)return {enqueued,processed,saved,updated,conflicts,rejected,remaining:0,hasMore:false,status:{enabled:false,updatedAt:prefs.memoryLearning?.updatedAt??null,model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',queue:{queued:0,running:0,done:0,skipped:0,failed:0},backfill:{complete:true,remaining:0},lastRunAt:null,counts:{active:0,conflicts:0},conflicts:[]},skippedReason:'disabled' as const};
  if(prefs.memoryLearning?.enabled===true){
   const generation=Number(prefs.memoryLearning?.generation||0);
   // Backfill only tops up a small backlog, so it can never outgrow consumption.

@@ -55,26 +55,40 @@ test('a record the delivery segment cannot read does not turn the whole schedule
  assert.equal(goalTick.status,200,'the narrow goal tick never read follow-ups');
 });
 
-const OVERLOAD='D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window';
-function overloadWhen(match:(sql:string)=>boolean){
- const base=(environment.DB as {prepare:(sql:string)=>unknown}).prepare;
- (environment.DB as {prepare:unknown}).prepare=(sql:string)=>{if(match(sql))return {bind:()=>({first:async()=>{throw new Error(OVERLOAD);},all:async()=>{throw new Error(OVERLOAD);},run:async()=>{throw new Error(OVERLOAD);}}),first:async()=>{throw new Error(OVERLOAD);},all:async()=>{throw new Error(OVERLOAD);},run:async()=>{throw new Error(OVERLOAD);}};return base(sql);};
+/** Exactly the message observed in the production Site log (no visible D1_ERROR prefix). */
+const OVERLOAD='D1 DB is overloaded. Too many resources consumed within a 10 second window';
+const PROVIDER_OVERLOAD='The model is currently overloaded with other requests. Please retry';
+function throwWhen(match:(sql:string,binds:unknown[])=>boolean,message=OVERLOAD){
+ const base=(environment.DB as {prepare:(sql:string)=>{bind:(...args:unknown[])=>unknown;first:unknown;all:unknown;run:unknown}}).prepare;
+ const boom=async()=>{throw new Error(message);};
+ (environment.DB as {prepare:unknown}).prepare=(sql:string)=>{
+  if(match(sql,[]))return {bind:()=>({first:boom,all:boom,run:boom}),first:boom,all:boom,run:boom};
+  const statement=base(sql);
+  return {...statement,bind:(...args:unknown[])=>match(sql,args)?{first:boom,all:boom,run:boom}:statement.bind(...args)};
+ };
  return ()=>{(environment.DB as {prepare:unknown}).prepare=base;};
 }
-test('a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok',async t=>{
- const {sqlite,telegram,errors}=fixture(t);
+const overloadWhen=(match:(sql:string)=>boolean)=>throwWhen(sql=>match(sql));
+function logStatements(t:{after:(fn:()=>void)=>void}){const seen:string[]=[];const base=(environment.DB as {prepare:(sql:string)=>unknown}).prepare;(environment.DB as {prepare:unknown}).prepare=(sql:string)=>{seen.push(sql);return base(sql);};t.after(()=>{(environment.DB as {prepare:unknown}).prepare=base;});return seen;}
+async function dueGoalFixture(t:Parameters<typeof fixture>[0]){
+ const f=fixture(t);
  await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
- await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ const goal=await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
  const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:00:30Z');t.after(()=>{Date.now=realNow;});
- const seen:string[]=[];const baseline=(environment.DB as {prepare:(sql:string)=>unknown}).prepare;(environment.DB as {prepare:unknown}).prepare=(sql:string)=>{seen.push(sql);return baseline(sql);};
+ return {...f,goal};
+}
+test('a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok',async t=>{
+ const {sqlite,telegram,errors}=await dueGoalFixture(t);
+ const seen=logStatements(t);
  const restore=overloadWhen(sql=>/kind='watch'/.test(sql));t.after(restore);
  const degraded=await signedTick();
  assert.equal(degraded.status,200);assert.equal(degraded.body.ok,true);
- assert.deepEqual(degraded.body.degraded,{segment:'delivery',category:'database_overload',retryAfterMs:120000},JSON.stringify(degraded.body));
+ assert.deepEqual(degraded.body.degraded,{segment:'delivery',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(degraded.body));
  assert.equal(telegram.length,0,'after an overload the jobs segment is not run inside the same window');
  assert.ok(!seen.some(sql=>/memory-learning-job|inbox|workflow-run|kind='event'/.test(sql)),'later segments issue no statements after an overload');
  const receipt=JSON.parse(String((sqlite.prepare("SELECT value FROM keys WHERE key='last-service-tick-error:owner'").get() as {value:string}).value)) as Record<string,unknown>;
- assert.equal(receipt.segment,'delivery');assert.equal(receipt.category,'database_overload');assert.equal(receipt.name,'Error');
+ assert.equal(receipt.segment,'delivery');assert.equal(receipt.category,'database_overload');assert.equal(receipt.name,'Error');assert.equal(receipt.skippedRemaining,true);
+ assert.ok(!JSON.stringify(receipt).includes('10 second'),'the receipt never carries the database message');
  assert.ok(errors.some(args=>args[0]==='Oron service tick segment failed'&&args[1]==='delivery'&&args[3]==='database_overload'));
  restore();
  Date.now=()=>Date.parse('2026-03-02T09:03:00Z');
@@ -83,19 +97,47 @@ test('a database overload inside the tick is reported as degraded with a retry w
  assert.equal(telegram.length,1,'the due check-in goes out on the next clean tick');
  assert.equal(sqlite.prepare("SELECT value FROM keys WHERE key='last-service-tick-error:owner'").get(),undefined,'the receipt clears on a clean tick');
 });
-test('a database overload before the tick lock becomes 503 with Retry-After, not a bare 500',async t=>{
+test('overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker',async t=>{
+ const {telegram}=await dueGoalFixture(t);
+ const restoreTelegram=throwWhen((sql,binds)=>/SELECT value FROM keys WHERE key=\?/.test(sql)&&binds[0]==='telegram-offset:owner');
+ const first=await signedTick();restoreTelegram();
+ assert.equal(first.status,200);assert.deepEqual(first.body.degraded,{segment:'telegram',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(first.body));
+ assert.equal(telegram.length,0,'jobs were skipped after the Telegram overload');
+ Date.now=()=>Date.parse('2026-03-02T09:02:00Z');
+ const restoreSources=throwWhen((sql,binds)=>/FROM records WHERE owner=\? AND kind=\?/.test(sql)&&binds[1]==='source');
+ const second=await signedTick();restoreSources();
+ assert.equal(second.status,200);assert.deepEqual(second.body.degraded,{segment:'sources',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(second.body));
+ assert.equal(telegram.length,0,'jobs were skipped after the sources overload');
+ Date.now=()=>Date.parse('2026-03-02T09:04:00Z');
+ const clean=await signedTick();assert.equal(clean.status,200);assert.equal('degraded' in clean.body,false);assert.equal(telegram.length,1);
+});
+test('a provider error that merely says overloaded is not a database overload: no retry window, no breaker, jobs still run',async t=>{
+ const {telegram}=await dueGoalFixture(t);
+ const {isOverloadError}=await import('../lib/oron/service');
+ assert.equal(isOverloadError(new Error(OVERLOAD)),true);assert.equal(isOverloadError(new Error('D1_ERROR: '+OVERLOAD)),true);
+ assert.equal(isOverloadError(new Error(PROVIDER_OVERLOAD)),false);assert.equal(isOverloadError(new Error('Telegram: server overloaded')),false);
+ const restore=throwWhen(sql=>/kind='watch'/.test(sql),PROVIDER_OVERLOAD);t.after(restore);
+ const response=await signedTick();
+ assert.equal(response.status,200);assert.deepEqual(response.body.degraded,{segment:'delivery',category:'unknown'},JSON.stringify(response.body));
+ assert.equal(telegram.length,1,'other segments still ran');
+});
+test('a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only',async t=>{
  fixture(t);
  const restore=overloadWhen(sql=>/^INSERT OR IGNORE INTO keys/.test(sql));t.after(restore);
  const response=await ROUTE_POST(new Request('http://localhost/api/scheduler/tick',{method:'POST',headers:service.tickHeaders(SECRET) as Record<string,string>,body:'{}'}));
  assert.equal(response.status,503);assert.equal(response.headers.get('Retry-After'),'120');
- const body=await response.json() as Record<string,unknown>;assert.equal(body.category,'database_overload');assert.equal(body.retryAfterMs,120000);assert.doesNotMatch(String(body.error),/D1_ERROR|window/);
+ const body=await response.json() as Record<string,unknown>;assert.equal(body.category,'database_overload');assert.equal(body.retryAfterMs,120000);assert.doesNotMatch(String(body.error),/D1|window/);
 });
-
-test('an overload while claiming a job run leaves the job unsent and unsent-looking, and nonce replay protection survives pruning and a failed prune',async t=>{
- const {sqlite,telegram}=fixture(t);
- await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
- const goal=await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
- const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:00:30Z');t.after(()=>{Date.now=realNow;});
+test('while memory learning is off the tick reports the skip itself, with no status counts and no learning-status scans',async t=>{
+ fixture(t);
+ const seen=logStatements(t);
+ const {refreshAutoMemoryForTick}=await import('../lib/oron/auto-memory');
+ const result=await refreshAutoMemoryForTick('owner',{limit:4,budgetMs:1000});
+ assert.equal(result.status,null);assert.equal(result.skippedReason,'disabled');assert.equal(result.remaining,null);
+ assert.ok(!seen.some(sql=>/memory-learning-job|kind='memory'|kind='message'/.test(sql)),'no whole-kind learning scans while disabled');
+});
+test('an overload while claiming a job run leaves the job unsent, and nonce pruning is leased: replay still refused, a crashed pass retries after its lease',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
  const restore=overloadWhen(sql=>/'job-run'/.test(sql));t.after(restore);
  const degraded=await signedTick();
  assert.equal(degraded.status,200);assert.equal((degraded.body.degraded as {segment:string}).segment,'jobs');assert.equal((degraded.body.degraded as {category:string}).category,'database_overload');
@@ -104,18 +146,28 @@ test('an overload while claiming a job run leaves the job unsent and unsent-look
  const job=JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
  assert.notEqual(job.lastRunStatus,'sent');assert.equal(job.nextRunAt,Date.parse('2026-03-02T09:00:00Z'),'the due occurrence is still owed');
  restore();
- // Replay protection: the nonce of a tick stays claimed, pruning only removes nonces past the TTL, and a failed prune releases its claim.
  const headers=service.tickHeaders(SECRET) as Record<string,string>;
  const first=await ROUTE_POST(new Request('http://localhost/api/scheduler/tick',{method:'POST',headers,body:'{}'}));assert.equal(first.status,200);assert.equal(telegram.length,1,'the owed check-in goes out on the next clean tick');
- sqlite.prepare("UPDATE keys SET updated_at=0 WHERE key='scheduler:nonce:pruned'").run();sqlite.prepare("UPDATE keys SET value='0' WHERE key='scheduler:nonce:pruned'").run();
+ // Force the 15 minute cadence to be due, seed an expired nonce and a live one, then prune.
+ sqlite.prepare("UPDATE keys SET value='0' WHERE key='scheduler:nonce:pruned'").run();
  sqlite.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('scheduler:nonce:deadbeefdeadbeef','1',?)").run(Date.now()-20*60_000);
  const second=await signedTick();assert.equal(second.status,200);
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key='scheduler:nonce:deadbeefdeadbeef'").get()!.n,0,'an expired nonce is pruned');
- assert.ok(sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:nonce:pruned'").get(),'the prune marker is never deleted');
+ assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:nonce:pruned'").get() as {value:string}).value,String(Date.now()),'completion is stamped after the delete');
+ assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:nonce:prune-lease'").get() as {value:string}).value,'0','the lease is released');
  const replay=await ROUTE_POST(new Request('http://localhost/api/scheduler/tick',{method:'POST',headers,body:'{}'}));assert.equal(replay.status,401,'the earlier nonce is still refused after pruning');
+ // A pass that dies after taking the lease: completion is not stamped, the lease blocks only until it lapses (60 s), then the next tick prunes.
  sqlite.prepare("UPDATE keys SET value='0' WHERE key='scheduler:nonce:pruned'").run();
- const failPrune=overloadWhen(sql=>/^DELETE FROM keys WHERE key COLLATE BINARY/.test(sql));
- const third=await signedTick();failPrune();
+ const crash=overloadWhen(sql=>/^DELETE FROM keys WHERE key COLLATE BINARY/.test(sql));
+ const third=await signedTick();crash();
  assert.equal(third.status,200,'a failed prune never fails the tick');
- assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:nonce:pruned'").get() as {value:string}).value,'0','a failed prune releases its claim so the next tick retries');
+ assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:nonce:pruned'").get() as {value:string}).value,'0','no completion stamp without the delete');
+ assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:nonce:prune-lease'").get() as {value:string}).value,String(Date.now()),'the lease stays held');
+ sqlite.prepare("INSERT INTO keys (key,value,updated_at) VALUES ('scheduler:nonce:cafecafecafecafe','1',?)").run(Date.now()-20*60_000);
+ Date.now=()=>Date.parse('2026-03-02T09:01:00Z');
+ const blocked=await signedTick();assert.equal(blocked.status,200);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key='scheduler:nonce:cafecafecafecafe'").get()!.n,1,'within the lease the crashed pass is not repeated');
+ Date.now=()=>Date.parse('2026-03-02T09:01:35Z');
+ const retried=await signedTick();assert.equal(retried.status,200);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key='scheduler:nonce:cafecafecafecafe'").get()!.n,0,'once the lease lapses the next tick prunes');
 });

@@ -14,7 +14,7 @@ export async function serviceOwner(){
  return owner;
 }
 /** D1's throttle: "DB is overloaded. Too many resources consumed within a 10 second window". Nothing else is retried on this signal. */
-export function isOverloadError(error:unknown){const text=error instanceof Error?error.message:typeof error==='string'?error:'';return /overloaded|too many resources consumed/i.test(text);}
+export function isOverloadError(error:unknown){const text=error instanceof Error?error.message:typeof error==='string'?error:'';return /(?:^|\b)(?:D1_ERROR|D1_EXEC_ERROR|SQLITE_[A-Z_]+|D1 DB)\b/i.test(text)&&/overloaded|too many resources consumed/i.test(text);}
 /** How long the scheduler service should wait after an overloaded tick before waking the Site again. */
 export const OVERLOAD_RETRY_MS=120_000;
 /** Error receipts name only the failing segment, the error class and an allowlisted category: never messages, rows or identifiers. */
@@ -30,7 +30,9 @@ export async function serviceTick(owner:string){
  // whole tick with a 500, which would make the scheduler service back off and delay unrelated due work.
  // After a database overload the rest of this tick is skipped: more statements inside the same 10 second window only deepen the throttle.
  const overloaded=()=>failure.first?.category==='database_overload';
- const segment=async<T,F>(name:string,work:()=>Promise<T>,fallback:F):Promise<T|F>=>{if(overloaded())return fallback;try{return await work();}catch(error){const receipt=tickErrorReceipt(name,error,Date.now());failure.first??=receipt;if(receipt.category==='database_overload'&&failure.first.category!=='database_overload')failure.first=receipt;console.error('Oron service tick segment failed',name,receipt.name,receipt.category);return fallback;}};
+ let skippedAfterOverload=false;
+ const noteFailure=(name:string,error:unknown)=>{const receipt=tickErrorReceipt(name,error,Date.now());failure.first??=receipt;if(receipt.category==='database_overload'&&failure.first.category!=='database_overload')failure.first=receipt;console.error('Oron service tick segment failed',name,receipt.name,receipt.category);return receipt;};
+ const segment=async<T,F>(name:string,work:()=>Promise<T>,fallback:F):Promise<T|F>=>{if(overloaded()){skippedAfterOverload=true;return fallback;}try{return await work();}catch(error){noteFailure(name,error);return fallback;}};
  const prefs=await segment('settings',()=>settings(owner),{} as Awaited<ReturnType<typeof settings>>);
  if(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN){try{
   const webhook=await webhookStatus(owner);
@@ -39,8 +41,8 @@ export async function serviceTick(owner:string){
    result.telegramQueue=await drainTelegram();
   }else if(webhook.registered){result.telegram={...webhook,transport:'webhook',error:'Telegram webhook needs attention in Settings.'};}
   else result.telegram=await pollBot(owner);
- }catch(error){result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}}
- await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch{result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);
+ }catch(error){if(isOverloadError(error))noteFailure('telegram',error);result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}}
+ await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);
  result.delivery=await segment('delivery',()=>tickScheduled(owner),{error:'Scheduled delivery needs attention.'});
  result.jobs=await segment('jobs',async()=>(await import('./jobs')).tickJobs(owner),{error:'Scheduled jobs need attention.'});
  result.events=await segment('events',async()=>(await import('./event-consumer')).consumeEvents(owner),{error:'Background events need attention.'});
@@ -48,14 +50,14 @@ export async function serviceTick(owner:string){
  result.skillTracesPurged=await segment('skill-purge',async()=>(await import('./skill-improvement')).purgeExpiredTraces(owner),null);
  result.personalInbox=await segment('inbox',async()=>{const pending=await (await import('./inbox')).ownerInbox().drain(owner);await (await import('./inbox-telegram')).deliverTelegramInbox(owner);return pending;},{error:'Personal reply drafts need attention in Settings.'});
  result.workflows=await segment('workflows',async()=>(await import('./workflow-chat')).tickWorkflows(owner),{error:'Workflow progress needs attention.'});
- result.memoryLearning=await segment('memory-learning',async()=>(await import('./auto-memory')).refreshAutoMemory(owner,{limit:4,budgetMs:15000,cheapWhenDisabled:true}),{error:'Memory learning needs attention.'});
+ result.memoryLearning=await segment('memory-learning',async()=>(await import('./auto-memory')).refreshAutoMemoryForTick(owner,{limit:4,budgetMs:15000}),{error:'Memory learning needs attention.'});
  await segment('receipt',()=>keySet('last-service-tick:'+owner,new Date().toISOString()),undefined);
  result.brief=await segment('brief',()=>getBriefStatus(owner),{error:'Brief status needs attention.'});
  await (async()=>{try{
-  if(failure.first)await keySet('last-service-tick-error:'+owner,JSON.stringify({...failure.first,startedAt}));
+  if(failure.first)await keySet('last-service-tick-error:'+owner,JSON.stringify({...failure.first,startedAt,skippedRemaining:skippedAfterOverload}));
   else await db().prepare('DELETE FROM keys WHERE key=?').bind('last-service-tick-error:'+owner).run();
  }catch(error){console.error('Oron service tick segment failed','error-receipt',error instanceof Error?error.name:'unknown');}})();
- if(failure.first)result.degraded={segment:failure.first.segment,category:failure.first.category,...(failure.first.category==='database_overload'?{retryAfterMs:OVERLOAD_RETRY_MS}:{})};
+ if(failure.first)result.degraded={segment:failure.first.segment,category:failure.first.category,...(failure.first.category==='database_overload'?{retryAfterMs:OVERLOAD_RETRY_MS,skippedRemaining:skippedAfterOverload}:{})};
  return result;
 }
 export async function serviceTickErrorReceipt(owner:string){

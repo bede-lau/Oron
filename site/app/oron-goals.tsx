@@ -8,7 +8,7 @@ import {useConfirm} from "./oron-ui";
 
 type Goal={id:string;version:string;title:string;nextStep:string;tone:"gentle"|"direct";status:"active"|"paused"|"completed";timeZone:string;schedule:{type:"daily"|"weekly";time:string;weekday?:number};lastResponse:string|null;nextCheckAt:number|null;jobStatus:string;lastDelivery:string|null};
 type GoalReceipt={startedAt:number;completedAt:number|null;result:{due?:number;sent?:number;failed?:number;uncertain?:number;skipped?:number;deferred?:number}|null;error:string|null}|null;
-type ServiceTickError={at:number;segment:string;name:string;category:string}|null;
+type ServiceTickError={at:number;segment:string;name:string;category:string;skippedRemaining?:boolean}|null;
 const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 
 export function Goals({active,timeZone,onError,deliveryReady,triggerReady}:{active:boolean;timeZone:string;onError:(message:string)=>void;deliveryReady:boolean;triggerReady:boolean}){
@@ -57,7 +57,7 @@ export function Goals({active,timeZone,onError,deliveryReady,triggerReady}:{acti
    <div className="goal-actions"><Button type="submit" disabled={busy}>{editing?"Save changes":"Save goal and enable check-ins"}</Button>{editing&&<Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel editing</Button>}</div>
   </form>
   <p role="status" aria-live="polite">{notice}</p>
-  {tickError&&<p role="status">Last full service tick had a failing segment: {tickError.segment} ({tickError.name}, {tickError.category}) at {new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone}).format(tickError.at)}. Other segments still ran.</p>}
+  {tickError&&<p role="status">Last full service tick had a failing segment: {tickError.segment} ({tickError.name}, {tickError.category}) at {new Date(tickError.at).toLocaleString(undefined,{timeZone})}. {tickError.skippedRemaining?'The remaining segments were skipped until the database recovers.':'Other segments still ran.'}</p>}
   {receipt&&<p role="status">Last scheduled check-in run: {receipt.completedAt?new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone}).format(receipt.completedAt):"in progress"}{receipt.error?` · ${receipt.error}`:receipt.result?` · ${receipt.result.sent??0} sent, ${receipt.result.deferred??0} deferred, ${receipt.result.skipped??0} skipped, ${receipt.result.failed??0} failed, ${receipt.result.uncertain??0} uncertain`:""}</p>}
   {loading?<p>Loading goals…</p>:goals.length===0?<p>No goals yet. Start whenever you’re ready.</p>:<ul className="goal-list">{goals.map(goal=><li key={goal.id}>
    <h3>{goal.title}</h3><p>Next step: {goal.nextStep}</p><p>{goal.status} · {goal.schedule.type}{goal.schedule.type==="weekly"?` on ${days[goal.schedule.weekday??0]}`:""} at {goal.schedule.time} ({goal.timeZone})</p>

@@ -571,7 +571,8 @@ async function handle(request:Request){
  }catch(error){
   if(error instanceof HttpError||error instanceof FormError||error instanceof BrowserFormError||error instanceof ActionError||error instanceof ActionProviderError||error instanceof MemoryProposalConflict)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
   if(error instanceof TypeError||error instanceof RangeError)return json({error:error.message},400);
-  if((await import('@/lib/oron/service')).isOverloadError(error)){const {OVERLOAD_RETRY_MS}=await import('@/lib/oron/service');console.error('Oron request failed','Error','database_overload');const response=json({error:'The database is busy. Try again shortly.',category:'database_overload',retryAfterMs:OVERLOAD_RETRY_MS},503);response.headers.set('Retry-After',String(Math.ceil(OVERLOAD_RETRY_MS/1000)));return response;}
+  // Only the scheduler tick maps a D1 overload to 503 + Retry-After: its caller honours the window. Other routes keep their normal failure shape.
+  if(new URL(request.url).pathname==='/api/scheduler/tick'&&(await import('@/lib/oron/service')).isOverloadError(error)){const {OVERLOAD_RETRY_MS}=await import('@/lib/oron/service');console.error('Oron request failed','Error','database_overload');const response=json({error:'The database is busy. Try again shortly.',category:'database_overload',retryAfterMs:OVERLOAD_RETRY_MS},503);response.headers.set('Retry-After',String(Math.ceil(OVERLOAD_RETRY_MS/1000)));return response;}
   // Emit only allowlisted failure categories, never provider payloads, SQL
   // bindings, credentials or arbitrary exception text from private requests.
   const failure=error instanceof Error?error.message:'';
