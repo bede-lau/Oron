@@ -9,12 +9,20 @@ export type AccountabilitySetupDraft={
  timeZone:string|null;
  tone:'gentle'|'direct'|null;
  waitingFor:'goal'|'nextStep'|'cadence'|'timeZone'|'tone'|'confirmation';
+ oneOffDueDateMentioned?:boolean;
 };
 
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-const blank=():AccountabilitySetupDraft=>({proposalId:crypto.randomUUID(),expiresAt:Date.now()+30*60_000,goal:null,nextStep:null,cadence:null,timeZone:null,tone:null,waitingFor:'goal'});
+const blank=():AccountabilitySetupDraft=>({proposalId:crypto.randomUUID(),expiresAt:Date.now()+30*60_000,goal:null,nextStep:null,cadence:null,timeZone:null,tone:null,waitingFor:'goal',oneOffDueDateMentioned:false});
 const nextMissing=(draft:AccountabilitySetupDraft):AccountabilitySetupDraft['waitingFor']=>!draft.goal?'goal':!draft.nextStep?'nextStep':!draft.cadence?'cadence':!draft.timeZone?'timeZone':!draft.tone?'tone':'confirmation';
 const clean=(value:string,max:number)=>{const normalized=value.trim().replace(/\s+/g,' ');return normalized&&normalized.length<=max?normalized:null;};
+const mentionsOneOffDueDate=(text:string)=>{
+ const explicit=/\b(?:by|due(?:\s+on)?|deadline(?:\s+is|\s*:)?)\s+(?:the\s+)?(?:end\s+of\s+(?:today|this\s+week|the\s+week|this\s+month|the\s+month)|(?:this|next)\s+(?:week|weekend|month|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|\d{1,2}(?:st|nd|rd|th)?(?:\s+[A-Za-z]+)?|[A-Za-z]+\s+\d{1,2}(?:st|nd|rd|th)?)/i.test(text);
+ const actionDeadline=/\b(?:finish|complete|submit|send|write|read|practice|study|draft|turn\s+in)\b[\s\S]{0,160}(?<!and )\b(?:today|tomorrow|tonight)\s*[.!?]?$/.test(text);
+ return explicit||actionDeadline;
+};
+const dueDateNotice=(draft:AccountabilitySetupDraft)=>draft.oneOffDueDateMentioned?'\n\nThis setup schedules recurring check-ins only. It does not schedule a one-off deadline or reminder for the date you mentioned.':'';
+const includeDueDateMention=(draft:AccountabilitySetupDraft,text:string)=>{if(mentionsOneOffDueDate(text))draft.oneOffDueDateMentioned=true;return draft;};
 const question=(field:AccountabilitySetupDraft['waitingFor'])=>({
  goal:'What exact study goal or unfinished commitment should I track? I’ll save only the wording you provide.',
  nextStep:'What is one small next step for that goal?',
@@ -29,11 +37,12 @@ export function isAccountabilitySetupIntent(text:string){
  if(/^(?:summari[sz]e|quote|repeat|translate|explain|what does)\b/i.test(value)||/^['"“‘][\s\S]*['"”’]$/.test(value))return false;
  const direct=/^(?:(?:please|could you|can you|i want to|i'd like to|i would like to)\s+)?(?:set up|create|start|track|keep me accountable|help me stay on track|help me finish|help me study)\b/i.test(value);
  const wantsGoal=/^(?:i want|i'd like|i would like|i need)\s+(?:to\s+set\s+up\s+)?(?:a|an)\b[\s\S]{0,100}\b(?:study|assignment|coursework|exam|dissertation|commitment|unfinished)\s+goal\b/i.test(value);
- return (direct||wantsGoal)
+ const commitmentIntent=/^(?:(?:please|could you|can you)\s+)?(?:i have|i want|i need|help me|set up|create|track|keep me accountable|stay accountable)\b[\s\S]{0,180}\b(?:unfinished|uncompleted)?\s*commitment\b/i.test(value);
+ return (direct||wantsGoal||commitmentIntent)
   && /\b(?:study|studying|assignment|coursework|exam|dissertation|commitment|goal|unfinished|finish)\b/i.test(value);
 }
 
-function explicitCadence(text:string):AccountabilitySetupDraft['cadence']{
+export function explicitCadence(text:string):AccountabilitySetupDraft['cadence']{
  const timeText='(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?';
  const daily=new RegExp(`\\bdaily(?:\\s+at)?\\s+${timeText}\\b`,'i').exec(text);
  const weekly=new RegExp(`\\bweekly(?:\\s+on)?\\s+(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\\s+at\\s+${timeText}\\b`,'i').exec(text);
@@ -50,6 +59,8 @@ function explicitGoal(text:string){
  if(exactCall)return clean(exactCall[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),120);
  const labelled=/\bgoal(?: title)?\b[^:\n]{0,120}:\s*(.+?)(?=\s+(?:the\s+)?next step\b|\n|$)/i.exec(text);
  if(labelled)return clean(labelled[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),120);
+ const commitment=/\b(?:(?:unfinished|uncompleted)\s+)?commitment\s*(?::\s*|is\s+|to\s+)(.+?)(?=\s+(?:(?:the\s+)?next step\b|daily\b|weekly\b|at\s+\d)\b|\n|$)/i.exec(text);
+ if(commitment)return clean(commitment[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),120);
  const match=/\b(?:help me study|track my study goal(?: of)?|keep me accountable for|help me finish)\s+(.+?)(?=\s+(?:daily|weekly|tomorrow|by\s+|at\s+)\b|[.!?]|$)/i.exec(text);
  return match?clean(match[1],120):null;
 }
@@ -57,7 +68,7 @@ function explicitNextStep(text:string){
  const match=/\b(?:the\s+)?next step\s*(?::|is\b|should be\b)\s*(.+?)(?=\s+(?:the\s+)?(?:check-ins?|schedule|time zone|tone)\b|\n|$)/i.exec(text);
  return match?clean(match[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),500):null;
 }
-function explicitTimeZone(text:string){
+export function explicitTimeZone(text:string){
  const schedule=/\b(?:daily(?:\s+at)?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|weekly(?:\s+on)?\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b([\s\S]*)/i.exec(text);
  const candidate=/^\s*(?:in\s+|time\s+zone\s*[:=]?\s*)?([A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)(?=$|[\s.,;!?])/i.exec(schedule?.[1]??'')?.[1];
  if(!candidate)return null;
@@ -67,7 +78,7 @@ function reviewSummary(draft:AccountabilitySetupDraft,telegramReady:boolean){
  const cadence=draft.cadence!;
  const schedule=`${cadence.type==='daily'?'Daily':`Weekly on ${weekdays[cadence.weekday!]}`} at ${cadence.time}`;
  const delivery=telegramReady?'Telegram paired chat':'Telegram paired chat (not connected yet; delivery requires setup in Settings)';
- return `Please review this goal setup:\n\nGoal: ${draft.goal}\nNext step: ${draft.nextStep}\nCheck-ins: ${schedule}\nTime zone: ${draft.timeZone}\nTone: ${draft.tone}\nDelivery: ${delivery}\n\nNothing has been saved or scheduled yet. Reply “confirm goal” to create it, or “cancel goal” to discard it.`;
+ return `Please review this goal setup:\n\nGoal: ${draft.goal}\nNext step: ${draft.nextStep}\nCheck-ins: ${schedule}\nTime zone: ${draft.timeZone}\nTone: ${draft.tone}\nDelivery: ${delivery}\n\nNothing has been saved or scheduled yet. Reply “confirm goal” to create it, or “cancel goal” to discard it.${dueDateNotice(draft)}`;
 }
 function correctReviewedDraft(message:string,draft:AccountabilitySetupDraft){
  const next={...draft};let changed=false;
@@ -93,20 +104,22 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
  if(!existing){
   if(!isAccountabilitySetupIntent(message))return null;
   const draft=blank();
+  draft.oneOffDueDateMentioned=mentionsOneOffDueDate(message);
   draft.goal=explicitGoal(message);draft.nextStep=explicitNextStep(message);draft.cadence=explicitCadence(message);
   if(draft.cadence){const timeZone=explicitTimeZone(message);if(timeZone)draft.timeZone=timeZone;}
   if(!draft.timeZone&&defaults.timeZone){try{new Intl.DateTimeFormat('en',{timeZone:defaults.timeZone}).format();draft.timeZone=defaults.timeZone;}catch{/* invalid profile value is never used */}}
   draft.tone=defaults.tone??null;
   draft.waitingFor=nextMissing(draft);
-  return {kind:'reply' as const,summary:question(draft.waitingFor),draft};
+  return {kind:'reply' as const,summary:`${question(draft.waitingFor)}${dueDateNotice(draft)}`,draft};
  }
  if(existing.waitingFor==='confirmation'){
   if(/^confirm goal[.!]?$/i.test(message))return {kind:'confirm' as const,draft:existing};
-  const corrected=correctReviewedDraft(message,existing);
-  if(corrected)return {kind:'reply' as const,summary:reviewSummary(corrected,defaults.telegramReady===true),draft:corrected};
-  return {kind:'reply' as const,summary:'Nothing has been saved yet. To edit the review, state the exact goal title or next step you want, or change the check-in schedule. Reply “confirm goal” to create it, or “cancel goal” to discard it.',draft:existing};
+  const current=includeDueDateMention({...existing},message);
+  const corrected=correctReviewedDraft(message,current);
+  if(corrected)return {kind:'reply' as const,summary:reviewSummary(includeDueDateMention(corrected,message),defaults.telegramReady===true),draft:corrected};
+  return {kind:'reply' as const,summary:`Nothing has been saved yet. To edit the review, state the exact goal title or next step you want, or change the check-in schedule. Reply “confirm goal” to create it, or “cancel goal” to discard it.${dueDateNotice(current)}`,draft:current};
  }
- const draft={...existing};
+ const draft=includeDueDateMention({...existing},message);
  if(draft.waitingFor==='goal'){
   const value=clean(message,120);if(!value)return {kind:'reply' as const,summary:message.length>120?'Please give the exact goal wording in 120 characters or fewer.':question('goal'),draft};
   draft.goal=value;draft.waitingFor='nextStep';
@@ -130,7 +143,7 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
   return {kind:'reply' as const,summary:'Nothing has been saved yet. Reply “confirm goal” to create this goal and enable its check-ins, or “cancel goal” to discard it.',draft};
  }
  draft.waitingFor=nextMissing(draft);
- if(draft.waitingFor!=='confirmation')return {kind:'reply' as const,summary:question(draft.waitingFor),draft};
+ if(draft.waitingFor!=='confirmation')return {kind:'reply' as const,summary:`${question(draft.waitingFor)}${dueDateNotice(draft)}`,draft};
  return {kind:'reply' as const,summary:reviewSummary(draft,defaults.telegramReady===true),draft};
 }
 

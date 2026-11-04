@@ -17,7 +17,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  return {sqlite,insert};
 }const {POST:ROUTE_POST}=await import('../app/api/[...path]/route.ts');
 const {verifySchedulerRequest,signSchedulerRequest,withTickLock,SCHEDULER_LIMITS}=await import('../lib/oron/scheduler-ingress.ts');
-const service=await import('../../scheduler-service/index.mjs');
+const service=await import('./fixtures/scheduler-service/index.mjs');
 const SECRET='s'.repeat(40);
 
 async function tick(headers:Record<string,string>){

@@ -78,6 +78,7 @@ async function handle(request:Request){
   }
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
+   if(path[1]==='codegraph')return json(await (await import('@/lib/oron/codegraph')).codegraphService(owner,request,path[2]));
    if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));
    if(path[1]==='tick')return json(await serviceTick(owner));
    if(path[1]==='goals')return json(await serviceGoalTick(owner));
