@@ -37,14 +37,15 @@ function provider(overrides: Partial<EmailInvitationProviderOverrides> = {}) {
     },
     getGoogleToken: async (ownerId: string) => { assert.equal(ownerId, request.ownerId); return 'access-token'; },
     listSources: async (ownerId: string) => { assert.equal(ownerId, request.ownerId); return []; },
-    createGoogleReader: (_token: string) => ({
-      listGmailWithCalendarParts: async (query: string) => {
-        assert.match(query, /after:|newer_than:/);
-      return [{ id: 'gmail:message-1', title: 'Hack for Impact: Sheffield acceptance', url: 'https://mail.google.com/mail/u/0/#inbox/message-1', content: body, updatedAt: '2026-10-01T00:00:00.000Z', metadata: {
-          messageId: 'message-1', partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: [ics, ics], attachmentsRead: 2,
-        } }];
-      },
-    }),
+    createGoogleReader: (_token: string) => {
+      const document = { id: 'gmail:message-1', title: 'Hack for Impact: Sheffield acceptance', url: 'https://mail.google.com/mail/u/0/#inbox/message-1', content: body, updatedAt: '2026-10-01T00:00:00.000Z', metadata: {
+        messageId: 'message-1', threadId: 'thread-1', partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: [ics, ics], attachmentsRead: 2,
+      } };
+      return {
+        listGmailWithCalendarParts: async (query: string) => { assert.match(query, /after:|newer_than:/); return [document]; },
+        getGmailThreadWithCalendarParts: async (threadId: string) => { assert.equal(threadId, 'thread-1'); return [document]; },
+      };
+    },
     createOpenAIClients: (apiKey: string) => {
       assert.equal(apiKey, 'test-key');
       return {
@@ -141,6 +142,7 @@ function actualMimeProvider(attachmentIds: string[], unreadableId?: string, cale
     fetcher: async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith('/gmail/v1/users/me/messages')) return Response.json({ messages: [{ id: 'message-1' }] });
+      if (url.pathname.endsWith('/gmail/v1/users/me/threads/thread-1')) return Response.json({ id: 'thread-1', messages: [{ id: 'message-1', threadId: 'thread-1' }] });
       if (url.pathname.endsWith('/gmail/v1/users/me/messages/message-1')) return Response.json({ id: 'message-1', threadId: 'thread-1', internalDate: String(Date.parse('2026-10-01T12:00:00Z')), snippet: '', payload: gmailMimePayload(attachmentIds) });
       const attachmentMatch = /\/messages\/message-1\/attachments\/([^/]+)$/.exec(url.pathname);
       if (attachmentMatch) {
@@ -263,11 +265,23 @@ test('actual Gmail MIME reader rejects malformed and truncated ICS before bookin
 
 test('production binder does not turn an incomplete empty Gmail search into a not-found result', async () => {
   const incomplete = Object.assign(new Error('incomplete'), { name: 'GoogleIncompleteSearchError' });
-  const h = provider({ createGoogleReader: () => ({ listGmailWithCalendarParts: async () => { throw incomplete; } }) });
+  const h = provider({ createGoogleReader: () => ({ listGmailWithCalendarParts: async () => { throw incomplete; }, getGmailThreadWithCalendarParts: async () => { throw new Error('unused'); } }) });
   const result = await h.run(request);
   assert.equal(result.status, 'failed');
   if (result.status === 'failed') assert.match(result.message, /incomplete search/i);
   assert.equal(h.getDecisionInput(), undefined, 'incomplete Gmail coverage never reaches Decisions');
+});
+
+test('GoogleClient rejects an oversized full Gmail thread instead of reading a truncated subset', async () => {
+  let messageReads = 0;
+  const client = new GoogleClient('token', { fetcher: async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/threads/thread-1')) return Response.json({ id: 'thread-1', messages: Array.from({ length: 9 }, (_, index) => ({ id: `message-${index}`, threadId: 'thread-1' })) });
+    if (url.pathname.includes('/messages/')) messageReads++;
+    return Response.json({ id: 'unexpected' });
+  } });
+  await assert.rejects(client.getGmailThreadWithCalendarParts('thread-1'), /incomplete or oversized thread/i);
+  assert.equal(messageReads, 0);
 });
 
 test('Gmail MIME reader flags a deeply nested calendar subtree it cannot fully inspect', async () => {
@@ -283,33 +297,101 @@ test('Gmail MIME reader flags a deeply nested calendar subtree it cannot fully i
   assert.deepEqual(document.metadata.calendarParts, []);
 });
 
-test('production Gmail binder gathers related confirmation and update messages across both bounded searches', async () => {
+test('production Gmail binder follows a complete relevant thread and avoids incomplete broad fallback results', async () => {
   const updatedIcs = ics.replace('DTSTART;TZID=Europe/London:20261113T090000', 'DTSTART;TZID=Europe/London:20261113T100000')
     .replace('DTEND;TZID=Europe/London:20261113T200000', 'DTEND;TZID=Europe/London:20261113T210000');
-  const document = (id: string, title: string, content: string, calendar: string, updatedAt: string) => ({
+  const document = (id: string, title: string, content: string, calendar: string, updatedAt: string, threadId = 'thread-confirmation') => ({
     id: `gmail:${id}`, title, url: `https://mail.google.com/mail/u/0/#all/${id}`, content, updatedAt,
-    metadata: { messageId: id, partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: [calendar], attachmentsRead: 1 },
+    metadata: { messageId: id, threadId, partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: calendar ? [calendar] : [], attachmentsRead: calendar ? 1 : 0 },
   });
   const messages = [
     document('acceptance-1', 'Hack for Impact Sheffield acceptance', body, ics, '2026-10-20T09:00:00.000Z'),
     document('update-2', 'Hack for Impact Sheffield schedule updated', 'The schedule has been updated; use the revised attached calendar.', updatedIcs, '2026-10-22T09:00:00.000Z'),
   ];
+  const pending = document('application-1', 'Applied to Attend Hack for Impact: Sheffield', 'Thank you for your interest in Hack for Impact: Sheffield on Friday, November 13, 2026. The team will contact you to confirm your attendance.', '', '2026-10-21T14:05:04.000Z', 'thread-application');
   const queries: string[] = [];
+  const threadReads: string[] = [];
   let decisionInput: unknown;
   const h = provider({
-    createGoogleReader: () => ({ listGmailWithCalendarParts: async query => { queries.push(query); return [messages[queries.length - 1] ?? messages[1]] as never; } }),
+    createGoogleReader: () => ({
+      listGmailWithCalendarParts: async query => { queries.push(query); return [messages[0], pending] as never; },
+      getGmailThreadWithCalendarParts: async threadId => { threadReads.push(threadId); return messages as never; },
+    }),
     createOpenAIClients: (() => ({
       decisions: { createDecision: async (input: Parameters<OpenAIDecisionsApi['createDecision']>[0]) => { decisionInput = input.input; return decision; } },
       agents: { createAndRunSession: async () => ({ session: { id: 'session-no-tool' }, completion: { type: 'agent.session.turn.completed' } }) },
     })) as NonNullable<EmailInvitationProviderOverrides['createOpenAIClients']>,
   });
-  const result = await h.run(request);
+  const result = await h.run({ ...request, ownerRequest: 'Find my confirmation email for the Sheffield hackathon and put the main event on my calendar.' });
   assert.equal(result.status, 'needs_clarification', 'the fixture agent did not request a write');
-  assert.equal(queries.length, 2);
+  assert.equal(queries.length, 1, 'the complete narrow result prevents the broad OR fallback');
+  assert.deepEqual(threadReads, ['thread-confirmation']);
   assert.ok(queries.every(query => !/\b(?:email|accepted|confirmation|update)\b/i.test(query)), 'request-status words do not narrow the Gmail event search');
   const requestData = JSON.parse(String((decisionInput as Array<{ content: string }>)[1].content));
   assert.deepEqual(requestData.gmail_messages.map((message: { messageId?: string; subject: string }) => message.subject).sort(), [
     'Hack for Impact Sheffield acceptance', 'Hack for Impact Sheffield schedule updated',
   ]);
   assert.ok(JSON.stringify(requestData.gmail_messages).includes('2026-10-22T09:00:00.000Z'));
+  assert.ok(!JSON.stringify(requestData.gmail_messages).includes('Applied to Attend'));
+});
+
+test('an incomplete candidate Gmail thread fails closed before Decisions or Calendar writes', async () => {
+  let searches = 0;
+  let decisions = 0;
+  const h = provider({
+    createGoogleReader: () => ({
+      listGmailWithCalendarParts: async () => { searches++; return [{ id: 'gmail:confirmation', title: 'Confirmed Hack for Impact Sheffield', url: '', content: body, updatedAt: '2026-10-20T09:00:00.000Z', metadata: { messageId: 'confirmation', threadId: 'thread-confirmation', partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: [ics], attachmentsRead: 1 } }] as never; },
+      getGmailThreadWithCalendarParts: async () => { throw new Error('thread attachments incomplete'); },
+    }),
+    createOpenAIClients: (() => ({
+      decisions: { createDecision: async () => { decisions++; return decision; } },
+      agents: { createAndRunSession: async () => ({ session: { id: 'session-no-tool' }, completion: { type: 'agent.session.turn.completed' } }) },
+    })) as NonNullable<EmailInvitationProviderOverrides['createOpenAIClients']>,
+  });
+  const result = await h.run({ ...request, ownerRequest: 'Find my confirmation email for the Sheffield hackathon and put the main event on my calendar.' });
+  assert.equal(result.status, 'failed');
+  assert.equal(searches, 1);
+  assert.equal(decisions, 0);
+});
+
+test('a newer same-thread application is retained and blocks the older confirmed email before Decisions', async () => {
+  const confirmed = { id: 'gmail:confirmed', title: 'You are confirmed for Hack for Impact: Sheffield', url: '', content: body, updatedAt: '2026-11-04T08:44:04.000Z', metadata: { messageId: 'confirmed', threadId: 'thread-confirmation', partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: [ics], attachmentsRead: 1 } };
+  const pending = { id: 'gmail:pending', title: 'Applied to Attend Hack for Impact: Sheffield', url: '', content: 'The team will contact you to confirm your attendance.', updatedAt: '2026-11-05T08:44:04.000Z', metadata: { messageId: 'pending', threadId: 'thread-confirmation', partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: [], attachmentsRead: 0 } };
+  let decisions = 0;
+  const queries: string[] = [];
+  const h = provider({
+    createGoogleReader: () => ({
+      listGmailWithCalendarParts: async query => { queries.push(query); return [confirmed] as never; },
+      getGmailThreadWithCalendarParts: async threadId => { assert.equal(threadId, 'thread-confirmation'); return [confirmed, pending] as never; },
+    }),
+    createOpenAIClients: (() => ({
+      decisions: { createDecision: async () => { decisions++; return decision; } },
+      agents: { createAndRunSession: async () => ({ session: { id: 'session-no-tool' }, completion: { type: 'agent.session.turn.completed' } }) },
+    })) as NonNullable<EmailInvitationProviderOverrides['createOpenAIClients']>,
+  });
+  const result = await h.run({ ...request, ownerRequest: 'Find my confirmation email for the Sheffield hackathon and put the main event on my calendar.' });
+  assert.equal(result.status, 'needs_clarification');
+  if (result.status === 'needs_clarification') assert.match(result.message, /same thread is still pending/i);
+  assert.equal(queries.length, 1);
+  assert.equal(decisions, 0);
+});
+
+test('application receipt language stays pending despite generic pleased-to-confirm wording', async () => {
+  const application = { id: 'gmail:application', title: 'We are pleased to confirm receipt of your application', url: '', content: 'We are pleased to confirm receipt of your application to Hack for Impact Sheffield. We will contact you to confirm attendance.', updatedAt: '2026-11-05T08:44:04.000Z', metadata: { messageId: 'application', threadId: 'thread-application', partial: false, calendarPartsIncomplete: false, from: 'events@example.test', calendarParts: [ics], attachmentsRead: 1 } };
+  let searches = 0;
+  let decisions = 0;
+  const h = provider({
+    createGoogleReader: () => ({
+      listGmailWithCalendarParts: async () => { searches++; return [application] as never; },
+      getGmailThreadWithCalendarParts: async () => { throw new Error('A pending application is not a confirmed event source.'); },
+    }),
+    createOpenAIClients: (() => ({
+      decisions: { createDecision: async () => { decisions++; return decision; } },
+      agents: { createAndRunSession: async () => ({ session: { id: 'session-no-tool' }, completion: { type: 'agent.session.turn.completed' } }) },
+    })) as NonNullable<EmailInvitationProviderOverrides['createOpenAIClients']>,
+  });
+  const result = await h.run({ ...request, ownerRequest: 'Find my confirmation email for the Sheffield hackathon and put the main event on my calendar.' });
+  assert.equal(result.status, 'needs_clarification');
+  assert.equal(searches, 2, 'pending-only narrow evidence allows the bounded fallback query');
+  assert.equal(decisions, 0);
 });

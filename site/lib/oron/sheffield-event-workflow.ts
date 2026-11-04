@@ -30,7 +30,7 @@ export type InvitationEmailEvidence = {
   subject: string;
   bodyText: string;
   events: InvitationEventEvidence[];
-  status?: 'confirmed' | 'cancelled';
+  status?: 'confirmed' | 'pending' | 'cancelled';
   /** Gmail message timestamp, used only to resolve a same-UID revision when both times are known. */
   receivedAt?: string | null;
   /** Gmail thread ID is the only accepted cross-message provenance for a plural batch. */
@@ -161,8 +161,36 @@ function receivedAt(email: InvitationEmailEvidence): number | null {
   const value = email.receivedAt ? Date.parse(email.receivedAt) : NaN;
   return Number.isFinite(value) ? value : null;
 }
+function pendingMentionsEvent(pending: InvitationEmailEvidence, event: InvitationEventEvidence): boolean {
+  const ignored = new Set(['the', 'for', 'and', 'with', 'main', 'event', 'session']);
+  const titleWords = normalizedText(event.title).match(/[a-z0-9]+/g)?.filter(word => word.length > 2 && !ignored.has(word)) ?? [];
+  const pendingWords = new Set(normalizedText(`${pending.subject}\n${pending.bodyText}`).match(/[a-z0-9]+/g) ?? []);
+  return titleWords.length > 0 && titleWords.every(word => pendingWords.has(word));
+}
+function hasUnresolvedPendingState(emails: InvitationEmailEvidence[]): boolean {
+  return emails.filter(email => email.status === 'pending').some(pending => {
+    const sameThreadConfirmations = emails.filter(email => email.status !== 'pending' && email.threadId && email.threadId === pending.threadId && email.events.length > 0);
+    if (!sameThreadConfirmations.length) return false;
+    const pendingAt = receivedAt(pending);
+    if (pendingAt === null) return true;
+    const ordered = sameThreadConfirmations.map(email => ({ email, at: receivedAt(email) }));
+    if (ordered.some(row => row.at === null)) return true;
+    const before = ordered.filter(row => row.at! <= pendingAt);
+    const after = ordered.filter(row => row.at! > pendingAt);
+    if (!after.length) return true;
+    const latestAfter = Math.max(...after.map(row => row.at!));
+    const current = after.filter(row => row.at === latestAfter).map(row => ({ ...row, events: row.email.events.filter(event => pendingMentionsEvent(pending, event)) }));
+    if (!current.some(row => row.events.length > 0)) return true;
+    const relevantBefore = before.map(row => ({ ...row, events: row.email.events.filter(event => pendingMentionsEvent(pending, event)) })).filter(row => row.events.length > 0);
+    if (!relevantBefore.length) return false;
+    const beforeUids = new Set(relevantBefore.flatMap(row => row.events.map(event => event.uid).filter((uid): uid is string => !!uid)));
+    const currentUids = new Set(current.flatMap(row => row.events.map(event => event.uid).filter((uid): uid is string => !!uid)));
+    return !beforeUids.size || beforeUids.size !== currentUids.size || [...beforeUids].some(uid => !currentUids.has(uid));
+  });
+}
 function resolveRelatedEmailEvents(emails: InvitationEmailEvidence[]): { events: InvitationEventEvidence[]; conflict: boolean; cancelled: boolean } {
   if (emails.some(email => email.status === 'cancelled' || email.events.some(event => event.status === 'cancelled'))) return { events: [], conflict: false, cancelled: true };
+  if (hasUnresolvedPendingState(emails)) return { events: [], conflict: true, cancelled: false };
   const records = emails.flatMap(email => email.events.map(event => ({ email, event, at: receivedAt(email) })));
   const cancelledUids = new Set(records.filter(row => row.event.status === 'cancelled' && row.event.uid).map(row => row.event.uid!));
   const live = records.filter(row => row.event.status !== 'cancelled');
@@ -227,6 +255,7 @@ export async function runOwnerEmailInvitationBooking(
   if (emails.length > 8 || emails.some(email => email.ownerId !== ownerId || !email.messageId || !email.sender || !email.subject || !email.bodyText || !Array.isArray(email.events))) return { status: 'failed', message: 'The invitation sources could not be verified for this account.' };
   emails = [...new Map(emails.map(email => [email.messageId, email])).values()];
   const sourceEmails = emails;
+  if (hasUnresolvedPendingState(sourceEmails)) return { status: 'needs_clarification', message: 'A later or undated email in the same thread is still pending, so I could not safely rely on the older confirmation.' };
   const asksForMultiple = /\b(?:both|all|each|multiple|several|every)\b|\b(?:events|sessions|days)\b/i.test(stripQuotedOwnerText(ownerRequest));
   if (asksForMultiple && emails.length > 1) {
     const threads = new Set(emails.map(email => email.threadId).filter((id): id is string => typeof id === 'string' && !!id));

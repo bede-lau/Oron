@@ -20,7 +20,7 @@ const MAX_CALENDARS = 6;
 const INVITATION_WINDOW = 'newer_than:120d';
 
 type OwnerSettings = Awaited<ReturnType<typeof settings>>;
-type GoogleReader = Pick<GoogleClient, 'listGmailWithCalendarParts'>;
+type GoogleReader = Pick<GoogleClient, 'listGmailWithCalendarParts' | 'getGmailThreadWithCalendarParts'>;
 type OpenAIClients = { decisions: Pick<OpenAIDecisionsApi, 'createDecision'>; agents: Pick<OpenAIAgentsApi, 'createAndRunSession'> };
 export type EmailInvitationProviderOverrides = {
   getRuntime?: () => { OPENAI_API_KEY?: string };
@@ -108,6 +108,12 @@ function bodyCandidate(document: SourceDocument, outside: OutsideEvent, timezone
   if (read.reason !== 'ok' || !read.evidence) return [];
   const optional = optionalEvent(read.evidence.title, '', typeof document.content === 'string' ? document.content : '');
   return [inviteEventFromEvidence(read.evidence, document.content ?? '', optional === true ? true : false, timezone)];
+}
+function pendingConfirmation(subject: string, body: string): boolean {
+  const text = `${subject}\n${body}`;
+  const pending = /\b(?:applied\s+to\s+attend|application\s+(?:received|submitted|pending)|pending\s+(?:approval|confirmation|acceptance)|we(?:'ll|\s+will)\s+contact\s+you.{0,100}\bconfirm|awaiting\s+confirmation|wait[- ]?list|not\s+yet\s+confirmed)\b/i.test(text);
+  const confirmed = /\b(?:you(?:'re|\s+are)\s+confirmed|registration\s+is\s+confirmed|your\s+registration\s+(?:has\s+been\s+)?confirmed|accepted\s+to)\b/i.test(text);
+  return pending && !confirmed;
 }
 function documentMessageId(document: SourceDocument): string {
   const metadata = document.metadata && typeof document.metadata === 'object' ? document.metadata as Record<string, unknown> : {};
@@ -200,20 +206,26 @@ export function createEmailInvitationBookingProvider(overrides: EmailInvitationP
           const reader = createGoogleReader(token, { fetcher, timeoutMs: 12_000 });
           const timeZone = ownerZone;
           const messages = new Map<string, InvitationEmailEvidence>();
-          for (const query of evidenceQueries(outside).slice(0, 2)) {
-            if (input.signal?.aborted) throw new Error('Request aborted.');
-            const documents = await reader.listGmailWithCalendarParts(`${query}`, Math.min(input.maxResults, MAX_SOURCE_MESSAGES));
-            if (documents.some(document => (document.metadata as Record<string, unknown> | undefined)?.partial === true)) throw new Error('The Gmail search was incomplete.');
-            if (documents.some(document => (document.metadata as Record<string, unknown> | undefined)?.calendarPartsIncomplete !== false)) throw new Error('The invitation email has incomplete calendar attachment evidence.');
+          const processDocuments = (documents: SourceDocument[], expectedThreadId?: string) => {
+            if (documents.some(document => (document.metadata as Record<string, unknown> | undefined)?.partial === true)) throw new Error('The Gmail search or thread read was incomplete.');
             for (const document of documents) {
               const messageId = documentMessageId(document);
               if (!messageId || messages.has(messageId)) continue;
               const metadata = document.metadata && typeof document.metadata === 'object' ? document.metadata as Record<string, unknown> : {};
+              if (expectedThreadId && metadata.threadId !== expectedThreadId) throw new Error('Gmail returned a message outside the selected thread.');
               const bodyText = typeof document.content === 'string' ? document.content.slice(0, 24_000) : '';
               const title = typeof document.title === 'string' ? document.title.slice(0, 500) : '';
-              const events = icsCandidateEvents(document, outside, timeZone, now());
-              const candidates = events.length ? events : bodyCandidate(document, outside, timeZone, now());
               const cancellation = /\b(?:cancelled|canceled)\b/i.test(title) || /\b(?:event|registration|booking)\s+(?:has been|was|is now|is)\s+cancelled\b|\bwe regret to inform you.{0,120}\b(?:cancelled|canceled)\b/i.test(bodyText);
+              if (metadata.calendarPartsIncomplete !== false) throw new Error('The invitation email has incomplete calendar attachment evidence.');
+              const calendarParts = Array.isArray(metadata.calendarParts) ? metadata.calendarParts.filter((part): part is string => typeof part === 'string') : [];
+              const calendarCancellation = calendarParts.some(part => /(?:^|\n)METHOD\s*:\s*CANCEL\s*(?:\n|$)/im.test(part.replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '')) || parseIcsEvents(part, timeZone).some(event => event.cancelled));
+              const pending = pendingConfirmation(title, bodyText);
+              if (pending && !cancellation && !calendarCancellation) {
+                messages.set(messageId, { ownerId: request.ownerId, messageId, sender: documentSender(document), subject: title, bodyText, events: [], status: 'pending', threadId: typeof metadata.threadId === 'string' ? metadata.threadId : null, receivedAt: document.updatedAt ?? null });
+                continue;
+              }
+              const events = icsCandidateEvents(document, outside!, timeZone, now());
+              const candidates = events.length ? events : bodyCandidate(document, outside!, timeZone, now());
               if (!candidates.length && !cancellation) continue;
               messages.set(messageId, {
                 ownerId: request.ownerId, messageId, sender: documentSender(document), subject: title, bodyText, events: candidates,
@@ -221,6 +233,28 @@ export function createEmailInvitationBookingProvider(overrides: EmailInvitationP
                 receivedAt: document.updatedAt ?? null, ...(cancellation ? { status: 'cancelled' as const } : {}),
               });
             }
+          };
+          const queries = evidenceQueries(outside).slice(0, 2);
+          for (let queryIndex = 0; queryIndex < queries.length; queryIndex++) {
+            if (input.signal?.aborted) throw new Error('Request aborted.');
+            const documents = await reader.listGmailWithCalendarParts(queries[queryIndex], Math.min(input.maxResults, MAX_SOURCE_MESSAGES));
+            processDocuments(documents);
+            // A complete narrow query with a usable source is authoritative for its
+            // candidate threads. Hydrate those threads directly rather than letting
+            // an unrelated, page-truncated OR fallback poison the evidence set.
+            const hasUsableEvidence = [...messages.values()].some(message => message.status !== 'pending');
+            if (queryIndex === 0 && hasUsableEvidence) break;
+            if (queryIndex === 0) messages.clear();
+          }
+          const candidateMessages = [...messages.values()].filter(message => message.status !== 'pending');
+          if (candidateMessages.length > 0) {
+            const threadIds = new Set(candidateMessages.map(message => message.threadId).filter((id): id is string => typeof id === 'string' && !!id));
+            if (candidateMessages.some(message => !message.threadId) || threadIds.size === 0 || threadIds.size > MAX_SOURCE_MESSAGES) throw new Error('A matching invitation message has no verifiable Gmail thread.');
+            const selectedThreads = await Promise.all([...threadIds].map(threadId => reader.getGmailThreadWithCalendarParts(threadId, MAX_SOURCE_MESSAGES)));
+            messages.clear();
+            for (let index = 0; index < selectedThreads.length; index++) processDocuments(selectedThreads[index], [...threadIds][index]);
+          } else {
+            messages.clear();
           }
           const after = await getSettings(input.ownerId);
           if (!sourceSnapshotValid(searchSnapshot, after)) throw new Error('Google connection changed during Gmail read.');

@@ -12,6 +12,7 @@ test('recognizes event confirmations and updates without requiring acceptance wo
   assert.equal(isInvitationCalendarWriteCandidate('The confirmation for November meetup arrived; put it on my Google Calendar.'), true);
   assert.equal(isInvitationCalendarWriteCandidate('I got an email update for the hackathon. Please add both sessions to my calendar.'), true);
   assert.equal(isInvitationCalendarWriteCandidate('Schedule the webinar from my booking confirmation in my calendar.'), true);
+  assert.equal(isInvitationCalendarWriteCandidate('Find my confirmation email for the Sheffield hackathon and put the main event on my calendar.'), true);
 });
 
 test('keeps mixed integration turns on the general composition path', () => {
