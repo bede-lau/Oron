@@ -1,0 +1,131 @@
+(node:34522) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ confirmation reads only the chosen local public account and persists the exact canonical baseline (45.869575ms)
+✔ manual current digest sends the current statuses once and ordinary preview remains send-free (11.651765ms)
+✔ successful Telegram delivery remains deduplicated when post-send watch persistence fails (5.787058ms)
+✖ scheduled checks send a new status once and preserve unknown timestamp semantics (2.116678ms)
+✔ automatic checks defer at 01:00 and 23:00 London without fetching or advancing lastCheckedAt (16.645399ms)
+✔ an empty status window preserves an existing nonempty source baseline (4.209912ms)
+✔ robots denial is surfaced and preserves the existing Mastodon baseline (3.738705ms)
+✔ a paused watch racing a refresh does not send a digest (3.362704ms)
+✔ deleting a watch during its refresh prevents source recreation and Telegram delivery (3.962224ms)
+(node:34523) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ Check now is owner- and same-origin protected and validates its digest option and watch ID (32.512971ms)
+✔ Check now does not run a stopped or deleted public watch and makes no provider request (2.69134ms)
+✖ Check now sends an explicitly requested current search-cited digest to Telegram (37.453275ms)
+✔ private service watch tick records only monitor state and is separately gated (3.229381ms)
+✔ MCP watch check records an isolated tick receipt and status exposes counts without result bodies (27.291828ms)
+✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (5.805318ms)
+(node:34524) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (75.422739ms)
+✔ automatic watch checks send only newly changed qualifying facts (21.583565ms)
+✔ an event watch with missing event dates returns partial coverage and sends no match alert (13.73402ms)
+✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (8.075481ms)
+✔ the 240-second watch lease fences an overlapping run after the old 60-second window (7.921173ms)
+✔ publisher run-now preserves TechCrunch title, canonical article link and attribution while omitting stale or undated items (9.097434ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 16
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 949.62441
+
+✖ failing tests:
+
+test at tests/mastodon-lifecycle.test.ts:147:1
+✖ scheduled checks send a new status once and preserve unknown timestamp semantics (2.116678ms)
+  AssertionError [ERR_ASSERTION]: scheduled check result: {"checked":0,"notified":0}; requests=[]
+  + actual - expected
+  
+    {
+  +   checked: 0,
+  +   notified: 0
+  -   checked: 1,
+  -   notified: 1
+    }
+  
+      at TestContext.<anonymous> (file:///home/ubuntu/repos/Oron-base/site/tests/mastodon-lifecycle.test.ts:154:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { checked: 0, notified: 0 },
+    expected: { checked: 1, notified: 1 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests/monitor-api.test.ts:103:1
+✖ Check now sends an explicitly requested current search-cited digest to Telegram (37.453275ms)
+  AssertionError [ERR_ASSERTION]: {"result":{"checked":true,"notified":false,"reason":"Requested evidence remains incomplete after bounded search: Publication or update date unknown; this result may be old..","matchCount":0,"preview":[]},"requests":["api.openai.com/v1/responses","api.openai.com/v1/responses"]}
+  
+  false !== true
+  
+      at TestContext.<anonymous> (file:///home/ubuntu/repos/Oron-base/site/tests/monitor-api.test.ts:151:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests/monitor-api.test.ts:210:1
+✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (5.805318ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///home/ubuntu/repos/Oron-base/site/tests/monitor-api.test.ts:233:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests/watch-now.test.ts:149:1
+✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (75.422739ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///home/ubuntu/repos/Oron-base/site/tests/watch-now.test.ts:158:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests/watch-now.test.ts:207:1
+✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (8.075481ms)
+  AssertionError [ERR_ASSERTION]: a baseline preview never sends Telegram
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///home/ubuntu/repos/Oron-base/site/tests/watch-now.test.ts:215:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

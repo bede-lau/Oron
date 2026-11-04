@@ -1,0 +1,61 @@
+(node:33051) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ goal check-ins are owner-scoped, explicit, quiet-hours aware and stop when paused or completed (62.688744ms)
+✔ goal edits and deferrals retain explicit owner state and use the next occurrence (4.283382ms)
+✔ paired Telegram replies update the bound goal once, and strangers cannot change it (24.354292ms)
+✔ done, pause, stop, defer and skip prevent an immediate future scheduler send (11.935129ms)
+✔ paired Telegram replies for done, later, skip, pause and stop suppress an immediate duplicate send (33.956517ms)
+✔ a pause committed after the schedule claim but before send prevents Telegram delivery (4.781585ms)
+✔ explicit check-ins deduplicate and goal deletion removes only its own records (6.365808ms)
+✔ manual check-ins do not consume the scheduled run, and the F02 tick runs no unrelated jobs (6.548759ms)
+✔ an accepted scheduled check-in is never resent if its sent receipt write fails (5.806976ms)
+✔ goal delivery honors quiet hours and waits for a complete Telegram pairing (5.300441ms)
+✔ a stale Telegram check-in cannot complete a revised goal (5.174228ms)
+✔ goal deletion refuses a running or uncertain delivery and keeps its data (1.561357ms)
+✔ confirmed deletion waits for manual delivery but can clear a finished uncertain attempt (1.625663ms)
+✔ goal API creates, changes, and deletes only the authenticated owner’s goal (7.747697ms)
+✔ next occurrence handles once, daily, weekly and DST in the owner time zone (1.625311ms)
+✔ a due reminder is delivered once even when two ticks race, then advances (4.710915ms)
+✔ quiet hours defer, a missed occurrence follows the job policy, and a once job completes (8.272113ms)
+✔ pause, resume and cancel fence the schedule without replaying missed runs (6.98988ms)
+oron.performance {"completed":true,"totalMs":3.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":1.7},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":14.2,"phaseTimings":{"conversation":10.9,"workspace_read":0.3,"append":1.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.7,"phaseTimings":{"conversation":0,"workspace_read":0.3,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.8,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1.2},"fastTierRequested":0,"fastTierServed":0}
+✔ an uncertain delivery holds the job until the owner acknowledges, and a dead worker never resends (19.368749ms)
+✔ the service tick runs jobs and the API exposes owner-only control (17.634516ms)
+✔ conversational goal setup captures explicit details, reviews Telegram delivery and requires exact confirmation (3.945355ms)
+✔ F02 setup captures explicitly labeled fields, accepts combined cadence/time zone, and revises review before confirmation (2.85699ms)
+✔ replaying one conversational goal proposal returns its existing goal without a second schedule (1.600659ms)
+✔ a cancelled confirmation turn cannot claim its proposal or create a goal (2.513922ms)
+✔ a cancellation after the guarded goal claim is reconciled by explicit retry without a duplicate (32.428893ms)
+oron.performance {"completed":false,"totalMs":57.5,"phaseTimings":{"conversation":0,"workspace_read":5,"action_intent":1.1,"gmail_retrieval":0.9,"document_retrieval":1.2,"history_attachments":0,"capture":0.2,"synthesis":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.6,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":2,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.6,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":2.3,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":9.1,"phaseTimings":{"conversation":0,"workspace_read":0.4,"action_intent":0.3,"document_retrieval":0.1,"gmail_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+✔ the chat setup draft stays in its conversation and saves only after its exact confirmation (91.441617ms)
+(node:33057) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ a tick signed by the real scheduler service is accepted once; its replay, a bad signature, skew and a missing secret are refused (578.840619ms)
+✔ the Site signature matches the service signature byte for byte and headers are validated strictly (2.382156ms)
+✔ overlapping ticks collapse to one unit of work and a crashed holder releases the lock after the window (121.310477ms)
+✔ two truly concurrent ticks collapse to one and a replayed nonce is refused under concurrency (33.258582ms)
+✔ an expired holder cannot release the replacement tick lease (13.009546ms)
+(node:33058) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (82.830387ms)
+ℹ tests 32
+ℹ suites 0
+ℹ pass 32
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1826.472815

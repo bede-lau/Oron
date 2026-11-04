@@ -337,7 +337,7 @@ async function handle(request:Request){
    throw new HttpError(404,'Not found.');
   }
   if(path[0]==='goals'){
-   if(method==='GET'&&!path[1])return json({goals:await listGoals(owner),schedulerReceipt:await (await import('@/lib/oron/accountability')).goalTickReceipt(owner)});
+   if(method==='GET'&&!path[1])return json({goals:await listGoals(owner),schedulerReceipt:await (await import('@/lib/oron/accountability')).goalTickReceipt(owner),serviceTickError:await (await import('@/lib/oron/service')).serviceTickErrorReceipt(owner)});
    if(method==='POST'&&!path[1])return json(await createGoal(owner,await jsonBody(request)),201);
    if(method==='POST'&&path[1]&&!path[2]){let id:string;try{id=decodeURIComponent(path[1]);}catch{throw new HttpError(400,'Invalid goal ID.');}if(id.length>200)throw new HttpError(400,'Invalid goal ID.');const input=await jsonBody(request);return json(input.operation==='delete'?await deleteGoal(owner,id,input.version):input.operation==='check'?await checkGoalNow(owner,id,input.version,input.requestId):await changeGoal(owner,id,input));}
    throw new HttpError(404,'Goal not found.');

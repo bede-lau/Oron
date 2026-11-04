@@ -1,0 +1,6 @@
+- Edit 1: service.ts serviceTick fences settings/sources/delivery/receipt/brief segments, records a redacted first-failure receipt (last-service-tick-error:<owner>) and reports result.degraded.
+- Edit 2: route.ts goals GET returns serviceTickError (last fenced segment failure).
+- Edit 3: oron-goals.tsx shows the last failing full-tick segment (segment, error class, category, time).
+- Edit 4: service.ts typing fixes (segment<T,F>, failure holder).
+- FINDINGS.md written (evidence, non-claims, reproduction, fix, host diagnostics).
+- Checks: resilience+ingress+jobs 32/32, regression 389/394 (5 pre-existing on de0393fc), tsc clean, build exit 0, eslint only pre-existing oron-goals hook error.

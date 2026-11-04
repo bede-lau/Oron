@@ -1,0 +1,31 @@
+(node:31281) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✖ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (62.04335ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 843.233041
+
+✖ failing tests:
+
+test at tests/scheduler-tick-resilience.test.ts:34:1
+✖ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (62.04335ms)
+  AssertionError [ERR_ASSERTION]: the tick must report the failing segment instead of failing the request: {"error":"Something went wrong. Please try again."} [["Oron request failed","SyntaxError","unknown"]]
+  
+  500 !== 200
+  
+      at TestContext.<anonymous> (file:///home/ubuntu/repos/Oron-tick/site/tests/scheduler-tick-resilience.test.ts:46:9)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 500,
+    expected: 200,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
