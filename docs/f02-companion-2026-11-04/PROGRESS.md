@@ -17,3 +17,9 @@ Branch `codex/f02-companion-1793799599` from de0393fc (origin/main unchanged at 
 - Build: npm run build exit 0 (build.log).
 - Edit 11: AUDIT.md outcome, safety limits (missing specialist review recorded), audit inputs.
 - Edit 12: HANDOFF.md (publish route, labelled self-tests, cleanup, Desktop preservation-first sync plan, unverified list).
+- Deliverables: outer commit a219751 (site tree 2d27aa46), app-root Site source commit dcf6831bc8fb3acae7cb5fc517d52705915852c9 on origin/codex/f02-companion-site-source (parent 1d0a0795), source archive + SHA-256 attached.
+- Edit 13 (review fix): answerGoalCheckin always mutates with binding.version (conditional UPDATE in changeGoal) and advances the binding with a conditional rebind (WHERE value=<read binding>) after any successful reply, including defer/skip.
+- Edit 14: tests/jobs.test.ts: stale web edit vs every reply kind, defer-then-revise rebinding, web edit after reply revision, concurrent out-of-order replies, done/later after completion.
+- Edit 15: tests/jobs.test.ts fixture serialises D1 batches (atomic like production) so concurrent replies can be exercised; test clock advances between check-ins.
+- Edit 16: AUDIT.md revision contract paragraph.
+- After review fix: jobs.test.ts 30/30, focused regression 254/254, tsc clean, npm run build exit 0 (logs refreshed).

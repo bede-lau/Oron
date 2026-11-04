@@ -236,17 +236,22 @@ export async function answerGoalCheckin(owner:string,replyTo:number,chatId:strin
  if(reply.kind==='partial')return 'Progress counts, and nothing is recorded yet. Reply done to mark it, later to pick it up next time, or send next step: followed by a smaller step';
  if(reply.kind==='struggling')return 'That is ok, a missed step is not a failure. Want a smaller next step? Reply next step: followed by it, or later and we pick it up next time';
  const changed='That check-in changed. Open your goal in Morning brief';
+ // Revision contract: every reply mutation is conditional on the bound version (changeGoal's guarded UPDATE), so a reply
+ // to an older check-in can never change a goal revised elsewhere. After a success the binding advances to the version the
+ // reply produced, conditionally on the binding still being the one read, so a racing or out-of-order reply loses with 409.
+ const rebind=async(version:string)=>{await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify({...binding,version}),Date.now(),`goal-checkin:${owner}:${replyTo}`,raw).run();};
  if(reply.kind==='next-step'||reply.kind==='cadence'||reply.kind==='tone'){
-  const goal=await getGoal(owner,binding.id);if(!goal||goal.status==='completed')return changed;
   const input:Data=reply.kind==='next-step'?{nextStep:reply.nextStep}:reply.kind==='tone'?{tone:reply.tone}:{schedule:reply.schedule,...(reply.timeZone?{timeZone:reply.timeZone}:{})};
   let updated:Goal;
-  try{updated=await changeGoal(owner,binding.id,{operation:'edit',version:goal.version,...input},Date.now());}
+  try{updated=await changeGoal(owner,binding.id,{operation:'edit',version:binding.version,...input},Date.now());}
   catch(error){if(error instanceof HttpError&&[400,404,409].includes(error.status))return error.status===400?error.message.replace(/\.$/,''):changed;throw error;}
-  await keySet(`goal-checkin:${owner}:${replyTo}`,JSON.stringify({...binding,version:updated.version}));
+  await rebind(updated.version);
   return reply.kind==='next-step'?`Updated. Next step: ${updated.nextStep}`:reply.kind==='tone'?`Tone set to ${updated.tone}`:`Check-ins now ${describeSchedule(updated.schedule,updated.timeZone)}${updated.status==='active'?'':'. Resume them in Goals when you are ready'}`;
  }
  const operation=reply.kind;
- try{await changeGoal(owner,binding.id,{operation,version:binding.version},Date.now(),true);}
+ let updated:Goal;
+ try{updated=await changeGoal(owner,binding.id,{operation,version:binding.version},Date.now(),true);}
  catch(error){if(error instanceof HttpError&&[404,409].includes(error.status))return changed;throw error;}
+ await rebind(updated.version);
  return operation==='done'?'Marked done, and check-ins are paused':operation==='stop'?'Future check-ins stopped. You can resume them in Goals.':operation==='pause'?'Check-ins paused. You can resume them in Goals.':operation==='defer'?'No worries, we can pick it up next time':'Skipped this check-in';
 }
