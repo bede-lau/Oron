@@ -160,6 +160,18 @@ export async function acknowledgeRun(owner:string,jobId:string,runId:string,rece
  return saved;
 }
 
+/**
+ * Converge the goal-checkin-run attribution row with a job-run that is durably sent. Only the row this job-run was
+ * linked to under the claim fence (goalCheckinRunId), still 'sending', for the same owner, goal, job and occurrence is
+ * closed; recoveredAt is recorded, never a fabricated completion time. Re-runnable: a second call changes nothing.
+ */
+async function repairGoalCheckinProvenance(owner:string,job:Job,run:JobRun,now:number){
+ if(job.action.type!=='accountability'||run.status!=='sent'||typeof run.goalCheckinRunId!=='string')return false;
+ const result=await db().prepare(`UPDATE records SET data=json_set(data,'$.status','sent','$.recoveredAt',?),updated_at=? WHERE owner=? AND kind='goal-checkin-run' AND id=? AND json_extract(data,'$.status')='sending' AND json_extract(data,'$.goalId')=? AND json_extract(data,'$.jobId')=? AND json_extract(data,'$.scheduledFor')=?`)
+  .bind(now,now,owner,run.goalCheckinRunId,job.action.goalId,job.id,run.scheduledFor).run();
+ return !!result.meta.changes;
+}
+
 export type JobExecutor=(owner:string,job:Job,context?:JobExecutionContext)=>Promise<void>;
 /** Persist provenance only after an accountability send claim passes its live goal/job fence. */
 export async function persistGoalCheckinClaim(owner:string,goalId:string,jobId:string,expectedVersion:string,attribution:GoalRunAttribution,sendKey:string){
@@ -224,6 +236,7 @@ async function claimOccurrence(owner:string,job:Job,scheduledFor:number,now:numb
   if(existing.status!=='running'){
    // Bookkeeping after a terminal run can fail mid-way (e.g. the schedule update overloaded after the run row was written):
    // the occurrence is never re-executed, and the schedule is repaired here instead of staying due forever.
+   if(existing.status==='sent')await repairGoalCheckinProvenance(owner,job,existing,now);
    if(job.nextRunAt===scheduledFor)await advance(owner,job,existing.status==='uncertain'?'uncertain':existing.status,scheduledFor,now,existing.status==='uncertain');
    return null;
   }
@@ -240,8 +253,9 @@ async function claimOccurrence(owner:string,job:Job,scheduledFor:number,now:numb
     const closed=jsonSet({status:'sent',recoveredAt:now,error:'bookkeeping_recovered_from_receipt',leaseUntil:null});
     const taken=await db().prepare(`UPDATE records SET data=${closed.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running' AND json_extract(data,'$.leaseUntil')=?`).bind(...closed.values,now,owner,id,existing.leaseUntil).run();
     if(taken.meta.changes){
-     // The attribution receipt for the same claim (receipt.runId is the goal-checkin-run id persisted with this job-run) is closed the same way, never a different run's.
-     if(existing.goalCheckinRunId&&receipt.runId===existing.goalCheckinRunId)await db().prepare(`UPDATE records SET data=json_set(data,'$.status','sent','$.recoveredAt',?),updated_at=? WHERE owner=? AND kind='goal-checkin-run' AND id=? AND json_extract(data,'$.status')='sending'`).bind(now,now,owner,existing.goalCheckinRunId).run();
+     // The attribution row for the same claim is closed the same way. If this write or the advance fails, the next tick
+     // finds a terminal sent run still pointing at this occurrence and repeats both repairs (idempotent, see above).
+     if(receipt.runId===existing.goalCheckinRunId)await repairGoalCheckinProvenance(owner,job,{...existing,status:'sent'},now);
      await advance(owner,job,'sent',scheduledFor,now);await emitEvent(owner,{type:'job.run.sent',key:id,note:'bookkeeping_recovered_from_receipt',now});
     }
     return null;

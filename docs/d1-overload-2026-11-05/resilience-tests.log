@@ -1,31 +1,32 @@
-(node:100399) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+(node:102596) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (93.663275ms)
-✔ a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok (16.560578ms)
-✔ overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker (13.625485ms)
-✔ ordering: a due accountability check-in is delivered exactly once per occurrence whether the tick is clean or an earlier segment overloads, and the general jobs pass never re-executes it (18.845515ms)
-✔ a provider error that merely says overloaded is not a database overload: no retry window, no breaker, jobs still run (10.058688ms)
-✔ a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only (1.838851ms)
-✔ while memory learning is off the tick reports the skip itself, with no status counts and no learning-status scans (0.984737ms)
-✔ an overload while claiming a job run leaves the job unsent, and nonce pruning is leased: replay still refused, a crashed pass retries after its lease (34.683788ms)
-✔ delivered, then the bookkeeping overloads: the occurrence is never resent, never reported failed, and the schedule recovers (19.028568ms)
-✔ delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending (11.165518ms)
-✔ lease expiry reconciles from the durable goal-send receipt: exactly sent closes the run as sent and advances without resending; sending or uncertain never does (23.79503ms)
-✔ a transient receipt read failure at lease expiry leaves the run running (not uncertain); the next tick honours the sent receipt (13.021334ms)
-✔ after a goal-jobs overload no Telegram work runs, even with a runtime bot token configured (3.603614ms)
-✔ an uncertain hold whose notice event write failed is re-recorded on the next clean general pass: one event, one notice, never duplicated or reopened (38.549917ms)
-✔ acknowledging the uncertain run between the run read and the event insert leaves no stale or duplicate notice (23.559121ms)
-✔ acknowledging the uncertain run between the event insert and the notice handler leaves no stale or duplicate notice (22.778639ms)
-✔ acknowledging an uncertain run dismisses an already recorded notice for that occurrence (16.941639ms)
-✔ v188 attribution: the first-priority goal pass carries the scheduler ingress sourcePath onto the job-run, the goal-checkin-run and the send receipt; recovery never adds a second attribution (15.200047ms)
-✔ v188 attribution under overload: finishRun overloads after the send, the goal-checkin-run already says sent, and the next tick repairs the job-run without a second attribution or resend (10.945639ms)
-✔ acknowledgement is resumable: a failed notice dismissal surfaces an error, the retry finishes without 409, and the delivery fence is untouched (19.008757ms)
-ℹ tests 20
+✔ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (91.201276ms)
+✔ a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok (15.706716ms)
+✔ overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker (12.839958ms)
+✔ ordering: a due accountability check-in is delivered exactly once per occurrence whether the tick is clean or an earlier segment overloads, and the general jobs pass never re-executes it (18.958559ms)
+✔ a provider error that merely says overloaded is not a database overload: no retry window, no breaker, jobs still run (10.338981ms)
+✔ a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only (1.923313ms)
+✔ while memory learning is off the tick reports the skip itself, with no status counts and no learning-status scans (0.959463ms)
+✔ an overload while claiming a job run leaves the job unsent, and nonce pruning is leased: replay still refused, a crashed pass retries after its lease (33.91922ms)
+✔ delivered, then the bookkeeping overloads: the occurrence is never resent, never reported failed, and the schedule recovers (18.835222ms)
+✔ delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending (11.587813ms)
+✔ lease expiry reconciles from the durable goal-send receipt: exactly sent closes the run as sent and advances without resending; sending or uncertain never does (21.85585ms)
+✔ a transient receipt read failure at lease expiry leaves the run running (not uncertain); the next tick honours the sent receipt (13.474353ms)
+✔ after a goal-jobs overload no Telegram work runs, even with a runtime bot token configured (3.434689ms)
+✔ an uncertain hold whose notice event write failed is re-recorded on the next clean general pass: one event, one notice, never duplicated or reopened (38.436629ms)
+✔ acknowledging the uncertain run between the run read and the event insert leaves no stale or duplicate notice (23.490192ms)
+✔ acknowledging the uncertain run between the event insert and the notice handler leaves no stale or duplicate notice (22.602741ms)
+✔ acknowledging an uncertain run dismisses an already recorded notice for that occurrence (16.886556ms)
+✔ v188 attribution: the first-priority goal pass carries the scheduler ingress sourcePath onto the job-run, the goal-checkin-run and the send receipt; recovery never adds a second attribution (14.732889ms)
+✔ v188 attribution under overload: finishRun overloads after the send, the goal-checkin-run already says sent, and the next tick repairs the job-run without a second attribution or resend (10.443137ms)
+✔ acknowledgement is resumable: a failed notice dismissal surfaces an error, the retry finishes without 409, and the delivery fence is untouched (18.926073ms)
+✔ mid-recovery failure: the job-run closes as sent but the goal-checkin-run update fails; the next tick repairs provenance and the schedule with exact fencing, nothing resent (17.834371ms)
+ℹ tests 21
 ℹ suites 0
-ℹ pass 20
+ℹ pass 21
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 1244.525174
+ℹ duration_ms 1293.03883

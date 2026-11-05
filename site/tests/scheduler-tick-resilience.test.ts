@@ -428,3 +428,37 @@ test('acknowledgement is resumable: a failed notice dismissal surfaces an error,
  sqlite.prepare("UPDATE records SET data=json_remove(data,'$.acknowledgedAt') WHERE kind='job-run' AND id=?").run(sentRun.id);
  await assert.rejects(acknowledgeRun('owner',goal.jobId,sentRun.id,true,Date.now()),(e:unknown)=>e instanceof HttpError&&e.status===409&&/Only an uncertain delivery/.test(e.message),'a terminal run that was never acknowledged still gets 409');
 });
+
+test('mid-recovery failure: the job-run closes as sent but the goal-checkin-run update fails; the next tick repairs provenance and the schedule with exact fencing, nothing resent',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
+ const rows=(kind:string)=>sqlite.prepare("SELECT id,data FROM records WHERE kind=? ORDER BY id").all(kind).map(r=>({id:(r as {id:string}).id,...JSON.parse((r as {data:string}).data) as Record<string,unknown>}) as {id:string}&Record<string,unknown>);
+ const occurrence=Date.parse('2026-03-02T09:00:00Z');
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
+ await signedTick();restoreFinish();
+ assert.equal(telegram.length,1);assert.equal(rows('job-run')[0].status,'running');assert.equal(rows('goal-checkin-run')[0].status,'sent','sendGoalCheckin closed its own row before finishRun failed');
+ // Model the attribution row left open by a failed updateCheckinRun, plus a decoy 'sending' row for another occurrence that must never be touched.
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','sending') WHERE kind='goal-checkin-run'").run();
+ const decoyId='decoy-checkin-run';
+ sqlite.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)").run(decoyId,'owner','goal-checkin-run',JSON.stringify({goalId:goal.id,jobId:goal.jobId,sourcePath:'/api/scheduler/tick',runId:decoyId,sequence:99,scheduledFor:occurrence+86_400_000,status:'sending',startedAt:Date.now()}),Date.now(),Date.now());
+ // Lease expiry: the job-run CAS closes as sent, then the goal-checkin-run repair overloads before the schedule advances.
+ Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+ const restoreRepair=overloadWhen(sql=>/^UPDATE records SET data=json_set\(data,'\$\.status','sent','\$\.recoveredAt',\?\)/.test(sql)&&/kind='goal-checkin-run'/.test(sql));
+ const second=await signedTick();restoreRepair();
+ assert.equal(second.status,200);assert.equal((second.body.degraded as {segment:string}).segment,'goal-jobs');
+ const run=rows('job-run')[0];assert.equal(run.status,'sent');assert.equal(run.recoveredAt,Date.parse('2026-03-02T12:00:00Z'));assert.equal(run.sentAt,undefined);
+ const stuck=rows('goal-checkin-run').find(r=>r.id===run.goalCheckinRunId)!;assert.equal(stuck.status,'sending','the attribution row is still open after the mid-recovery failure');
+ assert.equal(job().nextRunAt,occurrence,'the schedule still points at the delivered occurrence');
+ // Next clean tick: the terminal sent run is found, provenance converges, the schedule advances; one job-run, one Telegram message, decoy untouched.
+ Date.now=()=>Date.parse('2026-03-02T12:03:00Z');
+ const third=await signedTick();assert.equal(third.status,200);assert.equal('degraded' in third.body,false);
+ const repaired=rows('goal-checkin-run').find(r=>r.id===run.goalCheckinRunId)!;
+ assert.equal(repaired.status,'sent');assert.equal(repaired.recoveredAt,Date.parse('2026-03-02T12:03:00Z'));assert.equal(repaired.completedAt,stuck.completedAt,'the earlier completion time is left as recorded, not rewritten to recovery time');
+ assert.equal(repaired.goalId,goal.id);assert.equal(repaired.jobId,goal.jobId);assert.equal(repaired.scheduledFor,occurrence);
+ assert.equal(rows('goal-checkin-run').find(r=>r.id===decoyId)!.status,'sending','another occurrence\'s row is never closed by this run');
+ assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'));assert.equal(job().lastRunStatus,'sent');
+ assert.equal(rows('job-run').length,1);assert.equal(telegram.length,1,'nothing resent');
+ // Idempotent: another clean tick changes nothing.
+ Date.now=()=>Date.parse('2026-03-02T12:05:00Z');
+ await signedTick();assert.equal(rows('goal-checkin-run').find(r=>r.id===run.goalCheckinRunId)!.recoveredAt,Date.parse('2026-03-02T12:03:00Z'));assert.equal(telegram.length,1);assert.equal(rows('job-run').length,1);
+});
