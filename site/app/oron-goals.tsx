@@ -6,9 +6,30 @@ import {Input} from "@/components/ui/input";
 import {request} from "./oron-shared";
 import {useConfirm} from "./oron-ui";
 
-type Goal={id:string;version:string;title:string;nextStep:string;tone:"gentle"|"direct";status:"active"|"paused"|"completed";timeZone:string;schedule:{type:"daily"|"weekly";time:string;weekday?:number};lastResponse:string|null;nextCheckAt:number|null;jobStatus:string;lastDelivery:string|null;lastDeliveryError?:string|null};
-type GoalReceipt={startedAt:number;completedAt:number|null;result:{due?:number;sent?:number;failed?:number;uncertain?:number;skipped?:number;deferred?:number}|null;error:string|null}|null;
+type Goal={id:string;version:string;title:string;nextStep:string;tone:"gentle"|"direct";status:"active"|"paused"|"completed";timeZone:string;schedule:{type:"daily"|"weekly";time:string;weekday?:number};lastResponse:string|null;nextCheckAt:number|null;jobStatus:string;lastDelivery:string|null;lastDeliveryError?:string|null;lastCheckin?:{sourcePath:string|null;runId:string;status:string;startedAt:number;completedAt:number|null}|null};
+type GoalReceipt={startedAt:number;completedAt:number|null;sourcePath?:string;runId?:string;result:{due?:number;sent?:number;failed?:number;uncertain?:number;skipped?:number;deferred?:number}|null;error:string|null}|null;
 const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+function goalCheckinSource(path:string|null|undefined){
+ switch(path){
+  case "/api/scheduler/tick":return "Signed scheduler service · specific automation unverified";
+  case "/api/service/tick":return "Shared service tick · calling task unverified";
+  case "/api/service/goals":return "Goal-only service check · calling task unverified";
+  case "/api/automation/tick":return "Shared automation service · specific task unverified";
+  case "/mcp/tools/call#oron_run_updates":return "MCP update tool · calling task unverified";
+  case "/mcp/tools/call#oron_check_goals":return "MCP goal-only check · calling task unverified";
+  case "/api/goals/:goalId (operation=check)":return "Manual check-in request";
+  case "/internal/serviceTick":return "Internal service tick · external caller unknown";
+  case "/internal/serviceGoalTick":return "Internal goal-only check · external caller unknown";
+  default:return "Unknown (historical check-in)";
+ }
+}
+function goalCheckinStatus(status:string){
+ if(status==="sent")return "sent";
+ if(status==="uncertain")return "delivery uncertain";
+ if(status==="failed")return "failed";
+ if(status==="sending")return "in progress";
+ return "status unknown";
+}
 
 export function Goals({active,timeZone,onError,deliveryReady,triggerReady}:{active:boolean;timeZone:string;onError:(message:string)=>void;deliveryReady:boolean;triggerReady:boolean}){
  const confirm=useConfirm();
@@ -56,11 +77,12 @@ export function Goals({active,timeZone,onError,deliveryReady,triggerReady}:{acti
    <div className="goal-actions"><Button type="submit" disabled={busy}>{editing?"Save changes":"Save goal and enable check-ins"}</Button>{editing&&<Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel editing</Button>}</div>
   </form>
   <p role="status" aria-live="polite">{notice}</p>
-  {receipt&&<p role="status">Last scheduled check-in run: {receipt.completedAt?new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone}).format(receipt.completedAt):"in progress"}{receipt.error?` · ${receipt.error}`:receipt.result?` · ${receipt.result.sent??0} sent, ${receipt.result.deferred??0} deferred, ${receipt.result.skipped??0} skipped, ${receipt.result.failed??0} failed, ${receipt.result.uncertain??0} uncertain`:""}</p>}
+  {receipt&&<p role="status">Last goal-only check: {receipt.completedAt?new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone}).format(receipt.completedAt):"in progress"}{receipt.sourcePath?` · ${goalCheckinSource(receipt.sourcePath)}`:""}{receipt.error?` · ${receipt.error}`:receipt.result?` · ${receipt.result.sent??0} sent, ${receipt.result.deferred??0} deferred, ${receipt.result.skipped??0} skipped, ${receipt.result.failed??0} failed, ${receipt.result.uncertain??0} uncertain`:""}</p>}
   {loading?<p>Loading goals…</p>:goals.length===0?<p>No goals yet. Start whenever you’re ready.</p>:<ul className="goal-list">{goals.map(goal=><li key={goal.id}>
    <h3>{goal.title}</h3><p>Next step: {goal.nextStep}</p><p>{goal.status} · {goal.schedule.type}{goal.schedule.type==="weekly"?` on ${days[goal.schedule.weekday??0]}`:""} at {goal.schedule.time} ({goal.timeZone})</p>
    {goal.status==="active"&&goal.jobStatus!=="active"?<p>Check-in schedule needs attention in Settings.</p>:goal.nextCheckAt?<p>Next check-in: {new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone:goal.timeZone}).format(goal.nextCheckAt)}</p>:null}
    {goal.lastDelivery&&<p>Last delivery: {goal.lastDelivery}{goal.lastDeliveryError?` · ${goal.lastDeliveryError}`:""}</p>}
+   {goal.lastCheckin?<p>Last check-in: {goalCheckinStatus(goal.lastCheckin.status)} · {goalCheckinSource(goal.lastCheckin.sourcePath)}</p>:goal.lastDelivery?<p>Last check-in source: Unknown (historical record).</p>:null}
    {goal.lastResponse&&<p>Last update: {goal.lastResponse}</p>}
    <div className="goal-actions"><Button type="button" variant="outline" onClick={()=>edit(goal)} disabled={busy}>Edit</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"delete")} disabled={busy}>Delete</Button>
    {goal.status==="active"?<><Button type="button" variant="outline" onClick={()=>void act(goal,"check")} disabled={busy}>Send check-in now</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"done")} disabled={busy}>Mark done</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"defer")} disabled={busy}>Defer</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"skip")} disabled={busy}>Skip</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"pause")} disabled={busy}>Stop future check-ins</Button><span>Stops the schedule without marking the goal complete; you can resume it later.</span></>:<Button type="button" variant="outline" onClick={()=>void act(goal,"resume")} disabled={busy}>Resume check-ins</Button>}

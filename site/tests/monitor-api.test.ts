@@ -64,7 +64,7 @@ function fixture(t: { after: (callback: () => void) => void }) {
   };
 }
 
-const { POST: apiPost } = await import('../app/api/[...path]/route.ts');
+const { GET: apiGet, POST: apiPost } = await import('../app/api/[...path]/route.ts');
 function post(path: string, body: unknown, headers: Record<string, string> = {}) {
   return apiPost(new Request(`https://oron.test/api/${path}`, {
     method: 'POST',
@@ -177,8 +177,8 @@ test('private service watch tick records only monitor state and is separately ga
 test('MCP watch check records an isolated tick receipt and status exposes counts without result bodies', async t => {
   const { sqlite } = fixture(t);
   const { POST: mcpPost } = await import('../app/mcp/route.ts');
-  const call = (name: string) => mcpPost(new Request('https://oron.test/mcp', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+  const call = (name: string, extraHeaders: Record<string,string> = {}) => mcpPost(new Request('https://oron.test/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json', ...extraHeaders },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
   }));
 
@@ -210,8 +210,8 @@ test('MCP watch check records an isolated tick receipt and status exposes counts
 test('MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt', async t => {
   const { sqlite, insert } = fixture(t);
   const { POST: mcpPost } = await import('../app/mcp/route.ts');
-  const call = (name: string) => mcpPost(new Request('https://oron.test/mcp', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+  const call = (name: string, extraHeaders: Record<string,string> = {}) => mcpPost(new Request('https://oron.test/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json', ...extraHeaders },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
   }));
   sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('settings:owner', JSON.stringify({ telegramChatId: '1000', telegramUserId: '1000', timeZone: 'Europe/London' }), Date.now());
@@ -228,16 +228,56 @@ test('MCP goal check is service-gated, runs only due goals, and exposes a saniti
     if (String(input).includes('api.telegram.org')) return Response.json({ ok: true, result: { message_id: ++telegramSends } });
     throw new Error(`Unexpected network request: ${String(input)}`);
   }) as typeof fetch;
-  const response = await call('oron_check_goals');assert.equal(response.status, 200);
+  const response = await call('oron_check_goals', {'x-oron-source-path':'/api/scheduler/tick','x-oron-automation-id':'Automation_forged','x-oron-run-id':'forged-run'});assert.equal(response.status, 200);
   const payload = await response.json() as Data;const receipt = payload.result?.structuredContent as Data;
   assert.equal(receipt.result.sent, 1);assert.equal(receipt.error, null);assert.equal(telegramSends, 1);
   assert.deepEqual(JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('last-goal-tick:owner')?.value)), receipt);
   assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('last-service-tick:owner'), undefined, 'the broad owner tick did not run');
   assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('automation-sync-cursor:owner'), undefined, 'no connected-source refresh ran');
   assert.equal(sqlite.prepare("SELECT id FROM records WHERE kind='job-run' AND json_extract(data,'$.jobId')='unrelated-due-reminder'").get(), undefined, 'the unrelated reminder was untouched');
+  const goalsPayload=await (await apiGet(new Request('https://oron.test/api/goals'))).json() as Data;
+  const checkin=((goalsPayload.goals as Data[]).find(item=>item.id===created.id)?.lastCheckin) as Data;
+  assert.equal(checkin.sourcePath,'/mcp/tools/call#oron_check_goals','untrusted headers cannot impersonate the scheduler ingress');
+  assert.match(String(checkin.runId),/^[0-9a-f-]{36}$/i);
 
   sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({ startedAt: 10, completedAt: 20, result: { due: 1, sent: 1, privateBody: 'check-in text' }, error: null }), 'last-goal-tick:owner');
   const statusPayload = await (await call('oron_status')).json() as Data;const status = statusPayload.result?.structuredContent as Data;
   assert.deepEqual(status.lastGoalTick, { startedAt: 10, completedAt: 20, due: 1, sent: 1, failed: null, uncertain: null, skipped: null, deferred: null, error: null });
   assert.doesNotMatch(JSON.stringify(status), /check-in text/);
+});
+
+test('goal-only HTTP service attribution is fixed by its route and ignores caller-supplied source headers',async t=>{
+ const {sqlite}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('settings:owner',JSON.stringify({telegramChatId:'1000',telegramUserId:'1000',timeZone:'Europe/London',quietHours:{start:'23:00',end:'23:30'}}),Date.now());
+ const created=await (await post('goals',{title:'Study',nextStep:'Read one page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}})).json() as Data;
+ const jobRow=sqlite.prepare('SELECT data FROM records WHERE id=? AND kind=?').get(created.jobId,'job') as {data:string};const job=JSON.parse(jobRow.data) as Data;job.nextRunAt=Date.now()-1;job.respectQuietHours=false;sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(job),created.jobId);
+ globalThis.fetch=(async(input:RequestInfo|URL)=>{if(String(input).startsWith('https://api.telegram.org/'))return Response.json({ok:true,result:{message_id:71}});throw new Error(`Unexpected network request: ${String(input)}`);}) as typeof fetch;
+ const response=await post('service/goals',{}, {'x-oron-source-path':'/api/scheduler/tick','x-oron-automation-id':'Automation_forged','x-oron-run-id':'forged-run'});
+ assert.equal(response.status,200);
+ const goalsPayload=await (await apiGet(new Request('https://oron.test/api/goals'))).json() as Data;
+ const checkin=((goalsPayload.goals as Data[]).find(item=>item.id===created.id)?.lastCheckin) as Data;
+ assert.equal(checkin.sourcePath,'/api/service/goals');assert.notEqual(checkin.runId,'forged-run');assert.equal(checkin.status,'sent');
+});
+
+test('broad MCP and HTTP service ticks retain their distinct server route labels',async t=>{
+ const {sqlite}=fixture(t);const priorToken=environment.TELEGRAM_BOT_TOKEN;environment.TELEGRAM_BOT_TOKEN='fixture-telegram-token';t.after(()=>{environment.TELEGRAM_BOT_TOKEN=priorToken;});
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('settings:owner',JSON.stringify({telegramChatId:'1000',telegramUserId:'1000',timeZone:'Europe/London',quietHours:{start:'23:00',end:'23:30'}}),Date.now());
+ globalThis.fetch=(async(input:RequestInfo|URL)=>{const url=String(input);if(url.startsWith('https://api.telegram.org/')){if(url.endsWith('/getWebhookInfo'))return Response.json({ok:true,result:{url:''}});if(url.endsWith('/getUpdates'))return Response.json({ok:true,result:[]});if(url.endsWith('/sendMessage'))return Response.json({ok:true,result:{message_id:88}});return Response.json({ok:true,result:[]});}throw new Error(`Unexpected network request: ${url}`);}) as typeof fetch;
+ async function createDueGoal(title:string){
+  const created=await (await post('goals',{title,nextStep:'Read one page',tone:'gentle',timeZone:'UTC',schedule:{type:'daily',time:'09:00'}})).json() as Data;
+  const jobRow=sqlite.prepare('SELECT data FROM records WHERE id=? AND kind=?').get(created.jobId,'job') as {data:string};const job=JSON.parse(jobRow.data) as Data;job.nextRunAt=Date.now()-1;job.respectQuietHours=false;sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(job),created.jobId);return created;
+ }
+ const {POST:mcpPost}=await import('../app/mcp/route.ts');
+ const mcpGoal=await createDueGoal('MCP broad route attribution');
+ const mcpResponse=await mcpPost(new Request('https://oron.test/mcp',{method:'POST',headers:{'content-type':'application/json','x-oron-source-path':'/api/service/tick','x-oron-automation-id':'forged'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'oron_run_updates',arguments:{}}})}));
+ assert.equal(mcpResponse.status,200);
+ const firstGoals=await (await apiGet(new Request('https://oron.test/api/goals'))).json() as Data;
+ const mcpCheckin=((firstGoals.goals as Data[]).find(item=>item.id===mcpGoal.id)?.lastCheckin) as Data;
+ assert.equal(mcpCheckin.sourcePath,'/mcp/tools/call#oron_run_updates');assert.notEqual(mcpCheckin.sourcePath,'/api/service/tick');
+ const httpGoal=await createDueGoal('HTTP broad route attribution');
+ const httpResponse=await post('service/tick',{}, {'x-oron-source-path':'/mcp/tools/call#oron_run_updates','x-oron-automation-id':'forged'});
+ assert.equal(httpResponse.status,200);
+ const finalGoals=await (await apiGet(new Request('https://oron.test/api/goals'))).json() as Data;
+ const httpCheckin=((finalGoals.goals as Data[]).find(item=>item.id===httpGoal.id)?.lastCheckin) as Data;
+ assert.equal(httpCheckin.sourcePath,'/api/service/tick');assert.notEqual(httpCheckin.sourcePath,'/mcp/tools/call#oron_run_updates');
 });
