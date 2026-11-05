@@ -390,3 +390,41 @@ test('v188 attribution under overload: finishRun overloads after the send, the g
  assert.equal(jobRuns().length,1);assert.equal(jobRuns()[0].status,'sent');assert.equal(jobRuns()[0].goalCheckinRunId,checkinRuns()[0].id);
  assert.equal(checkinRuns().length,1,'no second goal-checkin-run');assert.equal(telegram.length,1,'never resent');
 });
+
+test('acknowledgement is resumable: a failed notice dismissal surfaces an error, the retry finishes without 409, and the delivery fence is untouched',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const {acknowledgeRun}=await import('../lib/oron/jobs.ts');
+ const notices=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='notice'").all() as {id:string;s:string}[];
+ const runs=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s,json_extract(data,'$.acknowledgedAt') AS a FROM records WHERE kind='job-run'").all() as {id:string;s:string;a:number|null}[];
+ const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
+ await signedTick();restoreFinish();
+ sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`);
+ Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+ await signedTick();assert.deepEqual(notices().map(n=>n.s),['open']);assert.equal(job().nextRunAt,null);
+ const runId=runs()[0].id;
+ const {HttpError}=await import('../lib/oron/auth.ts');
+ // First ordering failure: the run is saved, then the job schedule write fails.
+ const restoreJobWrite=throwWhen((sql,binds)=>/^INSERT INTO records/.test(sql)&&binds[2]==='job');
+ await assert.rejects(acknowledgeRun('owner',goal.jobId,runId,true,Date.now()),/overloaded/);
+ restoreJobWrite();
+ assert.deepEqual(runs().map(r=>r.s),['sent'],'the acknowledgement itself succeeded');assert.equal(typeof runs()[0].a,'number');
+ assert.equal(job().nextRunAt,null,'the schedule is still held');assert.deepEqual(notices().map(n=>n.s),['open']);
+ // Second ordering failure on the retry: the schedule advance now succeeds, then the notice dismissal fails.
+ const restoreDismiss=throwWhen(sql=>/^UPDATE records SET data=json_set\(data,'\$\.status','dismissed'\)/.test(sql));
+ await assert.rejects(acknowledgeRun('owner',goal.jobId,runId,true,Date.now()),/overloaded/);
+ restoreDismiss();
+ assert.deepEqual(runs().map(r=>r.s),['sent'],'the acknowledgement itself succeeded');assert.equal(typeof runs()[0].a,'number');
+ assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'),'the schedule moved on');assert.deepEqual(notices().map(n=>n.s),['open'],'the stale notice is still open');
+ Date.now=()=>Date.parse('2026-03-02T12:01:00Z');
+ await assert.rejects(acknowledgeRun('owner',goal.jobId,runId,false,Date.now()),(e:unknown)=>e instanceof HttpError&&e.status===409&&/opposite answer/.test(e.message),'the opposite answer is refused, not merged');
+ assert.deepEqual(notices().map(n=>n.s),['open'],'a refused repeat changes nothing');
+ const retried=await acknowledgeRun('owner',goal.jobId,runId,true,Date.now());
+ assert.equal(retried.status,'sent');assert.equal(retried.acknowledgedAt,Date.parse('2026-03-02T12:00:00Z'),'the first acknowledgement is kept');
+ assert.deepEqual(notices().map(n=>n.s),['dismissed']);assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'),'not advanced twice');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run'").get()!.n,1);assert.equal(telegram.length,1,'nothing resent');
+ await signedTick();assert.equal(telegram.length,1);assert.deepEqual(notices().map(n=>n.s),['dismissed']);
+ const sentRun=sqlite.prepare("SELECT id FROM records WHERE kind='job-run'").get() as {id:string};
+ sqlite.prepare("UPDATE records SET data=json_remove(data,'$.acknowledgedAt') WHERE kind='job-run' AND id=?").run(sentRun.id);
+ await assert.rejects(acknowledgeRun('owner',goal.jobId,sentRun.id,true,Date.now()),(e:unknown)=>e instanceof HttpError&&e.status===409&&/Only an uncertain delivery/.test(e.message),'a terminal run that was never acknowledged still gets 409');
+});

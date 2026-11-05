@@ -144,8 +144,12 @@ export async function resumeJob(owner:string,id:string,now=Date.now()){
 export async function acknowledgeRun(owner:string,jobId:string,runId:string,received:boolean,now=Date.now()){
  const run=await get(owner,JOB_RUN_KIND,runId) as JobRun|null;
  if(!run||run.jobId!==jobId)throw new HttpError(404,'Run not found.');
- if(run.status!=='uncertain')throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
- const saved=await put(owner,JOB_RUN_KIND,{...run,status:received?'sent':'failed',acknowledgedAt:now,...(received?{sentAt:run.sentAt??now}:{error:'owner_reported_not_received'})},run.id) as JobRun;
+ // Acknowledgement is three writes (run, job, notice) and is resumable: a repeat for a run this owner already acknowledged
+ // skips the writes that are done and finishes the rest, so a failed schedule or notice write is retried instead of 409.
+ const repeat=run.status!=='uncertain'&&typeof run.acknowledgedAt==='number';
+ if(run.status!=='uncertain'&&!repeat)throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
+ if(repeat&&(run.status==='sent')!==received)throw new HttpError(409,'This delivery was already acknowledged with the opposite answer.');
+ const saved=repeat?run:await put(owner,JOB_RUN_KIND,{...run,status:received?'sent':'failed',acknowledgedAt:now,...(received?{sentAt:run.sentAt??now}:{error:'owner_reported_not_received'})},run.id) as JobRun;
  const job=await getJob(owner,jobId);
  if(job&&job.status==='active'&&(job.nextRunAt===null||job.nextRunAt===run.scheduledFor)){
   const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
