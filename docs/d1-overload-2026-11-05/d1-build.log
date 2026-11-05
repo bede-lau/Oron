@@ -8,24 +8,32 @@
 [1/5] analyze client references...
 [2Ktransforming...✓ 435 modules transformed.
 rendering chunks...
-✓ built in 2.87s
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rsc:virtual-client-package (22%)
+  - alias (13%)
+  - vinext:validate-middleware-exports (11%)
+  - vinext:middleware-server-only (11%)
+  - vinext:css-data-url (8%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 3.79s
 [2/5] analyze server references...
 [2Ktransforming...✓ 8608 modules transformed.
 rendering chunks...
 [33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
   - vinext:middleware-server-only (27%)
-  - alias (16%)
+  - alias (14%)
   - vinext:css-data-url (14%)
   - vinext:og-inline-fetch-assets (11%)
-  - rsc:virtual-client-package (10%)
+  - vinext:jsx-in-js (10%)
 See https://rolldown.rs/options/checks#plugintimings for more details.
 
-✓ built in 10.72s
+✓ built in 13.82s
 [3/5] build rsc environment...
 [2Ktransforming...✓ 432 modules transformed.
 rendering chunks...
 computing gzip size...
-✓ built in 1.92s
+✓ built in 2.69s
 [4/5] build client environment...
 [2Ktransforming...✓ 12224 modules transformed.
 rendering chunks...
@@ -37,26 +45,26 @@ computing gzip size...
 - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
 [33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
   - vinext:middleware-server-only (33%)
-  - vinext:css-data-url (13%)
   - alias (13%)
-  - rsc:virtual-client-package (10%)
-  - vinext:og-inline-fetch-assets (10%)
+  - vinext:css-data-url (11%)
+  - vinext:jsx-in-js (10%)
+  - vinext:og-inline-fetch-assets (9%)
 See https://rolldown.rs/options/checks#plugintimings for more details.
 
-✓ built in 10.96s
+✓ built in 18.00s
 [5/5] build ssr environment...
 [2Ktransforming...✓ 8671 modules transformed.
 rendering chunks...
 computing gzip size...
 [33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
-  - vinext:middleware-server-only (31%)
-  - alias (12%)
-  - rsc:virtual-client-package (12%)
-  - vinext:og-inline-fetch-assets (11%)
-  - vinext:css-data-url (10%)
+  - vinext:middleware-server-only (25%)
+  - vinext:css-data-url (15%)
+  - rsc:virtual-client-package (15%)
+  - alias (11%)
+  - vinext:og-inline-fetch-assets (10%)
 See https://rolldown.rs/options/checks#plugintimings for more details.
 
-✓ built in 8.21s
+✓ built in 14.39s
 [0m
   Route (app)
   ┌ ƒ /                      

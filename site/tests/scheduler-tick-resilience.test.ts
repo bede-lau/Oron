@@ -201,7 +201,7 @@ test('delivered, then the bookkeeping overloads: the occurrence is never resent,
  const {sqlite,telegram,goal,errors}=await dueGoalFixture(t);
  const runStatus=()=>sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all().map(r=>(r as {s:string}).s);
  const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
- const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  const first=await signedTick();restoreFinish();
  assert.equal(first.status,200);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');
  assert.equal(telegram.length,1,'the message was sent once');
@@ -221,7 +221,7 @@ test('delivered, then the bookkeeping overloads: the occurrence is never resent,
 test('delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending',async t=>{
  const {sqlite,telegram,goal}=await dueGoalFixture(t);
  const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
- const restoreAdvance=overloadWhen(sql=>/kind='job' AND id=\? AND json_extract\(data,'\$\.status'\)='active' AND json_extract\(data,'\$\.nextRunAt'\)=\?/.test(sql)&&/^UPDATE/.test(sql));
+ const restoreAdvance=overloadWhen(sql=>/kind='job' AND id=\? AND json_extract\(data,'\$\.status'\)='active' AND json_extract\(data,'\$\.nextRunAt'\)=\?$/.test(sql)&&/^UPDATE/.test(sql));
  const first=await signedTick();restoreAdvance();
  assert.equal(first.status,200);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');
  assert.equal(telegram.length,1);
@@ -239,7 +239,7 @@ test('lease expiry reconciles from the durable goal-send receipt: exactly sent c
  const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
  const runStatus=()=>sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all().map(r=>(r as {s:string}).s);
  const receiptKey=`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`;
- const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  const first=await signedTick();restoreFinish();
  assert.equal(first.status,200);assert.equal(telegram.length,1);assert.deepEqual(runStatus(),['running']);
  const receipt=JSON.parse(String((sqlite.prepare('SELECT value FROM keys WHERE key=?').get(receiptKey) as {value:string}).value)) as {status:string};
@@ -251,7 +251,7 @@ test('lease expiry reconciles from the durable goal-send receipt: exactly sent c
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event' AND json_extract(data,'$.type')='job.run.sent'").get()!.n,1);
  // Same failure, but the receipt is not exactly sent: the uncertain hold stands.
  Date.now=()=>Date.parse('2026-03-03T09:00:30Z');
- const restoreAgain=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const restoreAgain=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  const third=await signedTick();restoreAgain();assert.equal(third.status,200);assert.equal(telegram.length,2);
  const key2=`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-03T09:00:00Z')}`;
  sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(key2);
@@ -264,7 +264,7 @@ test('a transient receipt read failure at lease expiry leaves the run running (n
  const {sqlite,telegram,goal}=await dueGoalFixture(t);
  const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
  const runStatus=()=>sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all().map(r=>(r as {s:string}).s);
- const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  await signedTick();restoreFinish();assert.equal(telegram.length,1);assert.deepEqual(runStatus(),['running']);
  Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
  const restoreRead=throwWhen((sql,binds)=>/SELECT value FROM keys WHERE key=\?/.test(sql)&&String(binds[0]).startsWith('goal-send:owner:'));
@@ -297,7 +297,7 @@ test('an uncertain hold whose notice event write failed is re-recorded on the ne
  const events=()=>Number(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event' AND json_extract(data,'$.type')='job.run.uncertain'").get()!.n);
  const notices=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='notice'").all() as {id:string;s:string}[];
  // Delivered, bookkeeping overloaded, receipt downgraded to sending: lease expiry holds the run as uncertain.
- const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  await signedTick();restoreFinish();assert.equal(telegram.length,1);
  sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`);
  Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
@@ -324,7 +324,7 @@ for(const window of ['between the run read and the event insert','between the ev
   const events=()=>Number(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event' AND json_extract(data,'$.type')='job.run.uncertain'").get()!.n);
   const notices=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='notice'").all() as {id:string;s:string}[];
   const runs=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all() as {id:string;s:string}[];
-  const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+  const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
   await signedTick();restoreFinish();assert.equal(telegram.length,1);
   sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`);
   Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
@@ -349,7 +349,7 @@ test('acknowledging an uncertain run dismisses an already recorded notice for th
  const {sqlite,goal}=await dueGoalFixture(t);
  const {acknowledgeRun}=await import('../lib/oron/jobs.ts');
  const notices=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='notice'").all() as {id:string;s:string}[];
- const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  await signedTick();restoreFinish();
  sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`);
  Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
@@ -360,4 +360,33 @@ test('acknowledging an uncertain run dismisses an already recorded notice for th
  assert.deepEqual(notices().map(n=>n.s),['dismissed']);
  Date.now=()=>Date.parse('2026-03-02T12:02:00Z');
  await signedTick();assert.deepEqual(notices().map(n=>n.s),['dismissed'],'never reopened');
+});
+
+test('v188 attribution: the first-priority goal pass carries the scheduler ingress sourcePath onto the job-run, the goal-checkin-run and the send receipt; recovery never adds a second attribution',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const jobRuns=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='job-run'").all().map(r=>({id:(r as {id:string}).id,...JSON.parse((r as {data:string}).data) as Record<string,unknown>}) as {id:string}&Record<string,unknown>);
+ const checkinRuns=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='goal-checkin-run'").all().map(r=>({id:(r as {id:string}).id,...JSON.parse((r as {data:string}).data) as Record<string,unknown>}) as {id:string}&Record<string,unknown>);
+ const receipt=()=>JSON.parse(String((sqlite.prepare("SELECT value FROM keys WHERE key=?").get(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`) as {value:string}).value)) as Record<string,unknown>;
+ const first=await signedTick();assert.equal(first.status,200);assert.equal('degraded' in first.body,false);assert.equal(telegram.length,1);
+ const [run]=jobRuns();assert.equal(jobRuns().length,1);
+ assert.equal(run.status,'sent');assert.equal(run.goalCheckinSourcePath,'/api/scheduler/tick','the first pass uses the real ingress path, not internalGoalTick');
+ const [checkin]=checkinRuns();assert.equal(checkinRuns().length,1);
+ assert.equal(checkin.id,run.goalCheckinRunId);assert.equal(checkin.sourcePath,'/api/scheduler/tick');assert.equal(checkin.status,'sent');assert.equal(checkin.jobId,goal.jobId);
+ assert.equal(receipt().runId,checkin.id);assert.equal(receipt().sourcePath,'/api/scheduler/tick');assert.equal(receipt().status,'sent');
+ Date.now=()=>Date.parse('2026-03-02T09:05:00Z');
+ await signedTick();assert.equal(jobRuns().length,1,'the general pass adds no second run');assert.equal(checkinRuns().length,1);assert.equal(telegram.length,1);
+});
+test('v188 attribution under overload: finishRun overloads after the send, the goal-checkin-run already says sent, and the next tick repairs the job-run without a second attribution or resend',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const jobRuns=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='job-run'").all().map(r=>({id:(r as {id:string}).id,...JSON.parse((r as {data:string}).data) as Record<string,unknown>}) as {id:string}&Record<string,unknown>);
+ const checkinRuns=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='goal-checkin-run'").all().map(r=>({id:(r as {id:string}).id,...JSON.parse((r as {data:string}).data) as Record<string,unknown>}) as {id:string}&Record<string,unknown>);
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
+ const first=await signedTick();restoreFinish();
+ assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');assert.equal(telegram.length,1);
+ assert.equal(jobRuns()[0].status,'running');assert.equal(jobRuns()[0].goalCheckinSourcePath,'/api/scheduler/tick');
+ assert.deepEqual(checkinRuns().map(c=>c.status),['sent'],'attribution recorded sent before the bookkeeping failed');
+ Date.now=()=>Date.parse('2026-03-02T09:12:00Z');
+ const next=await signedTick();assert.equal('degraded' in next.body,false);
+ assert.equal(jobRuns().length,1);assert.equal(jobRuns()[0].status,'sent');assert.equal(jobRuns()[0].goalCheckinRunId,checkinRuns()[0].id);
+ assert.equal(checkinRuns().length,1,'no second goal-checkin-run');assert.equal(telegram.length,1,'never resent');
 });

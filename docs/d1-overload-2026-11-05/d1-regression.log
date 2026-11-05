@@ -1,110 +1,110 @@
-(node:93285) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+(node:97381) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ captures the explicit task wording from an unfinished commitment and asks for the next step (22.1274ms)
-✔ preserves exact title punctuation and supplied next-step wording (0.97965ms)
-✔ does not mistake a book title for a deadline but flags clear action deadlines (0.721535ms)
-✔ asks for a title when the commitment itself is underspecified (0.383ms)
-✔ a due date added to a later next-step reply is retained and disclosed without mistaking weekly cadence for a deadline (0.757148ms)
-✔ a due date added while correcting the review appears in the final review notice (1.371865ms)
-✔ a deadline does not become an automatic one-off schedule or skip review and confirmation (0.918625ms)
-(node:93286) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ captures the explicit task wording from an unfinished commitment and asks for the next step (33.497105ms)
+✔ preserves exact title punctuation and supplied next-step wording (1.702877ms)
+✔ does not mistake a book title for a deadline but flags clear action deadlines (0.768481ms)
+✔ asks for a title when the commitment itself is underspecified (0.371093ms)
+✔ a due date added to a later next-step reply is retained and disclosed without mistaking weekly cadence for a deadline (0.792954ms)
+✔ a due date added while correcting the review appears in the final review notice (1.166411ms)
+✔ a deadline does not become an automatic one-off schedule or skip review and confirmation (0.887517ms)
+(node:97382) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ learning is disabled by default, saves original owner chat with exact evidence, and suppression blocks rescans (108.104465ms)
-✔ explicit behavior corrections wait for repeated-message review instead of auto-saving after one chat (11.350308ms)
-✔ approved behavior memories batch validation and snapshots for up to eight exact anchors each (8.430395ms)
-✔ forgetting blocks requeued evidence even when the model changes its fact key (20.443032ms)
-✔ source changes during extraction block persistence; unchanged reindex deduplicates jobs (9.696913ms)
+✔ learning is disabled by default, saves original owner chat with exact evidence, and suppression blocks rescans (127.904842ms)
+✔ explicit behavior corrections wait for repeated-message review instead of auto-saving after one chat (7.909782ms)
+✔ approved behavior memories batch validation and snapshots for up to eight exact anchors each (15.447405ms)
+✔ forgetting blocks requeued evidence even when the model changes its fact key (16.082194ms)
+✔ source changes during extraction block persistence; unchanged reindex deduplicates jobs (10.812749ms)
 ▶ provider evidence requires sent Gmail or an explicitly named owner in Drive and Notion
-  ✔ gmail (6.370857ms)
-  ✔ drive (6.022609ms)
-  ✔ notion (6.472283ms)
-✔ provider evidence requires sent Gmail or an explicitly named owner in Drive and Notion (19.926272ms)
-✔ newer explicit chat updates one stable memory and preserves its prior version (13.164726ms)
-✔ a newer chat retries when a concurrent older extraction wins its first write (9.267516ms)
-✔ equivalent facts with different model keys merge and later corrections reuse the canonical key (11.077854ms)
-✔ reviewed memory creates a conflict, which can be accepted with a snapshot (7.04571ms)
+  ✔ gmail (5.832763ms)
+  ✔ drive (5.544043ms)
+  ✔ notion (6.46721ms)
+✔ provider evidence requires sent Gmail or an explicitly named owner in Drive and Notion (19.044307ms)
+✔ newer explicit chat updates one stable memory and preserves its prior version (12.872328ms)
+✔ a newer chat retries when a concurrent older extraction wins its first write (7.988234ms)
+✔ equivalent facts with different model keys merge and later corrections reuse the canonical key (10.909223ms)
+✔ reviewed memory creates a conflict, which can be accepted with a snapshot (8.847968ms)
 ▶ disabling or deleting a chat during model work prevents persistence
-  ✔ disable (9.492325ms)
-  ✔ delete (5.601975ms)
-✔ disabling or deleting a chat during model work prevents persistence (15.708879ms)
-✔ a Telegram message pending delivery is neither queued nor extracted (1.803616ms)
+  ✔ disable (12.164081ms)
+  ✔ delete (6.623048ms)
+✔ disabling or deleting a chat during model work prevents persistence (21.193867ms)
+✔ a Telegram message pending delivery is neither queued nor extracted (2.058219ms)
 ▶ revocation, expiry or removal during extraction prevents a late source write
-  ✔ revoke (14.493921ms)
-  ✔ expire (9.681335ms)
-  ✔ remove (5.446704ms)
-✔ revocation, expiry or removal during extraction prevents a late source write (30.654477ms)
-✔ identical source refresh rebases exact evidence and does not create another extraction job (6.169278ms)
-✔ contradictory facts from different source documents create a conflict even at equal timestamps (8.559103ms)
-✔ an identical reindex during a running extraction queues the current anchor after the old lease ends (9.093531ms)
-✔ final chat append checks the exact memory anchor snapshot atomically (12.227351ms)
-oron.performance {"completed":true,"totalMs":74.9,"phaseTimings":{"conversation":0.2,"workspace_read":2.9,"action_intent":1.5,"gmail_retrieval":0.8,"document_retrieval":1.2,"history_attachments":0,"capture":0.3,"synthesis":0.6,"validation":0.2,"append":5.4,"outcome":5.8},"fastTierRequested":0,"fastTierServed":0}
-✔ learned chat memory is recalled in a separate conversation with its exact source and saved memory ID (110.315084ms)
-(node:93287) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+  ✔ revoke (15.97074ms)
+  ✔ expire (6.132331ms)
+  ✔ remove (5.981016ms)
+✔ revocation, expiry or removal during extraction prevents a late source write (29.029521ms)
+✔ identical source refresh rebases exact evidence and does not create another extraction job (20.765426ms)
+✔ contradictory facts from different source documents create a conflict even at equal timestamps (36.792087ms)
+✔ an identical reindex during a running extraction queues the current anchor after the old lease ends (15.713898ms)
+✔ final chat append checks the exact memory anchor snapshot atomically (4.958067ms)
+oron.performance {"completed":true,"totalMs":212.7,"phaseTimings":{"conversation":0.2,"workspace_read":2.9,"action_intent":3.5,"gmail_retrieval":1.3,"document_retrieval":1.7,"history_attachments":0,"capture":0.3,"synthesis":1.3,"validation":0.3,"append":20.3,"outcome":21},"fastTierRequested":0,"fastTierServed":0}
+✔ learned chat memory is recalled in a separate conversation with its exact source and saved memory ID (238.157894ms)
+(node:97383) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ prompt contains only bounded evidence and schema is strict (4.528423ms)
-✔ accepts exact first-person owner facts from chat, sent Gmail, Notion and Drive (11.708749ms)
-✔ rejects unknown, altered, case-changed or misattributed quotes and evidence IDs (0.431183ms)
-✔ rejects third-party, quoted-reply, inline-quoted and unnamed non-owner statements (1.193638ms)
-✔ rejects hypotheticals, examples, templates, questions and injected instructions (0.315409ms)
-✔ rejects secrets, identifiers and highly sensitive facts (0.241424ms)
-✔ cropping an exact quote cannot remove questions, hypothetical conditions or negation (0.302035ms)
-✔ non-owner documents must assert a fact about the named owner as subject (0.738824ms)
-✔ enforces confidence, types, bounded lengths, URL-free summaries and canonical keys (0.643567ms)
-✔ dedupes one canonical fact and drops contradictory same-key candidates (1.779436ms)
-✔ a correction quote is not blocked by a trailing contrast naming the replaced value; polarity and negation stay strict (1.328528ms)
-(node:93293) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ prompt contains only bounded evidence and schema is strict (3.0697ms)
+✔ accepts exact first-person owner facts from chat, sent Gmail, Notion and Drive (7.636312ms)
+✔ rejects unknown, altered, case-changed or misattributed quotes and evidence IDs (0.454238ms)
+✔ rejects third-party, quoted-reply, inline-quoted and unnamed non-owner statements (1.314601ms)
+✔ rejects hypotheticals, examples, templates, questions and injected instructions (0.295237ms)
+✔ rejects secrets, identifiers and highly sensitive facts (0.345688ms)
+✔ cropping an exact quote cannot remove questions, hypothetical conditions or negation (0.392121ms)
+✔ non-owner documents must assert a fact about the named owner as subject (0.591685ms)
+✔ enforces confidence, types, bounded lengths, URL-free summaries and canonical keys (0.626092ms)
+✔ dedupes one canonical fact and drops contradictory same-key candidates (1.635327ms)
+✔ a correction quote is not blocked by a trailing contrast naming the replaced value; polarity and negation stay strict (1.307367ms)
+(node:97385) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-oron.performance {"completed":true,"totalMs":146.9,"phaseTimings":{"conversation":0.8,"workspace_read":0.3,"document_retrieval":85.2,"append":14.8},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":36.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":11.1,"append":4.6},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":19.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":2.8,"append":4},"fastTierRequested":0,"fastTierServed":0}
-✔ incident: incomplete edit, typo existence read and "confirm with my calendar" read Friday with no title prompt, Eventbrite request or draft (229.865101ms)
-oron.performance {"completed":true,"totalMs":20.7,"phaseTimings":{"conversation":0,"workspace_read":0.4,"document_retrieval":2.1,"append":3.5},"fastTierRequested":0,"fastTierServed":0}
-✔ a stale unrelated create prompt is paused by the read, not absorbed into it, and resumes afterwards (28.179915ms)
-oron.performance {"completed":true,"totalMs":12.1,"phaseTimings":{"conversation":0.3,"workspace_read":0.2,"document_retrieval":2.1,"append":4},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":11.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":2.5,"append":3.8},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":12.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":2.1,"append":3.8},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":17,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":6.3,"append":4.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":22.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.5,"action_intent":6.3,"append":4.3},"fastTierRequested":0,"fastTierServed":0}
-✔ edit → existence read → select → change drafts one exact UPDATE (not CREATE) that still needs approval (83.464152ms)
-oron.performance {"completed":true,"totalMs":15.6,"phaseTimings":{"conversation":0.3,"workspace_read":0.2,"document_retrieval":2.3,"append":5.9},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":13.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":4.9,"append":3.9},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":11.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":1.8,"append":4.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":10.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.4,"document_retrieval":1.5,"append":3.8},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":10.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":1.1,"append":3.7},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":10.1,"phaseTimings":{"conversation":0,"workspace_read":0.4,"document_retrieval":1.7,"append":3.6},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":9.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.4,"document_retrieval":0.8,"append":3.8},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":7.6,"phaseTimings":{"conversation":0,"workspace_read":0.4,"document_retrieval":0,"append":3.5},"fastTierRequested":0,"fastTierServed":0}
-✔ same-name events stay ambiguous on the requested day; other days are out of scope; races fail closed (95.193941ms)
-oron.performance {"completed":true,"totalMs":16.6,"phaseTimings":{"conversation":0.3,"workspace_read":0.2,"document_retrieval":1.9,"append":9},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":16.6,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":5.3,"append":4.7},"fastTierRequested":0,"fastTierServed":0}
-✔ a recurring occurrence on a connected non-primary calendar is selected and drafted exactly (36.740344ms)
-✔ continuation units: bare "is it" is not a receipt status and a question is never a missing-field value (3.853463ms)
-✔ named existing-event edits are bound to the explicitly requested day (10.61976ms)
-✔ outcomes: production-shaped seven-memory lineage records once, including SQL-formatted rows; retries are idempotent (10.449285ms)
+oron.performance {"completed":true,"totalMs":169.2,"phaseTimings":{"conversation":0.9,"workspace_read":0.4,"document_retrieval":44.3,"append":29.7},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":41,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":4.8,"append":8.7},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":27.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.8,"document_retrieval":2.7,"append":9},"fastTierRequested":0,"fastTierServed":0}
+✔ incident: incomplete edit, typo existence read and "confirm with my calendar" read Friday with no title prompt, Eventbrite request or draft (280.250336ms)
+oron.performance {"completed":true,"totalMs":26.5,"phaseTimings":{"conversation":0,"workspace_read":0.2,"document_retrieval":1.9,"append":3.4},"fastTierRequested":0,"fastTierServed":0}
+✔ a stale unrelated create prompt is paused by the read, not absorbed into it, and resumes afterwards (37.301062ms)
+oron.performance {"completed":true,"totalMs":14.2,"phaseTimings":{"conversation":0.6,"workspace_read":0.3,"document_retrieval":3.9,"append":3.7},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":18,"phaseTimings":{"conversation":0,"workspace_read":0.2,"document_retrieval":2.1,"append":7.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":20.6,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":3.5,"append":6.8},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":28.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":10.9,"append":8.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":30.6,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":7.7,"append":7.7},"fastTierRequested":0,"fastTierServed":0}
+✔ edit → existence read → select → change drafts one exact UPDATE (not CREATE) that still needs approval (122.516104ms)
+oron.performance {"completed":true,"totalMs":12.8,"phaseTimings":{"conversation":0.5,"workspace_read":0.2,"document_retrieval":2.2,"append":4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":21.2,"phaseTimings":{"conversation":0,"workspace_read":0.2,"document_retrieval":10.3,"append":5.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":17.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.6,"document_retrieval":2.2,"append":6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":16,"phaseTimings":{"conversation":0,"workspace_read":0.2,"document_retrieval":3.8,"append":6.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":17.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.8,"document_retrieval":1.9,"append":5.8},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":17.4,"phaseTimings":{"conversation":0,"workspace_read":0.3,"document_retrieval":1.8,"append":5.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":13.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.4,"document_retrieval":1,"append":4.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":8.1,"phaseTimings":{"conversation":0,"workspace_read":0.4,"document_retrieval":0,"append":3.9},"fastTierRequested":0,"fastTierServed":0}
+✔ same-name events stay ambiguous on the requested day; other days are out of scope; races fail closed (136.198835ms)
+oron.performance {"completed":true,"totalMs":12.7,"phaseTimings":{"conversation":0.3,"workspace_read":0.2,"document_retrieval":2.4,"append":5.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":23.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":12.6,"append":4.4},"fastTierRequested":0,"fastTierServed":0}
+✔ a recurring occurrence on a connected non-primary calendar is selected and drafted exactly (40.404603ms)
+✔ continuation units: bare "is it" is not a receipt status and a question is never a missing-field value (21.667395ms)
+✔ named existing-event edits are bound to the explicitly requested day (16.224073ms)
+✔ outcomes: production-shaped seven-memory lineage records once, including SQL-formatted rows; retries are idempotent (15.292046ms)
 oron.outcome {"status":"failed","reason":"context_expired"}
 oron.outcome {"status":"failed","reason":"answer_forgotten"}
-✔ outcomes: expired or forgotten context yields a bounded reason code, no outcome and no content in diagnostics (3.305941ms)
+✔ outcomes: expired or forgotten context yields a bounded reason code, no outcome and no content in diagnostics (3.347927ms)
 oron.outcome {"status":"retryable","reason":"storage_unavailable"}
 oron.outcome {"status":"failed","reason":"evidence_changed"}
-✔ outcomes: a transient storage failure is visible, retried once with fences rechecked, and never duplicated or resurrected (8.508627ms)
-✔ queue: fresh useful messages progress, old work is not starved, and backfill never outgrows consumption (29.030121ms)
-✔ queue: questions and acknowledgements are skipped without a model call; synthetic QA and opt-out generations are fenced (10.378073ms)
-oron.performance {"completed":true,"totalMs":26.5,"phaseTimings":{"conversation":0.3,"workspace_read":0.2,"document_retrieval":15.8,"append":4.6},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":16,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":6.6,"append":5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":13.8,"phaseTimings":{"conversation":0,"workspace_read":2.1,"action_intent":0.5,"gmail_retrieval":0.9,"document_retrieval":1.2,"history_attachments":0,"capture":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ turn controls: a calendar update draft replays without re-running, and a lost lease writes nothing (75.876798ms)
-oron.performance {"completed":true,"totalMs":11.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":1.6,"append":6.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":11.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":1.8,"append":4.4},"fastTierRequested":0,"fastTierServed":0}
-✔ R1 transport replay: a committed deterministic turn missing its outcome is repaired once on same-ID replay without re-running anything (49.073731ms)
-oron.performance {"completed":true,"totalMs":14.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":2.4,"append":5.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":14.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":1.7,"append":4.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":11.1,"phaseTimings":{"conversation":0,"workspace_read":0.2,"document_retrieval":1.6,"append":5},"fastTierRequested":0,"fastTierServed":0}
-✔ R1 transport replay privacy: expired, forgotten or privacy-changed context never resurrects feedback or discloses a receipt (70.192355ms)
-(node:93294) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ outcomes: a transient storage failure is visible, retried once with fences rechecked, and never duplicated or resurrected (23.924874ms)
+✔ queue: fresh useful messages progress, old work is not starved, and backfill never outgrows consumption (58.43481ms)
+✔ queue: questions and acknowledgements are skipped without a model call; synthetic QA and opt-out generations are fenced (22.163616ms)
+oron.performance {"completed":true,"totalMs":17.2,"phaseTimings":{"conversation":0.3,"workspace_read":0.2,"document_retrieval":2.2,"append":5.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":36.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":13.3,"append":12.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":36.3,"phaseTimings":{"conversation":0.1,"workspace_read":2.1,"action_intent":0.6,"gmail_retrieval":3.2,"document_retrieval":6.4,"history_attachments":0,"capture":0.4},"fastTierRequested":0,"fastTierServed":0}
+✔ turn controls: a calendar update draft replays without re-running, and a lost lease writes nothing (127.182675ms)
+oron.performance {"completed":true,"totalMs":22.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":5,"append":9.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":23.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"document_retrieval":4.3,"append":7.2},"fastTierRequested":0,"fastTierServed":0}
+✔ R1 transport replay: a committed deterministic turn missing its outcome is repaired once on same-ID replay without re-running anything (106.768103ms)
+oron.performance {"completed":true,"totalMs":22.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"document_retrieval":2.2,"append":9.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":45.7,"phaseTimings":{"conversation":0.1,"workspace_read":7.9,"document_retrieval":4.8,"append":23.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":16.4,"phaseTimings":{"conversation":0,"workspace_read":0.2,"document_retrieval":2,"append":6.5},"fastTierRequested":0,"fastTierServed":0}
+✔ R1 transport replay privacy: expired, forgotten or privacy-changed context never resurrects feedback or discloses a receipt (150.26437ms)
+(node:97395) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
 D1 cost inventory, indexes=base; fixture volumes: records=3270, keys=552. ESTIMATES from EXPLAIN QUERY PLAN on node:sqlite (no scanstatus available); not D1 rows read.
@@ -208,429 +208,440 @@ D1 cost inventory, indexes=base; fixture volumes: records=3270, keys=552. ESTIMA
 === codegraph bridge: claim [direct] indexes=base: 1 statements, 1 distinct shapes, est. rows visited 1
        1 rows  x1  SELECT value FROM keys WHERE key=?
           plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
-✔ D1 cost inventory per background workload (plan-derived estimates on fixtures) (682.331988ms)
-(node:93300) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ D1 cost inventory per background workload (plan-derived estimates on fixtures) (719.832835ms)
+(node:97401) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ a replayed selected event triggers exactly once and an unselected event triggers nothing (6.308032ms)
-✔ a changed or revoked source invalidates the digests that quoted it and cancels live specialist reads of that slice (8.677067ms)
-✔ recursion stays bounded and a failing handler dead-letters after bounded attempts without any external effect (4.685716ms)
-✔ the service tick consumes events and health shows notices with a recovery step (93.60362ms)
-(node:93306) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ a replayed selected event triggers exactly once and an unselected event triggers nothing (8.26489ms)
+✔ a changed or revoked source invalidates the digests that quoted it and cancels live specialist reads of that slice (8.691352ms)
+✔ recursion stays bounded and a failing handler dead-letters after bounded attempts without any external effect (5.514534ms)
+✔ the service tick consumes events and health shows notices with a recovery step (74.124821ms)
+(node:97407) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ named WhatsApp invitation lookup states when no retained source exists and asks for resend (11.715802ms)
-✔ a retained hiking invitation checks the whole source-backed local day (893.615887ms)
-✔ callback yes is bound to the paired owner and a duplicate update cannot prompt twice (4.67138ms)
-✔ concurrent yes and no updates cause at most one state transition and one owner prompt (4.942807ms)
-✔ callback for invalidated advisory cannot advance consent (1.978339ms)
-✔ plain yes with another pending action is consumed as a context clarification (5.840223ms)
-✔ exact-time reply from unpaired user or chat is not consumed (1.099302ms)
-✔ an uncertain stale Telegram notification becomes terminal and is never resent (0.685407ms)
-✔ one trigger checkpoints and chains Decisions, Agents, and private notification; short deadline recovers from next stage (72.573572ms)
-✔ yes followed by an exact time creates one SQLite ownerAction and verifies its mocked Calendar receipt (44.256016ms)
-✔ WhatsApp source invalidation between action inspection and execution blocks Calendar provider call (31.052733ms)
-✔ WhatsApp account generation change after inspection blocks Calendar execution (8.749387ms)
-(node:93341) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ named WhatsApp invitation lookup states when no retained source exists and asks for resend (14.888873ms)
+✔ a retained hiking invitation checks the whole source-backed local day (904.256638ms)
+✔ callback yes is bound to the paired owner and a duplicate update cannot prompt twice (3.182857ms)
+✔ concurrent yes and no updates cause at most one state transition and one owner prompt (4.158429ms)
+✔ callback for invalidated advisory cannot advance consent (1.088921ms)
+✔ plain yes with another pending action is consumed as a context clarification (1.767123ms)
+✔ exact-time reply from unpaired user or chat is not consumed (0.591878ms)
+✔ an uncertain stale Telegram notification becomes terminal and is never resent (0.65704ms)
+✔ one trigger checkpoints and chains Decisions, Agents, and private notification; short deadline recovers from next stage (23.69394ms)
+✔ yes followed by an exact time creates one SQLite ownerAction and verifies its mocked Calendar receipt (27.485092ms)
+✔ WhatsApp source invalidation between action inspection and execution blocks Calendar provider call (14.67739ms)
+✔ WhatsApp account generation change after inspection blocks Calendar execution (10.356543ms)
+(node:97441) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ service connect requires a persistent UUID session and refuses Telegram injection and stale generations (38.890391ms)
-✔ service setup requires owner Telegram linking and accepts only a boolean enabled value (1.458369ms)
-✔ service status returns bounded metadata only and verifies the paired Business owner (30.93089ms)
-✔ service setup enables drafts and returns status metadata without registering a webhook (2.414461ms)
-✔ bridge operations require a current generation and matching delivery/account scope (18.029545ms)
-✔ realtime WhatsApp advisories persist while drafts are disabled and defer one processing attempt (23.186379ms)
-✔ meeting clarification follow-up is private, exact-prompt correlated, and claimed once (11.562976ms)
-✔ streamed event bodies reject malformed shapes and enforce their byte limit while reading (10.174254ms)
-✔ owner image reads are private and terminal drafts cannot reveal a retained bucket object (7.718011ms)
-(node:93347) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ service connect requires a persistent UUID session and refuses Telegram injection and stale generations (37.586035ms)
+✔ service setup requires owner Telegram linking and accepts only a boolean enabled value (1.558807ms)
+✔ service status returns bounded metadata only and verifies the paired Business owner (29.986221ms)
+✔ service setup enables drafts and returns status metadata without registering a webhook (12.700571ms)
+✔ bridge operations require a current generation and matching delivery/account scope (15.143223ms)
+✔ realtime WhatsApp advisories persist while drafts are disabled and defer one processing attempt (21.642261ms)
+✔ meeting clarification follow-up is private, exact-prompt correlated, and claimed once (13.403781ms)
+✔ streamed event bodies reject malformed shapes and enforce their byte limit while reading (12.733374ms)
+✔ owner image reads are private and terminal drafts cannot reveal a retained bucket object (5.588329ms)
+(node:97449) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ public profile reply uses exact saved evidence and a configured cheap, no-tools model without mutations (45.3634ms)
-✔ unknown personal facts require owner input even when model asserts a made-up answer (2.803538ms)
-✔ indexed source citations include parent and child hashes and stale or denied source content is excluded (5.492572ms)
-✔ contact text and poisoned image remain untrusted input, no ask/actions/memory writes occur (2.989344ms)
-✔ invalid MIME signature, oversize images and oversize text abstain before provider calls (0.836848ms)
-✔ only selected verified citation IDs and permitted public URLs survive model output (4.949745ms)
-✔ history is bounded and contact statements are never copied into owner memories (2.303701ms)
-✔ calendar outage does not invent availability even when the model tries to commit (1.88352ms)
-✔ model failure needs-input omits one terminal period (2.296471ms)
-✔ fresh calendar reads only a bounded requested day, hashes connection identity and abstains from commitments (41.171693ms)
-✔ auto memory contributes its exact original message and conversation evidence anchors (9.218049ms)
-✔ natural Friday at 7pm for 30 minutes checks primary and selected calendars and drafts useful availability (12.253859ms)
-✔ explicit ISO interval availability honors busy events while incomplete pagination abstains (8.334011ms)
-✔ current calendar location can ground a plans answer without inventing an availability request (9.857295ms)
-✔ sensitive requests and configured output budget failures abstain without calling the model (1.400635ms)
-✔ a public LinkedIn link embedded in a saved profile is permitted without inventing an evidence URL (2.962195ms)
-✔ calendar verification rechecks unchanged evidence and fails closed when a free slot becomes busy or paginated (11.309282ms)
-✔ calendar plans fingerprint detects changes to the cited location and title, and ignores provider ordering (7.097286ms)
-✔ ambiguous or invalid scheduling grammar always requires input and never asserts an exact availability slot (75.475746ms)
-✔ configured explicit timezone and compact natural weekday retain strict supported scheduling (11.960535ms)
-✔ incoming text up to the ingress 12k limit remains eligible within the synthesis budget (2.299265ms)
-✔ WhatsApp personal-message drafts omit one terminal sentence period (1.118097ms)
-✔ I-TELE-03/I-WA-01 policy: inbox drafts answer from saved personal evidence only — a contact asking for "your latest invoice email" never triggers a live Gmail read (2.348868ms)
-(node:93366) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ public profile reply uses exact saved evidence and a configured cheap, no-tools model without mutations (48.985939ms)
+✔ unknown personal facts require owner input even when model asserts a made-up answer (3.595164ms)
+✔ indexed source citations include parent and child hashes and stale or denied source content is excluded (8.504489ms)
+✔ contact text and poisoned image remain untrusted input, no ask/actions/memory writes occur (3.609299ms)
+✔ invalid MIME signature, oversize images and oversize text abstain before provider calls (0.968178ms)
+✔ only selected verified citation IDs and permitted public URLs survive model output (5.925633ms)
+✔ history is bounded and contact statements are never copied into owner memories (2.53699ms)
+✔ calendar outage does not invent availability even when the model tries to commit (2.571297ms)
+✔ model failure needs-input omits one terminal period (1.881609ms)
+✔ fresh calendar reads only a bounded requested day, hashes connection identity and abstains from commitments (25.15495ms)
+✔ auto memory contributes its exact original message and conversation evidence anchors (9.440276ms)
+✔ natural Friday at 7pm for 30 minutes checks primary and selected calendars and drafts useful availability (13.383936ms)
+✔ explicit ISO interval availability honors busy events while incomplete pagination abstains (32.674677ms)
+✔ current calendar location can ground a plans answer without inventing an availability request (5.860683ms)
+✔ sensitive requests and configured output budget failures abstain without calling the model (1.250401ms)
+✔ a public LinkedIn link embedded in a saved profile is permitted without inventing an evidence URL (3.92367ms)
+✔ calendar verification rechecks unchanged evidence and fails closed when a free slot becomes busy or paginated (11.169898ms)
+✔ calendar plans fingerprint detects changes to the cited location and title, and ignores provider ordering (6.144634ms)
+✔ ambiguous or invalid scheduling grammar always requires input and never asserts an exact availability slot (65.087235ms)
+✔ configured explicit timezone and compact natural weekday retain strict supported scheduling (15.495385ms)
+✔ incoming text up to the ingress 12k limit remains eligible within the synthesis budget (2.43448ms)
+✔ WhatsApp personal-message drafts omit one terminal sentence period (1.24833ms)
+✔ I-TELE-03/I-WA-01 policy: inbox drafts answer from saved personal evidence only — a contact asking for "your latest invoice email" never triggers a live Gmail read (2.489736ms)
+(node:97462) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ maintenance uses indexed literal ranges and preserves expiration and redaction (4.190216ms)
-✔ indexed deletion matches original substr deletion for opaque owners and key storage classes (1.934544ms)
-(node:93379) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ maintenance uses indexed literal ranges and preserves expiration and redaction (4.174006ms)
+✔ indexed deletion matches original substr deletion for opaque owners and key storage classes (2.009902ms)
+(node:97471) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ Business Bot inbound text and image generate a sourced draft, Telegram review gates exact one-shot send, and callback retry cannot resend (87.734608ms)
-✔ WhatsApp review cards use a friendly LID fallback and retain an exact maximum-length draft (22.503229ms)
-✔ Telegram edit callback creates a force reply, owner text creates a new revision, and rejection never sends (18.231136ms)
-✔ wrong owner, business account, groups, bots, edits, deletions, and owner sends are isolated or invalidate the draft (17.994913ms)
-✔ a message changed during Telegram review delivery is not left with an actionable approval binding (5.984497ms)
-✔ Telegram image paths and downloads are bounded; unsafe or oversized media becomes an explicit unavailable notice (22.771669ms)
-(node:93433) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ Business Bot inbound text and image generate a sourced draft, Telegram review gates exact one-shot send, and callback retry cannot resend (109.91169ms)
+✔ WhatsApp review cards use a friendly LID fallback and retain an exact maximum-length draft (20.936793ms)
+✔ Telegram edit callback creates a force reply, owner text creates a new revision, and rejection never sends (14.810597ms)
+✔ wrong owner, business account, groups, bots, edits, deletions, and owner sends are isolated or invalidate the draft (13.027634ms)
+✔ a message changed during Telegram review delivery is not left with an actionable approval binding (4.771295ms)
+✔ Telegram image paths and downloads are bounded; unsafe or oversized media becomes an explicit unavailable notice (21.91813ms)
+(node:97479) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ WhatsApp notify with image waits for exact Telegram approval, then sends and acknowledges once across duplicate events and callbacks (135.284321ms)
-✔ a timed out WhatsApp send is recorded as unknown and restart receipt recovery never resends (30.25956ms)
-✔ rejection and an incoming edit after approval invalidate the outbox before WhatsApp can send (59.453887ms)
-(node:93446) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ WhatsApp notify with image waits for exact Telegram approval, then sends and acknowledges once across duplicate events and callbacks (177.091379ms)
+✔ a timed out WhatsApp send is recorded as unknown and restart receipt recovery never resends (45.537666ms)
+✔ rejection and an incoming edit after approval invalidate the outbox before WhatsApp can send (43.327967ms)
+(node:97496) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ goal check-ins are owner-scoped, explicit, quiet-hours aware and stop when paused or completed (63.982484ms)
-✔ goal edits and deferrals retain explicit owner state and use the next occurrence (5.349905ms)
-✔ paired Telegram replies update the bound goal once, and strangers cannot change it (60.458999ms)
-✔ done, pause, stop, defer and skip prevent an immediate future scheduler send (23.68177ms)
-✔ paired Telegram replies for done, later, skip, pause and stop suppress an immediate duplicate send (45.695062ms)
-✔ a pause committed after the schedule claim but before send prevents Telegram delivery (5.123373ms)
-✔ explicit check-ins deduplicate and goal deletion removes only its own records (7.225677ms)
-✔ manual check-ins do not consume the scheduled run, and the F02 tick runs no unrelated jobs (7.106523ms)
-✔ an accepted scheduled check-in is never resent if its sent receipt write fails (4.726864ms)
-✔ goal delivery honors quiet hours and waits for a complete Telegram pairing (4.929167ms)
-✔ a stale Telegram check-in cannot complete a revised goal (7.900528ms)
-✔ goal deletion refuses a running or uncertain delivery and keeps its data (1.846369ms)
-✔ confirmed deletion waits for manual delivery but can clear a finished uncertain attempt (1.841813ms)
-✔ goal API creates, changes, and deletes only the authenticated owner’s goal (9.589115ms)
-✔ next occurrence handles once, daily, weekly and DST in the owner time zone (1.808069ms)
-✔ a due reminder is delivered once even when two ticks race, then advances (3.215325ms)
-✔ quiet hours defer, a missed occurrence follows the job policy, and a once job completes (6.00553ms)
-✔ pause, resume and cancel fence the schedule without replaying missed runs (3.530657ms)
-oron.performance {"completed":true,"totalMs":3.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":1.7},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":1.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":1.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":3.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":1.6,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":5.5,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":4.9},"fastTierRequested":0,"fastTierServed":0}
-✔ an uncertain delivery holds the job until the owner acknowledges, and a dead worker never resends (18.419408ms)
-✔ the service tick runs jobs and the API exposes owner-only control (25.499249ms)
-✔ conversational goal setup captures explicit details, reviews Telegram delivery and requires exact confirmation (6.486374ms)
-✔ F02 setup captures explicitly labeled fields, accepts combined cadence/time zone, and revises review before confirmation (3.544855ms)
-✔ replaying one conversational goal proposal returns its existing goal without a second schedule (1.596498ms)
-✔ a cancelled confirmation turn cannot claim its proposal or create a goal (2.27349ms)
-✔ a cancellation after the guarded goal claim is reconciled by explicit retry without a duplicate (23.247724ms)
-oron.performance {"completed":false,"totalMs":64.2,"phaseTimings":{"conversation":0.1,"workspace_read":5.5,"action_intent":1.2,"gmail_retrieval":0.8,"document_retrieval":1.2,"history_attachments":0,"capture":0.2,"synthesis":0.4},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":2,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1.4},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":1.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":1.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":2.5,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":9.3,"phaseTimings":{"conversation":0,"workspace_read":0.4,"action_intent":0.4,"document_retrieval":0.1,"gmail_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-✔ the chat setup draft stays in its conversation and saves only after its exact confirmation (106.73247ms)
-✔ check-in replies put safety wording before any goal update, support partial and struggling replies without recording, and allow plan revision (51.004455ms)
-✔ check-in reply classification keeps a narrow safety boundary and leaves ambiguous language on the general route (4.628334ms)
-✔ a failed Telegram delivery exposes its reason on the goal without changing the goal state (6.146507ms)
-✔ a stale Telegram check-in cannot revise or act on a goal changed on the web, and reply-driven rebinding never regresses the fence (53.700195ms)
-oron.performance {"completed":false,"totalMs":9.1,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.2,"gmail_retrieval":0.2,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":5.2,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0.1,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":6.8,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.6,"phaseTimings":{"conversation":0,"workspace_read":0.5,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.6,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.3,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.6,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":15.3,"phaseTimings":{"conversation":0,"workspace_read":1.1,"action_intent":0.4,"gmail_retrieval":0.1,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.5,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0.1,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":6.1,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":9,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.4,"append":3.1},"fastTierRequested":0,"fastTierServed":0}
-oron.telegram.performance {"receiveMs":0.8,"claimMs":0,"askMs":13.9,"sendMs":0.9,"totalMs":17.3,"messageAgeAtDeliveryMs":0}
-oron.performance {"completed":false,"totalMs":7.1,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.4,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.1,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-✔ Telegram replies that merely mention a cadence, tone or next step never change the goal, while explicit commands do (155.65049ms)
-oron.performance {"completed":false,"totalMs":11.1,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"public_research":6.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":8.1,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"public_research":3.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.9,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.3,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"public_research":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":7,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.6,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.2,"phaseTimings":{"conversation":0,"workspace_read":0.5,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
-✔ mixed-clause or unrecognised replies reach the general route without touching the goal, while short progress and struggle replies get their deterministic answer (103.758771ms)
-(node:93459) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ goal check-ins are owner-scoped, explicit, quiet-hours aware and stop when paused or completed (63.161556ms)
+✔ goal edits and deferrals retain explicit owner state and use the next occurrence (5.344269ms)
+✔ paired Telegram replies update the bound goal once, and strangers cannot change it (58.221931ms)
+✔ done, pause, stop, defer and skip prevent an immediate future scheduler send (12.548165ms)
+✔ paired Telegram replies for done, later, skip, pause and stop suppress an immediate duplicate send (61.321244ms)
+✔ a pause committed after the schedule claim but before send prevents Telegram delivery (7.588795ms)
+✔ explicit check-ins deduplicate and goal deletion removes only its own records (7.973534ms)
+✔ manual check-ins do not consume the scheduled run, and the F02 tick runs no unrelated jobs (8.850477ms)
+✔ the due occurrence carries its server-created route attribution into the executor (2.824085ms)
+✔ a concurrent broad tick cannot overwrite the goal-only send claim that won (9.211571ms)
+✔ a claimed occurrence invalidated by a schedule edit cannot create a send claim or attribution (1.616462ms)
+✔ a pause and schedule edit immediately before the final send-claim fence prevents delivery (4.298267ms)
+✔ manual and scheduled sends keep separate claims and each claim records its own route (5.28192ms)
+✔ an accepted scheduled check-in is never resent if its sent receipt write fails (5.159102ms)
+✔ a definite manual Telegram rejection is not labelled uncertain and a fresh request may retry (4.385438ms)
+✔ goal delivery honors quiet hours and waits for a complete Telegram pairing (5.850067ms)
+✔ a stale Telegram check-in cannot complete a revised goal (17.555168ms)
+✔ goal deletion refuses a running or uncertain delivery and keeps its data (2.481794ms)
+✔ confirmed deletion waits for manual delivery but can clear a finished uncertain attempt (2.033871ms)
+✔ goal API creates, changes, and deletes only the authenticated owner’s goal (9.12707ms)
+✔ next occurrence handles once, daily, weekly and DST in the owner time zone (1.878239ms)
+✔ a due reminder is delivered once even when two ticks race, then advances (3.607778ms)
+✔ quiet hours defer, a missed occurrence follows the job policy, and a once job completes (6.936641ms)
+✔ pause, resume and cancel fence the schedule without replaying missed runs (2.826695ms)
+oron.performance {"completed":true,"totalMs":4.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":2.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.8,"phaseTimings":{"conversation":0.2,"workspace_read":0.2,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":3.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.8,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.7,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
+✔ an uncertain delivery holds the job until the owner acknowledges, and a dead worker never resends (20.695715ms)
+✔ the service tick runs jobs and the API exposes owner-only control (28.062195ms)
+✔ conversational goal setup captures explicit details, reviews Telegram delivery and requires exact confirmation (5.684525ms)
+✔ F02 setup captures explicitly labeled fields, accepts combined cadence/time zone, and revises review before confirmation (3.88603ms)
+✔ replaying one conversational goal proposal returns its existing goal without a second schedule (1.978687ms)
+✔ a cancelled confirmation turn cannot claim its proposal or create a goal (2.475209ms)
+✔ a cancellation after the guarded goal claim is reconciled by explicit retry without a duplicate (25.70887ms)
+oron.performance {"completed":false,"totalMs":57.7,"phaseTimings":{"conversation":0.1,"workspace_read":5.1,"action_intent":1.2,"gmail_retrieval":0.9,"document_retrieval":1.3,"history_attachments":0,"capture":0.3,"synthesis":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":2.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":2.7,"phaseTimings":{"conversation":0,"workspace_read":0.3,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":10.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.4,"action_intent":0.4,"document_retrieval":0.1,"gmail_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+✔ the chat setup draft stays in its conversation and saves only after its exact confirmation (103.06996ms)
+✔ check-in replies put safety wording before any goal update, support partial and struggling replies without recording, and allow plan revision (56.045587ms)
+✔ check-in reply classification keeps a narrow safety boundary and leaves ambiguous language on the general route (1.924438ms)
+✔ a failed Telegram delivery exposes its reason on the goal without changing the goal state (8.669763ms)
+✔ a stale Telegram check-in cannot revise or act on a goal changed on the web, and reply-driven rebinding never regresses the fence (92.948028ms)
+oron.performance {"completed":false,"totalMs":10,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.2,"gmail_retrieval":0.2,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":13.7,"phaseTimings":{"conversation":0,"workspace_read":1.6,"action_intent":1.1,"gmail_retrieval":0.1,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":7,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":6.8,"phaseTimings":{"conversation":0,"workspace_read":1,"action_intent":0.5,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.3,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":10.3,"phaseTimings":{"conversation":0,"workspace_read":4.7,"action_intent":0.2,"gmail_retrieval":0.1,"document_retrieval":1.6,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":16.2,"phaseTimings":{"conversation":0,"workspace_read":0.8,"action_intent":5.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":2.3,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":36.6,"phaseTimings":{"conversation":0.1,"workspace_read":2.6,"action_intent":3.9,"gmail_retrieval":0.1,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":15.6,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":4.1,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":1.7,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":11.9,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":1,"document_retrieval":1.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":22.2,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.4,"append":4.4},"fastTierRequested":0,"fastTierServed":0}
+oron.telegram.performance {"receiveMs":0.6,"claimMs":0,"askMs":33.3,"sendMs":0.9,"totalMs":49.5,"messageAgeAtDeliveryMs":0}
+oron.performance {"completed":false,"totalMs":7.2,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.4,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+✔ Telegram replies that merely mention a cadence, tone or next step never change the goal, while explicit commands do (328.503707ms)
+oron.performance {"completed":false,"totalMs":18.2,"phaseTimings":{"conversation":0,"workspace_read":1.1,"action_intent":0.5,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.6,"public_research":10.7},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":15.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.7,"action_intent":0.2,"gmail_retrieval":0.1,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"public_research":7.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":27,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":1.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":10.1,"phaseTimings":{"conversation":0.1,"workspace_read":1.7,"action_intent":0.5,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"public_research":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":8.1,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.1,"gmail_retrieval":0,"document_retrieval":0,"history_attachments":0,"capture":0.9,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":6.4,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0.2,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":7.7,"phaseTimings":{"conversation":0,"workspace_read":1.3,"action_intent":0.3,"gmail_retrieval":0,"document_retrieval":0,"history_attachments":0,"capture":1.1,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+✔ mixed-clause or unrecognised replies reach the general route without touching the goal, while short progress and struggle replies get their deterministic answer (193.262681ms)
+(node:97520) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ confirmation reads only the chosen local public account and persists the exact canonical baseline (75.949206ms)
-✔ manual current digest sends the current statuses once and ordinary preview remains send-free (17.538271ms)
-✔ successful Telegram delivery remains deduplicated when post-send watch persistence fails (12.296453ms)
-✔ scheduled checks send a new status once and preserve unknown timestamp semantics (21.347464ms)
-✔ automatic checks defer at 01:00 and 23:00 London without fetching or advancing lastCheckedAt (3.61617ms)
-✔ an empty status window preserves an existing nonempty source baseline (4.441652ms)
-✔ robots denial is surfaced and preserves the existing Mastodon baseline (3.066345ms)
-✔ a paused watch racing a refresh does not send a digest (5.618671ms)
-✔ deleting a watch during its refresh prevents source recreation and Telegram delivery (3.869398ms)
-(node:93467) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ confirmation reads only the chosen local public account and persists the exact canonical baseline (67.702237ms)
+✔ manual current digest sends the current statuses once and ordinary preview remains send-free (21.170467ms)
+✔ successful Telegram delivery remains deduplicated when post-send watch persistence fails (8.825608ms)
+✔ scheduled checks send a new status once and preserve unknown timestamp semantics (23.9253ms)
+✔ automatic checks defer at 01:00 and 23:00 London without fetching or advancing lastCheckedAt (4.211417ms)
+✔ an empty status window preserves an existing nonempty source baseline (5.445062ms)
+✔ robots denial is surfaced and preserves the existing Mastodon baseline (3.255802ms)
+✔ a paused watch racing a refresh does not send a digest (7.251552ms)
+✔ deleting a watch during its refresh prevents source recreation and Telegram delivery (8.895308ms)
+(node:97528) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ Check now is owner- and same-origin protected and validates its digest option and watch ID (41.59465ms)
-✔ Check now does not run a stopped or deleted public watch and makes no provider request (4.199691ms)
-✖ Check now sends an explicitly requested current search-cited digest to Telegram (52.996966ms)
-✔ private service watch tick records only monitor state and is separately gated (13.823162ms)
-✔ MCP watch check records an isolated tick receipt and status exposes counts without result bodies (28.958008ms)
-✔ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (12.22497ms)
-(node:93475) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ Check now is owner- and same-origin protected and validates its digest option and watch ID (38.370825ms)
+✔ Check now does not run a stopped or deleted public watch and makes no provider request (4.110158ms)
+✖ Check now sends an explicitly requested current search-cited digest to Telegram (62.87891ms)
+✔ private service watch tick records only monitor state and is separately gated (16.315534ms)
+✔ MCP watch check records an isolated tick receipt and status exposes counts without result bodies (55.646228ms)
+✔ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (28.179977ms)
+✔ goal-only HTTP service attribution is fixed by its route and ignores caller-supplied source headers (7.851467ms)
+✔ broad MCP and HTTP service ticks retain their distinct server route labels (111.05954ms)
+(node:97536) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ first Gmail poll records a baseline and does not backfill existing mail (8.999548ms)
-✔ new urgent messages are classified once and sent only to the linked private chat (5.416379ms)
-✔ meaningful INBOX messages with SENT labels still reach classification while excluded labels do not (3.66153ms)
-✔ history pagination keeps its old cursor until every new message is decided (5.407273ms)
-✔ classifier errors preserve the cursor and pending IDs for retry (4.795363ms)
-✔ Decisions API classification keeps source text untrusted and ignores low confidence (26.449012ms)
-✔ Decisions API recognizes owner-directed reminders with a near-term deadline and rejects lookalikes (4.710163ms)
-✔ self-reminder confidence floor applies only to authenticated action-needed mail (9.872558ms)
-✔ group destinations are refused and queued alerts send after private linkage (2.419875ms)
-✔ switching Google accounts baselines the new mailbox and drops the old account queue (2.722429ms)
-✔ classifier receives only the authenticated identity after a Google account switch (3.910877ms)
-✔ unresolved receipts from a prior Google account stay isolated and visible (5.827733ms)
-✔ uncertain Telegram outcomes are never retried automatically (2.951182ms)
-✔ successful Telegram send with failed receipt write is stored as uncertain and never resent (2.551559ms)
-✔ expired history enters persistent manual review while future polling continues (1.794549ms)
-✔ a history gap from the old account remains visible after switching Google accounts (2.123406ms)
-✔ large history response is durably drained in bounded batches before cursor advance (30.286067ms)
-✔ history page above the durable ceiling records a gap and resumes from a fresh baseline (3.683971ms)
-✔ health connection status requires current credentials and matching verified generation (2.533828ms)
-✔ exhausted delivery failures keep attention visible after later successful polls (4.821017ms)
-✔ cleanup is bounded and retains queued, retryable, sending and uncertain receipts (3.004582ms)
-✔ overlapping polls are fenced and an expired lease can be reclaimed (1.901529ms)
-✔ a poll that outlives its lease cannot overwrite cursor or duplicate a reclaimed send (2.816913ms)
-✔ a Telegram send in flight during lease takeover is never repeated and becomes uncertain (2.410362ms)
-(node:93483) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ first Gmail poll records a baseline and does not backfill existing mail (10.612268ms)
+✔ new urgent messages are classified once and sent only to the linked private chat (9.912658ms)
+✔ meaningful INBOX messages with SENT labels still reach classification while excluded labels do not (3.929399ms)
+✔ history pagination keeps its old cursor until every new message is decided (10.366596ms)
+✔ classifier errors preserve the cursor and pending IDs for retry (4.037676ms)
+✔ Decisions API classification keeps source text untrusted and ignores low confidence (41.485624ms)
+✔ Decisions API recognizes owner-directed reminders with a near-term deadline and rejects lookalikes (4.961434ms)
+✔ self-reminder confidence floor applies only to authenticated action-needed mail (12.750039ms)
+✔ group destinations are refused and queued alerts send after private linkage (2.738398ms)
+✔ switching Google accounts baselines the new mailbox and drops the old account queue (3.111069ms)
+✔ classifier receives only the authenticated identity after a Google account switch (4.079907ms)
+✔ unresolved receipts from a prior Google account stay isolated and visible (3.434019ms)
+✔ uncertain Telegram outcomes are never retried automatically (2.555736ms)
+✔ successful Telegram send with failed receipt write is stored as uncertain and never resent (3.104226ms)
+✔ expired history enters persistent manual review while future polling continues (2.022566ms)
+✔ a history gap from the old account remains visible after switching Google accounts (2.287941ms)
+✔ large history response is durably drained in bounded batches before cursor advance (30.860728ms)
+✔ history page above the durable ceiling records a gap and resumes from a fresh baseline (3.904337ms)
+✔ health connection status requires current credentials and matching verified generation (5.971516ms)
+✔ exhausted delivery failures keep attention visible after later successful polls (5.278794ms)
+✔ cleanup is bounded and retains queued, retryable, sending and uncertain receipts (3.262142ms)
+✔ overlapping polls are fenced and an expired lease can be reclaimed (2.029118ms)
+✔ a poll that outlives its lease cannot overwrite cursor or duplicate a reclaimed send (2.955587ms)
+✔ a Telegram send in flight during lease takeover is never repeated and becomes uncertain (2.375909ms)
+(node:97544) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ a tick signed by the real scheduler service is accepted once; its replay, a bad signature, skew and a missing secret are refused (629.380538ms)
-✔ the Site signature matches the service signature byte for byte and headers are validated strictly (3.325242ms)
-✔ overlapping ticks collapse to one unit of work and a crashed holder releases the lock after the window (121.965114ms)
-✔ two truly concurrent ticks collapse to one and a replayed nonce is refused under concurrency (33.236804ms)
-✔ an expired holder cannot release the replacement tick lease (10.900879ms)
-(node:93489) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ a tick signed by the real scheduler service is accepted once; its replay, a bad signature, skew and a missing secret are refused (678.267036ms)
+✔ a signed broad scheduler request records its fixed route path despite forged attribution headers (23.796476ms)
+✔ the Site signature matches the service signature byte for byte and headers are validated strictly (8.987738ms)
+✔ overlapping ticks collapse to one unit of work and a crashed holder releases the lock after the window (124.053152ms)
+✔ two truly concurrent ticks collapse to one and a replayed nonce is refused under concurrency (33.747995ms)
+✔ an expired holder cannot release the replacement tick lease (13.379034ms)
+(node:97552) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (130.069718ms)
-✔ a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok (19.761533ms)
-✔ overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker (23.753657ms)
-✔ ordering: a due accountability check-in is delivered exactly once per occurrence whether the tick is clean or an earlier segment overloads, and the general jobs pass never re-executes it (26.076215ms)
-✔ a provider error that merely says overloaded is not a database overload: no retry window, no breaker, jobs still run (11.662277ms)
-✔ a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only (2.356299ms)
-✔ while memory learning is off the tick reports the skip itself, with no status counts and no learning-status scans (1.266973ms)
-✔ an overload while claiming a job run leaves the job unsent, and nonce pruning is leased: replay still refused, a crashed pass retries after its lease (48.657156ms)
-✔ delivered, then the bookkeeping overloads: the occurrence is never resent, never reported failed, and the schedule recovers (22.366255ms)
-✔ delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending (12.909705ms)
-✔ lease expiry reconciles from the durable goal-send receipt: exactly sent closes the run as sent and advances without resending; sending or uncertain never does (26.933592ms)
-✔ a transient receipt read failure at lease expiry leaves the run running (not uncertain); the next tick honours the sent receipt (19.502509ms)
-✔ after a goal-jobs overload no Telegram work runs, even with a runtime bot token configured (4.74237ms)
-✔ an uncertain hold whose notice event write failed is re-recorded on the next clean general pass: one event, one notice, never duplicated or reopened (48.171375ms)
-✔ acknowledging the uncertain run between the run read and the event insert leaves no stale or duplicate notice (26.990958ms)
-✔ acknowledging the uncertain run between the event insert and the notice handler leaves no stale or duplicate notice (26.489978ms)
-✔ acknowledging an uncertain run dismisses an already recorded notice for that occurrence (20.784386ms)
-(node:93505) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (121.529809ms)
+✔ a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok (34.736283ms)
+✔ overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker (20.223087ms)
+✔ ordering: a due accountability check-in is delivered exactly once per occurrence whether the tick is clean or an earlier segment overloads, and the general jobs pass never re-executes it (28.460975ms)
+✔ a provider error that merely says overloaded is not a database overload: no retry window, no breaker, jobs still run (14.758844ms)
+✔ a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only (2.648285ms)
+✔ while memory learning is off the tick reports the skip itself, with no status counts and no learning-status scans (1.514684ms)
+✔ an overload while claiming a job run leaves the job unsent, and nonce pruning is leased: replay still refused, a crashed pass retries after its lease (42.411956ms)
+✔ delivered, then the bookkeeping overloads: the occurrence is never resent, never reported failed, and the schedule recovers (23.853635ms)
+✔ delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending (14.748494ms)
+✔ lease expiry reconciles from the durable goal-send receipt: exactly sent closes the run as sent and advances without resending; sending or uncertain never does (25.582422ms)
+✔ a transient receipt read failure at lease expiry leaves the run running (not uncertain); the next tick honours the sent receipt (15.018632ms)
+✔ after a goal-jobs overload no Telegram work runs, even with a runtime bot token configured (4.248206ms)
+✔ an uncertain hold whose notice event write failed is re-recorded on the next clean general pass: one event, one notice, never duplicated or reopened (43.66489ms)
+✔ acknowledging the uncertain run between the run read and the event insert leaves no stale or duplicate notice (36.197172ms)
+✔ acknowledging the uncertain run between the event insert and the notice handler leaves no stale or duplicate notice (29.041503ms)
+✔ acknowledging an uncertain run dismisses an already recorded notice for that occurrence (21.058008ms)
+✔ v188 attribution: the first-priority goal pass carries the scheduler ingress sourcePath onto the job-run, the goal-checkin-run and the send receipt; recovery never adds a second attribution (16.210932ms)
+✔ v188 attribution under overload: finishRun overloads after the send, the goal-checkin-run already says sent, and the next tick repairs the job-run without a second attribution or resend (13.487426ms)
+(node:97570) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ service tick scans WhatsApp advisory recovery once with bounded work (13.787789ms)
-(node:93527) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ service tick scans WhatsApp advisory recovery once with bounded work (37.568197ms)
+(node:97583) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ sendReply drains a long structured answer as sequential lossless Telegram parts (56.980102ms)
-✔ sendReply rejects an over-aggregate answer before making any Telegram request (8.462585ms)
-(node:93534) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ sendReply drains a long structured answer as sequential lossless Telegram parts (64.08606ms)
+✔ sendReply rejects an over-aggregate answer before making any Telegram request (17.539478ms)
+(node:97597) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ recognizes an explicitly accepted email invitation calendar request (2.847397ms)
-✔ recognizes event confirmations and updates without requiring acceptance wording (0.257018ms)
-✔ keeps mixed integration turns on the general composition path (0.173988ms)
-✔ does not route searches, unrelated locations, or quoted instructions as writes (0.849912ms)
-✔ meeting-link booking requires WhatsApp source, meeting link, and an explicit schedule request (0.612548ms)
-✔ retained WhatsApp lookup requires lookup and message context in the WhatsApp clause (3.774657ms)
-(node:93544) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ recognizes an explicitly accepted email invitation calendar request (3.736187ms)
+✔ recognizes event confirmations and updates without requiring acceptance wording (0.265086ms)
+✔ keeps mixed integration turns on the general composition path (0.172754ms)
+✔ does not route searches, unrelated locations, or quoted instructions as writes (1.219707ms)
+✔ meeting-link booking requires WhatsApp source, meeting link, and an explicit schedule request (0.632097ms)
+✔ retained WhatsApp lookup requires lookup and message context in the WhatsApp clause (1.385532ms)
+(node:97610) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ calendar Telegram review uses a concise local-time summary without internal account details (15.09667ms)
-✔ calendar Telegram review formats same-day and all-day dates for people (1.080212ms)
-✔ registerWebhook verifies the public relay before marking webhook mode ready (32.615051ms)
-✔ replacing a bot token removes its previous webhook before polling can resume (12.029777ms)
-✔ a revoked previous token does not prevent saving its valid replacement (4.551945ms)
-✔ disconnecting Telegram removes its remote callback before local credentials are forgotten (1.777278ms)
-✔ webhook processes an owner update once and refuses forged or invalid requests (36.351076ms)
-✔ apostrophized hiking lookup routes to retained WhatsApp and never falls through to Notion search (3.430429ms)
-✔ catch-all API route dispatches Telegram webhook requests to the authenticated handler (623.113415ms)
-✔ webhook asks Telegram to retry a tracked update that is still being processed (1.463497ms)
-✔ webhook waits for generation, then delivers one owner reply exactly once (9.84783ms)
-✔ a request for an exact source sends a clickable citation; normal replies stay citation-free (22.280366ms)
-✔ webhook forwards waitUntil for background outcome work and sends using the fresh saved token and chat (11.014735ms)
-✔ webhook telemetry omits message age for a future Telegram timestamp (11.522965ms)
-✔ a pre-send generation failure returns retryable status and a later Telegram retry succeeds (7.870634ms)
-✔ webhook ignores non-owner messages without calling the model or Telegram (1.110492ms)
-✔ natural-language invitation booking is owner-bound and sends the verified workflow result (2.720967ms)
-✔ routine Telegram chat stays on the general path and a non-owner cannot trigger invitation booking (6.97532ms)
-✔ WhatsApp meeting missing-time prompt is bound to its exact Telegram reply and resumed idempotently (4.102459ms)
-✔ uncertain Telegram delivery is terminal and is never replayed on a duplicate update (7.95775ms)
-✔ webhook registration rejects relay destinations outside the fixed public path (0.986366ms)
-(node:93554) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ calendar Telegram review uses a concise local-time summary without internal account details (22.189832ms)
+✔ calendar Telegram review formats same-day and all-day dates for people (1.361093ms)
+✔ registerWebhook verifies the public relay before marking webhook mode ready (48.114791ms)
+✔ replacing a bot token removes its previous webhook before polling can resume (10.356428ms)
+✔ a revoked previous token does not prevent saving its valid replacement (5.535163ms)
+✔ disconnecting Telegram removes its remote callback before local credentials are forgotten (3.082074ms)
+✔ webhook processes an owner update once and refuses forged or invalid requests (93.369226ms)
+✔ apostrophized hiking lookup routes to retained WhatsApp and never falls through to Notion search (3.567065ms)
+✔ catch-all API route dispatches Telegram webhook requests to the authenticated handler (956.250024ms)
+✔ webhook asks Telegram to retry a tracked update that is still being processed (2.626108ms)
+✔ webhook waits for generation, then delivers one owner reply exactly once (12.115732ms)
+✔ a request for an exact source sends a clickable citation; normal replies stay citation-free (26.529818ms)
+✔ webhook forwards waitUntil for background outcome work and sends using the fresh saved token and chat (8.776379ms)
+✔ webhook telemetry omits message age for a future Telegram timestamp (9.30416ms)
+✔ a pre-send generation failure returns retryable status and a later Telegram retry succeeds (9.484057ms)
+✔ webhook ignores non-owner messages without calling the model or Telegram (1.253668ms)
+✔ natural-language invitation booking is owner-bound and sends the verified workflow result (2.875912ms)
+✔ routine Telegram chat stays on the general path and a non-owner cannot trigger invitation booking (8.472261ms)
+✔ WhatsApp meeting missing-time prompt is bound to its exact Telegram reply and resumed idempotently (5.238686ms)
+✔ uncertain Telegram delivery is terminal and is never replayed on a duplicate update (6.527885ms)
+✔ webhook registration rejects relay destinations outside the fixed public path (0.94641ms)
+(node:97618) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (92.63267ms)
-✔ automatic watch checks send only newly changed qualifying facts (12.28571ms)
-✔ an event watch with missing event dates returns partial coverage and sends no match alert (8.766118ms)
-✔ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (6.151853ms)
-✔ the 240-second watch lease fences an overlapping run after the old 60-second window (5.772294ms)
-✔ publisher run-now preserves TechCrunch title, canonical article link and attribution while omitting stale or undated items (8.788494ms)
-(node:93564) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (127.263404ms)
+✔ automatic watch checks send only newly changed qualifying facts (22.050407ms)
+✔ an event watch with missing event dates returns partial coverage and sends no match alert (19.766428ms)
+✔ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (6.800654ms)
+✔ the 240-second watch lease fences an overlapping run after the old 60-second window (13.495558ms)
+✔ publisher run-now preserves TechCrunch title, canonical article link and attribution while omitting stale or undated items (18.924477ms)
+(node:97626) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ unit: validator rejects cyclic, unknown, invalid-reference, unrequested-write, private-to-web and over-budget plans (14.294652ms)
-✔ unit: parameterized templates hold no instance values; modules can be substituted only as new versions (21.455945ms)
-✔ unit: planner timeout and malformed output have bounded honest fallback (0.665989ms)
-oron.performance {"completed":true,"totalMs":107.3,"phaseTimings":{"conversation":0.3,"workspace_read":0.4,"action_intent":21.8},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":27.1,"phaseTimings":{"conversation":0,"workspace_read":0.3,"action_intent":1.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":17.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":18,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":31,"phaseTimings":{"conversation":0.1,"workspace_read":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":20.1,"phaseTimings":{"conversation":0,"workspace_read":0.3,"action_intent":0.8},"fastTierRequested":0,"fastTierServed":0}
-✔ ask(): unseen request -> validated model plan -> real adapter execution -> verified result -> candidate; repeats reuse, evaluation promotes, direct reuse skips planning (250.14848ms)
-oron.performance {"completed":true,"totalMs":15.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ ask(): learning off still plans on request but never creates or reuses templates; owner isolation holds (16.616947ms)
-oron.performance {"completed":true,"totalMs":10.6,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ ask(): unavailable capability in selected-source scope yields an honest unsupported reply and no run (11.810633ms)
-oron.performance {"completed":true,"totalMs":14.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.5,"action_intent":0.5},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":15.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.5},"fastTierRequested":0,"fastTierServed":0}
-✔ ask(): planner sees up to ten eligible messages, loaded independently of retrieval gating and filtered by selected sources (32.089789ms)
-oron.performance {"completed":true,"totalMs":37.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ ask(): multi-action request makes separate exact drafts; the dependent action receives only the first verified receipt; no approval means no writes (50.074526ms)
-oron.performance {"completed":true,"totalMs":19,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":8.9,"phaseTimings":{"conversation":0,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":20.2,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":23.7,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":3.2,"phaseTimings":{"conversation":0,"workspace_read":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ ask(): a direct replay without a turn fence after worker death resumes the same run and draft; a later deliberate repeat is a new request (78.966404ms)
-oron.performance {"completed":true,"totalMs":19.5,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ ask(): a privacy change or deleted conversation stops future steps without drafting (24.11427ms)
-✔ unit: routing honours opt-out, disabled state, module version, scope and effect contracts (0.602673ms)
-✔ review 9/11: only positive owner directives request writes or authorise private public queries (1.931188ms)
-✔ review 10/12: impossible dates and malformed template references are structured validation failures (0.888965ms)
-✔ review 29: claimRun owns exactly its token; expiry/reclaim and progress-release interleavings (4.937662ms)
-✔ review 29: claimPlanning returns only its own token; an expired claimant cannot bind a run (2.072834ms)
-✔ review 12: run admission atomically re-checks the routed artifact and lifecycle revision/state (2.352074ms)
-✔ review 22: every invocation, retry and reread is durably reserved before dispatch; reads honour the tick deadline (64.620103ms)
-✔ review 23: an interrupted running read step is re-executed; an interrupted action step recovers its draft by stable key (5.356269ms)
-✔ review 25: cancellation revokes an active worker before it can save or draft (3.400854ms)
-✔ review 24: a Gmail+saved-sources template is never reused for a Gmail+web request (0.388038ms)
-✔ review 20: historical wiki-derived turns are sent to the planner only with their original revision intact (1.870748ms)
-oron.performance {"completed":true,"totalMs":16.7,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":14.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
-✔ review 21: a Google reconnect during or after a Gmail read never relabels evidence, drafts or answers (35.062963ms)
-oron.performance {"completed":true,"totalMs":14,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ review 28: a crash after the terminal save is finalized later; cancelled/stale/privacy-invalid runs never are (17.573602ms)
-✔ review 31: forgotten or expired source evidence disqualifies verified reuse and purges dependent runs (3.948194ms)
-oron.performance {"completed":true,"totalMs":14.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":2.6,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":2,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":1.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":2.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":16.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":0.7},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":207.4,"phaseTimings":{"conversation":0,"workspace_read":0.3,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ review 18/19: request IDs are bound to body/scope/privacy; concurrent direct asks plan once (234.705502ms)
-✔ review 22: a never-settling draft is bounded by the tick; a late draft is reconciled by its stable key, never redrafted (64.446983ms)
-oron.performance {"completed":true,"totalMs":15.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":12.1,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":11.9,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 28: candidate creation is atomically bound to the still-existing run; a delete between precheck and insert never recreates it (45.519538ms)
-✔ review 21: Drive identity is captured before the read and a reconnect mid-read attributes nothing (9.069666ms)
-oron.performance {"completed":true,"totalMs":13.3,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":13.6,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 33: a learning off→on toggle during a delayed plan/run revokes its learning claim; ad-hoc execution still completes (29.285228ms)
-oron.performance {"completed":false,"totalMs":3.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":19,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 33: a restarted request keeps its original learning identity across an off→on toggle (25.332576ms)
-oron.performance {"completed":true,"totalMs":12.1,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":13.2,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ review 33: a request admitted while learning was off never learns after learning is enabled (27.134299ms)
-oron.performance {"completed":true,"totalMs":12.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 33: an off→on toggle between the finalization precheck and the insert never recreates a candidate (14.904307ms)
-✔ review 33: stale direct-template admission is refused after a learning toggle; the current generation is admitted (2.993642ms)
-✔ review 34: forgetting a memory purges nested workflow-run lineage and runs that recalled its dependent messages (7.341097ms)
-✔ review 34: forgetting a wiki-page purges nested workflow-run lineage and runs that recalled its dependent messages (3.294379ms)
-oron.performance {"completed":true,"totalMs":12.5,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":2.3,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":false,"totalMs":4.2,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: a client-ID request is bound to its original head; an unrelated newer turn refuses it before planning or append (21.836816ms)
-oron.performance {"completed":true,"totalMs":13.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":2.7,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: a client-ID retry after its own committed answer is an immutable replay; linked resumption still advances (17.777977ms)
-oron.performance {"completed":true,"totalMs":18.4,"phaseTimings":{"conversation":0,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":5.9,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":3.2,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: replaying an approval-linked client request resumes the run without a duplicate append or draft (29.901564ms)
-oron.performance {"completed":true,"totalMs":19.5,"phaseTimings":{"conversation":0,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":2.5,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: after an unrelated newer turn, replaying an approval-linked client request returns the saved answer without advancing or drafting (24.544677ms)
-oron.performance {"completed":true,"totalMs":24.4,"phaseTimings":{"conversation":0,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":2.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: an unrelated turn after the replay head read (at claim) blocks linked progress and drafts atomically (29.298523ms)
+✔ unit: validator rejects cyclic, unknown, invalid-reference, unrequested-write, private-to-web and over-budget plans (15.619142ms)
+✔ unit: parameterized templates hold no instance values; modules can be substituted only as new versions (21.896566ms)
+✔ unit: planner timeout and malformed output have bounded honest fallback (0.679394ms)
+oron.performance {"completed":true,"totalMs":131,"phaseTimings":{"conversation":0.3,"workspace_read":2.6,"action_intent":25.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":29.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":1.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":22,"phaseTimings":{"conversation":0.1,"workspace_read":0.4,"action_intent":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":35.7,"phaseTimings":{"conversation":0,"workspace_read":2.4,"action_intent":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":63.6,"phaseTimings":{"conversation":0.1,"workspace_read":2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":50.8,"phaseTimings":{"conversation":0,"workspace_read":0.3,"action_intent":2.7},"fastTierRequested":0,"fastTierServed":0}
+✔ ask(): unseen request -> validated model plan -> real adapter execution -> verified result -> candidate; repeats reuse, evaluation promotes, direct reuse skips planning (393.778692ms)
+oron.performance {"completed":true,"totalMs":44.4,"phaseTimings":{"conversation":0.2,"workspace_read":0.4,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+✔ ask(): learning off still plans on request but never creates or reuses templates; owner isolation holds (50.347325ms)
+oron.performance {"completed":true,"totalMs":18.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+✔ ask(): unavailable capability in selected-source scope yields an honest unsupported reply and no run (20.890008ms)
+oron.performance {"completed":true,"totalMs":59.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.5,"action_intent":7.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":29.2,"phaseTimings":{"conversation":0.3,"workspace_read":6.5},"fastTierRequested":0,"fastTierServed":0}
+✔ ask(): planner sees up to ten eligible messages, loaded independently of retrieval gating and filtered by selected sources (98.501055ms)
+oron.performance {"completed":true,"totalMs":82.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ ask(): multi-action request makes separate exact drafts; the dependent action receives only the first verified receipt; no approval means no writes (111.637898ms)
+oron.performance {"completed":true,"totalMs":61.9,"phaseTimings":{"conversation":0.1,"workspace_read":2.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":41.6,"phaseTimings":{"conversation":0.1,"workspace_read":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":66.3,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":34.6,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":5.9,"phaseTimings":{"conversation":0,"workspace_read":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ ask(): a direct replay without a turn fence after worker death resumes the same run and draft; a later deliberate repeat is a new request (218.573322ms)
+oron.performance {"completed":true,"totalMs":45.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ ask(): a privacy change or deleted conversation stops future steps without drafting (51.663238ms)
+✔ unit: routing honours opt-out, disabled state, module version, scope and effect contracts (0.913012ms)
+✔ review 9/11: only positive owner directives request writes or authorise private public queries (6.479348ms)
+✔ review 10/12: impossible dates and malformed template references are structured validation failures (0.986656ms)
+✔ review 29: claimRun owns exactly its token; expiry/reclaim and progress-release interleavings (10.274727ms)
+✔ review 29: claimPlanning returns only its own token; an expired claimant cannot bind a run (4.621736ms)
+✔ review 12: run admission atomically re-checks the routed artifact and lifecycle revision/state (8.457649ms)
+✔ review 22: every invocation, retry and reread is durably reserved before dispatch; reads honour the tick deadline (70.566857ms)
+✔ review 23: an interrupted running read step is re-executed; an interrupted action step recovers its draft by stable key (26.286951ms)
+✔ review 25: cancellation revokes an active worker before it can save or draft (3.697104ms)
+✔ review 24: a Gmail+saved-sources template is never reused for a Gmail+web request (0.405999ms)
+✔ review 20: historical wiki-derived turns are sent to the planner only with their original revision intact (1.926077ms)
+oron.performance {"completed":true,"totalMs":40.6,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":31,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ review 21: a Google reconnect during or after a Gmail read never relabels evidence, drafts or answers (82.958104ms)
+oron.performance {"completed":true,"totalMs":44.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+✔ review 28: a crash after the terminal save is finalized later; cancelled/stale/privacy-invalid runs never are (56.757434ms)
+✔ review 31: forgotten or expired source evidence disqualifies verified reuse and purges dependent runs (7.220979ms)
+oron.performance {"completed":true,"totalMs":37,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":5.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":4.4,"phaseTimings":{"conversation":0.1,"workspace_read":1.5,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":2.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":5,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":2.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":33.6,"phaseTimings":{"conversation":0.1,"workspace_read":1.4,"action_intent":0.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":218,"phaseTimings":{"conversation":0,"workspace_read":1.4,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ review 18/19: request IDs are bound to body/scope/privacy; concurrent direct asks plan once (286.994487ms)
+✔ review 22: a never-settling draft is bounded by the tick; a late draft is reconciled by its stable key, never redrafted (73.694995ms)
+oron.performance {"completed":true,"totalMs":21.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":23.2,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":32.3,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ review 28: candidate creation is atomically bound to the still-existing run; a delete between precheck and insert never recreates it (85.182978ms)
+✔ review 21: Drive identity is captured before the read and a reconnect mid-read attributes nothing (14.508444ms)
+oron.performance {"completed":true,"totalMs":28.3,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":38.1,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ review 33: a learning off→on toggle during a delayed plan/run revokes its learning claim; ad-hoc execution still completes (75.085305ms)
+oron.performance {"completed":false,"totalMs":6.5,"phaseTimings":{"conversation":0.2,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":35.6,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ review 33: a restarted request keeps its original learning identity across an off→on toggle (47.879434ms)
+oron.performance {"completed":true,"totalMs":36.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":38.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+✔ review 33: a request admitted while learning was off never learns after learning is enabled (77.150152ms)
+oron.performance {"completed":true,"totalMs":32.1,"phaseTimings":{"conversation":0.1,"workspace_read":1.1,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+✔ review 33: an off→on toggle between the finalization precheck and the insert never recreates a candidate (38.736301ms)
+✔ review 33: stale direct-template admission is refused after a learning toggle; the current generation is admitted (6.234911ms)
+✔ review 34: forgetting a memory purges nested workflow-run lineage and runs that recalled its dependent messages (24.824861ms)
+✔ review 34: forgetting a wiki-page purges nested workflow-run lineage and runs that recalled its dependent messages (4.490371ms)
+oron.performance {"completed":true,"totalMs":26.2,"phaseTimings":{"conversation":0,"workspace_read":2.9,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":10.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":18.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.7},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: a client-ID request is bound to its original head; an unrelated newer turn refuses it before planning or append (59.614233ms)
+oron.performance {"completed":true,"totalMs":37.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"action_intent":3.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":6.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":3.5},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: a client-ID retry after its own committed answer is an immutable replay; linked resumption still advances (47.765997ms)
+oron.performance {"completed":true,"totalMs":23.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":6.1,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":3.3,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: replaying an approval-linked client request resumes the run without a duplicate append or draft (38.981981ms)
+oron.performance {"completed":true,"totalMs":20.6,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":2.4,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: after an unrelated newer turn, replaying an approval-linked client request returns the saved answer without advancing or drafting (25.739932ms)
+oron.performance {"completed":true,"totalMs":26.2,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":3.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: an unrelated turn after the replay head read (at claim) blocks linked progress and drafts atomically (31.853773ms)
 oron.performance {"completed":false,"totalMs":4.4,"phaseTimings":{"conversation":0.1,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: an unrelated turn after initial client-ID admission (at claim) blocks reads/drafts and retires the run (6.55926ms)
-oron.performance {"completed":true,"totalMs":18.9,"phaseTimings":{"conversation":0,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":4,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: an unrelated turn after the replay head read (at save) blocks linked progress and drafts atomically (24.829961ms)
-oron.performance {"completed":false,"totalMs":5,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: an unrelated turn after initial client-ID admission (at save) blocks reads/drafts and retires the run (7.104758ms)
-oron.performance {"completed":true,"totalMs":18.2,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":5.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: an unrelated turn after the replay head read (at draft) blocks linked progress and drafts atomically (25.966833ms)
-oron.performance {"completed":false,"totalMs":11.2,"phaseTimings":{"conversation":0.2,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 32: an unrelated turn after initial client-ID admission (at draft) blocks reads/drafts and retires the run (13.343539ms)
-oron.performance {"completed":true,"totalMs":821.3,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 36: a same-ID caller reclaims a dead claimant's expired planning lease under the remaining budget (823.136551ms)
-oron.performance {"completed":true,"totalMs":412.9,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ review 36: an exhausted planning budget makes no extra call after the lease expires (414.927116ms)
-oron.performance {"completed":true,"totalMs":9.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":21.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ review 37: simultaneous same-ID callers past the head precheck commit exactly one pair and return the same saved IDs (22.994052ms)
-oron.performance {"completed":false,"totalMs":11.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ review 37: an unrelated turn after the precheck and before the commit claim writes no stale pair (13.067808ms)
-✔ review 37: the append commit claim keeps every provenance guard and never leaves a claim behind (30.479097ms)
-oron.performance {"completed":true,"totalMs":19.6,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ release integration: a bare Gmail search starts a fresh workflow after a calendar clarification (21.782759ms)
-oron.performance {"completed":true,"totalMs":17.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-✔ ask(): a successful adaptive workflow answer records exactly one durable outcome correction anchor (18.9009ms)
-oron.performance {"completed":true,"totalMs":9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: an unrelated turn after initial client-ID admission (at claim) blocks reads/drafts and retires the run (6.801503ms)
+oron.performance {"completed":true,"totalMs":23.3,"phaseTimings":{"conversation":0,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":3.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: an unrelated turn after the replay head read (at save) blocks linked progress and drafts atomically (29.29749ms)
+oron.performance {"completed":false,"totalMs":4.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: an unrelated turn after initial client-ID admission (at save) blocks reads/drafts and retires the run (6.884202ms)
+oron.performance {"completed":true,"totalMs":19.2,"phaseTimings":{"conversation":0,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":6.1,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: an unrelated turn after the replay head read (at draft) blocks linked progress and drafts atomically (27.599097ms)
+oron.performance {"completed":false,"totalMs":11.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.1},"fastTierRequested":0,"fastTierServed":0}
+✔ review 32: an unrelated turn after initial client-ID admission (at draft) blocks reads/drafts and retires the run (13.791493ms)
+oron.performance {"completed":true,"totalMs":822,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ review 36: a same-ID caller reclaims a dead claimant's expired planning lease under the remaining budget (824.016484ms)
+oron.performance {"completed":true,"totalMs":413.8,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ review 36: an exhausted planning budget makes no extra call after the lease expires (415.761286ms)
+oron.performance {"completed":true,"totalMs":10.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":22.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ review 37: simultaneous same-ID callers past the head precheck commit exactly one pair and return the same saved IDs (24.57194ms)
+oron.performance {"completed":false,"totalMs":12.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ review 37: an unrelated turn after the precheck and before the commit claim writes no stale pair (13.959773ms)
+✔ review 37: the append commit claim keeps every provenance guard and never leaves a claim behind (31.718584ms)
+oron.performance {"completed":true,"totalMs":33.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.2},"fastTierRequested":0,"fastTierServed":0}
+✔ release integration: a bare Gmail search starts a fresh workflow after a calendar clarification (35.598898ms)
+oron.performance {"completed":true,"totalMs":12.2,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ ask(): a successful adaptive workflow answer records exactly one durable outcome correction anchor (13.299098ms)
+oron.performance {"completed":true,"totalMs":9.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
 oron.outcome {"status":"failed","reason":"answer_forgotten"}
-✔ feedback: unsupported workflow answers also get an anchor; replay is idempotent and a forgotten chat cannot resurrect it (13.59462ms)
-✔ feedback: a machine-flagged synthetic memory never enters planner lineage; an unflagged QA work note still does (1.392203ms)
-oron.performance {"completed":true,"totalMs":14.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":4.5,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":2.4,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
-oron.performance {"completed":true,"totalMs":2.7,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.2},"fastTierRequested":0,"fastTierServed":0}
-✔ feedback R12: a committed workflow answer missing its outcome is reconciled exactly once on same-ID replay; forgotten context is not resurrected (25.850926ms)
-✔ feedback R12 observer: replay re-runs the idempotent observer for an existing outcome whose observation was lost; duplicates and opt-out are blocked (18.039482ms)
-✔ feedback R1 transport observer: an executor replay repairs a lost habit observation for an existing outcome idempotently; opt-out and forget block it (34.486876ms)
-✔ evidence path: links.read fetches a web citation URL only under the unchanged allowlist (5.01801ms)
-✔ evidence path: web.research v2 invalidates old research templates; other families keep their versions (0.116589ms)
-(node:93583) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+✔ feedback: unsupported workflow answers also get an anchor; replay is idempotent and a forgotten chat cannot resurrect it (13.811683ms)
+✔ feedback: a machine-flagged synthetic memory never enters planner lineage; an unflagged QA work note still does (1.341547ms)
+oron.performance {"completed":true,"totalMs":14.9,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":6.1,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":2.7,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":3,"phaseTimings":{"conversation":0,"workspace_read":0.2,"action_intent":0.3},"fastTierRequested":0,"fastTierServed":0}
+✔ feedback R12: a committed workflow answer missing its outcome is reconciled exactly once on same-ID replay; forgotten context is not resurrected (28.740626ms)
+✔ feedback R12 observer: replay re-runs the idempotent observer for an existing outcome whose observation was lost; duplicates and opt-out are blocked (18.18515ms)
+✔ feedback R1 transport observer: an executor replay repairs a lost habit observation for an existing outcome idempotently; opt-out and forget block it (58.00274ms)
+✔ evidence path: links.read fetches a web citation URL only under the unchanged allowlist (9.41967ms)
+✔ evidence path: web.research v2 invalidates old research templates; other families keep their versions (0.109426ms)
+(node:97634) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ a succeeded workflow presents the verified synthesis answer (1.224256ms)
-✔ an abstained synthesis is never presented as done (0.239254ms)
-ℹ tests 309
+✔ a succeeded workflow presents the verified synthesis answer (1.434917ms)
+✔ an abstained synthesis is never presented as done (0.882788ms)
+ℹ tests 320
 ℹ suites 0
-ℹ pass 308
+ℹ pass 319
 ℹ fail 1
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 6606.809954
+ℹ duration_ms 8749.296985
 
 ✖ failing tests:
 
 test at tests/monitor-api.test.ts:103:1
-✖ Check now sends an explicitly requested current search-cited digest to Telegram (52.996966ms)
+✖ Check now sends an explicitly requested current search-cited digest to Telegram (62.87891ms)
   AssertionError [ERR_ASSERTION]: {"result":{"checked":true,"notified":false,"reason":"Requested evidence remains incomplete after bounded search: Publication or update date unknown; this result may be old..","matchCount":0,"preview":[]},"requests":["api.openai.com/v1/responses","api.openai.com/v1/responses"]}
   
   false !== true

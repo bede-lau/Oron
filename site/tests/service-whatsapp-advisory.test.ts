@@ -12,7 +12,7 @@ const modules: Record<string, string> = {
   scheduling: 'export const tickScheduled=async()=>({}); export const getBriefStatus=async()=>({});',
   'service-capability': 'export const serviceAccessEnabled=()=>true;',
   followups: 'export const checkDuePublicWatches=async()=>({});',
-  jobs: 'export const tickJobs=async()=>({}); export const tickAccountabilityJobs=async(owner)=>{globalThis.__oronServiceAdvisoryTest.calls.push({goalPass:owner}); return {due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};};',
+  jobs: 'export const GOAL_RUN_SOURCE_PATHS={schedulerIngress:"/api/scheduler/tick",serviceTick:"/api/service/tick",internalServiceTick:"/internal/serviceTick",internalGoalTick:"/internal/serviceGoalTick"}; export const tickJobs=async()=>({}); export const tickAccountabilityJobs=async(owner,now,sourcePath)=>{globalThis.__oronServiceAdvisoryTest.calls.push({goalPass:owner,sourcePath}); return {due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};};',
   'event-consumer': 'export const consumeEvents=async()=>({});',
   'voice-input': 'export const purgeExpiredTranscripts=async()=>0;',
   'skill-improvement': 'export const purgeExpiredTraces=async()=>0;',
@@ -37,9 +37,9 @@ registerHooks({
 
 test('service tick scans WhatsApp advisory recovery once with bounded work', async () => {
   const { serviceTick } = await import('../lib/oron/service.ts');
-  const result = await serviceTick('owner-1') as { whatsappAdvisories: { processed: number }; goalJobs: { due: number; sent: number }; degraded?: unknown };
+  const result = await serviceTick('owner-1', '/api/scheduler/tick' as Parameters<typeof serviceTick>[1]) as { whatsappAdvisories: { processed: number }; goalJobs: { due: number; sent: number }; degraded?: unknown };
   // Due accountability check-ins run first, then the bounded advisory scan runs exactly once.
-  assert.deepEqual(state.calls, [{ goalPass: 'owner-1' }, { owner: 'owner-1', limit: 3 }]);
+  assert.deepEqual(state.calls, [{ goalPass: 'owner-1', sourcePath: '/api/scheduler/tick' }, { owner: 'owner-1', limit: 3 }], 'the first-priority goal pass receives the real serviceTick sourcePath');
   assert.deepEqual(result.goalJobs, { due: 0, sent: 0, failed: 0, uncertain: 0, skipped: 0, deferred: 0 });
   assert.deepEqual(result.whatsappAdvisories, { processed: 2 });
   assert.equal(result.degraded, undefined, 'no segment failed in the stubbed tick');
