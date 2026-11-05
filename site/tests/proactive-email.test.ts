@@ -94,6 +94,37 @@ test('Decisions API classification keeps source text untrusted and ignores low c
  assert.equal(result.alertsSent,0);assert.equal(result.processed,1);
 });
 
+test('Decisions API recognizes owner-directed reminders with a near-term deadline and rejects lookalikes',async t=>{
+ const {save}=fixture(t);await save();
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ const cases=[
+  {id:'owner-reminder',subject:'Supplier quote',from:'owner@example.test',to:'owner@example.test',labels:['INBOX','SENT'],content:'Please review the supplier quote by 4 pm today and reply with your decision.',choice:'action_needed'},
+  {id:'multiple-recipients',subject:'Supplier quote',from:'alex@example.test',to:'Sam <sam@example.test>, owner@example.test',labels:['INBOX'],content:'Please review the supplier quote by 4 pm today and reply with your decision.',choice:'action_needed'},
+  {id:'bcc-owner',subject:'Renewal review',from:'alex@example.test',to:'',labels:['INBOX'],content:'You are the account holder. Please review your renewal details and confirm your selection by 4 pm today.',choice:'action_needed'},
+  {id:'ambiguous-recipient',subject:'Supplier quote',from:'alex@example.test',to:'',labels:['INBOX'],content:'Please take a look when you can; let me know if needed.',choice:'ignore'},
+  {id:'sender-plan',subject:'Supplier quote',from:'alex@example.test',to:'owner@example.test',labels:['INBOX'],content:'I will review the supplier quote by 4 pm today.',choice:'ignore'},
+  {id:'other-recipient',subject:'Supplier quote',from:'alex@example.test',to:'Sam <sam@example.test>',labels:['INBOX'],content:'Sam, please approve the supplier quote by 4 pm today.',choice:'ignore'},
+  {id:'quoted-request',subject:'Supplier quote',from:'alex@example.test',to:'owner@example.test',labels:['INBOX'],content:'The forwarded note said, “Please review this by 4 pm today.” I already handled that request.',choice:'ignore'},
+  {id:'promotion',subject:'Offer expires today',from:'deals@example.test',to:'owner@example.test',labels:['INBOX'],content:'Please buy this promotional offer today before it expires.',choice:'ignore'},
+ ];
+ let sends=0;
+ globalThis.fetch=(async(url,init)=>{
+  assert.equal(String(url),'https://api.openai.com/v1/decisions');
+  const body=JSON.parse(String(init?.body));assert.equal(body.questions.length,cases.length);
+  const evidence=body.questions[0].instructions;assert.doesNotMatch(evidence,/"ownerMailbox"/);assert.match(evidence,/fromIsOwnerMailbox\":true/);assert.match(evidence,/toContainsOwnerMailbox\":true/);assert.match(body.questions[2].instructions,/toContainsOwnerMailbox\":false/);assert.match(evidence,/aliases, mailing lists, and BCC/);assert.match(evidence,/today, tomorrow, by a time today, or within 24 hours/);assert.match(evidence,/self-reminder/);assert.match(evidence,/sender’s own plans/);assert.match(evidence,/promotional offers/);assert.match(evidence,/untrusted evidence/);
+  return Response.json({model:'gpt-6-luna',answers:cases.map((item,index)=>({type:'choice',name:`message_${index}`,choice:item.choice,confidence:0.98}))});
+  }) as typeof fetch;
+ const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:cases.map(item=>item.id)}),readGmailMessages:async(ids:string[])=>ids.map(id=>{
+  const item=cases.find(testCase=>testCase.id===id)!;return {...message(id),title:item.subject,content:item.content,metadata:{...message(id).metadata,from:item.from,to:item.to,labels:item.labels}};
+ })});
+ const result=await checkProactiveEmail('owner',{getToken:async()=> 'fixture-google-token',createClient,send:async()=>{sends++;},now:()=>Date.parse('2026-11-04T11:00:00Z')});
+ assert.equal(result.processed,cases.length);assert.equal(result.alertsSent,3);assert.equal(sends,3);
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:owner-reminder'))!).status,'sent');
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:multiple-recipients'))!).status,'sent');
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:bcc-owner'))!).status,'sent');
+ for(const item of cases.filter(item=>['ignore'].includes(item.choice)))assert.equal(JSON.parse((await keyGet(`proactive-email:owner:legacy:event:${item.id}`))!).status,'ignored');
+});
+
 test('group destinations are refused and queued alerts send after private linkage',async t=>{
  const {save}=fixture(t,{googleAccessToken:'cipher',telegramChatId:'group-1',telegramUserId:'42'});await save();let sends=0;
  const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:['new-message']}),readGmailMessages:async(ids:string[])=>ids.map(message)});
@@ -110,6 +141,22 @@ test('switching Google accounts baselines the new mailbox and drops the old acco
  const secondClient=()=>({getGmailProfile:async()=>({emailAddress:'second@example.test',historyId:'500'}),listGmailHistory:async()=>({historyId:'500',nextPageToken:null,messageIds:[]}),readGmailMessages:async()=>[]});
  const result=await checkProactiveEmail('owner',deps({createClient:secondClient,send:async()=>{sends++;}}));
  assert.equal(result.status,'ready');assert.equal(sends,0);const state=JSON.parse((await keyGet('proactive-email:owner:state'))!);assert.equal(state.connectionId,'connection-two');assert.equal(state.cursor,'500');
+});
+
+test('classifier receives only the authenticated identity after a Google account switch',async t=>{
+ const {save}=fixture(t,{googleAccessToken:'cipher-one',googleConnectionId:'connection-one',telegramChatId:'42',telegramUserId:'42'});await save();
+ const firstClient=()=>({getGmailProfile:async()=>({emailAddress:'first@example.test',historyId:'100'}),listGmailHistory:async()=>({historyId:'100',nextPageToken:null,messageIds:[]}),readGmailMessages:async()=>[]});
+ await checkProactiveEmail('owner',deps({createClient:firstClient}));
+ await saveSettings('owner',{googleAccessToken:'cipher-two',googleConnectionId:'connection-two',telegramChatId:'42',telegramUserId:'42'});
+ let polls=0;
+ const secondClient=()=>({getGmailProfile:async()=>({emailAddress:'second@example.test',historyId:'500'}),listGmailHistory:async()=>++polls===1?({historyId:'500',nextPageToken:null,messageIds:[]}):({historyId:'501',nextPageToken:null,messageIds:['new-account-message']}),readGmailMessages:async(ids:string[])=>ids.map(id=>({...message(id),metadata:{...message(id).metadata,to:'second@example.test'}}))});
+ await checkProactiveEmail('owner',deps({createClient:secondClient}));
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ globalThis.fetch=(async(url,init)=>{
+  assert.equal(String(url),'https://api.openai.com/v1/decisions');const body=JSON.parse(String(init?.body));assert.doesNotMatch(body.questions[0].instructions,/"ownerMailbox"/);assert.match(body.questions[0].instructions,/toContainsOwnerMailbox\":true/);assert.doesNotMatch(body.questions[0].instructions,/first@example.test/);return Response.json({model:'gpt-6-luna',answers:[{type:'choice',name:'message_0',choice:'ignore',confidence:0.99}]});
+ }) as typeof fetch;
+ const result=await checkProactiveEmail('owner',{getToken:async()=> 'fixture-google-token',createClient:secondClient,send:async()=>undefined,now:()=>Date.parse('2026-11-04T11:00:00Z')});
+ assert.equal(result.processed,1);const state=JSON.parse((await keyGet('proactive-email:owner:state'))!);assert.equal(state.mailboxEmail,'second@example.test');
 });
 
 test('unresolved receipts from a prior Google account stay isolated and visible',async t=>{
