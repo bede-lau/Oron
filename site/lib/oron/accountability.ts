@@ -19,6 +19,8 @@ const body=(record:RecordItem):Data=>{const copy:Data={...record};delete copy.id
 const CHECKIN_RUN_KIND='goal-checkin-run';
 
 function knownGoalRunSourcePath(value:unknown):value is GoalRunSourcePath{return Object.values(GOAL_RUN_SOURCE_PATHS).includes(value as GoalRunSourcePath);}
+function checkinRunStatus(value:unknown){return value==='sending'||value==='sent'||value==='uncertain'||value==='failed'?value:'unknown';}
+function checkinTimestamp(value:unknown):number|null{return typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=8.64e15?value:null;}
 async function updateCheckinRun(owner:string,attribution:GoalRunAttribution,patch:Data){
  const row=await get(owner,CHECKIN_RUN_KIND,attribution.runId);
  if(!row||row.sourcePath!==attribution.sourcePath)return;
@@ -36,11 +38,14 @@ export async function listGoals(owner:string){
  const goals=(await list(owner,'accountability-goal',100)) as Goal[];
  return Promise.all(goals.map(async goal=>{
   const job=await get(owner,JOB_KIND,goal.jobId),latest=(await listJobRuns(owner,goal.jobId))[0];
-  const row=await db().prepare(`SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='${CHECKIN_RUN_KIND}' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC LIMIT 1`).bind(owner,goal.id).first<{id:string;data:string;created_at:number;updated_at:number}>();
-  let lastCheckin:Data|null=null;
-  if(row){try{const receipt=JSON.parse(row.data) as Data;lastCheckin={runId:row.id,sourcePath:knownGoalRunSourcePath(receipt.sourcePath)?receipt.sourcePath:null,status:typeof receipt.status==='string'?receipt.status:'unknown',startedAt:typeof receipt.startedAt==='number'?receipt.startedAt:row.created_at,completedAt:typeof receipt.completedAt==='number'?receipt.completedAt:null};}catch{/* malformed historical receipts remain unknown */}}
+  const rows=await db().prepare(`SELECT id,data,created_at FROM records WHERE owner=? AND kind='${CHECKIN_RUN_KIND}' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC LIMIT 10`).bind(owner,goal.id).all<{id:string;data:string;created_at:number}>();
+  const recentCheckins=(rows.results||[]).map(row=>{
+   try{const receipt=JSON.parse(row.data) as Data;return {runId:row.id,sourcePath:knownGoalRunSourcePath(receipt.sourcePath)?receipt.sourcePath:null,status:checkinRunStatus(receipt.status),startedAt:checkinTimestamp(receipt.startedAt)??checkinTimestamp(row.created_at),completedAt:checkinTimestamp(receipt.completedAt)};}
+   catch{return {runId:row.id,sourcePath:null,status:'unknown',startedAt:checkinTimestamp(row.created_at),completedAt:null};}
+  });
+  const lastCheckin=recentCheckins[0]??null;
   const lastDeliveryError=latest&&(latest.status==='failed'||latest.status==='uncertain')&&latest.error?latest.error:null;
-  return {...goal,nextCheckAt:typeof job?.nextRunAt==='number'?job.nextRunAt:null,jobStatus:job?.status??'missing',lastDelivery:job?.lastRunStatus??null,lastDeliveryError,lastCheckin};
+  return {...goal,nextCheckAt:typeof job?.nextRunAt==='number'?job.nextRunAt:null,jobStatus:job?.status??'missing',lastDelivery:job?.lastRunStatus??null,lastDeliveryError,lastCheckin,recentCheckins};
  }));
 }
 export async function goalTickReceipt(owner:string){
