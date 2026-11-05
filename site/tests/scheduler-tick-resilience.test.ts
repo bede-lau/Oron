@@ -188,3 +188,40 @@ test('an overload while claiming a job run leaves the job unsent, and nonce prun
  const retried=await signedTick();assert.equal(retried.status,200);
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key='scheduler:nonce:cafecafecafecafe'").get()!.n,0,'once the lease lapses the next tick prunes');
 });
+test('delivered, then the bookkeeping overloads: the occurrence is never resent, never reported failed, and the schedule recovers',async t=>{
+ // Case 1: Telegram accepted the message, then finishRun (job-run UPDATE) overloads.
+ const {sqlite,telegram,goal,errors}=await dueGoalFixture(t);
+ const runStatus=()=>sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all().map(r=>(r as {s:string}).s);
+ const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const first=await signedTick();restoreFinish();
+ assert.equal(first.status,200);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.equal(telegram.length,1,'the message was sent once');
+ assert.deepEqual(runStatus(),['running'],'the run keeps its lease; it is not marked failed');
+ assert.notEqual(job().lastRunStatus,'failed');assert.equal(job().nextRunAt,Date.parse('2026-03-02T09:00:00Z'));
+ assert.ok(!sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event' AND json_extract(data,'$.type')='job.run.failed'").get()!.n,'no failed event');
+ Date.now=()=>Date.parse('2026-03-02T09:02:00Z');
+ const second=await signedTick();assert.equal(second.status,200);assert.equal('degraded' in second.body,false);
+ assert.equal(telegram.length,1,'inside the lease nothing is resent');assert.deepEqual(runStatus(),['running']);
+ Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+ const third=await signedTick();assert.equal(third.status,200);
+ assert.equal(telegram.length,1,'after the lease lapses the outcome is unknown to the database, so it is still never resent');
+ assert.deepEqual(runStatus(),['uncertain']);assert.equal(job().lastRunStatus,'uncertain');assert.equal(job().nextRunAt,null,'the schedule is held for the owner, not stuck as due');
+ assert.ok(!errors.some(args=>String(args[1]).includes('job.run.failed')));
+});
+test('delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
+ const restoreAdvance=overloadWhen(sql=>/kind='job' AND id=\? AND json_extract\(data,'\$\.status'\)='active' AND json_extract\(data,'\$\.nextRunAt'\)=\?/.test(sql)&&/^UPDATE/.test(sql));
+ const first=await signedTick();restoreAdvance();
+ assert.equal(first.status,200);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.equal(telegram.length,1);
+ assert.deepEqual(sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all().map(r=>(r as {s:string}).s),['sent']);
+ assert.equal(job().nextRunAt,Date.parse('2026-03-02T09:00:00Z'),'the schedule was left pointing at the delivered occurrence');
+ Date.now=()=>Date.parse('2026-03-02T09:03:00Z');
+ const second=await signedTick();assert.equal(second.status,200);assert.equal('degraded' in second.body,false);
+ assert.equal(telegram.length,1,'the delivered occurrence is not resent');
+ assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'),'the schedule advanced to the next occurrence');
+ assert.equal(job().lastRunStatus,'sent');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run'").get()!.n,1);
+});

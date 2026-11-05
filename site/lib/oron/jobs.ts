@@ -183,7 +183,13 @@ async function claimOccurrence(owner:string,job:Job,scheduledFor:number,now:numb
  const id=jobRunId(job.id,scheduledFor);
  const existing=await get(owner,JOB_RUN_KIND,id) as JobRun|null;
  if(existing){
-  if(existing.status!=='running'||(existing.leaseUntil||0)>now)return null;
+  if(existing.status!=='running'){
+   // Bookkeeping after a terminal run can fail mid-way (e.g. the schedule update overloaded after the run row was written):
+   // the occurrence is never re-executed, and the schedule is repaired here instead of staying due forever.
+   if(job.nextRunAt===scheduledFor)await advance(owner,job,existing.status==='uncertain'?'uncertain':existing.status,scheduledFor,now,existing.status==='uncertain');
+   return null;
+  }
+  if((existing.leaseUntil||0)>now)return null;
   // A worker died mid-send: the outcome is unknown, so never resend this occurrence.
   const stale=jsonSet({status:'uncertain',error:'lease_expired_mid_run',leaseUntil:null});
   const taken=await db().prepare(`UPDATE records SET data=${stale.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.leaseUntil')=?`).bind(...stale.values,now,owner,id,existing.leaseUntil).run();
@@ -235,13 +241,18 @@ async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accounta
   if(!canDeliver||(job.action.type==='accountability'&&!prefs.telegramUserId)){report.deferred++;continue;}
   const run=await claimOccurrence(owner,job,scheduledFor,now);
   if(!run)continue;
+  let delivered=false;
   try{
    await executor(owner,job);
+   delivered=true;
    await finishRun(owner,run,{status:'sent',sentAt:Date.now()},now);
    await advance(owner,job,'sent',scheduledFor,now);
    await emitEvent(owner,{type:'job.run.sent',key:run.id,now});
    report.sent++;
   }catch(error){
+   // The message left for Telegram and only the bookkeeping failed: never record a delivery failure. The run keeps its
+   // running lease; if the writes keep failing, lease expiry marks it uncertain and holds the schedule for the owner.
+   if(delivered)throw error;
    if(error instanceof JobSkippedError){await finishRun(owner,run,{status:'skipped',reason:'goal_inactive'},now);await advance(owner,job,'skipped',scheduledFor,now);report.skipped++;continue;}
    if(error instanceof JobDeferredError&&(job.deferrals||0)<JOB_LIMITS.maxDeferrals){await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running'`).bind(owner,run.id).run();const bump=jsonSet({deferrals:(job.deferrals||0)+1});await db().prepare(`UPDATE records SET data=${bump.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=?`).bind(...bump.values,now,owner,job.id).run();report.deferred++;continue;}
    const uncertain=error instanceof TelegramDeliveryError&&error.uncertain;
