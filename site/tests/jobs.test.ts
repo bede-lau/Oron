@@ -139,6 +139,37 @@ test('explicit check-ins deduplicate and goal deletion removes only its own reco
  assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='goal-checkin-run' AND json_extract(data,'$.goalId')=?").get(goal.id)!.n),0);
  assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='goal-checkin-run' AND json_extract(data,'$.goalId')=?").get(other.id)!.n),1);
 });
+test('recent check-in history is owner-scoped, sequence-ordered, limited and sanitized',async t=>{
+ const {sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});await saveSettings('other',{telegramChatId:'2',telegramUserId:'2',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read',tone:'direct',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const sibling=await createGoal('owner',{title:'Walk',nextStep:'Outside',tone:'gentle',schedule:{type:'daily',time:'10:00'}},T0);
+ const otherGoal=await createGoal('other',{title:'Other owner goal',nextStep:'Private step',tone:'gentle',schedule:{type:'daily',time:'10:00'}},T0);
+ for(let index=0;index<12;index++)assert.deepEqual(await checkGoalNow('owner',goal.id,goal.version,crypto.randomUUID()),{sent:true});
+ assert.deepEqual(await checkGoalNow('owner',sibling.id,sibling.version,crypto.randomUUID()),{sent:true});
+ assert.deepEqual(await checkGoalNow('other',otherGoal.id,otherGoal.version,crypto.randomUUID()),{sent:true});
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'),GOAL_RUN_SOURCE_PATHS.serviceGoals)).result?.sent,1);
+ const orderedRows=sqlite.prepare("SELECT id,data,created_at FROM records WHERE owner='owner' AND kind='goal-checkin-run' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC").all(goal.id) as Data[];
+ assert.equal(orderedRows.length,13);
+ const corrupted=JSON.parse(String(orderedRows[1]!.data)) as Data;corrupted.sourcePath='/untrusted/automation';corrupted.status='invented';
+ corrupted.startedAt=Number.MAX_SAFE_INTEGER;corrupted.completedAt=Number.MAX_SAFE_INTEGER;
+ sqlite.prepare("UPDATE records SET data=?,created_at=? WHERE owner='owner' AND kind='goal-checkin-run' AND id=?").run(JSON.stringify(corrupted),Number.MAX_SAFE_INTEGER,orderedRows[1]!.id);
+ const invalidReceipt=JSON.parse(String(orderedRows[2]!.data)) as Data;invalidReceipt.startedAt=Number.MAX_SAFE_INTEGER;invalidReceipt.completedAt=Number.MAX_SAFE_INTEGER;
+ sqlite.prepare("UPDATE records SET data=? WHERE owner='owner' AND kind='goal-checkin-run' AND id=?").run(JSON.stringify(invalidReceipt),orderedRows[2]!.id);
+ const ownerGoals=await listGoals('owner'),target=ownerGoals.find(item=>item.id===goal.id) as Data,siblingHistory=(ownerGoals.find(item=>item.id===sibling.id) as Data).recentCheckins as Data[];
+ const history=target.recentCheckins as Data[];assert.equal(history.length,10,'history is capped at ten entries');
+ assert.deepEqual(history.map(entry=>entry.runId),orderedRows.slice(0,10).map(row=>row.id),'newer persisted sequence numbers sort first, including tied timestamps');
+ assert.deepEqual(Object.keys(history[0]!).sort(),['completedAt','runId','sourcePath','startedAt','status']);
+ assert.equal(history[0]!.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(history[0]!.status,'sent');
+ assert.equal(history[1]!.sourcePath,null,'unknown source paths are not exposed');assert.equal(history[1]!.status,'unknown','unknown delivery states are not exposed');
+ assert.equal(history[1]!.startedAt,null,'invalid receipt and database timestamps safely normalize to null');assert.equal(history[1]!.completedAt,null);
+ assert.equal(history[2]!.startedAt,orderedRows[2]!.created_at,'invalid receipt timestamps fall back to a valid persisted creation time');assert.equal(history[2]!.completedAt,null);
+ for(const entry of history){assert.ok(Object.values(GOAL_RUN_SOURCE_PATHS).some(sourcePath=>sourcePath===entry.sourcePath)||entry.sourcePath===null);assert.ok(['sending','sent','uncertain','failed','unknown'].includes(String(entry.status)));}
+ assert.deepEqual(target.lastCheckin,history[0],'lastCheckin remains the newest entry for existing consumers');
+ assert.equal(siblingHistory.length,1);assert.ok(!history.some(entry=>entry.runId===siblingHistory[0]!.runId));
+ const otherOwnerGoals=await listGoals('other');assert.equal(otherOwnerGoals.length,1);assert.equal(otherOwnerGoals[0]!.id,otherGoal.id);
+ assert.equal((otherOwnerGoals[0]!.recentCheckins as Data[]).length,1);assert.ok(!(otherOwnerGoals[0]!.recentCheckins as Data[]).some(entry=>history.some(item=>item.runId===entry.runId)),'another owner cannot see this goal’s history');
+ await deleteGoal('owner',goal.id,goal.version);const afterDelete=await listGoals('owner');assert.equal(afterDelete.some(item=>item.id===goal.id),false);assert.equal((afterDelete.find(item=>item.id===sibling.id)!.recentCheckins as Data[]).length,1,'deleting one goal preserves another goal’s history');
+});
 test('manual check-ins do not consume the scheduled run, and the F02 tick runs no unrelated jobs',async t=>{
  const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
  const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'10:00'}},T0);
