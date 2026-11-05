@@ -46,8 +46,20 @@ export async function verifySchedulerRequest(headers:Headers,path=SCHEDULER_PATH
  return {timestamp:Number(timestamp),nonce};
 }
 
+const PRUNE_EVERY_MS=15*60_000,PRUNE_LEASE_MS=60_000;
+const PRUNED_KEY=NONCE_PREFIX+'pruned',LEASE_KEY=NONCE_PREFIX+'prune-lease';
+/** Nonce pruning runs at most every 15 minutes over the keys primary-key range (never a LIKE scan). A pass holds a 60 second
+ *  lease and stamps completion only after the delete, so a crash mid-pass postpones the retry by at most the lease. */
 async function pruneNonces(now:number){
- try{await db().prepare('DELETE FROM keys WHERE key LIKE ? AND updated_at<?').bind(NONCE_PREFIX+'%',now-SCHEDULER_LIMITS.nonceTtlSeconds*1000).run();}catch{/* pruning is best-effort */}
+ try{
+  const last=await db().prepare('SELECT value FROM keys WHERE key=?').bind(PRUNED_KEY).first<{value:string}>();
+  if(last&&now-Number(last.value)<PRUNE_EVERY_MS)return;
+  const lease=await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE ?-CAST(keys.value AS INTEGER)>=?").bind(LEASE_KEY,String(now),now,now,PRUNE_LEASE_MS).run();
+  if(!lease.meta.changes)return;
+  await db().prepare('DELETE FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND key NOT IN (?,?) AND updated_at<?').bind(NONCE_PREFIX,NONCE_PREFIX.slice(0,-1)+String.fromCharCode(NONCE_PREFIX.charCodeAt(NONCE_PREFIX.length-1)+1),PRUNED_KEY,LEASE_KEY,now-SCHEDULER_LIMITS.nonceTtlSeconds*1000).run();
+  await db().prepare("INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(PRUNED_KEY,String(now),now).run();
+  await db().prepare("UPDATE keys SET value='0' WHERE key=? AND value=?").bind(LEASE_KEY,String(now)).run();
+ }catch{/* pruning is best-effort; an unfinished pass is retried once its lease lapses */}
 }
 
 /** Collapse overlapping ticks: acquisition is one conditional upsert, so of two truly concurrent callers exactly one sees changes===1; the other gets a duplicate marker and does no work. */
