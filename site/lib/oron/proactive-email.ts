@@ -43,6 +43,21 @@ function readState(raw:string|null):MailState{
  }catch{return emptyState();}
 }
 const plain=(value:unknown,limit:number)=>String(value??'').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,limit);
+const ALERT_DOMAIN_LABEL='[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+const ALERT_DOMAIN_SEPARATOR='(?:\\.|\\[\\.\\]|\\(dot\\)|\\[dot\\]|\\s+dot\\s+|[。．｡])';
+const ALERT_DOMAIN_URL=new RegExp(`(?<![@\\w])(?:${ALERT_DOMAIN_LABEL}${ALERT_DOMAIN_SEPARATOR})+${ALERT_DOMAIN_LABEL}(?:[/?#][^\\s<>()]*)?`,'gi');
+function alertPart(value:unknown,limit:number,fallback:string){
+ let text=plain(value,limit);
+ // Remove entire Markdown links, including their visible labels, before the
+ // raw URL pass so a source cannot survive as a disguised link label.
+ text=text.replace(/\[[^\]\n]{1,200}\]\([^\)\n]{1,2048}\)/g,' ');
+ // Preserve a normal RFC-style sender address but render its delimiters as
+ // prose; discard any other angle-bracket markup.
+ text=text.replace(/<([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,})>/gi,'($1)').replace(/<[^>]{1,300}>/g,' ');
+ text=text.replace(/(?:https?|hxxps?|ftp)\s*:\s*\/\/[^\s<>()]+/gi,' ');
+ text=text.replace(ALERT_DOMAIN_URL,' ').replace(/\s+/g,' ').trim().replace(/^[,;:!?]+|[,;:!?]+$/g,'');
+ return text||fallback;
+}
 function normalizeMailboxEmail(value:unknown){
  const email=plain(value,320).toLowerCase();
  return /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)?email:null;
@@ -134,8 +149,11 @@ function safeError(error:unknown){
 }
 function linkFor(id:string){return `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`;}
 function alertText(event:MailEvent){
- const label=event.kind==='urgent'?'Urgent email':'Email may need attention';
- return `${label}\nFrom: ${plain(event.from,220)||'Unknown sender'}\nSubject: ${plain(event.subject,300)||'(no subject)'}\n${event.url||linkFor(event.messageId)}\n\nFlagged for your review. Check the sender and details before acting.`;
+ const sender=alertPart(event.from,220,'an unknown sender');
+ const subject=alertPart(event.subject,300,'no subject');
+ return event.kind==='urgent'
+  ?`There’s an urgent email from ${sender} with the subject “${subject}”.`
+  :`An email from ${sender} may need your attention; its subject is “${subject}”.`;
 }
 function isExcluded(document:SourceDocument){
  const meta=document.metadata as Data,labels=Array.isArray(meta.labels)?meta.labels.filter((label:unknown)=>typeof label==='string').map((label:string)=>label.toUpperCase()):[];

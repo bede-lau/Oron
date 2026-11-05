@@ -46,6 +46,27 @@ test('a tick signed by the real scheduler service is accepted once; its replay, 
  environment.SCHEDULER_SECRET=SECRET;
 });
 
+test('a signed broad scheduler request records its fixed route path despite forged attribution headers',async t=>{
+ const {sqlite}=fixture(t);
+ sqlite.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').run('owner','owner',Date.now());
+ const {createGoal,listGoals}=await import('../lib/oron/accountability.ts');
+ const {saveSettings}=await import('../lib/oron/store.ts');
+ await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'UTC',quietHours:{start:'22:00',end:'07:00'}});
+ const goal=await createGoal('owner',{title:'Scheduler attribution test',nextStep:'Read one page',tone:'gentle',timeZone:'UTC',schedule:{type:'daily',time:'09:00'}},Date.now()-86_400_000);
+ const jobRow=sqlite.prepare('SELECT data FROM records WHERE id=? AND kind=?').get(goal.jobId,'job') as {data:string};const job=JSON.parse(jobRow.data) as Data;job.nextRunAt=Date.now()-1;job.respectQuietHours=false;sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(job),goal.jobId);
+ const originalFetch=globalThis.fetch;
+ globalThis.fetch=(async(input:RequestInfo|URL)=>{const url=String(input);if(url.startsWith('https://api.telegram.org/')){if(url.endsWith('/getWebhookInfo'))return Response.json({ok:true,result:{url:''}});if(url.endsWith('/getUpdates'))return Response.json({ok:true,result:[]});if(url.endsWith('/sendMessage'))return Response.json({ok:true,result:{message_id:81}});return Response.json({ok:true,result:[]});}throw new Error(`Unexpected network request: ${url}`);}) as typeof fetch;
+ try{
+  const headers=service.tickHeaders(SECRET) as Record<string,string>;
+  headers['x-oron-source-path']='/api/service/goals';headers['x-oron-automation-id']='Automation_forged';headers['x-oron-run-id']='forged-run';
+  const response=await tick(headers);assert.equal(response.status,200);assert.equal(response.body.duplicate,false);
+  const savedGoal=(await listGoals('owner')).find(item=>item.id===goal.id)!;const saved=savedGoal.lastCheckin as Data;
+  assert.equal(saved.sourcePath,'/api/scheduler/tick');assert.notEqual(saved.runId,'forged-run');assert.equal(saved.status,'sent',JSON.stringify(savedGoal));
+  const claim=JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-send:owner:${goal.jobId}:scheduled:${job.nextRunAt}`)!.value)) as Data;
+  assert.equal(claim.sourcePath,'/api/scheduler/tick');assert.equal(claim.runId,saved.runId);
+ }finally{globalThis.fetch=originalFetch;}
+});
+
 test('the Site signature matches the service signature byte for byte and headers are validated strictly',async t=>{
  fixture(t);
  const timestamp=String(Math.floor(Date.now()/1000));const nonce='ab'.repeat(16);

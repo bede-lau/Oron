@@ -27,7 +27,15 @@ export type Job=RecordItem&{
  source:'web'|'telegram';
 };
 export type JobRunStatus='running'|'sent'|'failed'|'uncertain'|'skipped'|'deferred';
-export type JobRunBody={jobId:string;scheduledFor:number;status:JobRunStatus;startedAt:number;leaseUntil?:number|null;sentAt?:number;error?:string;acknowledgedAt?:number;reason?:string;attempts:number};
+export const GOAL_RUN_SOURCE_PATHS={
+ schedulerIngress:'/api/scheduler/tick',serviceTick:'/api/service/tick',serviceGoals:'/api/service/goals',automationTick:'/api/automation/tick',
+ mcpRunUpdates:'/mcp/tools/call#oron_run_updates',mcpCheckGoals:'/mcp/tools/call#oron_check_goals',manualGoalCheck:'/api/goals/:goalId (operation=check)',
+ internalServiceTick:'/internal/serviceTick',internalGoalTick:'/internal/serviceGoalTick',
+} as const;
+export type GoalRunSourcePath=typeof GOAL_RUN_SOURCE_PATHS[keyof typeof GOAL_RUN_SOURCE_PATHS];
+export type GoalRunAttribution={sourcePath:GoalRunSourcePath;runId:string;scheduledFor?:number;jobRunId?:string};
+export type JobExecutionContext=GoalRunAttribution;
+export type JobRunBody={jobId:string;scheduledFor:number;status:JobRunStatus;startedAt:number;leaseUntil?:number|null;sentAt?:number;error?:string;acknowledgedAt?:number;reason?:string;attempts:number;goalCheckinSourcePath?:GoalRunSourcePath;goalCheckinRunId?:string};
 export type JobRun=JobRunBody&{id:string;createdAt:number;updatedAt:number};
 
 export const jobRunId=(jobId:string,scheduledFor:number)=>`job-run:${jobId}:${scheduledFor}`;
@@ -145,16 +153,39 @@ export async function acknowledgeRun(owner:string,jobId:string,runId:string,rece
  return saved;
 }
 
-export type JobExecutor=(owner:string,job:Job)=>Promise<void>;
+export type JobExecutor=(owner:string,job:Job,context?:JobExecutionContext)=>Promise<void>;
+/** Persist provenance only after an accountability send claim passes its live goal/job fence. */
+export async function persistGoalCheckinClaim(owner:string,goalId:string,jobId:string,expectedVersion:string,attribution:GoalRunAttribution,sendKey:string){
+ const now=Date.now(),sequenceKey=`goal-checkin-seq:${owner}:${goalId}`;
+ const sequenceRow=await db().prepare("INSERT INTO keys(key,value,updated_at) VALUES(?, '1', ?) ON CONFLICT(key) DO UPDATE SET value=CAST(keys.value AS INTEGER)+1,updated_at=excluded.updated_at RETURNING value").bind(sequenceKey,now).first<{value:string}>();
+ const sequence=Number(sequenceRow?.value);if(!Number.isSafeInteger(sequence)||sequence<1)return false;
+ const receipt={goalId,jobId,sourcePath:attribution.sourcePath,runId:attribution.runId,sequence,...(attribution.scheduledFor!==undefined?{scheduledFor:attribution.scheduledFor}:{}),status:'sending',startedAt:now};
+ const liveGoal=`EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.status')='active' AND json_extract(data,'$.version')=?)`;
+ const liveJob=`EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active'${attribution.scheduledFor!==undefined?" AND json_extract(data,'$.nextRunAt')=?":""})`;
+ const runGuard=attribution.jobRunId?` AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running' AND json_extract(data,'$.jobId')=? AND json_extract(data,'$.scheduledFor')=?)`:'';
+ const claimGuard=`EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.runId')=? AND json_extract(value,'$.sourcePath')=? AND json_extract(value,'$.status')='sending') AND ${liveGoal} AND ${liveJob}`;
+ const liveJobBindings=attribution.scheduledFor!==undefined?[owner,jobId,attribution.scheduledFor]:[owner,jobId];
+ const runBindings=attribution.jobRunId?[owner,attribution.jobRunId,jobId,attribution.scheduledFor]:[];
+ const insert=db().prepare(`INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'goal-checkin-run',?,?,? WHERE ${claimGuard}${runGuard}`)
+  .bind(attribution.runId,owner,JSON.stringify(receipt),now,now,sendKey,attribution.runId,attribution.sourcePath,owner,goalId,expectedVersion,...liveJobBindings,...runBindings);
+ if(attribution.jobRunId){
+  const set=jsonSet({goalCheckinSourcePath:attribution.sourcePath,goalCheckinRunId:attribution.runId});
+  const update=db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running' AND json_extract(data,'$.jobId')=? AND json_extract(data,'$.scheduledFor')=? AND ${claimGuard}`)
+   .bind(...set.values,now,owner,attribution.jobRunId,jobId,attribution.scheduledFor,sendKey,attribution.runId,attribution.sourcePath,owner,goalId,expectedVersion,...liveJobBindings);
+  const [updated,inserted]=await db().batch([update,insert]);
+  return updated?.meta.changes===1&&inserted?.meta.changes===1;
+ }
+ const inserted=await insert.run();return inserted.meta.changes===1;
+}
 /** The occurrence was not attempted (conversation busy): release it and keep the schedule for the next tick. */
 export class JobDeferredError extends Error{constructor(message:string){super(message);this.name='JobDeferredError';}}
 class JobSkippedError extends Error{}
 
-async function defaultExecutor(owner:string,job:Job){
+async function defaultExecutor(owner:string,job:Job,context?:JobExecutionContext){
  if(job.action.type==='reminder'){await sendPlainText(owner,`Reminder: ${job.action.text}`);return;}
  if(job.action.type==='accountability'){
   const {sendGoalCheckin}=await import('./accountability');
-  const outcome=await sendGoalCheckin(owner,job.action.goalId,job.id);
+  const outcome=await sendGoalCheckin(owner,job.action.goalId,job.id,undefined,undefined,context);
   if(outcome==='inactive')throw new JobSkippedError('The goal is paused or no longer current.');
   if(outcome==='not_ready')throw new JobDeferredError('Link your Telegram account to receive check-ins.');
   return;
@@ -188,7 +219,10 @@ async function claimOccurrence(owner:string,job:Job,scheduledFor:number,now:numb
   const stale=jsonSet({status:'uncertain',error:'lease_expired_mid_run',leaseUntil:null});
   const taken=await db().prepare(`UPDATE records SET data=${stale.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.leaseUntil')=?`).bind(...stale.values,now,owner,id,existing.leaseUntil).run();
   // Hold the schedule exactly like a live uncertain delivery, so the owner's acknowledgement moves the job on.
-  if(taken.meta.changes){await advance(owner,job,'uncertain',scheduledFor,now,true);await emitEvent(owner,{type:'job.run.uncertain',key:id,note:'lease_expired_mid_run',now});}
+  if(taken.meta.changes){
+   if(existing.goalCheckinRunId)await db().prepare(`UPDATE records SET data=json_set(data,'$.status','uncertain','$.completedAt',?),updated_at=? WHERE owner=? AND kind='goal-checkin-run' AND id=? AND json_extract(data,'$.status')='sending'`).bind(now,now,owner,existing.goalCheckinRunId).run();
+   await advance(owner,job,'uncertain',scheduledFor,now,true);await emitEvent(owner,{type:'job.run.uncertain',key:id,note:'lease_expired_mid_run',now});
+  }
   return null;
  }
  const run:JobRunBody={jobId:job.id,scheduledFor,status:'running',startedAt:now,leaseUntil:now+JOB_LIMITS.leaseMs,attempts:1};
@@ -211,7 +245,7 @@ async function advance(owner:string,job:Job,status:JobRunStatus,ranAt:number,now
 
 export type JobsTickReport={due:number;sent:number;failed:number;uncertain:number;skipped:number;deferred:number;quietUntil?:number};
 
-async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accountabilityOnly:boolean):Promise<JobsTickReport>{
+async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accountabilityOnly:boolean,sourcePath:GoalRunSourcePath):Promise<JobsTickReport>{
  const prefs=await settings(owner);
  const hours=normalizeQuietHours(prefs.quietHours);
  const report:JobsTickReport={due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};
@@ -236,17 +270,19 @@ async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accounta
   const run=await claimOccurrence(owner,job,scheduledFor,now);
   if(!run)continue;
   try{
-   await executor(owner,job);
-   await finishRun(owner,run,{status:'sent',sentAt:Date.now()},now);
+   const context:JobExecutionContext|undefined=job.action.type==='accountability'?{sourcePath,runId:crypto.randomUUID(),jobRunId:run.id,scheduledFor}:undefined;
+   await executor(owner,job,context);
+   await finishRun(owner,run,{status:'sent',sentAt:Date.now(),...(context?{goalCheckinSourcePath:sourcePath,goalCheckinRunId:context.runId}:{})},now);
    await advance(owner,job,'sent',scheduledFor,now);
    await emitEvent(owner,{type:'job.run.sent',key:run.id,now});
    report.sent++;
   }catch(error){
    if(error instanceof JobSkippedError){await finishRun(owner,run,{status:'skipped',reason:'goal_inactive'},now);await advance(owner,job,'skipped',scheduledFor,now);report.skipped++;continue;}
    if(error instanceof JobDeferredError&&(job.deferrals||0)<JOB_LIMITS.maxDeferrals){await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running'`).bind(owner,run.id).run();const bump=jsonSet({deferrals:(job.deferrals||0)+1});await db().prepare(`UPDATE records SET data=${bump.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=?`).bind(...bump.values,now,owner,job.id).run();report.deferred++;continue;}
-   const uncertain=error instanceof TelegramDeliveryError&&error.uncertain;
-   const message=error instanceof Error?error.message.slice(0,160):'job_failed';
-   await finishRun(owner,run,{status:uncertain?'uncertain':'failed',error:message},now);
+   const attributionError=error instanceof GoalCheckinAttributionError?error:null;
+   const uncertain=attributionError?attributionError.uncertain:error instanceof TelegramDeliveryError&&error.uncertain;
+   const message=(attributionError?.cause instanceof Error?attributionError.cause.message:error instanceof Error?error.message:'job_failed').slice(0,160);
+   await finishRun(owner,run,{status:uncertain?'uncertain':'failed',error:message,...(attributionError?{goalCheckinSourcePath:attributionError.attribution.sourcePath,goalCheckinRunId:attributionError.attribution.runId}:{})},now);
    // Uncertain: hold the schedule until the owner confirms, so one occurrence can never be sent twice.
    await advance(owner,job,uncertain?'uncertain':'failed',scheduledFor,now,uncertain);
    await emitEvent(owner,{type:uncertain?'job.run.uncertain':'job.run.failed',key:run.id,note:message,now});
@@ -256,9 +292,15 @@ async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accounta
  return report;
 }
 
-export function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=defaultExecutor){return tickJobsFor(owner,now,executor,false);}
+export class GoalCheckinAttributionError extends Error{
+ readonly attribution:GoalRunAttribution;
+ readonly cause:unknown;
+ readonly uncertain:boolean;
+ constructor(attribution:GoalRunAttribution,cause:unknown,uncertain:boolean){super(cause instanceof Error?cause.message:'Goal check-in delivery failed.');this.name='GoalCheckinAttributionError';this.attribution=attribution;this.cause=cause;this.uncertain=uncertain;}
+}
+export function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=defaultExecutor,sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalServiceTick){return tickJobsFor(owner,now,executor,false,sourcePath);}
 /** Isolated F02 scheduler path: it can deliver only explicitly configured goal check-ins. */
-export function tickAccountabilityJobs(owner:string,now=Date.now()){return tickJobsFor(owner,now,defaultExecutor,true);}
+export function tickAccountabilityJobs(owner:string,now=Date.now(),sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalGoalTick){return tickJobsFor(owner,now,defaultExecutor,true,sourcePath);}
 
 export async function jobsSummary(owner:string,now=Date.now()){
  const jobs=await listJobs(owner);

@@ -26,6 +26,7 @@ import {dismissTaskOutcomeQuestion,taskDetail} from '@/lib/oron/task-detail';
 import {serviceOwner,serviceTick,serviceGoalTick,serviceWatchTick,markSchedulerConnected} from '@/lib/oron/service';
 import {runPublicWatchNow} from '@/lib/oron/followups';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
+import {GOAL_RUN_SOURCE_PATHS} from '@/lib/oron/jobs';
 import {createGoal,listGoals,changeGoal,deleteGoal,checkGoalNow} from '@/lib/oron/accountability';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {specialistProfilesData} from '@/lib/oron/specialists';
@@ -73,15 +74,15 @@ async function handle(request:Request){
    const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
    await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
    const owner=await serviceOwner();
-   const outcome=await withTickLock(Date.now(),()=>serviceTick(owner));
+   const outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress));
    return json({ok:true,duplicate:outcome.duplicate});
   }
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
    if(path[1]==='codegraph')return json(await (await import('@/lib/oron/codegraph')).codegraphService(owner,request,path[2]));
    if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));
-   if(path[1]==='tick')return json(await serviceTick(owner));
-   if(path[1]==='goals')return json(await serviceGoalTick(owner));
+   if(path[1]==='tick')return json(await serviceTick(owner,GOAL_RUN_SOURCE_PATHS.serviceTick));
+   if(path[1]==='goals')return json(await serviceGoalTick(owner,Date.now(),GOAL_RUN_SOURCE_PATHS.serviceGoals));
    if(path[1]==='watches'&&!path[2])return json(await serviceWatchTick(owner));
    if(path[1]==='memory-learn'){const text=await request.text();let body:Record<string,unknown>={};if(text){try{body=JSON.parse(text);}catch{throw new HttpError(400,'The request could not be read.');}}if(body.limit!==undefined&&(typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>20))throw new HttpError(400,'Choose a limit from 1 to 20.');return json(await refreshAutoMemory(owner,{limit:body.limit as number|undefined}));}
    if(path[1]==='telegram-setup')return json(await registerWebhook(owner));
@@ -122,7 +123,7 @@ async function handle(request:Request){
     return json(result);
    }
    if(path[1]==='brief')return json(await tickScheduled(owner));
-   if(path[1]==='tick')return json(await serviceTick(owner));
+   if(path[1]==='tick')return json(await serviceTick(owner,GOAL_RUN_SOURCE_PATHS.automationTick));
    throw new HttpError(404,'Not found.');
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
