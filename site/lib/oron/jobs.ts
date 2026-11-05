@@ -190,6 +190,18 @@ async function claimOccurrence(owner:string,job:Job,scheduledFor:number,now:numb
    return null;
   }
   if((existing.leaseUntil||0)>now)return null;
+  // A goal check-in writes a durable per-occurrence receipt before and after the Telegram call. Exactly 'sent' for this
+  // owner, job, goal and occurrence proves acceptance, so the run is closed as sent and the schedule advanced; nothing is
+  // resent. 'sending' or 'uncertain' proves nothing and falls through to the uncertain hold below.
+  if(job.action.type==='accountability'){
+   let receipt:Data|null=null;try{const raw=await keyGet(`goal-send:${owner}:${job.id}:scheduled:${scheduledFor}`);receipt=raw?JSON.parse(raw) as Data:null;}catch{receipt=null;}
+   if(receipt&&receipt.status==='sent'&&receipt.goalId===job.action.goalId){
+    const closed=jsonSet({status:'sent',sentAt:now,error:'bookkeeping_recovered_from_receipt',leaseUntil:null});
+    const taken=await db().prepare(`UPDATE records SET data=${closed.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running' AND json_extract(data,'$.leaseUntil')=?`).bind(...closed.values,now,owner,id,existing.leaseUntil).run();
+    if(taken.meta.changes){await advance(owner,job,'sent',scheduledFor,now);await emitEvent(owner,{type:'job.run.sent',key:id,note:'bookkeeping_recovered_from_receipt',now});}
+    return null;
+   }
+  }
   // A worker died mid-send: the outcome is unknown, so never resend this occurrence.
   const stale=jsonSet({status:'uncertain',error:'lease_expired_mid_run',leaseUntil:null});
   const taken=await db().prepare(`UPDATE records SET data=${stale.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.leaseUntil')=?`).bind(...stale.values,now,owner,id,existing.leaseUntil).run();

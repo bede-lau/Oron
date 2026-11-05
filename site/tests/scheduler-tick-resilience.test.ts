@@ -205,8 +205,9 @@ test('delivered, then the bookkeeping overloads: the occurrence is never resent,
  assert.equal(telegram.length,1,'inside the lease nothing is resent');assert.deepEqual(runStatus(),['running']);
  Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
  const third=await signedTick();assert.equal(third.status,200);
- assert.equal(telegram.length,1,'after the lease lapses the outcome is unknown to the database, so it is still never resent');
- assert.deepEqual(runStatus(),['uncertain']);assert.equal(job().lastRunStatus,'uncertain');assert.equal(job().nextRunAt,null,'the schedule is held for the owner, not stuck as due');
+ assert.equal(telegram.length,1,'after the lease lapses nothing is resent');
+ // The durable goal-send receipt for this occurrence is exactly sent, so lease expiry closes the run as sent and advances (see the reconciliation test for the sending/uncertain cases).
+ assert.deepEqual(runStatus(),['sent']);assert.equal(job().lastRunStatus,'sent');assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'),'the schedule advanced, neither stuck as due nor held');
  assert.ok(!errors.some(args=>String(args[1]).includes('job.run.failed')));
 });
 test('delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending',async t=>{
@@ -224,4 +225,30 @@ test('delivered and recorded sent, then the schedule update overloads: next tick
  assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'),'the schedule advanced to the next occurrence');
  assert.equal(job().lastRunStatus,'sent');
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run'").get()!.n,1);
+});
+test('lease expiry reconciles from the durable goal-send receipt: exactly sent closes the run as sent and advances without resending; sending or uncertain never does',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
+ const runStatus=()=>sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all().map(r=>(r as {s:string}).s);
+ const receiptKey=`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`;
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const first=await signedTick();restoreFinish();
+ assert.equal(first.status,200);assert.equal(telegram.length,1);assert.deepEqual(runStatus(),['running']);
+ const receipt=JSON.parse(String((sqlite.prepare('SELECT value FROM keys WHERE key=?').get(receiptKey) as {value:string}).value)) as {status:string};
+ assert.equal(receipt.status,'sent','the durable per-occurrence receipt proves acceptance');
+ Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+ const second=await signedTick();assert.equal(second.status,200);assert.equal('degraded' in second.body,false);
+ assert.equal(telegram.length,1,'reconciliation never resends');
+ assert.deepEqual(runStatus(),['sent']);assert.equal(job().lastRunStatus,'sent');assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'),'the schedule advanced instead of being held');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event' AND json_extract(data,'$.type')='job.run.sent'").get()!.n,1);
+ // Same failure, but the receipt is not exactly sent: the uncertain hold stands.
+ Date.now=()=>Date.parse('2026-03-03T09:00:30Z');
+ const restoreAgain=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ const third=await signedTick();restoreAgain();assert.equal(third.status,200);assert.equal(telegram.length,2);
+ const key2=`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-03T09:00:00Z')}`;
+ sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(key2);
+ Date.now=()=>Date.parse('2026-03-03T12:00:00Z');
+ const fourth=await signedTick();assert.equal(fourth.status,200);
+ assert.equal(telegram.length,2,'a sending receipt is not proof: nothing is resent');
+ assert.deepEqual(runStatus().sort(),['sent','uncertain']);assert.equal(job().lastRunStatus,'uncertain');assert.equal(job().nextRunAt,null,'held for the owner');
 });
