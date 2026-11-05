@@ -83,7 +83,8 @@ export async function getBriefStatus(owner: string, now = Date.now()) {
   let lastRun = todayRun ? { ...todayRun, localDate: local.date } : null;
   if (!lastRun) {
     const prefix = `brief-run:${owner}:`;
-    const previous = await db().prepare('SELECT key,value FROM keys WHERE substr(key,1,?)=? ORDER BY updated_at DESC LIMIT 1').bind(prefix.length, prefix).first<{ key: string; value: string }>();
+    // Primary-key range over the owner's brief-run keys (the prefix ends with ':' so ';' is the next code point); the old substr() predicate scanned every key on every tick.
+    const previous = await db().prepare('SELECT key,value FROM keys WHERE key>=? AND key<? ORDER BY updated_at DESC LIMIT 1').bind(prefix, prefix.slice(0, -1) + ';').first<{ key: string; value: string }>();
     const previousRun = parseRun(previous?.value || null);
     const localDate = previous?.key.slice(`brief-run:${owner}:`.length);
     if (previousRun && localDate) lastRun = { ...previousRun, localDate };

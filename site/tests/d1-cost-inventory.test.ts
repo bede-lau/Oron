@@ -104,14 +104,19 @@ test('D1 cost inventory per background workload (plan-derived estimates on fixtu
  f.start();const tick=await ROUTE_POST(new Request('http://localhost/api/scheduler/tick',{method:'POST',headers:service.tickHeaders(SECRET) as Record<string,string>,body:'{}'}));f.stop();
  out.push(report('signed full tick (idle: nothing due, Telegram polling, Google not connected)',String(tick.status),[...f.log]));
  assert.equal(tick.status,200);
+ const tickLog=[...f.log];
+ // Plan-level guarantees for the idle tick (estimates, but the plan shapes are exact): no owner-wide count without a kind bound, no full keys scan.
+ assert.ok(!tickLog.some(r=>r.plan.some(line=>/records_owner_kind \(owner=\?\)$/.test(line))),'no owner-wide records scan (memoryLearningStatus) while learning is off');
+ assert.ok(!tickLog.some(r=>r.plan.some(line=>/^SCAN keys/.test(line))),'no full keys scan in the tick');
  f.start();const goals=await ROUTE_POST(new Request('http://localhost/api/service/goals',{method:'POST',body:'{}'}));f.stop();
  out.push(report('narrow goal tick POST /api/service/goals',String(goals.status),[...f.log]));
  const inbox=(await import('../lib/oron/inbox.ts')).ownerInbox();
  f.start();await inbox.maintain('owner');f.stop();out.push(report('bridge outbox poll: inbox.maintain (every 2.5 s per connected bridge)','direct',[...f.log]));
  f.start();await inbox.claimDelivery('owner','whatsapp','acct').catch(()=>undefined);f.stop();out.push(report('bridge outbox poll: inbox.claimDelivery','direct',[...f.log]));
  f.start();await inbox.drain('owner');f.stop();out.push(report('tick segment: inbox.drain','direct',[...f.log]));
- const {refreshAutoMemory}=await import('../lib/oron/auto-memory.ts');
- f.start();await refreshAutoMemory('owner',{limit:4,budgetMs:2000});f.stop();out.push(report('tick segment: refreshAutoMemory (learning disabled)','direct',[...f.log]));
+ const {refreshAutoMemory,refreshAutoMemoryForTick}=await import('../lib/oron/auto-memory.ts');
+ f.start();await refreshAutoMemory('owner',{limit:4,budgetMs:2000});f.stop();out.push(report('web/API path: refreshAutoMemory with full learning status (learning disabled)','direct',[...f.log]));
+ f.start();await refreshAutoMemoryForTick('owner',{limit:4,budgetMs:2000});f.stop();out.push(report('tick segment: refreshAutoMemoryForTick (learning disabled)','direct',[...f.log]));
  const {checkProactiveEmail}=await import('../lib/oron/proactive-email.ts');
  f.start();await checkProactiveEmail('owner').catch(()=>undefined);f.stop();out.push(report('tick segment: checkProactiveEmail (Google not connected)','direct',[...f.log]));
  const {codegraphService}=await import('../lib/oron/codegraph.ts');
