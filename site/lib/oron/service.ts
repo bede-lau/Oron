@@ -5,7 +5,7 @@ import {drainTelegram,pollBot,webhookStatus} from './telegram';
 import {tickScheduled,getBriefStatus} from './scheduling';
 import {serviceAccessEnabled} from './service-capability';
 import {checkDuePublicWatches} from './followups';
-import {GOAL_RUN_SOURCE_PATHS,tickJobs,type GoalRunSourcePath} from './jobs';
+import {GOAL_RUN_SOURCE_PATHS,type GoalRunSourcePath} from './jobs';
 
 // Dispatch validates Site service access before this private Worker receives a request.
 // This endpoint never supplies connected-app consent or exposes provider credentials.
