@@ -1,0 +1,94 @@
+(node:82633) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ goal check-ins are owner-scoped, explicit, quiet-hours aware and stop when paused or completed (115.214664ms)
+✔ goal edits and deferrals retain explicit owner state and use the next occurrence (10.341112ms)
+✔ paired Telegram replies update the bound goal once, and strangers cannot change it (58.43316ms)
+✔ done, pause, stop, defer and skip prevent an immediate future scheduler send (22.072662ms)
+✔ paired Telegram replies for done, later, skip, pause and stop suppress an immediate duplicate send (39.85557ms)
+✔ a pause committed after the schedule claim but before send prevents Telegram delivery (4.057331ms)
+✔ explicit check-ins deduplicate and goal deletion removes only its own records (4.822283ms)
+✔ manual check-ins do not consume the scheduled run, and the F02 tick runs no unrelated jobs (6.929905ms)
+✔ an accepted scheduled check-in is never resent if its sent receipt write fails (6.110784ms)
+✔ goal delivery honors quiet hours and waits for a complete Telegram pairing (7.695759ms)
+✔ a stale Telegram check-in cannot complete a revised goal (18.93335ms)
+✔ goal deletion refuses a running or uncertain delivery and keeps its data (5.485732ms)
+✔ confirmed deletion waits for manual delivery but can clear a finished uncertain attempt (5.218134ms)
+✔ goal API creates, changes, and deletes only the authenticated owner’s goal (18.734009ms)
+✔ next occurrence handles once, daily, weekly and DST in the owner time zone (5.289344ms)
+✔ a due reminder is delivered once even when two ticks race, then advances (7.694649ms)
+✔ quiet hours defer, a missed occurrence follows the job policy, and a once job completes (16.310324ms)
+✔ pause, resume and cancel fence the schedule without replaying missed runs (6.521777ms)
+oron.performance {"completed":true,"totalMs":6.9,"phaseTimings":{"conversation":0.2,"workspace_read":0.4,"append":5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":5.8,"phaseTimings":{"conversation":0.1,"workspace_read":4,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":4.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":4.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":6.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":1.2},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.7,"phaseTimings":{"conversation":0,"workspace_read":0.3,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":4.9,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":4.2},"fastTierRequested":0,"fastTierServed":0}
+✔ an uncertain delivery holds the job until the owner acknowledges, and a dead worker never resends (27.785926ms)
+✔ the service tick runs jobs and the API exposes owner-only control (51.032116ms)
+✔ conversational goal setup captures explicit details, reviews Telegram delivery and requires exact confirmation (12.349017ms)
+✔ F02 setup captures explicitly labeled fields, accepts combined cadence/time zone, and revises review before confirmation (6.860507ms)
+✔ replaying one conversational goal proposal returns its existing goal without a second schedule (6.416206ms)
+✔ a cancelled confirmation turn cannot claim its proposal or create a goal (9.344475ms)
+✔ a cancellation after the guarded goal claim is reconciled by explicit retry without a duplicate (49.66052ms)
+oron.performance {"completed":false,"totalMs":124.4,"phaseTimings":{"conversation":0.1,"workspace_read":11.8,"action_intent":4.4,"gmail_retrieval":4,"document_retrieval":4.4,"history_attachments":0,"capture":0.3,"synthesis":0.4},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":4.8,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":4.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":2.6,"phaseTimings":{"conversation":0,"workspace_read":0.3,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":23.4,"phaseTimings":{"conversation":0,"workspace_read":3.5,"action_intent":0.4,"document_retrieval":0.1,"gmail_retrieval":0.1,"history_attachments":0,"capture":0.3,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+✔ the chat setup draft stays in its conversation and saves only after its exact confirmation (196.812057ms)
+✔ check-in replies put safety wording before any goal update, support partial and struggling replies without recording, and allow plan revision (73.676619ms)
+✔ check-in reply classification keeps a narrow safety boundary and leaves ambiguous language on the general route (5.179491ms)
+✔ a failed Telegram delivery exposes its reason on the goal without changing the goal state (9.956535ms)
+✔ a stale Telegram check-in cannot revise or act on a goal changed on the web, and reply-driven rebinding never regresses the fence (216.229406ms)
+oron.performance {"completed":false,"totalMs":18.1,"phaseTimings":{"conversation":0,"workspace_read":3.9,"action_intent":0.2,"gmail_retrieval":0.2,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":9.8,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0.1,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":12.9,"phaseTimings":{"conversation":0,"workspace_read":4.3,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":9.1,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":10.4,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":1.7,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":12.5,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":32.5,"phaseTimings":{"conversation":1.1,"workspace_read":1.3,"action_intent":0.4,"gmail_retrieval":0.1,"document_retrieval":0.2,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":7.5,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":2.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":13.4,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":17.8,"phaseTimings":{"conversation":0,"workspace_read":0.1,"action_intent":0.5,"append":8.5},"fastTierRequested":0,"fastTierServed":0}
+oron.telegram.performance {"receiveMs":1.6,"claimMs":0,"askMs":28.5,"sendMs":1,"totalMs":37.6,"messageAgeAtDeliveryMs":0}
+oron.performance {"completed":false,"totalMs":20.1,"phaseTimings":{"conversation":0,"workspace_read":0.8,"action_intent":0.5,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+✔ Telegram replies that merely mention a cadence, tone or next step never change the goal, while explicit commands do (339.871426ms)
+oron.performance {"completed":false,"totalMs":28.7,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":3.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"public_research":16.5},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":13.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.7,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"public_research":4.8},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":11.7,"phaseTimings":{"conversation":0,"workspace_read":3.8,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":12.9,"phaseTimings":{"conversation":0,"workspace_read":3.7,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"public_research":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":17,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.3,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":10.1,"phaseTimings":{"conversation":0,"workspace_read":0.6,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.6},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":8.8,"phaseTimings":{"conversation":0,"workspace_read":0.7,"action_intent":0.2,"gmail_retrieval":0,"document_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+✔ mixed-clause or unrecognised replies reach the general route without touching the goal, while short progress and struggle replies get their deterministic answer (237.078048ms)
+(node:82639) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (124.785103ms)
+✔ a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok (45.91776ms)
+✔ overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker (35.423633ms)
+✔ ordering: a due accountability check-in is delivered exactly once per occurrence whether the tick is clean or an earlier segment overloads, and the general jobs pass never re-executes it (56.611585ms)
+✔ a provider error that merely says overloaded is not a database overload: no retry window, no breaker, jobs still run (11.921958ms)
+✔ a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only (2.149988ms)
+✔ while memory learning is off the tick reports the skip itself, with no status counts and no learning-status scans (1.498958ms)
+✔ an overload while claiming a job run leaves the job unsent, and nonce pruning is leased: replay still refused, a crashed pass retries after its lease (39.894459ms)
+✔ delivered, then the bookkeeping overloads: the occurrence is never resent, never reported failed, and the schedule recovers (37.661586ms)
+✔ delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending (19.941357ms)
+✔ lease expiry reconciles from the durable goal-send receipt: exactly sent closes the run as sent and advances without resending; sending or uncertain never does (25.016333ms)
+✔ a transient receipt read failure at lease expiry leaves the run running (not uncertain); the next tick honours the sent receipt (21.717477ms)
+✔ after a goal-jobs overload no Telegram work runs, even with a runtime bot token configured (5.689045ms)
+(node:82640) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ service tick scans WhatsApp advisory recovery once with bounded work (14.67505ms)
+ℹ tests 46
+ℹ suites 0
+ℹ pass 46
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3000.87511

@@ -1,0 +1,80 @@
+
+> site-creator-vinext-starter@0.1.0 build
+> node scripts/run-framework.mjs build
+
+
+  vinext build  (Vite 8.0.13)
+
+[1/5] analyze client references...
+[2Ktransforming...✓ 435 modules transformed.
+rendering chunks...
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - vinext:validate-middleware-exports (19%)
+  - rsc:virtual-client-package (15%)
+  - vinext:css-data-url (10%)
+  - vinext:middleware-server-only (10%)
+  - alias (10%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 5.67s
+[2/5] analyze server references...
+[2Ktransforming...✓ 8608 modules transformed.
+rendering chunks...
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - vinext:middleware-server-only (32%)
+  - vinext:css-data-url (13%)
+  - alias (12%)
+  - vinext:jsx-in-js (11%)
+  - vinext:og-inline-fetch-assets (11%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 20.38s
+[3/5] build rsc environment...
+[2Ktransforming...✓ 432 modules transformed.
+rendering chunks...
+computing gzip size...
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - rsc:virtual-client-package (16%)
+  - alias (11%)
+  - vinext:middleware-server-only (10%)
+  - vinext:og-inline-fetch-assets (8%)
+  - vinext:css-data-url (7%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 3.11s
+[4/5] build client environment...
+[2Ktransforming...✓ 12224 modules transformed.
+rendering chunks...
+computing gzip size...
+[plugin builtin:vite-reporter] 
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 15.21s
+[5/5] build ssr environment...
+[2Ktransforming...✓ 8671 modules transformed.
+rendering chunks...
+computing gzip size...
+✓ built in 9.78s
+[0m
+  Route (app)
+  ┌ ƒ /                      
+  ├ λ /api/:path+            
+  ├ ? /browser               
+  ├ λ /browser-fixture       
+  ├ ƒ /chat-source/:id       
+  ├ ? /compositions          
+  ├ ƒ /compositions/vault/:id
+  ├ λ /mcp                   
+  └ ƒ /source/:id            
+
+  λ API  ƒ Dynamic  ? Unknown
+
+  ? Some routes could not be classified. vinext currently uses static analysis
+    and cannot detect dynamic API usage (headers(), cookies(), etc.) at build time.
+    Automatic classification will be improved in a future release.
+
+  Build complete. Run `vinext start` to start the production server.
+
+build exit 0
