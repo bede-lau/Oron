@@ -125,6 +125,36 @@ test('Decisions API recognizes owner-directed reminders with a near-term deadlin
  for(const item of cases.filter(item=>['ignore'].includes(item.choice)))assert.equal(JSON.parse((await keyGet(`proactive-email:owner:legacy:event:${item.id}`))!).status,'ignored');
 });
 
+test('self-reminder confidence floor applies only to authenticated action-needed mail',async t=>{
+ const {save}=fixture(t);await save();const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ const cases=[
+  {id:'self-at-floor',from:'owner@example.test',to:'owner@example.test',labels:['INBOX','SENT'],choice:'action_needed',confidence:0.60},
+  {id:'self-below-floor',from:'owner@example.test',to:'owner@example.test',labels:['INBOX','SENT'],choice:'action_needed',confidence:0.59},
+  {id:'urgent-below-standard-floor',from:'owner@example.test',to:'owner@example.test',labels:['INBOX','SENT'],choice:'urgent',confidence:0.83},
+  {id:'external-below-standard-floor',from:'alex@example.test',to:'owner@example.test',labels:['INBOX'],choice:'action_needed',confidence:0.83},
+  {id:'self-without-sent',from:'owner@example.test',to:'owner@example.test',labels:['INBOX'],choice:'action_needed',confidence:0.60},
+  {id:'self-without-exact-recipient',from:'owner@example.test',to:'renewals@example.test',labels:['INBOX','SENT'],choice:'action_needed',confidence:0.60},
+  {id:'self-model-ignore',from:'owner@example.test',to:'owner@example.test',labels:['INBOX','SENT'],choice:'ignore',confidence:0.99},
+  {id:'self-promotion',from:'owner@example.test',to:'owner@example.test',labels:['INBOX','SENT'],choice:'ignore',confidence:0.99},
+ ];
+ let sends=0;
+ globalThis.fetch=(async(url,init)=>{
+  assert.equal(String(url),'https://api.openai.com/v1/decisions');const body=JSON.parse(String(init?.body));assert.equal(body.questions.length,cases.length);
+  const evidence=body.questions[0].instructions;assert.match(evidence,/authenticated Gmail profile/);assert.match(evidence,/both INBOX and SENT labels/);assert.match(evidence,/action_needed/);
+  return Response.json({model:'gpt-6-luna',answers:cases.map((item,index)=>({type:'choice',name:`message_${index}`,choice:item.choice,confidence:item.confidence}))});
+ }) as typeof fetch;
+ const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:cases.map(item=>item.id)}),readGmailMessages:async(ids:string[])=>ids.map(id=>{const item=cases.find(row=>row.id===id)!;return {...message(id),title:id==='self-promotion'?'Promotional offer expires today':'Please review your renewal details by 4 pm today',content:id==='self-promotion'?'Buy this offer today.':'Please review your renewal details by 4 pm today.',metadata:{...message(id).metadata,from:item.from,to:item.to,labels:item.labels}};})});
+ const result=await checkProactiveEmail('owner',{getToken:async()=> 'fixture-google-token',createClient,send:async()=>{sends++;},now:()=>Date.parse('2026-11-04T11:00:00Z')});
+ assert.equal(result.processed,cases.length);assert.equal(result.alertsSent,1);assert.equal(sends,1);assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:self-at-floor'))!).status,'sent');
+ for(const item of cases.slice(1))assert.equal(JSON.parse((await keyGet(`proactive-email:owner:legacy:event:${item.id}`))!).status,'ignored');
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:self-below-floor'))!).error,'low_confidence');
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:urgent-below-standard-floor'))!).error,'low_confidence');
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:external-below-standard-floor'))!).error,'low_confidence');
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:self-without-sent'))!).error,'low_confidence');
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:self-without-exact-recipient'))!).error,'low_confidence');
+ assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:self-model-ignore'))!).error,'not_actionable');
+});
+
 test('group destinations are refused and queued alerts send after private linkage',async t=>{
  const {save}=fixture(t,{googleAccessToken:'cipher',telegramChatId:'group-1',telegramUserId:'42'});await save();let sends=0;
  const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:['new-message']}),readGmailMessages:async(ids:string[])=>ids.map(message)});
