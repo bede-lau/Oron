@@ -168,11 +168,7 @@ export async function acknowledgeRun(owner:string,jobId:string,runId:string,rece
    saved=current;
   }
  }
- const job=await getJob(owner,jobId);
- if(job&&job.status==='active'&&(job.nextRunAt===null||job.nextRunAt===run.scheduledFor)){
-  const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
-  await put(owner,JOB_KIND,{...job,nextRunAt,lastRunStatus:saved.status,...(nextRunAt===null?{status:'completed'}:{})},job.id);
- }
+ await releaseAcknowledgedSchedule(owner,jobId,run.scheduledFor,saved.status,now);
  // The acknowledgement is the owner's review of this occurrence: an open notice for it (deterministic id) is dismissed, including one that landed just before the acknowledgement.
  await dismissNotice(owner,noticeId(owner,eventId(owner,'job.run.uncertain',run.id)),now);
  return saved;
@@ -188,6 +184,27 @@ async function repairGoalCheckinProvenance(owner:string,job:Job,run:JobRun,now:n
  const result=await db().prepare(`UPDATE records SET data=json_set(data,'$.status','sent','$.recoveredAt',?),updated_at=? WHERE owner=? AND kind='goal-checkin-run' AND id=? AND json_extract(data,'$.status')='sending' AND json_extract(data,'$.goalId')=? AND json_extract(data,'$.jobId')=? AND json_extract(data,'$.scheduledFor')=?`)
   .bind(now,now,owner,run.goalCheckinRunId,job.action.goalId,job.id,run.scheduledFor).run();
  return !!result.meta.changes;
+}
+
+/**
+ * Move a job held (or still pointing) at an acknowledged occurrence to its next occurrence. One guarded UPDATE per attempt:
+ * it patches only nextRunAt/lastRunStatus (status completed when nothing follows) and applies only while the job is still
+ * active, still at the held/same occurrence and unchanged since it was read (updated_at), so a pause, edit or newer schedule
+ * in between is never overwritten and a next occurrence is never computed from stale settings. A lost race re-reads and
+ * recomputes a bounded number of times; a job that moved on is left alone, which is also what a retry finds.
+ */
+async function releaseAcknowledgedSchedule(owner:string,jobId:string,scheduledFor:number,lastRunStatus:JobRunStatus,now:number){
+ for(let attempt=0;attempt<3;attempt++){
+  const job=await getJob(owner,jobId);
+  if(!job||job.status!=='active'||!(job.nextRunAt===null||job.nextRunAt===scheduledFor))return false;
+  const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
+  const set=jsonSet({nextRunAt,lastRunStatus,...(nextRunAt===null?{status:'completed'}:{})});
+  const guard=job.nextRunAt===null?"json_extract(data,'$.nextRunAt') IS NULL":"json_extract(data,'$.nextRunAt')=?";
+  const result=await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active' AND ${guard} AND updated_at=?`)
+   .bind(...set.values,now,owner,jobId,...(job.nextRunAt===null?[]:[job.nextRunAt]),job.updatedAt).run();
+  if(result.meta.changes)return true;
+ }
+ throw new HttpError(409,'The schedule changed while it was being acknowledged. Try again.');
 }
 
 export type JobExecutor=(owner:string,job:Job,context?:JobExecutionContext)=>Promise<void>;

@@ -377,7 +377,7 @@ test('v188 attribution: the first-priority goal pass carries the scheduler ingre
  await signedTick();assert.equal(jobRuns().length,1,'the general pass adds no second run');assert.equal(checkinRuns().length,1);assert.equal(telegram.length,1);
 });
 test('v188 attribution under overload: finishRun overloads after the send, the goal-checkin-run already says sent, and the next tick repairs the job-run without a second attribution or resend',async t=>{
- const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const {sqlite,telegram}=await dueGoalFixture(t);
  const jobRuns=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='job-run'").all().map(r=>({id:(r as {id:string}).id,...JSON.parse((r as {data:string}).data) as Record<string,unknown>}) as {id:string}&Record<string,unknown>);
  const checkinRuns=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='goal-checkin-run'").all().map(r=>({id:(r as {id:string}).id,...JSON.parse((r as {data:string}).data) as Record<string,unknown>}) as {id:string}&Record<string,unknown>);
  const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
@@ -405,7 +405,7 @@ test('acknowledgement is resumable: a failed notice dismissal surfaces an error,
  const runId=runs()[0].id;
  const {HttpError}=await import('../lib/oron/auth.ts');
  // First ordering failure: the run is saved, then the job schedule write fails.
- const restoreJobWrite=throwWhen((sql,binds)=>/^INSERT INTO records/.test(sql)&&binds[2]==='job');
+ const restoreJobWrite=throwWhen(sql=>/^UPDATE records SET data=json_set\(data,'\$\.nextRunAt'/.test(sql)&&/kind='job' AND id=\?/.test(sql));
  await assert.rejects(acknowledgeRun('owner',goal.jobId,runId,true,Date.now()),/overloaded/);
  restoreJobWrite();
  assert.deepEqual(runs().map(r=>r.s),['sent'],'the acknowledgement itself succeeded');assert.equal(typeof runs()[0].a,'number');
@@ -498,4 +498,50 @@ test('concurrent opposite acknowledgements: the run transition is conditional on
  assert.equal(loser.status,'sent');assert.equal(loser.acknowledgedAt,firstAt,'the loser reports the recorded acknowledgement, not its own time');
  assert.equal(runs().filter(r=>r.id===second.id)[0].a,firstAt);assert.equal(job().nextRunAt,Date.parse('2026-03-04T09:00:00Z'));assert.equal(telegram.length,2);
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='notice' AND json_extract(data,'$.status')='open'").get()!.n,0);
+});
+
+test('acknowledgement schedule write is guarded: a pause, a newer schedule, or a schedule/time-zone edit between read and write is never overwritten, and the next occurrence comes from the fresh settings',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const {acknowledgeRun}=await import('../lib/oron/jobs.ts');
+ const jobRow=()=>sqlite.prepare("SELECT data,updated_at FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string;updated_at:number};
+ const job=()=>JSON.parse(jobRow().data) as Record<string,unknown>;
+ const setJob=(patch:Record<string,unknown>)=>{const next={...job(),...patch};sqlite.prepare("UPDATE records SET data=?,updated_at=updated_at+1 WHERE kind='job' AND id=?").run(JSON.stringify(next),goal.jobId);};
+ const uncertainRun=async(occurrence:string)=>{
+  const restore=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
+  await signedTick();restore();
+  sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse(occurrence)}`);
+  Date.now=()=>Date.parse(occurrence)+3*3_600_000;
+  await signedTick();
+  const row=sqlite.prepare("SELECT id FROM records WHERE kind='job-run' AND json_extract(data,'$.status')='uncertain'").get() as {id:string};
+  assert.ok(row,'an uncertain run is held');assert.equal(job().nextRunAt,null);return row.id;
+ };
+ const jobWrite=/^UPDATE records SET data=json_set\(data,'\$\.nextRunAt'.*kind='job' AND id=\? AND json_extract\(data,'\$\.status'\)='active' AND .*updated_at=\?$/;
+ // 1. A pause lands between the job read and the guarded write: the job stays paused, the acknowledgement itself still succeeds.
+ const run1=await uncertainRun('2026-03-02T09:00:00Z');
+ const restorePause=beforeWhen(sql=>jobWrite.test(sql),async()=>{setJob({status:'paused'});});
+ const ack1=await acknowledgeRun('owner',goal.jobId,run1,true,Date.now());restorePause();
+ assert.equal(ack1.status,'sent');assert.equal(job().status,'paused');assert.equal(job().nextRunAt,null,'the pause is not overwritten');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='notice' AND json_extract(data,'$.status')='open'").get()!.n,0);
+ // Resume (as the app would) and let the job run again.
+ setJob({status:'active',nextRunAt:Date.parse('2026-03-03T09:00:00Z')});
+ Date.now=()=>Date.parse('2026-03-03T09:00:30Z');
+ // 2. A schedule and time-zone edit with nextRunAt unchanged (still held): the write is retried against the fresh settings.
+ const run2=await uncertainRun('2026-03-03T09:00:00Z');
+ const restoreEdit=beforeWhen(sql=>jobWrite.test(sql),async()=>{setJob({schedule:{type:'daily',time:'18:30'},timeZone:'Asia/Tokyo',title:'Edited while acknowledging'});});
+ const ack2=await acknowledgeRun('owner',goal.jobId,run2,false,Date.now());restoreEdit();
+ assert.equal(ack2.status,'failed');
+ assert.equal(job().title,'Edited while acknowledging','unrelated fields from the edit are preserved');assert.deepEqual(job().schedule,{type:'daily',time:'18:30'});assert.equal(job().timeZone,'Asia/Tokyo');
+ assert.equal(job().nextRunAt,Date.parse('2026-03-04T09:30:00Z'),'the next occurrence is 18:30 Tokyo (09:30Z) after now from the edited settings, not 09:00Z from the stale read');
+ assert.equal(job().lastRunStatus,'failed');assert.equal(job().status,'active');
+ // 3. A newer schedule already moved the job on (nextRunAt neither null nor this occurrence): left alone, no error.
+ setJob({nextRunAt:Date.parse('2026-03-04T09:00:00Z')});
+ Date.now=()=>Date.parse('2026-03-04T09:00:30Z');
+ const run3=await uncertainRun('2026-03-04T09:00:00Z');
+ const restoreNewer=beforeWhen(sql=>jobWrite.test(sql),async()=>{setJob({nextRunAt:Date.parse('2026-03-09T09:30:00Z')});});
+ const ack3=await acknowledgeRun('owner',goal.jobId,run3,true,Date.now());restoreNewer();
+ assert.equal(ack3.status,'sent');assert.equal(job().nextRunAt,Date.parse('2026-03-09T09:30:00Z'),'the newer schedule is kept');
+ // Retry of the same answer finishes without error and changes nothing.
+ const again=await acknowledgeRun('owner',goal.jobId,run3,true,Date.now());assert.equal(again.acknowledgedAt,ack3.acknowledgedAt);assert.equal(job().nextRunAt,Date.parse('2026-03-09T09:30:00Z'));
+ assert.equal(telegram.length,3,'nothing resent');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run'").get()!.n,3);
 });
