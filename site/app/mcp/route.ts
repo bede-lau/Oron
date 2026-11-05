@@ -6,6 +6,7 @@ import {webhookStatus} from '@/lib/oron/telegram';
 import {getChatGPTUser} from '@/app/chatgpt-auth';
 import {onboardingTools,noArguments,runOnboardingTool} from '@/lib/oron/mcp-operations';
 import {refreshPersonalMemory} from '@/lib/oron/personal-memory-updates';
+import {GOAL_RUN_SOURCE_PATHS} from '@/lib/oron/jobs';
 
 export const dynamic='force-dynamic';
 const tools=[
@@ -62,8 +63,8 @@ export async function POST(request:Request){
     data={brief:await getBriefStatus(owner),lastTick:await keyGet('last-service-tick:'+owner),lastGoalTick:goalTickReceipt(await keyGet('last-goal-tick:'+owner)),lastPublicWatchTick:publicWatchTickReceipt(await keyGet('last-public-watch-tick:'+owner)),transport};
    }
    else if(rpc.params?.name==='oron_refresh_memory')data=await refreshPersonalMemory(owner);
-   else if(rpc.params?.name==='oron_run_updates')data=await serviceTick(owner);
-   else if(rpc.params?.name==='oron_check_goals')data=await serviceGoalTick(owner);
+   else if(rpc.params?.name==='oron_run_updates')data=await serviceTick(owner,GOAL_RUN_SOURCE_PATHS.mcpRunUpdates);
+   else if(rpc.params?.name==='oron_check_goals')data=await serviceGoalTick(owner,Date.now(),GOAL_RUN_SOURCE_PATHS.mcpCheckGoals);
    else if(rpc.params?.name==='oron_check_important_email')data=await serviceEmailTick(owner);
    else if(rpc.params?.name==='oron_check_watches')data=await serviceWatchTick(owner);
    else data=await runOnboardingTool(owner,rpc.params?.name??'',rpc.params?.arguments);

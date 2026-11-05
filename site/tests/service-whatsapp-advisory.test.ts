@@ -12,7 +12,7 @@ const modules: Record<string, string> = {
   scheduling: 'export const tickScheduled=async()=>({}); export const getBriefStatus=async()=>({});',
   'service-capability': 'export const serviceAccessEnabled=()=>true;',
   followups: 'export const checkDuePublicWatches=async()=>({});',
-  jobs: 'export const tickJobs=async()=>({});',
+  jobs: 'export const GOAL_RUN_SOURCE_PATHS={internalServiceTick:"/internal/serviceTick",internalGoalTick:"/internal/serviceGoalTick"}; export const tickJobs=async()=>({});',
   'event-consumer': 'export const consumeEvents=async()=>({});',
   'voice-input': 'export const purgeExpiredTranscripts=async()=>0;',
   'skill-improvement': 'export const purgeExpiredTraces=async()=>0;',

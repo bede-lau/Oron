@@ -1,6 +1,6 @@
-import {db, get, keyGet, keySet, list, settings, type Data, type RecordItem} from './store';
+import {db, get, keyGet, keySet, list, put, settings, type Data, type RecordItem} from './store';
 import {HttpError} from './auth';
-import {JOB_KIND, JOB_LIMITS, listJobRuns, nextOccurrence, validateJobInput, type JobSchedule} from './jobs';
+import {GOAL_RUN_SOURCE_PATHS, JOB_KIND, JOB_LIMITS, GoalCheckinAttributionError, listJobRuns, nextOccurrence, persistGoalCheckinClaim, validateJobInput, type GoalRunAttribution, type GoalRunSourcePath, type JobSchedule} from './jobs';
 import {explicitCadence, explicitTimeZone} from './accountability-conversation';
 import {turnFenceGuard,type TurnFence} from './turn-guard';
 
@@ -16,6 +16,16 @@ const clean=(value:unknown,label:string,max:number)=>{
 };
 const tone=(value:unknown):Goal['tone']=>{if(value!=='gentle'&&value!=='direct')throw new HttpError(400,'Choose a gentle or direct tone.');return value;};
 const body=(record:RecordItem):Data=>{const copy:Data={...record};delete copy.id;delete copy.createdAt;delete copy.updatedAt;return copy;};
+const CHECKIN_RUN_KIND='goal-checkin-run';
+
+function knownGoalRunSourcePath(value:unknown):value is GoalRunSourcePath{return Object.values(GOAL_RUN_SOURCE_PATHS).includes(value as GoalRunSourcePath);}
+function checkinRunStatus(value:unknown){return value==='sending'||value==='sent'||value==='uncertain'||value==='failed'?value:'unknown';}
+function checkinTimestamp(value:unknown):number|null{return typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=8.64e15?value:null;}
+async function updateCheckinRun(owner:string,attribution:GoalRunAttribution,patch:Data){
+ const row=await get(owner,CHECKIN_RUN_KIND,attribution.runId);
+ if(!row||row.sourcePath!==attribution.sourcePath)return;
+ await put(owner,CHECKIN_RUN_KIND,{...body(row),...patch},attribution.runId);
+}
 
 function fields(input:Data,zone:string){
  const title=clean(input.title,'a goal',120), nextStep=clean(input.nextStep,'a next step',500), selectedTone=tone(input.tone);
@@ -28,8 +38,14 @@ export async function listGoals(owner:string){
  const goals=(await list(owner,'accountability-goal',100)) as Goal[];
  return Promise.all(goals.map(async goal=>{
   const job=await get(owner,JOB_KIND,goal.jobId),latest=(await listJobRuns(owner,goal.jobId))[0];
+  const rows=await db().prepare(`SELECT id,data,created_at FROM records WHERE owner=? AND kind='${CHECKIN_RUN_KIND}' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC LIMIT 10`).bind(owner,goal.id).all<{id:string;data:string;created_at:number}>();
+  const recentCheckins=(rows.results||[]).map(row=>{
+   try{const receipt=JSON.parse(row.data) as Data;return {runId:row.id,sourcePath:knownGoalRunSourcePath(receipt.sourcePath)?receipt.sourcePath:null,status:checkinRunStatus(receipt.status),startedAt:checkinTimestamp(receipt.startedAt)??checkinTimestamp(row.created_at),completedAt:checkinTimestamp(receipt.completedAt)};}
+   catch{return {runId:row.id,sourcePath:null,status:'unknown',startedAt:checkinTimestamp(row.created_at),completedAt:null};}
+  });
+  const lastCheckin=recentCheckins[0]??null;
   const lastDeliveryError=latest&&(latest.status==='failed'||latest.status==='uncertain')&&latest.error?latest.error:null;
-  return {...goal,nextCheckAt:typeof job?.nextRunAt==='number'?job.nextRunAt:null,jobStatus:job?.status??'missing',lastDelivery:job?.lastRunStatus??null,lastDeliveryError};
+  return {...goal,nextCheckAt:typeof job?.nextRunAt==='number'?job.nextRunAt:null,jobStatus:job?.status??'missing',lastDelivery:job?.lastRunStatus??null,lastDeliveryError,lastCheckin,recentCheckins};
  }));
 }
 export async function goalTickReceipt(owner:string){
@@ -100,13 +116,16 @@ export async function changeGoal(owner:string,id:string,input:Data,now=Date.now(
 export async function deleteGoal(owner:string,id:string,version:string){
  const goal=await getGoal(owner,id);if(!goal)throw new HttpError(404,'Goal not found.');
  if(version!==goal.version)throw new HttpError(409,'This goal changed. Refresh and try again.');
- const prefix=`goal-checkin:${owner}:`,manualPrefix=`goal-manual:${owner}:`;
+ const prefix=`goal-checkin:${owner}:`,manualPrefix=`goal-manual:${owner}:`,sendPrefix=`goal-send:${owner}:${goal.jobId}:`;
  const result=await db().batch([
   db().prepare("DELETE FROM records WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.version')=? AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='job-run' AND json_extract(data,'$.jobId')=? AND json_extract(data,'$.status') IN ('running','uncertain')) AND NOT EXISTS (SELECT 1 FROM keys WHERE substr(key,1,?)=? AND json_valid(value) AND json_extract(value,'$.goalId')=? AND json_extract(value,'$.status')='sending')").bind(owner,id,version,owner,goal.jobId,manualPrefix.length,manualPrefix,id),
   db().prepare("DELETE FROM records WHERE owner=? AND kind='job' AND id=? AND json_extract(data,'$.action.goalId')=? AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=?)").bind(owner,goal.jobId,id,owner,id),
   db().prepare("DELETE FROM records WHERE owner=? AND kind='job-run' AND json_extract(data,'$.jobId')=? AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=?)").bind(owner,goal.jobId,owner,id),
+  db().prepare("DELETE FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.goalId')=? AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=?)").bind(owner,CHECKIN_RUN_KIND,id,owner,id),
   db().prepare("DELETE FROM keys WHERE substr(key,1,?)=? AND json_valid(value) AND json_extract(value,'$.id')=? AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=?)").bind(prefix.length,prefix,id,owner,id),
   db().prepare("DELETE FROM keys WHERE substr(key,1,?)=? AND json_valid(value) AND json_extract(value,'$.goalId')=? AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=?)").bind(manualPrefix.length,manualPrefix,id,owner,id),
+  db().prepare("DELETE FROM keys WHERE substr(key,1,?)=? AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=?)").bind(sendPrefix.length,sendPrefix,owner,id),
+  db().prepare("DELETE FROM keys WHERE key=? AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=?)").bind(`goal-checkin-seq:${owner}:${id}`,owner,id),
  ]);
  if(!result[0].meta.changes)throw new HttpError(409,'The goal changed or a check-in is still in progress. Refresh and try again.');
  return {ok:true};
@@ -121,43 +140,54 @@ export async function checkinText(owner:string,goalId:string,jobId:string){
  return goal&&goal.status==='active'&&goal.jobId===jobId&&job?.status==='active'?formatCheckin(goal):null;
 }
 
-export async function sendGoalCheckin(owner:string,goalId:string,jobId:string,expectedVersion?:string,deliveryId?:string):Promise<'sent'|'inactive'|'not_ready'>{
+export async function sendGoalCheckin(owner:string,goalId:string,jobId:string,expectedVersion?:string,deliveryId?:string,source?:GoalRunAttribution):Promise<'sent'|'inactive'|'not_ready'>{
  const goal=await getGoal(owner,goalId),job=await get(owner,JOB_KIND,jobId),prefs=await settings(owner);
- if(!goal||goal.status!=='active'||goal.jobId!==jobId||job?.status!=='active'||(expectedVersion!==undefined&&goal.version!==expectedVersion))return 'inactive';
+ if(!goal||goal.status!=='active'||goal.jobId!==jobId||job?.status!=='active'||(expectedVersion!==undefined&&goal.version!==expectedVersion)||(source?.scheduledFor!==undefined&&job.nextRunAt!==source.scheduledFor))return 'inactive';
  if(!prefs.telegramChatId||!prefs.telegramUserId)return 'not_ready';
  const current=await getGoal(owner,goalId);if(!current||current.version!==goal.version||current.status!=='active')return 'inactive';
  const {telegramApi,TelegramDeliveryError}=await import('./telegram');
- // Fence scheduled/manual overlap and retries across a process restart. The key is scoped
- // to the exact scheduled occurrence; only an explicit uncertain-delivery reconciliation
- // can permit another send for that occurrence.
- const sendKey=`goal-send:${owner}:${jobId}:${deliveryId?`manual:${deliveryId}`:`scheduled:${job.nextRunAt}`}`;
- const claimed=await db().prepare('INSERT OR IGNORE INTO keys(key,value,updated_at) VALUES(?,?,?)').bind(sendKey,JSON.stringify({goalId,version:goal.version,status:'sending'}),Date.now()).run();
+ // Deduplicate retries for this exact scheduled occurrence or explicit manual request.
+ // Manual requests intentionally do not consume the independently scheduled occurrence.
+ const scheduledFor=source?.scheduledFor??job.nextRunAt;
+ const sendKey=`goal-send:${owner}:${jobId}:${deliveryId?`manual:${deliveryId}`:`scheduled:${scheduledFor}`}`;
+ const attribution:GoalRunAttribution=source??{sourcePath:GOAL_RUN_SOURCE_PATHS.internalGoalTick,runId:crypto.randomUUID(),...(deliveryId?{}:{scheduledFor})};
+ const claim={goalId,version:goal.version,status:'sending',sourcePath:attribution.sourcePath,runId:attribution.runId,...(attribution.jobRunId?{jobRunId:attribution.jobRunId}:{}),...(deliveryId?{}:{scheduledFor})};
+ const claimed=await db().prepare('INSERT OR IGNORE INTO keys(key,value,updated_at) VALUES(?,?,?)').bind(sendKey,JSON.stringify(claim),Date.now()).run();
  if(!claimed.meta.changes){
   const prior=await keyGet(sendKey);let state:Data|null=null;try{state=prior?JSON.parse(prior) as Data:null;}catch{/* Invalid claim remains closed. */}
   if(state?.goalId===goalId&&state.version===goal.version&&state.status==='sent')return 'sent';
   throw new TelegramDeliveryError(true);
  }
  const text=formatCheckin(goal);
- let remoteAccepted=false;
+ let remoteAccepted=false,provenanceSaved=false;
  try{
   // Re-read after the durable claim: a pause/edit that won before this point prevents send.
   const fenced=await getGoal(owner,goalId),latestJob=await get(owner,JOB_KIND,jobId);
-  if(!fenced||fenced.status!=='active'||fenced.version!==goal.version||latestJob?.status!=='active'){
+  if(!fenced||fenced.status!=='active'||fenced.version!==goal.version||latestJob?.status!=='active'||(attribution.scheduledFor!==undefined&&latestJob.nextRunAt!==attribution.scheduledFor)){
    await db().prepare('DELETE FROM keys WHERE key=?').bind(sendKey).run();return 'inactive';
   }
+  provenanceSaved=await persistGoalCheckinClaim(owner,goalId,jobId,goal.version,attribution,sendKey);
+  if(!provenanceSaved){await db().prepare('DELETE FROM keys WHERE key=?').bind(sendKey).run();return 'inactive';}
   const sent=await telegramApi(owner,'sendMessage',{chat_id:prefs.telegramChatId,text,link_preview_options:{is_disabled:true}}) as Data;
   remoteAccepted=true;
   if(!Number.isSafeInteger(sent.message_id))throw new TelegramDeliveryError(true);
   try{await keySet(`goal-checkin:${owner}:${sent.message_id}`,JSON.stringify({id:goal.id,version:goal.version,chatId:String(prefs.telegramChatId),userId:String(prefs.telegramUserId)}));}
   catch{throw new TelegramDeliveryError(true);}
-  await keySet(sendKey,JSON.stringify({goalId,version:goal.version,status:'sent',messageId:sent.message_id}));
+  await keySet(sendKey,JSON.stringify({...claim,status:'sent',messageId:sent.message_id}));
+  await updateCheckinRun(owner,attribution,{status:'sent',completedAt:Date.now()});
   return 'sent';
  }catch(error){
   if(remoteAccepted||error instanceof TelegramDeliveryError&&error.uncertain){
-   await keySet(sendKey,JSON.stringify({goalId,version:goal.version,status:'uncertain'})).catch(()=>undefined);
-   throw error instanceof TelegramDeliveryError?error:new TelegramDeliveryError(true);
+   await keySet(sendKey,JSON.stringify({...claim,status:'uncertain'})).catch(()=>undefined);
+   await updateCheckinRun(owner,attribution,{status:'uncertain',completedAt:Date.now()}).catch(()=>undefined);
+   const deliveryError=error instanceof TelegramDeliveryError?error:new TelegramDeliveryError(true);
+   throw new GoalCheckinAttributionError(attribution,deliveryError,true);
   }
   await db().prepare('DELETE FROM keys WHERE key=?').bind(sendKey).run().catch(()=>undefined);
+  if(provenanceSaved){
+   await updateCheckinRun(owner,attribution,{status:'failed',completedAt:Date.now()}).catch(()=>undefined);
+   throw new GoalCheckinAttributionError(attribution,error,false);
+  }
   throw error;
  }
 }
@@ -174,12 +204,16 @@ export async function checkGoalNow(owner:string,id:string,version:string,request
   throw new HttpError(409,'That check-in is already being processed or its delivery is uncertain.');
  }
  try{
-  const result=await sendGoalCheckin(owner,id,goal.jobId,version,requestId);
+  const attribution:GoalRunAttribution={sourcePath:GOAL_RUN_SOURCE_PATHS.manualGoalCheck,runId:crypto.randomUUID()};
+  const result=await sendGoalCheckin(owner,id,goal.jobId,version,requestId,attribution);
   if(result!=='sent'){await keySet(key,JSON.stringify({...record,status:'not_sent'}));throw new HttpError(409,result==='not_ready'?'Link Telegram before sending a check-in.':'This goal is no longer active.');}
-  await keySet(key,JSON.stringify({...record,status:'sent'}));return {sent:true};
+  await keySet(key,JSON.stringify({...record,status:'sent',sourcePath:attribution.sourcePath,runId:attribution.runId}));return {sent:true};
  }catch(error){
   if(error instanceof HttpError)throw error;
-  await keySet(key,JSON.stringify({...record,status:'uncertain'})).catch(()=>undefined);
+  const attributed=error instanceof GoalCheckinAttributionError?error:null;
+  const attribution=attributed?.attribution;
+  await keySet(key,JSON.stringify({...record,status:attributed?.uncertain===false?'failed':'uncertain',...(attribution?{sourcePath:attribution.sourcePath,runId:attribution.runId}:{})})).catch(()=>undefined);
+  if(attributed?.uncertain===false)throw new HttpError(502,'Telegram did not accept this check-in. You can try again.');
   throw new HttpError(503,'Check-in delivery is uncertain. Check Telegram before trying again.');
  }
 }

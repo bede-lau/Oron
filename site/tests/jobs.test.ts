@@ -7,8 +7,8 @@ import type {Data} from '../lib/oron/store';
 const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',SITE_OWNER_PRIVATE:'true',SERVICE_TICKS_ENABLED:'true',TELEGRAM_BOT_TOKEN:'fixture-telegram-token'};(globalThis as unknown as Data).__oronJobsEnv=environment;(globalThis as unknown as Data).__oronJobsUser={userId:'owner'};
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-jobs:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-jobs:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-jobs:env')return {format:'module',source:'export const env=globalThis.__oronJobsEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-jobs:identity')return {format:'module',source:'export const getChatGPTUser=async()=>globalThis.__oronJobsUser;',shortCircuit:true};return next(url,context);}});
 
-const {createJob,tickJobs,listJobRuns,getJob,pauseJob,resumeJob,cancelJob,acknowledgeRun,nextOccurrence,validateJobInput,jobsSummary,JOB_LIMITS}=await import('../lib/oron/jobs.ts');
-const {createGoal,listGoals,changeGoal,checkinText,checkGoalNow,deleteGoal,classifyCheckinReply,answerGoalCheckin,SAFETY_REPLY}=await import('../lib/oron/accountability.ts');
+const {createJob,tickJobs,listJobRuns,getJob,pauseJob,resumeJob,cancelJob,acknowledgeRun,nextOccurrence,validateJobInput,jobsSummary,JOB_LIMITS,GOAL_RUN_SOURCE_PATHS}=await import('../lib/oron/jobs.ts');
+const {createGoal,listGoals,changeGoal,checkinText,checkGoalNow,sendGoalCheckin,deleteGoal,classifyCheckinReply,answerGoalCheckin,SAFETY_REPLY}=await import('../lib/oron/accountability.ts');
 const {accountabilitySetupFromTurn,isAccountabilitySetupIntent}=await import('../lib/oron/accountability-conversation.ts');
 const {TelegramDeliveryError,handleUpdate}=await import('../lib/oron/telegram.ts');
 const {serviceTick,serviceGoalTick}=await import('../lib/oron/service.ts');
@@ -119,21 +119,149 @@ test('explicit check-ins deduplicate and goal deletion removes only its own reco
  const other=await createGoal('owner',{title:'Walk',nextStep:'Outside',tone:'gentle',schedule:{type:'daily',time:'10:00'}},T0);
  const requestId=crypto.randomUUID();assert.deepEqual(await checkGoalNow('owner',goal.id,goal.version,requestId),{sent:true});
  assert.deepEqual(await checkGoalNow('owner',goal.id,goal.version,requestId),{sent:true});assert.equal(telegram.length,1);
+ const otherRequestId=crypto.randomUUID();assert.deepEqual(await checkGoalNow('owner',other.id,other.version,otherRequestId),{sent:true});
+ const goalSequenceKey=`goal-checkin-seq:owner:${goal.id}`,otherSequenceKey=`goal-checkin-seq:owner:${other.id}`;
+ assert.ok(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(goalSequenceKey));assert.ok(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(otherSequenceKey));
+ const goalSendPrefix=`goal-send:owner:${goal.jobId}:`,otherSendPrefix=`goal-send:owner:${other.jobId}:`;
+ assert.equal(Number(sqlite.prepare('SELECT count(*) n FROM keys WHERE substr(key,1,?)=?').get(goalSendPrefix.length,goalSendPrefix)!.n),1);
+ assert.equal(Number(sqlite.prepare('SELECT count(*) n FROM keys WHERE substr(key,1,?)=?').get(otherSendPrefix.length,otherSendPrefix)!.n),1);
+ assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='goal-checkin-run' AND json_extract(data,'$.goalId')=?").get(goal.id)!.n),1);
+ assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='goal-checkin-run' AND json_extract(data,'$.goalId')=?").get(other.id)!.n),1);
  await assert.rejects(()=>deleteGoal('other',goal.id,goal.version),/not found/i);
  await deleteGoal('owner',goal.id,goal.version);assert.equal((await listGoals('owner')).length,1);assert.equal((await listGoals('owner'))[0].id,other.id);
- assert.equal(await getJob('owner',goal.jobId),null);assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM keys WHERE key LIKE 'goal-checkin:owner:%'").get()!.n),0);
+ assert.equal(await getJob('owner',goal.jobId),null);
+ assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM keys WHERE key LIKE 'goal-checkin:owner:%' AND json_extract(value,'$.id')=?").get(goal.id)!.n),0);
+ assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM keys WHERE key LIKE 'goal-checkin:owner:%' AND json_extract(value,'$.id')=?").get(other.id)!.n),1);
+ assert.equal(Number(sqlite.prepare('SELECT count(*) n FROM keys WHERE substr(key,1,?)=?').get(goalSendPrefix.length,goalSendPrefix)!.n),0,'deleting a goal removes its source-bearing scheduled/manual send claims');
+ assert.equal(Number(sqlite.prepare('SELECT count(*) n FROM keys WHERE substr(key,1,?)=?').get(otherSendPrefix.length,otherSendPrefix)!.n),1,'another goal’s source-bearing send claim is preserved');
+ assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(goalSequenceKey),undefined,'deleting a goal removes only its sequence key');
+ assert.ok(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(otherSequenceKey),'the other goal sequence remains');
+ assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='goal-checkin-run' AND json_extract(data,'$.goalId')=?").get(goal.id)!.n),0);
+ assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='goal-checkin-run' AND json_extract(data,'$.goalId')=?").get(other.id)!.n),1);
+});
+test('recent check-in history is owner-scoped, sequence-ordered, limited and sanitized',async t=>{
+ const {sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});await saveSettings('other',{telegramChatId:'2',telegramUserId:'2',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read',tone:'direct',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const sibling=await createGoal('owner',{title:'Walk',nextStep:'Outside',tone:'gentle',schedule:{type:'daily',time:'10:00'}},T0);
+ const otherGoal=await createGoal('other',{title:'Other owner goal',nextStep:'Private step',tone:'gentle',schedule:{type:'daily',time:'10:00'}},T0);
+ for(let index=0;index<12;index++)assert.deepEqual(await checkGoalNow('owner',goal.id,goal.version,crypto.randomUUID()),{sent:true});
+ assert.deepEqual(await checkGoalNow('owner',sibling.id,sibling.version,crypto.randomUUID()),{sent:true});
+ assert.deepEqual(await checkGoalNow('other',otherGoal.id,otherGoal.version,crypto.randomUUID()),{sent:true});
+ assert.equal((await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'),GOAL_RUN_SOURCE_PATHS.serviceGoals)).result?.sent,1);
+ const orderedRows=sqlite.prepare("SELECT id,data,created_at FROM records WHERE owner='owner' AND kind='goal-checkin-run' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC").all(goal.id) as Data[];
+ assert.equal(orderedRows.length,13);
+ const corrupted=JSON.parse(String(orderedRows[1]!.data)) as Data;corrupted.sourcePath='/untrusted/automation';corrupted.status='invented';
+ corrupted.startedAt=Number.MAX_SAFE_INTEGER;corrupted.completedAt=Number.MAX_SAFE_INTEGER;
+ sqlite.prepare("UPDATE records SET data=?,created_at=? WHERE owner='owner' AND kind='goal-checkin-run' AND id=?").run(JSON.stringify(corrupted),Number.MAX_SAFE_INTEGER,orderedRows[1]!.id);
+ const invalidReceipt=JSON.parse(String(orderedRows[2]!.data)) as Data;invalidReceipt.startedAt=Number.MAX_SAFE_INTEGER;invalidReceipt.completedAt=Number.MAX_SAFE_INTEGER;
+ sqlite.prepare("UPDATE records SET data=? WHERE owner='owner' AND kind='goal-checkin-run' AND id=?").run(JSON.stringify(invalidReceipt),orderedRows[2]!.id);
+ const ownerGoals=await listGoals('owner'),target=ownerGoals.find(item=>item.id===goal.id) as Data,siblingHistory=(ownerGoals.find(item=>item.id===sibling.id) as Data).recentCheckins as Data[];
+ const history=target.recentCheckins as Data[];assert.equal(history.length,10,'history is capped at ten entries');
+ assert.deepEqual(history.map(entry=>entry.runId),orderedRows.slice(0,10).map(row=>row.id),'newer persisted sequence numbers sort first, including tied timestamps');
+ assert.deepEqual(Object.keys(history[0]!).sort(),['completedAt','runId','sourcePath','startedAt','status']);
+ assert.equal(history[0]!.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(history[0]!.status,'sent');
+ assert.equal(history[1]!.sourcePath,null,'unknown source paths are not exposed');assert.equal(history[1]!.status,'unknown','unknown delivery states are not exposed');
+ assert.equal(history[1]!.startedAt,null,'invalid receipt and database timestamps safely normalize to null');assert.equal(history[1]!.completedAt,null);
+ assert.equal(history[2]!.startedAt,orderedRows[2]!.created_at,'invalid receipt timestamps fall back to a valid persisted creation time');assert.equal(history[2]!.completedAt,null);
+ for(const entry of history){assert.ok(Object.values(GOAL_RUN_SOURCE_PATHS).some(sourcePath=>sourcePath===entry.sourcePath)||entry.sourcePath===null);assert.ok(['sending','sent','uncertain','failed','unknown'].includes(String(entry.status)));}
+ assert.deepEqual(target.lastCheckin,history[0],'lastCheckin remains the newest entry for existing consumers');
+ assert.equal(siblingHistory.length,1);assert.ok(!history.some(entry=>entry.runId===siblingHistory[0]!.runId));
+ const otherOwnerGoals=await listGoals('other');assert.equal(otherOwnerGoals.length,1);assert.equal(otherOwnerGoals[0]!.id,otherGoal.id);
+ assert.equal((otherOwnerGoals[0]!.recentCheckins as Data[]).length,1);assert.ok(!(otherOwnerGoals[0]!.recentCheckins as Data[]).some(entry=>history.some(item=>item.runId===entry.runId)),'another owner cannot see this goal’s history');
+ await deleteGoal('owner',goal.id,goal.version);const afterDelete=await listGoals('owner');assert.equal(afterDelete.some(item=>item.id===goal.id),false);assert.equal((afterDelete.find(item=>item.id===sibling.id)!.recentCheckins as Data[]).length,1,'deleting one goal preserves another goal’s history');
 });
 test('manual check-ins do not consume the scheduled run, and the F02 tick runs no unrelated jobs',async t=>{
  const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
  const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'10:00'}},T0);
  const manualId=crypto.randomUUID();assert.deepEqual(await checkGoalNow('owner',goal.id,goal.version,manualId),{sent:true});
+ const manualCheckin=(await listGoals('owner'))[0]!.lastCheckin as Data;
+ assert.equal(manualCheckin.sourcePath,GOAL_RUN_SOURCE_PATHS.manualGoalCheck);assert.equal(manualCheckin.status,'sent');assert.match(String(manualCheckin.runId),/^[0-9a-f-]{36}$/i);
  const unrelated=await createJob('owner',reminder({title:'Water',schedule:{type:'daily',time:'09:00'}}),T0);
- const receipt=await serviceGoalTick('owner',Date.parse('2026-03-02T10:00:01Z'));
+ const scheduledFor=(await getJob('owner',goal.jobId))!.nextRunAt!;
+ const receipt=await serviceGoalTick('owner',Date.parse('2026-03-02T10:00:01Z'),GOAL_RUN_SOURCE_PATHS.serviceGoals);
  assert.equal(receipt.error,null);assert.equal(receipt.result?.sent,1);assert.equal(telegram.length,2);
  assert.match(telegram[0]!,/Read a page/);assert.match(telegram[1]!,/Read a page/);
+ const scheduledCheckin=(await listGoals('owner'))[0]!.lastCheckin as Data;
+ assert.equal(scheduledCheckin.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(scheduledCheckin.status,'sent');assert.match(String(scheduledCheckin.runId),/^[0-9a-f-]{36}$/i);assert.notEqual(scheduledCheckin.runId,manualCheckin.runId);
+ const sendClaim=JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-send:owner:${goal.jobId}:scheduled:${scheduledFor}`)!.value)) as Data;
+ assert.equal(sendClaim.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(sendClaim.runId,scheduledCheckin.runId);assert.equal(sendClaim.scheduledFor,scheduledFor);
+ const linkedRun=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=? AND kind=?').get(`job-run:${goal.jobId}:${scheduledFor}`,'job-run')!.data)) as Data;
+ assert.equal(linkedRun.goalCheckinSourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(linkedRun.goalCheckinRunId,scheduledCheckin.runId);
  assert.equal((await getJob('owner',unrelated.id))?.nextRunAt,Date.parse('2026-03-02T09:00:00Z'));
  assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE owner='owner' AND kind='job-run' AND json_extract(data,'$.jobId')=?").get(unrelated.id)!.n),0);
  assert.equal(JSON.parse((await (await import('../lib/oron/store.ts')).keyGet('last-goal-tick:owner'))!).result.sent,1);
+});
+test('the due occurrence carries its server-created route attribution into the executor',async t=>{
+ await fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const scheduledFor=Date.parse('2026-03-02T09:00:00Z'),now=scheduledFor+1_000;
+ let observed:Data|undefined;
+ const report=await tickJobs('owner',now,async(_owner,_job,context)=>{observed=context as unknown as Data;},GOAL_RUN_SOURCE_PATHS.serviceGoals);
+ assert.equal(report.sent,1);
+ assert.equal(observed?.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);
+ assert.match(String(observed?.runId),/^[0-9a-f-]{36}$/i);
+ assert.equal(observed?.jobRunId,`job-run:${goal.jobId}:${scheduledFor}`);
+ assert.equal(observed?.scheduledFor,scheduledFor);
+});
+test('a concurrent broad tick cannot overwrite the goal-only send claim that won',async t=>{
+ const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const scheduledFor=(await getJob('owner',goal.jobId))!.nextRunAt!,now=scheduledFor+1_000;
+ let started!:()=>void,release!:()=>void;const sendStarted=new Promise<void>(resolve=>{started=resolve;}),holdSend=new Promise<void>(resolve=>{release=resolve;});
+ globalThis.fetch=(async(input,init)=>{if(String(input).startsWith('https://api.telegram.org/')){telegram.push(JSON.parse(String(init?.body)).text);started();await holdSend;return Response.json({ok:true,result:{message_id:telegram.length}});}throw new Error(`unexpected fetch ${String(input)}`);}) as typeof fetch;
+ const goalOnly=serviceGoalTick('owner',now,GOAL_RUN_SOURCE_PATHS.serviceGoals);
+ await sendStarted;
+ const broad=await tickJobs('owner',now,undefined,GOAL_RUN_SOURCE_PATHS.serviceTick);
+ assert.equal(broad.sent,0,'the broad runner cannot claim the already-running occurrence');assert.equal(telegram.length,1);
+ release();const receipt=await goalOnly;assert.equal(receipt.result?.sent,1);
+ const scheduledCheckin=(await listGoals('owner'))[0]!.lastCheckin as Data;
+ const claim=JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-send:owner:${goal.jobId}:scheduled:${scheduledFor}`)!.value)) as Data;
+ const jobRun=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=? AND kind=?').get(`job-run:${goal.jobId}:${scheduledFor}`,'job-run')!.data)) as Data;
+ assert.equal(scheduledCheckin.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(claim.sourcePath,scheduledCheckin.sourcePath);assert.equal(jobRun.goalCheckinSourcePath,scheduledCheckin.sourcePath);
+ assert.equal(claim.runId,scheduledCheckin.runId);assert.equal(jobRun.goalCheckinRunId,scheduledCheckin.runId);assert.equal(claim.jobRunId,`job-run:${goal.jobId}:${scheduledFor}`);assert.equal(claim.scheduledFor,scheduledFor);
+});
+test('a claimed occurrence invalidated by a schedule edit cannot create a send claim or attribution',async t=>{
+ const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const scheduledFor=(await getJob('owner',goal.jobId))!.nextRunAt!;
+ sqlite.prepare('UPDATE records SET data=json_set(data,\'$.nextRunAt\',?) WHERE id=? AND kind=\'job\'').run(scheduledFor+60_000,goal.jobId);
+ const attribution={sourcePath:GOAL_RUN_SOURCE_PATHS.serviceGoals,runId:crypto.randomUUID(),scheduledFor,jobRunId:`job-run:${goal.jobId}:${scheduledFor}`};
+ assert.equal(await sendGoalCheckin('owner',goal.id,goal.jobId,undefined,undefined,attribution),'inactive');
+ assert.equal(telegram.length,0);assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-send:owner:${goal.jobId}:scheduled:${scheduledFor}`),undefined);
+ assert.equal(sqlite.prepare('SELECT id FROM records WHERE id=? AND kind=\'goal-checkin-run\'').get(attribution.runId),undefined);
+});
+test('a pause and schedule edit immediately before the final send-claim fence prevents delivery',async t=>{
+ const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const scheduledFor=(await getJob('owner',goal.jobId))!.nextRunAt!,now=scheduledFor+1_000;
+ const realDb=environment.DB as {prepare:(sql:string)=>{bind:(...values:SQLInputValue[])=>Data};batch:(statements:unknown[])=>Promise<unknown[]>};let interleaved=false;
+ environment.DB={...realDb,prepare(sql:string){if(sql.includes("'goal-checkin-run'")&&!interleaved){interleaved=true;sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','paused') WHERE id=? AND kind='accountability-goal'").run(goal.id);sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','paused') WHERE id=? AND kind='job'").run(goal.jobId);sqlite.prepare("UPDATE records SET data=json_set(data,'$.nextRunAt',?) WHERE id=? AND kind='job'").run(scheduledFor+60_000,goal.jobId);}return realDb.prepare(sql);}};
+ try{
+  const result=await serviceGoalTick('owner',now,GOAL_RUN_SOURCE_PATHS.serviceGoals);
+  assert.equal(result.result?.sent,0);assert.equal(result.result?.skipped,1);assert.equal(telegram.length,0);assert.equal(interleaved,true);
+ }finally{environment.DB=realDb;}
+ const jobRun=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=? AND kind=?').get(`job-run:${goal.jobId}:${scheduledFor}`,'job-run')!.data)) as Data;
+ assert.equal(jobRun.goalCheckinSourcePath,undefined);assert.equal(jobRun.goalCheckinRunId,undefined);
+ assert.equal(sqlite.prepare("SELECT id FROM records WHERE kind='goal-checkin-run' AND json_extract(data,'$.goalId')=?").get(goal.id),undefined);
+ assert.equal(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-send:owner:${goal.jobId}:scheduled:${scheduledFor}`),undefined);
+});
+test('manual and scheduled sends keep separate claims and each claim records its own route',async t=>{
+ const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const scheduledFor=(await getJob('owner',goal.jobId))!.nextRunAt!,now=scheduledFor+1_000,manualId=crypto.randomUUID();
+ let firstStarted!:()=>void,secondStarted!:()=>void,release!:()=>void;let sends=0;
+ const firstSend=new Promise<void>(resolve=>{firstStarted=resolve;}),bothSends=new Promise<void>(resolve=>{secondStarted=resolve;}),hold=new Promise<void>(resolve=>{release=resolve;});
+ globalThis.fetch=(async(input,init)=>{if(String(input).startsWith('https://api.telegram.org/')){telegram.push(JSON.parse(String(init?.body)).text);sends++;if(sends===1)firstStarted();if(sends===2)secondStarted();await hold;return Response.json({ok:true,result:{message_id:sends}});}throw new Error(`unexpected fetch ${String(input)}`);}) as typeof fetch;
+ const manual=checkGoalNow('owner',goal.id,goal.version,manualId);await firstSend;
+ const scheduled=serviceGoalTick('owner',now,GOAL_RUN_SOURCE_PATHS.serviceGoals);await bothSends;
+ assert.equal(telegram.length,2,'manual and scheduled claims are intentionally independent');release();
+ assert.deepEqual(await manual,{sent:true});assert.equal((await scheduled).result?.sent,1);
+ const claims=[
+  JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-send:owner:${goal.jobId}:manual:${manualId}`)!.value)) as Data,
+  JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-send:owner:${goal.jobId}:scheduled:${scheduledFor}`)!.value)) as Data,
+ ];
+ assert.equal(claims[0]?.sourcePath,GOAL_RUN_SOURCE_PATHS.manualGoalCheck);assert.equal(claims[1]?.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);
+ assert.notEqual(claims[0]?.runId,claims[1]?.runId);assert.equal(Number(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='goal-checkin-run' AND json_extract(data,'$.goalId')=?").get(goal.id)!.n),2);
 });
 test('an accepted scheduled check-in is never resent if its sent receipt write fails',async t=>{
  const {telegram}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
@@ -141,11 +269,25 @@ test('an accepted scheduled check-in is never resent if its sent receipt write f
  const realDb=environment.DB as {prepare:(sql:string)=>{bind:(...values:SQLInputValue[])=>Data};batch:(statements:unknown[])=>Promise<unknown[]>};
  environment.DB={...realDb,prepare(sql:string){const statement=realDb.prepare(sql);return {bind(...values:SQLInputValue[]){const bound=statement.bind(...values) as {run:()=>Promise<unknown>;first?:()=>Promise<unknown>;all?:()=>Promise<unknown>};if(sql.includes('ON CONFLICT(key) DO UPDATE')&&String(values[0]).startsWith('goal-send:')&&JSON.parse(String(values[1])).status==='sent')return {run:async()=>{throw new Error('receipt storage unavailable');},first:bound.first,all:bound.all};return bound;}};}};
  try{
-  const first=await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'));
+  const first=await serviceGoalTick('owner',Date.parse('2026-03-02T09:00:01Z'),GOAL_RUN_SOURCE_PATHS.serviceGoals);
   assert.equal(first.result?.uncertain,1);assert.equal(telegram.length,1);
+  const lastCheckin=(await listGoals('owner'))[0]!.lastCheckin as Data;
+  assert.equal(lastCheckin.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(lastCheckin.status,'uncertain');
  }finally{environment.DB=realDb;}
- const retry=await serviceGoalTick('owner',Date.parse('2026-03-02T09:01:00Z'));
+ const retry=await serviceGoalTick('owner',Date.parse('2026-03-02T09:01:00Z'),GOAL_RUN_SOURCE_PATHS.serviceGoals);
  assert.equal(retry.result?.due,0);assert.equal(telegram.length,1);
+});
+test('a definite manual Telegram rejection is not labelled uncertain and a fresh request may retry',async t=>{
+ const {telegram}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Study',nextStep:'Read a page',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ let rejectSend=true;
+ globalThis.fetch=(async(input,init)=>{if(String(input).startsWith('https://api.telegram.org/')){if(String(input).endsWith('/sendMessage')&&rejectSend){rejectSend=false;return Response.json({ok:false,error_code:400,description:'Bad Request'}, {status:400});}if(String(input).endsWith('/sendMessage')){telegram.push(JSON.parse(String(init?.body)).text);return Response.json({ok:true,result:{message_id:telegram.length}});}}throw new Error(`unexpected fetch ${String(input)}`);}) as typeof fetch;
+ const requestId=crypto.randomUUID();await assert.rejects(()=>checkGoalNow('owner',goal.id,goal.version,requestId),/delivery|send|check-in/i);
+ const manualKey=JSON.parse(String((await (await import('../lib/oron/store.ts')).keyGet(`goal-manual:owner:${requestId}`)))) as Data;
+ assert.equal(manualKey.status,'failed');assert.equal(manualKey.sourcePath,GOAL_RUN_SOURCE_PATHS.manualGoalCheck);
+ const failed=(await listGoals('owner'))[0]!.lastCheckin as Data;assert.equal(failed.sourcePath,GOAL_RUN_SOURCE_PATHS.manualGoalCheck);assert.equal(failed.status,'failed');
+ const retryId=crypto.randomUUID();assert.deepEqual(await checkGoalNow('owner',goal.id,goal.version,retryId),{sent:true});
+ assert.deepEqual(await checkGoalNow('owner',goal.id,goal.version,retryId),{sent:true});assert.equal(telegram.length,1);
 });
 test('goal delivery honors quiet hours and waits for a complete Telegram pairing',async t=>{
  const {telegram}=fixture(t);await saveSettings('owner',{telegramChatId:'1',timeZone:'Europe/London',quietHours:{start:'22:00',end:'07:00'}});

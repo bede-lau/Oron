@@ -54,6 +54,38 @@ test('new urgent messages are classified once and sent only to the linked privat
  assert.equal(duplicate.alertsSent,1,'the persisted counter remains cumulative');assert.equal(sends.length,1,'an already sent message is not delivered again');
 });
 
+test('private Telegram email alerts use natural plain text without source links or labels',async t=>{
+ const {save}=fixture(t);await save();const sends:Data[]=[];
+ const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:['urgent-message','action-message']}),readGmailMessages:async(ids:string[])=>ids.map(id=>({...message(id),title:id==='urgent-message'?'Account access requires a response':'Confirm the account recovery request today',metadata:{...message(id).metadata,from:'security@example.test'}}))});
+ const result=await checkProactiveEmail('owner',deps({createClient,classify:async documents=>documents.map(document=>({kind:String(document.id).endsWith('urgent-message')?'urgent' as const:'action_needed' as const,confidence:0.98})),send:async(owner,chatId,text)=>{sends.push({owner,chatId,text});}}));
+ assert.equal(result.alertsSent,2);assert.equal(sends.length,2);
+ assert.deepEqual(sends.map(item=>[item.owner,item.chatId]),[['owner','42'],['owner','42']]);
+ assert.deepEqual(sends.map(item=>item.text).sort(),[
+  'An email from security@example.test may need your attention; its subject is “Confirm the account recovery request today”.',
+  'There’s an urgent email from security@example.test with the subject “Account access requires a response”.',
+ ].sort());
+ for(const item of sends){
+  assert.doesNotMatch(item.text,/https?:\/\//i);
+  assert.doesNotMatch(item.text,/[<>*_\[\]`]/);
+  assert.doesNotMatch(item.text,/^(?:From|Subject):/m);
+  assert.doesNotMatch(item.text,/Flagged for your review|Check the sender and details before acting/i);
+ }
+});
+
+test('email alert rendering removes literal and obfuscated URLs but retains sender evidence',async t=>{
+ const {save}=fixture(t);await save();const sends:Data[]=[];
+ const rawFrom='Security Team <security@example.test>';
+ const rawSubject='Please review this today https://phish.example/path www.track.example lookalike[.]com fake dot example [click](https://click.example)';
+ const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:['url-message']}),readGmailMessages:async(ids:string[])=>ids.map(id=>({...message(id),title:rawSubject,metadata:{...message(id).metadata,from:rawFrom}}))});
+ const result=await checkProactiveEmail('owner',deps({createClient,send:async(owner,chatId,text)=>{sends.push({owner,chatId,text});}}));
+ assert.equal(result.alertsSent,1);assert.equal(sends.length,1);assert.equal(sends[0].owner,'owner');assert.equal(sends[0].chatId,'42');
+ assert.equal(sends[0].text,'There’s an urgent email from Security Team (security@example.test) with the subject “Please review this today”.');
+ assert.doesNotMatch(sends[0].text,/https?:\/\/|hxxps?:\/\/|www\.|\[[^\]]+\]\([^)]+\)|lookalike|track\.example|fake dot example/i);
+ assert.doesNotMatch(sends[0].text,/[<>*_\[\]`]/);
+ const stored=JSON.parse((await keyGet('proactive-email:owner:legacy:event:url-message'))!);
+ assert.equal(stored.from,rawFrom);assert.equal(stored.subject,rawSubject,'render-time URL cleanup does not mutate stored evidence');
+});
+
 test('meaningful INBOX messages with SENT labels still reach classification while excluded labels do not',async t=>{
  const {save}=fixture(t);await save();let classified:string[]=[],sends=0;
  const labels:Record<string,string[]>={'self-reminder':['INBOX','SENT'],'sent-only':['SENT'],'spam-inbox':['INBOX','SPAM'],'trash-inbox':['INBOX','TRASH'],'draft-inbox':['INBOX','DRAFT']};
