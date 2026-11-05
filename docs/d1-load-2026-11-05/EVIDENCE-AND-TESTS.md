@@ -12,6 +12,8 @@ Read-only analysis on GitHub `main` 61259c2b (Site v191 source, site tree 231c3f
 | 05:30 | /api/scheduler/tick | 503 database_overload | inbox | goal-jobs completed first |
 | 05:32:38 | /api/scheduler/tick | 503 database_overload | delivery | goal-jobs completed first; within one second three `GET /api/actions/[id]` also logged D1 overload |
 
+Host process inventory (same morning): exactly one local personal inbox bridge is running, as one keychain-runner Node parent with one `bridge.mjs` Node child, not two independent instances. So locally there is one outbox poller at the 2.5 s cadence. This does not exclude a remote bridge polling the same Site, and it does not establish the actual request rate; both remain host asks (section 6).
+
 What this proves:
 - Classification and ordering work on the new script: goal check-ins run before the overload hits, and the Site answers 503 with `retryAfterMs` which the new worker (`42968c1a`) honours.
 - The failing segment moves (events, inbox, delivery) and unrelated reads (`/api/actions/[id]`) fail in the same second. The surface is whatever statement happens to run when the 10 s window is already exhausted. No segment's own query is thereby identified as the consumer, and the tick's own idle cost (est. 1,971 rows with 0003 indexes) is small relative to a window that also fails three primary-key reads.
@@ -38,7 +40,7 @@ Largest single statements in the tick (0003 applied): three `SELECT * FROM recor
 
 ## 3. Hypotheses, each paired with the evidence that decides it
 
-H1. Bridge outbox polling dominates (`maintain` + `claimDelivery` every 2.5 s per instance). Decide with: D1 Insights rows_read grouped by query for 05:25-05:35, looking for the retention `UPDATE ... records_inbox_expiry` shape and the `claimDelivery` SELECT at ~24/min each; bridge request count in the Site access log for the same window; number of bridge processes (more than one instance multiplies this). Exclusion: if these shapes are under 10% of rows_read in the window, H1 is out.
+H1. Bridge outbox polling dominates (`maintain` + `claimDelivery` every 2.5 s per instance; one local instance confirmed by the host process inventory, remote instances and the real rate unknown). Decide with: D1 Insights rows_read grouped by query for 05:25-05:35, looking for the retention `UPDATE ... records_inbox_expiry` shape and the `claimDelivery` SELECT at ~24/min each; bridge request count in the Site access log for the same window; number of bridge processes (more than one instance multiplies this). Exclusion: if these shapes are under 10% of rows_read in the window, H1 is out.
 
 H2. `0003_inbox_outbox_indexes` is not applied in production. Decide with: `PRAGMA index_list(records)` via wrangler or the dashboard (expect `records_inbox_expiry`, `records_inbox_delivery`); or D1 Insights showing the retention UPDATE and `claimDelivery` reading all inbox-draft rows. If absent, the per-poll cost quadruples (table above) and the fix is the host-ordered migration already in the repo, not new code.
 
@@ -79,4 +81,4 @@ M3. Exact Cloudflare message shape: a resilience test with `D1_ERROR: D1 DB is o
 1. D1 Insights for 05:25-05:35 UTC: rows_read, rows_written, count, grouped by query (top 20).
 2. `PRAGMA index_list(records)` and `PRAGMA index_list(keys)`.
 3. `SELECT kind,count(*) FROM records GROUP BY kind ORDER BY 2 DESC` and the keys prefix count.
-4. Bridge instance count and the Site access log request rate by route for the same window.
+4. Site access log request rate by route for the same window, including the bridge outbox operation (to confirm the 2.5 s cadence and reveal any remote bridge beyond the single local one).
