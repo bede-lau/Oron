@@ -1,19 +1,28 @@
-(node:73674) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+(node:93885) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
 --import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
 (Use `node --trace-warnings ...` to show where the warning was created)
-✔ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (102.044602ms)
-✔ a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok (21.542373ms)
-✔ overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker (14.389158ms)
-✔ ordering: a due accountability check-in is delivered exactly once per occurrence whether the tick is clean or an earlier segment overloads, and the general jobs pass never re-executes it (30.297967ms)
-✔ a provider error that merely says overloaded is not a database overload: no retry window, no breaker, jobs still run (12.229556ms)
-✔ a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only (1.933435ms)
-✔ while memory learning is off the tick reports the skip itself, with no status counts and no learning-status scans (1.388102ms)
-✔ an overload while claiming a job run leaves the job unsent, and nonce pruning is leased: replay still refused, a crashed pass retries after its lease (44.808081ms)
-ℹ tests 8
+✔ a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins (100.899561ms)
+✔ a database overload inside the tick is reported as degraded with a retry window, stops the rest of that tick, and is never reported as ok (15.704734ms)
+✔ overload inside the Telegram and sources segments (which keep their own catches) still trips the breaker (12.398053ms)
+✔ ordering: a due accountability check-in is delivered exactly once per occurrence whether the tick is clean or an earlier segment overloads, and the general jobs pass never re-executes it (17.455742ms)
+✔ a provider error that merely says overloaded is not a database overload: no retry window, no breaker, jobs still run (9.401276ms)
+✔ a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only (1.731613ms)
+✔ while memory learning is off the tick reports the skip itself, with no status counts and no learning-status scans (0.946355ms)
+✔ an overload while claiming a job run leaves the job unsent, and nonce pruning is leased: replay still refused, a crashed pass retries after its lease (31.730478ms)
+✔ delivered, then the bookkeeping overloads: the occurrence is never resent, never reported failed, and the schedule recovers (17.913025ms)
+✔ delivered and recorded sent, then the schedule update overloads: next tick repairs the schedule without resending (11.189752ms)
+✔ lease expiry reconciles from the durable goal-send receipt: exactly sent closes the run as sent and advances without resending; sending or uncertain never does (20.26104ms)
+✔ a transient receipt read failure at lease expiry leaves the run running (not uncertain); the next tick honours the sent receipt (12.992761ms)
+✔ after a goal-jobs overload no Telegram work runs, even with a runtime bot token configured (3.499106ms)
+✔ an uncertain hold whose notice event write failed is re-recorded on the next clean general pass: one event, one notice, never duplicated or reopened (37.071311ms)
+✔ acknowledging the uncertain run between the run read and the event insert leaves no stale or duplicate notice (21.988227ms)
+✔ acknowledging the uncertain run between the event insert and the notice handler leaves no stale or duplicate notice (21.051632ms)
+✔ acknowledging an uncertain run dismisses an already recorded notice for that occurrence (16.418356ms)
+ℹ tests 17
 ℹ suites 0
-ℹ pass 8
+ℹ pass 17
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 1516.8535
+ℹ duration_ms 1187.079095

@@ -28,6 +28,8 @@ const T0=Date.parse('2026-03-02T09:00:30Z');
 test('a replayed selected event triggers exactly once and an unselected event triggers nothing',async t=>{
  const {sqlite}=fixture(t);
  assert.ok(isSelectedEvent('job.run.uncertain'));assert.ok(!isSelectedEvent('skill.imported'));assert.ok(!isSelectedEvent('bogus.type'));
+ // The job.run.uncertain handler writes its notice only while the run named by the event key is still uncertain.
+ sqlite.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES ('run-1','owner','job-run','{\"status\":\"uncertain\"}',?,?)").run(T0,T0);
  const first=await recordEvent('owner',{type:'job.run.uncertain',key:'run-1',now:T0});
  const replay=await recordEvent('owner',{type:'job.run.uncertain',key:'run-1',now:T0+5});
  assert.equal(first.duplicate,false);assert.equal(replay.duplicate,true);

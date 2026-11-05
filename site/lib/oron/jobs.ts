@@ -3,6 +3,7 @@ import {HttpError} from './auth';
 import {sendPlainText,sendReply,TelegramDeliveryError} from './telegram';
 import {addLocalDays,isQuietTime,localDateTime,validClockTime,validTimeZone,zonedTimeToUtc,type QuietHours} from './schedule-time';
 import {emitEvent,eventId,readEvent} from './events';
+import {dismissNotice,noticeId} from './event-consumer';
 
 /**
  * Durable typed jobs (B2a). One owner-reviewed record per job, one run record per
@@ -142,6 +143,8 @@ export async function acknowledgeRun(owner:string,jobId:string,runId:string,rece
   const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
   await put(owner,JOB_KIND,{...job,nextRunAt,lastRunStatus:saved.status,...(nextRunAt===null?{status:'completed'}:{})},job.id);
  }
+ // The acknowledgement is the owner's review of this occurrence: an open notice for it (deterministic id) is dismissed, including one that landed just before the acknowledgement.
+ await dismissNotice(owner,noticeId(owner,eventId(owner,'job.run.uncertain',run.id)),now);
  return saved;
 }
 

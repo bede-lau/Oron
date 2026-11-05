@@ -69,6 +69,14 @@ function throwWhen(match:(sql:string,binds:unknown[])=>boolean,message=OVERLOAD)
  return ()=>{(environment.DB as {prepare:unknown}).prepare=base;};
 }
 const overloadWhen=(match:(sql:string)=>boolean)=>throwWhen(sql=>match(sql));
+/** Runs `before` once, just before the first statement matching `match` executes (models a concurrent owner action in that window). */
+function beforeWhen(match:(sql:string,binds:unknown[])=>boolean,before:()=>Promise<void>){
+ const base=(environment.DB as {prepare:(sql:string)=>{bind:(...args:unknown[])=>{first:()=>Promise<unknown>;all:()=>Promise<unknown>;run:()=>Promise<unknown>};first:unknown;all:unknown;run:unknown}}).prepare;
+ let fired=false;
+ const wrap=<T extends {first:()=>Promise<unknown>;all:()=>Promise<unknown>;run:()=>Promise<unknown>}>(statement:T)=>({...statement,first:async()=>{if(!fired){fired=true;await before();}return statement.first();},all:async()=>{if(!fired){fired=true;await before();}return statement.all();},run:async()=>{if(!fired){fired=true;await before();}return statement.run();}});
+ (environment.DB as {prepare:unknown}).prepare=(sql:string)=>{const statement=base(sql);return {...statement,bind:(...args:unknown[])=>match(sql,args)?wrap(statement.bind(...args)):statement.bind(...args)};};
+ return ()=>{(environment.DB as {prepare:unknown}).prepare=base;};
+}
 function logStatements(t:{after:(fn:()=>void)=>void}){const seen:string[]=[];const base=(environment.DB as {prepare:(sql:string)=>unknown}).prepare;(environment.DB as {prepare:unknown}).prepare=(sql:string)=>{seen.push(sql);return base(sql);};t.after(()=>{(environment.DB as {prepare:unknown}).prepare=base;});return seen;}
 async function dueGoalFixture(t:Parameters<typeof fixture>[0]){
  const f=fixture(t);
@@ -307,4 +315,49 @@ test('an uncertain hold whose notice event write failed is re-recorded on the ne
  assert.equal(await dismissNotice('owner',notices()[0].id,Date.now()),true);
  Date.now=()=>Date.parse('2026-03-02T12:06:00Z');
  await signedTick();assert.deepEqual(notices().map(n=>n.s),['dismissed'],'a dismissed notice is never reopened');assert.equal(events(),1);
+});
+
+for(const window of ['between the run read and the event insert','between the event insert and the notice handler'] as const){
+ test(`acknowledging the uncertain run ${window} leaves no stale or duplicate notice`,async t=>{
+  const {sqlite,telegram,goal}=await dueGoalFixture(t);
+  const {acknowledgeRun}=await import('../lib/oron/jobs.ts');
+  const events=()=>Number(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event' AND json_extract(data,'$.type')='job.run.uncertain'").get()!.n);
+  const notices=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='notice'").all() as {id:string;s:string}[];
+  const runs=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all() as {id:string;s:string}[];
+  const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+  await signedTick();restoreFinish();assert.equal(telegram.length,1);
+  sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`);
+  Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+  const restoreEvent=throwWhen((sql,binds)=>/INSERT OR IGNORE INTO records/.test(sql)&&String(binds[0]).startsWith('event:owner:job.run.uncertain:'));
+  await signedTick();restoreEvent();
+  assert.deepEqual(runs().map(r=>r.s),['uncertain']);assert.equal(events(),0);assert.equal(notices().length,0);
+  const runId=runs()[0].id;
+  const ack=async()=>{await acknowledgeRun('owner',goal.jobId,runId,true,Date.now());};
+  const prefix=window.startsWith('between the run read')?'event:owner:job.run.uncertain:':'notice:owner:event:owner:job.run.uncertain:';
+  const restoreRace=beforeWhen((sql,binds)=>/INSERT OR IGNORE INTO records/.test(sql)&&String(binds[0]).startsWith(prefix),ack);
+  Date.now=()=>Date.parse('2026-03-02T12:02:00Z');
+  const tick=await signedTick();restoreRace();
+  assert.equal(tick.status,200);assert.equal('degraded' in tick.body,false);
+  assert.deepEqual(runs().map(r=>r.s),['sent'],'the acknowledgement won');
+  assert.equal(notices().filter(n=>n.s==='open').length,0,'no stale notice for a resolved run');
+  assert.ok(events()<=1,'at most the audit event');
+  Date.now=()=>Date.parse('2026-03-02T12:04:00Z');
+  await signedTick();assert.equal(notices().filter(n=>n.s==='open').length,0);assert.equal(telegram.length,1,'nothing resent');
+ });
+}
+test('acknowledging an uncertain run dismisses an already recorded notice for that occurrence',async t=>{
+ const {sqlite,goal}=await dueGoalFixture(t);
+ const {acknowledgeRun}=await import('../lib/oron/jobs.ts');
+ const notices=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='notice'").all() as {id:string;s:string}[];
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ await signedTick();restoreFinish();
+ sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`);
+ Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+ await signedTick();
+ assert.deepEqual(notices().map(n=>n.s),['open']);
+ const runId=(sqlite.prepare("SELECT id FROM records WHERE kind='job-run'").get() as {id:string}).id;
+ await acknowledgeRun('owner',goal.jobId,runId,true,Date.now());
+ assert.deepEqual(notices().map(n=>n.s),['dismissed']);
+ Date.now=()=>Date.parse('2026-03-02T12:02:00Z');
+ await signedTick();assert.deepEqual(notices().map(n=>n.s),['dismissed'],'never reopened');
 });
