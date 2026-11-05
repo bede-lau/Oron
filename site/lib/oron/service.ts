@@ -42,14 +42,18 @@ export async function serviceTick(owner:string){
  result.goalJobs=await segment('goal-jobs',async()=>(await import('./jobs')).tickAccountabilityJobs(owner),{error:'Goal check-ins need attention.'});
  result.proactiveEmail=await segment('proactive-email',async()=>(await import('./proactive-email')).checkProactiveEmail(owner),{status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'});
  const prefs=await segment('settings',()=>settings(owner),{} as Awaited<ReturnType<typeof settings>>);
- if(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN){try{
-  const webhook=await webhookStatus(owner);
-  if(webhook.active){
-   result.telegram={...webhook,transport:'webhook'};
-   result.telegramQueue=await drainTelegram();
-  }else if(webhook.registered){result.telegram={...webhook,transport:'webhook',error:'Telegram webhook needs attention in Settings.'};}
-  else result.telegram=await pollBot(owner);
- }catch(error){if(isOverloadError(error))noteFailure('telegram',error);result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}}
+ // Inside the breaker: after an overload no Telegram work (webhook status, queue drain or polling) runs, even with a runtime token.
+ await segment('telegram',async()=>{
+  if(!(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN))return;
+  try{
+   const webhook=await webhookStatus(owner);
+   if(webhook.active){
+    result.telegram={...webhook,transport:'webhook'};
+    result.telegramQueue=await drainTelegram();
+   }else if(webhook.registered){result.telegram={...webhook,transport:'webhook',error:'Telegram webhook needs attention in Settings.'};}
+   else result.telegram=await pollBot(owner);
+  }catch(error){if(isOverloadError(error))throw error;result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}
+ },undefined);
  await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);
  result.delivery=await segment('delivery',()=>tickScheduled(owner),{error:'Scheduled delivery needs attention.'});
  result.jobs=await segment('jobs',async()=>(await import('./jobs')).tickJobs(owner),{error:'Scheduled jobs need attention.'});

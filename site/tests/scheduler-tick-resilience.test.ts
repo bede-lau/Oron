@@ -252,3 +252,33 @@ test('lease expiry reconciles from the durable goal-send receipt: exactly sent c
  assert.equal(telegram.length,2,'a sending receipt is not proof: nothing is resent');
  assert.deepEqual(runStatus().sort(),['sent','uncertain']);assert.equal(job().lastRunStatus,'uncertain');assert.equal(job().nextRunAt,null,'held for the owner');
 });
+test('a transient receipt read failure at lease expiry leaves the run running (not uncertain); the next tick honours the sent receipt',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
+ const runStatus=()=>sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all().map(r=>(r as {s:string}).s);
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ await signedTick();restoreFinish();assert.equal(telegram.length,1);assert.deepEqual(runStatus(),['running']);
+ Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+ const restoreRead=throwWhen((sql,binds)=>/SELECT value FROM keys WHERE key=\?/.test(sql)&&String(binds[0]).startsWith('goal-send:owner:'));
+ const failed=await signedTick();restoreRead();
+ assert.equal(failed.status,200);assert.equal((failed.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.deepEqual(runStatus(),['running'],'a storage failure reading the receipt is not treated as an unproven receipt');
+ assert.notEqual(job().lastRunStatus,'uncertain');
+ Date.now=()=>Date.parse('2026-03-02T12:02:00Z');
+ const next=await signedTick();assert.equal(next.status,200);
+ assert.equal(telegram.length,1);assert.deepEqual(runStatus(),['sent']);assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'));
+ const run=JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job-run'").get() as {data:string}).data)) as Record<string,unknown>;
+ assert.equal(run.sentAt,undefined,'no fabricated send time');assert.equal(run.recoveredAt,Date.parse('2026-03-02T12:02:00Z'));
+});
+test('after a goal-jobs overload no Telegram work runs, even with a runtime bot token configured',async t=>{
+ const {telegram}=await dueGoalFixture(t);
+ assert.ok(environment.TELEGRAM_BOT_TOKEN,'fixture configures a runtime token');
+ const reads:string[]=[];const base=(environment.DB as {prepare:(sql:string)=>{bind:(...a:unknown[])=>unknown}}).prepare;
+ (environment.DB as {prepare:unknown}).prepare=(sql:string)=>{const st=base(sql);return {...st,bind:(...args:unknown[])=>{reads.push(String(args[0]));return st.bind(...args);}};};
+ t.after(()=>{(environment.DB as {prepare:unknown}).prepare=base;});
+ const restore=overloadWhen(sql=>/'job-run'/.test(sql));
+ const response=await signedTick();restore();
+ assert.equal(response.status,200);assert.equal((response.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.equal(telegram.length,0);
+ assert.ok(!reads.some(key=>key==='telegram-offset:owner'),'no Telegram polling after the overload');
+});

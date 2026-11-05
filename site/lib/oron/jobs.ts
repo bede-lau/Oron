@@ -194,9 +194,12 @@ async function claimOccurrence(owner:string,job:Job,scheduledFor:number,now:numb
   // owner, job, goal and occurrence proves acceptance, so the run is closed as sent and the schedule advanced; nothing is
   // resent. 'sending' or 'uncertain' proves nothing and falls through to the uncertain hold below.
   if(job.action.type==='accountability'){
-   let receipt:Data|null=null;try{const raw=await keyGet(`goal-send:${owner}:${job.id}:scheduled:${scheduledFor}`);receipt=raw?JSON.parse(raw) as Data:null;}catch{receipt=null;}
+   // A storage failure here propagates (the run keeps its lease and is re-examined next tick); only an absent or malformed receipt is unproven.
+   const raw=await keyGet(`goal-send:${owner}:${job.id}:scheduled:${scheduledFor}`);
+   let receipt:Data|null=null;try{receipt=raw?JSON.parse(raw) as Data:null;}catch{receipt=null;}
    if(receipt&&receipt.status==='sent'&&receipt.goalId===job.action.goalId){
-    const closed=jsonSet({status:'sent',sentAt:now,error:'bookkeeping_recovered_from_receipt',leaseUntil:null});
+    // The receipt carries no delivery timestamp, so the recovery time is recorded as such and sentAt is left unset.
+    const closed=jsonSet({status:'sent',recoveredAt:now,error:'bookkeeping_recovered_from_receipt',leaseUntil:null});
     const taken=await db().prepare(`UPDATE records SET data=${closed.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running' AND json_extract(data,'$.leaseUntil')=?`).bind(...closed.values,now,owner,id,existing.leaseUntil).run();
     if(taken.meta.changes){await advance(owner,job,'sent',scheduledFor,now);await emitEvent(owner,{type:'job.run.sent',key:id,note:'bookkeeping_recovered_from_receipt',now});}
     return null;
