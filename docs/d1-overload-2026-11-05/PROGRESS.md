@@ -24,3 +24,6 @@
 - v186 reconcile: merged origin/main 89085ec0 (site tree 8bad929d; only proactive-email.ts + its test changed) via merge commit 5a50858; checks at merged head: tsc 0, eslint 0, 26-file regression 303/304 (monitor-api pre-existing), scheduler-service 7/7, build 0. Sites remote 5da8a4c5 is not on GitHub: unreconciled from the VM.
 - v187 reconcile: merged origin/main e39f7f5 (site tree 92b6965); checks rerun, logs refreshed.
 - PR #15 open at 2935a1b3 (merged v187 main e39f7f57); CodeRabbit check passed; mergeable. Remaining: refresh PR evidence section for v187 numbers; otherwise done.
+- Uncertain-notice recovery: recoverUncertainNotices in the general jobs pass re-records a lost job.run.uncertain event from the held job (deterministic ids, INSERT OR IGNORE, no scan beyond listJobs); resilience 14/14, jobs 32/32, whatsapp-advisory 1/1. Report field noticesRecovered is set only when >0 so existing report shapes are unchanged.
+- Scheduler-service release branch codex/scheduler-service-release-1793852979 commit 42968c1a on live df664f4f: only scheduler-service/index.mjs + tests (687a252 hunks); 7/7.
+- PR body corrected: route answers 200 {ok:true,degraded} for an in-segment overload (transport acceptance), scheduler lastStatus degraded:<category>.

@@ -2,7 +2,7 @@ import {db,get,keyGet,list,put,runtime,settings,type Data,type RecordItem} from 
 import {HttpError} from './auth';
 import {sendPlainText,sendReply,TelegramDeliveryError} from './telegram';
 import {addLocalDays,isQuietTime,localDateTime,validClockTime,validTimeZone,zonedTimeToUtc,type QuietHours} from './schedule-time';
-import {emitEvent} from './events';
+import {emitEvent,eventId,readEvent} from './events';
 
 /**
  * Durable typed jobs (B2a). One owner-reviewed record per job, one run record per
@@ -230,14 +230,15 @@ async function advance(owner:string,job:Job,status:JobRunStatus,ranAt:number,now
  await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active' AND json_extract(data,'$.nextRunAt')=?`).bind(...set.values,now,owner,job.id,job.nextRunAt).run();
 }
 
-export type JobsTickReport={due:number;sent:number;failed:number;uncertain:number;skipped:number;deferred:number;quietUntil?:number};
+export type JobsTickReport={due:number;sent:number;failed:number;uncertain:number;skipped:number;deferred:number;quietUntil?:number;noticesRecovered?:number};
 
 async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accountabilityOnly:boolean):Promise<JobsTickReport>{
  const prefs=await settings(owner);
  const hours=normalizeQuietHours(prefs.quietHours);
  const report:JobsTickReport={due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};
  const canDeliver=!!prefs.telegramChatId&&(!!prefs.telegramToken||!!runtime().TELEGRAM_BOT_TOKEN);
- const due=(await listJobs(owner)).filter(job=>job.status==='active'&&job.nextRunAt!==null&&job.nextRunAt<=now&&(!accountabilityOnly||job.action.type==='accountability')).slice(0,JOB_LIMITS.maxDailyRuns);
+ const jobs=await listJobs(owner);
+ const due=jobs.filter(job=>job.status==='active'&&job.nextRunAt!==null&&job.nextRunAt<=now&&(!accountabilityOnly||job.action.type==='accountability')).slice(0,JOB_LIMITS.maxDailyRuns);
  for(const job of due){
   report.due++;
   const scheduledFor=job.nextRunAt!;
@@ -279,7 +280,28 @@ async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accounta
    if(uncertain)report.uncertain++;else report.failed++;
   }
  }
+ if(!accountabilityOnly){const recovered=await recoverUncertainNotices(owner,jobs,now);if(recovered)report.noticesRecovered=recovered;}
  return report;
+}
+
+/**
+ * The owner notice for an uncertain run is a best-effort event write after the run is held. A held job is already in
+ * the per-tick job list (active, schedule held, last run uncertain), so a missing event is re-recorded from it on each
+ * clean general pass: the event id and the notice id are deterministic and inserted with OR IGNORE, so this never
+ * duplicates a notice or reopens a dismissed one, and nothing is scanned beyond the jobs already read.
+ */
+async function recoverUncertainNotices(owner:string,jobs:Job[],now:number){
+ let recovered=0;
+ for(const job of jobs){
+  if(job.status!=='active'||job.nextRunAt!==null||job.lastRunStatus!=='uncertain'||typeof job.lastRunAt!=='number')continue;
+  const runId=jobRunId(job.id,job.lastRunAt);
+  if(await readEvent(owner,eventId(owner,'job.run.uncertain',runId)))continue;
+  const run=await get(owner,JOB_RUN_KIND,runId) as JobRun|null;
+  if(!run||run.status!=='uncertain')continue;
+  const recorded=await emitEvent(owner,{type:'job.run.uncertain',key:runId,note:run.error||'uncertain',now});
+  if(recorded&&!recorded.duplicate)recovered++;
+ }
+ return recovered;
 }
 
 export function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=defaultExecutor){return tickJobsFor(owner,now,executor,false);}

@@ -282,3 +282,29 @@ test('after a goal-jobs overload no Telegram work runs, even with a runtime bot 
  assert.equal(telegram.length,0);
  assert.ok(!reads.some(key=>key==='telegram-offset:owner'),'no Telegram polling after the overload');
 });
+
+test('an uncertain hold whose notice event write failed is re-recorded on the next clean general pass: one event, one notice, never duplicated or reopened',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
+ const events=()=>Number(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event' AND json_extract(data,'$.type')='job.run.uncertain'").get()!.n);
+ const notices=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s FROM records WHERE kind='notice'").all() as {id:string;s:string}[];
+ // Delivered, bookkeeping overloaded, receipt downgraded to sending: lease expiry holds the run as uncertain.
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'/.test(sql));
+ await signedTick();restoreFinish();assert.equal(telegram.length,1);
+ sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`);
+ Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+ const restoreEvent=throwWhen((sql,binds)=>/INSERT OR IGNORE INTO records/.test(sql)&&String(binds[0]).startsWith('event:owner:job.run.uncertain:'));
+ const held=await signedTick();restoreEvent();
+ assert.equal(held.status,200);assert.equal(job().lastRunStatus,'uncertain');assert.equal(job().nextRunAt,null,'held for the owner');
+ assert.equal(events(),0,'the best-effort event write was lost');assert.equal(notices().length,0);
+ Date.now=()=>Date.parse('2026-03-02T12:02:00Z');
+ const recovered=await signedTick();assert.equal(recovered.status,200);assert.equal('degraded' in recovered.body,false);
+ assert.equal(events(),1,'re-recorded from the held job');assert.equal(notices().length,1);assert.equal(notices()[0].s,'open');
+ assert.equal(telegram.length,1,'recovery never resends');assert.equal(job().nextRunAt,null,'the hold itself is unchanged');
+ Date.now=()=>Date.parse('2026-03-02T12:04:00Z');
+ await signedTick();assert.equal(events(),1);assert.equal(notices().length,1,'idempotent: no second event or notice');
+ const {dismissNotice}=await import('../lib/oron/event-consumer.ts');
+ assert.equal(await dismissNotice('owner',notices()[0].id,Date.now()),true);
+ Date.now=()=>Date.parse('2026-03-02T12:06:00Z');
+ await signedTick();assert.deepEqual(notices().map(n=>n.s),['dismissed'],'a dismissed notice is never reopened');assert.equal(events(),1);
+});
