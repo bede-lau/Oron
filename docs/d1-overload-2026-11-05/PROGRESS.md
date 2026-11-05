@@ -1,0 +1,8 @@
+# D1 overload investigation (2026-11-05) - progress
+
+- Branch codex/d1-overload-1793850324 from origin/main e4732d23 (v185; site tree f2a97961). Worktree /home/ubuntu/repos/Oron-d1 (node_modules symlinked). Node v24.22.2.
+- Owner evidence: scheduler tick HTTP 500 with "D1 DB is overloaded. Too many resources consumed within a 10 second window", mixed with successes; bounded error sample shows overloads on /api/scheduler/tick only; the tick is where overload surfaces, not proven to be the cause (shared window). Triggering workload unknown until measured.
+- v179 -> v185 deltas on the shared-window paths: serviceTick gained checkProactiveEmail (first segment, keys-range scans with json_extract, Gmail history calls when connected) and drainWhatsAppAdvisories; inbox claimDelivery uses literal kind; drizzle 0003_inbox_outbox_indexes adds partial indexes records_inbox_delivery and records_inbox_expiry (production state unproven; numbering 0003 also used by the Desktop's unpublished 0003_memory_pilot_index); bridge POLL_MS still 2500.
+- Instrumentation: node:sqlite exposes no scanstatus/stmt_status; no sqlite3 CLI; python sqlite 3.37.2 without SCANSTATUS. So fixture numbers are EXPLAIN-plan-derived estimates of rows visited, not D1 rows read. Production D1 query metrics (D1 Insights rows_read per query) are host-side only.
+- Constraints: no watermark, no runtime index, no migration/journal edits, no deploy, no production/owner data.
+- Inventory done (cost-inventory-base/v185.txt); ANALYSIS-AND-PLAN.md written. Next: send plan, implement F1/F2a/F2b/F2c + tests, regression/build, PR.
