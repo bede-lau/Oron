@@ -1,0 +1,15 @@
+✔ config is opt-in: disabled, non-https or short secrets never start a run (2.44062ms)
+✔ ticks are signed with timestamp, nonce and path; a wrong secret or replayed nonce is rejected by the owned Site fixture (54.369473ms)
+✔ a hanging Site is abandoned after the request timeout without crashing the loop (305.078703ms)
+✔ process restart durability: state survives a stop/start cycle and the health endpoint reports it (39.24413ms)
+✔ private Site service access is scoped to the configured origin and never follows redirects (3.388428ms)
+✔ a degraded tick is reported as degraded, not ok, and the next wake waits the Site retry window instead of doubling a failure backoff (9.544877ms)
+✔ a 503 with a retry window is a failure that waits that window and never exceeds the backoff ceiling (15.081761ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 601.622265

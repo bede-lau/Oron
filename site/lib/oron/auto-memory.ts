@@ -250,6 +250,12 @@ export function usefulChatAnchor(content:string){
  return !question||/\b(?:i am|i'm|i've|i prefer|i like|i love|i hate|i live|i work|i usually|i always|i never|my (?:name|wife|husband|partner|birthday|address|email|phone|job|team|company))\b/i.test(value);
 }
 const BACKFILL_QUEUE_CAP=8,CHEAP_SKIP_LIMIT=20;
+/** The background tick skips the learning-status counts (whole-kind scans over messages and jobs) while learning is off; it reports that skip, not invented numbers. */
+export async function refreshAutoMemoryForTick(owner:string,options:{limit?:number;budgetMs?:number}={}){
+ const prefs=await settings(owner);
+ if(prefs.memoryLearning?.enabled!==true)return {enqueued:0,processed:0,saved:0,updated:0,conflicts:0,rejected:0,remaining:null,hasMore:false,status:null,skippedReason:'disabled' as const};
+ return refreshAutoMemory(owner,options);
+}
 export async function refreshAutoMemory(owner:string,options:{limit?:number;budgetMs?:number}={}){
  const limit=limitOf(options.limit),start=Date.now();let enqueued=0,processed=0,saved=0,updated=0,rejected=0,conflicts=0;
  const prefs=await settings(owner);

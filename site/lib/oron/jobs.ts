@@ -2,7 +2,8 @@ import {db,get,keyGet,list,put,runtime,settings,type Data,type RecordItem} from 
 import {HttpError} from './auth';
 import {sendPlainText,sendReply,TelegramDeliveryError} from './telegram';
 import {addLocalDays,isQuietTime,localDateTime,validClockTime,validTimeZone,zonedTimeToUtc,type QuietHours} from './schedule-time';
-import {emitEvent} from './events';
+import {emitEvent,eventId,readEvent} from './events';
+import {dismissNotice,noticeId} from './event-consumer';
 
 /**
  * Durable typed jobs (B2a). One owner-reviewed record per job, one run record per
@@ -143,14 +144,70 @@ export async function resumeJob(owner:string,id:string,now=Date.now()){
 export async function acknowledgeRun(owner:string,jobId:string,runId:string,received:boolean,now=Date.now()){
  const run=await get(owner,JOB_RUN_KIND,runId) as JobRun|null;
  if(!run||run.jobId!==jobId)throw new HttpError(404,'Run not found.');
- if(run.status!=='uncertain')throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
- const saved=await put(owner,JOB_RUN_KIND,{...run,status:received?'sent':'failed',acknowledgedAt:now,...(received?{sentAt:run.sentAt??now}:{error:'owner_reported_not_received'})},run.id) as JobRun;
- const job=await getJob(owner,jobId);
- if(job&&job.status==='active'&&(job.nextRunAt===null||job.nextRunAt===run.scheduledFor)){
-  const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
-  await put(owner,JOB_KIND,{...job,nextRunAt,lastRunStatus:saved.status,...(nextRunAt===null?{status:'completed'}:{})},job.id);
+ // Acknowledgement is three writes (run, job, notice) and is resumable: a repeat for a run this owner already acknowledged
+ // skips the writes that are done and finishes the rest, so a failed schedule or notice write is retried instead of 409.
+ // The run transition itself is one conditional statement on the current 'uncertain' state (meta.changes), so two
+ // concurrent answers cannot both win: the loser re-reads and is handled as a repeat of whatever was recorded.
+ const decide=(current:JobRun)=>{
+  const repeat=current.status!=='uncertain'&&typeof current.acknowledgedAt==='number';
+  if(current.status!=='uncertain'&&!repeat)throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
+  if(repeat&&(current.status==='sent')!==received)throw new HttpError(409,'This delivery was already acknowledged with the opposite answer.');
+  return repeat;
+ };
+ let saved:JobRun;
+ if(decide(run))saved=run;
+ else{
+  const patch:Data={status:received?'sent':'failed',acknowledgedAt:now,...(received?{sentAt:run.sentAt??now}:{error:'owner_reported_not_received'})};
+  const set=jsonSet(patch);
+  const taken=await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='uncertain'`).bind(...set.values,now,owner,run.id).run();
+  if(taken.meta.changes)saved={...run,...patch} as JobRun;
+  else{
+   const current=await get(owner,JOB_RUN_KIND,run.id) as JobRun|null;
+   if(!current||current.jobId!==jobId)throw new HttpError(404,'Run not found.');
+   if(!decide(current))throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
+   saved=current;
+  }
  }
+ await releaseAcknowledgedSchedule(owner,jobId,run.scheduledFor,saved.status,now);
+ // The acknowledgement is the owner's review of this occurrence: an open notice for it (deterministic id) is dismissed, including one that landed just before the acknowledgement.
+ await dismissNotice(owner,noticeId(owner,eventId(owner,'job.run.uncertain',run.id)),now);
  return saved;
+}
+
+/**
+ * Converge the goal-checkin-run attribution row with a job-run that is durably sent. Only the row this job-run was
+ * linked to under the claim fence (goalCheckinRunId), still 'sending', for the same owner, goal, job and occurrence is
+ * closed; recoveredAt is recorded, never a fabricated completion time. Re-runnable: a second call changes nothing.
+ */
+async function repairGoalCheckinProvenance(owner:string,job:Job,run:JobRun,now:number){
+ if(job.action.type!=='accountability'||run.status!=='sent'||typeof run.goalCheckinRunId!=='string')return false;
+ const result=await db().prepare(`UPDATE records SET data=json_set(data,'$.status','sent','$.recoveredAt',?),updated_at=? WHERE owner=? AND kind='goal-checkin-run' AND id=? AND json_extract(data,'$.status')='sending' AND json_extract(data,'$.goalId')=? AND json_extract(data,'$.jobId')=? AND json_extract(data,'$.scheduledFor')=?`)
+  .bind(now,now,owner,run.goalCheckinRunId,job.action.goalId,job.id,run.scheduledFor).run();
+ return !!result.meta.changes;
+}
+
+/**
+ * Move a job held (or still pointing) at an acknowledged occurrence to its next occurrence. One guarded UPDATE per attempt:
+ * it patches only nextRunAt/lastRunStatus (status completed when nothing follows) and applies only while the job is still
+ * active, still at the held/same occurrence and unchanged since it was read (updated_at), so a pause, edit or newer schedule
+ * in between is never overwritten and a next occurrence is never computed from stale settings (the exact schedule and
+ * timeZone read are guarded too, since updated_at can collide within a millisecond). A lost race re-reads and
+ * recomputes a bounded number of times; a job that moved on is left alone, which is also what a retry finds.
+ */
+async function releaseAcknowledgedSchedule(owner:string,jobId:string,scheduledFor:number,lastRunStatus:JobRunStatus,now:number){
+ for(let attempt=0;attempt<3;attempt++){
+  const job=await getJob(owner,jobId);
+  if(!job||job.status!=='active'||!(job.nextRunAt===null||job.nextRunAt===scheduledFor))return false;
+  const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
+  const set=jsonSet({nextRunAt,lastRunStatus,...(nextRunAt===null?{status:'completed'}:{})});
+  const guard=job.nextRunAt===null?"json_extract(data,'$.nextRunAt') IS NULL":"json_extract(data,'$.nextRunAt')=?";
+  // updated_at is milliseconds and can collide for same-millisecond edits, so the exact schedule and timeZone the next
+  // occurrence was computed from are part of the guard as well.
+  const result=await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active' AND ${guard} AND updated_at=? AND json_extract(data,'$.schedule')=json(?) AND json_extract(data,'$.timeZone')=?`)
+   .bind(...set.values,now,owner,jobId,...(job.nextRunAt===null?[]:[job.nextRunAt]),job.updatedAt,JSON.stringify(job.schedule),job.timeZone).run();
+  if(result.meta.changes)return true;
+ }
+ throw new HttpError(409,'The schedule changed while it was being acknowledged. Try again.');
 }
 
 export type JobExecutor=(owner:string,job:Job,context?:JobExecutionContext)=>Promise<void>;
@@ -214,7 +271,34 @@ async function claimOccurrence(owner:string,job:Job,scheduledFor:number,now:numb
  const id=jobRunId(job.id,scheduledFor);
  const existing=await get(owner,JOB_RUN_KIND,id) as JobRun|null;
  if(existing){
-  if(existing.status!=='running'||(existing.leaseUntil||0)>now)return null;
+  if(existing.status!=='running'){
+   // Bookkeeping after a terminal run can fail mid-way (e.g. the schedule update overloaded after the run row was written):
+   // the occurrence is never re-executed, and the schedule is repaired here instead of staying due forever.
+   if(existing.status==='sent')await repairGoalCheckinProvenance(owner,job,existing,now);
+   if(job.nextRunAt===scheduledFor)await advance(owner,job,existing.status==='uncertain'?'uncertain':existing.status,scheduledFor,now,existing.status==='uncertain');
+   return null;
+  }
+  if((existing.leaseUntil||0)>now)return null;
+  // A goal check-in writes a durable per-occurrence receipt before and after the Telegram call. Exactly 'sent' for this
+  // owner, job, goal and occurrence proves acceptance, so the run is closed as sent and the schedule advanced; nothing is
+  // resent. 'sending' or 'uncertain' proves nothing and falls through to the uncertain hold below.
+  if(job.action.type==='accountability'){
+   // A storage failure here propagates (the run keeps its lease and is re-examined next tick); only an absent or malformed receipt is unproven.
+   const raw=await keyGet(`goal-send:${owner}:${job.id}:scheduled:${scheduledFor}`);
+   let receipt:Data|null=null;try{receipt=raw?JSON.parse(raw) as Data:null;}catch{receipt=null;}
+   if(receipt&&receipt.status==='sent'&&receipt.goalId===job.action.goalId){
+    // The receipt carries no delivery timestamp, so the recovery time is recorded as such and sentAt is left unset.
+    const closed=jsonSet({status:'sent',recoveredAt:now,error:'bookkeeping_recovered_from_receipt',leaseUntil:null});
+    const taken=await db().prepare(`UPDATE records SET data=${closed.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running' AND json_extract(data,'$.leaseUntil')=?`).bind(...closed.values,now,owner,id,existing.leaseUntil).run();
+    if(taken.meta.changes){
+     // The attribution row for the same claim is closed the same way. If this write or the advance fails, the next tick
+     // finds a terminal sent run still pointing at this occurrence and repeats both repairs (idempotent, see above).
+     if(receipt.runId===existing.goalCheckinRunId)await repairGoalCheckinProvenance(owner,job,{...existing,status:'sent'},now);
+     await advance(owner,job,'sent',scheduledFor,now);await emitEvent(owner,{type:'job.run.sent',key:id,note:'bookkeeping_recovered_from_receipt',now});
+    }
+    return null;
+   }
+  }
   // A worker died mid-send: the outcome is unknown, so never resend this occurrence.
   const stale=jsonSet({status:'uncertain',error:'lease_expired_mid_run',leaseUntil:null});
   const taken=await db().prepare(`UPDATE records SET data=${stale.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.leaseUntil')=?`).bind(...stale.values,now,owner,id,existing.leaseUntil).run();
@@ -243,14 +327,15 @@ async function advance(owner:string,job:Job,status:JobRunStatus,ranAt:number,now
  await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active' AND json_extract(data,'$.nextRunAt')=?`).bind(...set.values,now,owner,job.id,job.nextRunAt).run();
 }
 
-export type JobsTickReport={due:number;sent:number;failed:number;uncertain:number;skipped:number;deferred:number;quietUntil?:number};
+export type JobsTickReport={due:number;sent:number;failed:number;uncertain:number;skipped:number;deferred:number;quietUntil?:number;noticesRecovered?:number};
 
 async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accountabilityOnly:boolean,sourcePath:GoalRunSourcePath):Promise<JobsTickReport>{
  const prefs=await settings(owner);
  const hours=normalizeQuietHours(prefs.quietHours);
  const report:JobsTickReport={due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};
  const canDeliver=!!prefs.telegramChatId&&(!!prefs.telegramToken||!!runtime().TELEGRAM_BOT_TOKEN);
- const due=(await listJobs(owner)).filter(job=>job.status==='active'&&job.nextRunAt!==null&&job.nextRunAt<=now&&(!accountabilityOnly||job.action.type==='accountability')).slice(0,JOB_LIMITS.maxDailyRuns);
+ const jobs=await listJobs(owner);
+ const due=jobs.filter(job=>job.status==='active'&&job.nextRunAt!==null&&job.nextRunAt<=now&&(!accountabilityOnly||job.action.type==='accountability')).slice(0,JOB_LIMITS.maxDailyRuns);
  for(const job of due){
   report.due++;
   const scheduledFor=job.nextRunAt!;
@@ -269,14 +354,19 @@ async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accounta
   if(!canDeliver||(job.action.type==='accountability'&&!prefs.telegramUserId)){report.deferred++;continue;}
   const run=await claimOccurrence(owner,job,scheduledFor,now);
   if(!run)continue;
+  let delivered=false;
   try{
    const context:JobExecutionContext|undefined=job.action.type==='accountability'?{sourcePath,runId:crypto.randomUUID(),jobRunId:run.id,scheduledFor}:undefined;
    await executor(owner,job,context);
+   delivered=true;
    await finishRun(owner,run,{status:'sent',sentAt:Date.now(),...(context?{goalCheckinSourcePath:sourcePath,goalCheckinRunId:context.runId}:{})},now);
    await advance(owner,job,'sent',scheduledFor,now);
    await emitEvent(owner,{type:'job.run.sent',key:run.id,now});
    report.sent++;
   }catch(error){
+   // The message left for Telegram and only the bookkeeping failed: never record a delivery failure. The run keeps its
+   // running lease; if the writes keep failing, lease expiry marks it uncertain and holds the schedule for the owner.
+   if(delivered)throw error;
    if(error instanceof JobSkippedError){await finishRun(owner,run,{status:'skipped',reason:'goal_inactive'},now);await advance(owner,job,'skipped',scheduledFor,now);report.skipped++;continue;}
    if(error instanceof JobDeferredError&&(job.deferrals||0)<JOB_LIMITS.maxDeferrals){await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running'`).bind(owner,run.id).run();const bump=jsonSet({deferrals:(job.deferrals||0)+1});await db().prepare(`UPDATE records SET data=${bump.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=?`).bind(...bump.values,now,owner,job.id).run();report.deferred++;continue;}
    const attributionError=error instanceof GoalCheckinAttributionError?error:null;
@@ -289,7 +379,28 @@ async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accounta
    if(uncertain)report.uncertain++;else report.failed++;
   }
  }
+ if(!accountabilityOnly){const recovered=await recoverUncertainNotices(owner,jobs,now);if(recovered)report.noticesRecovered=recovered;}
  return report;
+}
+
+/**
+ * The owner notice for an uncertain run is a best-effort event write after the run is held. A held job is already in
+ * the per-tick job list (active, schedule held, last run uncertain), so a missing event is re-recorded from it on each
+ * clean general pass: the event id and the notice id are deterministic and inserted with OR IGNORE, so this never
+ * duplicates a notice or reopens a dismissed one, and nothing is scanned beyond the jobs already read.
+ */
+async function recoverUncertainNotices(owner:string,jobs:Job[],now:number){
+ let recovered=0;
+ for(const job of jobs){
+  if(job.status!=='active'||job.nextRunAt!==null||job.lastRunStatus!=='uncertain'||typeof job.lastRunAt!=='number')continue;
+  const runId=jobRunId(job.id,job.lastRunAt);
+  if(await readEvent(owner,eventId(owner,'job.run.uncertain',runId)))continue;
+  const run=await get(owner,JOB_RUN_KIND,runId) as JobRun|null;
+  if(!run||run.status!=='uncertain')continue;
+  const recorded=await emitEvent(owner,{type:'job.run.uncertain',key:runId,note:run.error||'uncertain',now});
+  if(recorded&&!recorded.duplicate)recovered++;
+ }
+ return recovered;
 }
 
 export class GoalCheckinAttributionError extends Error{

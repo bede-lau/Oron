@@ -1,0 +1,50 @@
+
+> site-creator-vinext-starter@0.1.0 build
+> node scripts/run-framework.mjs build
+
+
+  vinext build  (Vite 8.0.13)
+
+[1/5] analyze client references...
+[2Ktransforming...✓ 435 modules transformed.
+rendering chunks...
+✓ built in 2.96s
+[2/5] analyze server references...
+[2Ktransforming...✓ 8608 modules transformed.
+rendering chunks...
+✓ built in 10.87s
+[3/5] build rsc environment...
+[2Ktransforming...✓ 432 modules transformed.
+rendering chunks...
+computing gzip size...
+✓ built in 2.16s
+[4/5] build client environment...
+[2Ktransforming...✓ 12224 modules transformed.
+rendering chunks...
+computing gzip size...
+✓ built in 11.48s
+[5/5] build ssr environment...
+[2Ktransforming...✓ 8671 modules transformed.
+rendering chunks...
+computing gzip size...
+✓ built in 9.76s
+[0m
+  Route (app)
+  ┌ ƒ /                      
+  ├ λ /api/:path+            
+  ├ ? /browser               
+  ├ λ /browser-fixture       
+  ├ ƒ /chat-source/:id       
+  ├ ? /compositions          
+  ├ ƒ /compositions/vault/:id
+  ├ λ /mcp                   
+  └ ƒ /source/:id            
+
+  λ API  ƒ Dynamic  ? Unknown
+
+  ? Some routes could not be classified. vinext currently uses static analysis
+    and cannot detect dynamic API usage (headers(), cookies(), etc.) at build time.
+    Automatic classification will be improved in a future release.
+
+  Build complete. Run `vinext start` to start the production server.
+

@@ -23,10 +23,14 @@ const noticeText:Partial<Record<EventType,string>>={
 };
 
 /** One bounded, deduplicated owner notice per event; dismissing it is the owner's review, not a repair. */
-export async function recordNotice(owner:string,event:EventRecord,text:string,now:number){
- const id=`notice:${owner}:${event.id}`;
+export const noticeId=(owner:string,eventId:string)=>`notice:${owner}:${eventId}`;
+/** `onlyWhile` makes the insert conditional on current state in the same statement, so a notice is never created for a condition that has just been resolved. */
+export async function recordNotice(owner:string,event:EventRecord,text:string,now:number,onlyWhile?:{sql:string;binds:unknown[]}){
+ const id=noticeId(owner,event.id);
  const body:Omit<Notice,'id'|'createdAt'|'updatedAt'>={eventId:event.id,type:event.type,text:(redactNote(text)||'').slice(0,CONSUMER_LIMITS.maxNoticeChars),status:'open'};
- const inserted=await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'${NOTICE_KIND}',?,?,?)`).bind(id,owner,JSON.stringify(body),now,now).run();
+ const inserted=onlyWhile
+  ?await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'${NOTICE_KIND}',?,?,? WHERE EXISTS (${onlyWhile.sql})`).bind(id,owner,JSON.stringify(body),now,now,...onlyWhile.binds).run()
+  :await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'${NOTICE_KIND}',?,?,?)`).bind(id,owner,JSON.stringify(body),now,now).run();
  if(inserted.meta.changes){
   const excess=Number((await db().prepare(`SELECT COUNT(*) AS n FROM records WHERE owner=? AND kind='${NOTICE_KIND}'`).bind(owner).first<{n:number}>())?.n??0)-CONSUMER_LIMITS.maxNotices;
   if(excess>0)await db().prepare(`DELETE FROM records WHERE owner=? AND kind='${NOTICE_KIND}' AND id IN (SELECT id FROM records WHERE owner=? AND kind='${NOTICE_KIND}' ORDER BY CASE json_extract(data,'$.status') WHEN 'dismissed' THEN 0 ELSE 1 END,created_at ASC LIMIT ?)`).bind(owner,owner,excess).run();
@@ -43,6 +47,11 @@ export async function dismissNotice(owner:string,id:string,now=Date.now()){
 }
 
 const noticeHandler:EventHandler=async(owner,event,now)=>{const text=noticeText[event.type];if(!text)return;await recordNotice(owner,event,text,now);return 'notice';};
+/** The run may be acknowledged between the event write and this handler: the notice is inserted only while the run (event key) is still uncertain, in one statement. */
+const jobRunUncertain:EventHandler=async(owner,event,now)=>{
+ const created=await recordNotice(owner,event,noticeText['job.run.uncertain']!,now,{sql:"SELECT 1 FROM records WHERE owner=? AND kind='job-run' AND id=? AND json_extract(data,'$.status')='uncertain'",binds:[owner,event.key]});
+ return created?'notice':'resolved';
+};
 
 /** A changed or revoked source invalidates every continuation digest that quoted it and cancels live specialist reads of that slice. */
 const sourceChanged:EventHandler=async(owner,event)=>{
@@ -65,7 +74,7 @@ const connectionInvalidated:EventHandler=async(owner,event,now)=>{
 export const SELECTED_HANDLERS:Readonly<Registry>=Object.freeze({
  'source.revision.changed':sourceChanged,
  'mcp.connection.invalidated':connectionInvalidated,
- 'job.run.uncertain':noticeHandler,
+ 'job.run.uncertain':jobRunUncertain,
  'telegram.delivery.uncertain':noticeHandler,
  'followup.delivery.failed':noticeHandler,
 });

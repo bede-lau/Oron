@@ -75,7 +75,9 @@ async function handle(request:Request){
    await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
    const owner=await serviceOwner();
    const outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress));
-   return json({ok:true,duplicate:outcome.duplicate});
+   // A degraded tick is reported as degraded (segment and category only), never as a plain ok.
+   const degraded=!outcome.duplicate&&outcome.result&&typeof outcome.result==='object'&&'degraded' in outcome.result?(outcome.result as {degraded?:unknown}).degraded:undefined;
+   return json({ok:true,duplicate:outcome.duplicate,...(degraded?{degraded}:{})});
   }
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
@@ -342,7 +344,7 @@ async function handle(request:Request){
    throw new HttpError(404,'Not found.');
   }
   if(path[0]==='goals'){
-   if(method==='GET'&&!path[1])return json({goals:await listGoals(owner),schedulerReceipt:await (await import('@/lib/oron/accountability')).goalTickReceipt(owner)});
+   if(method==='GET'&&!path[1])return json({goals:await listGoals(owner),schedulerReceipt:await (await import('@/lib/oron/accountability')).goalTickReceipt(owner),serviceTickError:await (await import('@/lib/oron/service')).serviceTickErrorReceipt(owner)});
    if(method==='POST'&&!path[1])return json(await createGoal(owner,await jsonBody(request)),201);
    if(method==='POST'&&path[1]&&!path[2]){let id:string;try{id=decodeURIComponent(path[1]);}catch{throw new HttpError(400,'Invalid goal ID.');}if(id.length>200)throw new HttpError(400,'Invalid goal ID.');const input=await jsonBody(request);return json(input.operation==='delete'?await deleteGoal(owner,id,input.version):input.operation==='check'?await checkGoalNow(owner,id,input.version,input.requestId):await changeGoal(owner,id,input));}
    throw new HttpError(404,'Goal not found.');
@@ -574,6 +576,8 @@ async function handle(request:Request){
  }catch(error){
   if(error instanceof HttpError||error instanceof FormError||error instanceof BrowserFormError||error instanceof ActionError||error instanceof ActionProviderError||error instanceof MemoryProposalConflict)return json({error:error.message},error.status>=400&&error.status<=599?error.status:502);
   if(error instanceof TypeError||error instanceof RangeError)return json({error:error.message},400);
+  // Only the scheduler tick maps a D1 overload to 503 + Retry-After: its caller honours the window. Other routes keep their normal failure shape.
+  if(new URL(request.url).pathname==='/api/scheduler/tick'&&(await import('@/lib/oron/service')).isOverloadError(error)){const {OVERLOAD_RETRY_MS}=await import('@/lib/oron/service');console.error('Oron request failed','Error','database_overload');const response=json({error:'The database is busy. Try again shortly.',category:'database_overload',retryAfterMs:OVERLOAD_RETRY_MS},503);response.headers.set('Retry-After',String(Math.ceil(OVERLOAD_RETRY_MS/1000)));return response;}
   // Emit only allowlisted failure categories, never provider payloads, SQL
   // bindings, credentials or arbitrary exception text from private requests.
   const failure=error instanceof Error?error.message:'';

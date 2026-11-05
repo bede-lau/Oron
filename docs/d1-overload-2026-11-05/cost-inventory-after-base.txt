@@ -1,0 +1,101 @@
+D1 cost inventory, indexes=base; fixture volumes: records=3270, keys=552. ESTIMATES from EXPLAIN QUERY PLAN on node:sqlite (no scanstatus available); not D1 rows read.
+
+=== signed full tick (idle: nothing due, Telegram polling, Google not connected) [200] indexes=base: 51 statements, 30 distinct shapes, est. rows visited 2041
+     300 rows  x1  UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+     300 rows  x1  SELECT * FROM records WHERE owner=? AND kind=? AND (json_extract(data,'$.status')='queued' OR (json_extract(data,'$.status')='generating' AND COALESCE
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+     300 rows  x1  SELECT * FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status')='draft' AND json_extract(data,'$.notification') IS NULL AND json_extr
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+     300 rows  x1  SELECT * FROM records WHERE owner=? AND kind=? ORDER BY created_at DESC,id LIMIT 100
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+     202 rows  x1  DELETE FROM keys WHERE (rowid IN (SELECT rowid FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND substr(key,1,length(?))=?) OR rowid 
+          plan: MULTI-INDEX OR | INDEX 1 | LIST SUBQUERY 1 | SEARCH keys USING COVERING INDEX sqlite_autoindex_keys_1 (key>? AND key<?) | SEARCH keys USING INTEGER PRIMARY KEY 
+          note: unparsed: MULTI-INDEX OR; unparsed: INDEX 1; unparsed: INDEX 2
+     200 rows  x1  SELECT id FROM records WHERE owner=? AND kind='event' AND json_extract(data,'$.status') IN ('recorded','failed') AND json_extract(data,'$.type') IN (?
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+     152 rows  x1  DELETE FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND key NOT IN (?,?) AND updated_at<?
+          plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key>? AND key<?)
+      60 rows  x2  SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+      60 rows  x1  SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='workflow-run' AND json_extract(data,'$.status') IN ('succeeded','partial','f
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+      60 rows  x1  SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='workflow-run' AND json_extract(data,'$.status') IN ('planned','running','awa
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+
+=== narrow goal tick POST /api/service/goals [200] indexes=base: 5 statements, 3 distinct shapes, est. rows visited 32
+      30 rows  x1  SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+       2 rows  x2  SELECT value FROM keys WHERE key=?
+          plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+       0 rows  x2  INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
+          plan: 
+
+=== bridge outbox poll: inbox.maintain (every 2.5 s per connected bridge) [direct] indexes=base: 3 statements, 3 distinct shapes, est. rows visited 503
+     300 rows  x1  UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+     202 rows  x1  DELETE FROM keys WHERE (rowid IN (SELECT rowid FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND substr(key,1,length(?))=?) OR rowid 
+          plan: MULTI-INDEX OR | INDEX 1 | LIST SUBQUERY 1 | SEARCH keys USING COVERING INDEX sqlite_autoindex_keys_1 (key>? AND key<?) | SEARCH keys USING INTEGER PRIMARY KEY 
+          note: unparsed: MULTI-INDEX OR; unparsed: INDEX 1; unparsed: INDEX 2
+       1 rows  x1  SELECT cleanup.* FROM records cleanup WHERE cleanup.owner=? AND cleanup.kind='inbox-image-cleanup' AND (json_extract(cleanup.data,'$.ready')=1 OR clea
+          plan: SEARCH cleanup USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH draft USING INDEX sqlite_autoindex_records_1 (id=?) |
+          note: correlated subquery: inner cost repeats per outer row
+
+=== bridge outbox poll: inbox.claimDelivery [direct] indexes=base: 1 statements, 1 distinct shapes, est. rows visited 300
+     300 rows  x1  SELECT * FROM records WHERE owner=? AND kind='inbox-draft' AND json_extract(data,'$.event.provider')=? AND json_extract(data,'$.event.accountId')=? AN
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+
+=== tick segment: inbox.drain [direct] indexes=base: 12 statements, 8 distinct shapes, est. rows visited 1409
+     300 rows  x1  UPDATE records SET data=json_remove(json_set(data,'$.text','','$.event.text','','$.event.senderName','','$.event.image',NULL,'$.evidence',json('[]'),'
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+     300 rows  x1  SELECT * FROM records WHERE owner=? AND kind=? AND (json_extract(data,'$.status')='queued' OR (json_extract(data,'$.status')='generating' AND COALESCE
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+     300 rows  x1  SELECT * FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status')='draft' AND json_extract(data,'$.notification') IS NULL AND json_extr
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+     300 rows  x1  SELECT * FROM records WHERE owner=? AND kind=? ORDER BY created_at DESC,id LIMIT 100
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+     202 rows  x1  DELETE FROM keys WHERE (rowid IN (SELECT rowid FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND substr(key,1,length(?))=?) OR rowid 
+          plan: MULTI-INDEX OR | INDEX 1 | LIST SUBQUERY 1 | SEARCH keys USING COVERING INDEX sqlite_autoindex_keys_1 (key>? AND key<?) | SEARCH keys USING INTEGER PRIMARY KEY 
+          note: unparsed: MULTI-INDEX OR; unparsed: INDEX 1; unparsed: INDEX 2
+       3 rows  x3  SELECT * FROM records WHERE owner=? AND kind=? AND id=?
+          plan: SEARCH records USING INDEX sqlite_autoindex_records_1 (id=?)
+       3 rows  x3  SELECT value FROM keys WHERE key=?
+          plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+       1 rows  x1  SELECT cleanup.* FROM records cleanup WHERE cleanup.owner=? AND cleanup.kind='inbox-image-cleanup' AND (json_extract(cleanup.data,'$.ready')=1 OR clea
+          plan: SEARCH cleanup USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH draft USING INDEX sqlite_autoindex_records_1 (id=?) |
+          note: correlated subquery: inner cost repeats per outer row
+
+=== web/API path: refreshAutoMemory with full learning status (learning disabled) [direct] indexes=base: 8 statements, 7 distinct shapes, est. rows visited 5783
+    5271 rows  x1  SELECT count(*) AS count FROM records r WHERE r.owner=? AND ((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.da
+          plan: SEARCH r USING INDEX records_owner_kind (owner=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH ps USING INDEX sqlite_autoindex_records_1 (id=?) | CORRELATED SCALAR S
+          note: correlated subquery: inner cost repeats per outer row; correlated subquery: inner cost repeats per outer row
+     150 rows  x1  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory' AND json_extract(data,'$.origin')='auto'
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+     120 rows  x1  SELECT json_extract(data,'$.status') AS status,count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' GROUP BY status
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR GROUP BY
+     120 rows  x1  SELECT max(updated_at) AS last FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status') IN ('done','failed','skippe
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+     120 rows  x1  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status')='failed' AND COALESCE(json_extrac
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+       2 rows  x2  SELECT value FROM keys WHERE key=?
+          plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+       0 rows  x1  SELECT id,data,created_at FROM records WHERE owner=? AND kind='memory-conflict' ORDER BY created_at DESC LIMIT 50
+          plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+
+=== tick segment: refreshAutoMemoryForTick (learning disabled) [direct] indexes=base: 1 statements, 1 distinct shapes, est. rows visited 1
+       1 rows  x1  SELECT value FROM keys WHERE key=?
+          plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+
+=== tick segment: checkProactiveEmail (Google not connected) [direct] indexes=base: 5 statements, 4 distinct shapes, est. rows visited 5
+       2 rows  x2  SELECT value FROM keys WHERE key=?
+          plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+       2 rows  x1  INSERT INTO keys (key,value,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM keys WHERE key=? AND value=? AND CAST(json_extract(value,'$.until') A
+          plan: SEARCH keys EXISTS USING INDEX sqlite_autoindex_keys_1 (key=?) | SCALAR SUBQUERY 3 | SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+       1 rows  x1  DELETE FROM keys WHERE key=? AND value=?
+          plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+       0 rows  x1  INSERT INTO keys (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE CAST(j
+          plan: 
+
+=== codegraph bridge: claim [direct] indexes=base: 1 statements, 1 distinct shapes, est. rows visited 1
+       1 rows  x1  SELECT value FROM keys WHERE key=?
+          plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)

@@ -419,7 +419,8 @@ test('an uncertain delivery holds the job until the owner acknowledges, and a de
  assert.equal(acknowledged.status,'sent');
  current=(await getJob('owner',job.id))!;
  assert.equal(current.nextRunAt,Date.parse('2026-03-03T09:00:00Z'));
- await assert.rejects(acknowledgeRun('owner',job.id,run.id,true),/Only an uncertain/);
+ assert.equal((await acknowledgeRun('owner',job.id,run.id,true)).acknowledgedAt,at+7_200_000,'repeating the same answer is idempotent and keeps the first acknowledgement');
+ await assert.rejects(acknowledgeRun('owner',job.id,run.id,false),/opposite answer/);
  // Restart mid-run: a lease that expired flips the run to uncertain instead of resending.
  const second=Date.parse('2026-03-03T09:00:30Z');
  const hang=tickJobs('owner',second,()=>new Promise(()=>{}));
