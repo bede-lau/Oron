@@ -1,0 +1,50 @@
+(node:8461) ExperimentalWarning: `--experimental-loader` may be removed in the future; instead use `register()`:
+--import 'data:text/javascript,import { register } from "node:module"; import { pathToFileURL } from "node:url"; register("./tests/node-loader.mjs", pathToFileURL("./")); register("./tests/node-loader.mjs", pathToFileURL("./"));'
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ goal check-ins are owner-scoped, explicit, quiet-hours aware and stop when paused or completed (65.101265ms)
+✔ goal edits and deferrals retain explicit owner state and use the next occurrence (4.357427ms)
+✔ paired Telegram replies update the bound goal once, and strangers cannot change it (17.995051ms)
+✔ done, pause, stop, defer and skip prevent an immediate future scheduler send (9.074655ms)
+✔ paired Telegram replies for done, later, skip, pause and stop suppress an immediate duplicate send (27.450007ms)
+✔ a pause committed after the schedule claim but before send prevents Telegram delivery (7.769937ms)
+✔ explicit check-ins deduplicate and goal deletion removes only its own records (7.899173ms)
+✔ manual check-ins do not consume the scheduled run, and the F02 tick runs no unrelated jobs (11.324434ms)
+✔ an accepted scheduled check-in is never resent if its sent receipt write fails (4.643172ms)
+✔ goal delivery honors quiet hours and waits for a complete Telegram pairing (7.64221ms)
+✔ a stale Telegram check-in cannot complete a revised goal (6.207374ms)
+✔ goal deletion refuses a running or uncertain delivery and keeps its data (1.713052ms)
+✔ confirmed deletion waits for manual delivery but can clear a finished uncertain attempt (2.732783ms)
+✔ goal API creates, changes, and deletes only the authenticated owner’s goal (8.586027ms)
+✔ next occurrence handles once, daily, weekly and DST in the owner time zone (1.649354ms)
+✔ a due reminder is delivered once even when two ticks race, then advances (3.241243ms)
+✔ quiet hours defer, a missed occurrence follows the job policy, and a once job completes (6.037117ms)
+✔ pause, resume and cancel fence the schedule without replaying missed runs (2.703462ms)
+oron.performance {"completed":true,"totalMs":12.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.3,"append":11},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.7,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.5,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":2.9,"phaseTimings":{"conversation":0.1,"workspace_read":0.2,"append":1.1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.6,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.4,"phaseTimings":{"conversation":0,"workspace_read":0.1,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
+✔ an uncertain delivery holds the job until the owner acknowledges, and a dead worker never resends (24.995516ms)
+✔ the service tick runs jobs and the API exposes owner-only control (17.448359ms)
+✔ conversational goal setup captures explicit details, reviews Telegram delivery and requires exact confirmation (3.852737ms)
+✔ F02 setup captures explicitly labeled fields, accepts combined cadence/time zone, and revises review before confirmation (2.867022ms)
+✔ replaying one conversational goal proposal returns its existing goal without a second schedule (1.582408ms)
+✔ a cancelled confirmation turn cannot claim its proposal or create a goal (2.513677ms)
+✔ a cancellation after the guarded goal claim is reconciled by explicit retry without a duplicate (29.724371ms)
+oron.performance {"completed":false,"totalMs":54.8,"phaseTimings":{"conversation":0,"workspace_read":4.8,"action_intent":1.1,"gmail_retrieval":0.8,"document_retrieval":1.1,"history_attachments":0,"capture":0.2,"synthesis":0.3},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.6,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.6,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":1},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":1.5,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":true,"totalMs":2.2,"phaseTimings":{"conversation":0,"workspace_read":0.2,"append":0.9},"fastTierRequested":0,"fastTierServed":0}
+oron.performance {"completed":false,"totalMs":9.1,"phaseTimings":{"conversation":0,"workspace_read":0.3,"action_intent":0.3,"document_retrieval":0.1,"gmail_retrieval":0.1,"history_attachments":0,"capture":0.2,"synthesis":0.5},"fastTierRequested":0,"fastTierServed":0}
+✔ the chat setup draft stays in its conversation and saves only after its exact confirmation (84.765197ms)
+ℹ tests 26
+ℹ suites 0
+ℹ pass 26
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1153.624631
+EXIT 0
