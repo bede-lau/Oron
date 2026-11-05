@@ -146,10 +146,28 @@ export async function acknowledgeRun(owner:string,jobId:string,runId:string,rece
  if(!run||run.jobId!==jobId)throw new HttpError(404,'Run not found.');
  // Acknowledgement is three writes (run, job, notice) and is resumable: a repeat for a run this owner already acknowledged
  // skips the writes that are done and finishes the rest, so a failed schedule or notice write is retried instead of 409.
- const repeat=run.status!=='uncertain'&&typeof run.acknowledgedAt==='number';
- if(run.status!=='uncertain'&&!repeat)throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
- if(repeat&&(run.status==='sent')!==received)throw new HttpError(409,'This delivery was already acknowledged with the opposite answer.');
- const saved=repeat?run:await put(owner,JOB_RUN_KIND,{...run,status:received?'sent':'failed',acknowledgedAt:now,...(received?{sentAt:run.sentAt??now}:{error:'owner_reported_not_received'})},run.id) as JobRun;
+ // The run transition itself is one conditional statement on the current 'uncertain' state (meta.changes), so two
+ // concurrent answers cannot both win: the loser re-reads and is handled as a repeat of whatever was recorded.
+ const decide=(current:JobRun)=>{
+  const repeat=current.status!=='uncertain'&&typeof current.acknowledgedAt==='number';
+  if(current.status!=='uncertain'&&!repeat)throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
+  if(repeat&&(current.status==='sent')!==received)throw new HttpError(409,'This delivery was already acknowledged with the opposite answer.');
+  return repeat;
+ };
+ let saved:JobRun;
+ if(decide(run))saved=run;
+ else{
+  const patch:Data={status:received?'sent':'failed',acknowledgedAt:now,...(received?{sentAt:run.sentAt??now}:{error:'owner_reported_not_received'})};
+  const set=jsonSet(patch);
+  const taken=await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='uncertain'`).bind(...set.values,now,owner,run.id).run();
+  if(taken.meta.changes)saved={...run,...patch} as JobRun;
+  else{
+   const current=await get(owner,JOB_RUN_KIND,run.id) as JobRun|null;
+   if(!current||current.jobId!==jobId)throw new HttpError(404,'Run not found.');
+   if(!decide(current))throw new HttpError(409,'Only an uncertain delivery can be acknowledged.');
+   saved=current;
+  }
+ }
  const job=await getJob(owner,jobId);
  if(job&&job.status==='active'&&(job.nextRunAt===null||job.nextRunAt===run.scheduledFor)){
   const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);

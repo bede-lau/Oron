@@ -462,3 +462,40 @@ test('mid-recovery failure: the job-run closes as sent but the goal-checkin-run 
  Date.now=()=>Date.parse('2026-03-02T12:05:00Z');
  await signedTick();assert.equal(rows('goal-checkin-run').find(r=>r.id===run.goalCheckinRunId)!.recoveredAt,Date.parse('2026-03-02T12:03:00Z'));assert.equal(telegram.length,1);assert.equal(rows('job-run').length,1);
 });
+
+test('concurrent opposite acknowledgements: the run transition is conditional on the current uncertain state, so exactly one answer wins and the other gets 409; a concurrent same answer is a repeat',async t=>{
+ const {sqlite,telegram,goal}=await dueGoalFixture(t);
+ const {acknowledgeRun}=await import('../lib/oron/jobs.ts');
+ const {HttpError}=await import('../lib/oron/auth.ts');
+ const runs=()=>sqlite.prepare("SELECT id,json_extract(data,'$.status') AS s,json_extract(data,'$.acknowledgedAt') AS a,json_extract(data,'$.error') AS e FROM records WHERE kind='job-run'").all() as {id:string;s:string;a:number|null;e:string|null}[];
+ const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
+ const notices=()=>sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='notice'").all().map(r=>(r as {s:string}).s);
+ const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
+ await signedTick();restoreFinish();
+ sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`);
+ Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
+ await signedTick();assert.deepEqual(runs().map(r=>r.s),['uncertain']);assert.deepEqual(notices(),['open']);
+ const runId=runs()[0].id;
+ const ackSql=/^UPDATE records SET data=json_set\(data,'\$\.status',json\(\?\),'\$\.acknowledgedAt',json\(\?\).*kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='uncertain'$/;
+ // Worker A read the run as uncertain; between its read and its conditional write, worker B's "not received" answer lands.
+ const otherAt=Date.parse('2026-03-02T11:59:59Z');
+ const restoreRace=beforeWhen(sql=>ackSql.test(sql),async()=>{await acknowledgeRun('owner',goal.jobId,runId,false,otherAt);});
+ await assert.rejects(acknowledgeRun('owner',goal.jobId,runId,true,Date.now()),(e:unknown)=>e instanceof HttpError&&e.status===409&&/opposite answer/.test(e.message),'the late opposite answer loses');
+ restoreRace();
+ assert.deepEqual(runs().map(r=>[r.s,r.a,r.e]),[['failed',otherAt,'owner_reported_not_received']],'only the first answer is recorded');
+ assert.equal(job().lastRunStatus,'failed');assert.equal(job().nextRunAt,Date.parse('2026-03-03T09:00:00Z'),'the schedule advanced once');assert.deepEqual(notices(),['dismissed']);
+ assert.equal(telegram.length,1,'nothing resent');assert.equal(runs().length,1);
+ // A concurrent same answer on another occurrence is a repeat: the loser returns the recorded run instead of failing.
+ Date.now=()=>Date.parse('2026-03-03T09:00:30Z');
+ const restoreAgain=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
+ await signedTick();restoreAgain();assert.equal(telegram.length,2);
+ sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-03T09:00:00Z')}`);
+ Date.now=()=>Date.parse('2026-03-03T12:00:00Z');
+ await signedTick();const second=runs().find(r=>r.s==='uncertain')!;assert.ok(second);
+ const firstAt=Date.parse('2026-03-03T11:59:58Z');
+ const restoreSame=beforeWhen(sql=>ackSql.test(sql),async()=>{await acknowledgeRun('owner',goal.jobId,second.id,true,firstAt);});
+ const loser=await acknowledgeRun('owner',goal.jobId,second.id,true,Date.now());restoreSame();
+ assert.equal(loser.status,'sent');assert.equal(loser.acknowledgedAt,firstAt,'the loser reports the recorded acknowledgement, not its own time');
+ assert.equal(runs().filter(r=>r.id===second.id)[0].a,firstAt);assert.equal(job().nextRunAt,Date.parse('2026-03-04T09:00:00Z'));assert.equal(telegram.length,2);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='notice' AND json_extract(data,'$.status')='open'").get()!.n,0);
+});
