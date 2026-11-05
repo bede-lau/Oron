@@ -515,7 +515,8 @@ test('acknowledgement schedule write is guarded: a pause, a newer schedule, or a
   const row=sqlite.prepare("SELECT id FROM records WHERE kind='job-run' AND json_extract(data,'$.status')='uncertain'").get() as {id:string};
   assert.ok(row,'an uncertain run is held');assert.equal(job().nextRunAt,null);return row.id;
  };
- const jobWrite=/^UPDATE records SET data=json_set\(data,'\$\.nextRunAt'.*kind='job' AND id=\? AND json_extract\(data,'\$\.status'\)='active' AND .*updated_at=\?$/;
+ const jobWrite=/^UPDATE records SET data=json_set\(data,'\$\.nextRunAt'.*kind='job' AND id=\? AND json_extract\(data,'\$\.status'\)='active' AND .*updated_at=\? AND json_extract\(data,'\$\.schedule'\)=json\(\?\) AND json_extract\(data,'\$\.timeZone'\)=\?$/;
+ const setJobSameMillisecond=(patch:Record<string,unknown>)=>{const next={...job(),...patch};sqlite.prepare("UPDATE records SET data=? WHERE kind='job' AND id=?").run(JSON.stringify(next),goal.jobId);};
  // 1. A pause lands between the job read and the guarded write: the job stays paused, the acknowledgement itself still succeeds.
  const run1=await uncertainRun('2026-03-02T09:00:00Z');
  const restorePause=beforeWhen(sql=>jobWrite.test(sql),async()=>{setJob({status:'paused'});});
@@ -533,15 +534,25 @@ test('acknowledgement schedule write is guarded: a pause, a newer schedule, or a
  assert.equal(job().title,'Edited while acknowledging','unrelated fields from the edit are preserved');assert.deepEqual(job().schedule,{type:'daily',time:'18:30'});assert.equal(job().timeZone,'Asia/Tokyo');
  assert.equal(job().nextRunAt,Date.parse('2026-03-04T09:30:00Z'),'the next occurrence is 18:30 Tokyo (09:30Z) after now from the edited settings, not 09:00Z from the stale read');
  assert.equal(job().lastRunStatus,'failed');assert.equal(job().status,'active');
- // 3. A newer schedule already moved the job on (nextRunAt neither null nor this occurrence): left alone, no error.
- setJob({nextRunAt:Date.parse('2026-03-04T09:00:00Z')});
+ // 2b. Same-millisecond edit: schedule and time zone change while updated_at and nextRunAt stay identical, so a version
+ // check alone would miss it; the exact schedule/timeZone guard catches it and the retry recomputes from the edited values.
+ setJob({schedule:{type:'daily',time:'09:00'},timeZone:'UTC',nextRunAt:Date.parse('2026-03-04T09:00:00Z')});
  Date.now=()=>Date.parse('2026-03-04T09:00:30Z');
- const run3=await uncertainRun('2026-03-04T09:00:00Z');
+ const run2b=await uncertainRun('2026-03-04T09:00:00Z');
+ const before2b=jobRow().updated_at;
+ const restoreSameMs=beforeWhen(sql=>jobWrite.test(sql),async()=>{setJobSameMillisecond({schedule:{type:'weekly',time:'07:15',weekday:1},timeZone:'America/New_York'});assert.equal(jobRow().updated_at,before2b,'the edit shares the millisecond');});
+ const ack2b=await acknowledgeRun('owner',goal.jobId,run2b,true,Date.now());restoreSameMs();
+ assert.equal(ack2b.status,'sent');assert.deepEqual(job().schedule,{type:'weekly',time:'07:15',weekday:1});assert.equal(job().timeZone,'America/New_York');
+ assert.equal(job().nextRunAt,Date.parse('2026-03-09T11:15:00Z'),'next Monday 07:15 New York (11:15Z, EST) from the same-millisecond edit, not 09:00Z daily from the stale read');
+ // 3. A newer schedule already moved the job on (nextRunAt neither null nor this occurrence): left alone, no error.
+ setJob({schedule:{type:'daily',time:'09:00'},timeZone:'UTC',nextRunAt:Date.parse('2026-03-05T09:00:00Z')});
+ Date.now=()=>Date.parse('2026-03-05T09:00:30Z');
+ const run3=await uncertainRun('2026-03-05T09:00:00Z');
  const restoreNewer=beforeWhen(sql=>jobWrite.test(sql),async()=>{setJob({nextRunAt:Date.parse('2026-03-09T09:30:00Z')});});
  const ack3=await acknowledgeRun('owner',goal.jobId,run3,true,Date.now());restoreNewer();
  assert.equal(ack3.status,'sent');assert.equal(job().nextRunAt,Date.parse('2026-03-09T09:30:00Z'),'the newer schedule is kept');
  // Retry of the same answer finishes without error and changes nothing.
  const again=await acknowledgeRun('owner',goal.jobId,run3,true,Date.now());assert.equal(again.acknowledgedAt,ack3.acknowledgedAt);assert.equal(job().nextRunAt,Date.parse('2026-03-09T09:30:00Z'));
- assert.equal(telegram.length,3,'nothing resent');
- assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run'").get()!.n,3);
+ assert.equal(telegram.length,4,'nothing resent');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run'").get()!.n,4);
 });

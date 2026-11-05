@@ -190,7 +190,8 @@ async function repairGoalCheckinProvenance(owner:string,job:Job,run:JobRun,now:n
  * Move a job held (or still pointing) at an acknowledged occurrence to its next occurrence. One guarded UPDATE per attempt:
  * it patches only nextRunAt/lastRunStatus (status completed when nothing follows) and applies only while the job is still
  * active, still at the held/same occurrence and unchanged since it was read (updated_at), so a pause, edit or newer schedule
- * in between is never overwritten and a next occurrence is never computed from stale settings. A lost race re-reads and
+ * in between is never overwritten and a next occurrence is never computed from stale settings (the exact schedule and
+ * timeZone read are guarded too, since updated_at can collide within a millisecond). A lost race re-reads and
  * recomputes a bounded number of times; a job that moved on is left alone, which is also what a retry finds.
  */
 async function releaseAcknowledgedSchedule(owner:string,jobId:string,scheduledFor:number,lastRunStatus:JobRunStatus,now:number){
@@ -200,8 +201,10 @@ async function releaseAcknowledgedSchedule(owner:string,jobId:string,scheduledFo
   const nextRunAt=nextOccurrence(job.schedule,job.timeZone,now);
   const set=jsonSet({nextRunAt,lastRunStatus,...(nextRunAt===null?{status:'completed'}:{})});
   const guard=job.nextRunAt===null?"json_extract(data,'$.nextRunAt') IS NULL":"json_extract(data,'$.nextRunAt')=?";
-  const result=await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active' AND ${guard} AND updated_at=?`)
-   .bind(...set.values,now,owner,jobId,...(job.nextRunAt===null?[]:[job.nextRunAt]),job.updatedAt).run();
+  // updated_at is milliseconds and can collide for same-millisecond edits, so the exact schedule and timeZone the next
+  // occurrence was computed from are part of the guard as well.
+  const result=await db().prepare(`UPDATE records SET data=${set.sql},updated_at=? WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active' AND ${guard} AND updated_at=? AND json_extract(data,'$.schedule')=json(?) AND json_extract(data,'$.timeZone')=?`)
+   .bind(...set.values,now,owner,jobId,...(job.nextRunAt===null?[]:[job.nextRunAt]),job.updatedAt,JSON.stringify(job.schedule),job.timeZone).run();
   if(result.meta.changes)return true;
  }
  throw new HttpError(409,'The schedule changed while it was being acknowledged. Try again.');
