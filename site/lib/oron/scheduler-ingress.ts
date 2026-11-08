@@ -8,6 +8,9 @@ import {HttpError} from './auth';
  * The ingress only wakes the existing serviceTick; it never chooses what runs or who is notified.
  */
 export const SCHEDULER_PATH='/api/scheduler/tick';
+/** Friendly identity for the credential holder; this is not proof of a process or task name. */
+export const SCHEDULER_CREDENTIAL_LABEL='Oron wake-up scheduler credential' as const;
+export type VerifiedSchedulerRequest={credentialLabel:typeof SCHEDULER_CREDENTIAL_LABEL;timestamp:number;nonce:string};
 export const SCHEDULER_LIMITS={skewSeconds:300,nonceTtlSeconds:900,lockMs:90_000,minSecretChars:32} as const;
 const NONCE_PREFIX='scheduler:nonce:';
 const LOCK_KEY='scheduler:lock';
@@ -43,7 +46,7 @@ export async function verifySchedulerRequest(headers:Headers,path=SCHEDULER_PATH
  const claimed=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(NONCE_PREFIX+nonce,String(now),now).run();
  if(!claimed.meta.changes)throw new HttpError(401,'Unauthorized');
  await pruneNonces(now);
- return {timestamp:Number(timestamp),nonce};
+ return {credentialLabel:SCHEDULER_CREDENTIAL_LABEL,timestamp:Number(timestamp),nonce};
 }
 
 const PRUNE_EVERY_MS=15*60_000,PRUNE_LEASE_MS=60_000;

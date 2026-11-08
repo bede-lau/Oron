@@ -6,6 +6,7 @@ import {tickScheduled,getBriefStatus} from './scheduling';
 import {serviceAccessEnabled} from './service-capability';
 import {checkDuePublicWatches} from './followups';
 import {GOAL_RUN_SOURCE_PATHS,type GoalRunSourcePath} from './jobs';
+import {SCHEDULER_CREDENTIAL_LABEL,type VerifiedSchedulerRequest} from './scheduler-ingress';
 
 // Dispatch validates Site service access before this private Worker receives a request.
 // This endpoint never supplies connected-app consent or exposes provider credentials.
@@ -28,8 +29,10 @@ function tickErrorReceipt(segment:string,error:unknown,at:number){
  const category=error instanceof HttpError?`http_${error.status}`:isOverloadError(error)?'database_overload':/malformed JSON|JSON path error/i.test(text)?'database_json':/no such (?:table|column)/i.test(text)?'database_schema':/too many (?:SQL variables|arguments)|SQLITE_TOOBIG/i.test(text)?'database_limit':/D1_|SQLITE_/i.test(text)?'database_other':error instanceof SyntaxError?'parse':'unknown';
  return {at,segment,name:error instanceof Error?error.name:'unknown',category};
 }
-export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalServiceTick){
+export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalServiceTick,verifiedSchedulerRequest?:VerifiedSchedulerRequest){
  const result:Record<string,unknown>={};
+ const schedulerCredential=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress&&verifiedSchedulerRequest?.credentialLabel===SCHEDULER_CREDENTIAL_LABEL
+  ?{credentialLabel:SCHEDULER_CREDENTIAL_LABEL,requestNonce:verifiedSchedulerRequest.nonce,signedTimestamp:verifiedSchedulerRequest.timestamp}:undefined;
  const startedAt=Date.now();const failure:{first:ReturnType<typeof tickErrorReceipt>|null}={first:null};
  // Every segment is fenced so one unreadable row or provider fault degrades its own receipt instead of failing the
  // whole tick with a 500, which would make the scheduler service back off and delay unrelated due work.
@@ -40,7 +43,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  const segment=async<T,F>(name:string,work:()=>Promise<T>,fallback:F):Promise<T|F>=>{if(overloaded()){skippedAfterOverload=true;return fallback;}try{return await work();}catch(error){noteFailure(name,error);return fallback;}};
  // Due accountability check-ins run first: a stall or overload in email, Telegram, sources or delivery can no longer skip
  // them. The general jobs pass below is a no-op for these occurrences (the job-run claim row exists and nextRunAt advanced).
- result.goalJobs=await segment('goal-jobs',async()=>(await import('./jobs')).tickAccountabilityJobs(owner,Date.now(),sourcePath),{error:'Goal check-ins need attention.'});
+ result.goalJobs=await segment('goal-jobs',async()=>(await import('./jobs')).tickAccountabilityJobs(owner,Date.now(),sourcePath,schedulerCredential),{error:'Goal check-ins need attention.'});
  result.proactiveEmail=await segment('proactive-email',async()=>(await import('./proactive-email')).checkProactiveEmail(owner),{status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'});
  const prefs=await segment('settings',()=>settings(owner),{} as Awaited<ReturnType<typeof settings>>);
  // Inside the breaker: after an overload no Telegram work (webhook status, queue drain or polling) runs, even with a runtime token.
@@ -57,7 +60,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  },undefined);
  await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);
  result.delivery=await segment('delivery',()=>tickScheduled(owner),{error:'Scheduled delivery needs attention.'});
- result.jobs=await segment('jobs',async()=>(await import('./jobs')).tickJobs(owner,Date.now(),undefined,sourcePath),{error:'Scheduled jobs need attention.'});
+ result.jobs=await segment('jobs',async()=>(await import('./jobs')).tickJobs(owner,Date.now(),undefined,sourcePath,schedulerCredential),{error:'Scheduled jobs need attention.'});
  result.events=await segment('events',async()=>(await import('./event-consumer')).consumeEvents(owner),{error:'Background events need attention.'});
  result.whatsappAdvisories=await segment('whatsapp-advisories',async()=>(await import('./inbox-advisory')).drainWhatsAppAdvisories(owner,{limit:3}),{processed:0,error:'WhatsApp invitation advisories need attention.'});
  result.voiceTranscriptsPurged=await segment('voice-purge',async()=>(await import('./voice-input')).purgeExpiredTranscripts(owner),null);
