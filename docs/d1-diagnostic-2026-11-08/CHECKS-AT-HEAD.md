@@ -1,6 +1,6 @@
-# Checks at head b985e3e46bb85586cf7610e5d93c0f34f2e33763 (site tree d79805a44ea1625d8158414ece21a69a57d6f9c8), branch from origin/main 61259c2b
+# Checks at head b148c471dcb3be175e7bd18ba1c958f83115aa65 (site tree db7f293c605508582d9a4496bdf46027f1126a49), branch from origin/main 61259c2b
 
-Run from site/ with Node v24.22.2 on 2026-11-08; 'process exit' is the exit status of the node/npm process, not of a pipeline.
+Run from site/ with Node v24.22.2 on 2026-11-08; 'process exit' is the exit status of the node/npm process, not of a pipeline. Real-D1 workerd probe: WORKERD-PROBE.md.
 
 ## tsc
 ```
@@ -10,10 +10,7 @@ process exit 0
 ## eslint (changed files)
 ```
 $ npx eslint lib/oron/d1-diagnostic.ts lib/oron/store.ts 'app/api/[...path]/route.ts' tests/d1-diagnostic.test.ts tests/scheduler-tick-resilience.test.ts
-/home/ubuntu/repos/Oron-diag/site/app/api/[...path]/route.ts
-  50:58  error  Do not assign to the variable `module`. See: https://nextjs.org/docs/messages/no-assign-module-variable  @next/next/no-assign-module-variable
-✖ 1 problem (1 error, 0 warnings)
-process exit 1
+process exit 0
 ```
 ## d1-diagnostic + scheduler resilience
 ```
@@ -38,11 +35,11 @@ $ node --experimental-loader ./tests/node-loader.mjs --test $(cat ../docs/d1-ove
 ℹ pass 332
 ℹ fail 5
 ✖ failing tests:
-✖ scheduled checks send a new status once and preserve unknown timestamp semantics (1.791451ms)
-✖ Check now sends an explicitly requested current search-cited digest to Telegram (38.391905ms)
-✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (4.697468ms)
-✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (67.447037ms)
-✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (5.535548ms)
+✖ scheduled checks send a new status once and preserve unknown timestamp semantics (2.06605ms)
+✖ Check now sends an explicitly requested current search-cited digest to Telegram (34.884728ms)
+✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (10.395592ms)
+✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (72.068999ms)
+✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (6.026561ms)
 process exit 1
 ```
 ## build
@@ -58,12 +55,12 @@ $ node --experimental-loader ./tests/node-loader.mjs --test tests/mastodon-lifec
 ℹ fail 5
 ℹ pass 18
 ℹ tests 23
-✖ Check now sends an explicitly requested current search-cited digest to Telegram (30.405766ms)
-✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (4.50401ms)
+✖ Check now sends an explicitly requested current search-cited digest to Telegram (33.774908ms)
+✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (5.517952ms)
 ✖ failing tests:
-✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (63.413819ms)
-✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (6.326903ms)
-✖ scheduled checks send a new status once and preserve unknown timestamp semantics (1.749921ms)
+✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (89.050589ms)
+✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (5.908406ms)
+✖ scheduled checks send a new status once and preserve unknown timestamp semantics (1.690498ms)
 process exit 1
 ```
 
