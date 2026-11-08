@@ -39,3 +39,18 @@ $ npm run build | tee /tmp/diag-build.log; exit ${PIPESTATUS[0]}
   Build complete. Run `vinext start` to start the production server.
 process exit 0
 ```
+## Baseline: pristine origin/main 61259c2b in a detached worktree, same day (2026-11-08)
+```
+$ node --experimental-loader ./tests/node-loader.mjs --test tests/mastodon-lifecycle.test.ts tests/monitor-api.test.ts tests/watch-now.test.ts
+ℹ tests 23
+ℹ pass 18
+ℹ fail 5
+✖ Check now sends an explicitly requested current search-cited digest to Telegram
+✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt
+✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent
+✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event
+✖ scheduled checks send a new status once and preserve unknown timestamp semantics
+process exit 1
+```
+
+The five regression failures above are exactly these five and they fail identically on pristine main on the same day (on 2026-11-05 only the monitor-api one failed, so four are date-dependent fixtures); none is caused by this branch. The regression is therefore not all passing: 333 tests, 328 pass, 5 baseline failures, process exit 1.
