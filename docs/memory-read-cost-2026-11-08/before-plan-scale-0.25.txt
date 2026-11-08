@@ -1,0 +1,154 @@
+Fixture (scale 0.25): {"conversation":100,"forget-tombstone":50,"memory":125,"memory-learning-job":750,"message":5000,"source":30,"source-document":375,"workflow-run":25}
+=== ensureLegacy warm (marker present): per list/search/defaultConversation call: 1 statements, est. rows visited 1
+        1 rows  x1  SELECT 1 FROM keys WHERE key=?
+           plan: SEARCH keys USING COVERING INDEX sqlite_autoindex_keys_1 (key=?)
+=== setup: drop legacy marker: 1 statements, est. rows visited 1
+        1 rows  x1  DELETE FROM keys WHERE key=?
+           plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+=== ensureLegacy cold (marker absent, no legacy rows): first call after marker loss: 4 statements, est. rows visited 10001
+     5000 rows  x1  INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'conversation',json_object('title','Earlier conversation','preview','','messageCount',
+           plan: SEARCH records USING INDEX records_owner_message_conversation_created (owner=? AND kind=? AND <expr>=?)
+           note: conversation index: upper bound = all owner messages
+     5000 rows  x1  UPDATE records SET data=json_set(data,'$.conversationId',?) WHERE owner=? AND kind='message' AND data ->> '$.conversationId' IS NULL
+           plan: SEARCH records USING INDEX records_owner_message_conversation_created (owner=? AND kind=? AND <expr>=?)
+           note: conversation index: upper bound = all owner messages
+        1 rows  x1  SELECT 1 FROM keys WHERE key=?
+           plan: SEARCH keys USING COVERING INDEX sqlite_autoindex_keys_1 (key=?)
+        0 rows  x1  INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)
+           plan: 
+=== defaultConversation (Telegram, jobs, inbox advisories, scheduling): 5 statements, est. rows visited 54
+       50 rows  x1  INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'conversation',?,?,? WHERE NOT EXISTS (SELECT 1 FROM records t WHERE t.owner=? AND t.k
+           plan: SCAN CONSTANT ROW | SCALAR SUBQUERY 1 | SEARCH t USING INDEX records_owner_kind (owner=? AND kind=?)
+           note: scan CONSTANT
+        2 rows  x2  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+           plan: SEARCH records USING INDEX sqlite_autoindex_records_1 (id=?)
+        1 rows  x1  SELECT 1 FROM keys WHERE key=?
+           plan: SEARCH keys USING COVERING INDEX sqlite_autoindex_keys_1 (key=?)
+        1 rows  x1  SELECT value FROM keys WHERE key=?
+           plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+=== list(owner) first page: 2 statements, est. rows visited 102
+      101 rows  x1  SELECT * FROM records WHERE owner=? AND kind='conversation' ORDER BY updated_at DESC,id DESC LIMIT 51
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+        1 rows  x1  SELECT 1 FROM keys WHERE key=?
+           plan: SEARCH keys USING COVERING INDEX sqlite_autoindex_keys_1 (key=?)
+=== search(owner,'hello work'): 14 statements, est. rows visited 5014
+     5001 rows  x1  SELECT m.* FROM records m WHERE m.owner=? AND m.kind='message' AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=m.data ->> '$.
+           plan: SEARCH m USING INDEX records_owner_kind (owner=? AND kind=?) | SEARCH c EXISTS USING INDEX sqlite_autoindex_records_1 (id=?) | USE TEMP B-TREE FOR ORDER BY
+       12 rows  x12  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+           plan: SEARCH records USING INDEX sqlite_autoindex_records_1 (id=?)
+        1 rows  x1  SELECT 1 FROM keys WHERE key=?
+           plan: SEARCH keys USING COVERING INDEX sqlite_autoindex_keys_1 (key=?)
+=== memoryLearningStatus (learning on): web status, end of every refresh: 7 statements, est. rows visited 13833
+    11457 rows  x1  SELECT count(*) AS count FROM records r WHERE r.owner=? AND ((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.data,'$.generatedPromp
+           plan: SEARCH r USING INDEX records_owner_kind (owner=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH ps USING INDEX sqlite_autoindex_records_1 (id=?) | CORRELATED SCALAR SUBQUERY 2 | SEARCH j USING INDEX records_owner_kind (owner=?
+           note: correlated subquery: inner cost repeats per outer row; correlated subquery: inner cost repeats per outer row
+      750 rows  x1  SELECT json_extract(data,'$.status') AS status,count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' GROUP BY status
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR GROUP BY
+      750 rows  x1  SELECT max(updated_at) AS last FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status') IN ('done','failed','skipped')
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+      750 rows  x1  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status')='failed' AND COALESCE(json_extract(data,'$.attempts')
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+      125 rows  x1  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory' AND json_extract(data,'$.origin')='auto'
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+        1 rows  x1  SELECT value FROM keys WHERE key=?
+           plan: SEARCH keys USING INDEX sqlite_autoindex_keys_1 (key=?)
+        0 rows  x1  SELECT id,data,created_at FROM records WHERE owner=? AND kind='memory-conflict' ORDER BY created_at DESC LIMIT 50
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+=== refreshAutoMemory limit 4 (learning on; anchors skip without SITE_ORIGIN, so selection/backfill/claim only): 160 statements, est. rows visited 17019
+    11457 rows  x1  SELECT count(*) AS count FROM records r WHERE r.owner=? AND ((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.data,'$.generatedPromp
+           plan: SEARCH r USING INDEX records_owner_kind (owner=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH ps USING INDEX sqlite_autoindex_records_1 (id=?) | CORRELATED SCALAR SUBQUERY 2 | SEARCH j USING INDEX records_owner_kind (owner=?
+           note: correlated subquery: inner cost repeats per outer row; correlated subquery: inner cost repeats per outer row
+     1500 rows  x2  SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='memory-learning-job' AND (json_extract(data,'$.status')='queued' OR (json_extract(data,'$.status
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR ORDER BY
+      750 rows  x1  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status') IN ('queued','running')
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+      750 rows  x1  SELECT COALESCE(sum(COALESCE(json_extract(data,'$.attempts'),0)),0) AS count FROM records WHERE owner=? AND kind='memory-learning-job'
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+      750 rows  x1  SELECT json_extract(data,'$.status') AS status,count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' GROUP BY status
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | USE TEMP B-TREE FOR GROUP BY
+      750 rows  x1  SELECT max(updated_at) AS last FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status') IN ('done','failed','skipped')
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+      750 rows  x1  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status')='failed' AND COALESCE(json_extract(data,'$.attempts')
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+      125 rows  x1  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory' AND json_extract(data,'$.origin')='auto'
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+=== forgetSources(owner,[s1]) incl. whole-owner messageCount recompute: 5 statements, est. rows visited 18772
+     8570 rows  x1  UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH m USING COVERING INDEX records_owner_message_conversation_created (owner=? AND kind=?)
+           note: correlated subquery: inner cost repeats per outer row; conversation index: upper bound = all owner messages
+     5000 rows  x1  SELECT * FROM records WHERE owner=? AND kind='message' AND ( json_type(data,'$.sourceIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceIds') ref WHERE ref.va
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: | LIST SUBQUERY 1 | SCAN json_each VIRTUAL TABLE INDEX 1: | CREATE BLOOM FILTER | CORREL
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER
+     5000 rows  x1  DELETE FROM records WHERE owner=? AND kind='message' AND ( json_type(data,'$.sourceIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceIds') ref WHERE ref.valu
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: | LIST SUBQUERY 1 | SCAN json_each VIRTUAL TABLE INDEX 1: | CREATE BLOOM FILTER | CORREL
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER
+      202 rows  x1  UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversati
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | LIST SUBQUERY 7 | SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: |
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; unparsed: CREATE BLOOM FILTER
+        0 rows  x1  INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'privacy-revision','{"revision":1}',?,?) ON CONFLICT(id) DO UPDATE SET data=json_set(records.da
+           plan: 
+=== forgetMemories(owner,[mem1]) incl. whole-owner messageCount recompute: 7 statements, est. rows visited 17322
+     8400 rows  x1  UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH m USING COVERING INDEX records_owner_message_conversation_created (owner=? AND kind=?)
+           note: correlated subquery: inner cost repeats per outer row; conversation index: upper bound = all owner messages
+     4285 rows  x1  SELECT * FROM records WHERE owner=? AND kind='message' AND (json_type(data,'$.memoryIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds') ref WHERE ref.val
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: | LIST SUBQUERY 1 | SCAN json_each VIRTUAL TABLE INDEX 1: | CREATE BLOOM FILTER
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER
+     4285 rows  x1  DELETE FROM records WHERE owner=? AND kind='message' AND (json_type(data,'$.memoryIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds') ref WHERE ref.value
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: | LIST SUBQUERY 1 | SCAN json_each VIRTUAL TABLE INDEX 1: | CREATE BLOOM FILTER
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER
+      202 rows  x1  UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversati
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | LIST SUBQUERY 3 | SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: |
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; unparsed: CREATE BLOOM FILTER
+      100 rows  x1  SELECT (SELECT json_group_array(value) FROM (SELECT DISTINCT item.value AS value FROM records f,json_each(f.data,'$.messageIds') item WHERE f.owner=? AND f.kind='forget-t
+           plan: SCAN CONSTANT ROW | SCALAR SUBQUERY 2 | CO-ROUTINE (subquery-1) | SEARCH f USING INDEX records_owner_kind (owner=? AND kind=?) | SCAN item VIRTUAL TABLE INDEX 3: | USE TEMP B-TREE FOR DISTINCT | SCAN (subquery-1) | SCALA
+           note: scan CONSTANT; scan item; unparsed: SCAN (subquery-1); scan item; unparsed: SCAN (subquery-3)
+       50 rows  x1  UPDATE records AS fence SET data=json_set(fence.data, '$.messageIds',json((SELECT json_group_array(value) FROM ( SELECT value FROM json_each(COALESCE(json_extract(fence.d
+           plan: SEARCH fence USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 3 | CO-ROUTINE (subquery-2) | MERGE (UNION) | LEFT | SCAN json_each VIRTUAL TABLE INDEX 1: | USE TEMP B-TREE FOR ORDER BY | RI
+           note: correlated subquery: inner cost repeats per outer row; unparsed: MERGE (UNION); unparsed: LEFT; scan json_each; unparsed: RIGHT; scan json_each; unparsed: SCAN (subquery-2); correlated subquery: inner cost repeats per outer row; unparsed: MERGE (UNION); unparsed: LEFT; scan json_each; unparsed: RIGHT; scan json_each; unparsed: SCAN (subquery-5)
+        0 rows  x1  INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'privacy-revision','{"revision":1}',?,?) ON CONFLICT(id) DO UPDATE SET data=json_set(records.da
+           plan: 
+=== remove(owner,c5): conversation delete: 15 statements, est. rows visited 21429
+     5659 rows  x1  DELETE FROM records WHERE owner=? AND kind IN ('memory','memory-conflict','memory-version') AND (json_extract(data,'$.learned.evidence[0].conversationId')=? OR json_extra
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 1 | SCAN e VIRTUAL TABLE INDEX 1:
+           note: correlated subquery: inner cost repeats per outer row; scan e
+     5659 rows  x1  DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run','outcome-outbox') AND json_extract(data,'$.conversationId')=?
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?)
+     5658 rows  x1  SELECT kind,data FROM records WHERE owner=? AND ( (kind='memory' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.behaviorEvidence'),'[]')) e WHERE json_
+           plan: SEARCH records USING INDEX records_owner_kind (owner=?) | CORRELATED SCALAR SUBQUERY 1 | SCAN e VIRTUAL TABLE INDEX 1: | CORRELATED SCALAR SUBQUERY 2 | SCAN e VIRTUAL TABLE INDEX 1:
+           note: correlated subquery: inner cost repeats per outer row; scan e; correlated subquery: inner cost repeats per outer row; scan e
+     4200 rows  x1  DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?
+           plan: SEARCH records USING INDEX records_owner_message_conversation_created (owner=? AND kind=? AND <expr>=?)
+           note: conversation index: upper bound = all owner messages
+      250 rows  x1  DELETE FROM records WHERE owner=? AND kind IN ('memory-conflict','memory-version') AND json_extract(data,'$.memoryId') IN (SELECT m.id FROM records m WHERE m.owner=? AND 
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | LIST SUBQUERY 2 | SEARCH m USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 1 | SCAN e VIRTUAL TABLE INDEX 1: | CREATE 
+           note: correlated subquery: inner cost repeats per outer row; scan e; unparsed: CREATE BLOOM FILTER
+        1 rows  x1  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+           plan: SEARCH records USING INDEX sqlite_autoindex_records_1 (id=?)
+        1 rows  x1  INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'forget-tombstone',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='c
+           plan: SEARCH records EXISTS USING INDEX sqlite_autoindex_records_1 (id=?)
+        1 rows  x1  DELETE FROM records WHERE owner=? AND kind='conversation' AND id=?
+           plan: SEARCH records USING INDEX sqlite_autoindex_records_1 (id=?)
+=== forgetPrivateRecord(memory mem3): closure read, fences, chat cleanup, workflow purge: 20 statements, est. rows visited 28534
+     8314 rows  x1  UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH m USING COVERING INDEX records_owner_message_conversation_created (owner=? AND kind=?)
+           note: correlated subquery: inner cost repeats per outer row; conversation index: upper bound = all owner messages
+     5619 rows  x1  SELECT id,kind,data FROM records WHERE owner=?
+           plan: SEARCH records USING INDEX records_owner_kind (owner=?)
+     5619 rows  x1  DELETE FROM records WHERE owner=? AND kind<>'forget-tombstone' AND EXISTS ( SELECT 1 FROM json_each(?) target WHERE json_extract(target.value,'$.targetKind')=records.kind
+           plan: SEARCH records USING INDEX records_owner_kind (owner=?) | CORRELATED SCALAR SUBQUERY 1 | SCAN target VIRTUAL TABLE INDEX 1:
+           note: correlated subquery: inner cost repeats per outer row; scan target
+     4157 rows  x1  SELECT * FROM records WHERE owner=? AND kind='message' AND (json_type(data,'$.memoryIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds') ref WHERE ref.val
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: | LIST SUBQUERY 1 | SCAN json_each VIRTUAL TABLE INDEX 1: | CREATE BLOOM FILTER
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER
+     4157 rows  x1  DELETE FROM records WHERE owner=? AND kind='message' AND (json_type(data,'$.memoryIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds') ref WHERE ref.value
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: | LIST SUBQUERY 1 | SCAN json_each VIRTUAL TABLE INDEX 1: | CREATE BLOOM FILTER
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER
+      200 rows  x1  UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversati
+           plan: SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | LIST SUBQUERY 3 | SEARCH records USING INDEX records_owner_kind (owner=? AND kind=?) | CORRELATED SCALAR SUBQUERY 2 | SCAN ref VIRTUAL TABLE INDEX 3: |
+           note: correlated subquery: inner cost repeats per outer row; scan ref; scan json_each; unparsed: CREATE BLOOM FILTER; unparsed: CREATE BLOOM FILTER
+      104 rows  x1  SELECT (SELECT json_group_array(value) FROM (SELECT DISTINCT item.value AS value FROM records f,json_each(f.data,'$.messageIds') item WHERE f.owner=? AND f.kind='forget-t
+           plan: SCAN CONSTANT ROW | SCALAR SUBQUERY 2 | CO-ROUTINE (subquery-1) | SEARCH f USING INDEX records_owner_kind (owner=? AND kind=?) | SCAN item VIRTUAL TABLE INDEX 3: | USE TEMP B-TREE FOR DISTINCT | SCAN (subquery-1) | SCALA
+           note: scan CONSTANT; scan item; unparsed: SCAN (subquery-1); scan item; unparsed: SCAN (subquery-3)
+       52 rows  x1  INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'forget-tombstone',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE owner=? AND kind=? AND id=?) 
+           plan: SEARCH records EXISTS USING INDEX sqlite_autoindex_records_1 (id=?) | SCALAR SUBQUERY 2 | SEARCH f USING INDEX records_owner_kind (owner=? AND kind=?)

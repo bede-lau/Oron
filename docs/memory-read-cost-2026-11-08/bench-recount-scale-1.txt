@@ -1,0 +1,43 @@
+===== index present
+Recount benchmark on real D1 (workerd), conversation index present, fixture scale 1: {"conversation":400,"forget-tombstone":50,"memory":500,"memory-learning-job":3000,"message":20000,"source":30,"source-document":1500,"workflow-ru
+         0 read      3 written        1 ms  setup: empty conversation cEmpty with stale count 7
+         5 read      0 written        1 ms  setup: PRAGMA index_list(records)  -> {"name":"records_inbox_expiry"}
+   8020402 read    401 written      445 ms  recount: current whole-owner (records.id)
+     20801 read    401 written        2 ms  recount: whole-owner, index-usable inner (records.id||'')
+    160426 read      8 written       10 ms  recount: bounded to 8 affected conversations, inner records.id
+       834 read      8 written        0 ms  recount: bounded to 8 affected, inner records.id||''
+   4030801 read    401 written      284 ms  recount: grouped derived table (index-independent)
+         1 read      0 written        0 ms  sanity: cEmpty after grouped  -> {"c":0}
+    101002 read    401 written        5 ms  recount: CTE MATERIALIZED single pass (index-independent)
+         1 read      0 written        0 ms  sanity: c1 after CTE  -> {"c":50}
+         1 read      0 written        0 ms  sanity: cEmpty after CTE  -> {"c":0}
+         1 read      0 written        0 ms  sanity: counts equal? current recount result check  -> {"c":50}
+     20801 read    401 written        2 ms  recount: whole-owner records.id||'' once more (after)
+         1 read      0 written        0 ms  sanity: c1 count after index-usable recount  -> {"c":50}
+        51 read      0 written        0 ms  reference: true count c1  -> {"c":50}
+===== index dropped
+Recount benchmark on real D1 (workerd), conversation index DROPPED, fixture scale 1: {"conversation":400,"forget-tombstone":50,"memory":500,"memory-learning-job":3000,"message":20000,"source":30,"source-document":1500,"workflow-ru
+         0 read      3 written        0 ms  setup: empty conversation cEmpty with stale count 7
+         4 read      0 written        1 ms  setup: PRAGMA index_list(records)  -> {"name":"records_inbox_expiry"}
+   8020803 read    401 written     4975 ms  recount: current whole-owner (records.id)
+   8020803 read    401 written     5288 ms  recount: whole-owner, index-usable inner (records.id||'')
+    160434 read      8 written      115 ms  recount: bounded to 8 affected conversations, inner records.id
+    160434 read      8 written      118 ms  recount: bounded to 8 affected, inner records.id||''
+  12051202 read    401 written     6986 ms  recount: grouped derived table (index-independent)
+         1 read      0 written        0 ms  sanity: cEmpty after grouped  -> {"c":0}
+    121003 read    401 written       21 ms  recount: CTE MATERIALIZED single pass (index-independent)
+         1 read      0 written        0 ms  sanity: c1 after CTE  -> {"c":50}
+         1 read      0 written        0 ms  sanity: cEmpty after CTE  -> {"c":0}
+         1 read      0 written        0 ms  sanity: counts equal? current recount result check  -> {"c":50}
+   8020803 read    401 written     5013 ms  recount: whole-owner records.id||'' once more (after)
+         1 read      0 written        0 ms  sanity: c1 count after index-usable recount  -> {"c":50}
+     20001 read      0 written       13 ms  reference: true count c1  -> {"c":50}
+
+(index dropped run, captured from the same script with NO_CONV_INDEX=1)
+   8020803 read    401 written     4975 ms  recount: current whole-owner (records.id)
+   8020803 read    401 written     5288 ms  recount: whole-owner, index-usable inner (records.id||'')
+    160434 read      8 written      115 ms  recount: bounded to 8 affected conversations, inner records.id
+    160434 read      8 written      118 ms  recount: bounded to 8 affected, inner records.id||''
+  12051202 read    401 written     6986 ms  recount: grouped derived table (index-independent)
+    121003 read    401 written       21 ms  recount: CTE MATERIALIZED single pass (index-independent)   c1 -> 50, cEmpty -> 0
+     20001 read      0 written       13 ms  reference: true count c1 (no index: full owner message range)

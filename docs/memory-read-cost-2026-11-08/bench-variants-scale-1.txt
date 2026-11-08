@@ -1,0 +1,14 @@
+Variant benchmark on real D1 (workerd), fixture scale 1: {"conversation":400,"forget-tombstone":50,"memory":500,"memory-learning-job":3000,"message":20000,"source":30,"source-document":1500,"workflow-run":100}
+  30037080 read      0 written    12435 ms  pending count: current (correlated NOT EXISTS)  -> {"count":8500}
+     44582 read      0 written       31 ms  pending count: per-kind NOT IN lists  -> {"count":8500}
+     40506 read      0 written       36 ms  pending count: kind IN bound + per-kind NOT IN lists  -> {"count":8500}
+  30045580 read      0 written    13001 ms  backfill select: current (NOT EXISTS, ORDER BY created_at DESC LIMIT 4)  -> {"id":"sd0","kind":"source-document"}
+     53082 read      0 written       32 ms  backfill select: per-kind NOT IN lists  -> {"id":"sd0","kind":"source-document"}
+   8000401 read    400 written      470 ms  recount: current whole-owner (records.id)
+     20800 read    400 written        2 ms  recount: whole-owner, index-usable inner (records.id||'')
+    160425 read      8 written        9 ms  recount: bounded to 8 affected conversations, inner records.id
+       833 read      8 written        0 ms  recount: bounded to 8 affected, inner records.id||''
+         1 read      0 written        0 ms  sanity: counts equal? current recount result check  -> {"c":50}
+     20800 read    400 written        1 ms  recount: whole-owner records.id||'' once more (after)
+         1 read      0 written        0 ms  sanity: c1 count after index-usable recount  -> {"c":50}
+        51 read      0 written        0 ms  reference: true count c1  -> {"c":50}
