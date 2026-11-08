@@ -670,6 +670,14 @@ test('the first completion is withheld when its saved pair is forgotten right af
   assert.equal(await turnReceipt('owner', (await readTurn('owner', 'agent-run:owner:completion-forget'))!), null);
 });
 
+test('a forget with no matching chat messages still advances the privacy epoch', async t => {
+  const { sqlite } = fixture(t);
+  const result = await conversationStore(db()).forgetMemories('owner', ['unrelated-memory']);
+  assert.equal(result.deletedMessages, 0);
+  const row = sqlite.prepare("SELECT data FROM records WHERE owner='owner' AND kind='privacy-revision'").get() as { data: string } | undefined;
+  assert.equal(JSON.parse(row?.data ?? '{}').revision, 1);
+});
+
 test('every new turn snapshots the privacy revision: a no-revision turn commits, a queued one is cancelled by a later forget', { timeout: 10_000 }, async t => {
   const { insert, turn } = fixture(t);
   shortWaits(t);

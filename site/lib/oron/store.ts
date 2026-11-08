@@ -51,13 +51,14 @@ function base64(b:Uint8Array){let out='';for(const x of b)out+=String.fromCharCo
 async function aesKey(){const k=runtime().TOKEN_ENCRYPTION_KEY;if(!k)throw new Error('Private storage is not configured.');return crypto.subtle.importKey('raw',bytes(k),{name:'AES-GCM'},false,['encrypt','decrypt']);}
 export async function seal(value:string,owner:string){const iv=crypto.getRandomValues(new Uint8Array(12));const encoded=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(owner)},await aesKey(),new TextEncoder().encode(value));return base64(iv)+'.'+base64(new Uint8Array(encoded));}
 export async function unseal(value:string|undefined,owner:string){if(!value)return '';const [a,b]=value.split('.');return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(a),additionalData:new TextEncoder().encode(owner)},await aesKey(),bytes(b)));}
-export async function capture(owner:string,sourceId:string,content:string){
+export async function capture(owner:string,sourceId:string,content:string,revision?:number){
  const bucket=runtime().BUCKET;if(!bucket)return null;
- const key=`captures/${owner}/${sourceId}/${Date.now()}.txt`;await bucket.put(key,content,{httpMetadata:{contentType:'text/plain'}});return key;
+ const version=Number.isSafeInteger(revision)&&Number(revision)>=0?`r${Number(revision)}/`:'';
+ const key=`captures/${owner}/${sourceId}/${version}${Date.now()}-${crypto.randomUUID()}.txt`;await bucket.put(key,content,{httpMetadata:{contentType:'text/plain'}});return key;
 }
 
-export async function deleteCaptures(owner:string,sourceId:string){
+export async function deleteCaptures(owner:string,sourceId:string,throughRevision?:number){
  const bucket=runtime().BUCKET;if(!bucket)return;
  let cursor:string|undefined;
- do{const page=await bucket.list({prefix:`captures/${owner}/${sourceId}/`,cursor,limit:1000});if(page.objects.length)await bucket.delete(page.objects.map(x=>x.key));cursor=page.truncated?page.cursor:undefined;}while(cursor);
+ do{const page=await bucket.list({prefix:`captures/${owner}/${sourceId}/`,cursor,limit:1000});const deletable=page.objects.map(x=>x.key).filter(key=>{if(throughRevision===undefined)return true;const match=key.match(/\/r(\d+)\//);return !match||Number(match[1])<=throughRevision;});if(deletable.length)await bucket.delete(deletable);cursor=page.truncated?page.cursor:undefined;}while(cursor);
 }

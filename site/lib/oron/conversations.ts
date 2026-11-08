@@ -75,6 +75,9 @@ function searchContent(message: Message): string {
  * or forget, so offline browser copies written before it can be detected. */
 export const PRIVACY_REVISION_KIND = "privacy-revision";
 export const privacyRevisionId = (owner: string) => `privacy-revision:${encodeURIComponent(owner)}`;
+type SourceRevocationFence={sourceId:string;revision:number;generation:string|null;status:'revoking'};
+const sourceFenceSql=()=>"EXISTS (SELECT 1 FROM records revoked_source WHERE revoked_source.owner=? AND revoked_source.kind='source' AND revoked_source.id=? AND COALESCE(json_extract(revoked_source.data,'$.revision'),0)=? AND COALESCE(json_extract(revoked_source.data,'$.status'),'')=? AND COALESCE(json_extract(revoked_source.data,'$.revokedConnectionId'),NULL) IS ?)";
+const sourceFenceBindings=(owner:string,fence:SourceRevocationFence)=>[owner,fence.sourceId,fence.revision,fence.status,fence.generation] as const;
 /** Whole-owner messageCount recount, run inside the same batch right after a message deletion so it counts exactly what that
  * transaction left (no preselected conversation list, so a message appended between the dependency read and the batch is
  * counted). The per-conversation totals come from ONE materialised pass over the owner's messages: the former correlated
@@ -83,13 +86,18 @@ export const privacyRevisionId = (owner: string) => `privacy-revision:${encodeUR
  * The group key is CAST to TEXT because the original comparison applied records.id's TEXT affinity to the JSON value (a numeric
  * conversationId 1 counted towards conversation '1'); grouping raw JSON values would keep 1 and '1' apart and undercount
  * (docs/memory-read-cost-2026-11-08/recount-equivalence-d1.txt). Conversations with no remaining messages get 0. */
-export function messageCountRecount(database:D1Database,owner:string){
+export function messageCountRecount(database:D1Database,owner:string,sourceFence?:SourceRevocationFence,conversationIds:string[]=[]){
   return database.prepare(`WITH g AS MATERIALIZED (SELECT CAST(m.data ->> '$.conversationId' AS TEXT) AS cid,COUNT(*) AS n FROM records m WHERE m.owner=? AND m.kind='message' GROUP BY cid)
-    UPDATE records SET data=json_set(data,'$.messageCount',COALESCE((SELECT n FROM g WHERE g.cid=records.id),0)) WHERE owner=? AND kind='conversation'`).bind(owner,owner);
+    UPDATE records SET data=json_set(data,'$.messageCount',COALESCE((SELECT n FROM g WHERE g.cid=records.id),0)) WHERE owner=? AND kind='conversation'${sourceFence?` AND id IN (SELECT value FROM json_each(?)) AND ${sourceFenceSql()}`:''}`).bind(owner,owner,...(sourceFence?[JSON.stringify(conversationIds),...sourceFenceBindings(owner,sourceFence)]:[]));
 }
 export function conversationStore(database: D1Database) {
-  const bumpPrivacyRevision = (owner: string) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'${PRIVACY_REVISION_KIND}','{"revision":1}',?,?)
-    ON CONFLICT(id) DO UPDATE SET data=json_set(records.data,'$.revision',COALESCE(json_extract(records.data,'$.revision'),0)+1),updated_at=excluded.updated_at WHERE records.owner=excluded.owner`).bind(privacyRevisionId(owner), owner, Date.now(), Date.now());
+  const bumpPrivacyRevision = (owner: string,sourceFence?:SourceRevocationFence) => {
+    const now=Date.now();
+    if(sourceFence)return database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'${PRIVACY_REVISION_KIND}','{"revision":1}',?,? WHERE ${sourceFenceSql()}
+      ON CONFLICT(id) DO UPDATE SET data=json_set(records.data,'$.revision',COALESCE(json_extract(records.data,'$.revision'),0)+1),updated_at=excluded.updated_at WHERE records.owner=excluded.owner`).bind(privacyRevisionId(owner),owner,now,now,...sourceFenceBindings(owner,sourceFence));
+    return database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'${PRIVACY_REVISION_KIND}','{"revision":1}',?,?)
+      ON CONFLICT(id) DO UPDATE SET data=json_set(records.data,'$.revision',COALESCE(json_extract(records.data,'$.revision'),0)+1),updated_at=excluded.updated_at WHERE records.owner=excluded.owner`).bind(privacyRevisionId(owner),owner,now,now);
+  };
   async function get(owner: string, id: string) {
     const row = await database.prepare("SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?").bind(owner, id).first<Row>();
     return row ? decode<Conversation>(row) : null;
@@ -374,37 +382,55 @@ export function conversationStore(database: D1Database) {
     return { matches };
   }
   function attachmentCleanupJobs(rows:Row[]){
-    return rows.flatMap(row=>{const message=decode<Message>(row);if(!message.attachments?.length)return [];return [{id:crypto.randomUUID(),conversationId:message.conversationId,attachments:message.attachments}];});
+    return rows.flatMap(row=>{const message=decode<Message>(row);if(!message.attachments?.length)return [];return [{id:crypto.randomUUID(),conversationId:message.conversationId,attachments:message.attachments,messageId:row.id,messageData:row.data}];});
   }
-  function cleanupStatements(owner:string,jobs:ReturnType<typeof attachmentCleanupJobs>){return jobs.map(job=>database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'attachment-cleanup',?,?,?)").bind(job.id,owner,JSON.stringify({conversationId:job.conversationId,ids:job.attachments.map(a=>a.id)}),Date.now(),Date.now()));}
+  function cleanupStatements(owner:string,jobs:ReturnType<typeof attachmentCleanupJobs>,sourceFence?:SourceRevocationFence){
+    return jobs.map(job=>{
+      const data=JSON.stringify({conversationId:job.conversationId,ids:job.attachments.map(a=>a.id)}),now=Date.now();
+      if(!sourceFence)return database.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'attachment-cleanup',?,?,?)").bind(job.id,owner,data,now,now);
+      return database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'attachment-cleanup',?,?,? WHERE ${sourceFenceSql()} AND EXISTS (SELECT 1 FROM records message WHERE message.owner=? AND message.kind='message' AND message.id=? AND message.data=?)`).bind(job.id,owner,data,now,now,...sourceFenceBindings(owner,sourceFence),owner,job.messageId,job.messageData);
+    });
+  }
   async function flushAttachmentJobs(owner:string,jobs:ReturnType<typeof attachmentCleanupJobs>){
     if(!jobs.length)return;
     try{const {deleteChatAttachments}=await import('./attachments');for(const job of jobs){try{await deleteChatAttachments(owner,job.attachments,job.conversationId);await database.prepare("DELETE FROM records WHERE owner=? AND kind='attachment-cleanup' AND id=?").bind(owner,job.id).run();}catch{/* Persisted tombstone is retried on authenticated state reads. */}}}catch{/* Storage runtime unavailable: keep cleanup tombstones. */}
   }
-  async function forgetSources(owner: string, sourceIds: string[]) {
+  async function forgetSources(owner: string, sourceIds: string[],sourceFence?:SourceRevocationFence,retry=0,priorConversationIds:string[]=[]):Promise<{deletedMessages:number}> {
     if (!sourceIds.length) return { deletedMessages: 0 };
+    const parentFence=sourceFence?` AND ${sourceFenceSql()}`:'';
+    const fenceBindings=sourceFence?[...sourceFenceBindings(owner,sourceFence)]:[];
     const dependent = `owner=? AND kind='message' AND (
       json_type(data,'$.sourceIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceIds') ref WHERE ref.value IN (SELECT value FROM json_each(?)))
       OR EXISTS (SELECT 1 FROM json_each(data,'$.contextSourceIds') ref WHERE ref.value IN (SELECT value FROM json_each(?)))
-      OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceRevisions') ref WHERE json_extract(ref.value,'$.id') IN (SELECT value FROM json_each(?))))`;
+      OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceRevisions') ref WHERE json_extract(ref.value,'$.id') IN (SELECT value FROM json_each(?))))${parentFence}`;
     const ids = JSON.stringify(sourceIds);
-    const erasedRows=(await database.prepare(`SELECT * FROM records WHERE ${dependent}`).bind(owner,ids,ids,ids).all<Row>()).results||[];
+    const dependentBindings=[owner,ids,ids,ids,...fenceBindings];
+    const erasedRows=(await database.prepare(`SELECT * FROM records WHERE ${dependent}${sourceFence?' ORDER BY created_at,id LIMIT 30':''}`).bind(...dependentBindings).all<Row>()).results||[];
+    const affectedConversationIds=[...new Set([...priorConversationIds,...erasedRows.map(row=>(JSON.parse(row.data) as Message).conversationId).filter((id):id is string=>typeof id==='string')])];
     const cleanupJobs=attachmentCleanupJobs(erasedRows);
+    const previewStatements=sourceFence?erasedRows.flatMap(row=>{const message=JSON.parse(row.data) as Message;if(typeof message.conversationId!=='string')return [];return [database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id=? AND ${sourceFenceSql()} AND EXISTS (SELECT 1 FROM records message WHERE message.owner=? AND message.kind='message' AND message.id=? AND message.data=?)`).bind(Date.now(),owner,message.conversationId,...sourceFenceBindings(owner,sourceFence),owner,row.id,row.data)];}):[database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependent})`).bind(Date.now(),owner,...dependentBindings)];
+    const deleteStatements=sourceFence?erasedRows.map(row=>database.prepare(`DELETE FROM records WHERE owner=? AND kind='message' AND id=? AND data=? AND ${sourceFenceSql()}`).bind(owner,row.id,row.data,...sourceFenceBindings(owner,sourceFence))):[database.prepare(`DELETE FROM records WHERE ${dependent}`).bind(...dependentBindings)];
+    const deleteIndex=previewStatements.length+cleanupJobs.length;
     const results = await database.batch([
-      database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=?
-        WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependent})`).bind(Date.now(),owner,owner,ids,ids,ids),
-      database.prepare(`DELETE FROM records WHERE ${dependent}`).bind(owner,ids,ids,ids),
-      messageCountRecount(database,owner),...cleanupStatements(owner,cleanupJobs),
-      bumpPrivacyRevision(owner),
+      ...previewStatements,
+      ...cleanupStatements(owner,cleanupJobs,sourceFence),
+      ...deleteStatements,
+      ...(sourceFence?[]:[messageCountRecount(database,owner)]),
+      bumpPrivacyRevision(owner,sourceFence),
     ]);
-    await flushAttachmentJobs(owner,cleanupJobs);
-    return {deletedMessages:results[1].meta.changes};
+    const deletedMessages=results.slice(deleteIndex,deleteIndex+deleteStatements.length).reduce((total,result)=>total+Number(result?.meta?.changes||0),0);
+    if(deletedMessages)await flushAttachmentJobs(owner,cleanupJobs);
+    if(sourceFence){const pending=await database.prepare(`SELECT 1 FROM records WHERE ${dependent} LIMIT 1`).bind(...dependentBindings).first();if(pending){if(retry>=2)throw new Error('Source chat cleanup is still in progress.');const resumed=await forgetSources(owner,sourceIds,sourceFence,retry+1,affectedConversationIds);return {deletedMessages:deletedMessages+resumed.deletedMessages};}await database.batch([messageCountRecount(database,owner,sourceFence,affectedConversationIds)]);}
+    return {deletedMessages};
   }
-  async function forgetDerived(owner:string,ids:string[],field:'memoryIds'|'wikiIds',operationId?:string) {
+  async function forgetDerived(owner:string,ids:string[],field:'memoryIds'|'wikiIds',operationId?:string,sourceFence?:SourceRevocationFence,retry=0,priorConversationIds:string[]=[]):Promise<{deletedMessages:number;messageIds:string[];conversationIds:string[]}> {
     if(!ids.length)return {deletedMessages:0,messageIds:[] as string[],conversationIds:[] as string[]};
     const refs=JSON.stringify(ids);
-    const dependency=`owner=? AND kind='message' AND (json_type(data,'$.${field}') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.${field}') ref WHERE ref.value IN (SELECT value FROM json_each(?))))`;
-    const erasedRows=(await database.prepare(`SELECT * FROM records WHERE ${dependency}`).bind(owner,refs).all<Row>()).results||[];
+    const parentFence=sourceFence?` AND ${sourceFenceSql()}`:'';
+    const fenceBindings=sourceFence?[...sourceFenceBindings(owner,sourceFence)]:[];
+    const dependency=`owner=? AND kind='message' AND (json_type(data,'$.${field}') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.${field}') ref WHERE ref.value IN (SELECT value FROM json_each(?))))${parentFence}`;
+    const erasedRows=(await database.prepare(`SELECT * FROM records WHERE ${dependency}${sourceFence?' ORDER BY created_at,id LIMIT 30':''}`).bind(owner,refs,...fenceBindings).all<Row>()).results||[];
+    const affectedConversationIds=[...new Set([...priorConversationIds,...erasedRows.map(row=>(JSON.parse(row.data) as Message).conversationId).filter((id):id is string=>typeof id==='string')])];
     const cleanupJobs=attachmentCleanupJobs(erasedRows);
     const erasedMessageIds=[...new Set(erasedRows.map(row=>row.id))].sort();
     const erasedConversationIds=[...new Set(erasedRows.map(row=>(JSON.parse(row.data) as Message).conversationId).filter((id):id is string=>typeof id==='string'))].sort();
@@ -418,14 +444,18 @@ export function conversationStore(database: D1Database) {
         UNION SELECT value FROM json_each(?) ORDER BY value
       )))) WHERE fence.owner=? AND fence.kind='forget-tombstone' AND json_extract(fence.data,'$.operationId')=?`)
       .bind(JSON.stringify(erasedMessageIds),JSON.stringify(erasedConversationIds),owner,operationId):null;
+    const previewStatements=sourceFence?erasedRows.flatMap(row=>{const message=JSON.parse(row.data) as Message;if(typeof message.conversationId!=='string')return [];return [database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id=? AND ${sourceFenceSql()} AND EXISTS (SELECT 1 FROM records message WHERE message.owner=? AND message.kind='message' AND message.id=? AND message.data=?)`).bind(Date.now(),owner,message.conversationId,...sourceFenceBindings(owner,sourceFence),owner,row.id,row.data)];}):[database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependency})`).bind(Date.now(),owner,owner,refs,...fenceBindings)];
+    const deleteStatements=sourceFence?erasedRows.map(row=>database.prepare(`DELETE FROM records WHERE owner=? AND kind='message' AND id=? AND data=? AND ${sourceFenceSql()}`).bind(owner,row.id,row.data,...sourceFenceBindings(owner,sourceFence))):[database.prepare(`DELETE FROM records WHERE ${dependency}`).bind(owner,refs,...fenceBindings)];
+    const deleteIndex=previewStatements.length+cleanupJobs.length;
     const result=await database.batch([
-      database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependency})`).bind(Date.now(),owner,owner,refs),
-      database.prepare(`DELETE FROM records WHERE ${dependency}`).bind(owner,refs),
-      messageCountRecount(database,owner),
+      ...previewStatements,
+      ...cleanupStatements(owner,cleanupJobs,sourceFence),
+      ...deleteStatements,
+      ...(sourceFence?[]:[messageCountRecount(database,owner)]),
       ...(receiptUpdate?[receiptUpdate]:[]),
-      ...cleanupStatements(owner,cleanupJobs),
-      bumpPrivacyRevision(owner),
+      bumpPrivacyRevision(owner,sourceFence),
     ]);
+    const deletedMessages=result.slice(deleteIndex,deleteIndex+deleteStatements.length).reduce((total,row)=>total+Number(row?.meta?.changes||0),0);
     let messageIds=erasedMessageIds,conversationIds=erasedConversationIds;
     if(operationId){
       const receipt=await database.prepare(`SELECT
@@ -434,9 +464,11 @@ export function conversationStore(database: D1Database) {
       messageIds=receipt?.messageIds?JSON.parse(receipt.messageIds) as string[]:[];
       conversationIds=receipt?.conversationIds?JSON.parse(receipt.conversationIds) as string[]:[];
     }
-    await flushAttachmentJobs(owner,cleanupJobs);return {deletedMessages:result[1].meta.changes,messageIds,conversationIds};
+    if(deletedMessages)await flushAttachmentJobs(owner,cleanupJobs);
+    if(sourceFence){const pending=await database.prepare(`SELECT 1 FROM records WHERE ${dependency} LIMIT 1`).bind(owner,refs,...fenceBindings).first();if(pending){if(retry>=2)throw new Error('Source chat cleanup is still in progress.');const resumed=await forgetDerived(owner,ids,field,operationId,sourceFence,retry+1,affectedConversationIds);return {deletedMessages:deletedMessages+resumed.deletedMessages,messageIds:[...new Set([...messageIds,...resumed.messageIds])],conversationIds:[...new Set([...conversationIds,...resumed.conversationIds])]};}await database.batch([messageCountRecount(database,owner,sourceFence,affectedConversationIds)]);}
+    return {deletedMessages,messageIds,conversationIds};
   }
-  const forgetMemories=(owner:string,ids:string[],operationId?:string)=>forgetDerived(owner,ids,'memoryIds',operationId);
-  const forgetWiki=(owner:string,ids:string[],operationId?:string)=>forgetDerived(owner,ids,'wikiIds',operationId);
+  const forgetMemories=(owner:string,ids:string[],operationId?:string,sourceFence?:SourceRevocationFence)=>forgetDerived(owner,ids,'memoryIds',operationId,sourceFence);
+  const forgetWiki=(owner:string,ids:string[],operationId?:string,sourceFence?:SourceRevocationFence)=>forgetDerived(owner,ids,'wikiIds',operationId,sourceFence);
   return { get, ensureLegacy, create, defaultConversation, list, messages, append, remove, search, fencedMessageIds, forgetSources, forgetMemories, forgetWiki, attachment };
 }

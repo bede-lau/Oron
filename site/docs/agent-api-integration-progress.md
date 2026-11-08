@@ -195,3 +195,45 @@ Checkpoint: applied `tests/proactive-email.test.ts` from the v188 working tree a
 Checkpoint: applied the final requested patch, `tests/service-whatsapp-advisory.test.ts`, from the v188 working tree. It matches byte-for-byte; per-file `git apply --check` and `git diff --check` pass. The mock now exports `GOAL_RUN_SOURCE_PATHS` alongside `tickJobs`, matching `service.ts` imports. No tests run. Next: verify only the three requested paths plus this task's appended progress note are dirty, ensure v189's four-file committed delta is unchanged, and link ignored dependencies if manifest hashes match. No push.
 
 Final readiness checkpoint: v189 `ccae97f` and its four committed files remain intact. Integrated exactly three v188 source/test diffs (`lib/oron/proactive-email.ts`, `tests/proactive-email.test.ts`, `tests/service-whatsapp-advisory.test.ts`), each per-file checked before applying, byte-compared against v188, and whitespace-checked. This checkout also has this task's appended progress entries in `docs/agent-api-integration-progress.md`. Package manifests/lockfiles match `/private/tmp/oron-openai-agents-work` exactly; ignored `node_modules` symlink now points there. Full `git diff --check` passes. No tests/typecheck/build run here; ready for independent tests. v188 and Site staging remain untouched; no push/deploy.
+
+Checkpoint: goal is to reconcile dirty v191 WhatsApp/D1 work onto v194 without touching original checkouts, preserving v194 changes; no push. Applied `lib/oron/inbox-advisory.ts` (disjoint from v194) byte-identically from the snapshotted dirty checkout; per-file apply check, byte comparison, and whitespace check pass. No tests run. Next: apply `lib/oron/integrations.ts`.
+
+Checkpoint: `lib/oron/integrations.ts` applied as a v194-disjoint patch and matches dirty v191 byte-for-byte; patch applicability and whitespace checks pass. No tests run. Next: apply `lib/oron/source-documents.ts`.
+
+Checkpoint: `lib/oron/source-documents.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `lib/oron/sources.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `lib/oron/telegram.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `lib/oron/whatsapp-meeting-booking-provider.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `lib/oron/whatsapp-meeting-booking.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `tests/conversation-turns.test.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `tests/inbox-advisory-telegram.test.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `tests/inbox-api.test.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `tests/integrations.test.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `tests/source-documents.test.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `tests/source-lifecycle.test.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `tests/source-sync.test.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: `tests/telegram-webhook.test.ts` applied as a disjoint v194 patch and matches dirty v191 byte-for-byte; per-file applicability and whitespace checks pass. No tests run. Next: continue the approved disjoint-path reconciliation.
+
+Checkpoint: added untracked `lib/oron/source-sync.ts` from the dirty v191 checkout; byte comparison and whitespace check pass, and no v194 file was overwritten. No tests run. Next: add `tests/whatsapp-followup-claims.test.ts`.
+
+Checkpoint: added untracked `tests/whatsapp-followup-claims.test.ts` from dirty v191; byte comparison and whitespace check pass. All 17 v194-disjoint paths are now integrated; no tests run. Next: inspect and surgically merge app API route.
+
+Checkpoint: surgically merged dirty-v191 API route behavior into v194 while retaining v194 verified scheduler request, D1 diagnostic route/checkpoints, inbox diagnostic wrapper, and Telegram handler. Added overload 503/Retry-After, automatic source sync flag, connection ID cleanup/invalidation fences, and new connection IDs; per-file whitespace check passes. No tests run. Next: merge service.ts while preserving scheduler credentials.
+
+Checkpoint: merged the dirty-v191 automatic-source-sync option into v194 `service.ts` while preserving v194 verified scheduler credential validation/propagation and WhatsApp advisory drain. Per-file whitespace check passes. No tests run. Next: merge store.ts connection/source capture changes while retaining v194 D1 diagnostics.
+
+Checkpoint: merged revision-scoped R2 capture names and selective capture deletion into v194 `store.ts`, retaining v194 D1 diagnostic db instrumentation. Per-file whitespace check passes. No tests run. Next: merge scheduler resilience tests from dirty v191 into v194, preserving the v194 diagnostic and fixture tests.
+
+Checkpoint: merged dirty-v191 overload HTTP expectations into v194 `tests/scheduler-tick-resilience.test.ts`, retaining v194 local fixture import and D1 diagnostic coverage. Changed `signedTick` to expose response headers and assert 503/Retry-After on database-overload paths; per-file whitespace check passes. No tests run. Next: compare both trees and inspect that no v194 additions were lost; do not edit `conversations.ts`.

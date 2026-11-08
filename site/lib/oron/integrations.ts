@@ -6,6 +6,7 @@ import { HttpError } from "./auth";
 import { checkBotConnection } from "./telegram";
 import { invalidateProviderSources } from "./sources";
 import { sourceFailureKind } from "./source-selection";
+import { sourceConnectionGeneration } from "./source-sync";
 
 export type { GoogleLiveStatus } from "./google-connection";
 export { googleConnectionView } from "./google-connection";
@@ -27,7 +28,7 @@ function sameGoogleConnection(left: Data, right: Data): boolean {
 
 async function invalidateCheckedGoogleSources(owner: string, checked: Data, providers: string[], reason: string) {
   if (sameGoogleConnection(checked, await settings(owner))) {
-    await invalidateProviderSources(owner, providers, reason);
+    await invalidateProviderSources(owner, providers, reason, Object.fromEntries(providers.map(provider => [provider, sourceConnectionGeneration(checked,provider)])));
   }
 }
 
@@ -62,7 +63,7 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
     jobs.push(check("github", async () => {
       await new GitHubClient({ token: await unseal(config.githubToken, owner) }).checkConnection();
       return "GitHub token works. Repository access is checked when each source syncs.";
-    }, "Could not verify the GitHub token.", async error => {if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["github"],safeFailure(error,"GitHub access was revoked."));}));
+    }, "Could not verify the GitHub token.", async error => {if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["github"],safeFailure(error,"GitHub access was revoked."),{github:sourceConnectionGeneration(config,'github')});}));
   } else {
     jobs.push(Promise.resolve({
       provider: "github",
@@ -77,7 +78,7 @@ export async function checkIntegrations(owner: string): Promise<{ checkedAt: str
     jobs.push(check("notion", async () => {
       await new NotionClient(await unseal(config.notionToken, owner)).checkConnection();
       return "Notion integration token works. Share each page with the integration to read it.";
-    }, "Could not verify the Notion integration.", async error => {if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["notion"],safeFailure(error,"Notion access was revoked."));}));
+    }, "Could not verify the Notion integration.", async error => {if(sourceFailureKind(error)==="revoked")await invalidateProviderSources(owner,["notion"],safeFailure(error,"Notion access was revoked."),{notion:sourceConnectionGeneration(config,'notion')});}));
   } else {
     jobs.push(Promise.resolve({ provider: "notion", status: "not_connected", detail: sources.some((source) => source.provider === "notion") ? "Reconnect Notion to verify access before importing page evidence." : "Add an integration token to connect Notion pages." }));
   }

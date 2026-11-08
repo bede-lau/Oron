@@ -4,6 +4,7 @@ import type { EventIdentity } from './action-types.ts';
 import { zonedTimeToUtc } from './schedule-time.ts';
 import { db, get, put, seal, unseal, settings } from './store.ts';
 
+export type MeetingSourceReference = { id: string; eventHash: string; kind: 'whatsapp'; accountGeneration: string } | { id: string; eventHash: string; kind: 'owner_supplied' };
 export type RetainedWhatsAppMessage = {
   id: string;
   advisoryId?: string | null;
@@ -11,17 +12,17 @@ export type RetainedWhatsAppMessage = {
   evidenceSourceId?: string;
   evidenceSourceRevision?: number;
   senderName: string | null;
-  receivedAt: number;
-  provenance: { provider: 'whatsapp'; accountId: string; accountGeneration: string; chatId: string; messageId: string; eventHash: string };
+  receivedAt: number | null;
+  provenance: { provider: 'whatsapp'; accountId: string; accountGeneration: string; chatId: string; messageId: string; eventHash: string } | { provider: 'owner_supplied'; eventHash: string; promptMessageId: number };
   text: string | null;
   links: string[];
   redacted: boolean;
 };
-export type MeetingBookingRequest = { ownerId: string; conversationId: string; ownerRequest: string; executionId: string; sourceQuery?: string; expectedSource?: { id: string; eventHash: string; accountGeneration: string } };
+export type MeetingBookingRequest = { ownerId: string; conversationId: string; ownerRequest: string; executionId: string; sourceQuery?: string; expectedSource?: MeetingSourceReference };
 export type MeetingBookingResult =
   | { status: 'created_verified'; title: string; start: string; end: string; timeZone: string }
   | { status: 'already_exists'; title: string; start: string; end: string; timeZone: string }
-  | { status: 'needs_clarification'; message: string; followUp?: 'event_details' | 'new_time'; source?: { id: string; eventHash: string; accountGeneration: string } }
+  | { status: 'needs_clarification'; message: string; followUp?: 'owner_message' | 'event_details' | 'new_time'; source?: MeetingSourceReference }
   | { status: 'denied' | 'failed' | 'unknown'; message: string };
 type ExtractedMeeting = { title: string; start: string; end: string; timeZone: string; meetingUrl: string; titleEvidence: string; dateEvidence: string; startEvidence: string; endEvidence: string };
 type MeetingActions = Pick<ReturnType<typeof import('./actions-store.ts').actionsStore>, 'create' | 'inspect' | 'confirmAndExecute' | 'cancel'>;
@@ -33,7 +34,7 @@ export type MeetingBookingDependencies = {
   getCalendars(owner: string): Promise<string[]>;
   findCalendarDuplicate(owner: string, calendars: string[], event: { title: string; start: string; end: string; timeZone: string; location: string }): Promise<{ status: 'none' | 'match' | 'ambiguous' | 'unavailable'; connectionGuard?: { field: 'googleRefreshToken' | 'googleAccessToken'; value: string }; event?: { title: string; start: string; end: string; timeZone: string } }>;
   checkAvailability(owner: string, calendars: string[], start: number, end: number, timeZone: string): Promise<{ complete: boolean; busy: boolean; connectionGuard?: { field: 'googleRefreshToken' | 'googleAccessToken'; value: string } }>;
-  validateSource(owner: string, query: string, expected: { id: string; eventHash: string; accountGeneration: string }): Promise<boolean>;
+  validateSource(owner: string, query: string, expected: MeetingSourceReference): Promise<boolean>;
   identity(owner: string, input: { title: string; start: string; end: string; calendarId: string; calendars: string[]; timeZone: string }): Promise<EventIdentity>;
   actions: MeetingActions;
 };
@@ -43,13 +44,15 @@ export type WhatsAppMeetingFollowup = {
   sourceQuery: string;
   executionId: string;
   conversationId: string;
-  source: { id: string; eventHash: string; accountGeneration: string };
+  source: MeetingSourceReference;
   claimUpdateId: number;
   chatId: string;
   userId: string;
 };
 const FOLLOWUP_KIND = 'whatsapp-meeting-followup';
 const FOLLOWUP_TTL = 24 * 60 * 60 * 1000;
+const OWNER_SOURCE_FOLLOWUP_KIND = 'whatsapp-owner-source-followup';
+const OWNER_SOURCE_FOLLOWUP_TTL = 10 * 60 * 1000;
 
 async function meetingFollowupId(owner: string, chatId: string, promptMessageId: number) {
   const value = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([owner,chatId,promptMessageId])));
@@ -59,11 +62,12 @@ async function meetingFollowupId(owner: string, chatId: string, promptMessageId:
 /** Persist the exact owner request and source identity against the Telegram clarification message. */
 export async function saveWhatsAppMeetingFollowup(owner: string, input: {
   promptMessageId: number; chatId: string; userId: string; ownerRequest: string; sourceQuery: string; executionId: string;
-  conversationId: string; source: { id: string; eventHash: string; accountGeneration: string };
+  conversationId: string; source: MeetingSourceReference;
 }) {
   if (!Number.isSafeInteger(input.promptMessageId) || input.promptMessageId < 1 || input.ownerRequest.length > 2000 || input.sourceQuery.length > 2000) throw new Error('Invalid meeting follow-up context.');
-  const prefs = await settings(owner), account = (await (await import('./inbox')).ownerInbox().config(owner)).accounts.whatsapp;
-  if (input.chatId !== prefs.telegramChatId || input.userId !== prefs.telegramUserId || account?.generation !== input.source.accountGeneration) throw new Error('The linked source context changed.');
+  const prefs = await settings(owner), account = input.source.kind === 'whatsapp' ? (await (await import('./inbox')).ownerInbox().config(owner)).accounts.whatsapp : null;
+  if (input.chatId !== prefs.telegramChatId || input.userId !== prefs.telegramUserId || input.source.kind === 'whatsapp' && account?.generation !== input.source.accountGeneration) throw new Error('The linked source context changed.');
+  await expireWhatsAppMeetingFollowups(owner);
   const id = await meetingFollowupId(owner,input.chatId,input.promptMessageId);
   const now = Date.now();
   await put(owner,FOLLOWUP_KIND,{chatId:input.chatId,userId:input.userId,promptMessageId:input.promptMessageId,expiresAt:now+FOLLOWUP_TTL,status:'pending',claimUpdateId:null,updatedAt:now,encryptedContext:await seal(JSON.stringify(input),owner)},id);
@@ -79,7 +83,9 @@ export async function claimWhatsAppMeetingFollowup(owner: string, update: unknow
   const chatId = String(chat.id), userId = String(from.id), promptId = Number(reply.message_id), prefs = await settings(owner);
   if (chatId !== prefs.telegramChatId || userId !== prefs.telegramUserId) return null;
   const id = await meetingFollowupId(owner,chatId,promptId), row = await get(owner,FOLLOWUP_KIND,id);
-  if (!row || row.chatId !== chatId || row.userId !== userId || row.promptMessageId !== promptId || row.expiresAt <= Date.now() || !['pending','processing'].includes(row.status)) return null;
+  if (!row) return null;
+  if (row.expiresAt <= Date.now()) { await db().prepare("UPDATE records SET data=json_set(data,'$.status','expired','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND CAST(json_extract(data,'$.expiresAt') AS INTEGER)<=?").bind(Date.now(),Date.now(),owner,FOLLOWUP_KIND,id,Date.now()).run(); return null; }
+  if (row.chatId !== chatId || row.userId !== userId || row.promptMessageId !== promptId || !['pending','processing'].includes(row.status) || typeof row.encryptedContext !== 'string') return null;
   const updateId = Number(value.update_id), now = Date.now();
   const claimed = await db().prepare("UPDATE records SET data=json_set(data,'$.status','processing','$.claimUpdateId',?,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.promptMessageId')=? AND json_extract(data,'$.expiresAt')>? AND (json_extract(data,'$.status')='pending' OR (json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=? AND json_extract(data,'$.updatedAt')<?))")
     .bind(updateId,now,now,owner,FOLLOWUP_KIND,id,promptId,now,updateId,now-60_000).run();
@@ -92,8 +98,66 @@ export async function claimWhatsAppMeetingFollowup(owner: string, update: unknow
 }
 
 export async function completeWhatsAppMeetingFollowup(owner: string, pending: WhatsAppMeetingFollowup) {
-  await db().prepare("UPDATE records SET data=json_set(data,'$.status','done','$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=?")
+  await db().prepare("UPDATE records SET data=json_set(data,'$.status','done','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=?")
     .bind(Date.now(),Date.now(),owner,FOLLOWUP_KIND,pending.id,pending.claimUpdateId).run();
+}
+
+export type WhatsAppOwnerSourceFollowup = { id: string; purpose: 'meeting' | 'hiking'; ownerRequest: string; executionId: string; conversationId: string; sourceQuery: string; senderName: string | null; claimUpdateId: number; promptMessageId: number; chatId: string; userId: string; text: string };
+async function ownerSourceFollowupId(owner: string, chatId: string, promptMessageId: number) {
+  const value = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([owner,chatId,promptMessageId])));
+  return `wa-owner-source-${Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2,'0')).join('')}`;
+}
+/** Bound follow-up retention; only ciphertext and already-expired metadata are cleared. */
+export async function expireWhatsAppMeetingFollowups(owner: string, limit = 50) {
+  const now = Date.now(), key = `wa-followup-cleanup:${owner}`;
+  const updated = await db().prepare("UPDATE keys SET value='claimed',updated_at=? WHERE key=? AND updated_at<?").bind(now,key,now-6*60*60*1000).run();
+  if (!updated.meta.changes && !(await db().prepare('INSERT OR IGNORE INTO keys(key,value,updated_at) VALUES(?,?,?)').bind(key,'claimed',now).run()).meta.changes) return;
+  for (const kind of [FOLLOWUP_KIND, OWNER_SOURCE_FOLLOWUP_KIND]) {
+    const rows = await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.encryptedContext') IS NOT NULL AND (json_extract(data,'$.status')='done' OR CAST(json_extract(data,'$.expiresAt') AS INTEGER)<=?) ORDER BY updated_at ASC LIMIT ?").bind(owner,kind,now,Math.max(1,Math.min(50,limit))).all<{id:string;data:string}>();
+    for (const row of rows.results ?? []) {
+      let data: Record<string, unknown>; try { data = JSON.parse(row.data) as Record<string, unknown>; } catch { continue; }
+      const completed = data.status === 'done', expired = Number(data.expiresAt) <= now;
+      if (!completed && !expired || data.encryptedContext == null) continue;
+      const status = completed ? 'done' : 'expired';
+      await db().prepare("UPDATE records SET data=json_set(data,'$.status',?,'$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')=? AND (json_extract(data,'$.status')='done' OR CAST(json_extract(data,'$.expiresAt') AS INTEGER)<=?)")
+        .bind(status,now,now,owner,kind,row.id,data.status,now).run();
+    }
+  }
+}
+/** Bind a request for pasted source text to one exact private Telegram prompt. */
+export async function saveWhatsAppOwnerSourceFollowup(owner: string, input: { promptMessageId: number; chatId: string; userId: string; purpose?: 'meeting' | 'hiking'; ownerRequest: string; executionId: string; conversationId: string; sourceQuery: string; senderName?: string | null }) {
+  if (!Number.isSafeInteger(input.promptMessageId) || input.promptMessageId < 1 || input.ownerRequest.length > 2_000 || input.sourceQuery.length > 2_000 || input.executionId.length > 300 || input.conversationId.length > 200) throw new Error('Invalid owner-supplied source follow-up.');
+  const prefs = await settings(owner);
+  if (input.chatId !== prefs.telegramChatId || input.userId !== prefs.telegramUserId) throw new Error('The linked private Telegram owner changed.');
+  await expireWhatsAppMeetingFollowups(owner);
+  const id = await ownerSourceFollowupId(owner, input.chatId, input.promptMessageId), now = Date.now();
+  await put(owner, OWNER_SOURCE_FOLLOWUP_KIND, { chatId: input.chatId, userId: input.userId, promptMessageId: input.promptMessageId, purpose: input.purpose ?? 'meeting', expiresAt: now + OWNER_SOURCE_FOLLOWUP_TTL, status: 'pending', claimUpdateId: null, updatedAt: now, senderName: input.senderName ?? null, encryptedContext: await seal(JSON.stringify(input), owner) }, id);
+}
+/** Accept bounded text only as a direct reply by the linked owner to the exact prompt. */
+export async function claimWhatsAppOwnerSourceFollowup(owner: string, update: unknown): Promise<WhatsAppOwnerSourceFollowup | null> {
+  if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
+  const value = update as Record<string, unknown>, message = value.message as Record<string, unknown> | undefined;
+  if (!message || !Number.isSafeInteger(value.update_id) || typeof message.text !== 'string' || !message.text.trim() || message.text.length > 4_000 || typeof message.chat !== 'object' || !message.chat || typeof message.from !== 'object' || !message.from) return null;
+  const chat = message.chat as Record<string, unknown>, from = message.from as Record<string, unknown>, reply = message.reply_to_message as Record<string, unknown> | undefined;
+  if (chat.type !== 'private' || from.is_bot || !Number.isSafeInteger(chat.id) || !Number.isSafeInteger(from.id) || !reply || !Number.isSafeInteger(reply.message_id)) return null;
+  const chatId = String(chat.id), userId = String(from.id), promptId = Number(reply.message_id), prefs = await settings(owner);
+  if (chatId !== prefs.telegramChatId || userId !== prefs.telegramUserId) return null;
+  const id = await ownerSourceFollowupId(owner, chatId, promptId), row = await get(owner, OWNER_SOURCE_FOLLOWUP_KIND, id);
+  if (!row) return null;
+  if (row.expiresAt <= Date.now()) { await db().prepare("UPDATE records SET data=json_set(data,'$.status','expired','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND CAST(json_extract(data,'$.expiresAt') AS INTEGER)<=?").bind(Date.now(),Date.now(),owner,OWNER_SOURCE_FOLLOWUP_KIND,id,Date.now()).run(); return null; }
+  if (row.chatId !== chatId || row.userId !== userId || row.promptMessageId !== promptId || !['pending','processing'].includes(row.status) || typeof row.encryptedContext !== 'string') return null;
+  const updateId = Number(value.update_id), now = Date.now();
+  const claimed = await db().prepare("UPDATE records SET data=json_set(data,'$.status','processing','$.claimUpdateId',?,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.promptMessageId')=? AND json_extract(data,'$.expiresAt')>? AND (json_extract(data,'$.status')='pending' OR (json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=? AND json_extract(data,'$.updatedAt')<?))")
+    .bind(updateId,now,now,owner,OWNER_SOURCE_FOLLOWUP_KIND,id,promptId,now,updateId,now-60_000).run();
+  if (!claimed.meta.changes) return null;
+  let context: Record<string, unknown>;
+  try { context = JSON.parse(await unseal(row.encryptedContext, owner)) as Record<string, unknown>; } catch { return null; }
+  if (typeof context.ownerRequest !== 'string' || typeof context.executionId !== 'string' || typeof context.conversationId !== 'string' || typeof context.sourceQuery !== 'string') return null;
+  return { id, purpose: context.purpose === 'hiking' ? 'hiking' : 'meeting', ownerRequest: context.ownerRequest, executionId: context.executionId, conversationId: context.conversationId, sourceQuery: context.sourceQuery, senderName: typeof context.senderName === 'string' ? context.senderName : null, claimUpdateId: updateId, promptMessageId: promptId, chatId, userId, text: message.text.trim() };
+}
+export async function completeWhatsAppOwnerSourceFollowup(owner: string, pending: WhatsAppOwnerSourceFollowup) {
+  await db().prepare("UPDATE records SET data=json_set(data,'$.status','done','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=?")
+    .bind(Date.now(),Date.now(),owner,OWNER_SOURCE_FOLLOWUP_KIND,pending.id,pending.claimUpdateId).run();
 }
 
 function predicate(result: DecisionResult, name: string): number {
@@ -165,12 +229,12 @@ export async function runWhatsAppMeetingBooking(request: MeetingBookingRequest, 
   try {
     const sourceQuery = request.sourceQuery ?? request.ownerRequest;
     const candidates = await deps.findMessages(request.ownerId, sourceQuery);
-    if (!candidates.length) return { status: 'needs_clarification', message: 'I could not find a recent retained WhatsApp message with that meeting link. Please forward Matt’s message in Oron and try again.' };
-    const current = candidates.filter(message => message.text && !message.redacted && message.provenance.provider === 'whatsapp');
-    if (!current.length) return { status: 'needs_clarification', message: 'The matching WhatsApp message has expired or its text is unavailable. Please forward it again so I can verify the meeting details.' };
+    if (!candidates.length) return { status: 'needs_clarification', followUp: 'owner_message', message: 'I could not find a retained WhatsApp message. Reply to this message with the exact text you supplied. I will label it as owner-supplied, not verified against WhatsApp, and will not schedule without an explicit request and exact meeting details.' };
+    const current = candidates.filter(message => message.text && !message.redacted);
+    if (!current.length) return { status: 'needs_clarification', followUp: 'owner_message', message: 'The matching WhatsApp text is unavailable. Reply to this message with the exact text you supplied. I will label it as owner-supplied, not verified against WhatsApp.' };
     if (request.expectedSource) {
-      const same = current.filter(message => message.id === request.expectedSource!.id && message.provenance.eventHash === request.expectedSource!.eventHash && message.provenance.accountGeneration === request.expectedSource!.accountGeneration);
-      if (same.length !== 1) return { status: 'needs_clarification', message: 'That WhatsApp message changed or is no longer available. Please forward it again so I can verify the meeting details.' };
+      const same = current.filter(message => message.id === request.expectedSource!.id && message.provenance.eventHash === request.expectedSource!.eventHash && (request.expectedSource!.kind === 'whatsapp' ? message.provenance.provider === 'whatsapp' && message.provenance.accountGeneration === request.expectedSource!.accountGeneration : message.provenance.provider === 'owner_supplied'));
+      if (same.length !== 1) return { status: 'needs_clarification', followUp: 'owner_message', message: 'That supplied source changed or is no longer available. Reply to this message with the exact text again.' };
       current.splice(0, current.length, same[0]);
     }
     if (current.length > 1) return { status: 'needs_clarification', message: 'I found more than one retained WhatsApp meeting message. Which contact or meeting do you mean?' };
@@ -199,7 +263,9 @@ export async function runWhatsAppMeetingBooking(request: MeetingBookingRequest, 
     const expectedStart = date && timeRange ? zonedTimeToUtc(date,timeRange[0],timeZone) : NaN;
     const expectedEnd = date && timeRange ? zonedTimeToUtc(date,timeRange[1],timeZone) : NaN;
     const titleMatches = !!event && evidenceText.toLocaleLowerCase('en-GB').replace(/\s+/g,' ').includes(event.title.trim().toLocaleLowerCase('en-GB').replace(/\s+/g,' '));
-    const sourceIdentity = { id: source.id, eventHash: source.provenance.eventHash, accountGeneration: source.provenance.accountGeneration };
+    const sourceIdentity: MeetingSourceReference = source.provenance.provider === 'whatsapp'
+      ? { id: source.id, eventHash: source.provenance.eventHash, kind: 'whatsapp', accountGeneration: source.provenance.accountGeneration }
+      : { id: source.id, eventHash: source.provenance.eventHash, kind: 'owner_supplied' };
     if (!event || !event.title.trim() || event.title.length > 200 || !titleMatches || event.timeZone !== timeZone || !validDateTime(event.start) || !validDateTime(event.end) || !Number.isFinite(expectedStart) || !Number.isFinite(expectedEnd) || Date.parse(event.start) !== expectedStart || Date.parse(event.end) !== expectedEnd || expectedEnd <= expectedStart || !safeLinks.includes(safeMeetingUrl(event.meetingUrl, safeLinks) ?? '')) {
       return { status: 'needs_clarification', followUp: 'event_details', source: sourceIdentity, message: 'I found the meeting link, but the message does not provide an unambiguous title, date, start time and end time. Reply to this message with the exact date and time range.' };
     }
@@ -215,7 +281,10 @@ export async function runWhatsAppMeetingBooking(request: MeetingBookingRequest, 
     if (!availability.complete || !availability.connectionGuard) return { status: 'failed', message: 'I could not check all of your selected calendars, so I did not add the meeting. Please try again after reconnecting Calendar.' };
     if (duplicate.connectionGuard.field !== availability.connectionGuard.field || duplicate.connectionGuard.value !== availability.connectionGuard.value) return { status: 'failed', message: 'Your Google Calendar connection changed during the check. Please retry after reconnecting; no meeting was added.' };
     if (availability.busy) return { status: 'needs_clarification', followUp: 'new_time', source: sourceIdentity, message: 'You have a calendar commitment during that time. Reply to this message with another exact time range.' };
-    const payload = { kind: 'calendar' as const, calendarId: 'primary', title: event.title.trim(), start: event.start, end: event.end, timeZone: event.timeZone, description: `Meeting link: ${safeLinks.includes(event.meetingUrl) ? event.meetingUrl : ''}\nSource: retained WhatsApp message from ${source.senderName || 'a contact'} (${new Date(source.receivedAt).toISOString()}).`, location: event.meetingUrl };
+    const sourceDescription = source.provenance.provider === 'whatsapp'
+      ? `Retained WhatsApp message from ${source.senderName || 'a contact'} (${new Date(source.receivedAt!).toISOString()}).`
+      : `Owner-supplied message text; not verified against WhatsApp (submitted via Telegram prompt ${source.provenance.promptMessageId}).`;
+    const payload = { kind: 'calendar' as const, calendarId: 'primary', title: event.title.trim(), start: event.start, end: event.end, timeZone: event.timeZone, description: `Meeting link: ${safeLinks.includes(event.meetingUrl) ? event.meetingUrl : ''}\nSource: ${sourceDescription}`, location: event.meetingUrl };
     if (!await deps.validateSource(request.ownerId, sourceQuery, sourceIdentity)) return { status: 'needs_clarification', message: 'That WhatsApp message is no longer current. Please forward it again before I schedule the meeting.' };
     const sourceRevision = source.evidenceSourceRevision;
     if (!source.evidenceSourceId || typeof sourceRevision !== 'number' || !Number.isSafeInteger(sourceRevision)) return { status: 'failed', message: 'I could not bind this meeting to the retained WhatsApp source, so I did not create a Calendar action.' };

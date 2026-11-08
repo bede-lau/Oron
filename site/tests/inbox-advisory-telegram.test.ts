@@ -32,13 +32,21 @@ const prepare = (sql: string, values: SQLInputValue[] = []): Statement => ({
   bind: (...bound) => prepare(sql, bound),
   first: async <T>() => (sqlite.prepare(sql).get(...values) ?? null) as T | null,
   all: async <T>() => ({ results: sqlite.prepare(sql).all(...values) as T[] }),
-  run: async () => ({ success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
+  run: async () => {
+    if (failNextOwnerSourceMetadataInsert && sql.includes("VALUES(?,?,'source',?,?,?)") && values.some(value => typeof value === 'string' && value.includes('"provider":"owner-supplied"'))) {
+      failNextOwnerSourceMetadataInsert = false;
+      throw new Error('injected owner source metadata write failure');
+    }
+    return { success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } };
+  },
 });
 env.DB = { prepare, batch: async (statements: Statement[]) => Promise.all(statements.map(statement => statement.run())) } as unknown as D1Database;
 env.TELEGRAM_BOT_TOKEN = '123456:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM';
-const { admitWhatsAppAdvisory, drainWhatsAppAdvisories, handleWhatsAppAdvisoryTelegramUpdate, processWhatsAppAdvisory, requestWhatsAppAdvisoryLookup } = await import('../lib/oron/inbox-advisory.ts');
+const { admitWhatsAppAdvisory, createOwnerSuppliedHikingAdvisory, drainWhatsAppAdvisories, findRetainedWhatsAppMessages, handleWhatsAppAdvisoryTelegramUpdate, processWhatsAppAdvisory, requestWhatsAppAdvisoryLookup, saveOwnerSuppliedWhatsAppMessage } = await import('../lib/oron/inbox-advisory.ts');
+const { runWhatsAppMeetingBooking } = await import('../lib/oron/whatsapp-meeting-booking.ts');
 const OWNER = 'owner', CHAT = 'chat-1', USER = 'user-1', GENERATION = 'wa-gen-1';
 let sent: Array<{ method: string; payload: Record<string, unknown> }> = [];
+let failNextOwnerSourceMetadataInsert = false;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input, init) => {
   const method = String(input).split('/').pop()!;
@@ -51,6 +59,7 @@ globalThis.fetch = (async (input, init) => {
 beforeEach(() => {
   sqlite.exec('DELETE FROM records; DELETE FROM keys;');
   sent = [];
+  failNextOwnerSourceMetadataInsert = false;
   delete (globalThis as Record<string, unknown>).__oronTestOwnerActions;
   delete (globalThis as Record<string, unknown>).__oronDecision;
   delete (globalThis as Record<string, unknown>).__oronAgent;
@@ -67,6 +76,170 @@ test('named WhatsApp invitation lookup states when no retained source exists and
   assert.match(result.message || '', /will not invent/i);
   assert.doesNotMatch(result.message || '', /Notion/i);
   assert.equal(sent.length, 0, 'no unrelated source lookup or external message is performed');
+});
+
+test('owner-supplied evidence repairs a partial metadata write and rejects conflicting metadata', async () => {
+  env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+  const input = { text: 'Yan Jin’s family is going for a hike on Monday 9 November 2026. Would you like to come?', senderName: 'Yan Jin', promptMessageId: 44, updateId: 45 };
+  failNextOwnerSourceMetadataInsert = true;
+  await assert.rejects(() => saveOwnerSuppliedWhatsAppMessage(OWNER, input), /injected owner source metadata write failure/);
+  const ownerRow = sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message'").get(OWNER) as { data: string };
+  assert.ok(ownerRow, 'the encrypted owner reply is durable despite the injected metadata failure');
+  const repaired = await saveOwnerSuppliedWhatsAppMessage(OWNER, input);
+  const evidence = sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").get(OWNER, repaired.evidenceSourceId) as { data: string };
+  assert.equal(JSON.parse(evidence.data).provider, 'owner-supplied');
+  const found = await findRetainedWhatsAppMessages(OWNER, 'hiking with Yan Jin');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].provenance.provider, 'owner_supplied');
+  assert.equal(found[0].receivedAt, null);
+  assert.deepEqual(Object.keys(found[0].provenance).sort(), ['eventHash', 'promptMessageId', 'provider']);
+
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.provider','different-provider') WHERE owner=? AND kind='source' AND id=?").run(OWNER, repaired.evidenceSourceId);
+  await assert.rejects(() => saveOwnerSuppliedWhatsAppMessage(OWNER, input), /could not be safely retained/);
+  const stillConflicting = sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").get(OWNER, repaired.evidenceSourceId) as { data: string };
+  assert.equal(JSON.parse(stillConflicting.data).provider, 'different-provider', 'repair never overwrites a conflicting source row');
+});
+
+test('owner-supplied evidence cleanup is bounded and retains any action-referenced source', async () => {
+  env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+  const now = Date.now();
+  sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({ telegramChatId: CHAT, telegramUserId: USER, actionConnectionRevision: '1' }), `settings:${OWNER}`);
+  sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('expired-source-action-context', OWNER, 'conversation', JSON.stringify({ title: 'Expired source test' }), now, now);
+  for (let index = 0; index < 25; index++) {
+    const sourceId = `expired-owner-source-${index}`, ownerId = `expired-owner-text-${index}`;
+    const data = { provider: 'owner-supplied', origin: 'private-owner-supplied', internalOnly: true, title: 'Owner-supplied WhatsApp text (unverified)', content: '', url: '', status: 'ready', accessStatus: 'available', revision: 1, expiresAt: now - 1, eventHash: `hash-${index}` };
+    sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run(sourceId, OWNER, 'source', JSON.stringify(data), now - 1000 + index, now - 1000 + index);
+    sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run(ownerId, OWNER, 'owner-supplied-whatsapp-message', JSON.stringify({ sourceRecordId: sourceId, eventHash: `hash-${index}`, status: 'ready', expiry: now - 1 }), now - 1000 + index, now - 1000 + index);
+  }
+  sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('action-referencing-expired-source', OWNER, 'action', JSON.stringify({ status: 'succeeded', sourceRevisions: [{ id: 'expired-owner-source-0', revision: 1 }] }), now, now);
+  sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('active-action-referencing-expired-source', OWNER, 'action', JSON.stringify({ status: 'draft', sourceRevisions: [{ id: 'expired-owner-source-1', revision: 1 }] }), now, now);
+  for (let index = 0; index < 105; index++) sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run(`unrelated-action-${index}`, OWNER, 'action', JSON.stringify({ status: 'succeeded', sourceIds: [] }), now, now);
+  const result = await saveOwnerSuppliedWhatsAppMessage(OWNER, { text: 'Synthetic hiking invitation on 9 November 2026', promptMessageId: 90, updateId: 91 });
+  assert.ok(result.id);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id LIKE 'expired-owner-text-%'").get(OWNER)?.count, 5, 'one bounded pass removes the 20 oldest of 25 expired owner text rows');
+  assert.ok(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='source' AND id='expired-owner-source-0'").get(OWNER), 'terminal action source metadata is retained for audit');
+  const terminalSource = JSON.parse((sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id='expired-owner-source-0'").get(OWNER) as { data: string }).data);
+  assert.equal(terminalSource.expiresAt, undefined, 'minimal audit metadata does not invalidate the terminal action source revision');
+  assert.equal(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id='expired-owner-text-0'").get(OWNER), undefined, 'raw text is removed after its action is terminal');
+  assert.equal(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id='expired-owner-text-1'").get(OWNER), undefined, 'expired ciphertext is removed even while a pending action depends on the stable source metadata');
+  assert.ok(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='action' AND id='action-referencing-expired-source'").get(OWNER), 'cleanup does not delete actions');
+  assert.equal(JSON.parse((sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='action' AND id='active-action-referencing-expired-source'").get(OWNER) as { data: string }).data).status, 'cancelled', 'expired unattempted actions are terminalized before their evidence expires');
+  const activeSourceBeforeDrain = JSON.parse((sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id='expired-owner-source-1'").get(OWNER) as { data: string }).data);
+  const unprocessedBeforeDrain = JSON.parse((sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id='expired-owner-source-24'").get(OWNER) as { data: string }).data);
+  await drainWhatsAppAdvisories(OWNER);
+  const terminalSourceAfterDrain = JSON.parse((sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id='expired-owner-source-0'").get(OWNER) as { data: string }).data);
+  const activeSourceAfterDrain = JSON.parse((sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id='expired-owner-source-1'").get(OWNER) as { data: string }).data);
+  const unprocessedAfterDrain = JSON.parse((sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id='expired-owner-source-24'").get(OWNER) as { data: string }).data);
+  assert.equal(terminalSourceAfterDrain.revision, terminalSource.revision, 'drain does not bump legacy expired metadata retained by a terminal action');
+  assert.equal(terminalSourceAfterDrain.eventHash, terminalSource.eventHash);
+  assert.equal(activeSourceAfterDrain.revision, activeSourceBeforeDrain.revision, 'drain keeps a pending action source revision valid after its TTL');
+  assert.equal(activeSourceAfterDrain.eventHash, activeSourceBeforeDrain.eventHash);
+  assert.equal(activeSourceAfterDrain.expiresAt, undefined, 'expired legacy source no longer triggers generic source revocation');
+  assert.equal(unprocessedAfterDrain.revision, unprocessedBeforeDrain.revision, 'a second drain during the six-hour cleanup lease leaves rows beyond the 20-row batch unchanged');
+  assert.equal(unprocessedAfterDrain.status, 'ready');
+  assert.equal(unprocessedAfterDrain.expiresAt, unprocessedBeforeDrain.expiresAt);
+  assert.ok(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id='expired-owner-text-24'").get(OWNER), 'unprocessed owner text remains for the next owner-specific cleanup pass');
+  const { actions } = await installRealActionsStore();
+  await assert.rejects(() => (actions.create as (owner: string, payload: unknown, context: unknown) => Promise<unknown>)(OWNER, {
+    kind: 'calendar', calendarId: 'primary', title: 'Oron TEST expired-source action', start: '2026-11-09T12:30:00+00:00', end: '2026-11-09T12:45:00+00:00', timeZone: 'Europe/London', description: 'Synthetic expired-source guard test.',
+  }, { conversationId: 'expired-source-action-context', sourceRevisions: [{ id: 'expired-owner-source-24', revision: 1 }], memoryRevisions: [], wikiRevisions: [] }), /Source context changed/);
+  assert.equal(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id='expired-owner-text-1'").get(OWNER), undefined, 'pending action does not retain expired ciphertext indefinitely');
+  sqlite.prepare('DELETE FROM keys WHERE key=?').run(`wa-owner-source-cleanup:${OWNER}`);
+  await saveOwnerSuppliedWhatsAppMessage(OWNER, { text: 'Another synthetic hiking invitation on 10 November 2026', promptMessageId: 92, updateId: 93 });
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id LIKE 'expired-owner-text-%'").get(OWNER)?.count, 0, 'bounded cleanup progresses through expired rows regardless of action history size');
+  assert.ok(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='source' AND id='expired-owner-source-1'").get(OWNER), 'the active action source metadata remains retained after later sweeps');
+});
+
+test('active owner-supplied actions retain live evidence but cannot be approved after evidence expiry', async () => {
+  env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+  sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({ telegramChatId: CHAT, telegramUserId: USER, actionConnectionRevision: '1' }), `settings:${OWNER}`);
+  const evidence = await saveOwnerSuppliedWhatsAppMessage(OWNER, { text: 'Matt: Project review meeting on 9 November 2026, 12:30 pm to 12:45 pm. Join https://zoom.us/j/123456789', promptMessageId: 901, updateId: 902 });
+  const source = sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").get(OWNER, evidence.evidenceSourceId) as { data: string };
+  assert.ok(Number(JSON.parse(source.data).expiresAt) > Date.now(), 'owner source metadata carries the same live TTL as its encrypted text');
+  sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('meeting-test', OWNER, 'conversation', JSON.stringify({ title: 'Synthetic meeting test' }), Date.now(), Date.now());
+  const { actions } = await installRealActionsStore();
+  const draft = await (actions.create as (owner: string, payload: unknown, context: unknown) => Promise<{ id: string; revision: number }>)(OWNER, {
+    kind: 'calendar', calendarId: 'primary', title: 'Oron TEST Project review meeting', start: '2026-11-09T12:30:00+00:00', end: '2026-11-09T12:45:00+00:00', timeZone: 'Europe/London', description: 'Owner supplied, unverified test evidence.',
+  }, { conversationId: 'meeting-test', sourceRevisions: [{ id: evidence.evidenceSourceId, revision: evidence.evidenceSourceRevision }], memoryRevisions: [], wikiRevisions: [] });
+
+  await saveOwnerSuppliedWhatsAppMessage(OWNER, { text: 'Synthetic second invitation on 10 November 2026', promptMessageId: 903, updateId: 904 });
+  assert.ok(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id=?").get(OWNER, evidence.id), 'unexpired active evidence remains available');
+  assert.equal((await (actions.get as (owner: string, id: string) => Promise<{ status: string }>)(OWNER, draft.id)).status, 'draft', 'live evidence keeps its pending action valid');
+
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiry',0) WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id=?").run(OWNER, evidence.id);
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',0) WHERE owner=? AND kind='source' AND id=?").run(OWNER, evidence.evidenceSourceId);
+  sqlite.prepare('DELETE FROM keys WHERE key=?').run(`wa-owner-source-cleanup:${OWNER}`);
+  await saveOwnerSuppliedWhatsAppMessage(OWNER, { text: 'Synthetic third invitation on 11 November 2026', promptMessageId: 905, updateId: 906 });
+  assert.equal(sqlite.prepare("SELECT 1 FROM records WHERE owner=? AND kind='owner-supplied-whatsapp-message' AND id=?").get(OWNER, evidence.id), undefined, 'expired encrypted source text is removed');
+  const action = await (actions.get as (owner: string, id: string) => Promise<{ status: string }>)(OWNER, draft.id);
+  assert.equal(action.status, 'cancelled', 'cleanup prevents a stale draft from later being approved or executed');
+  await assert.rejects(() => (actions.approve as (owner: string, id: string, revision: number) => Promise<unknown>)(OWNER, draft.id, draft.revision), /already been attempted|cancelled|expired|action changed/i);
+});
+
+test('owner-supplied meeting uses SQLite source/action guards, duplicate and availability checks, and a labelled verified receipt', async () => {
+  env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+  sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({ telegramChatId: CHAT, telegramUserId: USER, actionConnectionRevision: '1', googleRefreshToken: 'owner-google-token', googleAccessToken: 'synthetic-access-token', timeZone: 'Europe/London' }), `settings:${OWNER}`);
+  sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('meeting-source-test', OWNER, 'conversation', JSON.stringify({ title: 'Synthetic meeting test' }), Date.now(), Date.now());
+  const sourceText = 'Matt: Project review meeting on 9 November 2026, 12:30 pm to 12:45 pm. Join https://zoom.us/j/123456789';
+  const retained = await saveOwnerSuppliedWhatsAppMessage(OWNER, { text: sourceText, senderName: 'Matt', promptMessageId: 921, updateId: 922 });
+  const sourceQuery = 'Matt Project review meeting';
+  const sourceRequest = 'Please add Matt’s Project review meeting to my calendar.';
+  const event = { title: 'Project review meeting', start: '2026-11-09T12:30:00+00:00', end: '2026-11-09T12:45:00+00:00', timeZone: 'Europe/London', meetingUrl: 'https://zoom.us/j/123456789', titleEvidence: 'Project review meeting', dateEvidence: '9 November 2026', startEvidence: '12:30 pm', endEvidence: '12:45 pm' };
+  const answers = [
+    { type: 'predicate', name: 'owner_explicitly_authorized_calendar_write', probability: 0.99 },
+    { type: 'predicate', name: 'source_has_a_specific_meeting', probability: 0.99 },
+  ];
+  const counters = { decisions: 0, agents: 0, duplicates: 0, availability: 0 };
+  const makeDeps = (actions: Record<string, unknown>, overrides: Record<string, unknown> = {}) => ({
+    findMessages: (owner: string, query: string) => findRetainedWhatsAppMessages(owner, query),
+    decisions: { createDecision: async () => { counters.decisions++; return { model: 'test', answers }; } },
+    agents: { createAndRunSession: async () => { counters.agents++; return { session: { id: 'meeting-session' }, completion: { type: 'agent.session.turn.completed', text: JSON.stringify(event) } }; }, listItems: async () => ({ data: [] }) },
+    getTimeZone: async () => 'Europe/London', getCalendars: async () => ['primary'],
+    findCalendarDuplicate: async () => { counters.duplicates++; return { status: 'none', connectionGuard: { field: 'googleRefreshToken', value: 'owner-google-token' } }; },
+    checkAvailability: async () => { counters.availability++; return { complete: true, busy: false, connectionGuard: { field: 'googleRefreshToken', value: 'owner-google-token' } }; },
+    validateSource: async (owner: string, query: string, expected: { id: string; eventHash: string }) => (await findRetainedWhatsAppMessages(owner, query)).some(item => item.id === expected.id && item.provenance.eventHash === expected.eventHash && item.provenance.provider === 'owner_supplied'),
+    identity: async () => ({ key: 'owner-supplied-meeting-test-identity', source: 'title-interval', calendars: ['primary'] }),
+    actions, ...overrides,
+  });
+  const request = { ownerId: OWNER, conversationId: 'meeting-source-test', ownerRequest: sourceRequest, sourceQuery, executionId: 'meeting-owner-source-success' };
+  const { actions, writes } = await installRealActionsStore();
+  const result = await runWhatsAppMeetingBooking(request, makeDeps(actions) as never);
+  assert.equal(result.status, 'created_verified');
+  assert.equal(writes(), 1);
+  const created = sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='action'").get(OWNER) as { data: string };
+  const action = JSON.parse(created.data);
+  assert.equal(action.status, 'succeeded');
+  assert.equal(action.receipt.verified, true);
+  assert.match(action.payload.description, /owner-supplied message text; not verified against WhatsApp/i);
+  assert.deepEqual(action.sourceRevisions, [{ id: retained.evidenceSourceId, revision: retained.evidenceSourceRevision }]);
+
+  const duplicateDeps = makeDeps(actions, { findCalendarDuplicate: async () => { counters.duplicates++; return { status: 'match', event: { title: event.title, start: event.start, end: event.end, timeZone: event.timeZone } }; } });
+  const duplicate = await runWhatsAppMeetingBooking({ ...request, executionId: 'meeting-owner-source-duplicate' }, duplicateDeps as never);
+  assert.equal(duplicate.status, 'already_exists');
+  assert.equal(counters.availability, 1, 'a confirmed duplicate skips availability and action creation');
+  assert.equal(writes(), 1);
+
+  const busyDeps = makeDeps(actions, { checkAvailability: async () => { counters.availability++; return { complete: true, busy: true, connectionGuard: { field: 'googleRefreshToken', value: 'owner-google-token' } }; } });
+  const busy = await runWhatsAppMeetingBooking({ ...request, executionId: 'meeting-owner-source-busy' }, busyDeps as never);
+  assert.equal(busy.status, 'needs_clarification');
+  assert.equal(writes(), 1, 'busy owner calendars never create an action');
+
+  const unauthorizedDeps = makeDeps(actions, { decisions: { createDecision: async () => ({ model: 'test', answers: [{ name: 'owner_explicitly_authorized_calendar_write', type: 'predicate', probability: 0.1 }, { name: 'source_has_a_specific_meeting', type: 'predicate', probability: 0.99 }] }) } });
+  const unauthorized = await runWhatsAppMeetingBooking({ ...request, ownerRequest: 'Find Matt’s meeting link only.', executionId: 'meeting-owner-source-no-consent' }, unauthorizedDeps as never);
+  assert.equal(unauthorized.status, 'denied');
+  assert.equal(writes(), 1, 'finding the link alone never creates a calendar action');
+
+  const invalidation = await installRealActionsStore(async store => {
+    const inspect = store.inspect as (...args: unknown[]) => Promise<unknown>;
+    store.inspect = async (...args: unknown[]) => {
+      const inspected = await inspect(...args);
+      sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',COALESCE(json_extract(data,'$.revision'),0)+1) WHERE owner=? AND kind='source' AND id=?").run(OWNER, retained.evidenceSourceId);
+      return inspected;
+    };
+  });
+  const invalidated = await runWhatsAppMeetingBooking({ ...request, executionId: 'meeting-owner-source-invalidated' }, makeDeps(invalidation.actions) as never);
+  assert.equal(invalidated.status, 'failed');
+  assert.equal(invalidation.writes(), 0, 'a source revision change between inspection and execution blocks the provider');
 });
 
 test('a retained hiking invitation checks the whole source-backed local day', async () => {
@@ -232,6 +405,81 @@ async function readyForTimeReply() {
   assert.equal(record().timePromptMessageId, 300);
   return row;
 }
+
+async function readyForOwnerSuppliedHike(): Promise<Record<string, unknown> & { id: string }> {
+  env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+  await createOwnerSuppliedHikingAdvisory(OWNER, {
+    text: 'Yan Jin’s family is going for a hike on Monday 9 November 2026. Would you like to come?',
+    senderName: 'Yan Jin', promptMessageId: 400, updateId: 401,
+  });
+  const row = sqlite.prepare("SELECT id,data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND json_extract(data,'$.sourceProvider')='owner_supplied'").get(OWNER) as { id: string; data: string };
+  return { id: row.id, ...JSON.parse(row.data) as Record<string, unknown> };
+}
+
+function ownerSourceCallback(record: Record<string, unknown>, updateId: number, choice: 'yes' | 'no') {
+  return { update_id: updateId, callback_query: { id: `owner-source-${updateId}`, data: `wa:${String(record.challengeId)}:${choice}`, from: { id: USER }, message: { message_id: record.telegramMessageId, chat: { id: CHAT, type: 'private' } } } };
+}
+
+test('owner-supplied hike asks privately after an exact-date whole-day read and No creates no action', async () => {
+  let checked: { start: number; end: number; timeZone: string } | null = null;
+  (globalThis as Record<string, unknown>).__oronCalendarBusy = async (_owner: string, _calendars: string[], start: number, end: number, timeZone: string) => {
+    checked = { start, end, timeZone };
+    return { status: 'complete', busy: [], calendars: ['primary'], start, end };
+  };
+  const advisory = await readyForOwnerSuppliedHike();
+  assert.deepEqual(checked, { start: Date.parse('2026-11-09T00:00:00.000Z'), end: Date.parse('2026-11-10T00:00:00.000Z'), timeZone: 'Europe/London' });
+  assert.equal(advisory.status, 'offered');
+  assert.equal(advisory.eventDate, '2026-11-09');
+  assert.equal(advisory.sourceProvider, 'owner_supplied');
+  assert.equal('accountGeneration' in advisory, false);
+  assert.equal('accountId' in advisory, false);
+  assert.match(String(sent.find(item => item.method === 'sendMessage')?.payload.text), /owner-supplied hiking invitation.*not verified against WhatsApp.*clear for the whole local day.*Would you like to go/i);
+  assert.equal(sent.find(item => item.method === 'sendMessage')?.payload.chat_id, CHAT);
+  await handleWhatsAppAdvisoryTelegramUpdate(OWNER, ownerSourceCallback(advisory, 402, 'no'));
+  const declined = JSON.parse(sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND id=?").get(OWNER, advisory.id)!.data as string);
+  assert.equal(declined.status, 'declined');
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='action'").get(OWNER)?.count, 0);
+  assert.match(String(sent.at(-1)?.payload.text), /won’t add this invitation to your calendar/i);
+});
+
+test('owner-supplied hiking text without one explicit full-year date fails closed', async () => {
+  (globalThis as Record<string, unknown>).__oronCalendarBusy = async () => { assert.fail('yearless text must not trigger a guessed-date availability check'); };
+  const result = await createOwnerSuppliedHikingAdvisory(OWNER, {
+    text: 'Yan Jin’s family is going for a hike on Sunday 15 November. Would you like to come?',
+    senderName: 'Yan Jin', promptMessageId: 405, updateId: 406,
+  });
+  assert.match(result.message, /one full date/i);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner=? AND kind='whatsapp-advisory'").get(OWNER)?.count, 0);
+  assert.match(String(sent.at(-1)?.payload.text), /one full date/i);
+});
+
+test('owner-supplied hike Yes asks for exact time, checks availability, and creates one verified event with provenance label', async () => {
+  await readyForOwnerSuppliedHike();
+  const advisory = sqlite.prepare("SELECT id,data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND json_extract(data,'$.sourceProvider')='owner_supplied'").get(OWNER) as { id: string; data: string };
+  const initial = JSON.parse(advisory.data) as Record<string, unknown>;
+  sqlite.prepare('UPDATE keys SET value=? WHERE key=?').run(JSON.stringify({ telegramChatId: CHAT, telegramUserId: USER, timeZone: 'Europe/London', googleAccessToken: 'calendar-token', actionConnectionRevision: '1' }), `settings:${OWNER}`);
+  const { writes } = await installRealActionsStore();
+  await handleWhatsAppAdvisoryTelegramUpdate(OWNER, ownerSourceCallback(initial, 410, 'yes'));
+  const awaiting = JSON.parse(sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND id=?").get(OWNER, advisory.id)!.data as string);
+  assert.equal(awaiting.status, 'await_time');
+  assert.equal(awaiting.timePromptMessageId, 300);
+  assert.match(String(sent.at(-1)?.payload.text), /exact start and end time.*Monday,? 9 November 2026/i);
+
+  const reply = { update_id: 411, message: { text: '12:00–12:15', from: { id: USER }, chat: { id: CHAT, type: 'private' }, reply_to_message: { message_id: 300 } } };
+  assert.equal(await handleWhatsAppAdvisoryTelegramUpdate(OWNER, reply), true);
+  const booked = JSON.parse(sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND id=?").get(OWNER, advisory.id)!.data as string);
+  assert.equal(booked.status, 'booked');
+  assert.equal(booked.receiptVerified, true);
+  assert.equal(booked.sourceProvider, 'owner_supplied');
+  assert.equal(writes(), 1);
+  const action = JSON.parse(sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='action'").get(OWNER)!.data as string);
+  assert.equal(action.status, 'succeeded');
+  assert.match(String(action.payload.description), /owner.*not verified against WhatsApp/i);
+  assert.deepEqual(action.sourceRevisions, [{ id: booked.sourceRecordId, revision: booked.sourceRevision }]);
+  assert.match(String(sent.at(-1)?.payload.text), /Google confirmed the event/i);
+  assert.equal(await handleWhatsAppAdvisoryTelegramUpdate(OWNER, reply), false);
+  assert.equal(writes(), 1, 'duplicate time replies do not create a second event');
+});
 
 test('yes followed by an exact time creates one SQLite ownerAction and verifies its mocked Calendar receipt', async () => {
   await readyForTimeReply();

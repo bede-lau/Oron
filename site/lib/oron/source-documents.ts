@@ -1,4 +1,5 @@
 import {db,type Data,type RecordItem} from './store';
+import {sourceConnectionSqlGuard} from './source-sync';
 import {HttpError} from './auth';
 import type {SourceDocument} from './providers';
 import {isSourceEligible,knowledgeQueryTerms} from './knowledge';
@@ -48,7 +49,7 @@ async function derivedId(sourceId:string,revision:number,syncToken:string,docume
  * parent source is advanced first in the same D1 batch as children; child
  * inserts can only succeed after that exact revision and nonce exist.
  */
-export async function indexSourceDocuments(input:{owner:string;source:RecordItem;documents:SourceDocument[];parentData:Data;syncedAt:number}){
+export async function indexSourceDocuments(input:{owner:string;source:RecordItem;documents:SourceDocument[];parentData:Data;syncedAt:number;connectionGeneration?:string|null}){
  const {owner,source,parentData,syncedAt}=input;
  const previousRevision=Number(source.revision||0);
  const parentRevision=previousRevision+1;
@@ -76,10 +77,11 @@ export async function indexSourceDocuments(input:{owner:string;source:RecordItem
  }
  const parent:RecordItem={...parentData,id:source.id,createdAt:source.createdAt,updatedAt:syncedAt,revision:parentRevision,partial:!!parentData.partial||truncated,docSyncToken:syncToken,indexedCount:indexed.length,indexedChars:total,indexTruncated:truncated};
  const clean:Data={...parent};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
- const parentStatement=db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?").bind(JSON.stringify(clean),syncedAt,owner,source.id,previousRevision);
+ const connectionGuard=input.connectionGeneration===undefined?null:sourceConnectionSqlGuard(owner,String(source.provider||''),input.connectionGeneration);
+ const parentStatement=db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.forgetRequested'),0)<>1${connectionGuard?.sql??''}`).bind(JSON.stringify(clean),syncedAt,owner,source.id,previousRevision,...(connectionGuard?.bindings??[]));
  const children=indexed.map(item=>db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'source-document',?,?,? WHERE EXISTS (SELECT 1 FROM records parent WHERE parent.owner=? AND parent.kind='source' AND parent.id=? AND COALESCE(json_extract(parent.data,'$.revision'),0)=? AND json_extract(parent.data,'$.docSyncToken')=? AND COALESCE(json_extract(parent.data,'$.status'),'')='ready' AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten'))").bind(item.id,owner,JSON.stringify(item.data),syncedAt,syncedAt,owner,source.id,parentRevision,syncToken));
  const result=await db().batch([parentStatement,...children]);
- if(!result[0]?.meta?.changes)throw new HttpError(409,'Source was deleted or access changed during refresh.');
+ if(!result[0]?.meta?.changes)throw new HttpError(409,'Source changed or connection settings changed during refresh.');
  // If a newer refresh won before this cleanup, leave stale children in place:
  // they are unreachable because loadSourceDocuments requires the current marker.
  await db().prepare("DELETE FROM records WHERE owner=? AND kind='source-document' AND json_extract(data,'$.sourceId')=? AND (COALESCE(json_extract(data,'$.parentRevision'),-1)<>? OR COALESCE(json_extract(data,'$.syncToken'),'')<>?) AND EXISTS (SELECT 1 FROM records parent WHERE parent.owner=? AND parent.kind='source' AND parent.id=? AND COALESCE(json_extract(parent.data,'$.revision'),0)=? AND json_extract(parent.data,'$.docSyncToken')=?)").bind(owner,source.id,parentRevision,syncToken,owner,source.id,parentRevision,syncToken).run();

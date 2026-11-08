@@ -87,6 +87,13 @@ async function handle(request:Request){
    finally{if(d1Diagnostic){try{d1Diagnostic.maybeLogD1Delta('scheduler-tick',0);}catch{/* diagnostics never affect the tick */}}}
    // A degraded tick is reported as degraded (segment and category only), never as a plain ok.
    const degraded=!outcome.duplicate&&outcome.result&&typeof outcome.result==='object'&&'degraded' in outcome.result?(outcome.result as {degraded?:unknown}).degraded:undefined;
+   if(degraded&&typeof degraded==='object'&&(degraded as {category?:unknown}).category==='database_overload'){
+    const {OVERLOAD_RETRY_MS}=await import('@/lib/oron/service');
+    const retryAfterMs=(degraded as {retryAfterMs?:unknown}).retryAfterMs;
+    const response=json({ok:false,duplicate:false,degraded},503);
+    response.headers.set('Retry-After',String(Math.ceil((typeof retryAfterMs==='number'?retryAfterMs:OVERLOAD_RETRY_MS)/1000)));
+    return response;
+   }
    return json({ok:true,duplicate:outcome.duplicate,...(degraded?{degraded}:{})});
   }
   if(path[0]==='diagnostics'&&path[1]==='d1'&&(method==='GET'||method==='DELETE')){
@@ -143,7 +150,7 @@ async function handle(request:Request){
    if(path[1]==='poll')return json(await pollBot(owner));
    if(path[1]==='sync'){
     const cursor=await keyGet('automation-sync-cursor:'+owner);
-    const result=await syncAllSources(owner,cursor||undefined);
+    const result=await syncAllSources(owner,cursor||undefined,{automatic:true});
     await keySet('automation-sync-cursor:'+owner,result.hasMore?result.nextCursor||'':'');
     return json(result);
    }
@@ -500,16 +507,17 @@ async function handle(request:Request){
   if(path[0]==='integrations'&&path[1]==='check'&&method==='POST')return json(await checkIntegrations(owner));
   if(path[0]==='integrations'&&path[1]==='disconnect'&&method==='POST'){
    const b=await jsonBody(request),s=await settings(owner);
-  const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires','googleScopes','googleConnectionId'],github:['githubToken'],notion:['notionToken'],telegram:['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl']};
+   const keys:Record<string,string[]>={google:['googleAccessToken','googleRefreshToken','googleExpires','googleScopes','googleConnectionId'],github:['githubToken','githubConnectionId'],notion:['notionToken','notionConnectionId'],telegram:['telegramToken','telegramChatId','telegramUserId','telegramTransport','telegramWebhookUrl']};
    if(!keys[b.provider])throw new HttpError(400,'Choose a connection.');
   if(b.provider==='telegram'){await disconnectBot(owner);return json({ok:true});}
    for(const k of keys[b.provider])delete s[k];if(b.provider==='google')delete s.googleLive;await saveSettings(owner,s);
-   if(b.provider!=='telegram')await invalidateProviderSources(owner,b.provider==='google'?['gmail','drive','calendar']:[b.provider],'Connection removed by owner.');
+   const affected=b.provider==='google'?['gmail','drive','calendar']:[b.provider];
+   await invalidateProviderSources(owner,affected,'Connection removed by owner.',Object.fromEntries(affected.map(provider=>[provider,null])));
    return json({ok:true});
   }
   if(path[0]==='settings'&&method==='POST'){
    const b=await jsonBody(request);const s=await settings(owner);
-   for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');s[k]=await seal(b[k],owner);}
+   for(const k of ['githubToken','notionToken','googleClientSecret'])if(typeof b[k]==='string'&&b[k]){if(b[k].length>5000)throw new HttpError(400,'That token is too long.');s[k]=await seal(b[k],owner);if(k==='githubToken'||k==='notionToken')s[k.replace('Token','ConnectionId')]=crypto.randomUUID();}
    if(typeof b.googleClientId==='string'&&b.googleClientId)s.googleClientId=b.googleClientId.slice(0,300);
    if(b.briefTime!==undefined){if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(b.briefTime))throw new HttpError(400,'Choose a valid time.');s.briefTime=b.briefTime;}
    if(b.skillImprovementEnabled!==undefined){if(typeof b.skillImprovementEnabled!=='boolean')throw new HttpError(400,'Choose whether skill improvement proposals are on.');s.skillImprovementEnabled=b.skillImprovementEnabled;}
