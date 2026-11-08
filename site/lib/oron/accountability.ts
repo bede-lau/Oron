@@ -40,7 +40,7 @@ export async function listGoals(owner:string){
   const job=await get(owner,JOB_KIND,goal.jobId),latest=(await listJobRuns(owner,goal.jobId))[0];
   const rows=await db().prepare(`SELECT id,data,created_at FROM records WHERE owner=? AND kind='${CHECKIN_RUN_KIND}' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC LIMIT 10`).bind(owner,goal.id).all<{id:string;data:string;created_at:number}>();
   const recentCheckins=(rows.results||[]).map(row=>{
-   try{const receipt=JSON.parse(row.data) as Data;return {runId:row.id,sourcePath:knownGoalRunSourcePath(receipt.sourcePath)?receipt.sourcePath:null,status:checkinRunStatus(receipt.status),startedAt:checkinTimestamp(receipt.startedAt)??checkinTimestamp(row.created_at),completedAt:checkinTimestamp(receipt.completedAt)};}
+   try{const receipt=JSON.parse(row.data) as Data;const sourcePath=knownGoalRunSourcePath(receipt.sourcePath)?receipt.sourcePath:null;const evidence=receipt.schedulerCredential as Data|undefined;const schedulerCredential=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress&&evidence?.credentialLabel==='Oron wake-up scheduler credential'&&typeof evidence.requestNonce==='string'&&/^[a-f0-9]{16,64}$/.test(evidence.requestNonce)&&Number.isSafeInteger(evidence.signedTimestamp)?{credentialLabel:evidence.credentialLabel}:undefined;return {runId:row.id,sourcePath,...(schedulerCredential?{schedulerCredential}:{}),status:checkinRunStatus(receipt.status),startedAt:checkinTimestamp(receipt.startedAt)??checkinTimestamp(row.created_at),completedAt:checkinTimestamp(receipt.completedAt)};}
    catch{return {runId:row.id,sourcePath:null,status:'unknown',startedAt:checkinTimestamp(row.created_at),completedAt:null};}
   });
   const lastCheckin=recentCheckins[0]??null;
@@ -151,7 +151,7 @@ export async function sendGoalCheckin(owner:string,goalId:string,jobId:string,ex
  const scheduledFor=source?.scheduledFor??job.nextRunAt;
  const sendKey=`goal-send:${owner}:${jobId}:${deliveryId?`manual:${deliveryId}`:`scheduled:${scheduledFor}`}`;
  const attribution:GoalRunAttribution=source??{sourcePath:GOAL_RUN_SOURCE_PATHS.internalGoalTick,runId:crypto.randomUUID(),...(deliveryId?{}:{scheduledFor})};
- const claim={goalId,version:goal.version,status:'sending',sourcePath:attribution.sourcePath,runId:attribution.runId,...(attribution.jobRunId?{jobRunId:attribution.jobRunId}:{}),...(deliveryId?{}:{scheduledFor})};
+ const claim={goalId,version:goal.version,status:'sending',sourcePath:attribution.sourcePath,runId:attribution.runId,...(attribution.jobRunId?{jobRunId:attribution.jobRunId}:{}),...(attribution.schedulerCredential?{schedulerCredential:attribution.schedulerCredential}:{}),...(deliveryId?{}:{scheduledFor})};
  const claimed=await db().prepare('INSERT OR IGNORE INTO keys(key,value,updated_at) VALUES(?,?,?)').bind(sendKey,JSON.stringify(claim),Date.now()).run();
  if(!claimed.meta.changes){
   const prior=await keyGet(sendKey);let state:Data|null=null;try{state=prior?JSON.parse(prior) as Data:null;}catch{/* Invalid claim remains closed. */}

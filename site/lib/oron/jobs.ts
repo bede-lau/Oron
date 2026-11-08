@@ -34,9 +34,10 @@ export const GOAL_RUN_SOURCE_PATHS={
  internalServiceTick:'/internal/serviceTick',internalGoalTick:'/internal/serviceGoalTick',
 } as const;
 export type GoalRunSourcePath=typeof GOAL_RUN_SOURCE_PATHS[keyof typeof GOAL_RUN_SOURCE_PATHS];
-export type GoalRunAttribution={sourcePath:GoalRunSourcePath;runId:string;scheduledFor?:number;jobRunId?:string};
+export type GoalRunCredentialEvidence={credentialLabel:'Oron wake-up scheduler credential';requestNonce:string;signedTimestamp:number};
+export type GoalRunAttribution={sourcePath:GoalRunSourcePath;runId:string;scheduledFor?:number;jobRunId?:string;schedulerCredential?:GoalRunCredentialEvidence};
 export type JobExecutionContext=GoalRunAttribution;
-export type JobRunBody={jobId:string;scheduledFor:number;status:JobRunStatus;startedAt:number;leaseUntil?:number|null;sentAt?:number;error?:string;acknowledgedAt?:number;reason?:string;attempts:number;goalCheckinSourcePath?:GoalRunSourcePath;goalCheckinRunId?:string};
+export type JobRunBody={jobId:string;scheduledFor:number;status:JobRunStatus;startedAt:number;leaseUntil?:number|null;sentAt?:number;error?:string;acknowledgedAt?:number;reason?:string;attempts:number;goalCheckinSourcePath?:GoalRunSourcePath;goalCheckinRunId?:string;goalCheckinCredentialLabel?:GoalRunCredentialEvidence['credentialLabel'];goalCheckinRequestNonce?:string;goalCheckinSignedTimestamp?:number};
 export type JobRun=JobRunBody&{id:string;createdAt:number;updatedAt:number};
 
 export const jobRunId=(jobId:string,scheduledFor:number)=>`job-run:${jobId}:${scheduledFor}`;
@@ -216,7 +217,7 @@ export async function persistGoalCheckinClaim(owner:string,goalId:string,jobId:s
  const now=Date.now(),sequenceKey=`goal-checkin-seq:${owner}:${goalId}`;
  const sequenceRow=await db().prepare("INSERT INTO keys(key,value,updated_at) VALUES(?, '1', ?) ON CONFLICT(key) DO UPDATE SET value=CAST(keys.value AS INTEGER)+1,updated_at=excluded.updated_at RETURNING value").bind(sequenceKey,now).first<{value:string}>();
  const sequence=Number(sequenceRow?.value);if(!Number.isSafeInteger(sequence)||sequence<1)return false;
- const receipt={goalId,jobId,sourcePath:attribution.sourcePath,runId:attribution.runId,sequence,...(attribution.scheduledFor!==undefined?{scheduledFor:attribution.scheduledFor}:{}),status:'sending',startedAt:now};
+ const receipt={goalId,jobId,sourcePath:attribution.sourcePath,runId:attribution.runId,sequence,...(attribution.scheduledFor!==undefined?{scheduledFor:attribution.scheduledFor}:{}),...(attribution.schedulerCredential?{schedulerCredential:attribution.schedulerCredential}:{}),status:'sending',startedAt:now};
  const liveGoal=`EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.status')='active' AND json_extract(data,'$.version')=?)`;
  const liveJob=`EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='${JOB_KIND}' AND id=? AND json_extract(data,'$.status')='active'${attribution.scheduledFor!==undefined?" AND json_extract(data,'$.nextRunAt')=?":""})`;
  const runGuard=attribution.jobRunId?` AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='${JOB_RUN_KIND}' AND id=? AND json_extract(data,'$.status')='running' AND json_extract(data,'$.jobId')=? AND json_extract(data,'$.scheduledFor')=?)`:'';
@@ -329,7 +330,7 @@ async function advance(owner:string,job:Job,status:JobRunStatus,ranAt:number,now
 
 export type JobsTickReport={due:number;sent:number;failed:number;uncertain:number;skipped:number;deferred:number;quietUntil?:number;noticesRecovered?:number};
 
-async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accountabilityOnly:boolean,sourcePath:GoalRunSourcePath):Promise<JobsTickReport>{
+async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accountabilityOnly:boolean,sourcePath:GoalRunSourcePath,schedulerCredential?:GoalRunCredentialEvidence):Promise<JobsTickReport>{
  const prefs=await settings(owner);
  const hours=normalizeQuietHours(prefs.quietHours);
  const report:JobsTickReport={due:0,sent:0,failed:0,uncertain:0,skipped:0,deferred:0};
@@ -356,10 +357,11 @@ async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accounta
   if(!run)continue;
   let delivered=false;
   try{
-   const context:JobExecutionContext|undefined=job.action.type==='accountability'?{sourcePath,runId:crypto.randomUUID(),jobRunId:run.id,scheduledFor}:undefined;
+   const trustedSchedulerCredential=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress&&schedulerCredential?.credentialLabel==='Oron wake-up scheduler credential'&&/^[a-f0-9]{16,64}$/.test(schedulerCredential.requestNonce)&&Number.isSafeInteger(schedulerCredential.signedTimestamp)?schedulerCredential:undefined;
+   const context:JobExecutionContext|undefined=job.action.type==='accountability'?{sourcePath,runId:crypto.randomUUID(),jobRunId:run.id,scheduledFor,...(trustedSchedulerCredential?{schedulerCredential:trustedSchedulerCredential}:{})}:undefined;
    await executor(owner,job,context);
    delivered=true;
-   await finishRun(owner,run,{status:'sent',sentAt:Date.now(),...(context?{goalCheckinSourcePath:sourcePath,goalCheckinRunId:context.runId}:{})},now);
+   await finishRun(owner,run,{status:'sent',sentAt:Date.now(),...(context?{goalCheckinSourcePath:sourcePath,goalCheckinRunId:context.runId}:{}),...(context?.schedulerCredential?{goalCheckinCredentialLabel:context.schedulerCredential.credentialLabel,goalCheckinRequestNonce:context.schedulerCredential.requestNonce,goalCheckinSignedTimestamp:context.schedulerCredential.signedTimestamp}:{})},now);
    await advance(owner,job,'sent',scheduledFor,now);
    await emitEvent(owner,{type:'job.run.sent',key:run.id,now});
    report.sent++;
@@ -409,9 +411,9 @@ export class GoalCheckinAttributionError extends Error{
  readonly uncertain:boolean;
  constructor(attribution:GoalRunAttribution,cause:unknown,uncertain:boolean){super(cause instanceof Error?cause.message:'Goal check-in delivery failed.');this.name='GoalCheckinAttributionError';this.attribution=attribution;this.cause=cause;this.uncertain=uncertain;}
 }
-export function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=defaultExecutor,sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalServiceTick){return tickJobsFor(owner,now,executor,false,sourcePath);}
+export function tickJobs(owner:string,now=Date.now(),executor:JobExecutor=defaultExecutor,sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalServiceTick,schedulerCredential?:GoalRunCredentialEvidence){return tickJobsFor(owner,now,executor,false,sourcePath,schedulerCredential);}
 /** Isolated F02 scheduler path: it can deliver only explicitly configured goal check-ins. */
-export function tickAccountabilityJobs(owner:string,now=Date.now(),sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalGoalTick){return tickJobsFor(owner,now,defaultExecutor,true,sourcePath);}
+export function tickAccountabilityJobs(owner:string,now=Date.now(),sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalGoalTick,schedulerCredential?:GoalRunCredentialEvidence){return tickJobsFor(owner,now,defaultExecutor,true,sourcePath,schedulerCredential);}
 
 export async function jobsSummary(owner:string,now=Date.now()){
  const jobs=await listJobs(owner);

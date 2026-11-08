@@ -6,14 +6,14 @@ import {Input} from "@/components/ui/input";
 import {request} from "./oron-shared";
 import {useConfirm} from "./oron-ui";
 
-type GoalCheckin={sourcePath:string|null;runId:string;status:string;startedAt:number|null;completedAt:number|null};
+type GoalCheckin={sourcePath:string|null;runId:string;status:string;startedAt:number|null;completedAt:number|null;schedulerCredential?:{credentialLabel:string}};
 type Goal={id:string;version:string;title:string;nextStep:string;tone:"gentle"|"direct";status:"active"|"paused"|"completed";timeZone:string;schedule:{type:"daily"|"weekly";time:string;weekday?:number};lastResponse:string|null;nextCheckAt:number|null;jobStatus:string;lastDelivery:string|null;lastDeliveryError?:string|null;lastCheckin?:GoalCheckin|null;recentCheckins?:GoalCheckin[]};
 type GoalReceipt={startedAt:number;completedAt:number|null;sourcePath?:string;runId?:string;result:{due?:number;sent?:number;failed?:number;uncertain?:number;skipped?:number;deferred?:number}|null;error:string|null}|null;
 type ServiceTickError={at:number;segment:string;name:string;category:string;skippedRemaining?:boolean}|null;
 const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
-function goalCheckinSource(path:string|null|undefined){
+function goalCheckinSource(path:string|null|undefined,credentialLabel?:string){
  switch(path){
-  case "/api/scheduler/tick":return "Signed scheduler service · specific automation unverified";
+  case "/api/scheduler/tick":return credentialLabel==="Oron wake-up scheduler credential"?"Oron wake-up scheduler credential · process/task unverified":"Signed scheduler service · specific automation unverified";
   case "/api/service/tick":return "Shared service tick · calling task unverified";
   case "/api/service/goals":return "Goal-only service check · calling task unverified";
   case "/api/automation/tick":return "Shared automation service · specific task unverified";
@@ -90,8 +90,8 @@ export function Goals({active,timeZone,onError,deliveryReady,triggerReady}:{acti
    <h3>{goal.title}</h3><p>Next step: {goal.nextStep}</p><p>{goal.status} · {goal.schedule.type}{goal.schedule.type==="weekly"?` on ${days[goal.schedule.weekday??0]}`:""} at {goal.schedule.time} ({goal.timeZone})</p>
    {goal.status==="active"&&goal.jobStatus!=="active"?<p>Check-in schedule needs attention in Settings.</p>:goal.nextCheckAt?<p>Next check-in: {new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone:goal.timeZone}).format(goal.nextCheckAt)}</p>:null}
    {goal.lastDelivery&&<p>Last delivery: {goal.lastDelivery}{goal.lastDeliveryError?` · ${goal.lastDeliveryError}`:""}</p>}
-   {goal.lastCheckin?<p>Last check-in: {goalCheckinStatus(goal.lastCheckin.status)} · {goalCheckinSource(goal.lastCheckin.sourcePath)}</p>:goal.lastDelivery?<p>Last check-in source: Unknown (historical record).</p>:null}
-   {!!goal.recentCheckins?.length&&<details className="goal-checkin-history"><summary>Recent check-in history ({goal.recentCheckins.length})</summary><ol>{goal.recentCheckins.map(checkin=>{const time=checkinTime(checkin.startedAt,goal.timeZone);return <li key={checkin.runId}>{time?<time dateTime={time.dateTime}>{time.label}</time>:"Time unknown"} · {goalCheckinStatus(checkin.status)} · {goalCheckinSource(checkin.sourcePath)}</li>;})}</ol></details>}
+   {goal.lastCheckin?<p>Last check-in: {goalCheckinStatus(goal.lastCheckin.status)} · {goalCheckinSource(goal.lastCheckin.sourcePath,goal.lastCheckin.schedulerCredential?.credentialLabel)}</p>:goal.lastDelivery?<p>Last check-in source: Unknown (historical record).</p>:null}
+   {!!goal.recentCheckins?.length&&<details className="goal-checkin-history"><summary>Recent check-in history ({goal.recentCheckins.length})</summary><ol>{goal.recentCheckins.map(checkin=>{const time=checkinTime(checkin.startedAt,goal.timeZone);return <li key={checkin.runId}>{time?<time dateTime={time.dateTime}>{time.label}</time>:"Time unknown"} · {goalCheckinStatus(checkin.status)} · {goalCheckinSource(checkin.sourcePath,checkin.schedulerCredential?.credentialLabel)}</li>;})}</ol></details>}
    {goal.lastResponse&&<p>Last update: {goal.lastResponse}</p>}
    <div className="goal-actions"><Button type="button" variant="outline" onClick={()=>edit(goal)} disabled={busy}>Edit</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"delete")} disabled={busy}>Delete</Button>
    {goal.status==="active"?<><Button type="button" variant="outline" onClick={()=>void act(goal,"check")} disabled={busy}>Send check-in now</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"done")} disabled={busy}>Mark done</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"defer")} disabled={busy}>Defer</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"skip")} disabled={busy}>Skip</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"pause")} disabled={busy}>Stop future check-ins</Button><span>Stops the schedule without marking the goal complete; you can resume it later.</span></>:<Button type="button" variant="outline" onClick={()=>void act(goal,"resume")} disabled={busy}>Resume check-ins</Button>}

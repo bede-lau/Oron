@@ -72,9 +72,9 @@ async function handle(request:Request){
   if(path[0]==='scheduler'&&path[1]==='tick'&&method==='POST'){
    // Separate scheduler service ingress (B2a): HMAC-authenticated, replay/skew fenced, overlapping ticks collapse to one.
    const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
-   await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
+   const verifiedSchedulerRequest=await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
    const owner=await serviceOwner();
-   const outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress));
+   const outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress,verifiedSchedulerRequest));
    // A degraded tick is reported as degraded (segment and category only), never as a plain ok.
    const degraded=!outcome.duplicate&&outcome.result&&typeof outcome.result==='object'&&'degraded' in outcome.result?(outcome.result as {degraded?:unknown}).degraded:undefined;
    return json({ok:true,duplicate:outcome.duplicate,...(degraded?{degraded}:{})});

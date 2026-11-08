@@ -45,7 +45,9 @@ export async function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now())
   const reader=response.body?.getReader();let text='';let size=0;const decoder=new TextDecoder();
   try{while(reader){const part=await reader.read();if(part.done){text+=decoder.decode();break;}size+=part.value.byteLength;if(size>LIMITS.maxBodyChars)throw new Error('oversized');text+=decoder.decode(part.value,{stream:true});}}finally{await reader?.cancel().catch(()=>{});}
   let body=null;try{body=JSON.parse(text);}catch{body=null;}
-  return {ok:response.ok,status:response.status,accepted:!!(body&&body.ok),duplicate:!!(body&&body.duplicate),at:now};
+  const degraded=body&&typeof body.degraded==='object'&&body.degraded?{segment:String(body.degraded.segment||'unknown'),category:String(body.degraded.category||'unknown')}:null;
+  const retryAfterMs=Number((body&&body.degraded&&body.degraded.retryAfterMs)||(body&&body.retryAfterMs)||0);
+  return {ok:response.ok,status:response.status,accepted:!!(body&&body.ok),duplicate:!!(body&&body.duplicate),at:now,...(degraded?{degraded}:{}),...(Number.isFinite(retryAfterMs)&&retryAfterMs>0?{retryAfterMs:Math.min(LIMITS.backoffMaxMs,retryAfterMs)}:{})};
  }catch(error){return {ok:false,status:0,accepted:false,duplicate:false,at:now,error:controller.signal.aborted?'timeout':'unreachable'};}
  finally{clearTimeout(timer);}
 }
@@ -54,10 +56,13 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
  let state=null;let timer=null;let stopped=false;let backoff=0;
  async function tickOnce(){
   const result=await sendTick(config,fetchImpl,now());
-  state.ticks+=1;state.lastTickAt=result.at;state.lastStatus=result.ok&&result.accepted?(result.duplicate?'duplicate':'ok'):`failed:${result.error||result.status}`;
-  state.failures=result.ok&&result.accepted?0:state.failures+1;
+  // A degraded tick (the Site ran, one segment failed) is reported as degraded, never as ok; when the Site names a
+  // retry window (database overload) the next tick waits exactly that long instead of doubling a failure backoff.
+  const healthy=result.ok&&result.accepted;
+  state.ticks+=1;state.lastTickAt=result.at;state.lastStatus=healthy?(result.duplicate?'duplicate':result.degraded?`degraded:${result.degraded.category}`:'ok'):`failed:${result.error||result.status}`;
+  state.failures=healthy?0:state.failures+1;
   await saveState(config.stateFile,state);
-  backoff=result.ok&&result.accepted?0:Math.min(LIMITS.backoffMaxMs,(backoff||config.interval)*2);
+  backoff=result.retryAfterMs?Math.max(config.interval,result.retryAfterMs):healthy?0:Math.min(LIMITS.backoffMaxMs,(backoff||config.interval)*2);
   log(JSON.stringify({event:'tick',status:state.lastStatus,ticks:state.ticks}));
   return result;
  }
@@ -66,7 +71,7 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
   async start(){state=await loadState(config.stateFile);state.startedRuns+=1;await saveState(config.stateFile,state);schedule();return state;},
   async stop(){stopped=true;if(timer)clearTimeout(timer);},
   tickOnce,
-  health(){return {ok:true,enabled:config.enabled,interval:config.interval,ticks:state?.ticks??0,lastTickAt:state?.lastTickAt??null,lastStatus:state?.lastStatus??'never',failures:state?.failures??0,startedRuns:state?.startedRuns??0};},
+  health(){return {ok:true,enabled:config.enabled,interval:config.interval,ticks:state?.ticks??0,lastTickAt:state?.lastTickAt??null,lastStatus:state?.lastStatus??'never',failures:state?.failures??0,startedRuns:state?.startedRuns??0,nextDelayMs:backoff||config.interval};},
  };
 }
 
