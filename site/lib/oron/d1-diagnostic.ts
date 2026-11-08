@@ -176,13 +176,29 @@ export function resetD1LogCheckpoints(){checkpoints.clear();}
  * a valid ISO timestamp that is still in the future and no further away than maxWindowMs. Unset, malformed, expired or
  * too-distant deadlines mean off, so it stops by itself without another deployment even if cleanup never happens.
  */
+// Date.parse normalizes impossible calendar dates (Feb 30, 24:00, minute 60), so the deadline is parsed by component and
+// must round-trip exactly through Date.UTC. Anything else is malformed and keeps the diagnostic off.
+export function strictIsoInstant(raw:string){
+ const m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
+ if(!m)return null;
+ const [year,month,day,hour,minute]=[m[1],m[2],m[3],m[4],m[5]].map(Number);
+ const second=m[6]===undefined?0:Number(m[6]);
+ const ms=m[7]===undefined?0:Number(m[7].padEnd(3,'0'));
+ const utc=Date.UTC(year,month-1,day,hour,minute,second,ms);
+ const d=new Date(utc);
+ if(d.getUTCFullYear()!==year||d.getUTCMonth()!==month-1||d.getUTCDate()!==day||d.getUTCHours()!==hour||d.getUTCMinutes()!==minute||d.getUTCSeconds()!==second||d.getUTCMilliseconds()!==ms)return null;
+ if(m[8]==='Z')return utc;
+ const sign=m[8][0]==='-'?-1:1;
+ const offH=Number(m[8].slice(1,3)),offM=Number(m[8].slice(4,6));
+ if(offH>23||offM>59)return null;
+ return utc-sign*(offH*60+offM)*60_000;
+}
 export function d1DiagnosticActive(env:{D1_QUERY_DIAGNOSTIC?:unknown;D1_QUERY_DIAGNOSTIC_UNTIL?:unknown},now=Date.now()){
  try{
   if(env.D1_QUERY_DIAGNOSTIC!=='on'||typeof env.D1_QUERY_DIAGNOSTIC_UNTIL!=='string')return false;
   const raw=env.D1_QUERY_DIAGNOSTIC_UNTIL;
-  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(raw))return false;
-  const until=Date.parse(raw);
-  if(!Number.isFinite(until))return false;
+  const until=strictIsoInstant(raw);
+  if(until===null)return false;
   return until>now&&until-now<=D1_DIAGNOSTIC_LIMITS.maxWindowMs;
  }catch{return false;}
 }

@@ -207,6 +207,16 @@ test('fail-closed expiry: unset, malformed, expired and too-distant deadlines ar
  assert.equal(active('on',undefined),false,'unset deadline');
  assert.equal(active(undefined,'2026-11-08T13:00:00Z'),false,'unset flag');
  for(const bad of ['','tomorrow','2026-11-08','1762603200000','2026-11-08T13:00:00','2026-11-08 13:00:00Z',' 2026-11-08T13:00:00Z',{},13,null])assert.equal(active('on',bad),false,`malformed: ${JSON.stringify(bad)}`);
+ // Impossible calendar components that Date.parse would normalize into an instant inside the window must stay malformed.
+ const feb={D1_QUERY_DIAGNOSTIC:'on'};const febNow=Date.parse('2026-02-28T23:00:00Z');
+ for(const impossible of ['2026-02-29T00:30:00Z','2026-02-30T00:30:00Z','2026-02-28T24:00:00Z','2026-02-28T23:60:00Z','2026-02-28T23:30:60Z','2026-02-00T23:30:00Z','2026-00-28T23:30:00Z','2026-13-01T00:00:00Z','2026-02-28T23:30:00+24:00','2026-02-28T23:30:00+05:60','2026-02-31T00:30:00.5Z']){
+  assert.equal(diag.strictIsoInstant(impossible),null,`impossible date is malformed: ${impossible}`);
+  assert.equal(diag.d1DiagnosticActive({...feb,D1_QUERY_DIAGNOSTIC_UNTIL:impossible},febNow),false,`impossible date never activates: ${impossible}`);
+ }
+ assert.equal(diag.d1DiagnosticActive({...feb,D1_QUERY_DIAGNOSTIC_UNTIL:'2026-03-01T00:30:00Z'},febNow),true,'the real calendar neighbour activates');
+ assert.equal(diag.d1DiagnosticActive({...feb,D1_QUERY_DIAGNOSTIC_UNTIL:'2028-02-29T00:30:00Z'},Date.parse('2028-02-28T23:00:00Z')),true,'a real leap day activates');
+ assert.equal(diag.strictIsoInstant('2026-02-28T23:30:00.5Z'),Date.parse('2026-02-28T23:30:00.500Z'),'fractional seconds are padded, not truncated');
+ assert.equal(diag.strictIsoInstant('2026-02-28T18:30:00-05:00'),Date.parse('2026-02-28T23:30:00Z'),'offsets are applied exactly');
  assert.equal(active('on','2026-11-08T11:59:59Z'),false,'expired');
  assert.equal(active('on','2026-11-08T12:00:00Z'),false,'exactly now is expired');
  assert.equal(active('on','2026-11-09T12:00:01Z'),false,'beyond the 24 h maximum window');

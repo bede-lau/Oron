@@ -29,3 +29,4 @@
 - tests: activation failure (throwing deadline getter) leaves db() raw, records and logs nothing, and on the real tick and bridge routes the responses are unchanged; off-path flag check before import is exercised by the existing flag-off assertions.
 - route.ts: renamed the local `module` in loadD1Diagnostic to `diagnostic` (Next lint rule no-assign-module-variable); no behaviour change.
 - docs: WORKERD-PROBE.md records the real-D1 (workerd via Miniflare) probe of prepare/bind/first/raw/run/all/batch, proxy instanceof, error passthrough and flag-only inactivity, with the remaining gaps stated.
+- d1-diagnostic.ts: `strictIsoInstant` parses the deadline by component and requires an exact Date.UTC round-trip (offset hh<=23, mm<=59); `d1DiagnosticActive` uses it instead of Date.parse so impossible dates (Feb 30, 24:00, minute 60, offset 24:00) stay malformed. Tests: impossible-date list plus real neighbour, real leap day, fraction padding and offset arithmetic.
