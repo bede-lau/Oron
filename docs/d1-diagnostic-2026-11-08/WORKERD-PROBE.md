@@ -1,5 +1,7 @@
 # Real D1 in workerd: probe of the diagnostic wrapper (not a fake binding)
 
+Re-run unchanged on the merged head 2505a77aa0e0c50414b5ee4e3fb25b0b90dae397 (v192 snapshot merged); the output below is from that run.
+
 Run on this VM on 2026-11-08 with Miniflare/workerd from site/node_modules (wrangler 4.92.0 toolchain), compatibility date 2025-10-01, nodejs_compat, a local D1 database, no Cloudflare credentials. The worker bundles the branch's real `lib/oron/d1-diagnostic.ts` (esbuild, `cloudflare:workers` external) and exercises the wrapper against the actual D1 binding.
 
 Observed with flag + valid deadline: the wrapper is a different object from the binding and stable; `instanceof` the binding's constructor passes; `run`/`all` carry `rows_read`/`rows_written`/`changes`/`duration`; `first` (column and row), `raw` and `raw({columnNames:true})` return D1's values; `batch` with wrapped statements and with a mix of raw and wrapped statements succeeds with per-statement meta; a failing statement rethrows D1's own `Error` (`D1_ERROR: no such table ...`); results equal the raw binding's; `dump`/`withSession` remain reachable; the tick line and snapshot classify into allowlisted families with 4 metaless first/raw calls and 1 unlisted raw batch statement. With the flag alone (no deadline): nothing recorded, no line.
@@ -51,9 +53,9 @@ for(const bindings of [{D1_QUERY_DIAGNOSTIC:'on',D1_QUERY_DIAGNOSTIC_UNTIL:until
  const res=await mf.dispatchFetch('http://localhost/');console.log('BINDINGS',JSON.stringify(bindings),'\n'+await res.text());await mf.dispose();
 }
 ```
-## Output
+## Output (re-run on merged head 2505a77aa0e0c50414b5ee4e3fb25b0b90dae397, node exit 0)
 ```
-BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:41:19.020Z"} 
+BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:48:33.588Z"} 
 {
  "active": true,
  "proxyIsNotRaw": true,
@@ -132,13 +134,13 @@ BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:
  "logged": true,
  "line": {
   "source": "scheduler-tick",
-  "isolateId": "fyfjhd3t",
+  "isolateId": "d2v7glaa",
   "scope": "isolate-delta",
   "totals": {
    "calls": 11,
    "rowsRead": 2,
    "rowsWritten": 4,
-   "durationMs": 12
+   "durationMs": 5
   },
   "unmeasured": {
    "metalessCalls": 4,
@@ -158,7 +160,7 @@ BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:
     "metaless": 2,
     "rowsRead": 1,
     "rowsWritten": 0,
-    "durationMs": 8
+    "durationMs": 2
    },
    {
     "key": "SELECT:records:owner-kind:job",
@@ -182,7 +184,7 @@ BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:
     "metaless": 2,
     "rowsRead": 0,
     "rowsWritten": 0,
-    "durationMs": 3
+    "durationMs": 2
    },
    {
     "key": "SELECT:unknown:unknown:-",
@@ -233,7 +235,7 @@ BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:
     "durationMs": 0
    }
   ],
-  "windowMs": 20,
+  "windowMs": 14,
   "overlaps": {
    "otherSource": "possible",
    "ownerView": "possible",
@@ -244,14 +246,14 @@ BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:
  "snapshot": {
   "enabled": true,
   "scope": "this-isolate",
-  "isolateId": "fyfjhd3t",
-  "since": 1794145279213,
+  "isolateId": "d2v7glaa",
+  "since": 1794145713702,
   "overflow": 0,
   "totals": {
    "calls": 11,
    "rowsRead": 2,
    "rowsWritten": 4,
-   "durationMs": 12
+   "durationMs": 5
   },
   "unmeasured": {
    "metalessCalls": 4,
@@ -271,9 +273,9 @@ BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:
     "metaless": 2,
     "rowsRead": 1,
     "rowsWritten": 0,
-    "durationMs": 8,
+    "durationMs": 2,
     "maxRowsRead": 1,
-    "maxDurationMs": 5
+    "maxDurationMs": 1
    },
    {
     "key": "SELECT:records:owner-kind:job",
@@ -301,9 +303,9 @@ BINDINGS {"D1_QUERY_DIAGNOSTIC":"on","D1_QUERY_DIAGNOSTIC_UNTIL":"2026-11-08T14:
     "metaless": 2,
     "rowsRead": 0,
     "rowsWritten": 0,
-    "durationMs": 3,
+    "durationMs": 2,
     "maxRowsRead": 0,
-    "maxDurationMs": 2
+    "maxDurationMs": 1
    },
    {
     "key": "SELECT:unknown:unknown:-",
@@ -449,7 +451,7 @@ BINDINGS {"D1_QUERY_DIAGNOSTIC":"on"}
  "snapshot": {
   "enabled": true,
   "scope": "this-isolate",
-  "isolateId": "ewzdx9nu",
+  "isolateId": "4lznaiuq",
   "since": null,
   "overflow": 0,
   "totals": {
