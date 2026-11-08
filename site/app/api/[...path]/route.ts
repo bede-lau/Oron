@@ -74,12 +74,11 @@ async function handle(request:Request){
    const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
    await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
    const owner=await serviceOwner();
-   // Opt-in query-family diagnostic: one numeric log line per tick (isolate delta), emitted even when the tick throws; never touches the response.
+   // Opt-in query-family diagnostic: one numeric isolate-delta line per tick (own checkpoint), emitted even when the tick throws; never touches the response.
    const d1Diagnostic=runtime().D1_QUERY_DIAGNOSTIC==='on'?await import('@/lib/oron/d1-diagnostic'):null;
-   const d1Before=d1Diagnostic?.snapshotD1Diagnostic(true);
    let outcome:Awaited<ReturnType<typeof withTickLock<Awaited<ReturnType<typeof serviceTick>>>>>;
    try{outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress));}
-   finally{if(d1Diagnostic&&d1Before){try{console.log('Oron d1 families',JSON.stringify(d1Diagnostic.diffD1Diagnostic(d1Before,d1Diagnostic.snapshotD1Diagnostic(true))));}catch{/* diagnostics never affect the tick */}}}
+   finally{if(d1Diagnostic){try{d1Diagnostic.maybeLogD1Delta('scheduler-tick',0);}catch{/* diagnostics never affect the tick */}}}
    // A degraded tick is reported as degraded (segment and category only), never as a plain ok.
    const degraded=!outcome.duplicate&&outcome.result&&typeof outcome.result==='object'&&'degraded' in outcome.result?(outcome.result as {degraded?:unknown}).degraded:undefined;
    return json({ok:true,duplicate:outcome.duplicate,...(degraded?{degraded}:{})});
@@ -95,7 +94,12 @@ async function handle(request:Request){
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();
    if(path[1]==='codegraph')return json(await (await import('@/lib/oron/codegraph')).codegraphService(owner,request,path[2]));
-   if(path[1]==='inbox')return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));
+   if(path[1]==='inbox'){
+    // Bridge polls land on arbitrary isolates: when the diagnostic is on, this path keeps its own checkpoint and logs an isolate delta at most once per interval, after the service-owner check above, adding no D1 work and never touching the response.
+    const d1Diagnostic=runtime().D1_QUERY_DIAGNOSTIC==='on'?await import('@/lib/oron/d1-diagnostic'):null;
+    try{return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));}
+    finally{if(d1Diagnostic){try{d1Diagnostic.maybeLogD1Delta('service-inbox',d1Diagnostic.D1_DIAGNOSTIC_LIMITS.inboxLogIntervalMs);}catch{/* diagnostics never affect the request */}}}
+   }
    if(path[1]==='tick')return json(await serviceTick(owner,GOAL_RUN_SOURCE_PATHS.serviceTick));
    if(path[1]==='goals')return json(await serviceGoalTick(owner,Date.now(),GOAL_RUN_SOURCE_PATHS.serviceGoals));
    if(path[1]==='watches'&&!path[2])return json(await serviceWatchTick(owner));

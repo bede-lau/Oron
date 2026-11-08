@@ -565,10 +565,14 @@ test('D1 query-family diagnostic on the tick path: one numeric log line per tick
  const lines:string[]=[];const originalLog=console.log;console.log=(...args:unknown[])=>{if(args[0]==='Oron d1 families')lines.push(String(args[1]));};t.after(()=>{console.log=originalLog;});
  const off=await signedTick();assert.equal(off.status,200);assert.equal(lines.length,0,'nothing is logged while the diagnostic is off');
  environment.D1_QUERY_DIAGNOSTIC='on';t.after(()=>{delete environment.D1_QUERY_DIAGNOSTIC;});
+ const {resetD1LogCheckpoints}=await import('../lib/oron/d1-diagnostic.ts');resetD1LogCheckpoints();t.after(()=>resetD1LogCheckpoints());
  Date.now=()=>Date.parse('2026-03-02T09:01:30Z');
+ const first=await signedTick();assert.equal(first.status,200);assert.equal(lines.length,0,'the first tick after isolate start only sets the scheduler checkpoint');
+ Date.now=()=>Date.parse('2026-03-02T09:01:40Z');
  const on=await signedTick();assert.equal(on.status,200);assert.deepEqual(Object.keys(on.body).sort(),Object.keys(off.body).sort(),'the response shape is unchanged by the diagnostic');
- assert.equal(lines.length,1,'exactly one line per tick');
- const line=JSON.parse(lines[0]) as {scope:string;totals:{calls:number;rowsRead:number};unmeasured:Record<string,unknown>;top:{key:string;verb:string;table:string;kind:string|null;count:number}[]};
+ assert.equal(lines.length,1,'one line per later tick');
+ const line=JSON.parse(lines[0]) as {source:string;globalTotal:boolean;scope:string;totals:{calls:number;rowsRead:number};unmeasured:Record<string,unknown>;top:{key:string;verb:string;table:string;kind:string|null;count:number}[]};
+ assert.equal(line.source,'scheduler-tick');assert.equal(line.globalTotal,false);
  assert.equal(line.scope,'isolate-delta');assert.ok(line.totals.calls>10,'the tick itself ran statements');assert.ok(line.top.length>=1&&line.top.length<=12);
  assert.equal(line.unmeasured.otherConsumers,'unknown');assert.equal(line.unmeasured.otherIsolates,'unknown');assert.equal(typeof line.unmeasured.metalessCalls,'number');
  for(const entry of line.top){assert.match(entry.key,/^(?:SELECT|INSERT|UPDATE|DELETE|unknown):(?:records|keys|telegram_updates|contexts|unknown):(?:pk|key-eq|key-range|owner-kind-json|owner-kind|unknown):[a-z-]+$|^unlisted-batch$/);assert.ok(['SELECT','INSERT','UPDATE','DELETE','unknown'].includes(entry.verb));assert.ok(['records','keys','telegram_updates','contexts','unknown'].includes(entry.table));}
@@ -580,6 +584,25 @@ test('D1 query-family diagnostic on the tick path: one numeric log line per tick
  assert.equal(overloaded.status,503);assert.equal((overloaded.body as {category:string}).category,'database_overload');
  assert.equal(lines.length,2,'the line is emitted even when the tick throws');
  assert.equal(telegram.length,1);
+ // Bridge path: POST /api/service/inbox/outbox keeps its own checkpoint, logs at most once per 60 s, and responses are unchanged.
+ const outbox=()=>ROUTE_POST(new Request('http://localhost/api/service/inbox/outbox',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({accountId:'acct-1'})}));
+ delete environment.D1_QUERY_DIAGNOSTIC;
+ const offPoll=await outbox();const offBody=await offPoll.text();
+ environment.D1_QUERY_DIAGNOSTIC='on';
+ Date.now=()=>Date.parse('2026-03-02T09:03:00Z');
+ const p1=await outbox();assert.equal(p1.status,offPoll.status);assert.equal(await p1.text(),offBody,'the response is byte-identical with the diagnostic on');
+ assert.equal(lines.length,2,'the first bridge poll only sets the service-inbox checkpoint');
+ Date.now=()=>Date.parse('2026-03-02T09:03:30Z');
+ await outbox();assert.equal(lines.length,2,'inside the 60 s window nothing more is logged');
+ Date.now=()=>Date.parse('2026-03-02T09:04:01Z');
+ await Promise.all([outbox(),outbox(),outbox()]);
+ assert.equal(lines.length,3,'after the window one line for the burst');
+ const poll=JSON.parse(lines[2]) as {source:string;globalTotal:boolean;windowMs:number;overlaps:Record<string,string>};
+ assert.equal(poll.source,'service-inbox');assert.equal(poll.globalTotal,false);assert.ok(poll.windowMs>=60_000);assert.equal(poll.overlaps.otherSource,'possible');
+ assert.doesNotMatch(lines[2],/acct-1|"owner"|json_extract|SELECT \*|'/);
+ Date.now=()=>Date.parse('2026-03-02T09:05:05Z');
+ const bad=await ROUTE_POST(new Request('http://localhost/api/service/inbox/outbox',{method:'POST',headers:{'content-type':'application/json'},body:'not json'}));
+ assert.ok(bad.status>=400,'an invalid request still fails the same way');assert.equal(lines.length,4,'the line is still emitted on the error path (finally)');
  const count=sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key LIKE '%diagnostic%' OR key LIKE '%families%'").get() as {n:number};
  assert.equal(count.n,0,'nothing is persisted');
 });

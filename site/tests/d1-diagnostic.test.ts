@@ -30,7 +30,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  t.after(()=>{delete environment.D1_QUERY_DIAGNOSTIC;diag.resetD1Diagnostic();});
  return {sqlite,binding,log,failNext:(e:Error)=>{failNext=e;}};
 }
-const allowedStrings=new Set<string>([...diag.D1_VERBS,...diag.D1_TABLES,...diag.D1_STRUCTURES,...diag.D1_KINDS,'unknown','this-isolate','isolate-delta','unlisted-batch']);
+const allowedStrings=new Set<string>([...diag.D1_VERBS,...diag.D1_TABLES,...diag.D1_STRUCTURES,...diag.D1_KINDS,'unknown','this-isolate','isolate-delta','unlisted-batch',...diag.D1_LOG_SOURCES,'possible','included']);
 const keyPattern=new RegExp(`^(?:${diag.D1_VERBS.join('|')}):(?:${diag.D1_TABLES.join('|')}):(?:${diag.D1_STRUCTURES.join('|')}):(?:${diag.D1_KINDS.join('|')}|unknown|-)$`);
 function assertOnlyAllowedStrings(value:unknown,path='root'){
  if(typeof value==='string'){assert.ok(allowedStrings.has(value)||keyPattern.test(value)||/^[a-z0-9]{1,8}$/.test(value)&&path.endsWith('isolateId'),`${path} carries a string outside the allowlist: ${JSON.stringify(value)}`);return;}
@@ -160,4 +160,36 @@ test('a diagnostics failure can never turn a successful statement into a failure
  const everything=JSON.stringify({snapshot:diag.snapshotD1Diagnostic(true),exports:Object.keys(diag)});
  assert.equal(everything.includes('retained-text-canary'),false);
  assert.equal(everything.includes('SELECT * FROM'),false);
+});
+
+test('maybeLogD1Delta: separate per-source checkpoints, rate limited, concurrent-safe, never throws, allowlisted content, marked as a non-global isolate delta',async t=>{
+ fixture(t);environment.D1_QUERY_DIAGNOSTIC='on';diag.resetD1LogCheckpoints();t.after(()=>diag.resetD1LogCheckpoints());
+ const d=store.db();const lines:string[]=[];const log=(line:string)=>{lines.push(line);};
+ const t0=1_000_000;
+ assert.equal(diag.maybeLogD1Delta('service-inbox',60_000,log,t0),false,'the first call only sets the checkpoint');
+ await d.prepare('SELECT * FROM keys').all();
+ assert.equal(diag.maybeLogD1Delta('service-inbox',60_000,log,t0+30_000),false,'inside the interval nothing is emitted');
+ assert.equal(diag.maybeLogD1Delta('service-inbox',60_000,log,t0+60_000),true,'at the interval one line is emitted');
+ assert.equal(lines.length,1);
+ const line=JSON.parse(lines[0]) as Record<string,unknown>;
+ assert.equal(line.source,'service-inbox');assert.equal(line.globalTotal,false);assert.equal(line.scope,'isolate-delta');assert.equal(line.windowMs,60_000);
+ assert.deepEqual(line.overlaps,{otherSource:'possible',ownerView:'possible',concurrentRequests:'included'});
+ assert.equal((line.totals as {calls:number}).calls,1);assertOnlyAllowedStrings(line);
+ assert.equal(diag.maybeLogD1Delta('service-inbox',60_000,log,t0+120_000),false,'no statements since the last line: nothing emitted');
+ // The scheduler source keeps its own checkpoint: it sees the same statement independently (overlap is possible, by design, and stated on the line).
+ assert.equal(diag.maybeLogD1Delta('scheduler-tick',0,log,t0+120_000),false,'first scheduler call sets its own checkpoint');
+ await d.prepare('SELECT * FROM keys').all();
+ assert.equal(diag.maybeLogD1Delta('scheduler-tick',0,log,t0+120_001),true);
+ assert.equal(diag.maybeLogD1Delta('service-inbox',60_000,log,t0+180_000),true,'the inbox source also reports that statement from its own checkpoint');
+ const bySource=lines.map(l=>JSON.parse(l) as {source:string;totals:{calls:number}});
+ assert.deepEqual(bySource.slice(1).map(x=>[x.source,x.totals.calls]),[['scheduler-tick',1],['service-inbox',1]]);
+ // Concurrency: many simultaneous callers at the same instant emit at most one line.
+ await d.prepare('SELECT * FROM keys').all();
+ const before=lines.length;
+ await Promise.all(Array.from({length:25},()=>Promise.resolve().then(()=>diag.maybeLogD1Delta('service-inbox',60_000,log,t0+240_000))));
+ assert.equal(lines.length,before+1,'exactly one line for a burst of concurrent calls');
+ // Error path: a failing logger never throws out and leaves the checkpoint advanced.
+ await d.prepare('SELECT * FROM keys').all();
+ assert.equal(diag.maybeLogD1Delta('service-inbox',60_000,()=>{throw new Error('sink broken');},t0+300_000),false);
+ assert.equal(diag.maybeLogD1Delta('service-inbox',60_000,log,t0+360_000),false,'the failed line is not re-emitted as a double count');
 });

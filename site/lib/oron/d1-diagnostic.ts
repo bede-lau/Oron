@@ -4,7 +4,9 @@
  * (verb, table, structure, kind); no SQL text, identifier, literal, binding or fingerprint of arbitrary SQL is ever kept. Results and errors pass through untouched, nothing is
  * persisted, and the diagnostic issues no statements of its own. What it cannot see is reported as unmeasured, not zero.
  */
-export const D1_DIAGNOSTIC_LIMITS={maxFamilies:64,topFamilies:12} as const;
+export const D1_DIAGNOSTIC_LIMITS={maxFamilies:64,topFamilies:12,inboxLogIntervalMs:60_000} as const;
+export const D1_LOG_SOURCES=['scheduler-tick','service-inbox'] as const;
+export type D1LogSource=typeof D1_LOG_SOURCES[number];
 export const D1_VERBS=['SELECT','INSERT','UPDATE','DELETE','unknown'] as const;
 export const D1_TABLES=['records','keys','telegram_updates','contexts','unknown'] as const;
 /** Fixed structural patterns; a statement matches the first one that applies, else 'unknown'. The text is examined and discarded. */
@@ -140,3 +142,25 @@ export function wrapD1(binding:D1Database):D1Database{
  }});
  wrappers.set(binding,proxy);return proxy;
 }
+
+/**
+ * Bounded per-isolate log line per source. Each source keeps its own checkpoint (last snapshot and time), so a line is
+ * the isolate delta since that source's previous line, never a global total: isolates recycle, the two sources overlap
+ * each other and the owner view when one isolate serves both, concurrent requests are mixed in, first/raw rows and other
+ * Workers are unmeasured. Never throws and issues no statements.
+ */
+const checkpoints=new Map<D1LogSource,{snapshot:D1DiagnosticSnapshot;at:number}>();
+export function maybeLogD1Delta(source:D1LogSource,minIntervalMs:number,log:(line:string)=>void=line=>console.log('Oron d1 families',line),now=Date.now()){
+ try{
+  const current=snapshotD1Diagnostic(true);
+  const previous=checkpoints.get(source);
+  if(!previous){checkpoints.set(source,{snapshot:current,at:now});return false;}
+  if(now-previous.at<minIntervalMs)return false;
+  const delta=diffD1Diagnostic(previous.snapshot,current);
+  checkpoints.set(source,{snapshot:current,at:now});
+  if(delta.totals.calls<=0)return false;
+  log(JSON.stringify({source,...delta,windowMs:Math.max(0,now-previous.at),overlaps:{otherSource:'possible',ownerView:'possible',concurrentRequests:'included'},globalTotal:false}));
+  return true;
+ }catch{return false;}
+}
+export function resetD1LogCheckpoints(){checkpoints.clear();}
