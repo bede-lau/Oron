@@ -1,4 +1,4 @@
-# Checks at head 420b6646c5ef226b9b182909f887e867e4a807b5 (site tree e9bcd822255654d7fcce56f065485625a8a2ff7d), branch from origin/main 61259c2b
+# Checks at head 92e7208c9f73e06933537cc2ba6c733d056cfa01 (site tree 3fb4ca175a67c94fcb1558687d76ef7fca66dad0), branch from origin/main 61259c2b
 
 Run from site/ with Node v24.22.2 on 2026-11-08; 'process exit' is the exit status of the node/npm process, not of a pipeline.
 
@@ -15,23 +15,31 @@ process exit 0
 ## d1-diagnostic + scheduler resilience
 ```
 $ node --experimental-loader ./tests/node-loader.mjs --test tests/d1-diagnostic.test.ts tests/scheduler-tick-resilience.test.ts
-ℹ tests 30
-ℹ pass 30
+ℹ tests 31
+ℹ pass 31
+ℹ fail 0
+process exit 0
+```
+## inbox + service suites
+```
+$ node --experimental-loader ./tests/node-loader.mjs --test tests/*inbox*.test.ts tests/service-whatsapp-advisory.test.ts tests/scheduler-ingress.test.ts
+ℹ tests 92
+ℹ pass 92
 ℹ fail 0
 process exit 0
 ```
 ## combined regression (25 files from the PR #15 list, plus d1-diagnostic)
 ```
 $ node --experimental-loader ./tests/node-loader.mjs --test $(cat ../docs/d1-overload-2026-11-05/regression-files.txt) tests/d1-diagnostic.test.ts | tee /tmp/diag-regression.log; exit ${PIPESTATUS[0]}
-ℹ tests 334
-ℹ pass 329
+ℹ tests 335
+ℹ pass 330
 ℹ fail 5
 ✖ failing tests:
-✖ scheduled checks send a new status once and preserve unknown timestamp semantics (2.374884ms)
-✖ Check now sends an explicitly requested current search-cited digest to Telegram (37.128241ms)
-✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (4.715003ms)
-✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (62.512121ms)
-✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (5.961204ms)
+✖ scheduled checks send a new status once and preserve unknown timestamp semantics (1.766309ms)
+✖ Check now sends an explicitly requested current search-cited digest to Telegram (41.274652ms)
+✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (4.822924ms)
+✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (70.860207ms)
+✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (5.96475ms)
 process exit 1
 ```
 ## build
@@ -47,13 +55,13 @@ $ node --experimental-loader ./tests/node-loader.mjs --test tests/mastodon-lifec
 ℹ fail 5
 ℹ pass 18
 ℹ tests 23
-✖ Check now sends an explicitly requested current search-cited digest to Telegram (32.860186ms)
-✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (5.79758ms)
+✖ Check now sends an explicitly requested current search-cited digest to Telegram (30.161173ms)
+✖ MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt (5.126232ms)
 ✖ failing tests:
-✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (68.12912ms)
-✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (6.869338ms)
-✖ scheduled checks send a new status once and preserve unknown timestamp semantics (1.780157ms)
+✖ run-now is owner and watch scoped, preview-only by default, and digest is explicit and idempotent (74.705042ms)
+✖ run-now preview exposes the exact event date and price unit for a qualifying citation-linked event (5.966282ms)
+✖ scheduled checks send a new status once and preserve unknown timestamp semantics (1.990631ms)
 process exit 1
 ```
 
-The regression's five failures are these five, identical on pristine current main the same day; on 2026-11-05 only the monitor-api one failed, so four are date-dependent fixtures. None is caused by this branch. The regression is therefore not all passing (process exit 1).
+The regression's failures are exactly these, identical on pristine current main the same day; none is caused by this branch, and the regression is not all passing (process exit 1).
