@@ -74,10 +74,23 @@ async function handle(request:Request){
    const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
    await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
    const owner=await serviceOwner();
-   const outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress));
+   // Opt-in query-family diagnostic: one numeric log line per tick (isolate delta), emitted even when the tick throws; never touches the response.
+   const d1Diagnostic=runtime().D1_QUERY_DIAGNOSTIC==='on'?await import('@/lib/oron/d1-diagnostic'):null;
+   const d1Before=d1Diagnostic?.snapshotD1Diagnostic(true);
+   let outcome:Awaited<ReturnType<typeof withTickLock<Awaited<ReturnType<typeof serviceTick>>>>>;
+   try{outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress));}
+   finally{if(d1Diagnostic&&d1Before){try{console.log('Oron d1 families',JSON.stringify(d1Diagnostic.diffD1Diagnostic(d1Before,d1Diagnostic.snapshotD1Diagnostic(true))));}catch{/* diagnostics never affect the tick */}}}
    // A degraded tick is reported as degraded (segment and category only), never as a plain ok.
    const degraded=!outcome.duplicate&&outcome.result&&typeof outcome.result==='object'&&'degraded' in outcome.result?(outcome.result as {degraded?:unknown}).degraded:undefined;
    return json({ok:true,duplicate:outcome.duplicate,...(degraded?{degraded}:{})});
+  }
+  if(path[0]==='diagnostics'&&path[1]==='d1'&&(method==='GET'||method==='DELETE')){
+   // Owner-only, this isolate only: opaque family keys and allowlisted enumerations with numeric totals; no SQL, identifiers, literals or bindings exist to expose.
+   await ownerUser(request);
+   const enabled=runtime().D1_QUERY_DIAGNOSTIC==='on';
+   const diagnostic=await import('@/lib/oron/d1-diagnostic');
+   if(method==='DELETE'){diagnostic.resetD1Diagnostic();return json({ok:true,enabled});}
+   return json(diagnostic.snapshotD1Diagnostic(enabled));
   }
   if(path[0]==='service'&&method==='POST'){
    const owner=await serviceOwner();

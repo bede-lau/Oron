@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import { wrapD1 } from './d1-diagnostic';
 export type OronEnv = Cloudflare.Env & {
   OPENAI_API_KEY?:string;TOKEN_ENCRYPTION_KEY?:string;AUTOMATION_SECRET?:string;
   PUBLIC_RESEARCH_MAX_TOOL_CALLS?:string;PUBLIC_RESEARCH_MAX_ROUNDS?:string;PUBLIC_RESEARCH_MAX_OUTPUT_TOKENS?:string;PUBLIC_RESEARCH_TIMEOUT_MS?:string;
@@ -7,11 +8,12 @@ export type OronEnv = Cloudflare.Env & {
   OPENAI_CHAT_SERVICE_TIER?:string;OPENAI_MAX_OUTPUT_COST_USD?:string;OPENAI_TRANSCRIBE_MODEL?:string;
   GENERATION_FALLBACK_USE_PRIMARY_KEY?:string;GENERATION_FALLBACK_API_KEY?:string;GENERATION_FALLBACK_BASE_URL?:string;GENERATION_FALLBACK_MODEL?:string;GENERATION_FALLBACK_USD_PER_MILLION_OUTPUT?:string;
   MODEL_FIRST_ROUTER?:string;
-  TELEGRAM_BOT_TOKEN?:string;SERVICE_TICKS_ENABLED?:string;SCHEDULER_SECRET?:string;
+  TELEGRAM_BOT_TOKEN?:string;SERVICE_TICKS_ENABLED?:string;SCHEDULER_SECRET?:string;D1_QUERY_DIAGNOSTIC?:string;
   GOOGLE_CLIENT_ID?:string;GOOGLE_CLIENT_SECRET?:string;
 };
 export const runtime=()=>env as OronEnv;
-export function db(){if(!env.DB)throw new Error('Storage is not ready.');return env.DB;}
+// Opt-in per-isolate query-family diagnostic (D1_QUERY_DIAGNOSTIC='on'): a cached pass-through proxy; otherwise the binding itself.
+export function db(){if(!env.DB)throw new Error('Storage is not ready.');return (env as OronEnv).D1_QUERY_DIAGNOSTIC==='on'?wrapD1(env.DB):env.DB;}
 // JSON records and provider responses have heterogeneous schemas; callers validate fields at their boundary.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Data=Record<string,any>;

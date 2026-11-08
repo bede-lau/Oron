@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
+import {registerHooks} from 'node:module';
+import type {Data} from '../lib/oron/store';
+const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',SITE_OWNER_PRIVATE:'true',SERVICE_TICKS_ENABLED:'true',SCHEDULER_SECRET:'s'.repeat(40)};(globalThis as unknown as Data).__oronDiagEnv=environment;(globalThis as unknown as Data).__oronDiagUser=null;
+registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-diag:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-diag:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-diag:env')return {format:'module',source:'export const env=globalThis.__oronDiagEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-diag:identity')return {format:'module',source:'export const getChatGPTUser=async()=>globalThis.__oronDiagUser;',shortCircuit:true};return next(url,context);}});
+
+const diag=await import('../lib/oron/d1-diagnostic.ts');
+const store=await import('../lib/oron/store.ts');
+const {GET:ROUTE_GET,DELETE:ROUTE_DELETE}=await import('../app/api/[...path]/route.ts');
+
+type Statement={bind:(...values:SQLInputValue[])=>Statement;first:(column?:string)=>Promise<unknown>;all:()=>Promise<unknown>;run:()=>Promise<unknown>;raw:()=>Promise<unknown>};
+const BINDING_CANARY='CANARY-BINDING-7f3e2a',LITERAL_CANARY='canary-literal-9b1c',IDENT_CANARY='tbl_canary_55aa';
+/** In-memory D1 stand-in that returns D1-shaped meta for run/all and none for first/raw, like the real binding. */
+function fixture(t:{after:(fn:()=>void)=>void}){
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ sqlite.exec(`CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE ${IDENT_CANARY}(id TEXT PRIMARY KEY,v TEXT)`);
+ const log:string[]=[];let failNext:Error|null=null;
+ const prepare=(sql:string,values:SQLInputValue[]=[]):Statement=>({
+  bind:(...bound:SQLInputValue[])=>prepare(sql,bound),
+  first:async(column?:string)=>{log.push(sql);const row=sqlite.prepare(sql).get(...values) as Record<string,unknown>|undefined;return row?column?row[column]:row:null;},
+  all:async()=>{log.push(sql);if(failNext){const e=failNext;failNext=null;throw e;}const results=sqlite.prepare(sql).all(...values);return {results,success:true,meta:{duration:0.5,rows_read:results.length+10,rows_written:0,changes:0}};},
+  run:async()=>{log.push(sql);if(failNext){const e=failNext;failNext=null;throw e;}const changes=Number(sqlite.prepare(sql).run(...values).changes);return {success:true,meta:{duration:0.25,rows_read:changes+1,rows_written:changes,changes}};},
+  raw:async()=>{log.push(sql);return sqlite.prepare(sql).all(...values).map(r=>Object.values(r as object));},
+ });
+ const binding={prepare,batch:async(statements:Statement[])=>{const results=[];for(const s of statements)results.push(await s.run());return results;},exec:async(sql:string)=>{log.push(sql);sqlite.exec(sql);return {count:1,duration:0};},dump:async()=>new ArrayBuffer(0),marker:'real-binding'};
+ environment.DB=binding;
+ diag.resetD1Diagnostic();
+ t.after(()=>{delete environment.D1_QUERY_DIAGNOSTIC;diag.resetD1Diagnostic();});
+ return {sqlite,binding,log,failNext:(e:Error)=>{failNext=e;}};
+}
+const allowedStrings=new Set<string>([...diag.D1_VERBS,...diag.D1_TABLES,...diag.D1_KINDS,'other','unknown','this-isolate','isolate-delta','unlisted-batch']);
+function assertOnlyAllowedStrings(value:unknown,path='root'){
+ if(typeof value==='string'){assert.ok(allowedStrings.has(value)||/^[0-9a-f]{8}$/.test(value)||/^[a-z0-9]{1,8}$/.test(value)&&path.endsWith('isolateId'),`${path} carries a string outside the allowlist: ${JSON.stringify(value)}`);return;}
+ if(Array.isArray(value)){value.forEach((item,i)=>assertOnlyAllowedStrings(item,`${path}[${i}]`));return;}
+ if(value&&typeof value==='object'){for(const [k,v] of Object.entries(value))assertOnlyAllowedStrings(v,`${path}.${k}`);}
+}
+
+test('disabled by default: db() is the binding itself; enabled: a stable proxy whose other members pass through',async t=>{
+ const {binding}=fixture(t);
+ assert.equal(store.db(),binding,'no wrapper when the flag is unset');
+ environment.D1_QUERY_DIAGNOSTIC='off';assert.equal(store.db(),binding,'only the exact value on enables it');
+ environment.D1_QUERY_DIAGNOSTIC='on';
+ const wrapped=store.db();assert.notEqual(wrapped,binding);assert.equal(store.db(),wrapped,'one wrapper per binding');
+ assert.equal((wrapped as unknown as {marker:string}).marker,'real-binding','unknown members reach the binding');
+ assert.deepEqual(await (wrapped as unknown as {exec:(s:string)=>Promise<unknown>}).exec('CREATE TABLE t(x)'),{count:1,duration:0},'exec passes through');
+});
+
+test('pass-through: results and errors are the very objects the binding produced; the diagnostic issues no statements of its own',async t=>{
+ const {binding,log,failNext}=fixture(t);environment.D1_QUERY_DIAGNOSTIC='on';
+ const d=store.db();
+ const realRun=await binding.prepare("INSERT INTO keys VALUES ('a','1',1)").run();
+ void realRun;
+ const insert=d.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('k1',BINDING_CANARY,5);
+ const ran=await insert.run();assert.equal(ran.meta.changes,1);
+ const all=await d.prepare('SELECT * FROM keys WHERE key=?').bind('k1').all();
+ const rawAll=await binding.prepare('SELECT * FROM keys WHERE key=?').bind('k1').all();
+ assert.deepEqual(all,rawAll,'identical result shape');
+ const first=await d.prepare('SELECT value FROM keys WHERE key=?').bind('k1').first<{value:string}>();
+ assert.equal(first?.value,BINDING_CANARY);
+ assert.equal(await d.prepare('SELECT value FROM keys WHERE key=?').bind('k1').first('value'),BINDING_CANARY);
+ assert.deepEqual(await d.prepare('SELECT value FROM keys WHERE key=?').bind('k1').raw(),[[BINDING_CANARY]]);
+ const batch=await d.batch([d.prepare('UPDATE keys SET value=? WHERE key=?').bind('v2','k1'),d.prepare('DELETE FROM keys WHERE key=?').bind('nope')]);
+ assert.equal(batch.length,2);assert.equal(batch[0].meta.changes,1);assert.equal(batch[1].meta.changes,0);
+ const boom=new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window');
+ failNext(boom);
+ await assert.rejects(d.prepare('SELECT * FROM keys').all(),(e:unknown)=>e===boom,'the same error object is rethrown');
+ const statementsSeen=log.length;
+ const snapshot=diag.snapshotD1Diagnostic(true);
+ assert.equal(log.length,statementsSeen,'taking a snapshot issues no statements');
+ assert.equal(log.filter(s=>/diagnostic|families/i.test(s)).length,0,'no diagnostic statements reached the binding');
+ const failed=snapshot.families.find(f=>f.errors===1);assert.ok(failed,'the failed statement is counted under errors');
+ assert.equal(snapshot.totals.calls,8,'run, all, first, first(column), raw, two batch statements, one failed all');
+ assert.equal(snapshot.unmeasured.metalessCalls,3,'first/first(column)/raw carry no D1 meta and are reported as unmeasured, not zero');
+ assert.equal(snapshot.unmeasured.otherConsumers,'unknown');assert.equal(snapshot.unmeasured.otherIsolates,'unknown');assert.equal(snapshot.scope,'this-isolate');
+});
+
+test('privacy: bindings, literals and dynamic identifiers never appear in the snapshot or in the tick log line; only allowlisted enumerations and opaque keys',async t=>{
+ fixture(t);environment.D1_QUERY_DIAGNOSTIC='on';
+ const d=store.db();
+ await d.prepare(`INSERT INTO ${IDENT_CANARY} (id,v) VALUES (?,?)`).bind('id-1',BINDING_CANARY).run();
+ await d.prepare(`SELECT * FROM ${IDENT_CANARY} WHERE v='${LITERAL_CANARY}' AND id=?`).bind(BINDING_CANARY).all();
+ await d.prepare("SELECT * FROM records WHERE owner=? AND kind='inbox-draft' AND json_extract(data,'$.status')='queued' LIMIT 3").bind(BINDING_CANARY).all();
+ await d.prepare("SELECT * FROM records WHERE owner=? AND kind='made-up-kind'").bind('x').all();
+ await d.prepare("SELECT * FROM records WHERE owner=? AND kind='inbox-draft' AND json_extract(data,'$.status')='queued' LIMIT 3").bind('another-owner').all();
+ const before=diag.snapshotD1Diagnostic(true);
+ await d.prepare('DELETE FROM keys WHERE key=?').bind(BINDING_CANARY).run();
+ const after=diag.snapshotD1Diagnostic(true);
+ const text=JSON.stringify(after)+JSON.stringify(diag.diffD1Diagnostic(before,after));
+ for(const secret of [BINDING_CANARY,LITERAL_CANARY,IDENT_CANARY,'made-up-kind','another-owner','json_extract','SELECT *'])assert.equal(text.includes(secret),false,`${secret} must not appear`);
+ assertOnlyAllowedStrings(after);assertOnlyAllowedStrings(diag.diffD1Diagnostic(before,after));
+ const draftScan=after.families.find(f=>f.kind==='inbox-draft');assert.ok(draftScan);assert.equal(draftScan.count,2,'same statement text with different bindings is one family');
+ assert.equal(draftScan.verb,'SELECT');assert.equal(draftScan.table,'records');
+ assert.equal(after.families.find(f=>f.kind==='other')?.count,1,'an unlisted kind reports other, never the literal');
+ assert.equal(after.families.filter(f=>f.table==='other').reduce((n,f)=>n+f.count,0),2,'an unlisted table reports other, never the identifier');
+ const line=diag.diffD1Diagnostic(before,after);
+ assert.equal(line.scope,'isolate-delta');assert.equal(line.totals.calls,1);assert.equal(line.top.length,1);assert.equal(line.top[0].verb,'DELETE');assert.equal(line.top[0].table,'keys');
+});
+
+test('bounded: families beyond the limit are counted as overflow, never stored; counts stay exact under concurrent interleaving',async t=>{
+ fixture(t);environment.D1_QUERY_DIAGNOSTIC='on';
+ const d=store.db();
+ for(let i=0;i<diag.D1_DIAGNOSTIC_LIMITS.maxFamilies+36;i++)await d.prepare(`SELECT ${'1,'.repeat(i)}1 AS n FROM keys`).all();
+ let snapshot=diag.snapshotD1Diagnostic(true);
+ assert.equal(snapshot.families.length,diag.D1_DIAGNOSTIC_LIMITS.maxFamilies);assert.equal(snapshot.overflow,36);
+ diag.resetD1Diagnostic();
+ await Promise.all(Array.from({length:60},(_,i)=>i%3===0?d.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(`k${i}`,'v',i).run():i%3===1?d.prepare('SELECT * FROM keys WHERE key=?').bind(`k${i}`).all():d.prepare('SELECT count(*) AS n FROM keys').first()));
+ snapshot=diag.snapshotD1Diagnostic(true);
+ assert.equal(snapshot.totals.calls,60);assert.equal(snapshot.families.length,3);
+ assert.equal(snapshot.families.find(f=>f.verb==='INSERT')?.count,20);assert.equal(snapshot.families.find(f=>f.verb==='INSERT')?.rowsWritten,20);
+ assert.equal(snapshot.unmeasured.metalessCalls,20);
+ assert.equal(snapshot.families.find(f=>f.verb==='SELECT'&&f.metaless===20)?.rowsRead,0,'metaless families report zero rows only because none were measured; metalessCalls says so');
+});
+
+test('owner gate: the inspection route requires the signed-in owner, reports enabled=false when off, and reset clears this isolate',async t=>{
+ fixture(t);
+ const unauthenticated=await ROUTE_GET(new Request('http://localhost/api/diagnostics/d1'));
+ assert.equal(unauthenticated.status,401);
+ (globalThis as unknown as Data).__oronDiagUser={userId:'owner',email:'o@example.com'};t.after(()=>{(globalThis as unknown as Data).__oronDiagUser=null;});
+ await store.keySet('owner','owner');
+ const off=await ROUTE_GET(new Request('http://localhost/api/diagnostics/d1'));
+ assert.equal(off.status,200);const offBody=await off.json() as Record<string,unknown>;assert.equal(offBody.enabled,false);
+ environment.D1_QUERY_DIAGNOSTIC='on';
+ await store.db().prepare('SELECT * FROM keys').all();
+ const on=await ROUTE_GET(new Request('http://localhost/api/diagnostics/d1'));
+ const body=await on.json() as ReturnType<typeof diag.snapshotD1Diagnostic>;
+ assert.equal(body.enabled,true);assert.ok(body.families.length>=1);assertOnlyAllowedStrings(body);
+ const reset=await ROUTE_DELETE(new Request('http://localhost/api/diagnostics/d1',{method:'DELETE'}));
+ assert.equal(reset.status,200);
+ const cleared=await (await ROUTE_GET(new Request('http://localhost/api/diagnostics/d1'))).json() as ReturnType<typeof diag.snapshotD1Diagnostic>;
+ assert.equal(cleared.families.filter(f=>f.verb!=='SELECT'||f.table!=='keys').length,0,'only the reads the route itself made after the reset remain');
+});
