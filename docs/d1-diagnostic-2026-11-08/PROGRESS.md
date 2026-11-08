@@ -9,3 +9,5 @@
 - tests/d1-diagnostic.test.ts added: disabled-by-default identity and stable proxy, pass-through of results/errors with no diagnostic statements, privacy canaries (binding, literal, dynamic identifier, unlisted kind) absent from snapshot and tick line with an allowlist walk over every string, bounded families + overflow, concurrent exact counts, metaless reported as unmeasured, owner-gated route (401, enabled=false, reset).
 - d1-diagnostic.ts: a failed call counts under errors only, not also under metaless (metaless means a successful first/raw call without D1 metadata).
 - tests/d1-diagnostic.test.ts: the unlisted-table assertion sums across the two families (INSERT and SELECT) instead of reading the first match.
+- scheduler-tick-resilience.test.ts: tick-path regression for the diagnostic (no line when off, one allowlisted numeric line per tick when on, response keys unchanged, line still emitted on a 503 overload, nothing persisted).
+- scheduler-tick-resilience.test.ts: the no-text assertion matches whole JSON string values ("owner", "Read") so the numeric field name rowsRead is not misread as a literal.

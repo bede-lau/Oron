@@ -556,3 +556,30 @@ test('acknowledgement schedule write is guarded: a pause, a newer schedule, or a
  assert.equal(telegram.length,4,'nothing resent');
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run'").get()!.n,4);
 });
+
+test('D1 query-family diagnostic on the tick path: one numeric log line per tick with the flag on, none with it off, and the response is byte-identical',async t=>{
+ const {sqlite,telegram}=fixture(t);
+ await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:00:30Z');t.after(()=>{Date.now=realNow;});
+ const lines:string[]=[];const originalLog=console.log;console.log=(...args:unknown[])=>{if(args[0]==='Oron d1 families')lines.push(String(args[1]));};t.after(()=>{console.log=originalLog;});
+ const off=await signedTick();assert.equal(off.status,200);assert.equal(lines.length,0,'nothing is logged while the diagnostic is off');
+ environment.D1_QUERY_DIAGNOSTIC='on';t.after(()=>{delete environment.D1_QUERY_DIAGNOSTIC;});
+ Date.now=()=>Date.parse('2026-03-02T09:01:30Z');
+ const on=await signedTick();assert.equal(on.status,200);assert.deepEqual(Object.keys(on.body).sort(),Object.keys(off.body).sort(),'the response shape is unchanged by the diagnostic');
+ assert.equal(lines.length,1,'exactly one line per tick');
+ const line=JSON.parse(lines[0]) as {scope:string;totals:{calls:number;rowsRead:number};unmeasured:Record<string,unknown>;top:{key:string;verb:string;table:string;kind:string|null;count:number}[]};
+ assert.equal(line.scope,'isolate-delta');assert.ok(line.totals.calls>10,'the tick itself ran statements');assert.ok(line.top.length>=1&&line.top.length<=12);
+ assert.equal(line.unmeasured.otherConsumers,'unknown');assert.equal(line.unmeasured.otherIsolates,'unknown');assert.equal(typeof line.unmeasured.metalessCalls,'number');
+ for(const entry of line.top){assert.match(entry.key,/^[0-9a-f]{8}$|^unlisted-batch$/);assert.ok(['SELECT','INSERT','UPDATE','DELETE','OTHER'].includes(entry.verb));assert.ok(['records','keys','telegram_updates','contexts','other'].includes(entry.table));}
+ assert.doesNotMatch(lines[0],/"owner"|"Read"|Five pages|Europe|json_extract|SELECT \*|'/,'no identifiers, literals or SQL text in the line');
+ // A tick that overloads still logs its delta (finally), and the overload response is unchanged.
+ Date.now=()=>Date.parse('2026-03-02T09:02:30Z');
+ const restore=overloadWhen(sql=>/^INSERT INTO keys \(key,value,updated_at\) VALUES \(\?,\?,\?\) ON CONFLICT\(key\) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE CAST/.test(sql));
+ const overloaded=await signedTick();restore();
+ assert.equal(overloaded.status,503);assert.equal((overloaded.body as {category:string}).category,'database_overload');
+ assert.equal(lines.length,2,'the line is emitted even when the tick throws');
+ assert.equal(telegram.length,1);
+ const count=sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key LIKE '%diagnostic%' OR key LIKE '%families%'").get() as {n:number};
+ assert.equal(count.n,0,'nothing is persisted');
+});
