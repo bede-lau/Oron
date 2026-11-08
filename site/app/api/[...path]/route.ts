@@ -47,7 +47,7 @@ import {bytesFingerprint,cancelTurn,executeTurn,readTurn,requestFingerprint,turn
 // Flag-off requests load nothing. Any activation or runtime failure here means the unchanged normal path. The module is also
 // imported statically by store.ts, so a bundle-level load failure is a deploy failure, not something this guard can isolate.
 async function loadD1Diagnostic(){
- try{if(runtime().D1_QUERY_DIAGNOSTIC!=='on')return null;const module=await import('@/lib/oron/d1-diagnostic');return module.d1DiagnosticActive(runtime())?module:null;}
+ try{if(runtime().D1_QUERY_DIAGNOSTIC!=='on')return null;const diagnostic=await import('@/lib/oron/d1-diagnostic');return diagnostic.d1DiagnosticActive(runtime())?diagnostic:null;}
  catch{return null;}
 }
 async function currentPrivacyRevision(owner:string){const row=await get(owner,PRIVACY_REVISION_KIND,privacyRevisionId(owner));return Number(row?.revision)||0;}

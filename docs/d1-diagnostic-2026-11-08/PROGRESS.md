@@ -27,3 +27,5 @@
 - route.ts: tick and service-inbox paths load/activate the diagnostic through loadD1Diagnostic(), which returns null on any import or activation failure, so the request proceeds unchanged.
 - route.ts: loadD1Diagnostic checks the opt-in flag before any dynamic import (flag-off requests load nothing) and documents that the static import in store.ts makes bundle load failures deploy-time, outside this guard.
 - tests: activation failure (throwing deadline getter) leaves db() raw, records and logs nothing, and on the real tick and bridge routes the responses are unchanged; off-path flag check before import is exercised by the existing flag-off assertions.
+- route.ts: renamed the local `module` in loadD1Diagnostic to `diagnostic` (Next lint rule no-assign-module-variable); no behaviour change.
+- docs: WORKERD-PROBE.md records the real-D1 (workerd via Miniflare) probe of prepare/bind/first/raw/run/all/batch, proxy instanceof, error passthrough and flag-only inactivity, with the remaining gaps stated.
