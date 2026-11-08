@@ -25,3 +25,22 @@ Identify expensive D1 query families from execution metadata D1 already returns 
 
 ## Limitations stated up front
 Per-isolate memory only (resets when the isolate recycles; each isolate holds its own counters). No per-route or per-segment attribution (no AsyncLocalStorage in this build). `first`/`raw` give no D1 metadata. `meta.rows_read` semantics are Cloudflare's. This complements, and does not replace, D1 Insights.
+
+## Revision after review (before more code)
+
+### What this diagnostic can and cannot attribute (stated as gaps, never as zero)
+- Owner reads run in whichever isolate serves them. A `GET /api/diagnostics/d1` therefore returns only that isolate's counters, labelled `scope:'this-isolate'` with a random `isolateId`, so a reader can tell two isolates apart. It is not production-wide.
+- `first()`/`raw()` return no D1 metadata. They are counted per family as `metaless` (count and wall time only) and the snapshot carries `unmeasured.metalessCalls`; their rows are unknown, not zero.
+- Other Workers or consoles sharing the database are invisible here: `unmeasured.otherConsumers:'unknown'` is a fixed field in every snapshot.
+- Statements passed to `batch()` that were not prepared through the wrapper are counted under the opaque family `unlisted-batch`.
+- Per-request attribution without AsyncLocalStorage: a tick summary is the isolate delta between tick start and end, so statements from concurrent requests in the same isolate are included; the line says `scope:'isolate-delta'`.
+
+### Identifiers: allowlisted and opaque, no SQL text
+No shape text leaves the wrapper. A family is `{key, verb, table, kind}` where `key` is the FNV-1a hash of the literal-stripped statement text (computed and discarded, never stored or exposed), `verb` is one of `SELECT|INSERT|UPDATE|DELETE|OTHER`, `table` one of `records|keys|telegram_updates|contexts|other`, and `kind` the `records.kind` literal found in the statement only if it is in the fixed allowlist in `d1-diagnostic.ts` (the kinds this codebase defines), else `other`. Dynamic identifiers, literals and malformed text can never appear because nothing but these enumerations and a hash is kept. Mapping a `key` back to source happens offline: the cost-inventory fixture prints `key -> statement` for the routes it exercises (fixture only, never in production).
+
+### Retrieval across isolates without extra D1 load
+Three options were weighed:
+1. Persist counters to D1 (keys row per isolate per minute): rejected, it adds writes to the overloaded database and changes what the diagnostic measures.
+2. Owner GET only: kept, but it is one isolate's view (see gaps).
+3. One numeric `console.log` line per scheduler tick when the flag is on (`Oron d1 families {isolateId, scope:'isolate-delta', totals, unmeasured, top:[{key,verb,table,kind,count,rowsRead,rowsWritten,durationMs}]}`), emitted from the tick route after `serviceTick` returns: zero D1 load, no change to the response body or to the worker, retrievable from the Site logs the host already reads, and it captures exactly the isolate that ran the tick. Kept. Web-request isolates that never run a tick are still covered only by option 2.
+If both views are insufficient, the honest answer is that production-wide attribution needs D1 Insights (query-level rows_read across all consumers); this diagnostic narrows which families in this codebase are heavy per isolate and cannot see beyond it.
