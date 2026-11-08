@@ -402,7 +402,13 @@ export function venuesAgree(left:string|null|undefined,right:string|null|undefin
 /** Weak overlap: at least one owner term (or expansion) appears in the title; enough to ask, never to confirm. */
 export function titlesOverlap(title:string,terms:string[]):boolean{
  const inTitle=tokens(title);
- return inTitle.length>0&&terms.some(term=>(EXPANSIONS[term]??[term]).map(option=>option.replace(/"/g,'')).some(option=>inTitle.some(token=>token===option||token.startsWith(option))));
+ return inTitle.length>0&&terms.some(term=>{const key=titleKey(term);return (EXPANSIONS[key]??[key]).map(option=>titleKey(option)).some(option=>inTitle.some(token=>token===option||token.startsWith(option)));});
+}
+function titlesPlausiblyRelated(left:string,right:string):boolean{
+ const a=new Set(tokens(left)),b=new Set(tokens(right));
+ if(!a.size||!b.size)return false;
+ let shared=0;for(const token of a)if(b.has(token))shared++;
+ return shared>=2&&shared/(a.size+b.size-shared)>=0.4;
 }
 export type InviteTarget={calendarIds:string[];date:string;timeZone:string;title:string|null;terms?:string[];start?:number|null;end?:number|null;uid?:string|null;location?:string|null;/** Explicit owner title/time: a UID match with different details is a question, not completion. */explicitTitle?:boolean;explicitTime?:boolean};
 export type InviteLookupOptions={fetcher?:typeof fetch;token?:()=>Promise<string>;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void};
@@ -461,7 +467,14 @@ export async function findExistingInvite(owner:string,target:InviteTarget,option
      events.push({...base,level:occurrenceDate===target.date&&!timeDisagrees&&!titleDisagrees?'identity':'similar'});continue;
     }
     const agree=target.title?titlesAgree(summary,target.title,target.terms):false;
-    if(!agree){if(target.terms?.length&&titlesOverlap(summary,target.terms))events.push({...base,level:'similar'});continue;}
+    if(!agree){
+     const overlap=!!target.terms?.length&&titlesOverlap(summary,target.terms);
+     // For an explicit meeting title and time, a single generic word (or the owner's name) elsewhere that day
+     // is not a duplicate candidate. Keep same-slot overlap conservative and retain near-title checks for moved copies.
+     const plausible=target.explicitTitle&&target.title?titlesPlausiblyRelated(summary,target.title):overlap;
+     if(overlap&&(!target.explicitTitle||sameInterval||plausible))events.push({...base,level:'similar'});
+     continue;
+    }
     const venue=venuesAgree(base.location,target.location);
     events.push({...base,level:sameInterval&&venue!==false?'exact':'similar'});
    }

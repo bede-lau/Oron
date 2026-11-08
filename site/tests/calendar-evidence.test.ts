@@ -123,6 +123,21 @@ test('the live duplicate lookup matches identity or exact interval, treats simil
  }
 });
 
+test('explicit meeting duplicate checks ignore unrelated same-day token overlaps but retain plausible variants',async()=>{
+ const start=Date.UTC(2026,10,9,12,30),end=Date.UTC(2026,10,9,12,45);
+ const target={calendarIds:['primary'],date:'2026-11-09',timeZone:ZONE,title:'Oron TEST Project review meeting',terms:['Oron','TEST','Project','review','meeting'],start,end,uid:null,location:'https://meet.google.com/xxx-yyyy-zzz',explicitTitle:true,explicitTime:true};
+ const unrelated=[
+  {...existing,id:'hike',summary:'Hiking with Oron TEST',start:{dateTime:'2026-11-09T12:00:00Z'},end:{dateTime:'2026-11-09T12:15:00Z'},iCalUID:undefined},
+  {...existing,id:'solana',summary:'Solana Project',start:{date:'2026-11-08'},end:{date:'2026-11-11'},transparency:'transparent',iCalUID:undefined},
+  {...existing,id:'xanthum',summary:'Xanthum Meeting',start:{dateTime:'2026-11-09T00:00:00Z'},end:{dateTime:'2026-11-09T01:00:00Z'},location:'Zoom',iCalUID:undefined},
+ ];
+ assert.equal((await findExistingInvite('owner',target,{token,fetcher:listing(unrelated)})).status,'none');
+ const shifted={...existing,id:'shifted',summary:'Oron TEST Project review meeting - updated',start:{dateTime:'2026-11-09T13:00:00Z'},end:{dateTime:'2026-11-09T13:15:00Z'},iCalUID:undefined};
+ assert.equal((await findExistingInvite('owner',target,{token,fetcher:listing([shifted])})).status,'ambiguous','a near-identical meeting at a different time remains a clarification');
+ const sameSlotDifferentTitle={...existing,id:'same-slot',summary:'Project discussion',start:{dateTime:'2026-11-09T12:30:00Z'},end:{dateTime:'2026-11-09T12:45:00Z'},iCalUID:undefined};
+ assert.equal((await findExistingInvite('owner',target,{token,fetcher:listing([sameSlotDifferentTitle])})).status,'ambiguous','same-slot title overlap remains conservative');
+});
+
 test('identity keys are owner-scoped, prefer the ICS UID, and otherwise bind title, exact interval and calendar',async()=>{
  const byUid=await eventIdentity('owner',{uid:'devday-ldn-2026@luma',title:'x',start:'2026-11-01T09:00:00.000Z',end:'2026-11-01T19:30:00.000Z',calendarId:'primary',calendars:['primary']});
  assert.equal(byUid.source,'ics-uid');assert.equal(byUid.uid,'devday-ldn-2026@luma');
