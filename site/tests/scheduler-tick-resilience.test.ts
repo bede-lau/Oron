@@ -20,7 +20,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  return {sqlite,telegram,errors};
 }
 const {POST:ROUTE_POST}=await import('../app/api/[...path]/route.ts');
-const service=await import('../../scheduler-service/index.mjs');
+const service=await import('./fixtures/scheduler-service/index.mjs');
 const {createGoal}=await import('../lib/oron/accountability.ts');
 const {saveSettings}=await import('../lib/oron/store.ts');
 const SECRET='s'.repeat(40);

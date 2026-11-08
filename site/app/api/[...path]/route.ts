@@ -78,12 +78,12 @@ async function handle(request:Request){
   if(path[0]==='scheduler'&&path[1]==='tick'&&method==='POST'){
    // Separate scheduler service ingress (B2a): HMAC-authenticated, replay/skew fenced, overlapping ticks collapse to one.
    const {verifySchedulerRequest,withTickLock}=await import('@/lib/oron/scheduler-ingress');
-   await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
+   const verifiedSchedulerRequest=await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
    const owner=await serviceOwner();
    // Opt-in query-family diagnostic: one numeric isolate-delta line per tick (own checkpoint), emitted even when the tick throws; never touches the response.
    const d1Diagnostic=await loadD1Diagnostic();
    let outcome:Awaited<ReturnType<typeof withTickLock<Awaited<ReturnType<typeof serviceTick>>>>>;
-   try{outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress));}
+   try{outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress,verifiedSchedulerRequest));}
    finally{if(d1Diagnostic){try{d1Diagnostic.maybeLogD1Delta('scheduler-tick',0);}catch{/* diagnostics never affect the tick */}}}
    // A degraded tick is reported as degraded (segment and category only), never as a plain ok.
    const degraded=!outcome.duplicate&&outcome.result&&typeof outcome.result==='object'&&'degraded' in outcome.result?(outcome.result as {degraded?:unknown}).degraded:undefined;

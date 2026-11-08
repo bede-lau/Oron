@@ -54,16 +54,31 @@ test('a signed broad scheduler request records its fixed route path despite forg
  await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'UTC',quietHours:{start:'22:00',end:'07:00'}});
  const goal=await createGoal('owner',{title:'Scheduler attribution test',nextStep:'Read one page',tone:'gentle',timeZone:'UTC',schedule:{type:'daily',time:'09:00'}},Date.now()-86_400_000);
  const jobRow=sqlite.prepare('SELECT data FROM records WHERE id=? AND kind=?').get(goal.jobId,'job') as {data:string};const job=JSON.parse(jobRow.data) as Data;job.nextRunAt=Date.now()-1;job.respectQuietHours=false;sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(job),goal.jobId);
+ const sibling=await createGoal('owner',{title:'Second scheduler attribution test',nextStep:'Review one note',tone:'gentle',timeZone:'UTC',schedule:{type:'daily',time:'09:00'}},Date.now()-86_400_000);
+ const siblingJobRow=sqlite.prepare('SELECT data FROM records WHERE id=? AND kind=?').get(sibling.jobId,'job') as {data:string};const siblingJob=JSON.parse(siblingJobRow.data) as Data;siblingJob.nextRunAt=job.nextRunAt;siblingJob.respectQuietHours=false;sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(siblingJob),sibling.jobId);
  const originalFetch=globalThis.fetch;
- globalThis.fetch=(async(input:RequestInfo|URL)=>{const url=String(input);if(url.startsWith('https://api.telegram.org/')){if(url.endsWith('/getWebhookInfo'))return Response.json({ok:true,result:{url:''}});if(url.endsWith('/getUpdates'))return Response.json({ok:true,result:[]});if(url.endsWith('/sendMessage'))return Response.json({ok:true,result:{message_id:81}});return Response.json({ok:true,result:[]});}throw new Error(`Unexpected network request: ${url}`);}) as typeof fetch;
+ let telegramSends=0;
+ globalThis.fetch=(async(input:RequestInfo|URL)=>{const url=String(input);if(url.startsWith('https://api.telegram.org/')){if(url.endsWith('/getWebhookInfo'))return Response.json({ok:true,result:{url:''}});if(url.endsWith('/getUpdates'))return Response.json({ok:true,result:[]});if(url.endsWith('/sendMessage'))return Response.json({ok:true,result:{message_id:81+(telegramSends++)}});return Response.json({ok:true,result:[]});}throw new Error(`Unexpected network request: ${url}`);}) as typeof fetch;
  try{
   const headers=service.tickHeaders(SECRET) as Record<string,string>;
+  const signedTimestamp=headers['x-oron-timestamp'],requestNonce=headers['x-oron-nonce'];
   headers['x-oron-source-path']='/api/service/goals';headers['x-oron-automation-id']='Automation_forged';headers['x-oron-run-id']='forged-run';
   const response=await tick(headers);assert.equal(response.status,200);assert.equal(response.body.duplicate,false);
   const savedGoal=(await listGoals('owner')).find(item=>item.id===goal.id)!;const saved=savedGoal.lastCheckin as Data;
   assert.equal(saved.sourcePath,'/api/scheduler/tick');assert.notEqual(saved.runId,'forged-run');assert.equal(saved.status,'sent',JSON.stringify(savedGoal));
+  assert.deepEqual(saved.schedulerCredential,{credentialLabel:'Oron wake-up scheduler credential'},'the owner API exposes the label but not raw request correlation');
+  const durable=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE kind=? AND id=?').get('goal-checkin-run',saved.runId)!.data)) as Data;
+  assert.deepEqual(durable.schedulerCredential,{credentialLabel:'Oron wake-up scheduler credential',requestNonce,signedTimestamp:Number(signedTimestamp)});
+  const siblingSaved=(await listGoals('owner')).find(item=>item.id===sibling.id)!.lastCheckin as Data;
+  assert.deepEqual(siblingSaved.schedulerCredential,saved.schedulerCredential,'one signed request can be correlated across goal records');assert.notEqual(siblingSaved.runId,saved.runId,'each goal keeps its own unique claim identity');
   const claim=JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get(`goal-send:owner:${goal.jobId}:scheduled:${job.nextRunAt}`)!.value)) as Data;
-  assert.equal(claim.sourcePath,'/api/scheduler/tick');assert.equal(claim.runId,saved.runId);
+  assert.equal(claim.sourcePath,'/api/scheduler/tick');assert.equal(claim.runId,saved.runId);assert.deepEqual(claim.schedulerCredential,durable.schedulerCredential);
+  const jobRun=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE kind=? AND id=?').get('job-run',`job-run:${goal.jobId}:${job.nextRunAt}`)!.data)) as Data;
+  assert.equal(jobRun.goalCheckinCredentialLabel,'Oron wake-up scheduler credential');assert.equal(jobRun.goalCheckinRequestNonce,requestNonce);assert.equal(jobRun.goalCheckinSignedTimestamp,Number(signedTimestamp));
+  assert.deepEqual((await listGoals('owner')).find(item=>item.id===goal.id)!.lastCheckin,saved);
+  assert.equal((await tick(headers)).status,401,'replay cannot create a second claim or send');
+  assert.equal(sqlite.prepare("SELECT count(*) AS count FROM records WHERE kind='goal-checkin-run'").get()!.count,2);
+  assert.equal(telegramSends,2);
  }finally{globalThis.fetch=originalFetch;}
 });
 
@@ -74,7 +89,7 @@ test('the Site signature matches the service signature byte for byte and headers
  await assert.rejects(verifySchedulerRequest(new Headers({'x-oron-timestamp':timestamp,'x-oron-nonce':'not-hex','authorization':'Oron-HMAC '+'a'.repeat(64)})),/Unauthorized/);
  await assert.rejects(verifySchedulerRequest(new Headers({'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'authorization':'Oron-HMAC '+(await signSchedulerRequest(SECRET,timestamp,nonce,'/api/other'))})),/Unauthorized/,'the path is part of the signature');
  const ok=await verifySchedulerRequest(new Headers({'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'authorization':'Oron-HMAC '+(await signSchedulerRequest(SECRET,timestamp,nonce))}));
- assert.equal(ok.nonce,nonce);
+ assert.equal(ok.nonce,nonce);assert.equal(ok.timestamp,Number(timestamp));assert.equal(ok.credentialLabel,'Oron wake-up scheduler credential');
 });
 
 test('overlapping ticks collapse to one unit of work and a crashed holder releases the lock after the window',async t=>{

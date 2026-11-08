@@ -159,7 +159,7 @@ test('recent check-in history is owner-scoped, sequence-ordered, limited and san
  const history=target.recentCheckins as Data[];assert.equal(history.length,10,'history is capped at ten entries');
  assert.deepEqual(history.map(entry=>entry.runId),orderedRows.slice(0,10).map(row=>row.id),'newer persisted sequence numbers sort first, including tied timestamps');
  assert.deepEqual(Object.keys(history[0]!).sort(),['completedAt','runId','sourcePath','startedAt','status']);
- assert.equal(history[0]!.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(history[0]!.status,'sent');
+ assert.equal(history[0]!.sourcePath,GOAL_RUN_SOURCE_PATHS.serviceGoals);assert.equal(history[0]!.status,'sent');assert.equal(history[0]!.schedulerCredential,undefined,'non-scheduler routes never inherit credential evidence');
  assert.equal(history[1]!.sourcePath,null,'unknown source paths are not exposed');assert.equal(history[1]!.status,'unknown','unknown delivery states are not exposed');
  assert.equal(history[1]!.startedAt,null,'invalid receipt and database timestamps safely normalize to null');assert.equal(history[1]!.completedAt,null);
  assert.equal(history[2]!.startedAt,orderedRows[2]!.created_at,'invalid receipt timestamps fall back to a valid persisted creation time');assert.equal(history[2]!.completedAt,null);
@@ -202,6 +202,17 @@ test('the due occurrence carries its server-created route attribution into the e
  assert.match(String(observed?.runId),/^[0-9a-f-]{36}$/i);
  assert.equal(observed?.jobRunId,`job-run:${goal.jobId}:${scheduledFor}`);
  assert.equal(observed?.scheduledFor,scheduledFor);
+});
+test('the general job pass preserves verified scheduler credential evidence for a due goal',async t=>{
+ const {sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const goal=await createGoal('owner',{title:'Scheduler fallback evidence',nextStep:'Read a page',tone:'gentle',timeZone:'Europe/London',schedule:{type:'daily',time:'09:00'}},T0);
+ const scheduledFor=Date.parse('2026-03-02T09:00:00Z'),credential={credentialLabel:'Oron wake-up scheduler credential' as const,requestNonce:'ab'.repeat(16),signedTimestamp:Math.floor(scheduledFor/1000)};
+ const report=await tickJobs('owner',scheduledFor+1_000,undefined,GOAL_RUN_SOURCE_PATHS.schedulerIngress,credential);
+ assert.equal(report.sent,1);
+ const checkin=(await listGoals('owner')).find(item=>item.id===goal.id)!.lastCheckin as Data;
+ assert.equal(checkin.sourcePath,GOAL_RUN_SOURCE_PATHS.schedulerIngress);assert.deepEqual(checkin.schedulerCredential,{credentialLabel:credential.credentialLabel});
+ const durable=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE kind=? AND id=?').get('goal-checkin-run',checkin.runId)!.data)) as Data;
+ assert.deepEqual(durable.schedulerCredential,credential);
 });
 test('a concurrent broad tick cannot overwrite the goal-only send claim that won',async t=>{
  const {telegram,sqlite}=fixture(t);await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});

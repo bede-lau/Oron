@@ -106,20 +106,20 @@ test("recent check-in history is collapsed, readable and does not claim a named 
  await page.goto(`http://127.0.0.1:${port}/tests/goal-refresh-harness.html`);
  await page.waitForFunction(()=>window.__goalRequests.length===1);
  const history=[
-  {runId:"private-run-1",sourcePath:"/api/scheduler/tick",status:"sent",startedAt:Date.parse("2026-11-05T04:39:00Z"),completedAt:Date.parse("2026-11-05T04:39:02Z")},
+  {runId:"private-run-1",sourcePath:"/api/scheduler/tick",schedulerCredential:{credentialLabel:"Oron wake-up scheduler credential",requestNonce:"a1b2c3d4e5f60718",signedTimestamp:1793853540},status:"sent",startedAt:Date.parse("2026-11-05T04:39:00Z"),completedAt:Date.parse("2026-11-05T04:39:02Z")},
   {runId:"private-run-2",sourcePath:"/mcp/tools/call#oron_check_goals",status:"uncertain",startedAt:Number.MAX_SAFE_INTEGER,completedAt:Number.MAX_SAFE_INTEGER},
   {runId:"private-run-3",sourcePath:null,status:"failed",startedAt:Date.parse("2026-11-03T04:39:00Z"),completedAt:Date.parse("2026-11-03T04:39:02Z")}
  ];
  const goal={id:"goal-1",version:"v1",title:"History test goal",nextStep:"One small step",tone:"gentle",status:"active",timeZone:"Europe/London",schedule:{type:"weekly",time:"09:00",weekday:1},lastResponse:null,nextCheckAt:Date.now()+60_000,jobStatus:"active",lastDelivery:"sent",lastCheckin:history[0],recentCheckins:history};
  await page.evaluate(async value=>window.__act(async()=>{window.__goalRequests[0].resolve({goals:[value],schedulerReceipt:null});await new Promise(resolve=>setTimeout(resolve,0));}),goal);
- await page.getByText("Last check-in: sent · Signed scheduler service · specific automation unverified").waitFor();
+ await page.getByText("Last check-in: sent · Oron wake-up scheduler credential · process/task unverified").waitFor();
  const details=page.locator(".goal-list details");await details.waitFor();
  assert.equal(await details.getAttribute("open"),null,"history stays collapsed initially");
  assert.match(await details.locator("summary").innerText(),/Recent check-in history \(3\)/);
  await details.locator("summary").click();
  const rows=details.locator("ol li");assert.equal(await rows.count(),3);
  const rendered=await details.innerText();
- assert.match(rendered,/Signed scheduler service · specific automation unverified/);
+ assert.match(rendered,/Oron wake-up scheduler credential · process\/task unverified/);
  assert.match(rendered,/MCP goal-only check · calling task unverified/);
  assert.match(rendered,/Unknown \(historical check-in\)/);
  assert.match(rendered,/delivery uncertain/);assert.match(rendered,/failed/);
@@ -127,6 +127,8 @@ test("recent check-in history is collapsed, readable and does not claim a named 
  assert.match(rendered,/5 Nov 2026/,'each receipt includes a localized timestamp');
  for(const id of history.map(item=>item.runId))assert.equal(rendered.includes(id),false,"internal run IDs are not rendered");
  assert.equal(rendered.includes("private-run"),false);
+ assert.equal(rendered.includes("a1b2c3d4e5f60718"),false,"request nonces remain internal correlation metadata");
+ assert.equal(rendered.includes("1793853540"),false,"signed timestamps are not repeated in the summary");
  assert.equal(rendered.includes("named automation"),false);
  assert.deepEqual(pageErrors,[]);
 });
