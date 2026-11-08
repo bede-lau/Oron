@@ -75,6 +75,18 @@ function searchContent(message: Message): string {
  * or forget, so offline browser copies written before it can be detected. */
 export const PRIVACY_REVISION_KIND = "privacy-revision";
 export const privacyRevisionId = (owner: string) => `privacy-revision:${encodeURIComponent(owner)}`;
+/** Whole-owner messageCount recount, run inside the same batch right after a message deletion so it counts exactly what that
+ * transaction left (no preselected conversation list, so a message appended between the dependency read and the batch is
+ * counted). The per-conversation totals come from ONE materialised pass over the owner's messages: the former correlated
+ * COUNT(*) read every message row once per conversation (8.0M rows at 20k messages x 400 chats on D1) and only avoided that with
+ * the 0002 partial index when the comparison was index-usable; this form reads about 5 rows per message with or without that index.
+ * The group key is CAST to TEXT because the original comparison applied records.id's TEXT affinity to the JSON value (a numeric
+ * conversationId 1 counted towards conversation '1'); grouping raw JSON values would keep 1 and '1' apart and undercount
+ * (docs/memory-read-cost-2026-11-08/recount-equivalence-d1.txt). Conversations with no remaining messages get 0. */
+export function messageCountRecount(database:D1Database,owner:string){
+  return database.prepare(`WITH g AS MATERIALIZED (SELECT CAST(m.data ->> '$.conversationId' AS TEXT) AS cid,COUNT(*) AS n FROM records m WHERE m.owner=? AND m.kind='message' GROUP BY cid)
+    UPDATE records SET data=json_set(data,'$.messageCount',COALESCE((SELECT n FROM g WHERE g.cid=records.id),0)) WHERE owner=? AND kind='conversation'`).bind(owner,owner);
+}
 export function conversationStore(database: D1Database) {
   const bumpPrivacyRevision = (owner: string) => database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'${PRIVACY_REVISION_KIND}','{"revision":1}',?,?)
     ON CONFLICT(id) DO UPDATE SET data=json_set(records.data,'$.revision',COALESCE(json_extract(records.data,'$.revision'),0)+1),updated_at=excluded.updated_at WHERE records.owner=excluded.owner`).bind(privacyRevisionId(owner), owner, Date.now(), Date.now());
@@ -382,7 +394,7 @@ export function conversationStore(database: D1Database) {
       database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=?
         WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependent})`).bind(Date.now(),owner,owner,ids,ids,ids),
       database.prepare(`DELETE FROM records WHERE ${dependent}`).bind(owner,ids,ids,ids),
-      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),...cleanupStatements(owner,cleanupJobs),
+      messageCountRecount(database,owner),...cleanupStatements(owner,cleanupJobs),
       bumpPrivacyRevision(owner),
     ]);
     await flushAttachmentJobs(owner,cleanupJobs);
@@ -409,7 +421,7 @@ export function conversationStore(database: D1Database) {
     const result=await database.batch([
       database.prepare(`UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE ${dependency})`).bind(Date.now(),owner,owner,refs),
       database.prepare(`DELETE FROM records WHERE ${dependency}`).bind(owner,refs),
-      database.prepare(`UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'`).bind(owner),
+      messageCountRecount(database,owner),
       ...(receiptUpdate?[receiptUpdate]:[]),
       ...cleanupStatements(owner,cleanupJobs),
       bumpPrivacyRevision(owner),

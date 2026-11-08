@@ -1,0 +1,4 @@
+Original counts: {"0":4,"1":5,"":1,"-0":0,"01":1,"1.0":1,"1000.0":0,"1e3":1,"9007199254740993":1,"ABC":1,"[1]":2,"abc":1,"null":1,"true":0,"x y":1,"ünï":1} (rows_read 529)
+CTE grouped by raw value (branch before fix): DIFFERENT -> "0": original 4 vs 3; "1": original 5 vs 4 (rows_read 305)
+CTE grouped by CAST(... AS TEXT): identical to the original (rows_read 118)
+CTE raw groups, sum of matching groups: identical to the original (rows_read 433)

@@ -1,0 +1,67 @@
+Measured on real D1 (workerd via Miniflare, local database): rows_read/rows_written from D1 meta per statement. Fixture scale 1: {"conversation":400,"forget-tombstone":50,"memory":500,"memory-learning-job":3000,"message":20000,"source":30,"source-document":1500,"workflow-run":100}
+=== ensureLegacy warm (marker present): per list/search/defaultConversation call: 1 statements, rows_read 1, rows_written 0, D1 duration 0.0 ms (plan estimate was 1)
+         1 read      0 written  SELECT 1 FROM keys WHERE key=?
+=== setup: drop legacy marker: 1 statements, rows_read 1, rows_written 1, D1 duration 0.0 ms (plan estimate was 1)
+         1 read      1 written  DELETE FROM keys WHERE key=?
+=== ensureLegacy cold (marker absent, no legacy rows): first call after marker loss: 4 statements, rows_read 2, rows_written 2, D1 duration 1.0 ms (plan estimate was 40001)
+         1 read      0 written  INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'conversation',json_object('title','Earlier conversation','preview
+         1 read      0 written  UPDATE records SET data=json_set(data,'$.conversationId',?) WHERE owner=? AND kind='message' AND data ->> '$.conversationId' IS NULL
+         0 read      0 written  SELECT 1 FROM keys WHERE key=?
+         0 read      2 written  INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)
+=== defaultConversation (Telegram, jobs, inbox advisories, scheduling): 5 statements, rows_read 54, rows_written 3, D1 duration 0.0 ms (plan estimate was 54)
+        52 read      3 written  INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'conversation',?,?,? WHERE NOT EXISTS (SELECT 1 FROM records t WHE
+         1 read      0 written  SELECT 1 FROM keys WHERE key=?
+         1 read      0 written  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+         0 read      0 written  SELECT value FROM keys WHERE key=?
+         0 read      0 written  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+=== list(owner) first page: 2 statements, rows_read 104, rows_written 0, D1 duration 0.0 ms (plan estimate was 402)
+       103 read      0 written  SELECT * FROM records WHERE owner=? AND kind='conversation' ORDER BY updated_at DESC,id DESC LIMIT 51
+         1 read      0 written  SELECT 1 FROM keys WHERE key=?
+=== search(owner,'hello work'): 14 statements, rows_read 60014, rows_written 0, D1 duration 44.0 ms (plan estimate was 20014)
+     60001 read      0 written  SELECT m.* FROM records m WHERE m.owner=? AND m.kind='message' AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND
+         1 read      0 written  SELECT 1 FROM keys WHERE key=?
+         1 read      0 written  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+         1 read      0 written  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+         1 read      0 written  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+         1 read      0 written  SELECT * FROM records WHERE owner=? AND kind='conversation' AND id=?
+=== memoryLearningStatus (learning on): web status, end of every refresh: 7 statements, rows_read 64090, rows_written 0, D1 duration 33.0 ms (plan estimate was 75083)
+     54583 read      0 written  SELECT count(*) AS count FROM records r WHERE r.owner=? AND ((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.da
+      6001 read      0 written  SELECT json_extract(data,'$.status') AS status,count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' GROUP BY status
+      3001 read      0 written  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status')='failed' AND COALESCE(json_extrac
+       501 read      0 written  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory' AND json_extract(data,'$.origin')='auto'
+         2 read      0 written  SELECT max(updated_at) AS last FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status') IN ('done','failed','skippe
+         1 read      0 written  SELECT value FROM keys WHERE key=?
+=== refreshAutoMemory limit 4 (learning on; anchors skip without SITE_ORIGIN, so selection/backfill/claim only): 204 statements, rows_read 76628, rows_written 192, D1 duration 47.0 ms (plan estimate was 87324)
+     54583 read      0 written  SELECT count(*) AS count FROM records r WHERE r.owner=? AND ((r.kind='message' AND json_extract(r.data,'$.role')='user' AND COALESCE(json_extract(r.da
+      6001 read      0 written  SELECT json_extract(data,'$.status') AS status,count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' GROUP BY status
+      3148 read      0 written  SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='memory-learning-job' AND (json_extract(data,'$.status')='queued' OR (json_ex
+      3148 read      0 written  SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='memory-learning-job' AND (json_extract(data,'$.status')='queued' OR (json_ex
+      3001 read      0 written  SELECT count(*) AS count FROM records WHERE owner=? AND kind='memory-learning-job' AND json_extract(data,'$.status') IN ('queued','running')
+      3001 read      0 written  SELECT COALESCE(sum(COALESCE(json_extract(data,'$.attempts'),0)),0) AS count FROM records WHERE owner=? AND kind='memory-learning-job'
+=== forgetSources(owner,[s1]) incl. whole-owner messageCount recompute: 5 statements, rows_read 162210, rows_written 4062, D1 duration 128.0 ms (plan estimate was 75086)
+     98144 read    401 written  WITH g AS MATERIALIZED (SELECT m.data ->> '$.conversationId' AS cid,COUNT(*) AS n FROM records m WHERE m.owner=? AND m.kind='message' GROUP BY cid) UP
+     22860 read   2858 written  DELETE FROM records WHERE owner=? AND kind='message' AND ( json_type(data,'$.sourceIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceIds'
+     21204 read    800 written  UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT da
+     20002 read      0 written  SELECT * FROM records WHERE owner=? AND kind='message' AND ( json_type(data,'$.sourceIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.sourceId
+         0 read      3 written  INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,'privacy-revision','{"revision":1}',?,?) ON CONFLICT(id) DO UPDATE SET data
+=== forgetMemories(owner,[mem1]) incl. whole-owner messageCount recompute: 7 statements, rows_read 150106, rows_written 761, D1 duration 59.0 ms (plan estimate was 68836)
+     97758 read    401 written  WITH g AS MATERIALIZED (SELECT m.data ->> '$.conversationId' AS cid,COUNT(*) AS n FROM records m WHERE m.owner=? AND m.kind='message' GROUP BY cid) UP
+     17562 read     16 written  UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT da
+     17486 read    342 written  DELETE FROM records WHERE owner=? AND kind='message' AND (json_type(data,'$.memoryIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds')
+     17144 read      0 written  SELECT * FROM records WHERE owner=? AND kind='message' AND (json_type(data,'$.memoryIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds
+       104 read      0 written  SELECT (SELECT json_group_array(value) FROM (SELECT DISTINCT item.value AS value FROM records f,json_each(f.data,'$.messageIds') item WHERE f.owner=? 
+        51 read      0 written  UPDATE records AS fence SET data=json_set(fence.data, '$.messageIds',json((SELECT json_group_array(value) FROM ( SELECT value FROM json_each(COALESCE(
+=== remove(owner,c5): conversation delete: 15 statements, rows_read 23042, rows_written 52, D1 duration 6.0 ms (plan estimate was 84954)
+     22383 read      0 written  SELECT kind,data FROM records WHERE owner=? AND ( (kind='memory' AND EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(data,'$.behaviorEvidence'),
+       504 read      0 written  DELETE FROM records WHERE owner=? AND kind IN ('memory','memory-conflict','memory-version') AND (json_extract(data,'$.learned.evidence[0].conversation
+       103 read      0 written  DELETE FROM records WHERE owner=? AND kind IN ('workflow-request','workflow-run','outcome-outbox') AND json_extract(data,'$.conversationId')=?
+        44 read     43 written  DELETE FROM records WHERE owner=? AND kind='message' AND data ->> '$.conversationId'=?
+         2 read      3 written  INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'forget-tombstone',?,?,? WHERE EXISTS (SELECT 1 FROM records WHERE
+         2 read      0 written  DELETE FROM records WHERE owner=? AND kind IN ('memory-conflict','memory-version') AND json_extract(data,'$.memoryId') IN (SELECT m.id FROM records m 
+=== forgetPrivateRecord(memory mem3): closure read, fences, chat cleanup, workflow purge: 20 statements, rows_read 215457, rows_written 416, D1 duration 86.0 ms (plan estimate was 112984)
+     97313 read    400 written  WITH g AS MATERIALIZED (SELECT m.data ->> '$.conversationId' AS cid,COUNT(*) AS n FROM records m WHERE m.owner=? AND m.kind='message' GROUP BY cid) UP
+     44636 read      1 written  DELETE FROM records WHERE owner=? AND kind<>'forget-tombstone' AND EXISTS ( SELECT 1 FROM json_each(?) target WHERE json_extract(target.value,'$.targe
+     22344 read      0 written  SELECT id,kind,data FROM records WHERE owner=?
+     17160 read      0 written  UPDATE records SET data=json_set(data,'$.title','Conversation','$.preview',''),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT da
+     16758 read      0 written  SELECT * FROM records WHERE owner=? AND kind='message' AND (json_type(data,'$.memoryIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds
+     16758 read      0 written  DELETE FROM records WHERE owner=? AND kind='message' AND (json_type(data,'$.memoryIds') IS NULL OR EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds')

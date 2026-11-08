@@ -97,6 +97,11 @@ test('privacy: bindings, literals and dynamic identifiers never appear in the sn
  assert.equal(after.families.find(f=>f.kind==='unknown')?.count,1,'an unlisted kind reports unknown, never the literal');
  assert.equal(after.families.filter(f=>f.table==='unknown').reduce((n,f)=>n+f.count,0),2,'an unlisted table reports unknown, never the identifier');
  assert.equal(draftScan.structure,'owner-kind-json');assert.equal(draftScan.key,'SELECT:records:owner-kind-json:inbox-draft','the key is composed only of allowlisted enumeration values');
+ // The kind comes from the outer statement, not from a nested subquery's predicate.
+ const recount=diag.familyOf("UPDATE records SET data=json_set(data,'$.messageCount',(SELECT COUNT(*) FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.data ->> '$.conversationId'=records.id)) WHERE owner=? AND kind='conversation'");
+ assert.equal(recount.kind,'conversation');assert.equal(recount.key,'UPDATE:records:owner-kind:conversation');
+ assert.equal(diag.familyOf("UPDATE records SET data=json_set(data,'$.title','Conversation'),updated_at=? WHERE owner=? AND kind='conversation' AND id IN (SELECT data ->> '$.conversationId' FROM records WHERE owner=? AND kind='message')").kind,'conversation');
+ assert.equal(diag.familyOf("SELECT 1 AS ok WHERE 1=1 AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='forget-tombstone')").kind,null,'a kind that appears only inside a subquery is not attributed to the outer statement');
  assert.equal(Object.keys(diag).some(k=>/cache|fingerprint|hash/i.test(k)),false,'the module exports no SQL-keyed cache or fingerprint');
  const line=diag.diffD1Diagnostic(before,after);
  assert.equal(line.scope,'isolate-delta');assert.equal(line.totals.calls,1);assert.equal(line.top.length,1);assert.equal(line.top[0].verb,'DELETE');assert.equal(line.top[0].table,'keys');

@@ -40,10 +40,17 @@ const pick=<T extends readonly string[]>(allowed:T,value:string|undefined):T[num
  * Classify a statement into the fixed allowlisted vocabulary. The key is composed only of enumeration values, so no
  * statement text, identifier, literal or fingerprint of arbitrary SQL can leave this function; nothing is cached by SQL.
  */
+/** The statement text with every parenthesised group (subqueries, function arguments) removed, so a kind literal is read
+ * from the outer statement only: a conversation UPDATE whose correlated subquery mentions kind='message' is a conversation family. */
+function outerClauses(sql:string){
+ let text=sql;
+ for(let depth=0;depth<64;depth++){const next=text.replace(/\([^()]*\)/g,' ');if(next===text)break;text=next;}
+ return text;
+}
 export function familyOf(sql:string):D1Family{
  const verb=pick(D1_VERBS,sql.match(/^\s*([A-Za-z]+)/)?.[1]?.toUpperCase());
  const table=pick(D1_TABLES,sql.match(/\b(?:FROM|INTO|UPDATE|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]);
- const kindWord=sql.match(/\bkind\s*=\s*'([a-z0-9-]+)'/)?.[1];
+ const kindWord=outerClauses(sql).match(/\bkind\s*=\s*'([a-z0-9-]+)'/)?.[1];
  const kind=kindWord===undefined?null:pick(D1_KINDS,kindWord);
  const structure:D1Family['structure']=
   table==='records'&&/\bid\s*=\s*\?/.test(sql)&&!/json_extract/.test(sql)?'pk'
