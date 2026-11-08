@@ -21,3 +21,6 @@ Branch codex/memory-read-cost-1794146273 from origin/main bf4b469 (site tree 6df
 - tests/memory-read-cost-contracts.test.ts: fixture messages carry memoryIds/wikiIds [] by default so forgetMemories' legacy branch (missing memoryIds = dependent) only applies where intended.
 - docs: equivalence-d1.mjs runs the adversarial and randomised NOT EXISTS vs per-kind NOT IN comparison on real D1 (workerd) using the production fragments read from auto-memory.ts; output in equivalence-d1.txt.
 - docs: PLAN.md written (contracts, real-D1 before/after table, proofs, what is left as is).
+- conversations.ts: messageCountRecount groups by CAST(conversationId AS TEXT): real-D1 differential (recount-equivalence-d1.mjs/.txt) showed raw grouping undercounts when JSON number/boolean ids collapse with text ids under TEXT affinity (original '1': 5, raw CTE: 4); the CAST form is identical to the original on every tested id, 118 rows read vs 529.
+- tests/memory-read-cost-contracts.test.ts: mixed-type JSON conversationId case (number, boolean, string, null, missing, array, object, affinity-colliding ids) asserts the stored counts equal the original correlated COUNT, with and without the 0002 index.
+- docs: PLAN.md updated for the CAST grouping and the recount differential.

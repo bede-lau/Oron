@@ -80,9 +80,11 @@ export const privacyRevisionId = (owner: string) => `privacy-revision:${encodeUR
  * counted). The per-conversation totals come from ONE materialised pass over the owner's messages: the former correlated
  * COUNT(*) read every message row once per conversation (8.0M rows at 20k messages x 400 chats on D1) and only avoided that with
  * the 0002 partial index when the comparison was index-usable; this form reads about 5 rows per message with or without that index.
- * Conversations with no remaining messages get 0. */
+ * The group key is CAST to TEXT because the original comparison applied records.id's TEXT affinity to the JSON value (a numeric
+ * conversationId 1 counted towards conversation '1'); grouping raw JSON values would keep 1 and '1' apart and undercount
+ * (docs/memory-read-cost-2026-11-08/recount-equivalence-d1.txt). Conversations with no remaining messages get 0. */
 export function messageCountRecount(database:D1Database,owner:string){
-  return database.prepare(`WITH g AS MATERIALIZED (SELECT m.data ->> '$.conversationId' AS cid,COUNT(*) AS n FROM records m WHERE m.owner=? AND m.kind='message' GROUP BY cid)
+  return database.prepare(`WITH g AS MATERIALIZED (SELECT CAST(m.data ->> '$.conversationId' AS TEXT) AS cid,COUNT(*) AS n FROM records m WHERE m.owner=? AND m.kind='message' GROUP BY cid)
     UPDATE records SET data=json_set(data,'$.messageCount',COALESCE((SELECT n FROM g WHERE g.cid=records.id),0)) WHERE owner=? AND kind='conversation'`).bind(owner,owner);
 }
 export function conversationStore(database: D1Database) {

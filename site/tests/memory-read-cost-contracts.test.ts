@@ -79,3 +79,16 @@ test('learning backlog: remaining counts stored candidates by predicate, not anc
   f.sqlite.prepare("DELETE FROM records WHERE id=?").run('job-'+status);
  }
 });
+
+for(const dropConversationIndex of [false,true])test(`recount with mixed-type JSON conversationIds equals the original correlated COUNT under TEXT affinity (conversation index ${dropConversationIndex?'dropped':'present'})`,async t=>{
+ const f=fixture(t,{dropConversationIndex});
+ const {messageCountRecount}=await import('../lib/oron/conversations.ts');
+ const insert=f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)');let n=100;
+ for(const id of ['1','01','1.0','1000.0','1e3','true','0','-0','abc','ABC','','null','[1]','9007199254740993','x y','ünï'])insert.run(id,'owner','conversation',JSON.stringify({messageCount:99}),1,1);
+ for(const cid of [1,1,'1',true,1.0,'1.0',1000,1e3,'1e3','01',0,-0,false,'0','abc','ABC','',null,undefined,'null',[1],'[1]',{a:1},9007199254740993,'9007199254740993',' 1','1 ','x y','ünï','ÜNÏ',2,'2'])insert.run(`mx${++n}`,'owner','message',JSON.stringify({role:'user',...(cid===undefined?{}:{conversationId:cid})}),1,1);
+ await messageCountRecount(environment.DB as D1Database,'owner').run();
+ // Oracle: the original correlated form, evaluated fresh.
+ const expected=Object.fromEntries((f.sqlite.prepare("SELECT c.id,(SELECT COUNT(*) FROM records m WHERE m.owner=c.owner AND m.kind='message' AND m.data ->> '$.conversationId'=c.id) AS n FROM records c WHERE c.owner='owner' AND c.kind='conversation'").all() as {id:string;n:number}[]).map(r=>[r.id,Number(r.n)]));
+ assert.deepEqual(f.storedCounts(),expected);
+ assert.equal(expected['1'],5,'numeric 1, boolean true and the text "1" all count towards conversation "1", as in the original');assert.equal(expected['0'],4);assert.equal(expected['true'],0);
+});
