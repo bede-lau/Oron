@@ -1,13 +1,15 @@
 /**
  * Opt-in D1 query-family diagnostic. Aggregates the execution metadata D1 already returns (rows_read, rows_written,
- * duration) per query family, in isolate memory only. A family is an opaque hash plus three allowlisted enumerations;
- * no SQL text, identifier, literal or binding is ever kept. Results and errors pass through untouched, nothing is
+ * duration) per query family, in isolate memory only. A family key is composed solely of fixed allowlisted enumerations
+ * (verb, table, structure, kind); no SQL text, identifier, literal, binding or fingerprint of arbitrary SQL is ever kept. Results and errors pass through untouched, nothing is
  * persisted, and the diagnostic issues no statements of its own. What it cannot see is reported as unmeasured, not zero.
  */
-export const D1_DIAGNOSTIC_LIMITS={maxFamilies:64,maxCachedSql:256,topFamilies:12} as const;
-export const D1_VERBS=['SELECT','INSERT','UPDATE','DELETE','OTHER'] as const;
-export const D1_TABLES=['records','keys','telegram_updates','contexts','other'] as const;
-/** records.kind values this codebase defines; a statement naming any other kind reports 'other'. */
+export const D1_DIAGNOSTIC_LIMITS={maxFamilies:64,topFamilies:12} as const;
+export const D1_VERBS=['SELECT','INSERT','UPDATE','DELETE','unknown'] as const;
+export const D1_TABLES=['records','keys','telegram_updates','contexts','unknown'] as const;
+/** Fixed structural patterns; a statement matches the first one that applies, else 'unknown'. The text is examined and discarded. */
+export const D1_STRUCTURES=['pk','key-eq','key-range','owner-kind-json','owner-kind','unknown'] as const;
+/** records.kind values this codebase defines; a statement naming any other kind reports 'unknown'. */
 export const D1_KINDS=[
  'accountability-goal','action','agent-run','attachment-cleanup','behavior-semantic-claim','behavior-suppression','browser-device','browser-grant','browser-observation',
  'composition-child','composition-parent','continuation-summary','conversation','draft','event','forget-tombstone','goal-checkin-run','inbox-draft','inbox-image-cleanup',
@@ -15,7 +17,7 @@ export const D1_KINDS=[
  'provider-receipt','skill-proposal','skill-trace','source','source-document','specialist-child','specialist-fanout','specialist-task','task-outcome','vault-conflict',
  'voice-transcript','watch','whatsapp-meeting-followup','wiki-page','workflow-commit','workflow-request','workflow-run','workflow-template-lifecycle','workflow-template-version',
 ] as const;
-export type D1Family={key:string;verb:typeof D1_VERBS[number];table:typeof D1_TABLES[number];kind:typeof D1_KINDS[number]|'other'|null};
+export type D1Family={key:string;verb:typeof D1_VERBS[number];table:typeof D1_TABLES[number];structure:typeof D1_STRUCTURES[number];kind:typeof D1_KINDS[number]|'unknown'|null};
 type Totals={count:number;errors:number;metaless:number;rowsRead:number;rowsWritten:number;durationMs:number;maxRowsRead:number;maxDurationMs:number};
 export type D1FamilySnapshot=D1Family&Totals;
 export type D1DiagnosticSnapshot={
@@ -25,32 +27,37 @@ export type D1DiagnosticSnapshot={
  families:D1FamilySnapshot[];
 };
 
-const UNLISTED_BATCH:D1Family={key:'unlisted-batch',verb:'OTHER',table:'other',kind:null};
+const UNLISTED_BATCH:D1Family={key:'unlisted-batch',verb:'unknown',table:'unknown',structure:'unknown',kind:null};
 const ISOLATE_ID=Math.random().toString(36).slice(2,10);
 type Meta={rows_read?:unknown;rows_written?:unknown;duration?:unknown};
 
-/** Literal-stripped text exists only long enough to hash and classify; it is never stored. */
-function stripSql(sql:string){return sql.replace(/'(?:[^']|'')*'/g,"'?'").replace(/"(?:[^"]|"")*"/g,'"?"').replace(/\b\d+(?:\.\d+)?\b/g,'?').replace(/\s+/g,' ').trim();}
-function fnv1a(text:string){let hash=0x811c9dc5;for(let i=0;i<text.length;i++){hash^=text.charCodeAt(i);hash=Math.imul(hash,0x01000193)>>>0;}return hash.toString(16).padStart(8,'0');}
-const familyCache=new Map<string,D1Family>();
+const pick=<T extends readonly string[]>(allowed:T,value:string|undefined):T[number]=>value!==undefined&&(allowed as readonly string[]).includes(value)?value as T[number]:'unknown';
+/**
+ * Classify a statement into the fixed allowlisted vocabulary. The key is composed only of enumeration values, so no
+ * statement text, identifier, literal or fingerprint of arbitrary SQL can leave this function; nothing is cached by SQL.
+ */
 export function familyOf(sql:string):D1Family{
- const cached=familyCache.get(sql);if(cached)return cached;
- const stripped=stripSql(sql);
- const verbWord=(stripped.match(/^[A-Za-z]+/)?.[0]||'').toUpperCase();
- const verb=(D1_VERBS as readonly string[]).includes(verbWord)?verbWord as D1Family['verb']:'OTHER';
- const tableWord=stripped.match(/\b(?:FROM|INTO|UPDATE|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]??'';
- const table=(D1_TABLES as readonly string[]).includes(tableWord)?tableWord as D1Family['table']:'other';
+ const verb=pick(D1_VERBS,sql.match(/^\s*([A-Za-z]+)/)?.[1]?.toUpperCase());
+ const table=pick(D1_TABLES,sql.match(/\b(?:FROM|INTO|UPDATE|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]);
  const kindWord=sql.match(/\bkind\s*=\s*'([a-z0-9-]+)'/)?.[1];
- const kind=kindWord===undefined?null:(D1_KINDS as readonly string[]).includes(kindWord)?kindWord as D1Family['kind']:'other';
- const family:D1Family={key:fnv1a(stripped),verb,table,kind};
- if(familyCache.size>=D1_DIAGNOSTIC_LIMITS.maxCachedSql)familyCache.delete(familyCache.keys().next().value as string);
- familyCache.set(sql,family);return family;
+ const kind=kindWord===undefined?null:pick(D1_KINDS,kindWord);
+ const structure:D1Family['structure']=
+  table==='records'&&/\bid\s*=\s*\?/.test(sql)&&!/json_extract/.test(sql)?'pk'
+  :table==='keys'&&/\bkey\s*=\s*\?/.test(sql)?'key-eq'
+  :table==='keys'&&/\bkey\b[^?]{0,40}(?:>=|>|<|<=|LIKE)\s*\?/.test(sql)?'key-range'
+  :table==='records'&&/\bowner\s*=\s*\?/.test(sql)&&/json_extract/.test(sql)?'owner-kind-json'
+  :table==='records'&&/\bowner\s*=\s*\?/.test(sql)?'owner-kind'
+  :'unknown';
+ return {key:`${verb}:${table}:${structure}:${kind??'-'}`,verb,table,structure,kind};
 }
 
 const totals=new Map<string,D1FamilySnapshot>();
 let overflow=0,since:number|null=null,unlistedBatchStatements=0;
 const number=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:0;
 function record(family:D1Family,meta:Meta|null,elapsedMs:number,failed:boolean){
+ try{recordUnsafe(family,meta,elapsedMs,failed);}catch{/* diagnostics never affect callers */}
+}
+function recordUnsafe(family:D1Family,meta:Meta|null,elapsedMs:number,failed:boolean){
  since??=Date.now();
  if(family===UNLISTED_BATCH)unlistedBatchStatements++;
  let entry=totals.get(family.key);
@@ -89,8 +96,8 @@ export function diffD1Diagnostic(before:D1DiagnosticSnapshot,after:D1DiagnosticS
  };
 }
 
-const metaOf=(result:unknown):Meta|null=>result&&typeof result==='object'&&'meta' in result&&(result as {meta?:unknown}).meta&&typeof (result as {meta:unknown}).meta==='object'?(result as {meta:Meta}).meta:null;
-const clock=()=>typeof performance!=='undefined'?performance.now():Date.now();
+const metaOf=(result:unknown):Meta|null=>{try{return result&&typeof result==='object'&&'meta' in result&&(result as {meta?:unknown}).meta&&typeof (result as {meta:unknown}).meta==='object'?(result as {meta:Meta}).meta:null;}catch{return null;}};
+const clock=()=>{try{return typeof performance!=='undefined'?performance.now():Date.now();}catch{return 0;}};
 const realStatements=new WeakMap<object,{statement:D1PreparedStatement;family:D1Family}>();
 
 function wrapStatement(statement:D1PreparedStatement,family:D1Family):D1PreparedStatement{
@@ -114,7 +121,7 @@ const wrappers=new WeakMap<D1Database,D1Database>();
 /** A proxy that overrides only prepare and batch; every other member reaches the real binding unchanged. */
 export function wrapD1(binding:D1Database):D1Database{
  const existing=wrappers.get(binding);if(existing)return existing;
- const prepare=(sql:string)=>wrapStatement(binding.prepare(sql),familyOf(sql));
+ const prepare=(sql:string)=>{const statement=binding.prepare(sql);let family=UNLISTED_BATCH;try{family=familyOf(sql);}catch{/* unknown family */}return wrapStatement(statement,family);};
  const batch=async<T=unknown>(statements:D1PreparedStatement[]):Promise<D1Result<T>[]>=>{
   const parts=statements.map(item=>realStatements.get(item)??{statement:item,family:UNLISTED_BATCH});
   const started=clock();

@@ -571,7 +571,7 @@ test('D1 query-family diagnostic on the tick path: one numeric log line per tick
  const line=JSON.parse(lines[0]) as {scope:string;totals:{calls:number;rowsRead:number};unmeasured:Record<string,unknown>;top:{key:string;verb:string;table:string;kind:string|null;count:number}[]};
  assert.equal(line.scope,'isolate-delta');assert.ok(line.totals.calls>10,'the tick itself ran statements');assert.ok(line.top.length>=1&&line.top.length<=12);
  assert.equal(line.unmeasured.otherConsumers,'unknown');assert.equal(line.unmeasured.otherIsolates,'unknown');assert.equal(typeof line.unmeasured.metalessCalls,'number');
- for(const entry of line.top){assert.match(entry.key,/^[0-9a-f]{8}$|^unlisted-batch$/);assert.ok(['SELECT','INSERT','UPDATE','DELETE','OTHER'].includes(entry.verb));assert.ok(['records','keys','telegram_updates','contexts','other'].includes(entry.table));}
+ for(const entry of line.top){assert.match(entry.key,/^(?:SELECT|INSERT|UPDATE|DELETE|unknown):(?:records|keys|telegram_updates|contexts|unknown):(?:pk|key-eq|key-range|owner-kind-json|owner-kind|unknown):[a-z-]+$|^unlisted-batch$/);assert.ok(['SELECT','INSERT','UPDATE','DELETE','unknown'].includes(entry.verb));assert.ok(['records','keys','telegram_updates','contexts','unknown'].includes(entry.table));}
  assert.doesNotMatch(lines[0],/"owner"|"Read"|Five pages|Europe|json_extract|SELECT \*|'/,'no identifiers, literals or SQL text in the line');
  // A tick that overloads still logs its delta (finally), and the overload response is unchanged.
  Date.now=()=>Date.parse('2026-03-02T09:02:30Z');

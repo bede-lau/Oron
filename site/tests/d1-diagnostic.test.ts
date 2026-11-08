@@ -30,9 +30,10 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  t.after(()=>{delete environment.D1_QUERY_DIAGNOSTIC;diag.resetD1Diagnostic();});
  return {sqlite,binding,log,failNext:(e:Error)=>{failNext=e;}};
 }
-const allowedStrings=new Set<string>([...diag.D1_VERBS,...diag.D1_TABLES,...diag.D1_KINDS,'other','unknown','this-isolate','isolate-delta','unlisted-batch']);
+const allowedStrings=new Set<string>([...diag.D1_VERBS,...diag.D1_TABLES,...diag.D1_STRUCTURES,...diag.D1_KINDS,'unknown','this-isolate','isolate-delta','unlisted-batch']);
+const keyPattern=new RegExp(`^(?:${diag.D1_VERBS.join('|')}):(?:${diag.D1_TABLES.join('|')}):(?:${diag.D1_STRUCTURES.join('|')}):(?:${diag.D1_KINDS.join('|')}|unknown|-)$`);
 function assertOnlyAllowedStrings(value:unknown,path='root'){
- if(typeof value==='string'){assert.ok(allowedStrings.has(value)||/^[0-9a-f]{8}$/.test(value)||/^[a-z0-9]{1,8}$/.test(value)&&path.endsWith('isolateId'),`${path} carries a string outside the allowlist: ${JSON.stringify(value)}`);return;}
+ if(typeof value==='string'){assert.ok(allowedStrings.has(value)||keyPattern.test(value)||/^[a-z0-9]{1,8}$/.test(value)&&path.endsWith('isolateId'),`${path} carries a string outside the allowlist: ${JSON.stringify(value)}`);return;}
  if(Array.isArray(value)){value.forEach((item,i)=>assertOnlyAllowedStrings(item,`${path}[${i}]`));return;}
  if(value&&typeof value==='object'){for(const [k,v] of Object.entries(value))assertOnlyAllowedStrings(v,`${path}.${k}`);}
 }
@@ -92,8 +93,10 @@ test('privacy: bindings, literals and dynamic identifiers never appear in the sn
  assertOnlyAllowedStrings(after);assertOnlyAllowedStrings(diag.diffD1Diagnostic(before,after));
  const draftScan=after.families.find(f=>f.kind==='inbox-draft');assert.ok(draftScan);assert.equal(draftScan.count,2,'same statement text with different bindings is one family');
  assert.equal(draftScan.verb,'SELECT');assert.equal(draftScan.table,'records');
- assert.equal(after.families.find(f=>f.kind==='other')?.count,1,'an unlisted kind reports other, never the literal');
- assert.equal(after.families.filter(f=>f.table==='other').reduce((n,f)=>n+f.count,0),2,'an unlisted table reports other, never the identifier');
+ assert.equal(after.families.find(f=>f.kind==='unknown')?.count,1,'an unlisted kind reports unknown, never the literal');
+ assert.equal(after.families.filter(f=>f.table==='unknown').reduce((n,f)=>n+f.count,0),2,'an unlisted table reports unknown, never the identifier');
+ assert.equal(draftScan.structure,'owner-kind-json');assert.equal(draftScan.key,'SELECT:records:owner-kind-json:inbox-draft','the key is composed only of allowlisted enumeration values');
+ assert.equal(Object.keys(diag).some(k=>/cache|fingerprint|hash/i.test(k)),false,'the module exports no SQL-keyed cache or fingerprint');
  const line=diag.diffD1Diagnostic(before,after);
  assert.equal(line.scope,'isolate-delta');assert.equal(line.totals.calls,1);assert.equal(line.top.length,1);assert.equal(line.top[0].verb,'DELETE');assert.equal(line.top[0].table,'keys');
 });
@@ -101,9 +104,14 @@ test('privacy: bindings, literals and dynamic identifiers never appear in the sn
 test('bounded: families beyond the limit are counted as overflow, never stored; counts stay exact under concurrent interleaving',async t=>{
  fixture(t);environment.D1_QUERY_DIAGNOSTIC='on';
  const d=store.db();
- for(let i=0;i<diag.D1_DIAGNOSTIC_LIMITS.maxFamilies+36;i++)await d.prepare(`SELECT ${'1,'.repeat(i)}1 AS n FROM keys`).all();
+ // 100 distinct families from the fixed vocabulary (verb x kind); arbitrary SQL variety alone cannot create families.
+ for(let i=0;i<50;i++)await d.prepare(`SELECT * FROM records WHERE owner=? AND kind='${diag.D1_KINDS[i]}' AND ${'1=1 AND '.repeat(i)}1=1`).bind('o').all();
+ for(let i=0;i<50;i++)await d.prepare(`DELETE FROM records WHERE owner=? AND kind='${diag.D1_KINDS[i]}'`).bind('o').run();
  let snapshot=diag.snapshotD1Diagnostic(true);
  assert.equal(snapshot.families.length,diag.D1_DIAGNOSTIC_LIMITS.maxFamilies);assert.equal(snapshot.overflow,36);
+ diag.resetD1Diagnostic();
+ for(let i=0;i<30;i++)await d.prepare(`SELECT ${'1,'.repeat(i)}1 AS n FROM keys`).all();
+ assert.equal(diag.snapshotD1Diagnostic(true).families.length,1,'thirty different SELECT texts on keys are one allowlisted family');
  diag.resetD1Diagnostic();
  await Promise.all(Array.from({length:60},(_,i)=>i%3===0?d.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(`k${i}`,'v',i).run():i%3===1?d.prepare('SELECT * FROM keys WHERE key=?').bind(`k${i}`).all():d.prepare('SELECT count(*) AS n FROM keys').first()));
  snapshot=diag.snapshotD1Diagnostic(true);
@@ -130,4 +138,26 @@ test('owner gate: the inspection route requires the signed-in owner, reports ena
  assert.equal(reset.status,200);
  const cleared=await (await ROUTE_GET(new Request('http://localhost/api/diagnostics/d1'))).json() as ReturnType<typeof diag.snapshotD1Diagnostic>;
  assert.equal(cleared.families.filter(f=>f.verb!=='SELECT'||f.table!=='keys').length,0,'only the reads the route itself made after the reset remain');
+});
+
+test('a diagnostics failure can never turn a successful statement into a failure, and no statement text is retained anywhere',async t=>{
+ fixture(t);environment.D1_QUERY_DIAGNOSTIC='on';
+ const d=store.db();
+ const realNow=performance.now;performance.now=()=>{throw new Error('clock broken');};t.after(()=>{performance.now=realNow;});
+ const ran=await d.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('k','v',1).run();
+ assert.equal(ran.meta.changes,1,'the statement result is returned although the diagnostic clock throws');
+ performance.now=realNow;
+ const poison=d.prepare('SELECT * FROM keys');
+ const poisonedAll=Object.assign(Object.create(null),{meta:new Proxy({},{get(){throw new Error('meta broken');},has(){throw new Error('meta broken');}})});
+ const binding=environment.DB as {prepare:(sql:string)=>unknown};
+ const originalPrepare=binding.prepare;binding.prepare=((sql:string)=>({...(originalPrepare(sql) as object),all:async()=>poisonedAll})) as typeof binding.prepare;t.after(()=>{binding.prepare=originalPrepare;});
+ void poison;
+ const result=await store.db().prepare('SELECT * FROM keys').all();
+ assert.equal(result,poisonedAll,'a result whose meta throws on access is still returned untouched');
+ binding.prepare=originalPrepare;
+ const canary=`SELECT * FROM keys WHERE key='retained-text-canary-${Date.now()}'`;
+ await d.prepare(canary).all();
+ const everything=JSON.stringify({snapshot:diag.snapshotD1Diagnostic(true),exports:Object.keys(diag)});
+ assert.equal(everything.includes('retained-text-canary'),false);
+ assert.equal(everything.includes('SELECT * FROM'),false);
 });
