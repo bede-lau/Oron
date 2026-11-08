@@ -52,7 +52,9 @@ export async function createWhatsAppMeetingBookingDependencies(): Promise<Meetin
     },
     validateSource: async (owner, query, expected) => {
       const messages = await findRetainedWhatsAppMessages(owner, query);
-      return messages.some(message => message.id === expected.id && message.provenance.eventHash === expected.eventHash && message.provenance.accountGeneration === expected.accountGeneration && !!message.advisoryId && !message.redacted && !!message.text);
+      return messages.some(message => message.id === expected.id && message.provenance.eventHash === expected.eventHash && !message.redacted && !!message.text && (expected.kind === 'whatsapp'
+        ? message.provenance.provider === 'whatsapp' && message.provenance.accountGeneration === expected.accountGeneration && !!message.advisoryId
+        : message.provenance.provider === 'owner_supplied'));
     },
     identity: (owner, input) => eventIdentity(owner, input),
     actions: ownerActions(),

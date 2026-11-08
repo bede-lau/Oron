@@ -308,6 +308,11 @@ export async function ensureDeliveryReady(owner:string){
 }
 type HandleUpdateOptions={waitUntil?:(promise:Promise<unknown>)=>void;transcriptionAdapter?:import('./voice-input').TranscriptionAdapter};
 const voiceOf=(message:Data|undefined)=>message&&typeof message==='object'&&message.voice&&typeof message.voice==='object'&&typeof message.voice.file_id==='string'&&typeof message.voice.file_unique_id==='string'?message.voice as Data:null;
+function sourceContactName(text:string){
+ const possessive=text.match(/\b([\p{L}][\p{L}'’-]{1,30}(?:\s+[\p{L}][\p{L}'’-]{1,30})?)['’]s\b/iu)?.[1];
+ const contextual=text.match(/\b(?:from|about|regarding)\s+([\p{L}][\p{L}'’-]{1,30}(?:\s+[\p{L}][\p{L}'’-]{1,30})?)(?=\s+(?:on|in|and|who|sent|WhatsApp|the|to|for)\b|[,.!?]|$)/iu)?.[1];
+ return (contextual||possessive)?.trim()||null;
+}
 class TelegramTurnState extends Error {busy:boolean;constructor(busy:boolean){super(busy?'Conversation busy.':'Turn outcome unavailable.');this.busy=busy;}}
 function telegramTurnReply(outcome:TurnOutcome<{reply:unknown;actionIds?:string[];userId?:string}>):{reply:unknown;actionIds?:string[];userId?:string}{
  if(outcome.kind==='completed')return {reply:outcome.result.reply,actionIds:outcome.result.actionIds,userId:outcome.result.userId};
@@ -343,6 +348,29 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   }
   let meetingFollowupHandled=false;
   const meetingApi=await import('./whatsapp-meeting-booking');
+  const ownerSourcePending=!privateCallback?await meetingApi.claimWhatsAppOwnerSourceFollowup(owner,update):null;
+  if(ownerSourcePending){
+   if(!await beginDelivery(`Owner-supplied ${ownerSourcePending.purpose} source`))return;deliveryStarted=true;
+   if(ownerSourcePending.purpose==='hiking'){
+    await advisoryApi.createOwnerSuppliedHikingAdvisory(owner,{text:ownerSourcePending.text,senderName:ownerSourcePending.senderName,promptMessageId:ownerSourcePending.promptMessageId,updateId:ownerSourcePending.claimUpdateId});
+   }else{
+    const supplied=await advisoryApi.saveOwnerSuppliedWhatsAppMessage(owner,{text:ownerSourcePending.text,senderName:ownerSourcePending.senderName||undefined,promptMessageId:ownerSourcePending.promptMessageId,updateId:ownerSourcePending.claimUpdateId});
+    const sourceQuery=ownerSourcePending.text;
+    const {runWhatsAppMeetingBookingForOwner}=await import('./whatsapp-meeting-booking-provider');
+    const booking=await runWhatsAppMeetingBookingForOwner({ownerId:owner,conversationId:ownerSourcePending.conversationId,ownerRequest:ownerSourcePending.ownerRequest,sourceQuery,expectedSource:{id:supplied.id,eventHash:supplied.eventHash,kind:'owner_supplied'},executionId:ownerSourcePending.executionId});
+    const bookingMessage=booking.status==='created_verified'
+     ? `Scheduled “${booking.title}” for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}. The calendar event is verified using owner-supplied text that was not verified against WhatsApp.`
+     : booking.status==='already_exists'
+       ? `“${booking.title}” is already on your calendar for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}. The source was owner-supplied and not verified against WhatsApp.`
+       : booking.message;
+    if(booking.status==='needs_clarification'&&booking.followUp&&booking.source){
+     const promptMessageId=await sendActionText(token,ownerSourcePending.chatId,booking.message);
+     await meetingApi.saveWhatsAppMeetingFollowup(owner,{promptMessageId,chatId:ownerSourcePending.chatId,userId:ownerSourcePending.userId,ownerRequest:ownerSourcePending.ownerRequest,sourceQuery,executionId:ownerSourcePending.executionId,conversationId:ownerSourcePending.conversationId,source:booking.source});
+    }else await sendPlainText(owner,bookingMessage);
+   }
+   await meetingApi.completeWhatsAppOwnerSourceFollowup(owner,ownerSourcePending);
+   replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;meetingFollowupHandled=true;
+  }
   const pendingMeeting=!privateCallback?await meetingApi.claimWhatsAppMeetingFollowup(owner,update):null;
   if(pendingMeeting){
    const {runWhatsAppMeetingBookingForOwner}=await import('./whatsapp-meeting-booking-provider');
@@ -404,7 +432,10 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
         ? `“${booking.title}” is already on your calendar for ${new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:booking.timeZone}).format(new Date(booking.start))}.`
         : booking.message;
     if(!await beginDelivery('WhatsApp meeting booking'))return;deliveryStarted=true;
-    if(booking.status==='needs_clarification'&&booking.followUp&&booking.source){
+    if(booking.status==='needs_clarification'&&booking.followUp==='owner_message'){
+     const promptMessageId=await sendActionText(token,String(message.chat.id),booking.message);
+     await meetingApi.saveWhatsAppOwnerSourceFollowup(owner,{promptMessageId,chatId:String(message.chat.id),userId:String(message.from.id),ownerRequest:message.text,sourceQuery:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-meeting`,conversationId:conversation.id,senderName:sourceContactName(message.text)});
+    }else if(booking.status==='needs_clarification'&&booking.followUp&&booking.source){
      const promptMessageId=await sendActionText(token,String(message.chat.id),booking.message);
      await meetingApi.saveWhatsAppMeetingFollowup(owner,{promptMessageId,chatId:String(message.chat.id),userId:String(message.from.id),ownerRequest:message.text,sourceQuery:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-meeting`,conversationId:conversation.id,source:booking.source});
     }else await sendPlainText(owner,bookingMessage);
@@ -422,7 +453,14 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery('Invitation calendar booking'))return;deliveryStarted=true;await sendPlainText(owner,bookingMessage);replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;
    }
    else{const lookup=!voiceDerived&&isWhatsAppAdvisoryLookupCandidate(message.text)?await advisoryApi.requestWhatsAppAdvisoryLookup(owner,message.text,update.update_id):{handled:false as const};
-    if(lookup.handled){if(!await beginDelivery('WhatsApp invitation lookup'))return;deliveryStarted=true;await sendPlainText(owner,lookup.message||'I couldn’t find a recent WhatsApp invitation advisory to match that request.');replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;}
+    if(lookup.handled){if(!await beginDelivery('WhatsApp invitation lookup'))return;deliveryStarted=true;
+     if(lookup.sourceReplyNeeded){
+      const promptMessageId=await sendActionText(token,String(message.chat.id),lookup.message||'Reply directly with the exact invitation text. It will be treated as owner-supplied and unverified.');
+      const conversation=await conversationStore(db()).defaultConversation(owner);
+      const senderName=sourceContactName(message.text);
+      await meetingApi.saveWhatsAppOwnerSourceFollowup(owner,{promptMessageId,chatId:String(message.chat.id),userId:String(message.from.id),purpose:'hiking',ownerRequest:message.text,sourceQuery:message.text,executionId:`telegram:${token.split(':')[0]}:${update.update_id}:whatsapp-hiking`,conversationId:conversation.id,senderName});
+     }else await sendPlainText(owner,lookup.message||'I couldn’t find a recent WhatsApp invitation advisory to match that request.');
+     replyDelivered=true;deliveredAt=Date.now();deliveredReply=true;}
     else{const prompt=message.text==='/brief'?'Give me my morning brief from my saved sources: priorities, useful updates and outstanding decisions.':message.text==='/help'?'What can I ask you to do in Telegram? Keep it short.':message.text;const askOptions={generatedPrompt:message.text==='/brief',deferMemoryJob:true,...(options.waitUntil?{waitUntil:(promise:Promise<unknown>)=>options.waitUntil!(promise)}:{})};const askStarted=monotonicNow();
     // One durable turn per bot update: a committed answer is replayed from its
     // saved receipt (after a crash or a definite send rejection), never regenerated.

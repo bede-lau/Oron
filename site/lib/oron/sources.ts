@@ -1,20 +1,22 @@
 import {NotionClient,GoogleClient,ProviderApiError,type SourceDocument} from './providers';
 import {googleToken} from './google';
 import {GitHubClient,validateRepo} from './github';
-import {get,listSourceMetadata,put,remove,settings,saveSettings,seal,unseal,capture,deleteCaptures,db,runtime,keyGet,keySet,type Data} from './store';
+import {get,listSourceMetadata,put,settings,saveSettings,seal,unseal,capture,deleteCaptures,db,runtime,keyGet,keySet,type Data} from './store';
 import {HttpError} from './auth';
 import {selectSyncBatch} from './sync-queue';
 import {normalizeSourceSelection,normalizeNotionReference,sourceFailureKind,type SourceSelection} from './source-selection';
 import {provenanceIds} from './knowledge';
 import {conversationStore} from './conversations';
 import {indexSourceDocuments} from './source-documents';
+import {isRevokedSourceCoolingDown,sourceConnectionGeneration,sourceConnectionSqlGuard} from './source-sync';
 export {normalizeSourceSelection} from './source-selection';
 async function referenceTombstoneKey(owner:string,reference:string){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(reference));return 'forgotten-source-reference:'+owner+':'+Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');}
+function hasForgetIntent(source:Data){return source.forgetRequested===true||source.forgetRequested===1;}
 
 export async function createSource(owner:string,data:Data):Promise<Data & {id:string}>{
  let selection:SourceSelection,pageId:string|undefined,repo:string|undefined;
  try{selection=normalizeSourceSelection(data.provider,data.selection??{});if(data.provider==='notion')pageId=normalizeNotionReference(data.repo??data.pageId);if(data.provider==='github')repo=validateRepo(String(data.repo||'')).fullName;}catch(error){throw new HttpError(400,error instanceof Error?error.message:'Invalid source selection.');}
- if(['github','notion'].includes(data.provider)&&data.token){const token=String(data.token).trim();if(token.length>4096||/[\r\n\0]/.test(token))throw new HttpError(400,'Invalid integration token.');const cfg=await settings(owner);cfg[data.provider+'Token']=await seal(token,owner);await saveSettings(owner,cfg);}
+ if(['github','notion'].includes(data.provider)&&data.token){const token=String(data.token).trim();if(token.length>4096||/[\r\n\0]/.test(token))throw new HttpError(400,'Invalid integration token.');const cfg=await settings(owner);cfg[data.provider+'Token']=await seal(token,owner);cfg[data.provider+'ConnectionId']=crypto.randomUUID();await saveSettings(owner,cfg);}
  if(data.provider==='note'||data.provider==='manual'){
   if(typeof data.title!=='string'||!data.title.trim()||typeof data.content!=='string'||!data.content.trim())throw new HttpError(400,'Add a title and some source text.');
   if(data.content.length>60000)throw new HttpError(400,'Use a source under 60,000 characters.');
@@ -30,7 +32,7 @@ export async function createSource(owner:string,data:Data):Promise<Data & {id:st
   const clean:Data={...existing,provider:'note',origin:data.provider==='manual'?'vault':existing?.origin??'note',reference,title:data.title.slice(0,160),content:data.content,status:'ready',accessStatus:'available',revision,url:'',syncMode:'manual',syncedAt};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
   const written=await db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'source',?,?,? WHERE NOT EXISTS (SELECT 1 FROM keys WHERE key=?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind AND COALESCE(json_extract(records.data,'$.revision'),0)=? AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(id,owner,JSON.stringify(clean),syncedAt,syncedAt,tombstoneKey,Number(existing?.revision||0),tombstoneKey).run();
   if(!written.meta.changes){const forgotten=await keyGet(tombstoneKey);if(forgotten)return {id:forgotten,ignored:true,status:'forgotten'};throw new HttpError(409,'Source changed during import. Retry with current permissions.');}
-  const captureKey=await capture(owner,id,data.content);
+  const captureKey=await capture(owner,id,data.content,revision);
   if(captureKey){const saved=await db().prepare("UPDATE records SET data=json_set(data,'$.captureKey',?) WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.revision')=? AND json_extract(data,'$.status')='ready'").bind(captureKey,owner,id,revision).run();if(!saved.meta.changes)await runtime().BUCKET?.delete(captureKey);}
   const result=await get(owner,'source',id);if(!result)throw new HttpError(409,'Source was forgotten during import.');return result;
  }
@@ -85,17 +87,29 @@ export async function readSelectedSource(provider:string,selection:SourceSelecti
  throw new HttpError(400,'Unsupported source provider.');
 }
 
-export async function saveSourceDocuments(owner:string,source:Data,documents:SourceDocument[],coverage:string){
+export async function saveSourceDocuments(owner:string,source:Data,documents:SourceDocument[],coverage:string,connectionGeneration?:string|null):Promise<Data & {id:string}>{
  const combined=documents.map(d=>`## ${d.title}\n${d.url}\nUpdated: ${d.updatedAt||'unknown'}\n${d.content}`).join('\n\n');
  const content=combined.slice(0,60000);const partial=combined.length>60000||documents.some(d=>d.metadata.partial||d.metadata.truncated);const syncedAt=Date.now();
  // A deleted source must not be recreated by a refresh that was already running.
  const current=await get(owner,'source',source.id);if(!current)throw new HttpError(404,'Source was deleted during refresh.');
+ if(hasForgetIntent(current))throw new HttpError(409,'Source was forgotten during refresh.');
  if(Number(current.revision||0)!==Number(source.revision||0))throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');
- const captureKey=await capture(owner,source.id,content);const revision=Number(current.revision||0)+1;
  const title=current.provider==='notion'&&current.title==='Notion page'&&documents[0]?.title?documents[0].title.slice(0,160):current.title;
- const updated={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:documents.map(d=>{const metadata={...d.metadata};delete metadata.learningBody;return {id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata};}),commit:documents[0]?.metadata.commit??null};
+ const savedDocuments=documents.map(d=>{const metadata={...d.metadata};delete metadata.learningBody;return {id:d.id,title:d.title,url:d.url,updatedAt:d.updatedAt,metadata};});
+ const same=(a:unknown,b:unknown):boolean=>{if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((item,index)=>same(item,b[index]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const left=a as Data,right=b as Data,keys=Object.keys(left).sort(),other=Object.keys(right).sort();return keys.length===other.length&&keys.every((key,index)=>key===other[index]&&same(left[key],right[key]));}return a===b;};
+ const ready=current.status==='ready'&&current.accessStatus==='available';
+ const sameSnapshot=ready&&Number(current.revision)>0&&!!current.docSyncToken&&current.indexTruncated!==true&&current.content===content&&current.title===title&&current.partial===partial&&current.coverage===coverage&&current.documentCount===documents.length&&current.commit===(documents[0]?.metadata.commit??null)&&same(current.documents,savedDocuments);
+ if(sameSnapshot){
+  const refreshed:Data={...current,syncedAt,syncAttemptAt:syncedAt,error:null,syncError:null};delete refreshed.revokedConnectionId;delete refreshed.id;delete refreshed.createdAt;delete refreshed.updatedAt;
+  const connectionGuard=connectionGeneration===undefined?null:sourceConnectionSqlGuard(owner,String(current.provider||''),connectionGeneration);
+  const saved=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='ready' AND COALESCE(json_extract(data,'$.accessStatus'),'available')='available' AND COALESCE(json_extract(data,'$.forgetRequested'),0)<>1${connectionGuard?.sql??''}`).bind(JSON.stringify(refreshed),syncedAt,owner,source.id,Number(current.revision),...(connectionGuard?.bindings??[])).run();
+  if(!saved.meta.changes)throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');
+  return {...refreshed,id:current.id,createdAt:current.createdAt,updatedAt:syncedAt};
+ }
+ const revision=Number(current.revision||0)+1;const captureKey=await capture(owner,source.id,content,revision);
+ const updated:Data={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:savedDocuments,commit:documents[0]?.metadata.commit??null};delete updated.revokedConnectionId;
  try{
-  const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt});
+  const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt,connectionGeneration});
   const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(enqueue);}catch{void enqueue;}
   // Only changed content is an event: an unchanged scheduled sync must not churn digests or cancel in-flight analysts.
   if(String(current.content??'')!==content){try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${source.id}:${revision}`,note:'content changed'});}catch{/* telemetry never blocks a refresh */}}
@@ -117,51 +131,99 @@ function driveFatalPriority(error:unknown):number {
  if(kind==='invalid')return 1;
  return 0;
 }
-export async function syncSource(owner:string,id:string){
- const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');if(source.provider==='note')return source;
+export async function syncSource(owner:string,id:string,options:{automatic?:boolean}={}){
+ let source=await get(owner,'source',id);if(!source||source.internalOnly)throw new HttpError(404,'Source not found.');
+ if(hasForgetIntent(source)){await completeSourceForget(owner,source);throw new HttpError(404,'Source not found.');}
+ if(source.status==='revoking'){const cleaned=await finishSourceRevocation(owner,source);if(!cleaned)throw new HttpError(409,'Source revocation cleanup is still in progress. Retry the sync.');source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');if(options.automatic&&source.status==='revoked')return source;}
+ if(source.provider==='note')return source;
  // Native connector sources must refresh with the current visitor's connector context.
  if(source.connectionMode==='sites')throw new HttpError(409,'Refresh this source while signed in through its connected app.');
+ let connectionGeneration:string|null=null;
  try{
   if(['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider))return await (await import('./public-watch-store')).refreshPublicWatchSource(owner,source);
-  const config=await settings(owner);const selection=normalizeSourceSelection(source.provider,source.selection??{});
+  const config=await settings(owner);connectionGeneration=sourceConnectionGeneration(config,String(source.provider||''));const selection=normalizeSourceSelection(source.provider,source.selection??{});
   const token=['gmail','drive','calendar'].includes(source.provider)?await googleToken(owner):await unseal(config[source.provider+'Token'],owner);
   if(source.provider==='notion'&&!token)throw new HttpError(401,'Reconnect Notion and share this page with the integration.');
   const {documents,coverage}=await readSelectedSource(source.provider,selection,token,source.repo||source.pageId);
-  return await saveSourceDocuments(owner,source,documents,coverage);
+  return await saveSourceDocuments(owner,source,documents,coverage,connectionGeneration);
  }catch(error){
-  if(error instanceof HttpError&&error.status===409&&/Source (changed|was deleted)/.test(error.message))throw error;
+  if(error instanceof HttpError&&error.status===409)throw error;
   const message=error instanceof Error?error.message:'Source sync failed.';const kind=sourceFailureKind(error);
   const current=await get(owner,'source',id);if(!current)throw new HttpError(404,'Source was deleted during refresh.');
-  if(kind==='revoked'){if(['gmail','drive','calendar'].includes(source.provider)&&(error as {status?:number}).status===401)await invalidateProviderSources(owner,['gmail','drive','calendar'],message);else await invalidateSource(owner,id,message);}
+  if(kind==='revoked'){
+   let invalidated:boolean|number;
+   if(['gmail','drive','calendar'].includes(source.provider)&&(error as {status?:number}).status===401){const generations={gmail:connectionGeneration,drive:connectionGeneration,calendar:connectionGeneration};await invalidateProviderSources(owner,['gmail','drive','calendar'],message,generations,{id,revision:Number(source.revision||0)});const after=await get(owner,'source',id);invalidated=!!after&&after.status==='revoked'&&Number(after.revision)===Number(source.revision||0)+1;}
+   else invalidated=!!(await invalidateSource(owner,id,message,connectionGeneration,Number(source.revision||0)));
+   if(!invalidated)throw new HttpError(409,'Connection settings or source changed during refresh. Retry with current permissions.');
+  }
   else {
    const attemptAt=Date.now();const tombstoneKey=typeof current.reference==='string'&&current.reference?await referenceTombstoneKey(owner,current.reference):'unused-source-reference:'+owner+':'+id;
    // A failed older refresh cannot recreate a deleted record or overwrite newer access/revision state.
-   await db().prepare("UPDATE records SET data=json_set(data,'$.status',?,'$.error',?,'$.syncError',?,'$.syncAttemptAt',?),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND COALESCE(json_extract(data,'$.status'),'')!='revoked' AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)").bind(kind==='transient'&&current.content?.trim()?'stale':'error',message,message,attemptAt,attemptAt,owner,id,Number(source.revision||0),tombstoneKey).run();
+   const connectionGuard=sourceConnectionSqlGuard(owner,String(source.provider||''),connectionGeneration);
+   const updated=await db().prepare(`UPDATE records SET data=json_set(data,'$.status',?,'$.error',?,'$.syncError',?,'$.syncAttemptAt',?),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND COALESCE(json_extract(data,'$.status'),'')!='revoked' AND COALESCE(json_extract(data,'$.forgetRequested'),0)<>1 AND NOT EXISTS (SELECT 1 FROM keys WHERE key=?)${connectionGuard?.sql??''}`).bind(kind==='transient'&&current.content?.trim()?'stale':'error',message,message,attemptAt,attemptAt,owner,id,Number(source.revision||0),tombstoneKey,...(connectionGuard?.bindings??[])).run();
+   if(!updated.meta.changes)throw new HttpError(409,'Connection settings or source changed during refresh. Retry with current permissions.');
   }
   throw new HttpError(kind==='revoked'?409:502,message);
  }
 }
 
 /** Invalidate derived evidence first; denied sources become empty, ineligible records. */
-export async function invalidateSource(owner:string,id:string,reason='Source access was revoked.') {
+export async function invalidateSource(owner:string,id:string,reason='Source access was revoked.',connectionGeneration?:string|null,expectedRevision?:number,guardGeneration=true) {
  const source=await get(owner,'source',id);if(!source)return;
- const clean:Data={...source,status:'revoked',accessStatus:'revoked',content:'',links:[],documents:[],captureKey:null,revision:Number(source.revision||0)+1,error:reason,syncError:reason,syncAttemptAt:Date.now()};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
- await db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=?").bind(JSON.stringify(clean),Date.now(),owner,id).run();
- await purgeSourceDependents(owner,[id]);await deleteCaptures(owner,id);
- try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${id}:${clean.revision}`,note:'revoked'});}catch{/* telemetry never blocks revocation */}
+ if(source.status==='revoking')return finishSourceRevocation(owner,source);
+ if(source.status==='revoked')return true;
+ const generation=connectionGeneration===undefined?sourceConnectionGeneration(await settings(owner),String(source.provider||'')):connectionGeneration;
+ const clean:Data={...source,status:'revoking',accessStatus:'revoked',content:'',links:[],documents:[],captureKey:null,revision:Number(source.revision||0)+1,error:reason,syncError:reason,syncAttemptAt:Date.now(),revokedConnectionId:generation};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
+ clean.revokedConnectionId=generation;
+ const connectionGuard=guardGeneration?sourceConnectionSqlGuard(owner,String(source.provider||''),generation):null,revision=expectedRevision??Number(source.revision||0),updatedAt=Date.now();
+ const saved=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?${connectionGuard?.sql??''}`).bind(JSON.stringify(clean),updatedAt,owner,id,revision,...(connectionGuard?.bindings??[])).run();
+ if(!saved.meta.changes)return false;
+ return finishSourceRevocation(owner,{...clean,id});
+}
+async function finishSourceRevocation(owner:string,source:Data,captureThroughRevision=Number(source.revision||0)){
+ const fence={sourceId:String(source.id),revision:Number(source.revision||0),generation:typeof source.revokedConnectionId==='string'?source.revokedConnectionId:null,status:'revoking' as const};
+ await purgeSourceDependents(owner,[fence.sourceId],fence);
+ await deleteCaptures(owner,fence.sourceId,captureThroughRevision);
+ await conversationStore(db()).forgetSources(owner,[fence.sourceId],fence);
+ const finalized=await db().prepare("UPDATE records SET data=json_set(data,'$.status','revoked'),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='revoking' AND COALESCE(json_extract(data,'$.revokedConnectionId'),NULL) IS ?").bind(Date.now(),owner,fence.sourceId,fence.revision,fence.generation).run();
+ if(finalized.meta.changes){try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${fence.sourceId}:${fence.revision}`,note:'revoked'});}catch{/* telemetry never blocks revocation */}return hasForgetIntent(source)?removeForgottenSource(owner,source):true;}
+ const current=await get(owner,'source',fence.sourceId);if(current&&hasForgetIntent(current)&&current.status==='revoked')return removeForgottenSource(owner,current);return !!current&&current.status==='revoked'&&Number(current.revision)===fence.revision;
+}
+async function removeForgottenSource(owner:string,source:Data){
+ const removed=await db().prepare("DELETE FROM records WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='revoked' AND COALESCE(json_extract(data,'$.forgetRequested'),0)=1").bind(owner,String(source.id),Number(source.revision||0)).run();
+ if(removed.meta.changes)return true;
+ return !(await get(owner,'source',String(source.id)));
+}
+async function completeSourceForget(owner:string,source:Data){
+ if(source.status==='revoking')return finishSourceRevocation(owner,source);
+ if(source.status==='revoked')return removeForgottenSource(owner,source);
+ const revoked=await invalidateSource(owner,String(source.id),'Source forgotten.',undefined,Number(source.revision||0),false);
+ const current=await get(owner,'source',String(source.id));
+ if(!revoked||!current)return !current;
+ if(current.status==='revoking')return finishSourceRevocation(owner,current);
+ if(current.status==='revoked')return removeForgottenSource(owner,current);
+ return false;
 }
 export async function forgetSource(owner:string,id:string){
  const source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');
  if(typeof source.reference==='string'&&source.reference)await keySet(await referenceTombstoneKey(owner,source.reference),source.id);
- await invalidateSource(owner,id,'Source forgotten.');await remove(owner,'source',id);
+ const requested=await db().prepare("UPDATE records SET data=json_set(data,'$.forgetRequested',1),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?").bind(Date.now(),owner,id,Number(source.revision||0)).run();
+ if(!requested.meta.changes){const current=await get(owner,'source',id);if(!current)throw new HttpError(404,'Source not found.');if(!hasForgetIntent(current))throw new HttpError(409,'Source changed during Forget. Retry with current permissions.');}
+ const current=await get(owner,'source',id);if(!current)throw new HttpError(404,'Source not found.');
+ if(!await completeSourceForget(owner,current))throw new HttpError(409,'Source cleanup is still in progress. Retry Forget.');
  return {ok:true};
 }
-export async function invalidateProviderSources(owner:string,providers:string[],reason='Connection was removed.'){
+export async function invalidateProviderSources(owner:string,providers:string[],reason:string,expectedGenerations:Record<string,string|null>,expectedSource?:{id:string;revision:number}){
  const rows=(await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind='source'").bind(owner).all<{id:string;data:string}>()).results??[];
- for(const row of rows)if(providers.includes(JSON.parse(row.data).provider))await invalidateSource(owner,row.id,reason);
+ let invalidated=0;
+ for(const row of rows){const data=JSON.parse(row.data) as Data,provider=String(data.provider||'');if(providers.includes(provider)&&Object.hasOwn(expectedGenerations,provider)){const revision=expectedSource?.id===row.id?expectedSource.revision:Number(data.revision||0);if(await invalidateSource(owner,row.id,reason,expectedGenerations[provider],revision))invalidated++;}}
+ return invalidated;
 }
-async function purgeSourceDependents(owner:string,ids:string[]){
- const rows=(await db().prepare("SELECT id,kind,data FROM records WHERE owner=? AND kind NOT IN ('source','message','conversation')").bind(owner).all<{id:string;kind:string;data:string}>()).results??[];
+type RevokedSourceFence={sourceId:string;revision:number;generation:string|null;status:'revoking'};
+function revokedSourceFenceSql(){return "EXISTS (SELECT 1 FROM records revoked_source WHERE revoked_source.owner=? AND revoked_source.kind='source' AND revoked_source.id=? AND COALESCE(json_extract(revoked_source.data,'$.revision'),0)=? AND COALESCE(json_extract(revoked_source.data,'$.status'),'')=? AND COALESCE(json_extract(revoked_source.data,'$.revokedConnectionId'),NULL) IS ?)";}
+function revokedSourceFenceBindings(owner:string,fence:RevokedSourceFence){return [owner,fence.sourceId,fence.revision,fence.status,fence.generation] as const;}
+async function purgeSourceDependents(owner:string,ids:string[],fence:RevokedSourceFence){
+ const rows=(await db().prepare(`SELECT id,kind,data FROM records WHERE owner=? AND kind NOT IN ('source','message','conversation') AND ${revokedSourceFenceSql()}`).bind(owner,...revokedSourceFenceBindings(owner,fence)).all<{id:string;kind:string;data:string}>()).results??[];
  const deleted=new Set<string>();let changed=true;
  while(changed){changed=false;for(const row of rows){
   if(deleted.has(row.id))continue;const data=JSON.parse(row.data);
@@ -172,16 +234,21 @@ async function purgeSourceDependents(owner:string,ids:string[]){
  }}
  const dependentWikiIds=rows.filter(row=>row.kind==='wiki-page'&&deleted.has(row.id)).map(row=>row.id);
  const dependentMemoryIds=rows.filter(row=>row.kind==='memory'&&deleted.has(row.id)).map(row=>row.id);
- for(const row of rows)if(deleted.has(row.id))await remove(owner,row.kind,row.id);
- const chats=conversationStore(db());await chats.forgetSources(owner,ids);
- if(dependentWikiIds.length)await chats.forgetWiki(owner,dependentWikiIds);
- if(dependentMemoryIds.length)await chats.forgetMemories(owner,dependentMemoryIds);
+ const chats=conversationStore(db());
+ for(const row of rows)if(deleted.has(row.id))await db().prepare(`DELETE FROM records WHERE owner=? AND kind=? AND id=? AND ${revokedSourceFenceSql()}`).bind(owner,row.kind,row.id,...revokedSourceFenceBindings(owner,fence)).run();
+ if(dependentWikiIds.length)await chats.forgetWiki(owner,dependentWikiIds,undefined,fence);
+ if(dependentMemoryIds.length)await chats.forgetMemories(owner,dependentMemoryIds,undefined,fence);
 }
 const BULK_SYNC_LIMIT=10;const BULK_SYNC_CONCURRENCY=3;
-export async function syncAllSources(owner:string,afterId?:string){
- const all=await listSourceMetadata(owner,200);const {batch,total,remaining,nextCursor}=selectSyncBatch(all.filter(source=>source.connectionMode!=='sites'&&!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider)),afterId,BULK_SYNC_LIMIT);
+export async function syncAllSources(owner:string,afterId?:string,options:{automatic?:boolean}={}){
+ const all=await listSourceMetadata(owner,200);let candidates=all.filter(source=>source.internalOnly!==true&&source.connectionMode!=='sites'&&!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider));
+ if(options.automatic&&candidates.some(source=>source.status==='revoked'||source.accessStatus==='revoked')){
+  const config=await settings(owner);
+  candidates=candidates.filter(source=>!isRevokedSourceCoolingDown(source,sourceConnectionGeneration(config,String(source.provider||''))));
+ }
+ const {batch,total,remaining,nextCursor}=selectSyncBatch(candidates,afterId,BULK_SYNC_LIMIT);
  const results:{id:string;title:string;ok:boolean;error?:string}[]=new Array(batch.length);let workerIndex=0;
- const worker=async()=>{while(true){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id);results[index]={id:source.id,title:source.title,ok:true};}catch(error){results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
+ const worker=async()=>{while(true){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id,{automatic:options.automatic});results[index]={id:source.id,title:source.title,ok:true};}catch(error){results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
  await Promise.all(Array.from({length:Math.min(BULK_SYNC_CONCURRENCY,batch.length)},worker));const synced=results.filter(result=>result.ok).length;
  return {total,attempted:batch.length,synced,failed:results.length-synced,remaining,hasMore:remaining>0,nextCursor,notes:all.filter(source=>source.provider==='note').length,results};
 }

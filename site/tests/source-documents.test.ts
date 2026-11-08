@@ -90,7 +90,7 @@ test('revision guards prevent foreign children, cleanup stale versions, and forg
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='source-document' AND owner='owner'").get()?.count,1);
  assert.equal((await loadSourceDocuments('other',[record('other','other')!],'private')).length,0);
  const stale=record('src')!;sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',99) WHERE id='src'").run();
- await assert.rejects(indexSourceDocuments({owner:'owner',source:stale,documents:[document('late','Late','https://drive.example/late','must not persist')],parentData:{...stale,status:'ready',accessStatus:'available'},syncedAt:30}),/deleted or access changed/);
+ await assert.rejects(indexSourceDocuments({owner:'owner',source:stale,documents:[document('late','Late','https://drive.example/late','must not persist')],parentData:{...stale,status:'ready',accessStatus:'available'},syncedAt:30}),/Source changed/);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='source-document' AND owner='owner'").get()?.count,1);
  sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',3) WHERE id='src'").run();
  await forgetSource('owner','src');assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='source-document' AND owner='owner'").get()?.count,0);

@@ -187,13 +187,14 @@ test('meeting clarification follow-up is private, exact-prompt correlated, and c
   runtimeEnv.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
   await saveSettings(OWNER,{telegramChatId:'9001',telegramUserId:'9002'});
   const meeting = await import('../lib/oron/whatsapp-meeting-booking.ts');
-  const state = { promptMessageId:321, chatId:'9001', userId:'9002', ownerRequest:'Find the meeting link Matt sent on WhatsApp and schedule it', sourceQuery:'Find the meeting link Matt sent on WhatsApp and schedule it', executionId:'telegram:1:2:whatsapp-meeting', conversationId:'conversation-1', source:{id:'retained-1',eventHash:'hash-1',accountGeneration:generation} };
+  const state = { promptMessageId:321, chatId:'9001', userId:'9002', ownerRequest:'Find the meeting link Matt sent on WhatsApp and schedule it', sourceQuery:'Find the meeting link Matt sent on WhatsApp and schedule it', executionId:'telegram:1:2:whatsapp-meeting', conversationId:'conversation-1', source:{kind:'whatsapp' as const,id:'retained-1',eventHash:'hash-1',accountGeneration:generation} };
   try {
     await meeting.saveWhatsAppMeetingFollowup(OWNER,state);
     const update = { update_id:44, message:{ text:'18 November 2026, 2pm to 3pm', chat:{id:9001,type:'private'}, from:{id:9002,is_bot:false}, reply_to_message:{message_id:321} } };
     const claimed = await meeting.claimWhatsAppMeetingFollowup(OWNER,update);
     assert.equal(claimed?.executionId,state.executionId);
-    assert.equal(claimed?.source.accountGeneration,generation);
+    const claimedWhatsAppSource = claimed?.source.kind === 'whatsapp' ? claimed.source : null;
+    assert.equal(claimedWhatsAppSource?.accountGeneration,generation);
     assert.equal(await meeting.claimWhatsAppMeetingFollowup(OWNER,update),null,'a concurrent duplicate cannot claim the same prompt');
     await meeting.completeWhatsAppMeetingFollowup(OWNER,claimed!);
     assert.equal(await meeting.claimWhatsAppMeetingFollowup(OWNER,update),null,'a completed clarification cannot be replayed');

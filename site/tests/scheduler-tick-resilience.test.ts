@@ -28,7 +28,7 @@ const T0=Date.parse('2026-03-01T12:00:00Z');
 
 async function signedTick(){
  const response=await ROUTE_POST(new Request('http://localhost/api/scheduler/tick',{method:'POST',headers:service.tickHeaders(SECRET) as Record<string,string>,body:'{}'}));
- return {status:response.status,body:await response.json() as Record<string,unknown>};
+ return {status:response.status,headers:response.headers,body:await response.json() as Record<string,unknown>};
 }
 
 test('a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins',async t=>{
@@ -90,7 +90,7 @@ test('a database overload inside the tick is reported as degraded with a retry w
  const seen=logStatements(t);
  const restore=overloadWhen(sql=>/kind='watch'/.test(sql));t.after(restore);
  const degraded=await signedTick();
- assert.equal(degraded.status,200);assert.equal(degraded.body.ok,true);
+ assert.equal(degraded.status,503);assert.equal(degraded.headers.get('Retry-After'),'120');assert.equal(degraded.body.ok,false);
  assert.deepEqual(degraded.body.degraded,{segment:'delivery',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(degraded.body));
  assert.equal(telegram.length,1,'the due check-in was already delivered by the goal-jobs segment, which runs before anything that can overload');
  assert.ok(!seen.some(sql=>/memory-learning-job|inbox-image-cleanup|workflow-run/.test(sql)),'later segments issue no statements after an overload');
@@ -110,12 +110,12 @@ test('overload inside the Telegram and sources segments (which keep their own ca
  const {telegram}=await dueGoalFixture(t);
  const restoreTelegram=throwWhen((sql,binds)=>/SELECT value FROM keys WHERE key=\?/.test(sql)&&binds[0]==='telegram-offset:owner');
  const first=await signedTick();restoreTelegram();
- assert.equal(first.status,200);assert.deepEqual(first.body.degraded,{segment:'telegram',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(first.body));
+ assert.equal(first.status,503);assert.equal(first.headers.get('Retry-After'),'120');assert.deepEqual(first.body.degraded,{segment:'telegram',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(first.body));
  assert.equal(telegram.length,1,'the check-in went out from the goal-jobs segment before the Telegram overload');
  Date.now=()=>Date.parse('2026-03-02T09:02:00Z');
  const restoreSources=throwWhen(sql=>/FROM records WHERE owner=\? AND kind='source'/.test(sql));
  const second=await signedTick();restoreSources();
- assert.equal(second.status,200);assert.deepEqual(second.body.degraded,{segment:'sources',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(second.body));
+ assert.equal(second.status,503);assert.equal(second.headers.get('Retry-After'),'120');assert.deepEqual(second.body.degraded,{segment:'sources',category:'database_overload',retryAfterMs:120000,skippedRemaining:true},JSON.stringify(second.body));
  assert.equal(telegram.length,1,'nothing new is due, nothing is resent');
  Date.now=()=>Date.parse('2026-03-02T09:04:00Z');
  const clean=await signedTick();assert.equal(clean.status,200);assert.equal('degraded' in clean.body,false);assert.equal(telegram.length,1);
@@ -130,7 +130,7 @@ test('ordering: a due accountability check-in is delivered exactly once per occu
  Date.now=()=>Date.parse('2026-03-03T09:00:30Z');
  const restore=throwWhen((sql,binds)=>/^INSERT INTO keys/.test(sql)&&binds[0]==='proactive-email:owner:lock');
  const degraded=await signedTick();restore();
- assert.equal(degraded.status,200);assert.equal((degraded.body.degraded as {segment:string}).segment,'proactive-email');
+ assert.equal(degraded.status,503);assert.equal(degraded.headers.get('Retry-After'),'120');assert.equal((degraded.body.degraded as {segment:string}).segment,'proactive-email');
  assert.equal(telegram.length,2,'the second occurrence still went out before the overloaded segment');
  Date.now=()=>Date.parse('2026-03-03T09:02:00Z');
  const again=await signedTick();assert.equal(again.status,200);assert.equal(telegram.length,2,'no duplicate on the clean follow-up tick');
@@ -165,7 +165,7 @@ test('an overload while claiming a job run leaves the job unsent, and nonce prun
  const {sqlite,telegram,goal}=await dueGoalFixture(t);
  const restore=overloadWhen(sql=>/'job-run'/.test(sql));t.after(restore);
  const degraded=await signedTick();
- assert.equal(degraded.status,200);assert.equal((degraded.body.degraded as {segment:string}).segment,'goal-jobs');assert.equal((degraded.body.degraded as {category:string}).category,'database_overload');
+ assert.equal(degraded.status,503);assert.equal(degraded.headers.get('Retry-After'),'120');assert.equal((degraded.body.degraded as {segment:string}).segment,'goal-jobs');assert.equal((degraded.body.degraded as {category:string}).category,'database_overload');
  assert.equal(telegram.length,0);
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='job-run' AND json_extract(data,'$.status')='sent'").get()!.n,0,'nothing claims delivery succeeded');
  const job=JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
@@ -203,7 +203,7 @@ test('delivered, then the bookkeeping overloads: the occurrence is never resent,
  const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
  const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  const first=await signedTick();restoreFinish();
- assert.equal(first.status,200);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.equal(first.status,503);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');
  assert.equal(telegram.length,1,'the message was sent once');
  assert.deepEqual(runStatus(),['running'],'the run keeps its lease; it is not marked failed');
  assert.notEqual(job().lastRunStatus,'failed');assert.equal(job().nextRunAt,Date.parse('2026-03-02T09:00:00Z'));
@@ -223,7 +223,7 @@ test('delivered and recorded sent, then the schedule update overloads: next tick
  const job=()=>JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE kind='job' AND id=?").get(goal.jobId) as {data:string}).data)) as Record<string,unknown>;
  const restoreAdvance=overloadWhen(sql=>/kind='job' AND id=\? AND json_extract\(data,'\$\.status'\)='active' AND json_extract\(data,'\$\.nextRunAt'\)=\?$/.test(sql)&&/^UPDATE/.test(sql));
  const first=await signedTick();restoreAdvance();
- assert.equal(first.status,200);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.equal(first.status,503);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');
  assert.equal(telegram.length,1);
  assert.deepEqual(sqlite.prepare("SELECT json_extract(data,'$.status') AS s FROM records WHERE kind='job-run'").all().map(r=>(r as {s:string}).s),['sent']);
  assert.equal(job().nextRunAt,Date.parse('2026-03-02T09:00:00Z'),'the schedule was left pointing at the delivered occurrence');
@@ -241,7 +241,7 @@ test('lease expiry reconciles from the durable goal-send receipt: exactly sent c
  const receiptKey=`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-02T09:00:00Z')}`;
  const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  const first=await signedTick();restoreFinish();
- assert.equal(first.status,200);assert.equal(telegram.length,1);assert.deepEqual(runStatus(),['running']);
+ assert.equal(first.status,503);assert.equal(telegram.length,1);assert.deepEqual(runStatus(),['running']);
  const receipt=JSON.parse(String((sqlite.prepare('SELECT value FROM keys WHERE key=?').get(receiptKey) as {value:string}).value)) as {status:string};
  assert.equal(receipt.status,'sent','the durable per-occurrence receipt proves acceptance');
  Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
@@ -252,7 +252,7 @@ test('lease expiry reconciles from the durable goal-send receipt: exactly sent c
  // Same failure, but the receipt is not exactly sent: the uncertain hold stands.
  Date.now=()=>Date.parse('2026-03-03T09:00:30Z');
  const restoreAgain=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
- const third=await signedTick();restoreAgain();assert.equal(third.status,200);assert.equal(telegram.length,2);
+ const third=await signedTick();restoreAgain();assert.equal(third.status,503);assert.equal(telegram.length,2);
  const key2=`goal-send:owner:${goal.jobId}:scheduled:${Date.parse('2026-03-03T09:00:00Z')}`;
  sqlite.prepare("UPDATE keys SET value=json_set(value,'$.status','sending') WHERE key=?").run(key2);
  Date.now=()=>Date.parse('2026-03-03T12:00:00Z');
@@ -269,7 +269,7 @@ test('a transient receipt read failure at lease expiry leaves the run running (n
  Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
  const restoreRead=throwWhen((sql,binds)=>/SELECT value FROM keys WHERE key=\?/.test(sql)&&String(binds[0]).startsWith('goal-send:owner:'));
  const failed=await signedTick();restoreRead();
- assert.equal(failed.status,200);assert.equal((failed.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.equal(failed.status,503);assert.equal(failed.headers.get('Retry-After'),'120');assert.equal((failed.body.degraded as {segment:string}).segment,'goal-jobs');
  assert.deepEqual(runStatus(),['running'],'a storage failure reading the receipt is not treated as an unproven receipt');
  assert.notEqual(job().lastRunStatus,'uncertain');
  Date.now=()=>Date.parse('2026-03-02T12:02:00Z');
@@ -286,7 +286,7 @@ test('after a goal-jobs overload no Telegram work runs, even with a runtime bot 
  t.after(()=>{(environment.DB as {prepare:unknown}).prepare=base;});
  const restore=overloadWhen(sql=>/'job-run'/.test(sql));
  const response=await signedTick();restore();
- assert.equal(response.status,200);assert.equal((response.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.equal(response.status,503);assert.equal(response.headers.get('Retry-After'),'120');assert.equal((response.body.degraded as {segment:string}).segment,'goal-jobs');
  assert.equal(telegram.length,0);
  assert.ok(!reads.some(key=>key==='telegram-offset:owner'),'no Telegram polling after the overload');
 });
@@ -382,7 +382,7 @@ test('v188 attribution under overload: finishRun overloads after the send, the g
  const checkinRuns=()=>sqlite.prepare("SELECT id,data FROM records WHERE kind='goal-checkin-run'").all().map(r=>({id:(r as {id:string}).id,...JSON.parse((r as {data:string}).data) as Record<string,unknown>}) as {id:string}&Record<string,unknown>);
  const restoreFinish=overloadWhen(sql=>/kind='job-run' AND id=\? AND json_extract\(data,'\$\.status'\)='running'$/.test(sql));
  const first=await signedTick();restoreFinish();
- assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');assert.equal(telegram.length,1);
+ assert.equal(first.status,503);assert.equal((first.body.degraded as {segment:string}).segment,'goal-jobs');assert.equal(telegram.length,1);
  assert.equal(jobRuns()[0].status,'running');assert.equal(jobRuns()[0].goalCheckinSourcePath,'/api/scheduler/tick');
  assert.deepEqual(checkinRuns().map(c=>c.status),['sent'],'attribution recorded sent before the bookkeeping failed');
  Date.now=()=>Date.parse('2026-03-02T09:12:00Z');
@@ -445,7 +445,7 @@ test('mid-recovery failure: the job-run closes as sent but the goal-checkin-run 
  Date.now=()=>Date.parse('2026-03-02T12:00:00Z');
  const restoreRepair=overloadWhen(sql=>/^UPDATE records SET data=json_set\(data,'\$\.status','sent','\$\.recoveredAt',\?\)/.test(sql)&&/kind='goal-checkin-run'/.test(sql));
  const second=await signedTick();restoreRepair();
- assert.equal(second.status,200);assert.equal((second.body.degraded as {segment:string}).segment,'goal-jobs');
+ assert.equal(second.status,503);assert.equal((second.body.degraded as {segment:string}).segment,'goal-jobs');
  const run=rows('job-run')[0];assert.equal(run.status,'sent');assert.equal(run.recoveredAt,Date.parse('2026-03-02T12:00:00Z'));assert.equal(run.sentAt,undefined);
  const stuck=rows('goal-checkin-run').find(r=>r.id===run.goalCheckinRunId)!;assert.equal(stuck.status,'sending','the attribution row is still open after the mid-recovery failure');
  assert.equal(job().nextRunAt,occurrence,'the schedule still points at the delivered occurrence');

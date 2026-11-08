@@ -5,6 +5,8 @@ import { createOpenAIDecisionsApi } from './openai-decisions-api';
 import { createOpenAIAgentsApi } from './openai-agents-api';
 
 const KIND = 'whatsapp-advisory';
+const OWNER_SUPPLIED_KIND = 'owner-supplied-whatsapp-message';
+const OWNER_SUPPLIED_TTL = 24 * 60 * 60 * 1000;
 const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 const PRIVATE_SOURCE_PREFIX = 'wa-evidence-';
 const RELEVANT = /\b(?:hike|hiking|walk|walking|meet(?:ing)?|invited|invitation|free on|are you free|join us|come along)\b/i;
@@ -112,7 +114,8 @@ export async function invalidateWhatsAppAdvisories(owner: string, input: { accou
 /** Bounded recovery for durable queued work when a Worker waitUntil task was lost. */
 export async function drainWhatsAppAdvisories(owner: string, options: { limit?: number } = {}) {
   const limit = Math.max(1, Math.min(3, Math.floor(options.limit ?? 2)));
-  await db().prepare("UPDATE records SET data=json_set(data,'$.status','revoked','$.accessStatus','forgotten','$.revision',COALESCE(json_extract(data,'$.revision'),0)+1,'$.content',''),updated_at=? WHERE owner=? AND kind='source' AND json_extract(data,'$.internalOnly')=1 AND json_extract(data,'$.expiresAt')<=? AND json_extract(data,'$.accessStatus')='available'")
+  await Promise.allSettled([cleanupExpiredOwnerSuppliedEvidence(owner), import('./whatsapp-meeting-booking').then(api => api.expireWhatsAppMeetingFollowups(owner))]);
+  await db().prepare("UPDATE records SET data=json_set(data,'$.status','revoked','$.accessStatus','forgotten','$.revision',COALESCE(json_extract(data,'$.revision'),0)+1,'$.content',''),updated_at=? WHERE owner=? AND kind='source' AND json_extract(data,'$.internalOnly')=1 AND COALESCE(json_extract(data,'$.provider'),'')<>'owner-supplied' AND json_extract(data,'$.expiresAt')<=? AND json_extract(data,'$.accessStatus')='available'")
     .bind(Date.now(), owner, Date.now()).run();
   await db().prepare("UPDATE records SET data=json_set(data,'$.status','unknown','$.notification','unknown','$.challengeId',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND json_extract(data,'$.status') IN ('offered','needs_clarification') AND json_extract(data,'$.notification')='sending' AND updated_at<?")
     .bind(Date.now(), Date.now(), owner, KIND, Date.now() - 60_000).run();
@@ -265,7 +268,8 @@ function explicitClockRange(value: string): { start: string; end: string; overni
   const match = value.trim().match(/^\s*(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?\s*(?:-|–|—|to|until)\s*(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?\s*(overnight)?\s*$/i);
   if (!match) return null;
   const clock = (hourRaw: string, minuteRaw?: string, periodRaw?: string) => {
-    let hour = Number(hourRaw), minute = Number(minuteRaw || '0');
+    let hour = Number(hourRaw);
+    const minute = Number(minuteRaw || '0');
     const period = periodRaw?.toLowerCase();
     if (period) { if (hour < 1 || hour > 12) return null; hour = hour % 12 + (period === 'pm' ? 12 : 0); }
     else if (hour < 0 || hour > 23 || hour <= 12 && !minuteRaw) return null;
@@ -294,6 +298,14 @@ async function sendOwnerText(owner: string, text: string, extra: Data = {}) {
   return await (await import('./telegram')).telegramApi(owner, 'sendMessage', { chat_id: prefs.telegramChatId, text: text.slice(0, 3500), link_preview_options: { is_disabled: true }, ...extra }) as Data;
 }
 
+async function advisorySourceIsCurrent(owner: string, record: Data) {
+  if (record.sourceProvider === 'owner_supplied') {
+    const source = await get(owner, 'source', String(record.sourceRecordId || ''));
+    return !!source && source.provider === 'owner-supplied' && source.internalOnly === true && source.status === 'ready' && source.accessStatus === 'available' && source.eventHash === record.eventHash && Number(source.revision) === Number(record.sourceRevision);
+  }
+  return record.accountGeneration === (await (await import('./inbox')).ownerInbox().config(owner)).accounts.whatsapp?.generation;
+}
+
 async function handleAdvisoryCallback(owner: string, update: Data): Promise<boolean> {
   const query = update.callback_query;
   if (!query || typeof query.id !== 'string' || typeof query.data !== 'string' || !Number.isSafeInteger(update.update_id)) return false;
@@ -308,13 +320,15 @@ async function handleAdvisoryCallback(owner: string, update: Data): Promise<bool
   if (record.status !== 'offered' || record.notification !== 'sent' || record.telegramMessageId !== messageId || record.telegramChatId !== chatId || record.telegramUserId !== userId || record.expiry <= Date.now()) {
     await (await import('./telegram')).telegramApi(owner, 'answerCallbackQuery', { callback_query_id: query.id, text: 'That invitation changed or expired.' }).catch(() => undefined); return true;
   }
+  if (!await advisorySourceIsCurrent(owner, record)) { await (await import('./telegram')).telegramApi(owner, 'answerCallbackQuery', { callback_query_id: query.id, text: 'That invitation source changed or expired.' }).catch(() => undefined); return true; }
   const choice = match[2], next = choice === 'no' ? 'declined' : 'await_time';
-  const transition = await db().prepare("UPDATE records SET data=json_set(data,'$.status',?,'$.consentAt',?,'$.answerUpdateId',?,'$.challengeId',NULL,'$.encryptedEvent',CASE WHEN ?='declined' THEN NULL ELSE json_extract(data,'$.encryptedEvent') END),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='offered' AND json_extract(data,'$.notification')='sent' AND json_extract(data,'$.challengeId')=? AND json_extract(data,'$.telegramMessageId')=? AND json_extract(data,'$.telegramChatId')=? AND json_extract(data,'$.telegramUserId')=? AND json_extract(data,'$.expiry')>? AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.accounts.whatsapp.generation')=?)")
-    .bind(next, Date.now(), update.update_id, next, Date.now(), owner, KIND, row.id, match[1], messageId, chatId, userId, Date.now(), `inbox-config:${owner}`, record.accountGeneration).run();
+  const transition = await db().prepare("UPDATE records SET data=json_set(data,'$.status',?,'$.consentAt',?,'$.answerUpdateId',?,'$.challengeId',NULL,'$.encryptedEvent',CASE WHEN ?='declined' THEN NULL ELSE json_extract(data,'$.encryptedEvent') END),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='offered' AND json_extract(data,'$.notification')='sent' AND json_extract(data,'$.challengeId')=? AND json_extract(data,'$.telegramMessageId')=? AND json_extract(data,'$.telegramChatId')=? AND json_extract(data,'$.telegramUserId')=? AND json_extract(data,'$.expiry')>? AND ((json_extract(data,'$.sourceProvider')='owner_supplied' AND EXISTS(SELECT 1 FROM records s WHERE s.owner=records.owner AND s.kind='source' AND s.id=json_extract(records.data,'$.sourceRecordId') AND json_extract(s.data,'$.provider')='owner-supplied' AND json_extract(s.data,'$.internalOnly')=1 AND json_extract(s.data,'$.status')='ready' AND json_extract(s.data,'$.accessStatus')='available' AND json_extract(s.data,'$.eventHash')=json_extract(records.data,'$.eventHash') AND CAST(json_extract(s.data,'$.revision') AS INTEGER)=CAST(json_extract(records.data,'$.sourceRevision') AS INTEGER))) OR ((json_extract(data,'$.sourceProvider') IS NULL OR json_extract(data,'$.sourceProvider')='whatsapp') AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.accounts.whatsapp.generation')=?)))")
+    .bind(next, Date.now(), update.update_id, next, Date.now(), owner, KIND, row.id, match[1], messageId, chatId, userId, Date.now(), `inbox-config:${owner}`, record.accountGeneration ?? null).run();
   await (await import('./telegram')).telegramApi(owner, 'answerCallbackQuery', { callback_query_id: query.id, text: choice === 'no' ? 'Noted.' : 'Yes noted.' }).catch(() => undefined);
   if (!transition.meta.changes) return true;
   if (choice === 'no') { await sendOwnerText(owner, 'I won’t add this invitation to your calendar.'); return true; }
-  const prompt = await sendOwnerText(owner, `What exact start and end time should I use on ${record.eventDate} (${record.timeZone})? Reply to this message, for example “10:00–12:00”. I’ll check that exact slot before adding one event.`);
+  const eventDateLabel = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeZone: record.timeZone }).format(new Date(`${record.eventDate}T12:00:00Z`));
+  const prompt = await sendOwnerText(owner, `What exact start and end time should I use on ${eventDateLabel} (${record.timeZone})? Reply to this message, for example “10:00–12:00”. I’ll check that exact slot before adding one event.`);
   if (!Number.isSafeInteger(prompt.message_id)) {
     await db().prepare("UPDATE records SET data=json_set(data,'$.status','unknown','$.notification','unknown'),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='await_time'").bind(Date.now(), owner, KIND, row.id).run();
     return true;
@@ -340,7 +354,7 @@ async function handleExactTimeReply(owner: string, update: Data): Promise<boolea
   if (!recordRow) return false;
   if (!await claimTelegramAdvisoryUpdate(owner, update.update_id)) return true;
   const record = JSON.parse(recordRow.data) as Advisory & Data;
-  if (record.expiry <= Date.now() || !record.eventDate || !record.timeZone || !record.title || record.accountGeneration !== (await (await import('./inbox')).ownerInbox().config(owner)).accounts.whatsapp?.generation) {
+  if (record.expiry <= Date.now() || !record.eventDate || !record.timeZone || !record.title || !await advisorySourceIsCurrent(owner, record)) {
     await sendOwnerText(owner, 'That invitation changed or expired, so I did not add it.'); return true;
   }
   const range = explicitClockRange(message.text);
@@ -357,23 +371,24 @@ async function handleExactTimeReply(owner: string, update: Data): Promise<boolea
   if (read.status !== 'complete') { await sendOwnerText(owner, 'I could not completely recheck that time across your selected calendars, so I did not add anything. Please try again later.'); return true; }
   if (!calendarGuard) { await sendOwnerText(owner, 'I could not bind the Calendar connection to this check, so I did not add anything. Please reconnect and try again.'); return true; }
   if (read.busy.some(item => item.start < end && item.end > start)) { await sendOwnerText(owner, 'That exact time conflicts with a calendar commitment, so I did not add the event. Please send another exact time range.'); return true; }
-  const claim = await db().prepare("UPDATE records SET data=json_set(data,'$.status','booking','$.bookingUpdateId',?,'$.calendarIds',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='await_time' AND json_extract(data,'$.timePromptMessageId')=? AND json_extract(data,'$.telegramChatId')=? AND json_extract(data,'$.telegramUserId')=? AND json_extract(data,'$.accountGeneration')=? AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.accounts.whatsapp.generation')=?)")
-    .bind(update.update_id, JSON.stringify(calendarIds), Date.now(), owner, KIND, recordRow.id, replyTo, chatId, userId, record.accountGeneration, `inbox-config:${owner}`, record.accountGeneration).run();
+  const claim = await db().prepare("UPDATE records SET data=json_set(data,'$.status','booking','$.bookingUpdateId',?,'$.calendarIds',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='await_time' AND json_extract(data,'$.timePromptMessageId')=? AND json_extract(data,'$.telegramChatId')=? AND json_extract(data,'$.telegramUserId')=? AND ((json_extract(data,'$.sourceProvider')='owner_supplied' AND EXISTS(SELECT 1 FROM records s WHERE s.owner=records.owner AND s.kind='source' AND s.id=json_extract(records.data,'$.sourceRecordId') AND json_extract(s.data,'$.provider')='owner-supplied' AND json_extract(s.data,'$.internalOnly')=1 AND json_extract(s.data,'$.status')='ready' AND json_extract(s.data,'$.accessStatus')='available' AND json_extract(s.data,'$.eventHash')=json_extract(records.data,'$.eventHash') AND CAST(json_extract(s.data,'$.revision') AS INTEGER)=CAST(json_extract(records.data,'$.sourceRevision') AS INTEGER))) OR ((json_extract(data,'$.sourceProvider') IS NULL OR json_extract(data,'$.sourceProvider')='whatsapp') AND json_extract(data,'$.accountGeneration')=? AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.accounts.whatsapp.generation')=?)))")
+    .bind(update.update_id, JSON.stringify(calendarIds), Date.now(), owner, KIND, recordRow.id, replyTo, chatId, userId, record.accountGeneration ?? null, `inbox-config:${owner}`, record.accountGeneration ?? null).run();
   if (!claim.meta.changes) return true;
   const actionKey = `wa-advisory:${recordRow.id}:calendar`;
   try {
     const sourceId = typeof record.sourceRecordId === 'string' ? record.sourceRecordId : `${PRIVATE_SOURCE_PREFIX}${recordRow.id.slice('wa-advisory-'.length)}`;
     const source = await get(owner, 'source', sourceId);
-    if (!source || source.status !== 'ready' || source.accessStatus !== 'available' || source.internalOnly !== true || source.accountGeneration !== record.accountGeneration || source.eventHash !== record.eventHash || Number(source.revision) !== Number(record.sourceRevision)) throw new Error('The WhatsApp source was invalidated.');
+    if (!source || source.status !== 'ready' || source.accessStatus !== 'available' || source.internalOnly !== true || source.eventHash !== record.eventHash || Number(source.revision) !== Number(record.sourceRevision) || record.sourceProvider === 'owner_supplied' && source.provider !== 'owner-supplied' || record.sourceProvider !== 'owner_supplied' && source.accountGeneration !== record.accountGeneration) throw new Error('The invitation source was invalidated.');
     const { ownerActions } = await import('./actions');
     const { conversationStore } = await import('./conversations');
     const conversation = await conversationStore(db()).defaultConversation(owner);
-    const payload = { kind: 'calendar' as const, calendarId: calendarIds.includes('primary') ? 'primary' : calendarIds[0], title: record.title, start: new Date(start).toISOString(), end: new Date(end).toISOString(), timeZone: record.timeZone, description: 'Accepted from a private WhatsApp invitation advisory.', location: '' };
+    const sourceDescription = record.sourceProvider === 'owner_supplied' ? 'Accepted from text supplied directly by the owner; not verified against WhatsApp.' : 'Accepted from a private WhatsApp invitation advisory.';
+    const payload = { kind: 'calendar' as const, calendarId: calendarIds.includes('primary') ? 'primary' : calendarIds[0], title: record.title, start: new Date(start).toISOString(), end: new Date(end).toISOString(), timeZone: record.timeZone, description: sourceDescription, location: '' };
     const actions = ownerActions();
     let action = await actions.create(owner, payload, { conversationId: conversation.id, sourceRevisions: [{ id: source.id, revision: Number(source.revision) }], memoryRevisions: [], wikiRevisions: [], idempotencyKey: actionKey, lookupConnectionGuard: calendarGuard, availabilityCheck: { calendars: calendarIds, start, end, checkedAt: Date.now() } });
     action = await actions.inspect(owner, action.id, action.revision);
-    const beforeExecute = await get(owner, KIND, recordRow.id), latestWhatsApp = await (await import('./inbox')).ownerInbox().config(owner);
-    if (beforeExecute?.status !== 'booking' || beforeExecute.accountGeneration !== latestWhatsApp.accounts.whatsapp?.generation || beforeExecute.eventHash !== source.eventHash) throw new Error('The WhatsApp source or account changed before Calendar execution.');
+    const beforeExecute = await get(owner, KIND, recordRow.id);
+    if (beforeExecute?.status !== 'booking' || beforeExecute.eventHash !== source.eventHash || !await advisorySourceIsCurrent(owner, beforeExecute)) throw new Error('The invitation source or account changed before Calendar execution.');
     const result = await actions.confirmAndExecute(owner, action.id, action.revision);
     const success = result.status === 'succeeded' && result.receipt?.verified === true;
     const finalStatus = success ? 'booked' : result.status === 'unknown' || result.status === 'executing' ? 'unknown' : 'failed';
@@ -484,25 +499,132 @@ export type RetainedWhatsAppMessage = {
   evidenceSourceId?: string;
   evidenceSourceRevision?: number;
   senderName: string | null;
-  receivedAt: number;
-  provenance: { provider: 'whatsapp'; accountId: string; accountGeneration: string; chatId: string; messageId: string; eventHash: string };
+  receivedAt: number | null;
+  provenance: { provider: 'whatsapp'; accountId: string; accountGeneration: string; chatId: string; messageId: string; eventHash: string } | { provider: 'owner_supplied'; eventHash: string; promptMessageId: number };
   text: string | null;
   links: string[];
   redacted: boolean;
 };
+
+/** Remove only expired owner text with no advisory or action references; keep live and audited sources. */
+async function cleanupExpiredOwnerSuppliedEvidence(owner: string, limit = 20) {
+  const now = Date.now(), leaseKey = `wa-owner-source-cleanup:${owner}`;
+  const lease = await db().prepare("UPDATE keys SET value='claimed',updated_at=? WHERE key=? AND updated_at<?")
+    .bind(now, leaseKey, now - 6 * 60 * 60 * 1000).run();
+  if (!lease.meta.changes) {
+    const inserted = await db().prepare('INSERT OR IGNORE INTO keys(key,value,updated_at) VALUES(?,?,?)').bind(leaseKey, 'claimed', now).run();
+    if (!inserted.meta.changes) return;
+  }
+  // All reads use the owner/kind index and are capped. If action history exceeds
+  // the scan cap, retain evidence rather than risk deleting an audited source.
+  const rows = await db().prepare('SELECT id,data FROM records WHERE owner=? AND kind=? ORDER BY updated_at ASC LIMIT ?')
+    .bind(owner, OWNER_SUPPLIED_KIND, Math.max(1, Math.min(20, limit))).all<{ id: string; data: string }>();
+  // Resolve references per expired source through owner/kind-indexed EXISTS
+  // queries. A global capped action scan can permanently starve cleanup once
+  // an owner has more than 100 historical actions.
+  for (const row of rows.results ?? []) {
+    let record: Data; try { record = JSON.parse(row.data) as Data; } catch { continue; }
+    if (Number(record.expiry) > now) continue;
+    const sourceId = typeof record.sourceRecordId === 'string' ? record.sourceRecordId : '';
+    if (!sourceId) continue;
+    const actionRefs = await db().prepare("SELECT COUNT(*) AS total FROM records a WHERE a.owner=? AND a.kind='action' AND (EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(json_extract(a.data,'$.sourceRevisions')) THEN json_extract(a.data,'$.sourceRevisions') ELSE '[]' END) r WHERE json_extract(r.value,'$.id')=?) OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(json_extract(a.data,'$.sourceIds')) THEN json_extract(a.data,'$.sourceIds') ELSE '[]' END) r WHERE r.value=?))")
+      .bind(owner, sourceId, sourceId).first<{ total: number }>();
+    const hasActionReference = Number(actionRefs?.total ?? 0) > 0;
+    const activeAdvisory = await db().prepare("SELECT 1 AS active FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.sourceRecordId')=? AND json_extract(data,'$.status') IN ('offered','await_time','booking') AND CAST(json_extract(data,'$.expiry') AS INTEGER)>? LIMIT 1")
+      .bind(owner, KIND, sourceId, now).first<{ active: number }>();
+    if (activeAdvisory) continue;
+    if (hasActionReference) {
+      // Expired evidence can no longer authorize an unattempted action. Cancel
+      // such drafts before dropping the source expiry fence; attempted/unknown
+      // actions keep their audit metadata and are never replayed here.
+      await db().prepare("UPDATE records SET data=json_set(data,'$.status','cancelled','$.error','Owner-supplied source expired; verify it again before creating a new action.','$.revision',COALESCE(json_extract(data,'$.revision'),0)+1,'$.approval',NULL),updated_at=? WHERE owner=? AND kind='action' AND json_extract(data,'$.status') IN ('draft','approved') AND (EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(json_extract(data,'$.sourceRevisions')) THEN json_extract(data,'$.sourceRevisions') ELSE '[]' END) r WHERE json_extract(r.value,'$.id')=?) OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(json_extract(data,'$.sourceIds')) THEN json_extract(data,'$.sourceIds') ELSE '[]' END) r WHERE r.value=?))")
+        .bind(now, owner, sourceId, sourceId).run();
+      // Preserve the stable hash/revision fence for action audit. Stripping
+      // legacy expiry prevents the generic drain sweep from bumping it later.
+      await db().prepare("UPDATE records SET data=json_remove(data,'$.expiresAt'),updated_at=? WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.provider')='owner-supplied' AND json_extract(data,'$.internalOnly')=1")
+        .bind(now, owner, sourceId).run();
+    } else await db().prepare("DELETE FROM records WHERE owner=? AND kind='source' AND id=? AND json_extract(data,'$.provider')='owner-supplied' AND json_extract(data,'$.internalOnly')=1")
+      .bind(owner, sourceId).run();
+    await db().prepare("DELETE FROM records WHERE owner=? AND kind=? AND id=? AND CAST(json_extract(data,'$.expiry') AS INTEGER)<=?")
+      .bind(owner, OWNER_SUPPLIED_KIND, row.id, now).run();
+    await db().prepare("DELETE FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.sourceRecordId')=? AND json_extract(data,'$.sourceProvider')='owner_supplied' AND CAST(json_extract(data,'$.expiry') AS INTEGER)<=?")
+      .bind(owner, KIND, sourceId, now).run();
+  }
+}
+
+/** Retain one exact owner reply as explicitly unverified evidence; never synthesize WhatsApp IDs. */
+export async function saveOwnerSuppliedWhatsAppMessage(owner: string, input: { text: string; senderName?: string | null; promptMessageId: number; updateId: number }) {
+  if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 4_000 || !Number.isSafeInteger(input.promptMessageId) || !Number.isSafeInteger(input.updateId)) throw new Error('Invalid owner-supplied WhatsApp text.');
+  await cleanupExpiredOwnerSuppliedEvidence(owner);
+  const now = Date.now(), cleanText = input.text.trim(), eventHash = await inboxHash(JSON.stringify([owner, input.promptMessageId, input.updateId, cleanText]));
+  const id = `wa-owner-supplied-${await inboxHash(JSON.stringify([owner, input.promptMessageId, input.updateId]))}`;
+  const sourceId = `wa-owner-evidence-${id.slice('wa-owner-supplied-'.length)}`;
+  const existing = await get(owner, OWNER_SUPPLIED_KIND, id);
+  if (existing && existing.eventHash !== eventHash) throw new Error('This Telegram reply was already used with different content.');
+  if (!existing) {
+    const encryptedText = await seal(cleanText, owner);
+    await db().prepare("INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,?, ?,?,?)")
+      .bind(id, owner, OWNER_SUPPLIED_KIND, JSON.stringify({ encryptedText, eventHash, submittedAt: now, promptMessageId: input.promptMessageId, senderName: typeof input.senderName === 'string' ? input.senderName.trim().slice(0, 100) : null, status: 'ready', expiry: now + OWNER_SUPPLIED_TTL, sourceRecordId: sourceId, sourceRevision: 1 }), now, now).run();
+  }
+  const saved = await get(owner, OWNER_SUPPLIED_KIND, id);
+  if (!saved || saved.eventHash !== eventHash || saved.status !== 'ready' || Number(saved.expiry) <= now) throw new Error('Owner-supplied text expired or could not be safely retained.');
+  const metadata = { provider: 'owner-supplied', origin: 'private-owner-supplied', internalOnly: true, title: 'Owner-supplied WhatsApp text (unverified)', content: '', url: '', status: 'ready', accessStatus: 'available', revision: 1, syncedAt: now, expiresAt: Number(saved.expiry), eventHash };
+  await db().prepare("INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,'source',?,?,?)")
+    .bind(sourceId, owner, JSON.stringify(metadata), now, now).run();
+  const source = await get(owner, 'source', sourceId);
+  if (!source || source.provider !== 'owner-supplied' || source.origin !== 'private-owner-supplied' || source.internalOnly !== true || source.status !== 'ready' || source.accessStatus !== 'available' || source.eventHash !== eventHash) throw new Error('Owner-supplied WhatsApp text could not be safely retained.');
+  await db().prepare("UPDATE records SET data=json_set(data,'$.sourceRecordId',?,'$.sourceRevision',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.eventHash')=? AND json_extract(data,'$.status')='ready'")
+    .bind(sourceId, Number(source.revision) || 1, now, owner, OWNER_SUPPLIED_KIND, id, eventHash).run();
+  return { id, eventHash, kind: 'owner_supplied' as const, evidenceSourceId: sourceId, evidenceSourceRevision: Number(source.revision) || 1 };
+}
+
+/** Build a private, owner-supplied hiking advisory without fabricating WhatsApp identifiers. */
+export async function createOwnerSuppliedHikingAdvisory(owner: string, input: { text: string; senderName: string | null; promptMessageId: number; updateId: number }): Promise<{ message: string }> {
+  const text = input.text.trim();
+  if (!text || text.length > 4_000 || !Number.isSafeInteger(input.promptMessageId) || !Number.isSafeInteger(input.updateId) || !/\b(?:hike|hiking|walk|walking)\b/i.test(text)) throw new Error('The owner-supplied text is not a bounded hiking invitation.');
+  const prefs = await settings(owner);
+  if (!prefs.telegramChatId || !prefs.telegramUserId) throw new Error('Owner Telegram is not linked.');
+  const saved = await saveOwnerSuppliedWhatsAppMessage(owner, input);
+  const dates = extractExactDates(text, new Date());
+  const hasFullYearDate = /\b\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}\b/i.test(text);
+  if (dates.length !== 1 || !hasFullYearDate) {
+    const message = 'I retained that owner-supplied text as unverified, but it does not contain exactly one full date with a year. Please start a new hiking lookup and reply with the exact message including one full date.';
+    await sendOwnerText(owner, message);
+    return { message };
+  }
+  const timeZone = typeof prefs.timeZone === 'string' ? prefs.timeZone : 'Europe/London';
+  const calendar = await checkCalendarDay(owner, dates[0], timeZone);
+  const contact = input.senderName?.trim().slice(0, 100) || 'your contact';
+  const title = `Hiking with ${contact}`;
+  const id = `wa-advisory-owner-${await inboxHash(JSON.stringify([owner, saved.id, saved.eventHash]))}`;
+  const challengeId = crypto.randomUUID().replace(/-/g, ''), now = Date.now();
+  const message = calendar.availability === 'clear'
+    ? `Owner-supplied hiking invitation from ${contact} for ${dates[0]} (not verified against WhatsApp). Your selected calendars appear clear for the whole local day, subject to changes. Would you like to go?`
+    : calendar.availability === 'commitments'
+      ? `Owner-supplied hiking invitation from ${contact} for ${dates[0]} (not verified against WhatsApp). There are commitments that day; I need an exact time to check whether it fits. Would you like to go?`
+      : `Owner-supplied hiking invitation from ${contact} for ${dates[0]} (not verified against WhatsApp). I could not verify the whole day across your selected calendars. Would you like to go?`;
+  await db().prepare("INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,? ,?,?,?,?)")
+    .bind(id, owner, KIND, JSON.stringify({ sourceProvider: 'owner_supplied', sourceRecordId: saved.evidenceSourceId, sourceRevision: saved.evidenceSourceRevision, eventHash: saved.eventHash, ownerSourcePromptMessageId: input.promptMessageId, status: 'offered', notification: 'sending', challengeId, eventDate: dates[0], title, timeZone, calendar, telegramChatId: prefs.telegramChatId, telegramUserId: prefs.telegramUserId, expiry: now + OWNER_SUPPLIED_TTL, revision: 1 }), now, now).run();
+  const row = await get(owner, KIND, id);
+  if (!row || row.eventHash !== saved.eventHash || row.sourceProvider !== 'owner_supplied') throw new Error('The owner-supplied hiking advisory could not be retained.');
+  const delivery = await sendOwnerText(owner, message, { reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: `wa:${challengeId}:yes` }, { text: 'No', callback_data: `wa:${challengeId}:no` }]] } });
+  if (!Number.isSafeInteger(delivery.message_id)) throw new Error('Telegram did not return an advisory message ID.');
+  await db().prepare("UPDATE records SET data=json_set(data,'$.notification','sent','$.telegramMessageId',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.sourceProvider')='owner_supplied' AND json_extract(data,'$.eventHash')=? AND json_extract(data,'$.status')='offered' AND json_extract(data,'$.notification')='sending'")
+    .bind(delivery.message_id, Date.now(), owner, KIND, id, saved.eventHash).run();
+  return { message };
+}
 /** Read-only resolver over already-ingested retained records. Never fetches links or schedules work. */
 export async function findRetainedWhatsAppMessages(owner: string, query: string): Promise<RetainedWhatsAppMessage[]> {
   const matches: RetainedWhatsAppMessage[] = [];
   const seen = new Set<string>();
   const account = (await (await import('./inbox')).ownerInbox().config(owner)).accounts.whatsapp;
-  if (!account) return matches;
   const terms = historyTerms(query), meetingIntent = /\b(?:meeting|meet|invite|invitation|hike|hiking|walk|coffee|lunch|dinner|call|appointment|link|zoom|teams)\b/i.test(query);
   if (!meetingIntent) return matches;
   const contact = query.match(/\b(?:from|about|regarding)\s+([\p{L}][\p{L}'’-]{1,30})/iu)?.[1] ?? query.match(/\b([\p{L}][\p{L}'’-]{1,30})['’]s\b/iu)?.[1];
-  const rows = await (await import('./inbox')).ownerInbox().list(owner);
+  const rows = account ? await (await import('./inbox')).ownerInbox().list(owner) : [];
   for (const draft of rows) {
     const event = draft.event;
-    if (event.provider !== 'whatsapp' || event.accountId !== account.id || draft.accountGeneration !== account.generation || event.receivedAt < Date.now() - MAX_AGE) continue;
+    if (!account || event.provider !== 'whatsapp' || event.accountId !== account.id || draft.accountGeneration !== account.generation || event.receivedAt < Date.now() - MAX_AGE) continue;
     const identity = JSON.stringify([event.accountId, event.chatId, event.messageId]); if (seen.has(identity)) continue;
     const haystack = `${event.senderName || ''} ${event.text || ''}`;
     if (!event.text) {
@@ -518,12 +640,12 @@ export async function findRetainedWhatsAppMessages(owner: string, query: string)
     const advisory = await get(owner, KIND, advisoryId);
     matches.push({ id: draft.id, advisoryId: advisory ? advisoryId : null, ...(advisory ? { advisoryStatus: advisory.status } : {}), ...(typeof advisory?.sourceRecordId === 'string' ? { evidenceSourceId: advisory.sourceRecordId, evidenceSourceRevision: Number(advisory.sourceRevision) } : {}), senderName: event.senderName || null, receivedAt: event.receivedAt, provenance: { provider: 'whatsapp', accountId: event.accountId, accountGeneration: draft.accountGeneration, chatId: event.chatId, messageId: event.messageId, eventHash: draft.eventHash }, text: event.text.slice(0, 12_000), links, redacted: false });
   }
-  const advisoryRows = await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.accountGeneration')=? AND json_extract(data,'$.expiry')>? AND json_extract(data,'$.status') IN ('queued','processing','offered','needs_clarification','await_time','unknown') AND json_extract(data,'$.encryptedEvent') IS NOT NULL ORDER BY created_at DESC LIMIT 100")
-    .bind(owner, KIND, account.generation, Date.now()).all<{ id: string; data: string }>();
+  const advisoryRows = account ? await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.accountGeneration')=? AND json_extract(data,'$.expiry')>? AND json_extract(data,'$.status') IN ('queued','processing','offered','needs_clarification','await_time','unknown') AND json_extract(data,'$.encryptedEvent') IS NOT NULL ORDER BY created_at DESC LIMIT 100")
+    .bind(owner, KIND, account.generation, Date.now()).all<{ id: string; data: string }>() : { results: [] as { id: string; data: string }[] };
   for (const row of advisoryRows.results ?? []) {
     const advisory = JSON.parse(row.data) as Data;
     let event: InboxEvent; try { event = JSON.parse(await unseal(advisory.encryptedEvent, owner)) as InboxEvent; } catch { continue; }
-    const identity = JSON.stringify([event.accountId, event.chatId, event.messageId]); if (seen.has(identity) || event.provider !== 'whatsapp' || event.accountId !== account.id || event.receivedAt < Date.now() - MAX_AGE) continue;
+    const identity = JSON.stringify([event.accountId, event.chatId, event.messageId]); if (!account || seen.has(identity) || event.provider !== 'whatsapp' || event.accountId !== account.id || event.receivedAt < Date.now() - MAX_AGE) continue;
     const links = extractTrustedMeetingLinks(event.text), termsToMatch = terms.filter(term => !['meeting','meet','invite','invitation','link','zoom','teams','google'].includes(term));
     const haystack = `${event.senderName || ''} ${event.text}`;
     const hasMeetingContext = links.length > 0 || /\b(?:meet|meeting|invite|invitation|hike|hiking|walk|coffee|lunch|dinner|call|appointment)\b/i.test(event.text);
@@ -532,15 +654,35 @@ export async function findRetainedWhatsAppMessages(owner: string, query: string)
     const eventHash = typeof advisory.eventHash === 'string' ? advisory.eventHash : await inboxHash(JSON.stringify(event));
     matches.push({ id: `inbox-${await inboxHash(JSON.stringify([owner, event.provider, event.accountId, event.chatId, event.messageId]))}`, advisoryId: row.id, advisoryStatus: advisory.status, ...(typeof advisory.sourceRecordId === 'string' ? { evidenceSourceId: advisory.sourceRecordId, evidenceSourceRevision: Number(advisory.sourceRevision) } : {}), senderName: event.senderName || null, receivedAt: event.receivedAt, provenance: { provider: 'whatsapp', accountId: event.accountId, accountGeneration: advisory.accountGeneration, chatId: event.chatId, messageId: event.messageId, eventHash }, text: event.text.slice(0, 12_000), links, redacted: false });
   }
+  const supplied = await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.status')='ready' AND json_extract(data,'$.expiry')>? ORDER BY created_at DESC LIMIT 30")
+    .bind(owner, OWNER_SUPPLIED_KIND, Date.now()).all<{ id: string; data: string }>();
+  for (const row of supplied.results ?? []) {
+    const record = JSON.parse(row.data) as Data;
+    let text: string; try { text = await unseal(String(record.encryptedText || ''), owner); } catch { continue; }
+    if (!text || text.length > 4_000) continue;
+    const links = extractTrustedMeetingLinks(text), haystack = `${typeof record.senderName === 'string' ? record.senderName : ''} ${text}`;
+    const termsToMatch = terms.filter(term => !['meeting','meet','invite','invitation','link','zoom','teams','google'].includes(term));
+    const hasMeetingContext = links.length > 0 || /\b(?:meet|meeting|invite|invitation|hike|hiking|walk|coffee|lunch|dinner|call|appointment)\b/i.test(text);
+    if (!hasMeetingContext || !termsToMatch.every(term => tokenMatches(term, haystack))) continue;
+    const evidence = await get(owner, 'source', String(record.sourceRecordId || ''));
+    if (!evidence || evidence.status !== 'ready' || evidence.accessStatus !== 'available' || evidence.internalOnly !== true || evidence.eventHash !== record.eventHash) continue;
+    const identity = JSON.stringify(['owner_supplied', row.id]); if (seen.has(identity)) continue;
+    seen.add(identity);
+    matches.push({ id: row.id, advisoryId: null, evidenceSourceId: String(record.sourceRecordId), evidenceSourceRevision: Number(evidence.revision) || 1, senderName: typeof record.senderName === 'string' ? record.senderName : null, receivedAt: null, provenance: { provider: 'owner_supplied', eventHash: String(record.eventHash), promptMessageId: Number(record.promptMessageId) }, text, links, redacted: false });
+  }
   return matches.slice(0, 5);
 }
 
 export async function findExistingWhatsAppAdvisories(owner: string, query: string) {
-  return (await findRetainedWhatsAppMessages(owner, query)).map(item => ({ id: item.id, unavailable: item.redacted, ...(item.redacted ? {} : { event: { provider: 'whatsapp', accountId: item.provenance.accountId, chatId: item.provenance.chatId, messageId: item.provenance.messageId, receivedAt: item.receivedAt, senderName: item.senderName ?? undefined, text: item.text ?? '', senderId: item.provenance.chatId, chatType: 'private', incoming: true, isBot: false } as InboxEvent }) }));
+  const messages = await findRetainedWhatsAppMessages(owner, query);
+  return messages.flatMap(item => {
+    if (item.provenance.provider !== 'whatsapp') return [];
+    return [{ id: item.id, unavailable: item.redacted, ...(item.redacted ? {} : { event: { provider: 'whatsapp', accountId: item.provenance.accountId, chatId: item.provenance.chatId, messageId: item.provenance.messageId, receivedAt: item.receivedAt!, senderName: item.senderName ?? undefined, text: item.text ?? '', senderId: item.provenance.chatId, chatType: 'private', incoming: true, isBot: false } as InboxEvent }) }];
+  });
 }
 
 /** Natural-language, owner-requested lookup in already-ingested retained records only. */
-export async function requestWhatsAppAdvisoryLookup(owner: string, ownerText: string, updateId?: number): Promise<{ handled: boolean; message?: string }> {
+export async function requestWhatsAppAdvisoryLookup(owner: string, ownerText: string, updateId?: number): Promise<{ handled: boolean; message?: string; sourceReplyNeeded?: boolean }> {
   void updateId; // Telegram's durable update claim is made before this hook is called.
   const explicitLookup = /\b(?:find|look\s+up|search|show|check|see|what\s+did|did\s+.+\s+send)\b/i.test(ownerText)
     && ( /\bwhats?app\b/i.test(ownerText) || /\b(?:message|chat|invite|invitation|hiking|meeting)\b/i.test(ownerText) && ( /\b(?:from|about|regarding)\s+[\p{L}][\p{L}'’-]{1,30}/iu.test(ownerText) || /\b[\p{L}][\p{L}'’-]{1,30}['’]s\b/iu.test(ownerText) ) );
@@ -551,7 +693,7 @@ export async function requestWhatsAppAdvisoryLookup(owner: string, ownerText: st
   if (!readable.length) {
     return { handled: true, message: candidates.some(candidate => candidate.unavailable)
       ? 'I found a matching WhatsApp record, but its message text has expired or was redacted. Please forward or resend it here so I can check the actual details.'
-      : 'I can only search WhatsApp messages that Oron has already retained, and I could not find a matching message. Please forward or resend it; I will not invent the date, time, or invitation details.' };
+      : 'I can only search WhatsApp messages that Oron has already retained, and I could not find a matching message. Reply directly to this prompt with the exact message text, or forward or resend it here. I will treat it as owner-supplied and unverified, and will not invent the date, time, or invitation details.', sourceReplyNeeded: true };
   }
   const event = readable[0].event!;
   const id = `wa-advisory-${await inboxHash(JSON.stringify([owner, event.accountId, event.chatId, event.messageId]))}`;

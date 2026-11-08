@@ -58,7 +58,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
    else result.telegram=await pollBot(owner);
   }catch(error){if(isOverloadError(error))throw error;result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}
  },undefined);
- await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined);await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);
+ await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined,{automatic:true});await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);
  result.delivery=await segment('delivery',()=>tickScheduled(owner),{error:'Scheduled delivery needs attention.'});
  result.jobs=await segment('jobs',async()=>(await import('./jobs')).tickJobs(owner,Date.now(),undefined,sourcePath,schedulerCredential),{error:'Scheduled jobs need attention.'});
  result.events=await segment('events',async()=>(await import('./event-consumer')).consumeEvents(owner),{error:'Background events need attention.'});

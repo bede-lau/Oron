@@ -157,3 +157,17 @@ for (const status of [200, 401]) {
     assert.match(result.detail, /connection changed during this check/);
   });
 }
+
+test('a Google health 401 cannot revoke sources when reconnect happens after the health comparison',async t=>{
+  const {sqlite}=fixture(t);testEnv.TOKEN_ENCRYPTION_KEY=btoa("\0".repeat(32));t.after(()=>{delete testEnv.TOKEN_ENCRYPTION_KEY;});
+  const token=await seal('old-health-token','owner');await saveSettings('owner',{googleAccessToken:token,googleExpires:Date.now()+3_600_000,googleConnectionId:'google-old'});
+  sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run('health-source','owner','source',JSON.stringify({provider:'gmail',status:'ready',accessStatus:'available',revision:5,content:'saved source'}));
+  sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run('health-derived','owner','memory',JSON.stringify({sourceIds:['health-source'],content:'saved derived'}));
+  const database=testEnv.DB as {prepare:(sql:string)=>Statement},prepare=database.prepare.bind(database);let rotated=false;
+  database.prepare=(sql:string)=>{const original=prepare(sql);const wrap=(statement:Statement):Statement=>({bind:(...values:SQLInputValue[])=>wrap(statement.bind(...values)),first:()=>statement.first(),all:async()=>{const result=await statement.all();if(!rotated&&sql.startsWith("SELECT id,data FROM records WHERE owner=? AND kind='source'")){rotated=true;sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleConnectionId','google-new') WHERE key='settings:owner'").run();}return result;},run:()=>statement.run()});return wrap(original);};t.after(()=>{database.prepare=prepare;});
+  globalThis.fetch=(async()=>Response.json({error:{message:'Old grant revoked'}},{status:401})) as typeof fetch;
+  const result=(await checkIntegrations('owner')).integrations.find(item=>item.provider==='google')!;
+  assert.equal(rotated,true,'the reconnect occurs after the check accepted its captured connection');assert.equal(result.status,'needs_attention');
+  const source=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get('health-source')?.data)) as Data;assert.equal(source.status,'ready');assert.equal(source.accessStatus,'available');assert.equal(source.content,'saved source');
+  const derived=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get('health-derived')?.data)) as Data;assert.equal(derived.content,'saved derived');
+});
