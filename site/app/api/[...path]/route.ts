@@ -44,6 +44,12 @@ import {aggregateMetrics} from '@/lib/oron/metrics';
 import {searchGmailHistory,assertGmailHistoryConnection} from '@/lib/oron/gmail-history';
 import {handleCopilotGateway} from '@/lib/oron/copilot-gateway';
 import {bytesFingerprint,cancelTurn,executeTurn,readTurn,requestFingerprint,turnAskOptions,turnFingerprint,turnReceipt,turnRecordId,TurnPrivacyChangedError,TurnUncertainError,type TurnOutcome} from '@/lib/oron/turns';
+// Flag-off requests load nothing. Any activation or runtime failure here means the unchanged normal path. The module is also
+// imported statically by store.ts, so a bundle-level load failure is a deploy failure, not something this guard can isolate.
+async function loadD1Diagnostic(){
+ try{if(runtime().D1_QUERY_DIAGNOSTIC!=='on')return null;const module=await import('@/lib/oron/d1-diagnostic');return module.d1DiagnosticActive(runtime())?module:null;}
+ catch{return null;}
+}
 async function currentPrivacyRevision(owner:string){const row=await get(owner,PRIVACY_REVISION_KIND,privacyRevisionId(owner));return Number(row?.revision)||0;}
 const REQUEST_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function sourceMetadata(source:Record<string,unknown>){const metadata={...source};delete metadata.content;delete metadata.captureKey;return metadata;}
@@ -75,7 +81,7 @@ async function handle(request:Request){
    await verifySchedulerRequest(request.headers,'/api/scheduler/tick');
    const owner=await serviceOwner();
    // Opt-in query-family diagnostic: one numeric isolate-delta line per tick (own checkpoint), emitted even when the tick throws; never touches the response.
-   const d1Diagnostic=runtime().D1_QUERY_DIAGNOSTIC==='on'?await import('@/lib/oron/d1-diagnostic'):null;
+   const d1Diagnostic=await loadD1Diagnostic();
    let outcome:Awaited<ReturnType<typeof withTickLock<Awaited<ReturnType<typeof serviceTick>>>>>;
    try{outcome=await withTickLock(Date.now(),()=>serviceTick(owner,GOAL_RUN_SOURCE_PATHS.schedulerIngress));}
    finally{if(d1Diagnostic){try{d1Diagnostic.maybeLogD1Delta('scheduler-tick',0);}catch{/* diagnostics never affect the tick */}}}
@@ -86,8 +92,8 @@ async function handle(request:Request){
   if(path[0]==='diagnostics'&&path[1]==='d1'&&(method==='GET'||method==='DELETE')){
    // Owner-only, this isolate only: opaque family keys and allowlisted enumerations with numeric totals; no SQL, identifiers, literals or bindings exist to expose.
    await ownerUser(request);
-   const enabled=runtime().D1_QUERY_DIAGNOSTIC==='on';
    const diagnostic=await import('@/lib/oron/d1-diagnostic');
+   const enabled=diagnostic.d1DiagnosticActive(runtime());
    if(method==='DELETE'){diagnostic.resetD1Diagnostic();return json({ok:true,enabled});}
    return json(diagnostic.snapshotD1Diagnostic(enabled));
   }
@@ -96,7 +102,7 @@ async function handle(request:Request){
    if(path[1]==='codegraph')return json(await (await import('@/lib/oron/codegraph')).codegraphService(owner,request,path[2]));
    if(path[1]==='inbox'){
     // Bridge polls land on arbitrary isolates: when the diagnostic is on, this path keeps its own checkpoint and logs an isolate delta at most once per interval, after the service-owner check above, adding no D1 work and never touching the response.
-    const d1Diagnostic=runtime().D1_QUERY_DIAGNOSTIC==='on'?await import('@/lib/oron/d1-diagnostic'):null;
+    const d1Diagnostic=await loadD1Diagnostic();
     try{return json(await (await import('@/lib/oron/inbox-api')).inboxServiceRequest(owner,request,path[2]));}
     finally{if(d1Diagnostic){try{d1Diagnostic.maybeLogD1Delta('service-inbox',d1Diagnostic.D1_DIAGNOSTIC_LIMITS.inboxLogIntervalMs);}catch{/* diagnostics never affect the request */}}}
    }

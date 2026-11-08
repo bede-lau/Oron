@@ -4,7 +4,9 @@
  * (verb, table, structure, kind); no SQL text, identifier, literal, binding or fingerprint of arbitrary SQL is ever kept. Results and errors pass through untouched, nothing is
  * persisted, and the diagnostic issues no statements of its own. What it cannot see is reported as unmeasured, not zero.
  */
-export const D1_DIAGNOSTIC_LIMITS={maxFamilies:64,topFamilies:12,inboxLogIntervalMs:60_000} as const;
+import { env } from 'cloudflare:workers';
+
+export const D1_DIAGNOSTIC_LIMITS={maxFamilies:64,topFamilies:12,inboxLogIntervalMs:60_000,maxWindowMs:24*3_600_000} as const;
 export const D1_LOG_SOURCES=['scheduler-tick','service-inbox'] as const;
 export type D1LogSource=typeof D1_LOG_SOURCES[number];
 export const D1_VERBS=['SELECT','INSERT','UPDATE','DELETE','unknown'] as const;
@@ -57,7 +59,8 @@ const totals=new Map<string,D1FamilySnapshot>();
 let overflow=0,since:number|null=null,unlistedBatchStatements=0;
 const number=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:0;
 function record(family:D1Family,meta:Meta|null,elapsedMs:number,failed:boolean){
- try{recordUnsafe(family,meta,elapsedMs,failed);}catch{/* diagnostics never affect callers */}
+ // Re-checked at write time: a statement captured or a request started before the deadline records nothing after it.
+ try{if(!d1DiagnosticActive(env as {D1_QUERY_DIAGNOSTIC?:unknown;D1_QUERY_DIAGNOSTIC_UNTIL?:unknown}))return;recordUnsafe(family,meta,elapsedMs,failed);}catch{/* diagnostics never affect callers */}
 }
 function recordUnsafe(family:D1Family,meta:Meta|null,elapsedMs:number,failed:boolean){
  since??=Date.now();
@@ -150,17 +153,36 @@ export function wrapD1(binding:D1Database):D1Database{
  * Workers are unmeasured. Never throws and issues no statements.
  */
 const checkpoints=new Map<D1LogSource,{snapshot:D1DiagnosticSnapshot;at:number}>();
+const EMPTY_SNAPSHOT:D1DiagnosticSnapshot={enabled:true,scope:'this-isolate',isolateId:ISOLATE_ID,since:null,overflow:0,totals:{calls:0,rowsRead:0,rowsWritten:0,durationMs:0},unmeasured:{metalessCalls:0,unlistedBatchStatements:0,otherIsolates:'unknown',otherConsumers:'unknown'},families:[]};
 export function maybeLogD1Delta(source:D1LogSource,minIntervalMs:number,log:(line:string)=>void=line=>console.log('Oron d1 families',line),now=Date.now()){
  try{
+  if(!d1DiagnosticActive(env as {D1_QUERY_DIAGNOSTIC?:unknown;D1_QUERY_DIAGNOSTIC_UNTIL?:unknown},now))return false;
   const current=snapshotD1Diagnostic(true);
-  const previous=checkpoints.get(source);
-  if(!previous){checkpoints.set(source,{snapshot:current,at:now});return false;}
-  if(now-previous.at<minIntervalMs)return false;
+  // A source without a checkpoint starts from the isolate's empty baseline, so the first eligible request in a fresh or
+  // recycled isolate emits its delta instead of silently seeding a checkpoint.
+  const previous=checkpoints.get(source)??{snapshot:EMPTY_SNAPSHOT,at:current.since??now};
+  if(checkpoints.has(source)&&now-previous.at<minIntervalMs)return false;
   const delta=diffD1Diagnostic(previous.snapshot,current);
-  checkpoints.set(source,{snapshot:current,at:now});
   if(delta.totals.calls<=0)return false;
+  checkpoints.set(source,{snapshot:current,at:now});
   log(JSON.stringify({source,...delta,windowMs:Math.max(0,now-previous.at),overlaps:{otherSource:'possible',ownerView:'possible',concurrentRequests:'included'},globalTotal:false}));
   return true;
  }catch{return false;}
 }
 export function resetD1LogCheckpoints(){checkpoints.clear();}
+
+/**
+ * Fail-closed activation: the diagnostic runs only while D1_QUERY_DIAGNOSTIC is exactly 'on' AND D1_QUERY_DIAGNOSTIC_UNTIL is
+ * a valid ISO timestamp that is still in the future and no further away than maxWindowMs. Unset, malformed, expired or
+ * too-distant deadlines mean off, so it stops by itself without another deployment even if cleanup never happens.
+ */
+export function d1DiagnosticActive(env:{D1_QUERY_DIAGNOSTIC?:unknown;D1_QUERY_DIAGNOSTIC_UNTIL?:unknown},now=Date.now()){
+ try{
+  if(env.D1_QUERY_DIAGNOSTIC!=='on'||typeof env.D1_QUERY_DIAGNOSTIC_UNTIL!=='string')return false;
+  const raw=env.D1_QUERY_DIAGNOSTIC_UNTIL;
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(raw))return false;
+  const until=Date.parse(raw);
+  if(!Number.isFinite(until))return false;
+  return until>now&&until-now<=D1_DIAGNOSTIC_LIMITS.maxWindowMs;
+ }catch{return false;}
+}
