@@ -272,8 +272,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const activeCalendarEvent=eventChain?{knownFields:{title:eventChain.state.title,date:eventChain.state.date,startTime:eventChain.state.startTime,endTime:eventChain.state.endTime,durationMinutes:eventChain.state.durationMinutes,location:eventChain.state.location,description:eventChain.state.description,colorId:eventChain.state.colorId},originalHumanRequest:eventChain.request}:null;
  const initialVenueAnchor=locationLookupFromTurns(priorTurns as Data[],message);
  const pendingVenueCandidates=(initialVenueAnchor?.state as (PendingLocationLookup&{candidates?:Array<{name:string;address:string}>})|null)?.candidates||[];
+ const independentSearchText=message.trim().replace(/^\s*(?:separately|unrelated|different topic|new topic|separate question)\s*[:,]\s*/i,'');
+ const venueChoiceQuestion=/^(?:which one|which (?:city|branch|campus|venue|location)(?:\s+is\s+(?:right|correct))?)[?.!\s]*$/i.test(independentSearchText);
+ const privateCalendarReadQuestion=isHighConfidenceCalendarRead(message)||isCalendarReadQuestion(message);
+ const pendingVenueContinuation=!!initialVenueAnchor&&(/\b(?:look\s+(?:it|that|this)\s+up|look\s+up\s+(?:it|that|this|the\s+(?:venue|location|address))|search\s+(?:for\s+)?(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|find\s+(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|google\s+(?:it|that|this)|check\s+(?:it|that|this|the\s+(?:venue|location|address)))\b/i.test(message)||/\b(?:search|find|look\s*up|google|check)\s+(?:for\s+)?(?:the\s+)?(?:venue|location|address)\b/i.test(message)||/\b(?:venue|location|address)\s+(?:of|for)\s+(?:the\s+)?(?:venue|place|branch)\b/i.test(message));
+ const independentSearchRequest=independentPublicSearchCandidate(independentSearchText)&&!venueChoiceQuestion&&!privateCalendarReadQuestion&&!directSourceRequest(message)&&!isHighConfidenceSourceRead(message)&&!pendingVenueContinuation;
  const affirmativeVenueReply=confirmsVenueCandidate(message);
- const venueCandidateAnswer=pendingVenueCandidates.length>0&&(affirmativeVenueReply||/^(?:no|nope|nah|neither|both|either|maybe|which one)(?:[.!\s]*)$/i.test(message)||/^(?:the\s+)?(?:first|1(?:st)?|second|2(?:nd)?|third|3(?:rd)?)(?:\s+(?:one|option|venue|location|branch))?[.!\s]*$/i.test(message)||message.trim().length<=40&&!/^(?:thanks?|thank you|hi|hello|hey|ok|okay|what(?:'s| is) the weather|what is on my agenda|cancel|status)[.!\s]*$/i.test(message)||pendingVenueCandidates.some(candidate=>{
+ const venueCandidateAnswer=pendingVenueCandidates.length>0&&!independentSearchRequest&&!privateCalendarReadQuestion&&(affirmativeVenueReply||/^(?:no|nope|nah|neither|both|either|maybe|which one)(?:[.!\s]*)$/i.test(message)||/^(?:the\s+)?(?:first|1(?:st)?|second|2(?:nd)?|third|3(?:rd)?)(?:\s+(?:one|option|venue|location|branch))?[.!\s]*$/i.test(message)||message.trim().length<=40&&!/^(?:thanks?|thank you|hi|hello|hey|ok|okay|what(?:'s| is) the weather|what is on my agenda|cancel|status)[.!\s]*$/i.test(message)||pendingVenueCandidates.some(candidate=>{
   const clue=venueChoiceClue(message);
   return !!clue&&[candidate.name,candidate.address].some(value=>venueTextMatchesChoice(value,clue));
  }));
@@ -281,25 +286,25 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const pendingLocationState=initialVenueAnchor?.state;
  const pendingLocationClarification=!!pendingLocationState&&['needs_area','needs_branch','no_match'].includes(pendingLocationState.status);
  const pendingPublicLocationConsent=pendingLocationState?.status==='needs_public_lookup_confirmation';
- const plainLocationReply=!!pendingLocationState&&!/[?\n]/.test(message)&&message.length<=200&&!independentPublicSearchCandidate(message)&&!/^(?:thanks?|thank you|hi|hello|hey|weather|agenda|status|cancel)[.!\s]*$/i.test(message);
- const asksToProceedWithPendingVenue=/\b(?:look\s+(?:it|that|this)\s+up|look\s+up\s+(?:it|that|this|the\s+(?:venue|location|address))|search\s+(?:for\s+)?(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|find\s+(?:it|that|this|its\s+(?:venue|location|address)|the\s+(?:venue|location|address))|google\s+(?:it|that|this)|check\s+(?:it|that|this|the\s+(?:venue|location|address)))\b/i.test(message);
+ const plainLocationReply=!!pendingLocationState&&!/[?\n]/.test(message)&&message.length<=200&&!independentSearchRequest&&!/^(?:thanks?|thank you|hi|hello|hey|weather|agenda|status|cancel)[.!\s]*$/i.test(message);
+ const asksToProceedWithPendingVenue=pendingVenueContinuation;
  const consentReply=!!pendingLocationState&&pendingPublicLocationConsent&&(
   confirmsPublicLocationSearch(message)||declinesPublicLocationSearch(message)||plainLocationReply||asksToProceedWithPendingVenue
  );
  const privacyGatedLocationReply=(pendingLocationClarification&&plainLocationReply)||consentReply;
- const explicitVenueLookup=!!initialVenueAnchor&&(privacyGatedLocationReply||locationLookupRequested(message,initialVenueAnchor.state,undefined)||venueCandidateAnswer||singleCandidateConfirmation||!!initialVenueAnchor.publicQuery&&/\b(?:google|online|web|internet)\b/i.test(message)&&/\b(?:find|search|look\s*up)\b/i.test(message)||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
+ const explicitVenueLookup=!!initialVenueAnchor&&(privacyGatedLocationReply||locationLookupRequested(message,initialVenueAnchor.state,undefined)||pendingVenueContinuation||venueCandidateAnswer||singleCandidateConfirmation||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
  const restrictedVenueLookup=privacyGatedLocationReply||explicitVenueLookup&&(options.allowAutoWeb===false||sourceIds!==undefined);
  const routeInput={message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null};
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
- if(pendingPublicLocationConsent&&!consentReply&&!isActionCancellation(message)&&!isActionStatusQuestion(message)&&!isFreshCalendarScheduleRequest(message)&&independentPublicSearchCandidate(message)){
+ if(pendingLocationState&&!consentReply&&!isActionCancellation(message)&&!isActionStatusQuestion(message)&&!isFreshCalendarScheduleRequest(message)&&independentSearchRequest){
   const lookup=initialVenueAnchor!;
   const state=lookup.state!;
   const candidate=state.candidate;
   const candidateList=(state as PendingLocationLookup&{candidates?:Array<{name:string;address:string}>}).candidates||[];
   pausedEventMarker={v:1,eventTurnId:lookup.turnId??null};
-  const answerWithoutSearch=async(summary:string)=>saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:'needs_input' as const,checks:[{id:'public_search_query',status:'missing' as const,detail:'A self-contained public search query is needed.'}],limitations:['The pending venue search consent and Calendar draft remain unchanged.']},details:{},reason:'independent_public_search_needs_clarification',sourceRevisions:[],anchor:false});
+  const answerWithoutSearch=async(summary:string)=>saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:'needs_input' as const,checks:[{id:'public_search_query',status:'missing' as const,detail:'A self-contained public search query is needed.'}],limitations:['The pending venue lookup and Calendar draft remain unchanged.']},details:{},reason:'independent_public_search_needs_clarification',sourceRevisions:[],anchor:false});
   let currentAction:ActionRecord;
   try{currentAction=await ownerActions().get(owner,state.actionId);}catch{return answerWithoutSearch('I can’t check the current Calendar draft safely, so the public search is paused. The venue search is still waiting');}
   if(!currentAction||currentAction.conversationId!==conversation.id||currentAction.status!=='draft'||!['calendar','calendar-update'].includes(currentAction.payload.kind))return answerWithoutSearch('I can’t check the current Calendar draft safely, so the public search is paused. The venue search is still waiting');
@@ -316,7 +321,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    seen.add(value);
    return Array.isArray(value)?value.flatMap(item=>payloadText(item,field,depth+1,seen)):Object.entries(value).flatMap(([key,item])=>payloadText(item,key,depth+1,seen));
   };
-  const query=independentPublicSearchQuery(message,[withoutIanaTimeZones(lookup.request),withoutIanaTimeZones(lookup.privateContext),lookup.publicQuery||'',state.query,state.areaName||'',candidate?.name||'',candidate?.address||'',...candidateList.flatMap(item=>[item.name,item.address]),...payloadText(currentAction.payload)]);
+  const query=independentPublicSearchQuery(independentSearchText,[withoutIanaTimeZones(lookup.request),withoutIanaTimeZones(lookup.privateContext),lookup.publicQuery||'',state.query,state.areaName||'',candidate?.name||'',candidate?.address||'',...candidateList.flatMap(item=>[item.name,item.address]),...payloadText(currentAction.payload)]);
   if(!query)return answerWithoutSearch('Send the separate search as “Search the web for [topic]”. I’ll keep the venue search waiting');
   if(options.allowAutoWeb===false||sourceIds!==undefined)return answerWithoutSearch('Public web search is unavailable for this turn. The venue search is still waiting for your confirmation');
   reportStage(options.onStage,enteredStages,'public_research');
@@ -639,7 +644,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const consentDeclined=consentWasPending&&declinesPublicLocationSearch(message);
   const areaName=areaAnswer?publicVenueSpan(message,'',true):consentWasPending?previousLookup!.areaName||null:null;
   const query=consentWasPending?(consentGranted?previousLookup!.query:null):publicVenueQuery(rawQuery,newDraft?request:message,privateTitle,trustedPreviousQuery,privateDetails,areaAnswer,privateContext);
-  const requiresPublicConsent=!consentWasPending&&!!previous&&areaAnswer&&!!areaName&&isAmbiguousBarePublicArea(areaName,message)&&!!query;
+  const requiresPublicConsent=!consentWasPending&&!!previous&&areaAnswer&&!!areaName&&isAmbiguousBarePublicArea(areaName,message,trustedPreviousQuery)&&!!query;
   const confirmed=confirmsVenueCandidate(message);
   const selectCandidate=(items:VenueCandidate[]):VenueCandidate|null=>{
    if(/^(?:yes|yep|yeah|correct|no|nope|nah|neither|both|either|maybe|that(?:’s|'s| is) (?:it|the one|right)|yes(?:\s+please|,?\s+that(?:’s|'s| is) (?:right|the one))?|which one)(?:[.!\s]*)$/i.test(message))return null;

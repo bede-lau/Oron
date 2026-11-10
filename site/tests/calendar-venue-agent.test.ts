@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type {Data} from '../lib/oron/store.ts';
 import {ask,ownerActions,venueFixture,bookingArgs,candidate,venueWebResult,seal} from './calendar-venue-harness.ts';
 const {canEditVenue,publicVenueQuery,safeVenueUrl,readLocationLookup,locationLookupRequested,locationLookupFromTurns}=await import('../lib/oron/calendar-venue.ts');
 const {eventFieldsFromArgs,emptyEventState,mergeEventState,readPendingEvent}=await import('../lib/oron/calendar-event-state.ts');
@@ -527,6 +528,85 @@ test('an ambiguous bare area answer never discloses a new person and retains the
  const answer=await ask('owner','Jordan Lee',false,undefined,'venue-conversation');
  assert.equal(fixture.models.some(body=>body.tools?.some((item:{type:string})=>item.type==='web_search')),false);
  assert.equal(answer.completion.status,'needs_input');assert.deepEqual(fixture.assistant()!.actionIntent.pendingLocationLookup,state);
+});
+
+for(const answer of ['in London','British Museum, London','British Museum in London'])test(`venue city refinement resumes from ${answer} without sharing private draft fields`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const privateTitle='Oron location smoke test for 24 November 2026 from 21:00 to 21:15 Europe/London at British Museum';
+ const privateDescription='Private sync with Alice Chen';
+ const edited=await ownerActions().edit('owner',action.id,action.revision,{...action.payload,title:privateTitle,description:privateDescription});
+ const pending={v:1,actionId:action.id,revision:edited.revision,query:'British Museum',validatedPublicQuery:true,mode:'append',status:'no_match',updatedAt:Date.now()};
+ const request='Find the address for British Museum and append it to location';
+ fixture.insert('city-refinement-user','message',{conversationId:'venue-conversation',role:'user',content:request},Date.now()-2);
+ fixture.insert('city-refinement-assistant','message',{conversationId:'venue-conversation',role:'assistant',content:{summary:'No matching public venue found'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',actionId:action.id,pendingLocationLookup:pending},actionIds:[action.id]},Date.now()-1);
+ const museum={name:'British Museum',address:'Great Russell Street, London, WC1B 3DG',url:'https://www.britishmuseum.org/visit'};
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs('British Museum London'),contextMode:'continue_event'});
+ fixture.webResults.push(venueWebResult(museum));fixture.selections.push({status:'found',...museum,question:null});
+ const refined=await ask('owner',answer,false,undefined,'venue-conversation');
+ assert.equal(refined.completion.status,'needs_input');
+ assert.match(refined.reply.summary,/Is that the right one/);
+ const publicSearch=fixture.models.filter(body=>body.tools?.some((item:Data)=>item.type==='web_search')).at(-1);
+ assert.ok(publicSearch);assert.match(String(publicSearch.input),/British Museum London/);
+ for(const privateField of [privateTitle,'Project Nightjar','Alice Chen','2026-10-29','10:00'])assert.equal(String(publicSearch.input).includes(privateField),false,`public search leaked ${privateField}`);
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,edited.payload,'venue research must leave the exact draft unchanged until confirmation');
+ await confirmVenue(fixture);
+ const confirmed=await ownerActions().get('owner',action.id);
+ assert.equal(confirmed.revision,edited.revision+1);assert.equal(confirmed.status,'draft');
+ assert.deepEqual(confirmed.payload,{...edited.payload,location:`${museum.name}, ${museum.address}`});
+});
+
+for(const message of ['Search online for laptop reviews','Separately, search the web for the official NASA Artemis program overview.','What is the weather in Tokyo?'])test(`an unrelated public search does not resume a pending venue candidate: ${message}`,async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const privateTitle='Private planning Project Nightjar';
+ const privateDescription='Alice Chen confidential appointment';
+ const edited=await ownerActions().edit('owner',action.id,action.revision,{...action.payload,title:privateTitle,description:privateDescription});
+ const options=[candidate,{name:'KCL Waterloo Campus',address:'London SE1 8WA',url:'https://www.kcl.ac.uk/visit/waterloo'}];
+ const request='Find Strand Campus KCL and append its location';
+ fixture.insert('candidate-user','message',{conversationId:'venue-conversation',role:'user',content:request},Date.now()-2);
+ fixture.insert('candidate-assistant','message',{conversationId:'venue-conversation',role:'assistant',content:{summary:'Which location is right?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:edited.revision,query:'Strand Campus KCL',validatedPublicQuery:true,mode:'confirm',status:'pending',candidates:options,updatedAt:Date.now()}},actionIds:[action.id]},Date.now()-1);
+ fixture.webResults.push(venueWebResult({name:'NASA Artemis',address:'Public program overview',url:'https://www.nasa.gov/humans-in-space/artemis/'}));
+ const answer=await ask('owner',message,false,undefined,'venue-conversation');
+ assert.equal(answer.completion.status,'evidence_ready');
+ assert.match(answer.reply.summary,/NASA|laptop|public/i);
+ const searches=fixture.models.filter(body=>body.tools?.some((item:Data)=>item.type==='web_search'));
+ assert.equal(searches.length,1,'the current-message-only search runs once');
+ assert.match(String(searches[0].input),message.startsWith('Separately')?/official NASA Artemis program overview/:message.includes('Tokyo')?/weather in Tokyo/:/laptop reviews/);
+ for(const privateField of [privateTitle,'Project Nightjar','Alice Chen','2026-10-29','10:00',candidate.address,'Strand Campus KCL'])assert.equal(String(searches[0].input).includes(privateField),false,`independent public search leaked ${privateField}`);
+ assert.equal(fixture.models.some(body=>body.text?.format?.name==='calendar_venue_resolution'),false,'independent search never enters venue selection');
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,edited.payload);
+
+ fixture.enqueue('reply_directly',{reply:'Which location?' });
+ const resumed=await ask('owner','first',false,undefined,'venue-conversation');
+ assert.equal(resumed.completion.status,'approval_required');
+ const selected=await ownerActions().get('owner',action.id);
+ assert.equal(selected.revision,edited.revision+1);assert.equal(selected.status,'draft');
+ assert.deepEqual(selected.payload,{...edited.payload,location:`${options[0].name}, ${options[0].address}`},'the pending candidate and exact draft survive the detour until an explicit branch choice');
+});
+
+test('a venue-address request stays in the pending venue choice instead of opening an unrelated search',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const options=[candidate,{name:'KCL Waterloo Campus',address:'London SE1 8WA',url:'https://www.kcl.ac.uk/visit/waterloo'}];
+ const request='Find Strand Campus KCL and append its location';
+ fixture.insert('address-venue-user','message',{conversationId:'venue-conversation',role:'user',content:request},Date.now()-2);
+ fixture.insert('address-venue-assistant','message',{conversationId:'venue-conversation',role:'assistant',content:{summary:'Which location is right?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:action.revision,query:'Strand Campus KCL',validatedPublicQuery:true,mode:'confirm',status:'pending',candidates:options,updatedAt:Date.now()}},actionIds:[action.id]},Date.now()-1);
+ await ask('owner','Search for the venue address',false,undefined,'venue-conversation');
+ assert.match(fixture.assistant()!.content.summary,/Which one is right/);
+ assert.equal(fixture.models.some(body=>body.tools?.some((item:Data)=>item.type==='web_search')),false);
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
+ assert.deepEqual(fixture.assistant()!.actionIntent.pendingLocationLookup.candidates,options);
+});
+
+test('a pending venue choice does not intercept a deterministic Calendar agenda read',async context=>{
+ const fixture=venueFixture(context);await fixture.connect();const action=await fixture.seedDraft();
+ const options=[candidate,{name:'KCL Waterloo Campus',address:'London SE1 8WA',url:'https://www.kcl.ac.uk/visit/waterloo'}];
+ const request='Find Strand Campus KCL and append its location';
+ fixture.insert('agenda-venue-user','message',{conversationId:'venue-conversation',role:'user',content:request},Date.now()-2);
+ fixture.insert('agenda-venue-assistant','message',{conversationId:'venue-conversation',role:'assistant',content:{summary:'Which location is right?'},completion:{status:'needs_input'},actionIntent:{request,status:'needs_input',actionId:action.id,pendingLocationLookup:{v:1,actionId:action.id,revision:action.revision,query:'Strand Campus KCL',validatedPublicQuery:true,mode:'confirm',status:'pending',candidates:options,updatedAt:Date.now()}},actionIds:[action.id]},Date.now()-1);
+ await ask('owner','What is on my agenda tomorrow?',false,undefined,'venue-conversation');
+ assert.equal(fixture.models.some(body=>body.tools?.some((item:Data)=>item.type==='web_search')),false);
+ assert.equal(fixture.models.some(body=>body.text?.format?.name==='calendar_venue_resolution'),false);
+ assert.equal(fixture.requests.some(request=>request.url.includes('googleapis.com')&&request.method==='GET'),true);
+ assert.deepEqual((await ownerActions().get('owner',action.id)).payload,action.payload);
 });
 
 for(const human of ['in London','London branch','in New York'])test(`explicit public area refinement works without classifying two-word names: ${human}`,async context=>{

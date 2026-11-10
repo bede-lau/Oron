@@ -1,6 +1,6 @@
 import type {CalendarAction} from './action-types';
 import type {BookingDraft} from './calendar-booking';
-import {isoWithOffset} from './calendar-booking';
+import {extractExplicitCalendarTitle,isoWithOffset} from './calendar-booking';
 import {shortDate} from './calendar-availability';
 import {calendarColorIdFor,isCalendarEventColorId,CALENDAR_EVENT_COLORS,CALENDAR_COLOR_WORDS} from './calendar-colors';
 import {parseExplicitCalendarDate,requestsSupportedAction} from './action-preparation';
@@ -127,8 +127,7 @@ export function eventFieldsFromText(text:string,state:Pick<PendingEventState,'st
  const value=text.replace(/[’‘]/g,"'").replace(/\b((?:mon|tues|wednes|thurs|fri|satur|sun)day),\s+(?=\d)/gi,'$1 ').trim();
  if(!value)return update;
  const quoted=value.match(/[“"]([^”"\n]{1,160})[”"]|(?<![\p{L}\d])'([^'\n]{1,160})'(?![\p{L}\d])/u);
- const named=/\b(?:called|named|titled|title\s+(?:is|:))\s+([^,;.\n]{1,120})/i.exec(value);
- const title=str(quoted?.[1]??quoted?.[2],200)??(named&&!/^(?:it|that|this)\b/i.test(named[1])?str(named[1],200):null);
+ const title=extractExplicitCalendarTitle(value)??str(quoted?.[1]??quoted?.[2],200);
  if(title)update.title=title;
  const outside=value.replace(/[“"][^”"\n]*[”"]|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])/gu,' ');
  const date=parseExplicitCalendarDate(outside,new Date(now).toISOString());

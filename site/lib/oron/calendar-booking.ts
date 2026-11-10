@@ -29,9 +29,14 @@ const NEGATED_BOOKING=/^(?:(?:i|we)\s+)?(?:do\s+not|don'?t|never)(?:\s+(?:want|n
 const CALENDAR_ISH=/\b(?:slot|calendar|event|dinner|lunch|breakfast|brunch|coffee|drinks?|meeting|call|time|that|it|this|one|first|second|third|today|tomorrow|tonight|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)|at\s+\d{1,2})\b/i;
 const OTHER_ACTION=/\b(?:e-?mail|mail|gmail|notion|tasks?|to-?do|remind(?:er)?|invite|invitation|guests?|attendees?|recurring|every\s+(?:day|week|month))\b/i;
 const REFERENCE=/\b(?:that|it|this|the)\s+(?:slot|one|time|window|option|dinner|lunch|meeting)\b|^(?:yes,?\s*)?(?:please\s+)?(?:book|take|use|go with)?\s*(?:that|it|this)\b|\b(?:book|take|use|go with)\s+(?:that|it|this)\b/i;
-const TITLE_PREFIX=/\b(?:as|called|titled|named|title[d]?\s*(?:is|:))\s+(.+?)(?=[,.;]|\s+(?:no|without|with|and|but)\b|$)/i;
+const TITLE_PREFIX=/\b(?:as|called|titled|named|title[d]?\s*(?:is|:))\s+/i;
 const QUOTED=/[“"]([^“”"]{1,200})[”"]/;
 const QUOTED_ALL=/[“"][^“”"]*[”"]/g;
+const QUOTED_TITLE_SPANS=/[“"][^”"\n]*[”"]|‘[^’\n]*’|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])/gu;
+const TITLE_DATE_TOKEN='(?:today|tonight|tomorrow|tmr|(?:(?:next|this)\\s+)?(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+\\d{1,2}(?:,?\\s+\\d{4})?|\\d{4}-\\d{2}-\\d{2})';
+const TITLE_TIME_TOKEN='(?:midnight|noon|(?:1[0-2]|0?[1-9])(?::[0-5]\\d)?\\s*[ap]\\.?m\\.?|(?:[01]?\\d|2[0-3]):[0-5]\\d)';
+const TITLE_SCHEDULE_DETAIL=new RegExp(`\\s+(?=(?:(?:for|on)\\s+(?:${TITLE_DATE_TOKEN}|${TITLE_TIME_TOKEN})\\b|from\\s+(?:${TITLE_DATE_TOKEN}|${TITLE_TIME_TOKEN})\\b|at\\s+${TITLE_TIME_TOKEN}\\b))`,'i');
+const TITLE_CLAUSE_END=/[,;]|\s+(?:no|without)\b|\s+with\s+(?:no\s+)?(?:guests?|attendees?|location|venue|place|address|notes?|description)\b|\s+(?:and|but)\s+(?:no|without)\b/i;
 const NO_LOCATION=/\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|leave(?:\s+the)?|blank|omit(?:\s+the)?|remove(?:\s+the)?|drop(?:\s+the)?)\s+(?:a\s+)?(?:location|venue|place|address)\b|\b(?:location|venue|place)\s*(?:[:=]\s*|\s+is\s+)?(?:tbd|tbc|none|blank|empty|unknown|not\s+(?:yet|needed|known)|later|n\/a|yet)\b/i;
 const NO_DESCRIPTION=/\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|leave(?:\s+the)?|blank|omit(?:\s+the)?|remove(?:\s+the)?|drop(?:\s+the)?)\s+(?:a\s+|any\s+|other\s+|extra\s+|further\s+|more\s+|action\s+)?(?:description|notes?|details|extras|agenda)\b|\b(?:description|notes?)\s*(?:[:=]\s*|\s+is\s+)?(?:tbd|tbc|none|blank|empty|n\/a)\b/i;
 const LOCATION_VALUE=/\b(?:location|venue|place)\s*(?:[:=]|\s+is|\s+at)\s*([^,.;]{1,200})/i;
@@ -128,13 +133,38 @@ export function priorPendingBooking(priorTurns:BookingTurn[]|undefined):PendingB
  return null;
 }
 
-function parseTitle(text:string):string|null{
+function quotedTitleAtStart(value:string):{matched:boolean;title:string|null}{
+ const opening=/^\s*["“'‘]/.exec(value);
+ if(!opening)return {matched:false,title:null};
+ const quote=opening[0].trim(),start=opening[0].length;
+ const closing=quote==='“'?'”':quote==='‘'?'’':quote;
+ const following=new RegExp(`^(?:(?:for|on)\\s+(?:${TITLE_DATE_TOKEN}|${TITLE_TIME_TOKEN})|from\\s+(?:${TITLE_DATE_TOKEN}|${TITLE_TIME_TOKEN})|at\\s+(?:${TITLE_TIME_TOKEN}|["“'‘]|[^,;.!?]+)|(?:no|without|with|and|but)\\b)`,'i');
+ for(let index=start;index<value.length;index++){
+  if(value[index]!==closing)continue;
+  const title=value.slice(start,index).trim(),tail=value.slice(index+1).trimStart();
+  if(title&&title.length<=200&&(!tail||/^[,;.!?]/.test(tail)||following.test(tail)))return {matched:true,title};
+ }
+ return {matched:true,title:null};
+}
+
+export function extractExplicitCalendarTitle(text:string):string|null{
+ const prefix=TITLE_PREFIX.exec(text);
+ if(prefix){
+  const remainder=text.slice(prefix.index+prefix[0].length);
+  const quoted=quotedTitleAtStart(remainder);
+  if(quoted.matched)return quoted.title;
+  const outside=remainder.replace(QUOTED_TITLE_SPANS,match=>' '.repeat(match.length));
+  const boundaries=[TITLE_SCHEDULE_DETAIL.exec(outside),TITLE_CLAUSE_END.exec(outside)].filter((match):match is RegExpExecArray=>match!==null);
+  const end=boundaries.reduce((earliest,match)=>Math.min(earliest,match.index),outside.length);
+  const value=remainder.slice(0,end).trim().replace(/\.+$/,'');
+  if(value.length<=120&&!/^(?:soon|well|a|an|the|it|that|this|usual|planned|discussed|agreed|per|requested)\b/i.test(value))return value||null;
+  return null;
+ }
  const quoted=QUOTED.exec(text);
  if(quoted)return quoted[1].trim();
- const prefixed=TITLE_PREFIX.exec(text);
- if(prefixed){const value=prefixed[1].trim();if(value.length<=120&&!/^(?:soon|well|a|an|the|usual|planned|discussed|agreed|per|requested)\b/i.test(value))return value;}
  return null;
 }
+function parseTitle(text:string):string|null{return extractExplicitCalendarTitle(text);}
 type Optional={location:string|null;description:string|null;omitted:OptionalField[]};
 function parseOptional(text:string):Optional{
  const outside=unquoted(text);
