@@ -94,7 +94,8 @@ async function handle(request:Request){
     response.headers.set('Retry-After',String(Math.ceil((typeof retryAfterMs==='number'?retryAfterMs:OVERLOAD_RETRY_MS)/1000)));
     return response;
    }
-   return json({ok:true,duplicate:outcome.duplicate,...(degraded?{degraded}:{})});
+   const deferred=!outcome.duplicate&&outcome.result&&typeof outcome.result==='object'&&'deferred' in outcome.result?(outcome.result as {deferred?:unknown}).deferred:undefined;
+   return json({ok:true,duplicate:outcome.duplicate,...(degraded?{degraded}:{}),...(deferred?{deferred}:{})});
   }
   if(path[0]==='diagnostics'&&path[1]==='d1'&&(method==='GET'||method==='DELETE')){
    // Owner-only, this isolate only: opaque family keys and allowlisted enumerations with numeric totals; no SQL, identifiers, literals or bindings exist to expose.

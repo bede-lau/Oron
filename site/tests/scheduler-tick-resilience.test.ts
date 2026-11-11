@@ -617,3 +617,34 @@ test('D1 query-family diagnostic on the tick path: one numeric log line per tick
  const count=sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key LIKE '%diagnostic%' OR key LIKE '%families%'").get() as {n:number};
  assert.equal(count.n,0,'nothing is persisted');
 });
+
+test('a slow segment defers later work and the next signed tick resumes fairly without repeating a goal check-in',async t=>{
+ const {sqlite,telegram}=await dueGoalFixture(t);
+ const originalInfo=console.info;const timings:unknown[][]=[];console.info=(...args:unknown[])=>{timings.push(args);};t.after(()=>{console.info=originalInfo;});
+ const restore=beforeWhen((sql)=>/SELECT id FROM records WHERE owner=\? AND kind='event'/.test(sql),async()=>{Date.now=()=>Date.parse('2026-03-02T09:00:51Z');});
+ t.after(restore);
+ const first=await signedTick();restore();
+ assert.equal(first.status,200);assert.deepEqual(first.body.deferred,{remaining:6});
+ assert.equal(telegram.length,1,'the due goal was sent before slow work');
+ assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:segment-cursor:owner'").get() as {value:string}).value,'1');
+ assert.ok(timings.some(args=>args[0]==='Oron scheduler segment timing'&&args[1]==='events'&&args[2]===21000));
+ assert.ok(timings.every(args=>args.length===3&&typeof args[1]==='string'&&typeof args[2]==='number'),'timings contain only a segment name and duration');
+ const second=await signedTick();assert.equal(second.status,200);assert.equal('deferred' in second.body,false);
+ assert.equal(telegram.length,1,'the next tick does not resend the check-in');
+ assert.ok(timings.some(args=>args[1]==='memory-learning'),'later work is reached on the next tick');
+ const names=timings.filter(args=>args[0]==='Oron scheduler segment timing').map(args=>args[1]);
+ assert.ok(names.indexOf('telegram')<names.indexOf('jobs'),'Telegram commands are processed before general jobs');
+ assert.ok(names.indexOf('sources')<names.indexOf('delivery'),'source refresh precedes scheduled delivery');
+});
+
+test('an overload after cursor reservation rotates the next signed tick past the failed segment',async t=>{
+ const {sqlite,telegram}=await dueGoalFixture(t);
+ const restore=throwWhen(sql=>/SELECT id FROM records WHERE owner=\? AND kind='event'/.test(sql));t.after(restore);
+ const first=await signedTick();assert.equal(first.status,503);assert.equal(first.headers.get('Retry-After'),'120');assert.equal(telegram.length,1);
+ assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='scheduler:segment-cursor:owner'").get() as {value:string}).value,'1');
+ restore();
+ const seen:unknown[][]=[];const originalInfo=console.info;console.info=(...args:unknown[])=>{seen.push(args);};t.after(()=>{console.info=originalInfo;});
+ const next=await signedTick();assert.equal(next.status,200);assert.equal(telegram.length,1);
+ const names=seen.filter(args=>args[0]==='Oron scheduler segment timing').map(args=>args[1]);
+ assert.ok(names.indexOf('whatsapp-advisories')<names.indexOf('events'),'the recovery starts at the next segment');
+});

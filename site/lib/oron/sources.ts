@@ -87,7 +87,7 @@ export async function readSelectedSource(provider:string,selection:SourceSelecti
  throw new HttpError(400,'Unsupported source provider.');
 }
 
-export async function saveSourceDocuments(owner:string,source:Data,documents:SourceDocument[],coverage:string,connectionGeneration?:string|null):Promise<Data & {id:string}>{
+export async function saveSourceDocuments(owner:string,source:Data,documents:SourceDocument[],coverage:string,connectionGeneration?:string|null,options:{automatic?:boolean}={}):Promise<Data & {id:string}>{
  const combined=documents.map(d=>`## ${d.title}\n${d.url}\nUpdated: ${d.updatedAt||'unknown'}\n${d.content}`).join('\n\n');
  const content=combined.slice(0,60000);const partial=combined.length>60000||documents.some(d=>d.metadata.partial||d.metadata.truncated);const syncedAt=Date.now();
  // A deleted source must not be recreated by a refresh that was already running.
@@ -110,7 +110,14 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  const updated:Data={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:savedDocuments,commit:documents[0]?.metadata.commit??null};delete updated.revokedConnectionId;
  try{
   const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt,connectionGeneration});
-  const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(enqueue);}catch{void enqueue;}
+  if(options.automatic){
+   // Persist identifier-only learning jobs before returning. The scheduled learning
+   // segment handles extraction; do not spawn one model run per refreshed source.
+   // Backfill can recover enqueue failures without failing an already committed sync.
+   try{await (await import('./auto-memory')).enqueueMemorySource(owner,current.id);}catch{/* scheduled backfill retries eligible anchors */}
+  }else{
+   const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(enqueue);}catch{void enqueue;}
+  }
   // Only changed content is an event: an unchanged scheduled sync must not churn digests or cancel in-flight analysts.
   if(String(current.content??'')!==content){try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${source.id}:${revision}`,note:'content changed'});}catch{/* telemetry never blocks a refresh */}}
   return {...indexed.parent,updatedAt:syncedAt};
@@ -138,6 +145,8 @@ export async function syncSource(owner:string,id:string,options:{automatic?:bool
  if(source.provider==='note')return source;
  // Native connector sources must refresh with the current visitor's connector context.
  if(source.connectionMode==='sites')throw new HttpError(409,'Refresh this source while signed in through its connected app.');
+ // Social watch refreshes must run through the watch so delivery and progress stay coordinated.
+ if(['mastodon-account','bluesky-account'].includes(source.provider))throw new HttpError(409,'Refresh this source through its watch.');
  let connectionGeneration:string|null=null;
  try{
   if(['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider))return await (await import('./public-watch-store')).refreshPublicWatchSource(owner,source);
@@ -145,7 +154,7 @@ export async function syncSource(owner:string,id:string,options:{automatic?:bool
   const token=['gmail','drive','calendar'].includes(source.provider)?await googleToken(owner):await unseal(config[source.provider+'Token'],owner);
   if(source.provider==='notion'&&!token)throw new HttpError(401,'Reconnect Notion and share this page with the integration.');
   const {documents,coverage}=await readSelectedSource(source.provider,selection,token,source.repo||source.pageId);
-  return await saveSourceDocuments(owner,source,documents,coverage,connectionGeneration);
+  return await saveSourceDocuments(owner,source,documents,coverage,connectionGeneration,options);
  }catch(error){
   if(error instanceof HttpError&&error.status===409)throw error;
   const message=error instanceof Error?error.message:'Source sync failed.';const kind=sourceFailureKind(error);
@@ -240,13 +249,16 @@ async function purgeSourceDependents(owner:string,ids:string[],fence:RevokedSour
  if(dependentMemoryIds.length)await chats.forgetMemories(owner,dependentMemoryIds,undefined,fence);
 }
 const BULK_SYNC_LIMIT=10;const BULK_SYNC_CONCURRENCY=3;
+// Automatic ticks run one wave; interactive bulk refresh retains its larger batch.
+// A single source can still take multiple provider requests and exceed the tick budget.
+const AUTOMATIC_SYNC_LIMIT=BULK_SYNC_CONCURRENCY;
 export async function syncAllSources(owner:string,afterId?:string,options:{automatic?:boolean}={}){
- const all=await listSourceMetadata(owner,200);let candidates=all.filter(source=>source.internalOnly!==true&&source.connectionMode!=='sites'&&!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider));
+ const all=await listSourceMetadata(owner,200);let candidates=all.filter(source=>source.internalOnly!==true&&source.connectionMode!=='sites'&&!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider)&&(!['mastodon-account','bluesky-account'].includes(source.provider)||hasForgetIntent(source)||source.status==='revoking'));
  if(options.automatic&&candidates.some(source=>source.status==='revoked'||source.accessStatus==='revoked')){
   const config=await settings(owner);
   candidates=candidates.filter(source=>!isRevokedSourceCoolingDown(source,sourceConnectionGeneration(config,String(source.provider||''))));
  }
- const {batch,total,remaining,nextCursor}=selectSyncBatch(candidates,afterId,BULK_SYNC_LIMIT);
+ const {batch,total,remaining,nextCursor}=selectSyncBatch(candidates,afterId,options.automatic?AUTOMATIC_SYNC_LIMIT:BULK_SYNC_LIMIT);
  const results:{id:string;title:string;ok:boolean;error?:string}[]=new Array(batch.length);let workerIndex=0;
  const worker=async()=>{while(true){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id,{automatic:options.automatic});results[index]={id:source.id,title:source.title,ok:true};}catch(error){results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
  await Promise.all(Array.from({length:Math.min(BULK_SYNC_CONCURRENCY,batch.length)},worker));const synced=results.filter(result=>result.ok).length;

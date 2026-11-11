@@ -264,3 +264,65 @@ test('vault copy resolution cannot orphan a copy while its remembered source is 
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='wiki-page'").get()?.count,0);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE kind='vault-conflict'").get()?.count,0);
 });
+
+test('automatic source refresh visits one concurrent wave per tick and retains cursor fairness',async t=>{
+ const {insert}=fixture(t);
+ for(let i=0;i<11;i++)insert(`source-${String(i).padStart(2,'0')}`,'source',{provider:'github',title:'Repository',repo:'invalid',status:'ready',revision:1,content:'saved'});
+ const visited:string[]=[];let cursor:string|undefined;
+ for(let tick=0;tick<4;tick++){
+  const result=await syncAllSources('owner',cursor,{automatic:true});
+  assert.equal(result.attempted,tick===3?2:3);visited.push(...result.results.map(item=>item.id));
+  assert.equal(result.hasMore,tick<3);cursor=result.hasMore?result.nextCursor??undefined:undefined;
+ }
+ assert.deepEqual(visited,Array.from({length:11},(_,i)=>`source-${String(i).padStart(2,'0')}`));
+ const nextCycle=await syncAllSources('owner',cursor,{automatic:true});assert.equal(nextCycle.results[0].id,'source-00','completion resets the next cycle to the start');
+ const interactive=await syncAllSources('owner');assert.equal(interactive.attempted,10,'interactive refresh retains the original batch size');
+});
+
+test('automatic changed-source indexing durably queues learning without starting a model call',async t=>{
+ const {insert,sqlite}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('settings:owner',JSON.stringify({memoryLearning:{enabled:true,generation:1}}),1);
+ insert('auto-source','source',{provider:'notion',title:'Notes',status:'ready',accessStatus:'available',revision:1,content:'old'});
+ const previousFetch=globalThis.fetch;let calls=0;globalThis.fetch=(async()=>{calls++;throw new Error('unexpected model request');}) as typeof fetch;t.after(()=>{globalThis.fetch=previousFetch;});
+ await saveSourceDocuments('owner',{id:'auto-source',revision:1},[{id:'notion:page',title:'Notes',url:'https://www.notion.so/page',content:'Updated personal notes',updatedAt:null,metadata:{}}],'coverage',undefined,{automatic:true});
+ const jobs=sqlite.prepare("SELECT data FROM records WHERE owner='owner' AND kind='memory-learning-job'").all();
+ assert.equal(jobs.length,1,'the job is committed before the source refresh returns');
+ assert.equal(JSON.parse(String(jobs[0].data)).status,'queued');assert.equal(calls,0,'automatic source refresh does not start model extraction');
+ await forgetSource('owner','auto-source');
+ const previousKey=testEnv.OPENAI_API_KEY;testEnv.OPENAI_API_KEY='fixture-key';t.after(()=>{testEnv.OPENAI_API_KEY=previousKey;});
+ await (await import('../lib/oron/auto-memory.ts')).refreshAutoMemory('owner',{limit:1});
+ assert.equal(calls,0,'a queued source forgotten before extraction is not sent to the model');
+ const remaining=Number(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='memory-learning-job'").get()?.n);
+ sqlite.prepare("UPDATE keys SET value=json_set(value,'$.memoryLearning.enabled',json('false')) WHERE key='settings:owner'").run();
+ insert('disabled-source','source',{provider:'notion',title:'Disabled',status:'ready',accessStatus:'available',revision:1,content:'old'});
+ await saveSourceDocuments('owner',{id:'disabled-source',revision:1},[{id:'notion:disabled',title:'Disabled',url:'https://www.notion.so/disabled',content:'Other notes',updatedAt:null,metadata:{}}],'coverage',undefined,{automatic:true});
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='memory-learning-job'").get()?.n,remaining,'disabled learning creates no new job');
+});
+
+test('automatic enqueue failure leaves indexed source evidence recoverable by scheduled backfill',async t=>{
+ const {insert,sqlite,database}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('settings:owner',JSON.stringify({memoryLearning:{enabled:true,generation:1}}),1);
+ insert('backfill-source','source',{provider:'notion',title:'Notes',status:'ready',accessStatus:'available',revision:1,content:'old'});
+ const originalPrepare=database.prepare.bind(database);let failed=false;
+ database.prepare=(sql:string)=>{if(!failed&&sql.includes("'memory-learning-job'")&&sql.startsWith('INSERT OR IGNORE')){failed=true;throw new Error('temporary queue outage');}return originalPrepare(sql);};
+ t.after(()=>{database.prepare=originalPrepare;});
+ const saved=await saveSourceDocuments('owner',{id:'backfill-source',revision:1},[{id:'notion:recover',title:'Notes',url:'https://www.notion.so/recover',content:'Recoverable private notes',updatedAt:null,metadata:{}}],'coverage',undefined,{automatic:true});
+ assert.equal(saved.status,'ready');assert.equal(failed,true,'the source succeeded despite a queue outage');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='memory-learning-job'").get()?.n,0);
+ database.prepare=originalPrepare;
+ const result=await (await import('../lib/oron/auto-memory.ts')).refreshAutoMemory('owner',{limit:1});
+ assert.equal(result.enqueued,1,'scheduled backfill discovers the missed eligible anchor');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='memory-learning-job'").get()?.n,1);
+});
+
+test('a source-list failure before the service commits its cursor preserves the previous cursor',async t=>{
+ const {sqlite,database}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('automation-sync-cursor:owner','source-02',1);
+ const originalPrepare=database.prepare.bind(database);let failed=false;
+ database.prepare=(sql:string)=>{if(sql.startsWith("SELECT id,json_remove(data,'$.content','$.captureKey')")){failed=true;throw new Error('temporary source listing failure');}return originalPrepare(sql);};
+ t.after(()=>{database.prepare=originalPrepare;});
+ const previousError=console.error;console.error=()=>{};t.after(()=>{console.error=previousError;});
+ const result=await (await import('../lib/oron/service.ts')).serviceTick('owner');
+ assert.equal(failed,true);assert.deepEqual(result.sources,{error:'Source refresh needs attention in Sources.'});
+ assert.equal(sqlite.prepare("SELECT value FROM keys WHERE key='automation-sync-cursor:owner'").get()?.value,'source-02','a batch that never completed does not advance the durable cursor');
+});

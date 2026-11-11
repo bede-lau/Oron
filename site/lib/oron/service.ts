@@ -40,12 +40,12 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  const overloaded=()=>failure.first?.category==='database_overload';
  let skippedAfterOverload=false;
  const noteFailure=(name:string,error:unknown)=>{const receipt=tickErrorReceipt(name,error,Date.now());failure.first??=receipt;if(receipt.category==='database_overload'&&failure.first.category!=='database_overload')failure.first=receipt;console.error('Oron service tick segment failed',name,receipt.name,receipt.category);return receipt;};
- const segment=async<T,F>(name:string,work:()=>Promise<T>,fallback:F):Promise<T|F>=>{if(overloaded()){skippedAfterOverload=true;return fallback;}try{return await work();}catch(error){noteFailure(name,error);return fallback;}};
+ const segment=async<T,F>(name:string,work:()=>Promise<T>,fallback:F):Promise<T|F>=>{if(overloaded()){skippedAfterOverload=true;return fallback;}const started=Date.now();try{return await work();}catch(error){noteFailure(name,error);return fallback;}finally{if(sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress)console.info('Oron scheduler segment timing',name,Math.max(0,Date.now()-started));}};
  // Due accountability check-ins run first: a stall or overload in email, Telegram, sources or delivery can no longer skip
  // them. The general jobs pass below is a no-op for these occurrences (the job-run claim row exists and nextRunAt advanced).
  result.goalJobs=await segment('goal-jobs',async()=>(await import('./jobs')).tickAccountabilityJobs(owner,Date.now(),sourcePath,schedulerCredential),{error:'Goal check-ins need attention.'});
- result.proactiveEmail=await segment('proactive-email',async()=>(await import('./proactive-email')).checkProactiveEmail(owner),{status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'});
- const prefs=await segment('settings',()=>settings(owner),{} as Awaited<ReturnType<typeof settings>>);
+ async function proactiveEmail(){result.proactiveEmail=await segment('proactive-email',async()=>(await import('./proactive-email')).checkProactiveEmail(owner),{status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'});}
+ async function telegram(){const prefs=await segment('settings',()=>settings(owner),{} as Awaited<ReturnType<typeof settings>>);
  // Inside the breaker: after an overload no Telegram work (webhook status, queue drain or polling) runs, even with a runtime token.
  await segment('telegram',async()=>{
   if(!(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN))return;
@@ -57,17 +57,45 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
    }else if(webhook.registered){result.telegram={...webhook,transport:'webhook',error:'Telegram webhook needs attention in Settings.'};}
    else result.telegram=await pollBot(owner);
   }catch(error){if(isOverloadError(error))throw error;result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}
- },undefined);
- await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined,{automatic:true});await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);
- result.delivery=await segment('delivery',()=>tickScheduled(owner),{error:'Scheduled delivery needs attention.'});
- result.jobs=await segment('jobs',async()=>(await import('./jobs')).tickJobs(owner,Date.now(),undefined,sourcePath,schedulerCredential),{error:'Scheduled jobs need attention.'});
- result.events=await segment('events',async()=>(await import('./event-consumer')).consumeEvents(owner),{error:'Background events need attention.'});
- result.whatsappAdvisories=await segment('whatsapp-advisories',async()=>(await import('./inbox-advisory')).drainWhatsAppAdvisories(owner,{limit:3}),{processed:0,error:'WhatsApp invitation advisories need attention.'});
- result.voiceTranscriptsPurged=await segment('voice-purge',async()=>(await import('./voice-input')).purgeExpiredTranscripts(owner),null);
- result.skillTracesPurged=await segment('skill-purge',async()=>(await import('./skill-improvement')).purgeExpiredTraces(owner),null);
- result.personalInbox=await segment('inbox',async()=>{const pending=await (await import('./inbox')).ownerInbox().drain(owner);await (await import('./inbox-telegram')).deliverTelegramInbox(owner);return pending;},{error:'Personal reply drafts need attention in Settings.'});
- result.workflows=await segment('workflows',async()=>(await import('./workflow-chat')).tickWorkflows(owner),{error:'Workflow progress needs attention.'});
- result.memoryLearning=await segment('memory-learning',async()=>(await import('./auto-memory')).refreshAutoMemoryForTick(owner,{limit:4,budgetMs:15000}),{error:'Memory learning needs attention.'});
+ },undefined);}
+ async function sources(){await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined,{automatic:true});await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);}
+ async function delivery(){result.delivery=await segment('delivery',()=>tickScheduled(owner),{error:'Scheduled delivery needs attention.'});}
+ async function jobs(){result.jobs=await segment('jobs',async()=>(await import('./jobs')).tickJobs(owner,Date.now(),undefined,sourcePath,schedulerCredential),{error:'Scheduled jobs need attention.'});}
+ async function events(){result.events=await segment('events',async()=>(await import('./event-consumer')).consumeEvents(owner),{error:'Background events need attention.'});}
+ async function whatsappAdvisories(){result.whatsappAdvisories=await segment('whatsapp-advisories',async()=>(await import('./inbox-advisory')).drainWhatsAppAdvisories(owner,{limit:3}),{processed:0,error:'WhatsApp invitation advisories need attention.'});}
+ async function voicePurge(){result.voiceTranscriptsPurged=await segment('voice-purge',async()=>(await import('./voice-input')).purgeExpiredTranscripts(owner),null);}
+ async function skillPurge(){result.skillTracesPurged=await segment('skill-purge',async()=>(await import('./skill-improvement')).purgeExpiredTraces(owner),null);}
+ async function inbox(){result.personalInbox=await segment('inbox',async()=>{const pending=await (await import('./inbox')).ownerInbox().drain(owner);await (await import('./inbox-telegram')).deliverTelegramInbox(owner);return pending;},{error:'Personal reply drafts need attention in Settings.'});}
+ async function workflows(){result.workflows=await segment('workflows',async()=>(await import('./workflow-chat')).tickWorkflows(owner),{error:'Workflow progress needs attention.'});}
+ async function memoryLearning(){result.memoryLearning=await segment('memory-learning',async()=>(await import('./auto-memory')).refreshAutoMemoryForTick(owner,{limit:4,budgetMs:15000}),{error:'Memory learning needs attention.'});}
+ // The signed wake-up has a cooperative budget, checked only between awaited segments.
+ // A slow segment can exceed it; never abandon a live side effect or release its lock early.
+ const budgeted=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress;
+ // Preserve the existing ordering of check-ins, incoming Telegram commands,
+ // source refresh, delivery and time-sensitive jobs on every signed tick.
+ if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
+ const tasks=budgeted?[events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning];
+ const cursorKey='scheduler:segment-cursor:'+owner;
+ let cursor=0;
+ if(budgeted&&!overloaded()){
+  const raw=await segment('scheduler-cursor',()=>keyGet(cursorKey),null);
+  const parsed=Number(raw);if(Number.isInteger(parsed)&&parsed>=0&&parsed<tasks.length)cursor=parsed;
+  // Reserve a different starting point before work. A killed request or later D1
+  // overload cannot keep restarting the same slow segment forever.
+  await segment('scheduler-cursor',()=>keySet(cursorKey,String((cursor+1)%tasks.length)),undefined);
+ }
+ let completed=0;
+ while(completed<tasks.length&&!overloaded()){
+  // Always make progress on one segment, even if the goal pass used the budget.
+  if(budgeted&&completed>0&&Date.now()-startedAt>=20_000)break;
+  const index=(cursor+completed)%tasks.length;
+  await tasks[index]();completed++;
+ }
+ if(budgeted&&!overloaded()){
+  const next=(cursor+completed)%tasks.length;
+  await segment('scheduler-cursor',()=>keySet(cursorKey,String(next)),undefined);
+  if(completed<tasks.length)result.deferred={remaining:tasks.length-completed};
+ }
  await segment('receipt',()=>keySet('last-service-tick:'+owner,new Date().toISOString()),undefined);
  result.brief=await segment('brief',()=>getBriefStatus(owner),{error:'Brief status needs attention.'});
  await (async()=>{try{
