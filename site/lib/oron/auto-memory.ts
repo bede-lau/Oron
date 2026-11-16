@@ -259,12 +259,26 @@ export function usefulChatAnchor(content:string){
 }
 const BACKFILL_QUEUE_CAP=8,CHEAP_SKIP_LIMIT=20;
 /** The background tick skips the learning-status counts (whole-kind scans over messages and jobs) while learning is off; it reports that skip, not invented numbers. */
-export async function refreshAutoMemoryForTick(owner:string,options:{limit?:number;budgetMs?:number}={}){
+type RefreshOptions={limit?:number;budgetMs?:number};
+type RefreshCounters={enqueued:number;processed:number;saved:number;updated:number;conflicts:number;rejected:number};
+type FullRefresh=RefreshCounters&{remaining:number;hasMore:boolean;status:Awaited<ReturnType<typeof memoryLearningStatus>>;skippedReason?:'disabled'};
+type LightweightRefresh=RefreshCounters&{remaining:null;hasMore:null;status:null};
+type DisabledRefresh=RefreshCounters&{remaining:null;hasMore:false;status:null;skippedReason:'disabled'};
+export async function refreshAutoMemoryForTick(owner:string,options?:RefreshOptions&{omitStatus?:false}):Promise<FullRefresh|DisabledRefresh>;
+export async function refreshAutoMemoryForTick(owner:string,options:RefreshOptions&{omitStatus:true}):Promise<LightweightRefresh|DisabledRefresh>;
+export async function refreshAutoMemoryForTick(owner:string,options:RefreshOptions&{omitStatus?:true}):Promise<FullRefresh|LightweightRefresh|DisabledRefresh>;
+export async function refreshAutoMemoryForTick(owner:string,options:RefreshOptions&{omitStatus?:boolean}={}){
  const prefs=await settings(owner);
  if(prefs.memoryLearning?.enabled!==true)return {enqueued:0,processed:0,saved:0,updated:0,conflicts:0,rejected:0,remaining:null,hasMore:false,status:null,skippedReason:'disabled' as const};
+ if(options.omitStatus)return refreshAutoMemoryCore(owner,options,true);
  return refreshAutoMemory(owner,options);
 }
-export async function refreshAutoMemory(owner:string,options:{limit?:number;budgetMs?:number}={}){
+export async function refreshAutoMemory(owner:string,options:RefreshOptions={}){
+ return refreshAutoMemoryCore(owner,options,false);
+}
+async function refreshAutoMemoryCore(owner:string,options:RefreshOptions,omitStatus:true):Promise<LightweightRefresh>;
+async function refreshAutoMemoryCore(owner:string,options:RefreshOptions,omitStatus:false):Promise<FullRefresh>;
+async function refreshAutoMemoryCore(owner:string,options:RefreshOptions,omitStatus:boolean){
  const limit=limitOf(options.limit),start=Date.now();let enqueued=0,processed=0,saved=0,updated=0,rejected=0,conflicts=0;
  const prefs=await settings(owner);
  if(prefs.memoryLearning?.enabled===true){
@@ -292,6 +306,7 @@ export async function refreshAutoMemory(owner:string,options:{limit?:number;budg
    await db().prepare("UPDATE records SET data=json_remove(json_set(data,'$.anchorId',COALESCE(json_extract(data,'$.pendingAnchorId'),json_extract(data,'$.anchorId')),'$.status',CASE WHEN json_type(data,'$.pendingAnchorId')='text' THEN 'queued' ELSE ? END,'$.attempts',CASE WHEN json_type(data,'$.pendingAnchorId')='text' THEN 0 ELSE COALESCE(json_extract(data,'$.attempts'),0) END),'$.pendingAnchorId'),updated_at=? WHERE owner=? AND kind='memory-learning-job' AND id=? AND json_extract(data,'$.status')='running' AND updated_at=?").bind(state,Date.now(),owner,job.id,now).run();processed++;
   }
  }
+ if(omitStatus)return {enqueued,processed,saved,updated,conflicts,rejected,remaining:null,hasMore:null,status:null};
  const status=await memoryLearningStatus(owner),remaining=status.backfill.remaining;return {enqueued,processed,saved,updated,conflicts,rejected,remaining,hasMore:remaining>0,status,...(!status.enabled?{skippedReason:'disabled'}:{})};
 }
 

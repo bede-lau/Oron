@@ -1,6 +1,8 @@
 import {HttpError} from './auth';
 import {db,runtime,keyGet,keySet,settings,saveSettings} from './store';
 import {syncAllSources} from './sources';
+import {isOverloadError} from './d1-errors';
+export {isOverloadError} from './d1-errors';
 import {drainTelegram,pollBot,webhookStatus} from './telegram';
 import {tickScheduled,getBriefStatus} from './scheduling';
 import {serviceAccessEnabled} from './service-capability';
@@ -19,14 +21,12 @@ export async function serviceOwner(){
 export async function serviceEmailTick(owner:string){
  return await (await import('./proactive-email')).checkProactiveEmail(owner);
 }
-/** D1's throttle: "DB is overloaded. Too many resources consumed within a 10 second window". Nothing else is retried on this signal. */
-export function isOverloadError(error:unknown){const text=error instanceof Error?error.message:typeof error==='string'?error:'';return /(?:^|\b)(?:D1_ERROR|D1_EXEC_ERROR|SQLITE_[A-Z_]+|D1 DB)\b/i.test(text)&&/overloaded|too many resources consumed/i.test(text);}
 /** How long the scheduler service should wait after an overloaded tick before waking the Site again. */
 export const OVERLOAD_RETRY_MS=120_000;
 /** Error receipts name only the failing segment, the error class and an allowlisted category: never messages, rows or identifiers. */
 function tickErrorReceipt(segment:string,error:unknown,at:number){
  const text=error instanceof Error?error.message:'';
- const category=error instanceof HttpError?`http_${error.status}`:isOverloadError(error)?'database_overload':/malformed JSON|JSON path error/i.test(text)?'database_json':/no such (?:table|column)/i.test(text)?'database_schema':/too many (?:SQL variables|arguments)|SQLITE_TOOBIG/i.test(text)?'database_limit':/D1_|SQLITE_/i.test(text)?'database_other':error instanceof SyntaxError?'parse':'unknown';
+ const category=isOverloadError(error)?'database_overload':error instanceof HttpError?`http_${error.status}`:/malformed JSON|JSON path error/i.test(text)?'database_json':/no such (?:table|column)/i.test(text)?'database_schema':/too many (?:SQL variables|arguments)|SQLITE_TOOBIG/i.test(text)?'database_limit':/D1_|SQLITE_/i.test(text)?'database_other':error instanceof SyntaxError?'parse':'unknown';
  return {at,segment,name:error instanceof Error?error.name:'unknown',category};
 }
 export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalServiceTick,verifiedSchedulerRequest?:VerifiedSchedulerRequest){
@@ -67,7 +67,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  async function skillPurge(){result.skillTracesPurged=await segment('skill-purge',async()=>(await import('./skill-improvement')).purgeExpiredTraces(owner),null);}
  async function inbox(){result.personalInbox=await segment('inbox',async()=>{const pending=await (await import('./inbox')).ownerInbox().drain(owner);await (await import('./inbox-telegram')).deliverTelegramInbox(owner);return pending;},{error:'Personal reply drafts need attention in Settings.'});}
  async function workflows(){result.workflows=await segment('workflows',async()=>(await import('./workflow-chat')).tickWorkflows(owner),{error:'Workflow progress needs attention.'});}
- async function memoryLearning(){result.memoryLearning=await segment('memory-learning',async()=>(await import('./auto-memory')).refreshAutoMemoryForTick(owner,{limit:4,budgetMs:15000}),{error:'Memory learning needs attention.'});}
+ async function memoryLearning(){result.memoryLearning=await segment('memory-learning',async()=>(await import('./auto-memory')).refreshAutoMemoryForTick(owner,{limit:4,budgetMs:15000,...(sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress?{omitStatus:true as const}:{})}),{error:'Memory learning needs attention.'});}
  // The signed wake-up has a cooperative budget, checked only between awaited segments.
  // A slow segment can exceed it; never abandon a live side effect or release its lock early.
  const budgeted=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress;

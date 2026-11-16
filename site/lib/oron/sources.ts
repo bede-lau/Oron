@@ -3,6 +3,7 @@ import {googleToken} from './google';
 import {GitHubClient,validateRepo} from './github';
 import {get,listSourceMetadata,put,settings,saveSettings,seal,unseal,capture,deleteCaptures,db,runtime,keyGet,keySet,type Data} from './store';
 import {HttpError} from './auth';
+import {isOverloadError} from './d1-errors';
 import {selectSyncBatch} from './sync-queue';
 import {normalizeSourceSelection,normalizeNotionReference,sourceFailureKind,type SourceSelection} from './source-selection';
 import {provenanceIds} from './knowledge';
@@ -108,21 +109,25 @@ export async function saveSourceDocuments(owner:string,source:Data,documents:Sou
  }
  const revision=Number(current.revision||0)+1;const captureKey=await capture(owner,source.id,content,revision);
  const updated:Data={...current,title,content,status:'ready',accessStatus:'available',error:null,syncError:null,syncedAt,syncAttemptAt:syncedAt,captureKey,revision,partial,syncMode:'manual',coverage,documentCount:documents.length,links:documents.map(d=>({title:d.title,url:d.url})),documents:savedDocuments,commit:documents[0]?.metadata.commit??null};delete updated.revokedConnectionId;
+ let captureMayBeReferenced=false;
  try{
-  const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt,connectionGeneration});
+  // An upload can finish after a concurrent Forget or revocation scanned the
+  // bucket. Fence it before dispatch, while deleting this unique key is safe.
+  if(captureKey){const latest=await get(owner,'source',source.id);if(!latest||hasForgetIntent(latest)||Number(latest.revision||0)!==Number(current.revision||0)||latest.status!==current.status||latest.accessStatus!==current.accessStatus)throw new HttpError(409,'Source changed during refresh. Retry with current permissions.');}
+  const indexed=await indexSourceDocuments({owner,source:current,documents,parentData:updated,syncedAt,connectionGeneration,onBatchPhase:phase=>{captureMayBeReferenced=phase!=='not-committed';}});
   if(options.automatic){
    // Persist identifier-only learning jobs before returning. The scheduled learning
    // segment handles extraction; do not spawn one model run per refreshed source.
-   // Backfill can recover enqueue failures without failing an already committed sync.
-   try{await (await import('./auto-memory')).enqueueMemorySource(owner,current.id);}catch{/* scheduled backfill retries eligible anchors */}
+   // Backfill can recover ordinary enqueue failures without failing a committed sync.
+   try{await (await import('./auto-memory')).enqueueMemorySource(owner,current.id);}catch(error){if(isOverloadError(error))throw error;/* scheduled backfill retries eligible anchors */}
   }else{
    const enqueue=import('./auto-memory').then(async({enqueueMemorySource,refreshAutoMemory})=>{await enqueueMemorySource(owner,current.id);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(enqueue);}catch{void enqueue;}
   }
   // Only changed content is an event: an unchanged scheduled sync must not churn digests or cancel in-flight analysts.
-  if(String(current.content??'')!==content){try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${source.id}:${revision}`,note:'content changed'});}catch{/* telemetry never blocks a refresh */}}
+  if(String(current.content??'')!==content){try{const {recordEvent}=await import('./events');await recordEvent(owner,{type:'source.revision.changed',key:`${source.id}:${revision}`,note:'content changed'});}catch(error){if(isOverloadError(error))throw error;/* ordinary telemetry failure never blocks a refresh */}}
   return {...indexed.parent,updatedAt:syncedAt};
  }catch(error){
-  if(captureKey)await runtime().BUCKET?.delete(captureKey);
+  if(captureKey&&!captureMayBeReferenced){try{await runtime().BUCKET?.delete(captureKey);}catch(cleanupError){if(!isOverloadError(error))throw cleanupError;}}
   throw error;
  }
 }
@@ -156,6 +161,7 @@ export async function syncSource(owner:string,id:string,options:{automatic?:bool
   const {documents,coverage}=await readSelectedSource(source.provider,selection,token,source.repo||source.pageId);
   return await saveSourceDocuments(owner,source,documents,coverage,connectionGeneration,options);
  }catch(error){
+  if(isOverloadError(error))throw error;
   if(error instanceof HttpError&&error.status===409)throw error;
   const message=error instanceof Error?error.message:'Source sync failed.';const kind=sourceFailureKind(error);
   const current=await get(owner,'source',id);if(!current)throw new HttpError(404,'Source was deleted during refresh.');
@@ -195,7 +201,7 @@ async function finishSourceRevocation(owner:string,source:Data,captureThroughRev
  await deleteCaptures(owner,fence.sourceId,captureThroughRevision);
  await conversationStore(db()).forgetSources(owner,[fence.sourceId],fence);
  const finalized=await db().prepare("UPDATE records SET data=json_set(data,'$.status','revoked'),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='revoking' AND COALESCE(json_extract(data,'$.revokedConnectionId'),NULL) IS ?").bind(Date.now(),owner,fence.sourceId,fence.revision,fence.generation).run();
- if(finalized.meta.changes){try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'source.revision.changed',key:`${fence.sourceId}:${fence.revision}`,note:'revoked'});}catch{/* telemetry never blocks revocation */}return hasForgetIntent(source)?removeForgottenSource(owner,source):true;}
+ if(finalized.meta.changes){try{const {recordEvent}=await import('./events');await recordEvent(owner,{type:'source.revision.changed',key:`${fence.sourceId}:${fence.revision}`,note:'revoked'});}catch(error){if(isOverloadError(error))throw error;/* ordinary telemetry failure never blocks revocation */}return hasForgetIntent(source)?removeForgottenSource(owner,source):true;}
  const current=await get(owner,'source',fence.sourceId);if(current&&hasForgetIntent(current)&&current.status==='revoked')return removeForgottenSource(owner,current);return !!current&&current.status==='revoked'&&Number(current.revision)===fence.revision;
 }
 async function removeForgottenSource(owner:string,source:Data){
@@ -256,11 +262,13 @@ export async function syncAllSources(owner:string,afterId?:string,options:{autom
  const all=await listSourceMetadata(owner,200);let candidates=all.filter(source=>source.internalOnly!==true&&source.connectionMode!=='sites'&&!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider)&&(!['mastodon-account','bluesky-account'].includes(source.provider)||hasForgetIntent(source)||source.status==='revoking'));
  if(options.automatic&&candidates.some(source=>source.status==='revoked'||source.accessStatus==='revoked')){
   const config=await settings(owner);
-  candidates=candidates.filter(source=>!isRevokedSourceCoolingDown(source,sourceConnectionGeneration(config,String(source.provider||''))));
+  candidates=candidates.filter(source=>(source.status==='revoked'&&hasForgetIntent(source))||!isRevokedSourceCoolingDown(source,sourceConnectionGeneration(config,String(source.provider||''))));
  }
  const {batch,total,remaining,nextCursor}=selectSyncBatch(candidates,afterId,options.automatic?AUTOMATIC_SYNC_LIMIT:BULK_SYNC_LIMIT);
  const results:{id:string;title:string;ok:boolean;error?:string}[]=new Array(batch.length);let workerIndex=0;
- const worker=async()=>{while(true){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id,{automatic:options.automatic});results[index]={id:source.id,title:source.title,ok:true};}catch(error){results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
- await Promise.all(Array.from({length:Math.min(BULK_SYNC_CONCURRENCY,batch.length)},worker));const synced=results.filter(result=>result.ok).length;
+ const fatal:{overload:boolean;error:unknown}={overload:false,error:undefined};
+ const worker=async()=>{while(!fatal.overload){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id,{automatic:options.automatic});results[index]={id:source.id,title:source.title,ok:true};}catch(error){if(isOverloadError(error)){if(!fatal.overload){fatal.overload=true;fatal.error=error;}return;}results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
+ // A rejected batch has no usable cursor: drain started workers before propagating, so callers retry their prior cursor.
+ await Promise.all(Array.from({length:Math.min(BULK_SYNC_CONCURRENCY,batch.length)},worker));if(fatal.overload)throw fatal.error;const synced=results.filter(result=>result.ok).length;
  return {total,attempted:batch.length,synced,failed:results.length-synced,remaining,hasMore:remaining>0,nextCursor,notes:all.filter(source=>source.provider==='note').length,results};
 }
