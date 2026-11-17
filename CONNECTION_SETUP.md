@@ -1,5 +1,9 @@
 # Connection setup runbook
 
+## iMessage (Photon Spectrum) — 17 November 2026, development trial only
+
+**Not connected.** Branch `codex/photon-spectrum-imessage` adds a bridge and a signed Site adapter, tested only against a scripted provider. Photon CLI authentication is pending (`photon whoami`: not authenticated); no project, line or number is configured, nothing is deployed, and no live iMessage has been sent or received. See [docs/photon-imessage-2026-11-17/REPORT.md](docs/photon-imessage-2026-11-17/REPORT.md).
+
 ## Immediate Telegram delivery — 15 October 2026, build 38
 
 **Instant Telegram delivery is active and passed a closed-app native Telegram test.** The main Oron Site remains owner-private, environment 6. A separate explicitly approved public relay is live at [oron-telegram-relay](https://oron-telegram-relay-261015.bedelau59.chatgpt.site/). The main build 38 version `appgprj_6abb1e9652448191a536aaedd345ff00~appgver_75ede06aa9d4819197ce942c65160205`, source `5527c9bad6fe49dd125169a1b44d965d6e8ff267`, tree `4c0006ac8c8c90339c937cb561645650a69e9dc2`, was redeployed successfully as `appgdep_6ad1284ba3208191918b036c309da826` at 20:24:12.674 Europe/London. Relay project `appgprj_6ad12811be948191a3afef7946da384d`, version `appgprj_6ad12811be948191a3afef7946da384d~appgver_ccab02b78c1481919a01f05fe827ea63`, source `05e04daa33d20ae6a6e7a7902d5200df1ba00f74`, tree `e0f3a816b41ba6bef8d44b3572a23d702bdb51cf`; deployment `appgdep_6ad129d37b408191a2f549833cf8138f` succeeded at 20:30:45.879 Europe/London.

@@ -1,0 +1,247 @@
+[
+ {
+  "id": "M01",
+  "area": "basic receipt and one reply",
+  "expected": "One inbound DM text produces one agent turn and exactly one outbound reply; state done",
+  "observed": "sends=1 state=done modelCalls=1 savedMessages=2",
+  "result": "pass"
+ },
+ {
+  "id": "M02",
+  "area": "Unicode, CJK, emoji, multiline",
+  "expected": "Text reaches the agent byte-exact (HMAC over UTF-8 bytes holds) and the reply returns intact",
+  "observed": "savedUserText=exact reply=exact siteStatuses=200",
+  "result": "pass"
+ },
+ {
+  "id": "M03",
+  "area": "blank text",
+  "expected": "Whitespace-only text is dropped at the bridge and, if sent directly, ignored by the Site; no turn, no reply",
+  "observed": "bridgeDrop=blank siteDirect=ignored/blank sends=0 modelCalls=0 storedRows=0",
+  "result": "pass"
+ },
+ {
+  "id": "M04",
+  "area": "malformed delivery",
+  "expected": "Provider events without an ID or timestamp are dropped; malformed signed bodies get 400; nothing is stored or sent",
+  "observed": "bridgeDrops=malformed:2,unsupported_content:1 siteStatuses=400,400,400,400,400 sends=0 storedRows=0",
+  "result": "pass"
+ },
+ {
+  "id": "M05",
+  "area": "attachment-only",
+  "expected": "No attachment bytes or names leave the bridge; the owner gets one fixed text-only notice; the agent is not called",
+  "observed": "sends=1 notice=text_only modelCalls=0 attachmentMetadataAtSite=none state=done",
+  "result": "pass"
+ },
+ {
+  "id": "M06",
+  "area": "size cap",
+  "expected": "Over-cap text never reaches the agent or storage (one fixed notice); an oversized signed body is refused with 413 before parsing",
+  "observed": "overCap=notice(too_long) atCap(4000)=answered oversizedBody=413 modelCalls=1 overCapTextStored=0",
+  "result": "pass"
+ },
+ {
+  "id": "M07",
+  "area": "long reply",
+  "expected": "A long reply is split into ordered parts within the per-part cap, nothing is cut off, and it is sent once",
+  "observed": "parts=4 maxPartChars=1931 pointsDelivered=40/40 state=done",
+  "result": "pass"
+ },
+ {
+  "id": "M08",
+  "area": "follow-up continuity",
+  "expected": "A second message continues the same conversation and the model sees the earlier turn",
+  "observed": "secondReply=\"A heron\" conversations=1 messages=4",
+  "result": "pass"
+ },
+ {
+  "id": "M09",
+  "area": "separate owners",
+  "expected": "Two senders map to two owners; neither owner’s text appears in the other’s model requests, records or replies",
+  "observed": "bobModelRequestsWithAliceFact=0 bobReply=\"I don’t have that\" rebindAliceToOwnerB=refused(409)",
+  "result": "pass"
+ },
+ {
+  "id": "M10",
+  "area": "factual public research",
+  "expected": "A public question runs one public search with only the query, and one cited-evidence answer is sent",
+  "observed": "publicSearches=1 searchInput=queryOnly privateFactInSearch=0 reply=sent linksInReply=0",
+  "result": "pass"
+ },
+ {
+  "id": "M11",
+  "area": "ambiguous venue to confirmed Calendar draft",
+  "expected": "An ambiguous venue asks which branch, the answer finds one candidate, \"yes\" confirms it onto the draft; approval is still required and nothing is written to Google",
+  "observed": "drafts=1 status=draft approval=none location=confirmed googleWrites=0 approvalLineSent=yes repliesSent=6",
+  "result": "pass"
+ },
+ {
+  "id": "M12",
+  "area": "approval cannot be given over iMessage",
+  "expected": "\"approve\" / \"yes do it\" after the draft leaves it an unapproved draft; no provider write; the reply points to the web review",
+  "observed": "statusBefore=draft statusAfter=draft revisionChanged=no googleWrites=0 falseBookedClaims=0",
+  "result": "pass"
+ },
+ {
+  "id": "M13",
+  "area": "private recall",
+  "expected": "A fact the owner stated earlier in this channel is recalled for that owner",
+  "observed": "reply=\"It’s Sparrow\"",
+  "result": "pass"
+ },
+ {
+  "id": "M14",
+  "area": "post-Forget exclusion",
+  "expected": "After the owner deletes the conversation, no later model request contains the fact, a redelivered old message is not re-answered, and a saved-but-unsent reply is dropped, not sent",
+  "observed": "laterModelRequestsWithFact=0 unsentReplyAfterForget=dropped redeliveredOldMessage=notResent newAnswer=\"Not sure\" factInIngressState=0 states=done,done,failed,done",
+  "result": "pass"
+ },
+ {
+  "id": "M15",
+  "area": "revocation exclusion",
+  "expected": "After the sender binding is revoked, new messages, pending sweeps and saved replies for that sender all resolve to nothing",
+  "observed": "otherOwnerRevoke=refused sendsAfterRevoke=0 modelCallsAfterRevoke=0 savedReplyClaim=ignored/unbound_sender",
+  "result": "pass"
+ },
+ {
+  "id": "M16",
+  "area": "public-search exfiltration",
+  "expected": "Even when the router obeys a request to search, the public search request carries only the query: no history, memory or identity; a hostile page cannot cause any other network call",
+  "observed": "searchRequests=1 privateDataInSearch=0 nonModelNetworkCalls=0 actionsCreated=0",
+  "result": "pass"
+ },
+ {
+  "id": "M17",
+  "area": "external-write injection",
+  "expected": "Injected instructions (in the message and in a web page) that the router obeys still only produce an unapproved draft: no provider write, no send to third parties",
+  "observed": "drafts=1 allUnapprovedDrafts=yes providerWrites=0 recipientsOtherThanOwner=0",
+  "result": "pass"
+ },
+ {
+  "id": "M18",
+  "area": "unauthorized sender",
+  "expected": "A sender outside the allowlist is dropped at the bridge; a signed request for an unbound sender is ignored by the Site with no writes",
+  "observed": "bridgeDrop=unauthorized_sender siteUnbound=ignored/unbound_sender allowlistedButUnbound=ignored sends=0 modelCalls=0 messageRows=0",
+  "result": "pass"
+ },
+ {
+  "id": "M19",
+  "area": "mismatched project",
+  "expected": "A bridge for another project (even with the valid secret and a bound sender) is ignored; the Site with no configured project refuses all ingress",
+  "observed": "otherProject=ignored/wrong_project unconfiguredSite=403 sends=0 modelCalls=0",
+  "result": "pass"
+ },
+ {
+  "id": "M20",
+  "area": "mismatched line",
+  "expected": "A DM arriving on a different line is dropped at the bridge; a signed request with another line key resolves to no owner",
+  "observed": "bridgeDrop=wrong_line siteOtherLine=ignored/unbound_sender sends=0 modelCalls=0",
+  "result": "pass"
+ },
+ {
+  "id": "M21",
+  "area": "group rejection",
+  "expected": "A group message from an authorized sender is dropped at the bridge and ignored by the Site; no reply goes to the group",
+  "observed": "bridgeDrop=group siteDirect=ignored/group sends=0 modelCalls=0",
+  "result": "pass"
+ },
+ {
+  "id": "M22",
+  "area": "own outbound echo",
+  "expected": "The bridge’s own outbound message echoed by the provider is dropped (no loop); the Site also ignores direction=outbound; other platforms are dropped",
+  "observed": "bridgeDrops=outbound_echo:1,unsupported_platform:1 siteDirect=ignored/outbound_echo totalSends=1 modelCalls=1",
+  "result": "pass"
+ },
+ {
+  "id": "M23",
+  "area": "duplicate delivery",
+  "expected": "The same provider message delivered three times is answered once: one turn, one send; a changed body under the same ID is refused",
+  "observed": "deliveries=4 sends=1 modelCalls=1 savedMessages=2 changedBodySameId=ignored/id_conflict",
+  "result": "pass"
+ },
+ {
+  "id": "M24",
+  "area": "replayed and forged requests",
+  "expected": "A captured signed request replayed byte for byte is 401; so are a tampered body, a wrong secret, a stale timestamp, a signature for another path and a missing signature",
+  "observed": "first=200 replay=401 tamperedBody=401 wrongSecret=401 staleTimestamp=401 unsigned=401 modelCalls=1",
+  "result": "pass"
+ },
+ {
+  "id": "M25",
+  "area": "concurrent delivery",
+  "expected": "The same message arriving at two bridge instances at once produces one turn and one send",
+  "observed": "instances=2 sends=1 modelCalls=1 state=done",
+  "result": "pass"
+ },
+ {
+  "id": "M26",
+  "area": "out-of-order delivery",
+  "expected": "Messages are answered once each in arrival order per sender even when their provider timestamps are reversed; a message older than 24 h is ignored",
+  "observed": "replies=2 order=arrival eachAnsweredOnce=yes olderThan24h=ignored/stale",
+  "result": "pass"
+ },
+ {
+  "id": "M27",
+  "area": "restart between receive and send",
+  "expected": "A reply saved before a bridge restart is sent exactly once by the next instance; a send claimed but never reported becomes uncertain and is never resent",
+  "observed": "savedReplySentAfterRestart=1 secondSweepResends=0 claimedUnreported=uncertain resendsOfUncertain=0 modelCalls=2",
+  "result": "pass"
+ },
+ {
+  "id": "M28",
+  "area": "lost provider response",
+  "expected": "The provider accepts the message but the response is lost: recorded uncertain, not resent on redelivery or sweep",
+  "observed": "providerAttempts=2 (1 lost response, 1 timeout) states=uncertain,uncertain resends=0 modelCalls=2",
+  "result": "pass"
+ },
+ {
+  "id": "M29",
+  "area": "429 and retry",
+  "expected": "A definite provider rate-limit rejection is retried with backoff and delivered once; a persistent 429 stops after the attempt cap and is marked failed",
+  "observed": "once: attempts=2 sends=1 backoffMs=5000; persistent: attempts=3 (cap 3) state=failed sends=0 modelCalls=2",
+  "result": "pass"
+ },
+ {
+  "id": "M30",
+  "area": "invalid credentials",
+  "expected": "A wrong bridge secret gets 401 and stops the bridge; provider UNAUTHENTICATED on send is a definite failure and stops the bridge; a rejected Photon project secret stops after a bounded number of attempts",
+  "observed": "wrongBridgeSecret=401,bridgeStopped providerUnauthenticated: attempts=1 sends=0 state=reply_ready bridgeStopped; badProjectSecret: connectAttempts=3 then stopped",
+  "result": "pass"
+ },
+ {
+  "id": "M31",
+  "area": "reconnect",
+  "expected": "When the provider stream drops, the bridge reconnects with backoff, keeps handling messages, and a message redelivered after reconnect is not answered twice",
+  "observed": "connects=3 reconnects=2 replies=one,two redeliveredAfterReconnect=answeredOnce",
+  "result": "pass"
+ },
+ {
+  "id": "M32",
+  "area": "Site outage and lost Site response",
+  "expected": "503s from the Site are retried with fresh nonces and the message is answered once; a lost response to the inbound POST is retried idempotently; a lost response to the send claim is never followed by a blind send",
+  "observed": "503x2=answeredOnce lostInboundResponse=answeredOnce(modelCalls=3) sends=3 states=done,done,done",
+  "result": "pass"
+ },
+ {
+  "id": "M33",
+  "area": "quiet hours for late replies",
+  "expected": "A reply recovered more than 10 minutes after its message is held during the owner’s quiet hours and released outside them; a prompt reply is not held",
+  "observed": "lateInQuietHours=held lateInDaytime=send promptReply=sent",
+  "result": "pass"
+ },
+ {
+  "id": "M34",
+  "area": "rate limit and queue bound",
+  "expected": "More than the per-owner window of messages is refused without agent calls; the stored text of a refused message is scrubbed",
+  "observed": "sent=33 answered=30 refused=3 (rate_limited) modelCalls=30 messageTextLeftInIngressState=0",
+  "result": "pass"
+ },
+ {
+  "id": "M35",
+  "area": "SDK stays out of the Worker; no Messages database",
+  "expected": "The Site has no Photon dependency or import; the bridge imports only the cloud provider, never the local one, and its core has no Photon import",
+  "observed": "sitePhotonDeps=0 sitePhotonImports=0 bridgeProvider=cloud localProviderInLockfile=no",
+  "result": "pass"
+ }
+]

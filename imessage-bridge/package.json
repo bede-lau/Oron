@@ -1,0 +1,18 @@
+{
+  "name": "oron-imessage-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Separate Node service that holds the Photon Spectrum iMessage SDK and relays one-to-one text to the Oron Site over a signed HTTP adapter.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@spectrum-ts/core": "12.16.0",
+    "@spectrum-ts/imessage": "12.16.0"
+  }
+}

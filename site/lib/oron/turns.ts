@@ -29,7 +29,7 @@ import {reconcileReplayFeedback} from './replay-feedback';
 
 export {turnRecordId,type TurnFence};
 export type TurnStatus='queued'|'pending'|'succeeded'|'failed'|'unknown'|'cancelled';
-export type TurnChannel='web'|'agent'|'telegram'|'brief'|'scheduled-brief'|'scheduled-job';
+export type TurnChannel='web'|'agent'|'telegram'|'imessage'|'brief'|'scheduled-brief'|'scheduled-job';
 export type TurnRecord={conversationId:string;requestHash:string;status:TurnStatus;startedAt:number;privacyRevision?:number;sequence?:number;channel?:string;touchedAt?:number;fence?:number;leaseUntil?:number;finishedAt?:number;messageId?:string;userMessageId?:string;errorCode?:string};
 export type TurnReceipt=OronAgentReceipt&{attachments?:ChatAttachment[];userContent?:string};
 export type TurnOutcome<T>=
@@ -47,7 +47,7 @@ export const TURN_LIMITS={maxOpenPerConversation:8,leaseMs:10*60_000,abandonMs:4
  * row, scheduled tick) rather than a live browser poll. Such a turn keeps its
  * queue position for longer; if it still is not retried it is cancelled
  * terminally (`queue_expired`), never silently re-queued behind later turns. */
-const DURABLE_RETRY_CHANNELS=`('telegram','scheduled-brief')`;
+const DURABLE_RETRY_CHANNELS=`('telegram','imessage','scheduled-brief')`;
 const OPEN=`('queued','pending')`;
 const TERMINAL=new Set<TurnStatus>(['succeeded','failed','unknown','cancelled']);
 /** Failures that must never be re-queued: retrying would reorder or resurrect work. */

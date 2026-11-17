@@ -140,6 +140,14 @@ async function handle(request:Request){
    }
    throw new HttpError(404,'Not found.');
   }
+  if(path[0]==='imessage'&&path.length===2&&method==='POST'){
+   // Bridge-only ingress: signed over the raw bytes, replay-fenced, and never reachable by a browser session.
+   const {verifyIMessageRequest,receiveIMessage,deliverIMessage,pendingIMessages,IMESSAGE_PATHS}=await import('@/lib/oron/imessage');
+   if(path[1]==='inbound')return json(await receiveIMessage(await verifyIMessageRequest(request,IMESSAGE_PATHS.inbound)));
+   if(path[1]==='delivery')return json(await deliverIMessage(await verifyIMessageRequest(request,IMESSAGE_PATHS.delivery)));
+   if(path[1]==='pending')return json(await pendingIMessages(await verifyIMessageRequest(request,IMESSAGE_PATHS.pending)));
+   throw new HttpError(404,'Not found.');
+  }
   if(path.join('/')==='telegram/webhook'){
    const workers=await import('cloudflare:workers');
    return await webhookRequest(request,{waitUntil:promise=>workers.waitUntil(promise)});
