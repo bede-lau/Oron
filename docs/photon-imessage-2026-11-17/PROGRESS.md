@@ -24,3 +24,5 @@ Docs version used: Photon **Stable** (Spectrum, `spectrum-ts`, `@photon-ai/cli@l
 - Run 1 of the matrix: 30 pass, 5 fail (M02, M11, M12, M17, M25), preserved in evidence/matrix-run1-initial.json. M25 was a real defect (two deliveries of one message could both claim it and neither sent): fixed with a per-message processing lease in imessage.ts.
 - Saved imessage-bridge/tests/core.test.mjs; matrix run 2 after fixes: 35/35; tsc clean.
 - Saved REPORT.md, evidence/matrix-run2-final.json, imessage-bridge/README.md, CONNECTION_SETUP.md iMessage note. Checks: tsc 0, build 0, lint and backend identical to base failures.
+- 2026-11-23: Photon login completed via `photon login --no-browser`; created Free iMessage-only project `oron-imessage-dev` (US), no billing step; lines and users empty pending the authorized test sender.
+- Added owner pairing (`POST /api/imessage-link`, `link CODE`), scenarios M36-M37; matrix run 3: 37/37; tsc clean.

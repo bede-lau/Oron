@@ -392,3 +392,33 @@ scenario('M35','SDK stays out of the Worker; no Messages database','The Site has
  assert.ok(/from "@spectrum-ts\/imessage"/.test(index));assert.ok(!/^import .*imessage-local/m.test(index));assert.ok(!/^import .*(spectrum|photon)/m.test(core));assert.ok(!/imessage-local|chat\.db|sqlite/i.test(lock+core));
  return `sitePhotonDeps=0 sitePhotonImports=${hits} bridgeProvider=cloud localProviderInLockfile=no`;
 });
+scenario('M36','owner pairing by one-time code','An allowlisted but unbound sender who texts the code issued to a signed-in owner is linked to exactly that owner; the link message is not answered, the next message is, and the code is single-use',async f=>{
+ const {code}=await imessage.createIMessagePairing(A);
+ await f.deliver(BOB,'hello before linking');
+ await f.deliver(BOB,`link ${code.toLowerCase()}`);
+ assert.equal(f.sends.length,0,'neither the unbound message nor the link message is answered');assert.equal(f.models.length,0);
+ assert.equal(count(f,'imessage:pair:%'),0,'the code is consumed');assert.equal(count(f,'imessage:bind:%'),1);
+ f.enqueue('reply_directly',{reply:'Hey'});await f.deliver(BOB,'hello after linking');
+ assert.equal(f.sends.length,1);assert.equal(f.sends[0].sender,BOB);
+ // The same code cannot link a second sender.
+ await f.deliver(ALICE,`link ${code}`);
+ assert.equal(count(f,'imessage:bind:%'),1);assert.equal(f.sends.length,1);
+ return `beforeLink=ignored linkMessage=linked,noReply afterLink=answered(${f.sends.length}) codeReuseBySecondSender=ignored bindings=1 pairRows=0`;
+});
+scenario('M37','pairing fails closed','A wrong code, an expired code, a code sent in a group or from an outbound echo, and a code sent by a sender already bound to another owner all leave bindings unchanged',async f=>{
+ await f.bind(A,ALICE);
+ const {code}=await imessage.createIMessagePairing(B);
+ await f.deliver(BOB,'link ABCDEFGH');
+ const group=await (await (await signed(imessage.IMESSAGE_PATHS.inbound,inboundPayload(f,BOB,{chat:'group',content:{type:'text',text:`link ${code}`}}))).send()).json() as Data;
+ const echo=await (await (await signed(imessage.IMESSAGE_PATHS.inbound,inboundPayload(f,BOB,{direction:'outbound',content:{type:'text',text:`link ${code}`}}))).send()).json() as Data;
+ assert.equal(group.reason,'unbound_sender');assert.equal(echo.reason,'unbound_sender');assert.equal(count(f,'imessage:bind:%'),1);assert.equal(count(f,'imessage:pair:%'),1,'failed attempts do not consume the code');
+ // ALICE already speaks for owner A: owner B's code is ordinary text to her conversation and never moves her.
+ f.enqueue('reply_directly',{reply:'Hey'});await f.deliver(ALICE,`link ${code}`);
+ assert.equal(count(f,'imessage:bind:%'),1);assert.equal(count(f,'imessage:pair:%'),1);
+ const expired=await (await (await signed(imessage.IMESSAGE_PATHS.inbound,inboundPayload(f,BOB,{content:{type:'text',text:`link ${code}`}}))).send()).json() as Data;
+ assert.equal(expired.reason,'linked','control: the untouched code still works for the unbound sender');
+ const second=await imessage.createIMessagePairing(B,Date.now()-11*60_000);
+ const late=await (await (await signed(imessage.IMESSAGE_PATHS.inbound,inboundPayload(f,STRANGER,{content:{type:'text',text:`link ${second.code}`}}))).send()).json() as Data;
+ assert.equal(late.reason,'unbound_sender');assert.equal(count(f,'imessage:bind:%'),2);
+ return `wrongCode=ignored group=${group.reason} echo=${echo.reason} boundSenderWithOtherOwnersCode=unchanged expiredCode=${late.reason} validControl=${expired.reason} bindings=2`;
+});

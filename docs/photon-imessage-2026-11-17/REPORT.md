@@ -6,7 +6,7 @@ Date: 17 November 2026. Branch `codex/photon-spectrum-imessage`, based on GitHub
 
 | Level | What ran | Cases | Result |
 |---|---|---|---|
-| Local runtime, scripted provider | Real bridge core + production Site route + turn ledger + agent on an isolated in-memory database; Photon provider and model responses scripted; synthetic owners and numbers | 35 | 35 pass, 0 fail |
+| Local runtime, scripted provider | Real bridge core + production Site route + turn ledger + agent on an isolated in-memory database; Photon provider and model responses scripted; synthetic owners and numbers | 37 | 35 pass, 0 fail |
 | Bridge unit tests | Config validation, signing, identity keys, auth classification, import boundary | 6 | 6 pass |
 | Live Photon delivery | Real iMessage through a Photon line | 0 | **Not run.** `photon whoami` reports not authenticated |
 
@@ -37,7 +37,7 @@ The 18 backend failures exist on unmodified `main` in this environment and are n
 
 ## First-run failures (preserved in `evidence/matrix-run1-initial.json`)
 
-Run 1: 30 pass, 5 fail. Run 2 after fixes: 35 pass.
+Run 1: 30 pass, 5 fail. Run 2 after fixes: 35 pass. Run 3 (adds pairing cases M36 and M37): 37 pass.
 
 | Case | Cause | Fix |
 |---|---|---|
@@ -85,6 +85,8 @@ Run 1: 30 pass, 5 fail. Run 2 after fixes: 35 pass.
 | M33 | quiet hours for late replies | A reply recovered more than 10 minutes after its message is held during the owner’s quiet hours and released outside them; a prompt reply is not held | lateInQuietHours=held lateInDaytime=send promptReply=sent | pass |
 | M34 | rate limit and queue bound | More than the per-owner window of messages is refused without agent calls; the stored text of a refused message is scrubbed | sent=33 answered=30 refused=3 (rate_limited) modelCalls=30 messageTextLeftInIngressState=0 | pass |
 | M35 | SDK stays out of the Worker; no Messages database | The Site has no Photon dependency or import; the bridge imports only the cloud provider, never the local one, and its core has no Photon import | sitePhotonDeps=0 sitePhotonImports=0 bridgeProvider=cloud localProviderInLockfile=no | pass |
+| M36 | owner pairing by one-time code | An allowlisted but unbound sender who texts the code issued to a signed-in owner is linked to exactly that owner; the link message is not answered, the next message is, and the code is single-use | beforeLink=ignored linkMessage=linked,noReply afterLink=answered(1) codeReuseBySecondSender=ignored bindings=1 pairRows=0 | pass |
+| M37 | pairing fails closed | A wrong code, an expired code, a code sent in a group or from an outbound echo, and a code sent by a sender already bound to another owner all leave bindings unchanged | wrongCode=ignored group=unbound_sender echo=unbound_sender boundSenderWithOtherOwnersCode=unchanged expiredCode=unbound_sender validControl=linked bindings=2 | pass |
 
 ## Requested scenario to case map
 
@@ -93,7 +95,7 @@ Basic receipt M01. Unicode/CJK/emoji/multiline M02. Blank M03, malformed M04, at
 ## Known limits
 
 - Injection cases (M16, M17) script the router to obey the injected text and then check the boundaries hold. They do not measure how a live model responds to the injection.
-- Sender binding has no owner-facing UI or route yet; tests bind through `bindIMessageSender`. A pairing flow is needed before real use.
+- Sender pairing: a signed-in owner calls `POST /api/imessage-link` for a one-time 8-character code (10 minutes, stored hashed) and texts `link CODE` from an allowlisted sender (M36, M37). There is no web UI button for it yet.
 - Quiet hours apply only to replies recovered more than 10 minutes late; prompt replies to the owner's own message are sent.
 - An `uncertain` send is never retried, so a reply can be lost when Photon's response is lost. This is deliberate (no duplicate sends).
 - Photon's signed webhook was not used: the Site would need a Photon webhook secret and a send path, and sending still needs the gRPC SDK. The bridge-to-Site HMAC follows the same raw-byte and five-minute rules.

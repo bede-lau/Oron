@@ -168,6 +168,7 @@ async function handle(request:Request){
    throw new HttpError(404,'Not found.');
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
+  if(path[0]==='imessage-link'&&method==='POST'&&path.length===1){const {createIMessagePairing}=await import('@/lib/oron/imessage');return json(await createIMessagePairing(owner));}
   if(path[0]==='browser')return json(await browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).ownerRequest(owner,request,path[1]||''));
   if(path[0]==='compositions'){
    if(path[1]==='vault'&&path[2]){

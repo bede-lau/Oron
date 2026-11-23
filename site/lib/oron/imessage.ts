@@ -15,7 +15,7 @@ import {isQuietTime} from './schedule-time';
 export const IMESSAGE_PATHS={inbound:'/api/imessage/inbound',delivery:'/api/imessage/delivery',pending:'/api/imessage/pending'} as const;
 export const IMESSAGE_LIMITS={minSecretChars:32,maxBodyBytes:16*1024,skewSeconds:300,nonceTtlSeconds:900,maxTextChars:4000,maxMessageAgeMs:24*60*60_000,maxFutureMs:5*60_000,
  maxAttempts:3,maxSendAttempts:3,sendingStaleMs:180_000,receivedStaleMs:180_000,partChars:2000,maxParts:8,ratePerWindow:30,rateWindowMs:10*60_000,lateReplyMs:10*60_000,pendingBatch:5} as const;
-const NONCE_PREFIX='imessage:nonce:',MESSAGE_PREFIX='imessage:msg:',BIND_PREFIX='imessage:bind:';
+const NONCE_PREFIX='imessage:nonce:',MESSAGE_PREFIX='imessage:msg:',BIND_PREFIX='imessage:bind:',PAIR_PREFIX='imessage:pair:';
 const NOTICES={text_only:'I can only read text messages here for now',too_long:'That message is too long for me to read here. Send a shorter one'} as const;
 const APPROVAL_LINE='Open Oron on the web to review and approve it';
 type Notice=keyof typeof NOTICES;
@@ -76,6 +76,27 @@ export async function bindIMessageSender(owner:string,identity:IMessageIdentity)
 export async function unbindIMessageSender(owner:string,identity:IMessageIdentity){
  return !!(await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(bindingKey(identity),owner).run()).meta.changes;
 }
+const PAIR_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',PAIR_TTL_MS=10*60_000,PAIR_PATTERN=/^link ([A-HJ-NP-Z2-9]{8})$/i;
+/** Owner-session pairing: the signed-in owner gets a short-lived one-time code and texts "link CODE" from the phone to prove possession. Only its hash is stored. */
+export async function createIMessagePairing(owner:string,now=Date.now()){
+ const secret=runtime().IMESSAGE_BRIDGE_SECRET||'';
+ if(secret.length<IMESSAGE_LIMITS.minSecretChars||!runtime().IMESSAGE_PROJECT_ID)throw new HttpError(503,'iMessage is not configured.');
+ const code=Array.from(crypto.getRandomValues(new Uint8Array(8)),byte=>PAIR_ALPHABET[byte%32]).join('');
+ await db().prepare('DELETE FROM keys WHERE key COLLATE BINARY>=? AND key COLLATE BINARY<? AND (updated_at<? OR value=?)').bind(PAIR_PREFIX,PAIR_PREFIX.slice(0,-1)+';',now-PAIR_TTL_MS,owner).run();
+ await db().prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(PAIR_PREFIX+await sha256Hex(code),owner,now).run();
+ return {code,expiresAt:now+PAIR_TTL_MS};
+}
+/** Consumes the code in one conditional delete, so it links at most one sender, and never moves a sender that is already bound. */
+async function redeemPairing(identity:IMessageIdentity,body:Record<string,unknown>,now:number){
+ const content=body.content as Record<string,unknown>|null;
+ if(body.direction!=='inbound'||body.chat!=='dm'||!content||content.type!=='text'||typeof content.text!=='string')return false;
+ const match=PAIR_PATTERN.exec(content.text.trim());if(!match)return false;
+ const key=PAIR_PREFIX+await sha256Hex(match[1].toUpperCase());
+ const row=await db().prepare('SELECT value,updated_at FROM keys WHERE key=?').bind(key).first<{value:string;updated_at:number}>();
+ if(!row||row.updated_at<now-PAIR_TTL_MS)return false;
+ if(!(await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(key,row.value).run()).meta.changes)return false;
+ try{await bindIMessageSender(row.value,identity);return true;}catch{return false;}
+}
 async function boundOwner(identity:IMessageIdentity){
  // The configured project is checked before any lookup, so another project's valid keys resolve to nothing.
  if(identity.projectId!==runtime().IMESSAGE_PROJECT_ID)return null;
@@ -105,7 +126,10 @@ export async function receiveIMessage(body:Record<string,unknown>,now=Date.now()
  const identity=identityOf(body);
  if(body.platform!=='imessage')return ignored('unsupported_platform');
  const owner=await boundOwner(identity);
- if(!owner)return ignored(identity.projectId!==runtime().IMESSAGE_PROJECT_ID?'wrong_project':'unbound_sender');
+ if(!owner){
+  if(identity.projectId!==runtime().IMESSAGE_PROJECT_ID)return ignored('wrong_project');
+  return ignored(await redeemPairing(identity,body,now)?'linked':'unbound_sender');
+ }
  if(body.direction!=='inbound')return ignored('outbound_echo');
  if(body.chat!=='dm')return ignored('group');
  const {messageId,sentAt}=body,content=body.content as Record<string,unknown>|null;
