@@ -72,11 +72,16 @@ const PRIVATE_INSTRUCTIONS=`You are the private evidence researcher for one web 
 const PUBLIC_INSTRUCTIONS=`You are the public researcher and drafter for one web form. ${UNTRUSTED} You are given only the public page address, the field schema, public research notes and the list of public source addresses they came from. You have no private data about the owner and must not ask for it in free text. For a field that public information alone answers (for example a public event or venue fact), draft the value and set publicSource to exactly one address from publicSources. Without such a source, leave the field out. For a field that needs a fact about the owner, add a question with kind needs_private_fact. For a choice only the owner can make, use needs_owner_choice. Ask at most ${MAX_QUESTIONS} questions. Leave everything else out.`;
 
 const PRIVATE_TEXT=/[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d\s().-]{6,}\d/g;
+/** The address shown to the owner when asking to search the public web: no query, no fragment. */
+export function publicSearchAddress(url:string):string{const destination=new URL(url);return `${destination.origin}${destination.pathname}`;}
 /**
- * The only text that leaves for public search: the page address without query or fragment, and the labels of
- * fields that are not about the owner. No evidence, no owner values, no identity field labels.
+ * The only text that leaves for public search, and only when the owner approved searching for this exact
+ * address: a form path can be a private invite code, so it is never sent by default. With approval it carries
+ * the address without query or fragment and the labels of fields that are not about the owner. No evidence,
+ * no owner values, no identity field labels.
  */
-export function publicResearchQuery(url:string,plan:FieldPlan[]):string|null{
+export function publicResearchQuery(url:string,plan:FieldPlan[],approvedAddress?:string):string|null{
+ if(!approvedAddress||approvedAddress!==publicSearchAddress(url))return null;
  const destination=new URL(url),labels=plan.filter(field=>(field.class==='fillable'||field.class==='choice')&&!PRIVATE_FIELD.test(field.label)).map(field=>field.label.replace(PRIVATE_TEXT,'').replace(/\s+/g,' ').trim().slice(0,100)).filter(Boolean).slice(0,8);
  if(!labels.length)return null;
  return `Public page ${destination.origin}${destination.pathname}. Using only public sources about this event, venue or organiser, report the public facts needed for these form questions: ${labels.join('; ')}. Do not guess. Say when something is not public.`;
@@ -84,6 +89,8 @@ export function publicResearchQuery(url:string,plan:FieldPlan[]):string|null{
 export type FormDraftInput={url:string;controls:FormControl[];evidence:FormEvidence[];revision?:number;signal?:AbortSignal;
  /** Public retrieval. It receives only publicResearchQuery output. Omitted means no public research. */
  research?:(query:string)=>Promise<PublicResearch>;
+ /** The exact address (publicSearchAddress) the owner approved for public search. Without it nothing is searched. */
+ publicSearchApproved?:string;
  /** Test seam: defaults to the Terra interpretation call. */
  call?:(role:InterpretationRole,requestBody:Data)=>Promise<Data>};
 
@@ -96,7 +103,7 @@ export async function draftFormWithTwoRoles(input:FormDraftInput):Promise<FormDr
  const call=input.call??(async(role:InterpretationRole,requestBody:Data)=>(await (await import('./interpretation-model')).callInterpretation({role,body:requestBody,timeoutMs:60_000,revision:input.revision,signal:input.signal})).data);
  const destination=new URL(input.url);
  // The public role gets the page address without query or fragment (they can carry private tokens) and no evidence.
- const query=input.research?publicResearchQuery(input.url,plan):null;
+ const query=input.research?publicResearchQuery(input.url,plan,input.publicSearchApproved):null;
  const httpsUrl=(value:unknown)=>{try{const url=new URL(String(value));return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;}catch{return null;}};
  let publicSources:string[]=[];
  const publicChain=async():Promise<Data>=>{
@@ -104,7 +111,7 @@ export async function draftFormWithTwoRoles(input:FormDraftInput):Promise<FormDr
   // A failed public search leaves public fields unknown. It never blocks the private draft.
   const found=query?await input.research!(query).catch(()=>null):null;
   publicSources=[...new Set((found?.urls??[]).map(httpsUrl).filter((url):url is string=>!!url))].slice(0,12);
-  const publicView={page:`${destination.origin}${destination.pathname}`,fields:draftable.map(field=>({fieldId:field.id,label:field.label,type:field.type,required:field.required,options:field.options.map(option=>option.label||option.value)})),publicNotes:clip(found?.content,6000),publicSources};
+  const publicView={page:query?publicSearchAddress(input.url):destination.origin,fields:draftable.map(field=>({fieldId:field.id,label:field.label,type:field.type,required:field.required,options:field.options.map(option=>option.label||option.value)})),publicNotes:clip(found?.content,6000),publicSources};
   return outputJson(await call('form_public_drafter',body(PUBLIC_INSTRUCTIONS,publicView,'form_public_draft',publicSchema)));
  };
  const privateFields=(ids:Set<string>|null)=>draftable.filter(field=>!ids||ids.has(field.id)).map(field=>({fieldId:field.id,label:field.label,type:field.type,options:field.options.map(option=>option.value)}));
@@ -148,7 +155,7 @@ export async function draftFormWithTwoRoles(input:FormDraftInput):Promise<FormDr
 
 /* ---------- Review: bound to one conversation and one revision ---------- */
 
-export type FormReview={id:string;inspectionId:string;schemaHash:string;url:string;conversationId:string;revision:number;fields:DraftField[];status:'awaiting_owner'|'approved'|'declined'|'stale';grantId:string|null;submission:'fixture_auto'|'manual_final_click';expiresAt:number};
+export type FormReview={id:string;inspectionId:string;schemaHash:string;url:string;conversationId:string;revision:number;fields:DraftField[];status:'awaiting_owner'|'approved'|'declined'|'stale';grantId:string|null;submission:'fixture_auto'|'manual_final_click';expiresAt:number;/** What was sent to public search, if the owner approved one. */research?:{query:string;urls:string[]}|null};
 export class FormReviewError extends Error{readonly status:number;readonly code:string;constructor(status:number,code:string,message:string){super(message);this.status=status;this.code=code;this.name='FormReviewError';}}
 export const FORM_REVIEW_TTL_MS=15*60_000;
 
@@ -157,7 +164,7 @@ export function submissionPolicy(snapshot:{url:string;form:{action:string;method
  try{const url=new URL(snapshot.url);return url.origin===new URL(siteOrigin).origin&&url.pathname==='/browser-fixture'&&!url.search&&snapshot.form.action===new URL('/api/browser/fixture-submit',siteOrigin).href&&snapshot.form.method==='post'?'fixture_auto':'manual_final_click';}catch{return 'manual_final_click';}
 }
 export function createFormReview(input:{id:string;inspectionId:string;schemaHash:string;url:string;conversationId:string;draft:FormDraft;submission:FormReview['submission'];now:number}):FormReview{
- return {id:input.id,inspectionId:input.inspectionId,schemaHash:input.schemaHash,url:input.url,conversationId:input.conversationId,revision:1,fields:input.draft.fields,status:'awaiting_owner',grantId:null,submission:input.submission,expiresAt:input.now+FORM_REVIEW_TTL_MS};
+ return {id:input.id,inspectionId:input.inspectionId,schemaHash:input.schemaHash,url:input.url,conversationId:input.conversationId,revision:1,fields:input.draft.fields,status:'awaiting_owner',grantId:null,submission:input.submission,expiresAt:input.now+FORM_REVIEW_TTL_MS,research:input.draft.research};
 }
 /** `protectedReview` is the owner's signed-in web review, which shows every value exactly. It may act on a draft started in another conversation. */
 type ReviewAt={conversationId:string;revision:number;schemaHash?:string;now:number;protectedReview?:boolean};
@@ -213,7 +220,7 @@ export function formReviewText(review:FormReview,options:{maskPrivate?:boolean}=
   const from=field.provenance==='private'?'from your saved info':field.provenance==='public'?`public: ${field.publicSource}`:'you said';
   return `• ${field.label}${required}: ${shown} (${from})`;
  });
- const end=review.submission==='fixture_auto'?'Reply yes and I’ll fill and submit this test form':'Reply yes and I’ll fill it in. You press the final button yourself';
+ const end=review.submission==='fixture_auto'?'Reply yes and I’ll fill and submit this test form':'Reply yes and I’ll fill a locked preview in your browser to check. It can’t be sent from there, so you enter and send it yourself in a fresh tab';
  return `Form on ${host}, draft ${review.revision}\n\n${lines.join('\n')}\n\n${end}. Reply no to drop it, or tell me what to change`;
 }
 
@@ -237,4 +244,14 @@ export async function interpretFormReply(text:string,review:FormReview,call?:(ro
  if(edits.length)return {intent:'edit',edits};
  // A model "approve" for a reply that was not a plain yes is not trusted as approval.
  return {intent:result.intent==='decline'?'decline':'unclear'};
+}
+
+/**
+ * Copy-ready manual entry for an approved external form. The companion's filled tab stays locked (no submit, no
+ * network), so the owner finishes in a fresh tab with these exact reviewed values.
+ */
+export type FormHandoff={url:string;entries:{fieldId:string;label:string;value:string}[];manual:string[]};
+export function formHandoff(review:FormReview):FormHandoff|null{
+ if(review.status!=='approved'||review.submission!=='manual_final_click')return null;
+ return {url:review.url,entries:review.fields.filter(field=>field.class!=='sensitive'&&field.class!=='consent'&&field.value).map(field=>({fieldId:field.id,label:field.label,value:field.value})),manual:review.fields.filter(field=>field.class==='sensitive'||field.class==='consent'||!field.value).map(field=>field.label)};
 }

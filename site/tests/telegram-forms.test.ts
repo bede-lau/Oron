@@ -59,7 +59,7 @@ test('another chat or user cannot answer a draft; other owners have no binding',
 test('outcomes read plainly: no fabricated submission, no em dash, no trailing full stop, no internal errors leaked',async()=>{
  const run=async(view:Partial<FormView>|Error)=>{const d=deps({reply:async()=>{if(view instanceof Error)throw view;return {id:'review-1',revision:1,status:'approved',text:'You press the final button yourself',...view};}});await startTelegramForm(d.value,'owner','100','200',URL);await replyTelegramForm(d.value,'owner','100','200',500,'yes');return {text:d.sent.at(-1)!.text,keys:d.keys.size};};
  const approved=await run({outcome:'approved'});
- assert.match(approved.text,/you check it and press the final button yourself$/);assert.equal(/submitted|booked|registered/i.test(approved.text),false);assert.equal(approved.keys,1);
+ assert.match(approved.text,/That tab can’t send anything, so open the form in a fresh tab and enter it yourself\. Copy-ready values are in Oron\nhttps:\/\/oron\.example\/browser\?review=review-1$/);assert.equal(/submitted|booked|registered/i.test(approved.text),false);assert.equal(approved.keys,1);
  assert.match((await run({outcome:'approved',text:'fill and submit this test form'})).text,/fill and submit the test form now$/);
  assert.equal((await run({outcome:'declined',status:'declined'})).text,'Dropped, nothing was filled');
  assert.match((await run({outcome:'unclear',status:'awaiting_owner'})).text,/^Not sure what to change/);

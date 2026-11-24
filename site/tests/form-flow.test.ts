@@ -188,7 +188,7 @@ test('terms boxes are never ticked and external forms get a fill grant only',asy
  const api=browserApi(f.database as D1Database,f.origin,{research:null,evidence:async()=>[],draft:input=>import('../lib/oron/form-terra').then(m=>m.draftFormWithTwoRoles({...input,call:async(role,body)=>{sent.push({role,input:String(body.input)});return {output:[{type:'message',content:[{type:'output_text',text:'{"answers":[],"drafts":[],"questions":[]}'}]}]};}}))});
  const view=await api.formDraft(OWNER,{url:LUMA,conversationId:'web:review'},{protectedReview:true});
  assert.equal(sent.some(item=>item.input.includes('terms')),false);
- assert.equal(view.submission,'manual_final_click');assert.match(view.text,/I agree to the terms: tick this on the page yourself, I never do/);assert.match(view.text,/You press the final button yourself/);
+ assert.equal(view.submission,'manual_final_click');assert.match(view.text,/I agree to the terms: tick this on the page yourself, I never do/);assert.match(view.text,/fill a locked preview in your browser to check\. It can’t be sent from there, so you enter and send it yourself in a fresh tab/);
  await rejects(api.formReply(OWNER,{reviewId:view.id,revision:1,edits:[{fieldId:'terms',value:'true'}]},{protectedReview:true}),403,'consent_field');
  await api.formReply(OWNER,{reviewId:view.id,revision:1,edits:[{fieldId:'name',value:'Alex Example'},{fieldId:'email',value:'alex@example.test'}]},{protectedReview:true});
  const approved=await api.formReply(OWNER,{reviewId:view.id,revision:2,answer:'yes'},{protectedReview:true});
@@ -223,4 +223,29 @@ test('API: the signed-in owner routes draft, list, edit and approve; device rout
  await rejects(post('form-draft',{url:'https://lu.ma/elsewhere'}),409,'url_mismatch');
  for(const action of ['form-draft','form-reply','form-reviews'])await assert.rejects(f.api.deviceRequest(OWNER,new Request(`${f.origin}/api/browser/device/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),action));
  assert.equal(f.grants().length,1);
+});
+
+test('external handoff: the approved exact view carries copy-ready values; Telegram and the fixture never do',async t=>{
+ const f=await fixture(t,{external:true,privateName:false}),view=await f.api.formDraft(OWNER,{url:LUMA,conversationId:'web:review'},{protectedReview:true}) as {id:string;handoff:unknown};
+ assert.equal(view.handoff,null);
+ await f.web(view.id,1,{edits:EMAIL});
+ const approved=await f.web(view.id,2,{answer:'yes'}) as unknown as {handoff:{url:string;entries:{label:string;value:string}[];manual:string[]}};
+ assert.deepEqual(approved.handoff,{url:LUMA,entries:[{fieldId:'name',label:'Name',value:'Alex Example'},{fieldId:'email',label:'Email',value:'alex@example.test'}],manual:[]});
+ const owned=await fixture(t,{privateName:false}),own=await owned.api.formDraft(OWNER,{url:owned.url,conversationId:'web:review'},{protectedReview:true});
+ await owned.web(own.id,1,{edits:EMAIL});assert.equal(((await owned.web(own.id,2,{answer:'yes'})) as unknown as {handoff:unknown}).handoff,null);
+ const tg=await fixture(t,{external:true,privateName:false}),chat=await tg.api.formDraft(OWNER,{url:LUMA,conversationId:CHAT});
+ tg.say({intent:'edit',edits:EMAIL});await tg.tg(chat.id,1,'x');tg.say({intent:'approve'});
+ assert.equal('handoff' in await tg.tg(chat.id,2,'yes'),false);
+});
+
+test('public search runs only when the signed-in owner approved exactly the address shown',async t=>{
+ const f=await fixture(t,{external:true});
+ await f.api.formDraft(OWNER,{url:LUMA,conversationId:'web:review'},{protectedReview:true});
+ await f.api.formDraft(OWNER,{url:LUMA,conversationId:'web:review',publicSearch:'https://lu.ma/'},{protectedReview:true});
+ await f.api.formDraft(OWNER,{url:LUMA,conversationId:'web:review',publicSearch:true},{protectedReview:true});
+ // Telegram has no consent step, so it never searches.
+ await f.api.formDraft(OWNER,{url:LUMA,conversationId:CHAT,publicSearch:LUMA});
+ assert.deepEqual(f.drafted.map(input=>input.publicSearchApproved),[undefined,undefined,undefined,undefined]);
+ await f.api.formDraft(OWNER,{url:LUMA,conversationId:'web:review',publicSearch:LUMA},{protectedReview:true});
+ assert.equal(f.drafted[4].publicSearchApproved,LUMA);
 });

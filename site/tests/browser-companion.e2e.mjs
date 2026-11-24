@@ -168,6 +168,46 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     assert.match(await runPopupAction(popup, "#apply"), /filled/i);
     assert.equal(externalPage.url(), "https://example.test/form");
     assert.deepEqual(await externalPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.email.value, form.elements.plan.value, form.elements.subscribe.checked, form.elements.upload.files.length, form.elements.hidden.value, form.elements.card_number.value]), ["External proof", "external@example.test", "pro", true, 0, "keep", "not-a-card"]);
+
+    // External handoff. The filled tab is a locked preview: the owner's own click on the page's button sends
+    // nothing. The owner finishes in a fresh tab opened from the popup, where the companion fills nothing and
+    // the page's own submit works.
+    assert.match(await popup.locator("#status").textContent(), /locked preview\. This tab cannot submit or load anything\. To send the form, open a fresh tab and enter the values yourself/);
+    assert.equal(await popup.locator("#handoff").isHidden(), false);
+    assert.equal(await popup.locator("#submit").isHidden(), true);
+    let lockedPosts = 0; const handoffPosts = [];
+    await externalPage.route("https://example.test/submit", route => { lockedPosts++; return route.fulfill({ contentType: "text/html", body: "sent" }); });
+    await context.route("https://example.test/**", route => {
+      if (route.request().method() === "POST") { handoffPosts.push(route.request().postData() || ""); return route.fulfill({ contentType: "text/html", body: "<!doctype html><p id=received>received</p>" }); }
+      return route.fulfill({ contentType: "text/html", body: externalHtml });
+    });
+    await externalPage.locator("#external button").click();
+    await externalPage.evaluate(() => { document.querySelector("#external").requestSubmit(); try { document.querySelector("#external").submit(); } catch { /* guarded */ } });
+    await externalPage.waitForTimeout(500);
+    assert.equal(externalPage.url(), "https://example.test/form", "the locked preview tab does not navigate on the owner's click");
+    assert.equal(lockedPosts, 0, "the locked preview tab sends nothing, including on the owner's own click");
+    const freshPromise = context.waitForEvent("page");
+    assert.match(await runPopupAction(popup, "#handoff"), /Opened the form in a fresh tab\. Nothing is filled there/);
+    const freshPage = await freshPromise;
+    await freshPage.waitForLoadState("domcontentloaded");
+    // The tab the companion opened is a different tab, pointed at exactly the inspected address.
+    const freshTab = await popup.evaluate(async omit => (await new Promise(resolve => chrome.tabs.query({ active: true, lastFocusedWindow: true }, resolve))).filter(tab => !omit.includes(tab.id)).map(tab => ({ id: tab.id, url: tab.pendingUrl || tab.url }))[0], [externalTabId]);
+    assert.equal(freshTab.url, "https://example.test/form");
+    // example.test is synthetic: a tab opened by the extension can start loading before the test's routing
+    // attaches, so load the same address again under routing. No companion action runs in this tab.
+    if (freshPage.url() !== "https://example.test/form") await freshPage.goto("https://example.test/form");
+    assert.deepEqual(await freshPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.email.value, Boolean(window.__oronSubmitGuard)]), ["", "", false], "the fresh tab is not filled or guarded by the companion");
+    // The owner types the copy-ready reviewed values and presses the page's own button.
+    await freshPage.locator('[name="name"]').fill("External proof");
+    await freshPage.locator('[name="email"]').fill("external@example.test");
+    await freshPage.locator('[name="plan"]').selectOption("pro");
+    await Promise.all([freshPage.waitForURL("https://example.test/submit"), freshPage.locator("#external button").click()]);
+    assert.equal(await freshPage.locator("#received").textContent(), "received");
+    assert.equal(handoffPosts.length, 1);
+    assert.match(handoffPosts[0], /name=External\+proof&email=external%40example\.test&plan=pro/);
+    assert.equal(lockedPosts, 0);
+    await freshPage.close();
+    await context.unroute("https://example.test/**");
     const externalSubmitPage = await context.newPage();
     await externalSubmitPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));
     await externalSubmitPage.goto("https://example.test/form");

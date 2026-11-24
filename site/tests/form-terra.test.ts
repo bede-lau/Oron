@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {FormReviewError,createFormReview,decideFormReview,draftFormWithTwoRoles,editFormReview,formRequirement,formReviewText,interpretFormReply,invalidateFormReview,planFormFields,submissionPolicy,type FormControl,type FormEvidence} from '../lib/oron/form-terra.ts';
+import {formHandoff,FormReviewError,createFormReview,decideFormReview,draftFormWithTwoRoles,editFormReview,formRequirement,formReviewText,interpretFormReply,invalidateFormReview,planFormFields,submissionPolicy,type FormControl,type FormEvidence} from '../lib/oron/form-terra.ts';
 import type {Data} from '../lib/oron/store.ts';
 
 const controls:FormControl[]=[
@@ -42,7 +42,7 @@ test('fields are classified in code: sensitive and consent controls are never dr
 test('both roles start simultaneously, the public role gets no private data, and the exchange is bounded',async()=>{
  const queries:string[]=[];
  const h=harness({private:goodPrivate,public:()=>({drafts:[{fieldId:'f-topic',value:'A meetup about analytical engines',publicSource:'https://lu.ma/event-abc'},{fieldId:'f-name',value:'Public Guess',publicSource:'https://lu.ma/event-abc'},{fieldId:'f-ghost',value:'x',publicSource:'y'}],questions:[{fieldId:'f-ticket',kind:'needs_owner_choice'},{fieldId:'f-topic',kind:'needs_private_fact'},{fieldId:'f-ghost',kind:'needs_private_fact'},{fieldId:'f-url',kind:'free text ask'}]})});
- const draft=await draftFormWithTwoRoles({url:'https://lu.ma/event-abc?token=private-invite-token#frag',controls,evidence,revision:1,call:h.call,research:async query=>{queries.push(query);return {content:'Public event page notes',urls:['https://lu.ma/event-abc','http://insecure.example/x','not a url']};}});
+ const draft=await draftFormWithTwoRoles({url:'https://lu.ma/event-abc?token=private-invite-token#frag',controls,evidence,revision:1,call:h.call,publicSearchApproved:'https://lu.ma/event-abc',research:async query=>{queries.push(query);return {content:'Public event page notes',urls:['https://lu.ma/event-abc','http://insecure.example/x','not a url']};}});
  // Simultaneous: the public chain (retrieval, then drafter) starts alongside the private role, before it finishes.
  assert.deepEqual(h.started.slice(0,2).sort(),['form_private_evidence','form_public_drafter']);
  assert.equal(h.started.indexOf('form_public_drafter')<h.finished.length+2,true);
@@ -81,7 +81,7 @@ test('ungrounded, invented or off-list answers are dropped, never filled',async(
   {fieldId:'f-ticket',value:'platinum',evidenceId:'mem-1',quote:'I work at Analytical Engines Ltd'},
   {fieldId:'f-card',value:'4111111111111111',evidenceId:'mem-1',quote:'I work at Analytical Engines Ltd'}
  ]}),public:()=>({drafts:[{fieldId:'f-email',value:'guess@example.org',publicSource:'somewhere'},{fieldId:'f-topic',value:'Uncited claim',publicSource:'https://not-retrieved.example/page'},{fieldId:'f-ticket',value:'Platinum',publicSource:'https://forms.example/x'}],questions:[]})});
- const draft=await draftFormWithTwoRoles({url:'https://forms.example/x',controls,evidence,call:h.call,research:async()=>({content:'notes',urls:['https://forms.example/x']})});
+ const draft=await draftFormWithTwoRoles({url:'https://forms.example/x',controls,evidence,call:h.call,publicSearchApproved:'https://forms.example/x',research:async()=>({content:'notes',urls:['https://forms.example/x']})});
  for(const id of ['f-name','f-email','f-company','f-ticket','f-topic'])assert.equal(draft.fields.find(field=>field.id===id)!.value,'',id);
  assert.equal(draft.fields.find(field=>field.id==='f-card')!.value,'');
  assert.deepEqual(draft.exchange,{questions:0,rounds:0});
@@ -123,7 +123,7 @@ test('review text is complete, masks private values, shows evidence and unknowns
  assert.match(text,/Ticket type \(required\): I don’t know this/);
  assert.match(text,/terms and conditions \(required\): tick this on the page yourself, I never do/);
  assert.match(text,/Card number \(required\): type this in the page yourself/);
- assert.match(text,/You press the final button yourself/);
+ assert.match(text,/fill a locked preview in your browser to check\. It can’t be sent from there, so you enter and send it yourself in a fresh tab/);
  assert.equal(/—/.test(text),false);assert.equal(text.endsWith('.'),false);
  assert.match(formReviewText(await review('fixture_auto')),/fill and submit this test form/);
  assert.equal(formReviewText(await review(),{maskPrivate:false}).includes(PRIVATE_MARK),true);
@@ -198,4 +198,31 @@ test('a draft with no private values can be approved from a masked view; a conse
  const open={...r,fields:r.fields.map(field=>field.class==='consent'?{...field,value:'true',provenance:'owner' as const}:field.provenance==='private'?{...field,provenance:'owner' as const,private:false}:field.id==='f-ticket'?{...field,value:'ga',status:'drafted' as const,provenance:'owner' as const}:field)};
  const done=decideFormReview(open,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-1',exactView:false,now:2000});
  assert.equal(done.review.status,'approved');assert.equal(done.fill.some(field=>field.id==='f-terms'),false);
+});
+
+test('without owner approval for the exact address nothing is searched and the public role sees only the origin',async()=>{
+ for(const approved of [undefined,'https://lu.ma/other','https://lu.ma/event-abc?invite=private-invite-token']){
+  const h=harness({private:goodPrivate,public:()=>({drafts:[{fieldId:'f-topic',value:'Made up',publicSource:'https://lu.ma/event-abc'}],questions:[]})});
+  let searched=0;
+  const draft=await draftFormWithTwoRoles({url:'https://lu.ma/event-abc?invite=private-invite-token#x',controls,evidence,call:h.call,...(approved?{publicSearchApproved:approved}:{}),research:async()=>{searched++;return {content:'x',urls:['https://lu.ma/event-abc']};}});
+  assert.equal(searched,0);assert.equal(draft.research,null);
+  const publicPayload=JSON.stringify(h.sent.filter(item=>item.role==='form_public_drafter'));
+  assert.equal(publicPayload.includes('event-abc'),false);assert.equal(publicPayload.includes('https://lu.ma'),true);
+  // With no retrieved source, an uncited public value is dropped.
+  assert.equal(draft.fields.find(field=>field.id==='f-topic')!.status,'unknown');
+ }
+});
+
+test('handoff: an approved external form gives copy-ready reviewed values; the fixture and unapproved reviews give none',async()=>{
+ const r=await review();
+ assert.equal(formHandoff(r),null);
+ const a=editFormReview(r,{conversationId:'tg:100',revision:1,fieldId:'f-ticket',value:'ga',now:2000}).review;
+ const done=decideFormReview(a,{conversationId:'tg:100',revision:2,answer:'yes',schemaHash:'hash-1',exactView:true,now:2000}).review;
+ const handoff=formHandoff(done)!;
+ assert.equal(handoff.url,done.url);
+ assert.deepEqual(handoff.entries.map(entry=>entry.fieldId),['f-name','f-email','f-company','f-ticket']);
+ assert.equal(handoff.entries.find(entry=>entry.fieldId==='f-email')!.value,'ada@example.com');
+ for(const label of ['Card number','I agree to the terms and conditions'])assert.equal(handoff.manual.includes(label),true,label);
+ assert.equal(formHandoff({...done,submission:'fixture_auto'}),null);
+ assert.match(formReviewText(a),/fill a locked preview in your browser to check\. It can’t be sent from there, so you enter and send it yourself in a fresh tab\. Reply no/);
 });

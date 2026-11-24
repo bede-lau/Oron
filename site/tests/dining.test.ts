@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DiningError,approveDining,bookingRoute,checkDining,diningIdempotencyKey,diningIntentOf,diningQuestion,diningReply,editDining,interpretDiningRequest,missingDiningFields,publicVenueQuery,reconcileDining,type Availability,type BookingResult,type DiningBrowser,type DiningRequest} from '../lib/oron/dining.ts';
+import {DiningError,venueSearchConsent,approveDining,bookingRoute,checkDining,diningIdempotencyKey,diningIntentOf,diningQuestion,diningReply,editDining,interpretDiningRequest,missingDiningFields,publicVenueQuery,reconcileDining,type Availability,type BookingResult,type DiningBrowser,type DiningRequest} from '../lib/oron/dining.ts';
 import type {Data} from '../lib/oron/store.ts';
 
 const reply=(value:unknown):Data=>({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}]});
@@ -50,10 +50,23 @@ test('the Terra dining_request role is used only for reservations and its output
  assert.deepEqual([garbage.intent,garbage.venue,garbage.partySize],['reservation','',null]);assert.equal(diningQuestion(garbage),'Which restaurant, or which area should I look in?');
 });
 
-test('public venue search carries venue and area only',()=>{
- const query=publicVenueQuery({...request,venue:'Blue Heron (ask for alex@example.com, +44 7700 900123)',notes:'anniversary, peanut allergy'});
- for(const leak of ['alex@example.com','7700','anniversary','peanut','19:30','2026-12-04','4 people'])assert.equal(query.includes(leak),false,leak);
- assert.match(query,/Blue Heron.*Sheffield restaurant official website reservations/);
+test('public venue search sends only a plain venue and area the owner wrote or approved',()=>{
+ const said='book a table for 4 at blue  heron in Sheffield on 4 Dec, anniversary, peanut allergy';
+ const query=publicVenueQuery({...request,notes:'anniversary, peanut allergy'},{ownerText:said});
+ assert.equal(query,'Blue Heron Sheffield restaurant official website reservations');
+ // Model-chosen text the owner never wrote is not sent.
+ assert.equal(publicVenueQuery({...request,venue:'Blue Heron Private Dining for Alex Example'},{ownerText:said}),null);
+ assert.equal(publicVenueQuery({...request,area:'12 Secret Lane'},{ownerText:said}),null);
+ // Even when the owner wrote it, addresses, handles, links and long numbers are not plain names.
+ for(const venue of ['Blue Heron (ask for alex@example.com)','Blue Heron +44 7700 900123','https://blueheron.example','Blue Heron #invite-8f3a91c2','Blue Heron 07700900123'])assert.equal(publicVenueQuery({...request,venue},{ownerText:`book ${venue} in Sheffield`}),null,venue);
+ // Owner approval covers exactly the text shown, nothing else.
+ const guessed={...request,venue:'The Blue Heron Kitchen',area:''};
+ assert.deepEqual(venueSearchConsent(guessed),{text:'The Blue Heron Kitchen',question:'Search the web for “The Blue Heron Kitchen”?'});
+ assert.equal(publicVenueQuery(guessed,{ownerText:said}),null);
+ assert.equal(publicVenueQuery(guessed,{ownerText:said,approved:['The Blue Heron Kitchen']}),'The Blue Heron Kitchen restaurant official website reservations');
+ assert.equal(publicVenueQuery(guessed,{ownerText:said,approved:['Blue Heron']}),null);
+ assert.equal(venueSearchConsent({...request,venue:'x@y.example',area:''}),null);
+ assert.equal(publicVenueQuery({...request,venue:'',area:'Sheffield'},{ownerText:said}),'Sheffield restaurant official website reservations');
 });
 
 test('only the venue’s own https site is driven; platforms and partner-only APIs go to the owner',()=>{

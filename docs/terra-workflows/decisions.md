@@ -78,3 +78,9 @@ None yet.
 - Authorization is fenced at use, not only at creation: a grant is valid only while its review is approved at the same revision and names it. This makes an orphaned or outdated grant unusable without relying on cleanup.
 - The pasted address is compared exactly (fragment ignored) with the newest fresh inspection. An older matching inspection behind a newer one for another page is refused.
 - Structured edits and yes/no are accepted only on the owner-authenticated web route; other callers go through the `form_revision` role or plain yes/no.
+
+### External form handoff and public search consent (after ab1de6b)
+
+- Supersedes "external forms require the owner's final click": the filled tab cannot send anything, by design, and the guard is not released for external pages. The owner finishes by manual entry in a fresh tab with copy-ready reviewed values. A release path for external pages was not added because it would let a page script send the filled values the moment the block lifts.
+- Supersedes "public role receives origin/path": without owner approval of the exact address, no public search runs and the public role sees only the origin. A path can be a private invite code.
+- Dining venue and area come from a model, so they reach public search only after positive validation (plain name, written by the owner) or explicit owner approval of the exact text.

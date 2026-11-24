@@ -45,7 +45,7 @@ export async function replyTelegramForm(deps:TelegramFormDeps,owner:string,chatI
  if(binding.chatId!==chatId||binding.userId!==userId){await deps.send(chatId,'That form draft belongs to another chat');return true;}
  try{
   const view=await deps.reply(owner,{reviewId:binding.reviewId,conversationId:formConversation(chatId),revision:binding.revision,text});
-  if(view.outcome==='approved'){await deps.send(chatId,view.text.includes('test form')?'Approved. Your browser will fill and submit the test form now':'Approved. Your browser will fill it in now, then you check it and press the final button yourself');return true;}
+  if(view.outcome==='approved'){await deps.send(chatId,view.text.includes('test form')?'Approved. Your browser will fill and submit the test form now':`Approved. Run it in the companion to fill a locked preview. That tab can’t send anything, so open the form in a fresh tab and enter it yourself. Copy-ready values are in Oron\n${deps.reviewLink(binding.reviewId)}`);return true;}
   if(view.outcome==='declined'){await deps.send(chatId,'Dropped, nothing was filled');return true;}
   if(view.outcome==='unclear'){await deps.send(chatId,'Not sure what to change. Reply yes, no, or tell me the field and the new value');return true;}
   await sendBound(deps,owner,chatId,userId,view);

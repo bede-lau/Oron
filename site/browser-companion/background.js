@@ -232,7 +232,7 @@ const runGrant = async (tabId, grantId) => {
     if (await fieldHash(readback.changed) !== hash) throw Error("Read-back values differ from the approved grant.");
     inspectionByTab.set(tabId, { ...record, grant, fieldHash: hash, filled: true });
     await receipt(grant.id, "filled", hash);
-    return { operation: grant.operation, fields: readback.changed.length };
+    return { operation: grant.operation, fields: readback.changed.length, locked: true };
   } catch (error) { await receipt(grant.id, "failed", hash, error instanceof Error ? error.message : String(error)); throw error; }
 };
 
@@ -256,6 +256,15 @@ const submitOwnedFixture = async tabId => {
     try { guard.originalRequestSubmit.call(form); } finally { guard.allow = false; }
   }, [{ grantId: grant.id, receiptNonce: grant.receiptNonce }], "MAIN");
   return { submitted: true };
+};
+
+// The filled tab stays locked (no submit, no network). The owner finishes by hand in a fresh, unguarded tab
+// of the same inspected address. Nothing is filled or sent there by the companion.
+const openHandoff = async tabId => {
+  const record = await recordFor(tabId); if (!record) throw Error("Inspect this tab first.");
+  const url = new URL(record.snapshot.url); if (url.protocol !== "https:" && url.origin !== await originFor()) throw Error("Only a secure page can be reopened.");
+  const tab = await chrome.tabs.create({ url: url.href, active: true });
+  return { tabId: tab.id, url: url.href };
 };
 
 chrome.tabs.onRemoved.addListener(tabId => {
@@ -285,6 +294,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!tabId) throw Error("No inspected tab is available.");
     if (message.type === "grants") { sendResponse({ grants: await grants(tabId) }); return; }
     if (message.type === "apply") { sendResponse(await runGrant(tabId, message.grantId)); return; }
+    if (message.type === "handoff") { sendResponse(await openHandoff(tabId)); return; }
     if (message.type === "submit-owned") { sendResponse(await submitOwnedFixture(tabId)); return; }
     throw Error("Unknown companion action.");
   })().catch(error => sendResponse({ error: error instanceof Error ? error.message : String(error) }));

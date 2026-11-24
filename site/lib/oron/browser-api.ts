@@ -1,6 +1,6 @@
 import {browserForms,BrowserFormError,type BrowserReviewedField,type BrowserGrant} from './browser-forms';
 import {suggestBrowserFields,facts} from './browser-suggestions';
-import {FormReviewError,createFormReview,decideFormReview,draftFormWithTwoRoles,editFormReview,formReviewText,interpretFormReply,invalidateFormReview,submissionPolicy,type FormDraftInput,type FormEvidence,type PublicResearch,type FormReply,type FormReview} from './form-terra';
+import {FormReviewError,createFormReview,decideFormReview,draftFormWithTwoRoles,editFormReview,formHandoff,formReviewText,publicSearchAddress,interpretFormReply,invalidateFormReview,submissionPolicy,type FormDraftInput,type FormEvidence,type PublicResearch,type FormReply,type FormReview} from './form-terra';
 import {schemaHash} from '../../browser-companion/protocol.mjs';
 /** Test seams for the Forms review flow; production uses the owner's saved memories and the Terra roles. */
 export type FormFlowDeps={evidence?:(owner:string)=>Promise<FormEvidence[]>;/** null turns public retrieval off. */research?:((query:string)=>Promise<PublicResearch>)|null;draft?:(input:FormDraftInput)=>ReturnType<typeof draftFormWithTwoRoles>;interpret?:(text:string,review:FormReview)=>Promise<FormReply>;now?:()=>number};
@@ -14,7 +14,7 @@ export function browserApi(database:D1Database,siteOrigin:string,flow:FormFlowDe
  const saveReview=async(owner:string,previous:string,next:FormReview)=>{const changed=await database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='browser-form-review' AND id=? AND data=?").bind(JSON.stringify(next),clock(),owner,next.id,previous).run();if(!changed.meta.changes)throw new BrowserFormError(409,'That draft just changed. Check the latest one.');};
  const isTelegram=(conversationId:string)=>conversationId.startsWith('tg:');
  /** `exact` views carry every value and its evidence, and are returned only to the signed-in owner on web. */
- const reviewView=(review:FormReview,exact:boolean)=>({id:review.id,revision:review.revision,status:review.status,submission:review.submission,grantId:review.grantId,inspectionId:review.inspectionId,url:review.url,text:formReviewText(review,{maskPrivate:!exact}),...(exact?{fields:review.fields}:{})});
+ const reviewView=(review:FormReview,exact:boolean)=>({id:review.id,revision:review.revision,status:review.status,submission:review.submission,grantId:review.grantId,inspectionId:review.inspectionId,url:review.url,text:formReviewText(review,{maskPrivate:!exact}),...(exact?{fields:review.fields,research:review.research??null,handoff:formHandoff(review)}:{})});
  const reviewed=async<T>(run:()=>Promise<T>)=>{try{return await run();}catch(error){if(error instanceof FormReviewError)throw new BrowserFormError(error.status,error.message,error.code);throw error;}};
  const currentSchema=async(owner:string,review:FormReview)=>{const inspection=(await forms.state(owner)).inspections.find(item=>item.id===review.inspectionId);return inspection?schemaHash(inspection.snapshot):'';};
  const exactUrl=(value:unknown)=>{try{const url=new URL(String(value));if(url.protocol!=='https:'&&url.origin!==new URL(siteOrigin).origin||url.username||url.password)return null;url.hash='';return url.href;}catch{return null;}};
@@ -45,10 +45,10 @@ export function browserApi(database:D1Database,siteOrigin:string,flow:FormFlowDe
  const loadEvidence=async(owner:string):Promise<FormEvidence[]>=>flow.evidence?flow.evidence(owner):(await facts(database,owner)).slice(0,40).map(fact=>({id:fact.id,kind:fact.kind==='composition-child'?'memory':fact.kind,revision:fact.revision,text:fact.content.slice(0,2000),title:fact.title,...(fact.sourceId?{sourceId:fact.sourceId,sourceRevision:fact.sourceRevision}:{})}));
  const research=flow.research===null?undefined:flow.research??(async(query:string)=>{const found=await (await import('./web-research')).researchWeb(query);return {content:found.content,urls:found.urls};});
  /** Draft with the two Terra roles for the exact inspected form, bound to the conversation that asked. */
- async function formDraft(owner:string,input:{inspectionId?:unknown;url?:unknown;conversationId?:unknown},options:{protectedReview?:boolean}={}){
+ async function formDraft(owner:string,input:{inspectionId?:unknown;url?:unknown;conversationId?:unknown;/** Owner approval to search the public web for exactly this address. */publicSearch?:unknown},options:{protectedReview?:boolean}={}){
   if(typeof input.conversationId!=='string'||!input.conversationId||input.conversationId.length>200)throw new BrowserFormError(400,'Inspect a form in your browser first.');
   const inspection=await inspectionFor(owner,input);
-  const draft=await (flow.draft??draftFormWithTwoRoles)({url:inspection.snapshot.url,controls:inspection.snapshot.fields,evidence:await loadEvidence(owner),research,revision:1});
+  const draft=await (flow.draft??draftFormWithTwoRoles)({url:inspection.snapshot.url,controls:inspection.snapshot.fields,evidence:await loadEvidence(owner),research,...(options.protectedReview&&input.publicSearch===publicSearchAddress(inspection.snapshot.url)?{publicSearchApproved:publicSearchAddress(inspection.snapshot.url)}:{}),revision:1});
   const review=createFormReview({id:crypto.randomUUID(),inspectionId:inspection.id,schemaHash:await schemaHash(inspection.snapshot),url:inspection.snapshot.url,conversationId:input.conversationId,draft,submission:submissionPolicy(inspection.snapshot,siteOrigin),now:clock()});
   await database.prepare('INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES(?,?,?,?,?,?)').bind(review.id,owner,'browser-form-review',JSON.stringify(review),clock(),clock()).run();
   return reviewView(review,!!options.protectedReview&&!isTelegram(input.conversationId));

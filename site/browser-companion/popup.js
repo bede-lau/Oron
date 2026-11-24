@@ -34,7 +34,10 @@ document.querySelector("#refresh").addEventListener("click", async () => {
   try { await refreshGrants(); status.textContent = "Approved grants refreshed."; } catch (error) { status.textContent = error.message; }
 });
 document.querySelector("#apply").addEventListener("click", async () => {
-  try { const result = await act({ type: "apply", tabId: inspectedTabId, grantId: grantSelect.value }, result => `Filled ${result.fields} approved field(s). Form submission remains paused.`); document.querySelector("#submit").hidden = result.operation !== "browser.form.submit_owned"; } catch (error) { status.textContent = error.message; }
+  try { const result = await act({ type: "apply", tabId: inspectedTabId, grantId: grantSelect.value }, result => result.operation === "browser.form.submit_owned" ? `Filled ${result.fields} approved field(s). Form submission remains paused.` : `Filled ${result.fields} approved field(s) as a locked preview. This tab cannot submit or load anything. To send the form, open a fresh tab and enter the values yourself; copy-ready values are in your Oron review.`); document.querySelector("#submit").hidden = result.operation !== "browser.form.submit_owned"; document.querySelector("#handoff").hidden = result.operation !== "browser.form.fill"; } catch (error) { status.textContent = error.message; }
+});
+document.querySelector("#handoff").addEventListener("click", async () => {
+  try { await act({ type: "handoff", tabId: inspectedTabId }, () => "Opened the form in a fresh tab. Nothing is filled there: enter the values and submit it yourself."); } catch (error) { status.textContent = error.message; }
 });
 document.querySelector("#submit").addEventListener("click", async () => {
   try { await act({ type: "submit-owned", tabId: inspectedTabId }, () => "Owned fixture submission released. Outcome is recorded by the fixture."); } catch (error) { status.textContent = error.message; }

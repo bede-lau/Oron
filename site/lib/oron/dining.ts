@@ -73,8 +73,27 @@ export function diningQuestion(request:DiningRequest):string|null{
  return next==='venue'?'Which restaurant, or which area should I look in?':next==='partySize'?'How many people?':next==='date'?'Which day?':next==='time'?'What time?':next==='timeZone'?'Which time zone is that in?':null;
 }
 /** Public search text: venue and area only. Party, date, names and any other owner detail stay out. */
-export function publicVenueQuery(request:DiningRequest):string{
- return [request.venue,request.area,'restaurant official website reservations'].filter(Boolean).join(' ').replace(/[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d\s().-]{6,}\d/g,'').replace(/\s+/g,' ').trim().slice(0,200);
+const fold=(value:string)=>value.normalize('NFKC').toLowerCase().replace(/[’`]/g,"'").replace(/\s+/g,' ').trim();
+/** A plain place name: letters, digits, spaces and a few name marks. No address, link, handle or long number. */
+const PLAIN_NAME=/^[\p{L}\p{N}][\p{L}\p{N} &'.,\-]{0,58}[\p{L}\p{N}.]$|^[\p{L}\p{N}]$/u;
+const plainName=(value:string)=>{const text=value.normalize('NFKC').replace(/[’`]/g,"'").replace(/\s+/g,' ').trim();return PLAIN_NAME.test(text)&&!/\d{5,}|https?:|www\.|@/i.test(text)?text:null;};
+/**
+ * Builds the public venue search, or returns null when it must not be sent yet. The venue and area are chosen by a
+ * model, so each is sent only when it is a plain name AND either appears word for word in what the owner wrote
+ * (positive validation) or the owner approved searching for exactly that text. Notes, guest names, dates, times
+ * and party size never leave.
+ */
+export function publicVenueQuery(request:DiningRequest,validation:{ownerText:string;approved?:string[]}):string|null{
+ const said=fold(validation.ownerText),approved=new Set((validation.approved??[]).map(fold));
+ const usable=(value:string)=>{const name=plainName(value);return name&&(said.includes(fold(name))||approved.has(fold(name)))?name:null;};
+ const venue=request.venue?usable(request.venue):null,area=request.area?usable(request.area):null;
+ if(!request.venue&&!request.area||request.venue&&!venue||request.area&&!area)return null;
+ return [venue,area,'restaurant official website reservations'].filter(Boolean).join(' ');
+}
+/** Asked when publicVenueQuery returns null for a venue the model named: the owner confirms the exact search text. */
+export function venueSearchConsent(request:DiningRequest):{text:string;question:string}|null{
+ const name=plainName(request.venue||request.area);
+ return name?{text:name,question:`Search the web for “${name}”?`}:null;
 }
 
 /* ---------- Booking link policy ---------- */
