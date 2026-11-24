@@ -1,93 +1,226 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createBrowserFixtureServer} from './browser-fixture-server.mjs';
-import {browserApi} from '../lib/oron/browser-api';
+import {browserApi,type FormFlowDeps} from '../lib/oron/browser-api';
 import {BrowserFormError} from '../lib/oron/browser-forms';
-import type {FormDraft,FormReply} from '../lib/oron/form-terra';
-const EXT='a'.repeat(32),OWNER='owner',CHAT='tg:100';
-const rejects=(promise:Promise<unknown>,status:number,message?:RegExp)=>assert.rejects(promise,e=>e instanceof BrowserFormError&&e.status===status&&(!message||message.test(e.message)));
-async function fixture(t:{after:(fn:()=>Promise<void>)=>void},options:{external?:boolean}={}){
+import type {FormDraft,FormDraftInput,FormReply} from '../lib/oron/form-terra';
+const EXT='a'.repeat(32),OWNER='owner',CHAT='tg:100',LUMA='https://lu.ma/event-abc';
+const rejects=(promise:Promise<unknown>,status:number,match?:RegExp|string)=>assert.rejects(promise,e=>e instanceof BrowserFormError&&e.status===status&&(!match||(typeof match==='string'?e.code===match:match.test(e.message))));
+type T={after:(fn:()=>Promise<void>)=>void};
+async function fixture(t:T,options:{external?:boolean;pair?:boolean;inspect?:boolean;flow?:FormFlowDeps;privateName?:boolean}={}){
  const f=await createBrowserFixtureServer();t.after(f.close);
- f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('memory-name',OWNER,'memory',JSON.stringify({content:'Alex Example is the owner'}),1,1);
- let reply:FormReply={intent:'unclear'};const interpreted:string[]=[];
+ const seed=(id:string,kind:string,data:unknown)=>f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,OWNER,kind,JSON.stringify(data),1,1);
+ seed('memory-name','memory',{content:'Alex Example is the owner'});
+ let reply:FormReply={intent:'unclear'};const interpreted:string[]=[],drafted:FormDraftInput[]=[];
  const draft:FormDraft={fields:[
-  {id:'name',label:'Name',required:true,class:'fillable',value:'Alex Example',status:'drafted',provenance:'private',evidence:{id:'memory-name',kind:'memory',revision:1,quote:'Alex Example'},private:true},
+  {id:'name',label:'Name',required:true,class:'fillable',value:'Alex Example',status:'drafted',...(options.privateName===false?{provenance:'owner' as const,private:false}:{provenance:'private' as const,evidence:{id:'memory-name',kind:'memory' as const,revision:1,quote:'Alex Example'},private:true})},
   {id:'email',label:'Email',required:true,class:'fillable',value:'',status:'unknown',provenance:'none',private:false}
- ],unknown:['email'],exchange:{questions:0,rounds:0},models:{private:'form_private_evidence',public:'form_public_drafter'}};
- const api=browserApi(f.database as D1Database,f.origin,{evidence:async()=>[],draft:async()=>structuredClone(draft),interpret:async text=>{interpreted.push(text);return reply;}});
- const deviceId=crypto.randomUUID(),pair=await api.forms.pairing(OWNER,{deviceId,extensionId:EXT});await api.forms.connect(OWNER,{code:pair.code,deviceId,extensionId:EXT});
- const base=options.external?'https://lu.ma/event-abc':f.origin+'/browser-fixture';
- const snapshot={url:base,tabId:7,navigationId:crypto.randomUUID(),form:{id:'fixture',action:options.external?'https://lu.ma/api/register':f.origin+'/api/browser/fixture-submit',method:'post'},fields:[{id:'name',name:'name',label:'Name',type:'text',autocomplete:'name',visible:true,disabled:false,readOnly:false},{id:'email',name:'email',label:'Email',type:'email',autocomplete:'email',visible:true,disabled:false,readOnly:false}]};
- const inspection=await api.forms.inspect(OWNER,deviceId,snapshot);
+ ],unknown:['email'],exchange:{questions:0,rounds:0},models:{private:'form_private_evidence',public:'form_public_drafter'},research:null};
+ const api=browserApi(f.database as D1Database,f.origin,{draft:async input=>{drafted.push(input);return structuredClone(draft);},interpret:async text=>{interpreted.push(text);return reply;},research:null,...options.flow});
+ const deviceId=crypto.randomUUID();
+ if(options.pair!==false){const pair=await api.forms.pairing(OWNER,{deviceId,extensionId:EXT});await api.forms.connect(OWNER,{code:pair.code,deviceId,extensionId:EXT});}
+ const url=options.external?LUMA:f.origin+'/browser-fixture';
+ const snapshot=(at:string,tabId=7)=>({url:at,tabId,navigationId:crypto.randomUUID(),form:{id:'fixture',action:at.startsWith(f.origin)?f.origin+'/api/browser/fixture-submit':'https://lu.ma/api/register',method:'post'},fields:[{id:'name',name:'name',label:'Name',type:'text',autocomplete:'name',visible:true,disabled:false,readOnly:false},{id:'email',name:'email',label:'Email',type:'email',autocomplete:'email',visible:true,disabled:false,readOnly:false}]});
+ const first=snapshot(url),inspection=options.pair===false||options.inspect===false?null:await api.forms.inspect(OWNER,deviceId,first);
  const grant=async(id:string)=>JSON.parse((f.sqlite.prepare("SELECT data FROM records WHERE kind='browser-grant' AND id=?").get(id) as {data:string}).data);
- return {...f,api,deviceId,snapshot,inspection,interpreted,grant,say:(next:FormReply)=>{reply=next;},binding:{url:snapshot.url,tabId:7,navigationId:snapshot.navigationId,schemaHash:inspection.schemaHash}};
+ const grants=()=>(f.sqlite.prepare("SELECT data FROM records WHERE kind='browser-grant'").all() as {data:string}[]).map(row=>JSON.parse(row.data));
+ const binding=inspection?{url:first.url,tabId:7,navigationId:first.navigationId,schemaHash:inspection.schemaHash}:null;
+ const say=(next:FormReply)=>{reply=next;};
+ // Telegram: an edit, then the reply addressed to the current revision.
+ const tg=(reviewId:string,revision:number,text:string)=>api.formReply(OWNER,{reviewId,conversationId:CHAT,revision,text});
+ const web=(reviewId:string,revision:number,input:{answer?:'yes'|'no';edits?:{fieldId:string;value:string}[]})=>api.formReply(OWNER,{reviewId,revision,...input},{protectedReview:true});
+ return {...f,api,deviceId,url,snapshot,inspection,interpreted,drafted,grant,grants,say,seed,binding:binding!,tg,web};
 }
+const EMAIL=[{fieldId:'email',value:'alex@example.test'}];
 
-test('draft is reviewed in Telegram with masked private values; nothing is approved before yes',async t=>{
- const f=await fixture(t),view=await f.api.formDraft(OWNER,{inspectionId:f.inspection.id,conversationId:CHAT});
- assert.equal(view.revision,1);assert.equal(view.status,'awaiting_owner');assert.equal(view.grantId,null);
- assert.equal(view.text.includes('Alex Example'),false);assert.match(view.text,/Email \(required\): I don’t know this/);
- assert.equal((f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='browser-grant'").get() as {n:number}).n,0);
- const web=await f.api.formDraft(OWNER,{inspectionId:f.inspection.id,conversationId:'web:conv-1'});assert.equal(web.text.includes('Alex Example'),true);
- await rejects(f.api.formDraft(OWNER,{inspectionId:'missing-inspection',conversationId:CHAT}),404);
+test('the pasted address must be the exact form the paired browser last inspected',async t=>{
+ const none=await fixture(t,{pair:false});await rejects(none.api.formDraft(OWNER,{url:LUMA,conversationId:CHAT}),409,'needs_pairing');
+ const paired=await fixture(t,{external:true,inspect:false});
+ await rejects(paired.api.formDraft(OWNER,{url:LUMA,conversationId:CHAT}),409,'needs_inspection');
+ await rejects(paired.api.formDraft(OWNER,{url:LUMA,conversationId:CHAT}),409,/sign in there yourself first/);
+ const f=await fixture(t,{external:true});
+ for(const wrong of ['https://lu.ma/event-abd','https://lu.ma/event-abc/','https://lu.ma/event-abc?ref=x','https://evil.example/event-abc'])await rejects(f.api.formDraft(OWNER,{url:wrong,conversationId:CHAT}),409,'url_mismatch');
+ for(const bad of ['http://lu.ma/event-abc','javascript:alert(1)','https://user:pw@lu.ma/event-abc','lu.ma/event-abc'])await rejects(f.api.formDraft(OWNER,{url:bad,conversationId:CHAT}),400,'invalid_url');
+ await rejects(f.api.formDraft(OWNER,{inspectionId:f.inspection!.id,url:'https://lu.ma/other',conversationId:CHAT}),409,'url_mismatch');
+ assert.equal(f.drafted.length,0);
+ const view=await f.api.formDraft(OWNER,{url:LUMA+'#rsvp',conversationId:CHAT});
+ assert.equal(view.url,LUMA);assert.equal(view.inspectionId,f.inspection!.id);assert.equal(f.drafted[0].url,LUMA);
+ // The browser moves to another page: the earlier form is no longer current, so its address is refused.
+ await f.api.forms.inspect(OWNER,f.deviceId,f.snapshot('https://lu.ma/other-event',8));
+ await rejects(f.api.formDraft(OWNER,{url:LUMA,conversationId:CHAT}),409,/moved to a different page/);
+ await rejects(f.api.formDraft('someone-else',{url:LUMA,conversationId:CHAT}),409,'needs_pairing');
 });
 
-test('yes with a required unknown is refused; an edit makes revision 2; yes then grants exactly the reviewed fields',async t=>{
- const f=await fixture(t),view=await f.api.formDraft(OWNER,{inspectionId:f.inspection.id,conversationId:CHAT});
- f.say({intent:'approve'});
- await rejects(f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:1,text:'yes'}),409,/Still missing: Email/);
- f.say({intent:'edit',edits:[{fieldId:'email',value:'alex@example.test'}]});
- const edited=await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:1,text:'email is alex@example.test'});
- assert.deepEqual([edited.outcome,edited.revision,edited.grantId],['edited',2,null]);assert.match(edited.text,/Email \(required\): alex@example\.test \(you said\)/);
- f.say({intent:'approve'});
- // A yes aimed at the old revision, or from another chat, is refused before any model reads it.
- const before=f.interpreted.length;
- await rejects(f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:1,text:'yes'}),409,/older version/);
- await rejects(f.api.formReply(OWNER,{reviewId:view.id,conversationId:'tg:999',revision:2,text:'yes'}),403);
- await rejects(f.api.formReply('someone-else',{reviewId:view.id,conversationId:CHAT,revision:2,text:'yes'}),404);
- assert.equal(f.interpreted.length,before);
- const approved=await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:2,text:'yes'});
- assert.equal(approved.outcome,'approved');assert.ok(approved.grantId);
- const grant=await f.grant(approved.grantId!);
- assert.equal(grant.operation,'browser.form.submit_owned');assert.equal(grant.status,'approved');
- assert.deepEqual(grant.fields,[{id:'email',value:'alex@example.test',evidence:{kind:'owner'}},{id:'name',value:'Alex Example',evidence:{kind:'memory',id:'memory-name',revision:1,quote:'Alex Example'}}]);
- // Guarded fill and the controlled submission receipt run through the existing one-use grant path.
- const claim=await f.api.forms.claim(OWNER,f.deviceId,{grantId:grant.id,binding:f.binding});
- const receipt=await f.api.forms.fixtureSubmit(OWNER,{grantId:grant.id,receiptNonce:(claim as {receiptNonce:string}).receiptNonce,values:{name:'Alex Example',email:'alex@example.test'}});
- assert.equal(receipt.status,'submitted');assert.ok(receipt.receiptId);
- await rejects(f.api.forms.fixtureSubmit(OWNER,{grantId:grant.id,receiptNonce:(claim as {receiptNonce:string}).receiptNonce,values:{name:'Alex Example',email:'alex@example.test'}}),403);
+test('a stale inspection is refused',async t=>{
+ let now=Date.now();const f=await fixture(t,{external:true,flow:{now:()=>now}});
+ now+=10*60_000;await rejects(f.api.formDraft(OWNER,{url:LUMA,conversationId:CHAT}),409,'stale_inspection');
 });
 
-test('an edit after approval withdraws the grant so the old values can never be filled',async t=>{
- const f=await fixture(t),view=await f.api.formDraft(OWNER,{inspectionId:f.inspection.id,conversationId:CHAT});
- f.say({intent:'edit',edits:[{fieldId:'email',value:'alex@example.test'}]});await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:1,text:'x'});
- f.say({intent:'approve'});const approved=await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:2,text:'yes'});
- f.say({intent:'edit',edits:[{fieldId:'email',value:'other@example.test'}]});
- const edited=await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:2,text:'actually use other@example.test'});
- assert.deepEqual([edited.revision,edited.grantId,edited.status],[3,null,'awaiting_owner']);
- assert.equal((await f.grant(approved.grantId!)).status,'failed');
+test('evidence comes from current memories and connected GitHub and Drive documents, with their revisions; revoked sources are left out',async t=>{
+ const f=await fixture(t,{external:true});
+ f.seed('src-github','source',{provider:'github',title:'GitHub profile',content:'GitHub user alex-example',status:'ready',revision:4});
+ f.seed('doc-drive','source-document',{sourceId:'src-drive',title:'CV.docx',content:'Alex Example works at Analytical Engines Ltd',revision:7});
+ f.seed('src-drive','source',{provider:'google-drive',title:'Drive',content:'Drive folder',status:'ready',revision:2});
+ f.seed('src-revoked','source',{provider:'notion',title:'Old',content:'Secret revoked fact',status:'ready',revision:1,accessStatus:'revoked'});
+ f.seed('doc-revoked','source-document',{sourceId:'src-revoked',content:'Orphan of a revoked source',revision:1});
+ await f.api.formDraft(OWNER,{url:LUMA,conversationId:CHAT});
+ const evidence=f.drafted[0].evidence,by=Object.fromEntries(evidence.map(item=>[item.id,item]));
+ assert.deepEqual(Object.keys(by).sort(),['doc-drive','memory-name','src-drive','src-github']);
+ assert.deepEqual([by['doc-drive'].kind,by['doc-drive'].revision,by['doc-drive'].sourceId,by['doc-drive'].sourceRevision],['source-document',7,'src-drive',2]);
+ assert.deepEqual([by['src-github'].kind,by['src-github'].revision],['source',4]);
+ assert.equal(JSON.stringify(evidence).includes('revoked'),false);
+});
+
+test('a Drive-sourced value is granted with its citation and refused once the document changes',async t=>{
+ const f=await fixture(t,{flow:{draft:async()=>({fields:[{id:'name',label:'Name',required:true,class:'fillable',value:'Alex Example',status:'drafted',provenance:'private',evidence:{id:'doc-drive',kind:'source-document',revision:7,quote:'Alex Example works at Analytical Engines Ltd',sourceId:'src-drive',sourceRevision:2},private:true}],unknown:[],exchange:{questions:0,rounds:0},models:{private:'p',public:'q'},research:null})}});
+ f.seed('doc-drive','source-document',{sourceId:'src-drive',title:'CV.docx',content:'Alex Example works at Analytical Engines Ltd',revision:7});
+ f.seed('src-drive','source',{provider:'google-drive',title:'Drive',content:'Drive folder',status:'ready',revision:2});
+ const view=await f.api.formDraft(OWNER,{url:f.url,conversationId:'web:review'},{protectedReview:true});
+ const approved=await f.web(view.id,1,{answer:'yes'});
+ assert.deepEqual((await f.grant(approved.grantId!)).fields[0].evidence,{kind:'source-document',id:'doc-drive',revision:7,quote:'Alex Example works at Analytical Engines Ltd',sourceId:'src-drive',sourceRevision:2});
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',8) WHERE id='doc-drive'").run();
  await rejects(f.api.forms.claim(OWNER,f.deviceId,{grantId:approved.grantId!,binding:f.binding}),409);
 });
 
-test('an arbitrary external form gets a fill grant only: the final click stays with the owner',async t=>{
- const f=await fixture(t,{external:true}),view=await f.api.formDraft(OWNER,{inspectionId:f.inspection.id,conversationId:CHAT});
- assert.equal(view.submission,'manual_final_click');assert.match(view.text,/You press the final button yourself/);
- f.say({intent:'edit',edits:[{fieldId:'email',value:'alex@example.test'}]});await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:1,text:'x'});
- f.say({intent:'approve'});const approved=await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:2,text:'yes'});
- assert.equal((await f.grant(approved.grantId!)).operation,'browser.form.fill');
- await rejects(f.api.forms.approve(OWNER,{inspectionId:f.inspection.id,operation:'browser.form.submit_owned',fields:[{id:'name',value:'x',evidence:{kind:'owner'}}]}),403);
+test('Telegram sees masked values and cannot approve them; the signed-in web review shows exact values and can',async t=>{
+ const f=await fixture(t),view=await f.api.formDraft(OWNER,{url:f.url,conversationId:CHAT});
+ assert.equal(view.text.includes('Alex Example'),false);assert.equal('fields' in view,false);assert.equal(view.grantId,null);
+ f.say({intent:'approve'});await rejects(f.tg(view.id,1,'yes'),409,'needs_exact_review');
+ f.say({intent:'edit',edits:EMAIL});const edited=await f.tg(view.id,1,'email is alex@example.test');
+ assert.deepEqual([edited.outcome,edited.revision],['edited',2]);assert.equal(edited.text.includes('Alex Example'),false);assert.match(edited.text,/alex@example\.test \(you said\)/);
+ f.say({intent:'approve'});await rejects(f.tg(view.id,2,'yes'),409,'needs_exact_review');
+ assert.equal(f.grants().length,0);
+ const exact=(await f.api.formReviews(OWNER,view.id)).reviews[0];
+ assert.equal(exact.text.includes('Alex Example'),true);assert.equal(exact.fields!.find(field=>field.id==='name')!.evidence!.quote,'Alex Example');
+ await rejects(f.api.formReviews('someone-else',view.id),404);
+ await rejects(f.web(view.id,1,{answer:'yes'}),409,'stale_revision');
+ const approved=await f.web(view.id,2,{answer:'yes'});
+ assert.equal(approved.outcome,'approved');
+ const grant=await f.grant(approved.grantId!);
+ assert.deepEqual([grant.operation,grant.status,grant.formReviewId,grant.formReviewRevision],['browser.form.submit_owned','approved',view.id,2]);
+ assert.deepEqual(grant.fields,[{id:'email',value:'alex@example.test',evidence:{kind:'owner'}},{id:'name',value:'Alex Example',evidence:{kind:'memory',id:'memory-name',revision:1,quote:'Alex Example'}}]);
+ // Companion path: the device lists the grant, claims it once, and the owned fixture returns a receipt.
+ const listed=await f.api.forms.status(OWNER,f.deviceId) as {grants:{id:string}[]};assert.deepEqual(listed.grants.map(item=>item.id),[grant.id]);
+ const claim=await f.api.forms.claim(OWNER,f.deviceId,{grantId:grant.id,binding:f.binding}) as {receiptNonce:string;fields:unknown[]};
+ assert.deepEqual(claim.fields,[{id:'email',value:'alex@example.test'},{id:'name',value:'Alex Example'}]);
+ const values={name:'Alex Example',email:'alex@example.test'};
+ const receipt=await f.api.forms.fixtureSubmit(OWNER,{grantId:grant.id,receiptNonce:claim.receiptNonce,values});
+ assert.equal(receipt.status,'submitted');assert.ok(receipt.receiptId);
+ await rejects(f.api.forms.fixtureSubmit(OWNER,{grantId:grant.id,receiptNonce:claim.receiptNonce,values}),403);
+ await rejects(f.api.forms.claim(OWNER,f.deviceId,{grantId:grant.id,binding:f.binding}),409);
 });
 
-test('no closes the review; removed evidence blocks approval; an unclear reply changes nothing',async t=>{
- const f=await fixture(t),view=await f.api.formDraft(OWNER,{inspectionId:f.inspection.id,conversationId:CHAT});
- f.say({intent:'unclear'});const unclear=await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:1,text:'hmm'});
- assert.deepEqual([unclear.outcome,unclear.revision],['unclear',1]);
- f.say({intent:'edit',edits:[{fieldId:'email',value:'alex@example.test'}]});await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:1,text:'x'});
- f.sqlite.prepare("DELETE FROM records WHERE id='memory-name'").run();
+test('replies are bound to conversation, revision and owner before any model reads them',async t=>{
+ const f=await fixture(t,{privateName:false}),view=await f.api.formDraft(OWNER,{url:f.url,conversationId:CHAT});
  f.say({intent:'approve'});
- await rejects(f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:2,text:'yes'}),409,/profile fact was removed/);
- assert.equal((f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='browser-grant'").get() as {n:number}).n,0);
- f.say({intent:'decline'});const declined=await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:2,text:'no'});
- assert.deepEqual([declined.outcome,declined.status],['declined','declined']);
- f.say({intent:'approve'});await rejects(f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:2,text:'yes'}),409,/closed/);
+ await rejects(f.tg(view.id,1,'yes'),409,/Still missing: Email/);
+ f.say({intent:'edit',edits:EMAIL});await f.tg(view.id,1,'x');f.say({intent:'approve'});
+ const before=f.interpreted.length;
+ await rejects(f.tg(view.id,1,'yes'),409,'stale_revision');
+ await rejects(f.api.formReply(OWNER,{reviewId:view.id,conversationId:'tg:999',revision:2,text:'yes'}),403,'wrong_conversation');
+ await rejects(f.api.formReply('someone-else',{reviewId:view.id,conversationId:CHAT,revision:2,text:'yes'}),404);
+ // Structured answers are accepted only from the signed-in web review.
+ assert.equal((await f.api.formReply(OWNER,{reviewId:view.id,conversationId:CHAT,revision:2,answer:'yes'})).outcome,'unclear');
+ assert.equal(f.interpreted.length,before);assert.equal(f.grants().length,0);
+ // No private values are masked here, so a Telegram yes approves the exact text it showed.
+ const approved=await f.tg(view.id,2,'yes');assert.equal(approved.outcome,'approved');
+ await rejects(f.tg(view.id,2,'yes'),409,'already_approved');assert.equal(f.grants().length,1);
+});
+
+test('race: concurrent yes and yes create one grant; concurrent yes and edit never leave a usable grant for old values',async t=>{
+ for(let round=0;round<8;round++){
+  const f=await fixture(t),view=await f.api.formDraft(OWNER,{url:f.url,conversationId:'web:review'},{protectedReview:true});
+  await f.web(view.id,1,{edits:EMAIL});
+  const both=await Promise.allSettled([f.web(view.id,2,{answer:'yes'}),f.web(view.id,2,{answer:'yes'})]);
+  assert.equal(both.filter(item=>item.status==='fulfilled').length,1);assert.equal(f.grants().length,1);
+ }
+ for(let round=0;round<8;round++){
+  const f=await fixture(t),view=await f.api.formDraft(OWNER,{url:f.url,conversationId:'web:review'},{protectedReview:true});
+  await f.web(view.id,1,{edits:EMAIL});
+  const order=round%2?[f.web(view.id,2,{answer:'yes'}),f.web(view.id,2,{edits:[{fieldId:'email',value:'other@example.test'}]})]:[f.web(view.id,2,{edits:[{fieldId:'email',value:'other@example.test'}]}),f.web(view.id,2,{answer:'yes'})];
+  const settled=await Promise.allSettled(order);
+  assert.equal(settled.filter(item=>item.status==='fulfilled').length,1,'exactly one of yes and edit wins');
+  const review=(await f.api.formReviews(OWNER,view.id)).reviews[0];
+  for(const grant of f.grants()){
+   const usable=await f.api.forms.claim(OWNER,f.deviceId,{grantId:grant.id,binding:f.binding}).then(()=>true,()=>false);
+   // A grant is usable only if the stored review is approved at exactly the revision and values it was made from.
+   assert.equal(usable,review.status==='approved'&&review.grantId===grant.id&&review.revision===grant.formReviewRevision);
+   if(usable)assert.equal(grant.fields.find((field:{id:string})=>field.id==='email').value,'alex@example.test');
+  }
+  if(review.status!=='approved')assert.equal(review.revision,3);
+ }
+});
+
+test('fail closed: an orphaned or outdated grant cannot be claimed or submitted, even if its row says approved',async t=>{
+ const f=await fixture(t),view=await f.api.formDraft(OWNER,{url:f.url,conversationId:'web:review'},{protectedReview:true});
+ await f.web(view.id,1,{edits:EMAIL});
+ const approved=await f.web(view.id,2,{answer:'yes'}),grant=await f.grant(approved.grantId!);
+ // An orphan: a grant row naming this review that the review never recorded.
+ const orphan={...grant,id:crypto.randomUUID()};f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(orphan.id,OWNER,'browser-grant',JSON.stringify(orphan),Date.now(),Date.now());
+ await rejects(f.api.forms.claim(OWNER,f.deviceId,{grantId:orphan.id,binding:f.binding}),409);
+ // Edit after claim: the fill already ran with reviewed values, but the fixture submit is refused.
+ const claim=await f.api.forms.claim(OWNER,f.deviceId,{grantId:grant.id,binding:f.binding}) as {receiptNonce:string};
+ const edited=await f.web(view.id,2,{edits:[{fieldId:'email',value:'other@example.test'}]});
+ assert.deepEqual([edited.revision,edited.grantId,edited.status],[3,null,'awaiting_owner']);
+ await rejects(f.api.forms.fixtureSubmit(OWNER,{grantId:grant.id,receiptNonce:claim.receiptNonce,values:{name:'Alex Example',email:'alex@example.test'}}),409);
+ assert.equal((await f.grant(grant.id)).status,'claimed');
+});
+
+test('edit or decline after approval withdraws the grant; replaying the old yes is refused',async t=>{
+ const f=await fixture(t),view=await f.api.formDraft(OWNER,{url:f.url,conversationId:'web:review'},{protectedReview:true});
+ await f.web(view.id,1,{edits:EMAIL});const approved=await f.web(view.id,2,{answer:'yes'});
+ const edited=await f.web(view.id,2,{edits:[{fieldId:'email',value:'other@example.test'}]});
+ assert.equal((await f.grant(approved.grantId!)).status,'failed');
+ await rejects(f.api.forms.claim(OWNER,f.deviceId,{grantId:approved.grantId!,binding:f.binding}),409);
+ await rejects(f.web(view.id,2,{answer:'yes'}),409,'stale_revision');
+ const again=await f.web(view.id,edited.revision,{answer:'yes'});
+ const declined=await f.web(view.id,edited.revision,{answer:'no'});
+ assert.equal(declined.status,'declined');assert.equal((await f.grant(again.grantId!)).status,'failed');
+ await rejects(f.web(view.id,edited.revision,{answer:'yes'}),409,/closed/);
+});
+
+test('terms boxes are never ticked and external forms get a fill grant only',async t=>{
+ const terms={id:'terms',name:'terms',label:'I agree to the terms',type:'checkbox',autocomplete:'',visible:true,disabled:false,readOnly:false};
+ const f=await fixture(t,{external:true,inspect:false,flow:{draft:undefined}});
+ const snapshot=f.snapshot(LUMA);snapshot.fields.push(terms);
+ const inspection=await f.api.forms.inspect(OWNER,f.deviceId,snapshot);
+ const sent:{role:string;input:string}[]=[];
+ const api=browserApi(f.database as D1Database,f.origin,{research:null,evidence:async()=>[],draft:input=>import('../lib/oron/form-terra').then(m=>m.draftFormWithTwoRoles({...input,call:async(role,body)=>{sent.push({role,input:String(body.input)});return {output:[{type:'message',content:[{type:'output_text',text:'{"answers":[],"drafts":[],"questions":[]}'}]}]};}}))});
+ const view=await api.formDraft(OWNER,{url:LUMA,conversationId:'web:review'},{protectedReview:true});
+ assert.equal(sent.some(item=>item.input.includes('terms')),false);
+ assert.equal(view.submission,'manual_final_click');assert.match(view.text,/I agree to the terms: tick this on the page yourself, I never do/);assert.match(view.text,/You press the final button yourself/);
+ await rejects(api.formReply(OWNER,{reviewId:view.id,revision:1,edits:[{fieldId:'terms',value:'true'}]},{protectedReview:true}),403,'consent_field');
+ await api.formReply(OWNER,{reviewId:view.id,revision:1,edits:[{fieldId:'name',value:'Alex Example'},{fieldId:'email',value:'alex@example.test'}]},{protectedReview:true});
+ const approved=await api.formReply(OWNER,{reviewId:view.id,revision:2,answer:'yes'},{protectedReview:true});
+ const grant=await f.grant(approved.grantId!);
+ assert.equal(grant.operation,'browser.form.fill');assert.deepEqual(grant.fields.map((field:{id:string})=>field.id),['email','name']);
+ await rejects(api.forms.approve(OWNER,{inspectionId:inspection.id,operation:'browser.form.submit_owned',fields:[{id:'name',value:'x',evidence:{kind:'owner'}}]}),403);
+});
+
+test('schema drift closes the review and its grant; removed evidence blocks approval',async t=>{
+ const f=await fixture(t),view=await f.api.formDraft(OWNER,{url:f.url,conversationId:'web:review'},{protectedReview:true});
+ await f.web(view.id,1,{edits:EMAIL});
+ f.sqlite.prepare("DELETE FROM records WHERE id='memory-name'").run();
+ await rejects(f.web(view.id,2,{answer:'yes'}),409,/profile fact was removed/);
+ assert.equal(f.grants().length,0);assert.equal((await f.api.formReviews(OWNER,view.id)).reviews[0].status,'awaiting_owner');
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.snapshot.fields[0].label','Full legal name') WHERE kind='browser-inspection'").run();
+ await rejects(f.web(view.id,2,{answer:'yes'}),409,'schema_changed');
+ assert.equal((await f.api.formReviews(OWNER,view.id)).reviews[0].status,'stale');
+});
+
+test('API: the signed-in owner routes draft, list, edit and approve; device routes cannot reach reviews',async t=>{
+ const f=await fixture(t,{privateName:false});
+ const post=(action:string,body:unknown)=>f.api.ownerRequest(OWNER,new Request(`${f.origin}/api/browser/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),action) as Promise<Record<string,unknown>>;
+ const get=(action:string,query='')=>f.api.ownerRequest(OWNER,new Request(`${f.origin}/api/browser/${action}${query}`),action) as Promise<{reviews:Record<string,unknown>[]}>;
+ // A web caller cannot plant a draft into a Telegram conversation.
+ const view=await post('form-draft',{url:f.url,conversationId:'tg:100'});
+ assert.equal(Array.isArray(view.fields),true);
+ await rejects(f.tg(String(view.id),1,'yes'),403,'wrong_conversation');
+ assert.deepEqual((await get('form-reviews')).reviews.map(review=>review.id),[view.id]);
+ const edited=await post('form-reply',{reviewId:view.id,revision:1,edits:EMAIL});assert.equal(edited.revision,2);
+ const approved=await post('form-reply',{reviewId:view.id,revision:2,answer:'yes'});assert.equal(approved.outcome,'approved');
+ assert.equal((await get('form-reviews','?id='+String(view.id))).reviews[0].grantId,approved.grantId);
+ await rejects(post('form-draft',{url:'https://lu.ma/elsewhere'}),409,'url_mismatch');
+ for(const action of ['form-draft','form-reply','form-reviews'])await assert.rejects(f.api.deviceRequest(OWNER,new Request(`${f.origin}/api/browser/device/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),action));
+ assert.equal(f.grants().length,1);
 });

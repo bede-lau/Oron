@@ -236,8 +236,8 @@ const reviewCommand=/^\/review(?:@\w+)?(?:\s+(\S{1,200}))?$/i;
 async function telegramFormDeps(token:string){
  const {browserApi}=await import('./browser-api'),api=browserApi(db(),runtime().SITE_ORIGIN?.trim()||'');
  return {keyGet,keySet,send:async(chatId:string,text:string)=>await call(token,'sendMessage',{chat_id:chatId,text}) as {message_id?:number},
-  latestInspection:async(owner:string)=>{const latest=(await api.forms.state(owner)).inspections[0];return latest?{id:latest.id,createdAt:latest.createdAt}:null;},
-  draft:(owner:string,input:{inspectionId:string;conversationId:string})=>api.formDraft(owner,input),
+  reviewLink:(reviewId:string)=>`${runtime().SITE_ORIGIN?.trim()||''}/browser?review=${encodeURIComponent(reviewId)}`,
+  draft:(owner:string,input:{url:string;conversationId:string})=>api.formDraft(owner,input),
   reply:(owner:string,input:{reviewId:string;conversationId:string;revision:number;text:string})=>api.formReply(owner,input)};
 }
 async function reviewPendingAction(owner:string,token:string,chatId:string,userId:string,text:string){
@@ -436,7 +436,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    else if(!voiceDerived&&(await import('./telegram-forms')).isFormRequest(message.text)){
     if(!await beginDelivery('form draft'))return;deliveryStarted=true;
     const forms=await import('./telegram-forms');
-    await forms.startTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id));
+    await forms.startTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id),forms.formRequestUrl(message.text.trim()));
    }
    else if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
    else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}

@@ -1917,12 +1917,6 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  return {reply,...saved,actionIds,model:route.model,route,completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:!recallPersonal,inputChars:bounded.inputChars,documentCount:documents.length,documentChars:documents.reduce((sum,item)=>sum+item.content.length,0)}};
  }finally{try{console.info('oron.performance',JSON.stringify({completed,...latency.snapshot(),...tokenCounters,...tierCounters}));}catch{/* Telemetry must never affect the answer. */}}
 }
-/** Owner evidence the private Forms role may read: eligible saved memories only, each with the revision the grant check re-verifies. */
-export async function formEvidence(owner:string):Promise<{id:string;kind:'memory';revision:number;text:string}[]>{
- const [allMemories,profileSources]=await Promise.all([list(owner,'memory',50),list(owner,'source',200)]);
- const memories=await filterEligibleAutoMemories(owner,scopeKnowledgeContext({sources:profileSources,memories:allMemories.filter(memory=>!isSyntheticQaRecord(memory)),wiki:[],history:[]}).memories);
- return memories.map(memory=>({id:String(memory.id),kind:'memory' as const,revision:Number(memory.revision??memory.parentRevision??memory.version??memory.syncedAt??memory.updatedAt),text:redactCredentials(`${String(memory.title||'')}\n${String(memory.content||'')}`).slice(0,2000)})).filter(item=>Number.isFinite(item.revision));
-}
 export async function draftForm(owner:string,url:string,labels:string[]=[]):Promise<Data>{
  const destination=new URL(url);if(destination.protocol!=='https:'||destination.username||destination.password)throw new HttpError(400,'Use a public HTTPS form URL.');
  const [allMemories,profileSources]=await Promise.all([list(owner,'memory',50),list(owner,'source',200)]);

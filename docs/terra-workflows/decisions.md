@@ -70,3 +70,11 @@ None yet.
 - In Telegram the owner answers by replying to the draft message. That message is bound to review, revision, chat and user, so an answer to an older draft is refused as stale before any model reads it. Private values drawn from saved info are masked in Telegram and shown in full on web.
 - Automatic submission stays limited to the owned fixture, enforced twice (review policy and the existing grant check). All other forms, including Luma, end with the owner's own final click.
 - Luma: no forced sign-in. The form is used as inspected in the owner's browser; a login handoff is raised only when the page shows a login wall and no form.
+
+### Forms review corrections (after c3451cc)
+
+- Supersedes the earlier consent rule: Oron never fills a terms or consent box, even when the owner asks in review. The owner ticks it on the page.
+- Supersedes the earlier Telegram approval rule: a masked Telegram view cannot authorize hidden values. Approval of a draft with masked values happens only in the signed-in web review, which shows exact values and evidence. Telegram can still edit, decline, and approve drafts whose every value it showed in full.
+- Authorization is fenced at use, not only at creation: a grant is valid only while its review is approved at the same revision and names it. This makes an orphaned or outdated grant unusable without relying on cleanup.
+- The pasted address is compared exactly (fragment ignored) with the newest fresh inspection. An older matching inspection behind a newer one for another page is refused.
+- Structured edits and yes/no are accepted only on the owner-authenticated web route; other callers go through the `form_revision` role or plain yes/no.

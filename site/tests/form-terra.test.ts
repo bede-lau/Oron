@@ -40,12 +40,17 @@ test('fields are classified in code: sensitive and consent controls are never dr
 });
 
 test('both roles start simultaneously, the public role gets no private data, and the exchange is bounded',async()=>{
- const h=harness({private:goodPrivate,public:()=>({drafts:[{fieldId:'f-topic',value:'A meetup about analytical engines',publicSource:'event page'},{fieldId:'f-name',value:'Public Guess',publicSource:'event page'},{fieldId:'f-ghost',value:'x',publicSource:'y'}],questions:[{fieldId:'f-ticket',kind:'needs_owner_choice'},{fieldId:'f-topic',kind:'needs_private_fact'},{fieldId:'f-ghost',kind:'needs_private_fact'},{fieldId:'f-url',kind:'free text ask'}]})});
- const draft=await draftFormWithTwoRoles({url:'https://lu.ma/event-abc?token=private-invite-token#frag',controls,evidence,publicNotes:'Public event page notes',revision:1,call:h.call});
- // Simultaneous: both first calls start before either finishes.
+ const queries:string[]=[];
+ const h=harness({private:goodPrivate,public:()=>({drafts:[{fieldId:'f-topic',value:'A meetup about analytical engines',publicSource:'https://lu.ma/event-abc'},{fieldId:'f-name',value:'Public Guess',publicSource:'https://lu.ma/event-abc'},{fieldId:'f-ghost',value:'x',publicSource:'y'}],questions:[{fieldId:'f-ticket',kind:'needs_owner_choice'},{fieldId:'f-topic',kind:'needs_private_fact'},{fieldId:'f-ghost',kind:'needs_private_fact'},{fieldId:'f-url',kind:'free text ask'}]})});
+ const draft=await draftFormWithTwoRoles({url:'https://lu.ma/event-abc?token=private-invite-token#frag',controls,evidence,revision:1,call:h.call,research:async query=>{queries.push(query);return {content:'Public event page notes',urls:['https://lu.ma/event-abc','http://insecure.example/x','not a url']};}});
+ // Simultaneous: the public chain (retrieval, then drafter) starts alongside the private role, before it finishes.
  assert.deepEqual(h.started.slice(0,2).sort(),['form_private_evidence','form_public_drafter']);
- assert.equal(h.finished.length>=1&&h.started.indexOf('form_public_drafter')<2,true);
- assert.equal(h.sent[0].at,0);assert.equal(h.sent[1].at,1);
+ assert.equal(h.started.indexOf('form_public_drafter')<h.finished.length+2,true);
+ // Public retrieval gets only the page path and non-identity labels: no evidence, no owner values, no query token.
+ assert.equal(queries.length,1);
+ for(const secret of [PRIVATE_MARK,'ada@example.com','Analytical Engines','private-invite-token','Full name','Email','Company','LinkedIn','Card number','terms','Ignore previous'])assert.equal(queries[0].includes(secret),false,secret);
+ assert.match(queries[0],/lu\.ma\/event-abc\. .*Ticket type; What is this event about\?/);
+ assert.deepEqual(draft.research,{query:queries[0],urls:['https://lu.ma/event-abc']});
  // Bounded: at most one follow-up private call, never a second public call.
  assert.equal(h.sent.filter(item=>item.role==='form_public_drafter').length,1);
  assert.equal(h.sent.filter(item=>item.role==='form_private_evidence').length,2);
@@ -62,7 +67,7 @@ test('both roles start simultaneously, the public role gets no private data, and
  const by=Object.fromEntries(draft.fields.map(field=>[field.id,field]));
  assert.deepEqual([by['f-name'].value,by['f-name'].provenance,by['f-name'].evidence?.id],[`Ada ${PRIVATE_MARK}`,'private','mem-1']);
  assert.equal(by['f-email'].value,'ada@example.com');assert.equal(by['f-company'].value,'Analytical Engines Ltd');
- assert.deepEqual([by['f-topic'].value,by['f-topic'].provenance,by['f-topic'].publicSource],['A meetup about analytical engines','public','event page']);
+ assert.deepEqual([by['f-topic'].value,by['f-topic'].provenance,by['f-topic'].publicSource],['A meetup about analytical engines','public','https://lu.ma/event-abc']);
  assert.equal(by['f-ticket'].status,'unknown');assert.equal(by['f-url'].status,'unknown');
  assert.equal(by['f-terms'].status,'owner_only');assert.equal(by['f-card'].status,'owner_only');assert.equal(by['f-inject'].status,'owner_only');
  assert.deepEqual(draft.unknown,['f-url','f-ticket']);
@@ -75,8 +80,8 @@ test('ungrounded, invented or off-list answers are dropped, never filled',async(
   {fieldId:'f-company',value:'Other Corp',evidenceId:'mem-1',quote:'I work at Analytical Engines Ltd'},
   {fieldId:'f-ticket',value:'platinum',evidenceId:'mem-1',quote:'I work at Analytical Engines Ltd'},
   {fieldId:'f-card',value:'4111111111111111',evidenceId:'mem-1',quote:'I work at Analytical Engines Ltd'}
- ]}),public:()=>({drafts:[{fieldId:'f-email',value:'guess@example.org',publicSource:'somewhere'},{fieldId:'f-topic',value:'No source',publicSource:null},{fieldId:'f-ticket',value:'Platinum',publicSource:'page'}],questions:[]})});
- const draft=await draftFormWithTwoRoles({url:'https://forms.example/x',controls,evidence,call:h.call});
+ ]}),public:()=>({drafts:[{fieldId:'f-email',value:'guess@example.org',publicSource:'somewhere'},{fieldId:'f-topic',value:'Uncited claim',publicSource:'https://not-retrieved.example/page'},{fieldId:'f-ticket',value:'Platinum',publicSource:'https://forms.example/x'}],questions:[]})});
+ const draft=await draftFormWithTwoRoles({url:'https://forms.example/x',controls,evidence,call:h.call,research:async()=>({content:'notes',urls:['https://forms.example/x']})});
  for(const id of ['f-name','f-email','f-company','f-ticket','f-topic'])assert.equal(draft.fields.find(field=>field.id===id)!.value,'',id);
  assert.equal(draft.fields.find(field=>field.id==='f-card')!.value,'');
  assert.deepEqual(draft.exchange,{questions:0,rounds:0});
@@ -116,7 +121,7 @@ test('review text is complete, masks private values, shows evidence and unknowns
  assert.equal(text.includes(PRIVATE_MARK),false);assert.equal(text.includes('ada@example.com'),false);
  assert.match(text,/Full name \(required\): Ad••••er \(from your saved info\)/);
  assert.match(text,/Ticket type \(required\): I don’t know this/);
- assert.match(text,/terms and conditions \(required\): your call, I won’t tick it for you/);
+ assert.match(text,/terms and conditions \(required\): tick this on the page yourself, I never do/);
  assert.match(text,/Card number \(required\): type this in the page yourself/);
  assert.match(text,/You press the final button yourself/);
  assert.equal(/—/.test(text),false);assert.equal(text.endsWith('.'),false);
@@ -126,17 +131,23 @@ test('review text is complete, masks private values, shows evidence and unknowns
 
 test('yes is bound to the exact conversation, revision and schema; required unknowns block it',async()=>{
  const r=await review();
- assert.throws(()=>decideFormReview(r,{conversationId:'tg:999',revision:1,answer:'yes',schemaHash:'hash-1',now:2000}),code('wrong_conversation'));
- assert.throws(()=>decideFormReview(r,{conversationId:'tg:100',revision:2,answer:'yes',schemaHash:'hash-1',now:2000}),code('stale_revision'));
- assert.throws(()=>decideFormReview(r,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-2',now:2000}),code('schema_changed'));
- assert.throws(()=>decideFormReview(r,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-1',now:r.expiresAt}),code('expired'));
- assert.throws(()=>decideFormReview(r,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-1',now:2000}),code('required_missing'));
+ assert.throws(()=>decideFormReview(r,{conversationId:'tg:999',revision:1,answer:'yes',schemaHash:'hash-1',exactView:true,now:2000}),code('wrong_conversation'));
+ assert.throws(()=>decideFormReview(r,{conversationId:'tg:100',revision:2,answer:'yes',schemaHash:'hash-1',exactView:true,now:2000}),code('stale_revision'));
+ assert.throws(()=>decideFormReview(r,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-2',exactView:true,now:2000}),code('schema_changed'));
+ assert.throws(()=>decideFormReview(r,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-1',exactView:true,now:r.expiresAt}),code('expired'));
+ assert.throws(()=>decideFormReview(r,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-1',exactView:true,now:2000}),code('required_missing'));
  const a=editFormReview(r,{conversationId:'tg:100',revision:1,fieldId:'f-ticket',value:'VIP',now:2000}).review;
- const b=editFormReview(a,{conversationId:'tg:100',revision:2,fieldId:'f-terms',value:'true',now:2000}).review;
- assert.equal(b.revision,3);
- const done=decideFormReview(b,{conversationId:'tg:100',revision:3,answer:'yes',schemaHash:'hash-1',now:2000});
+ // A terms box can never be set through review, and a required one does not block the fill.
+ assert.throws(()=>editFormReview(a,{conversationId:'tg:100',revision:2,fieldId:'f-terms',value:'true',now:2000}),code('consent_field'));
+ const b=a;
+ // A masked view cannot approve hidden values; the protected exact review can, even from another conversation.
+ assert.throws(()=>decideFormReview(b,{conversationId:'tg:100',revision:2,answer:'yes',schemaHash:'hash-1',exactView:false,now:2000}),code('needs_exact_review'));
+ assert.throws(()=>decideFormReview(b,{conversationId:'web:review',revision:2,answer:'yes',schemaHash:'hash-1',exactView:true,now:2000}),code('wrong_conversation'));
+ assert.equal(decideFormReview(b,{conversationId:'web:review',revision:2,answer:'yes',schemaHash:'hash-1',exactView:true,protectedReview:true,now:2000}).review.status,'approved');
+ const done=decideFormReview(b,{conversationId:'tg:100',revision:2,answer:'yes',schemaHash:'hash-1',exactView:true,now:2000});
  assert.equal(done.review.status,'approved');
- assert.deepEqual(done.fill.map(field=>field.id),['f-name','f-email','f-company','f-ticket','f-terms']);
+ assert.deepEqual(done.fill.map(field=>field.id),['f-name','f-email','f-company','f-ticket']);
+ assert.equal(done.fill.some(field=>field.id==='f-terms'),false);
  assert.equal(done.fill.some(field=>field.id==='f-card'||field.id==='f-inject'),false);
  assert.equal(done.fill.find(field=>field.id==='f-ticket')!.value,'vip');
 });
@@ -158,9 +169,9 @@ test('an edit makes a new revision and invalidates the earlier grant; old replie
 
 test('no closes the review; schema drift makes it stale; both drop the grant',async()=>{
  const r={...(await review()),grantId:'grant-1'};
- const declined=decideFormReview(r,{conversationId:'tg:100',revision:1,answer:'no',schemaHash:'hash-1',now:2000});
+ const declined=decideFormReview(r,{conversationId:'tg:100',revision:1,answer:'no',schemaHash:'hash-1',exactView:true,now:2000});
  assert.deepEqual([declined.review.status,declined.invalidatedGrantId,declined.fill.length],['declined','grant-1',0]);
- assert.throws(()=>decideFormReview(declined.review,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-1',now:2000}),code('closed'));
+ assert.throws(()=>decideFormReview(declined.review,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-1',exactView:true,now:2000}),code('closed'));
  const stale=invalidateFormReview(r);
  assert.deepEqual([stale.review.status,stale.invalidatedGrantId],['stale','grant-1']);
  assert.throws(()=>editFormReview(stale.review,{conversationId:'tg:100',revision:1,fieldId:'f-company',value:'x',now:2000}),code('closed'));
@@ -175,9 +186,16 @@ test('owner replies: plain yes/no in code, edits through form_revision, and a mo
  assert.deepEqual(await interpretFormReply('yes but looks a bit odd',r,none.call),{intent:'unclear'});
  assert.equal(none.sent[0].role,'form_revision');
  const payload=String(none.sent[0].body.input);
- assert.equal(payload.includes(PRIVATE_MARK),false);assert.equal(payload.includes('f-card'),false);
+ assert.equal(payload.includes(PRIVATE_MARK),false);assert.equal(payload.includes('f-card'),false);assert.equal(payload.includes('f-terms'),false);
  const edit=harness({private:()=>({}),public:()=>({}),revision:()=>({intent:'approve',edits:[{fieldId:'f-company',value:'Acme'},{fieldId:'f-card',value:'4111'},{fieldId:'f-ghost',value:'x'}]})});
  assert.deepEqual(await interpretFormReply('yes, and change company to Acme',r,edit.call),{intent:'edit',edits:[{fieldId:'f-company',value:'Acme'}]});
  const garbage=harness({private:()=>({}),public:()=>({}),revision:()=>'not json object'});
  assert.deepEqual(await interpretFormReply('hmm what about the thing',r,garbage.call),{intent:'unclear'});
+});
+
+test('a draft with no private values can be approved from a masked view; a consent value in the draft is still never filled',async()=>{
+ const r=await review();
+ const open={...r,fields:r.fields.map(field=>field.class==='consent'?{...field,value:'true',provenance:'owner' as const}:field.provenance==='private'?{...field,provenance:'owner' as const,private:false}:field.id==='f-ticket'?{...field,value:'ga',status:'drafted' as const,provenance:'owner' as const}:field)};
+ const done=decideFormReview(open,{conversationId:'tg:100',revision:1,answer:'yes',schemaHash:'hash-1',exactView:false,now:2000});
+ assert.equal(done.review.status,'approved');assert.equal(done.fill.some(field=>field.id==='f-terms'),false);
 });

@@ -10,28 +10,31 @@ export type TelegramFormDeps={
  keyGet:(key:string)=>Promise<string|null>;
  keySet:(key:string,value:string)=>Promise<unknown>;
  send:(chatId:string,text:string)=>Promise<{message_id?:number}>;
- latestInspection:(owner:string)=>Promise<{id:string;createdAt:number}|null>;
- draft:(owner:string,input:{inspectionId:string;conversationId:string})=>Promise<FormView>;
+ draft:(owner:string,input:{url:string;conversationId:string})=>Promise<FormView>;
+ /** Signed-in web address of the exact review. */
+ reviewLink:(reviewId:string)=>string;
  reply:(owner:string,input:{reviewId:string;conversationId:string;revision:number;text:string})=>Promise<FormView>;
  now?:()=>number;
 };
 /** The owner asking Oron to fill the form open in their browser. A question about forms is not a request. */
+/** A form request must carry the exact address, so the draft is bound to that one form. */
+const FORM_URL=/https:\/\/[^\s<>"']{4,1000}/i;
+export function formRequestUrl(text:string):string|null{const found=FORM_URL.exec(text)?.[0].replace(/[),.;!?]+$/,'');if(!found)return null;const rest=text.replace(FORM_URL,' ').replace(/\s+/g,' ').trim();return /^(?:\/form(?:@\w+)?|(?:(?:can|could|would) you |pls |please )?(?:fill(?: in| out)?|complete|draft|do|register(?: me)?(?: on| for| at| using| with)?|sign me up(?: on| for| at| using| with)?|rsvp(?: on| for| at| to| using| with)?)(?: (?:the|this|that|my))?(?: (?:luma|rsvp|registration|sign-?up|web))?(?: (?:form|page|event))?(?: (?:at|on|here|for me|pls|please|:))*)[.!?:\s]*$/i.test(rest)?found:null;}
 const FORM_REQUEST=/^(?:\/form(?:@\w+)?|(?:(?:can|could|would) you |pls |please )?(?:fill(?: in| out)?|complete|draft|do|register(?: me)?(?: on| for| using)?|sign me up(?: on| for| using)?|rsvp(?: on| for| using)?) (?:in |out )?(?:the|this|that|my) (?:(?:open|current|luma|rsvp|registration|sign-?up|web|browser) )*(?:form|page|tab)(?: (?:for me|in my browser|i(?: have|'ve| ve) (?:got )?open|pls|please))*)[.!?\s]*$/i;
-export const isFormRequest=(text:string)=>FORM_REQUEST.test(text.trim());
+export const isFormRequest=(text:string)=>FORM_REQUEST.test(text.trim())||!!formRequestUrl(text.trim());
 export const formBindingKey=(owner:string,messageId:number)=>`form-review:${owner}:${messageId}`;
 export const formConversation=(chatId:string)=>`tg:${chatId}`;
-const INSPECTION_MAX_AGE_MS=10*60_000;
+const codeOf=(error:unknown)=>error&&typeof error==='object'&&'code' in error?String((error as {code:unknown}).code):'';
 const failure=(error:unknown)=>{const status=error&&typeof error==='object'&&'status' in error?Number((error as {status:unknown}).status):0;return status>=400&&status<500&&error instanceof Error&&error.message?error.message.replace(/\.$/,''):'I couldn’t finish that form step, nothing was filled';};
 
 async function sendBound(deps:TelegramFormDeps,owner:string,chatId:string,userId:string,view:FormView){
  const sent=await deps.send(chatId,view.text);
  if(view.status==='awaiting_owner'&&Number.isSafeInteger(sent.message_id))await deps.keySet(formBindingKey(owner,sent.message_id!),JSON.stringify({reviewId:view.id,revision:view.revision,chatId,userId} satisfies FormBinding));
 }
-/** Starts a draft from the form the owner most recently inspected with their own Browser Companion. */
-export async function startTelegramForm(deps:TelegramFormDeps,owner:string,chatId:string,userId:string){
- const inspection=await deps.latestInspection(owner),now=(deps.now??Date.now)();
- if(!inspection||inspection.createdAt+INSPECTION_MAX_AGE_MS<=now){await deps.send(chatId,'Open the form in your browser and press Inspect in the Oron companion first, then ask me again');return;}
- try{await sendBound(deps,owner,chatId,userId,await deps.draft(owner,{inspectionId:inspection.id,conversationId:formConversation(chatId)}));}
+/** Starts a draft for the exact address the owner sent. The review store refuses any inspection that is not that page. */
+export async function startTelegramForm(deps:TelegramFormDeps,owner:string,chatId:string,userId:string,url:string|null){
+ if(!url){await deps.send(chatId,'Send me the form’s full address (https://...) so I fill exactly that one');return;}
+ try{await sendBound(deps,owner,chatId,userId,await deps.draft(owner,{url,conversationId:formConversation(chatId)}));}
  catch(error){await deps.send(chatId,failure(error));}
 }
 /** Returns false when the replied-to message is not a form draft, so normal handling continues. */
@@ -46,6 +49,10 @@ export async function replyTelegramForm(deps:TelegramFormDeps,owner:string,chatI
   if(view.outcome==='declined'){await deps.send(chatId,'Dropped, nothing was filled');return true;}
   if(view.outcome==='unclear'){await deps.send(chatId,'Not sure what to change. Reply yes, no, or tell me the field and the new value');return true;}
   await sendBound(deps,owner,chatId,userId,view);
- }catch(error){await deps.send(chatId,failure(error));}
+ }catch(error){
+  // Masked values can only be approved where they are shown exactly: the signed-in web review.
+  if(codeOf(error)==='needs_exact_review')await deps.send(chatId,`This draft uses saved details I’ve hidden here, so I can’t take a yes in chat. Check the exact values and approve in Oron\n${deps.reviewLink(binding.reviewId)}`);
+  else await deps.send(chatId,failure(error));
+ }
  return true;
 }

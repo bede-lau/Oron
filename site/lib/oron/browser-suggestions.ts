@@ -9,7 +9,7 @@ type DraftForm=(owner:string,url:string,labels:string[])=>Promise<DraftResult>;
 export type BrowserSuggestion={id:string;label:string;value:string;evidence?:BrowserEvidence;status:'sourced'|'needs_input';reason?:string;sourceLabel?:string;quote?:string};
 export type BrowserSuggestionResult={fields:BrowserSuggestion[];notes:string[];mode:'personal-sources'|'proposal-evidence'};
 
-type Fact={kind:Exclude<BrowserEvidence['kind'],'owner'>;id:string;revision:number;content:string;title:string;sourceId?:string;sourceRevision?:number};
+export type Fact={kind:Exclude<BrowserEvidence['kind'],'owner'>;id:string;revision:number;content:string;title:string;sourceId?:string;sourceRevision?:number};
 const readable=(value:unknown)=>typeof value==='string'?value:'';
 const eligible=(data:Record<string,unknown>)=>!['revoked','denied','disconnected','forgotten'].includes(String(data.accessStatus||''))&&(!data.expiresAt||Number(data.expiresAt)>Date.now());
 const sourceAvailable=(data:Record<string,unknown>)=>eligible(data)&&['ready','stale'].includes(String(data.status||''));
@@ -25,7 +25,8 @@ function sameLabel(a:string,b:string){return a.trim().toLocaleLowerCase()===b.tr
 function asNotes(value:unknown){return Array.isArray(value)?value.filter((item):item is string=>typeof item==='string').slice(0,8):[];}
 function unresolved(field:InspectionField,reason:string):BrowserSuggestion{return{id:field.id,label:field.label||field.name,value:'',status:'needs_input',reason};}
 
-async function facts(database:D1Database,owner:string):Promise<Fact[]>{
+/** Current, authorized owner records (memories, connected sources such as GitHub and Drive, their documents, wiki pages) with the revision each citation is later re-checked against. */
+export async function facts(database:D1Database,owner:string):Promise<Fact[]>{
  const result=await database.prepare("SELECT * FROM records WHERE owner=? AND kind IN ('source','memory','source-document','document','wiki-page') ORDER BY updated_at DESC LIMIT 500").bind(owner).all<Row>();
  const rows=result.results||[],sources=new Map<string,{revision:number;data:Record<string,unknown>}>();
  for(const row of rows)if(row.id&&row.data){const data=JSON.parse(row.data) as Record<string,unknown>;if(row.kind==='source')sources.set(row.id,{revision:revision(data,row),data});}

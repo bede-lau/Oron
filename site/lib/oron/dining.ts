@@ -1,0 +1,205 @@
+/**
+ * Dining reservations.
+ *
+ * Booking goes only through the venue's own website in the owner's authorized
+ * Browser Companion, or is handed to the owner. OpenTable's APIs need approved
+ * partner access and Google's end-to-end reservation flow is a merchant
+ * partner integration, so neither is called, and no unofficial API is used.
+ *
+ * The Terra role `dining_request` only reads the owner's words. Everything
+ * that decides whether a booking may happen is code: field validation, the
+ * booking-link policy, the availability/confirmation distinction, approval
+ * bound to the exact proposal, single execution and the receipt check.
+ */
+import type {InterpretationRole} from './interpretation-model';
+import type {Data} from './store';
+
+export type DiningIntent='reservation'|'calendar_only'|'none';
+export type DiningRequest={intent:DiningIntent;venue:string;area:string;partySize:number|null;date:string;time:string;timeZone:string;notes:string};
+export type DiningField='venue'|'partySize'|'date'|'time'|'timeZone';
+
+const RESERVE=/\b(?:book|reserve|get|grab|find|make|secure)\b[^.?!]{0,60}\b(?:table|reservation|booking|seats?)\b|\b(?:table|reservation)\s+(?:for|at)\b|\b(?:订位|訂位|订座|預約|预约|réserv\w+|reserva\w*|reservier\w+|prenota\w*)\b|(?:订位|訂位|订座|预约|予約)/i;
+const CALENDAR_ONLY=/\b(?:add|put|create|schedule|block|note|log|pencil)\b[^.?!]{0,80}\b(?:calendar|event|diary|schedule)\b|\b(?:already|i(?:'ve| have)|we(?:'ve| have))\s+(?:booked|reserved|got a (?:table|reservation))\b|\bno need to (?:book|reserve)\b|\b(?:don'?t|do not)\s+(?:book|reserve)\b/i;
+const MEAL=/\b(?:dinner|lunch|brunch|breakfast|supper|restaurant|bistro|cafe|café|table|reservation|omakase|izakaya|tapas)\b|(?:订位|訂位|订座|预约|予約|晚餐|午餐)/i;
+/** Deterministic first cut. "Add dinner to my calendar" and "I already booked" never start a reservation. */
+export function diningIntentOf(text:string):DiningIntent{
+ const value=text.trim();
+ if(!MEAL.test(value))return 'none';
+ if(CALENDAR_ONLY.test(value))return 'calendar_only';
+ return RESERVE.test(value)?'reservation':'none';
+}
+
+const clip=(value:unknown,max:number)=>typeof value==='string'?value.replace(/\0/g,'').trim().slice(0,max):'';
+const requestSchema={type:'object',additionalProperties:false,required:['intent','venue','area','partySize','date','time','timeZone','notes'],properties:{intent:{type:'string',enum:['reservation','calendar_only','none']},venue:{type:'string',maxLength:160},area:{type:'string',maxLength:160},partySize:{type:['integer','null']},date:{type:'string',maxLength:10},time:{type:'string',maxLength:5},timeZone:{type:'string',maxLength:60},notes:{type:'string',maxLength:300}}};
+function outputJson(data:Data):Data{
+ const text=(Array.isArray(data.output)?data.output as Data[]:[]).filter(item=>item.type==='message').flatMap(item=>Array.isArray(item.content)?item.content as Data[]:[]).filter(item=>item.type==='output_text').map(item=>String(item.text??'')).join('');
+ try{const parsed=JSON.parse(text) as unknown;return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed as Data:{};}catch{return {};}
+}
+const validZone=(zone:string)=>{try{new Intl.DateTimeFormat('en-GB',{timeZone:zone});return !!zone;}catch{return false;}};
+const validDate=(date:string)=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&!Number.isNaN(Date.parse(`${date}T00:00:00Z`))&&new Date(`${date}T00:00:00Z`).toISOString().slice(0,10)===date;
+const validTime=(time:string)=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
+export const MAX_PARTY=20;
+
+/**
+ * Reads the request with the Terra `dining_request` role, then validates in code. The model can narrow a
+ * reservation to calendar_only or none, but it cannot turn a non-reservation message into a booking.
+ */
+export async function interpretDiningRequest(input:{text:string;today:string;defaultTimeZone:string;previous?:DiningRequest;signal?:AbortSignal;call?:(role:InterpretationRole,body:Data)=>Promise<Data>}):Promise<DiningRequest>{
+ const empty:DiningRequest={intent:'none',venue:'',area:'',partySize:null,date:'',time:'',timeZone:'',notes:''};
+ const coded=input.previous?'reservation':diningIntentOf(input.text);
+ if(coded!=='reservation')return {...empty,intent:coded};
+ const call=input.call??(async(role:InterpretationRole,body:Data)=>(await (await import('./interpretation-model')).callInterpretation({role,body,timeoutMs:30_000,signal:input.signal})).data);
+ const result=outputJson(await call('dining_request',{max_output_tokens:600,reasoning:{effort:'low'},instructions:'Extract a restaurant reservation request from the owner message. Return only what the owner stated. Use an empty string or null for anything not stated: never guess a venue, party size, date or time. Resolve relative dates against today in the given time zone and return date as YYYY-MM-DD and time as 24-hour HH:MM. Set intent calendar_only when the owner only wants a calendar entry or already has a booking, and none when this is not about booking a table. If earlier details are given, keep them unless the owner changed them.',input:JSON.stringify({message:input.text.slice(0,2000),today:input.today,timeZone:input.defaultTimeZone,earlier:input.previous?{venue:input.previous.venue,area:input.previous.area,partySize:input.previous.partySize,date:input.previous.date,time:input.previous.time}:null}),text:{format:{type:'json_schema',name:'dining_request',strict:true,schema:requestSchema}}}));
+ const intent:DiningIntent=result.intent==='reservation'||result.intent==='calendar_only'||result.intent==='none'?result.intent:'reservation';
+ if(intent!=='reservation')return {...empty,intent};
+ const party=Number(result.partySize),zone=clip(result.timeZone,60),date=clip(result.date,10),time=clip(result.time,5),previous=input.previous;
+ return {intent:'reservation',venue:clip(result.venue,160)||previous?.venue||'',area:clip(result.area,160)||previous?.area||'',
+  partySize:Number.isInteger(party)&&party>=1&&party<=MAX_PARTY?party:previous?.partySize??null,
+  date:validDate(date)&&date>=input.today?date:previous?.date??'',time:validTime(time)?time:previous?.time??'',
+  timeZone:validZone(zone)?zone:previous?.timeZone||(validZone(input.defaultTimeZone)?input.defaultTimeZone:''),notes:clip(result.notes,300)||previous?.notes||''};
+}
+export function missingDiningFields(request:DiningRequest):DiningField[]{
+ const missing:DiningField[]=[];
+ if(!request.venue&&!request.area)missing.push('venue');
+ if(request.partySize===null)missing.push('partySize');
+ if(!request.date)missing.push('date');
+ if(!request.time)missing.push('time');
+ if(!request.timeZone)missing.push('timeZone');
+ return missing;
+}
+/** One specific question at a time. */
+export function diningQuestion(request:DiningRequest):string|null{
+ const next=missingDiningFields(request)[0];
+ return next==='venue'?'Which restaurant, or which area should I look in?':next==='partySize'?'How many people?':next==='date'?'Which day?':next==='time'?'What time?':next==='timeZone'?'Which time zone is that in?':null;
+}
+/** Public search text: venue and area only. Party, date, names and any other owner detail stay out. */
+export function publicVenueQuery(request:DiningRequest):string{
+ return [request.venue,request.area,'restaurant official website reservations'].filter(Boolean).join(' ').replace(/[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d\s().-]{6,}\d/g,'').replace(/\s+/g,' ').trim().slice(0,200);
+}
+
+/* ---------- Booking link policy ---------- */
+
+export type BookingRoute={kind:'venue_browser';url:string}|{kind:'owner_handoff';url:string|null;reason:'no_official_site'|'third_party_platform'|'partner_only_api'|'unsafe_link'};
+const PARTNER_API=/(?:^|\.)(?:platform\.opentable\.com|api\.opentable\.com|oauth\.opentable\.com|mapsbooking\.googleapis\.com|actions\.google\.com|partnerdev-pa\.googleapis\.com)$/i;
+const PLATFORM=/(?:^|\.)(?:opentable\.[a-z.]+|resy\.com|sevenrooms\.com|exploretock\.com|tock\.com|thefork\.[a-z.]+|quandoo\.[a-z.]+|bookatable\.[a-z.]+|chope\.co|google\.[a-z.]+|yelp\.[a-z.]+|tripadvisor\.[a-z.]+)$/i;
+/**
+ * Picks where a booking may be attempted. Only the venue's own https site is driven by the companion. Partner-only
+ * API hosts are never used, and booking platforms and Google surfaces are opened for the owner to finish.
+ */
+export function bookingRoute(venue:{officialSite:string|null;bookingLinks:string[]}):BookingRoute{
+ const parse=(value:string|null)=>{try{const url=new URL(String(value));return url.protocol==='https:'&&!url.username&&!url.password?url:null;}catch{return null;}};
+ const official=parse(venue.officialSite);
+ const links=venue.bookingLinks.map(parse);
+ if(venue.bookingLinks.length&&links.every(link=>!link))return {kind:'owner_handoff',url:null,reason:'unsafe_link'};
+ const usable=links.filter((link):link is URL=>!!link);
+ if(official&&!PLATFORM.test(official.hostname)&&!PARTNER_API.test(official.hostname)){
+  const own=usable.find(link=>link.hostname===official.hostname||link.hostname.endsWith(`.${official.hostname.replace(/^www\./,'')}`));
+  if(own)return {kind:'venue_browser',url:own.href};
+ }
+ const platform=usable.find(link=>PLATFORM.test(link.hostname)&&!PARTNER_API.test(link.hostname));
+ if(platform)return {kind:'owner_handoff',url:platform.href,reason:'third_party_platform'};
+ if(usable.some(link=>PARTNER_API.test(link.hostname)))return {kind:'owner_handoff',url:null,reason:'partner_only_api'};
+ return {kind:'owner_handoff',url:official&&!PARTNER_API.test(official.hostname)?official.href:null,reason:'no_official_site'};
+}
+
+/* ---------- Availability, proposal, approval, booking ---------- */
+
+export type DiningTerms={deposit:'none'|'required'|'unknown';cancellation:string};
+export type Availability={state:'available';slot:string;terms:DiningTerms}|{state:'changed_slot';slots:string[];terms:DiningTerms}|{state:'no_slots'}|{state:'handoff';reason:'login'|'captcha'|'payment'|'terms'|'unsupported'}|{state:'uncertain'};
+export type BookingResult={state:'confirmed';reference:string;slot:string;partySize:number}|{state:'handoff';reason:'login'|'captcha'|'payment'|'terms'|'unsupported'}|{state:'uncertain'}|{state:'rejected'};
+/** The authorized venue-site browser. Implemented by the Browser Companion; tests use a fixture. */
+export type DiningBrowser={
+ availability:(input:{url:string;date:string;time:string;partySize:number;timeZone:string})=>Promise<Availability>;
+ book:(input:{url:string;date:string;slot:string;partySize:number;timeZone:string;guestName:string;idempotencyKey:string})=>Promise<BookingResult>;
+ /** Read the venue's confirmation page back. Used to check a receipt and to resolve an uncertain result without booking again. */
+ readback:(input:{url:string;idempotencyKey:string})=>Promise<{reference:string;slot:string;partySize:number}|null>;
+};
+export type DiningStatus='needs_details'|'needs_owner_choice'|'awaiting_approval'|'no_availability'|'handoff'|'booking'|'confirmed'|'unknown'|'declined'|'failed';
+export type DiningBooking={id:string;conversationId:string;revision:number;status:DiningStatus;request:DiningRequest;venueName:string;route:BookingRoute;
+ proposal:{slot:string;partySize:number;date:string;timeZone:string;terms:DiningTerms;guestName:string;checkedAt:number}|null;
+ alternatives:string[];handoffReason:string|null;receipt:{reference:string;slot:string;partySize:number;verifiedAt:number}|null;expiresAt:number};
+export class DiningError extends Error{readonly status:number;readonly code:string;constructor(status:number,code:string,message:string){super(message);this.status=status;this.code=code;this.name='DiningError';}}
+export const DINING_APPROVAL_TTL_MS=10*60_000;
+const HANDOFF_TEXT:Record<string,string>={login:'the site wants you signed in',captcha:'the site has a captcha',payment:'it needs a deposit or card',terms:'it needs you to accept the venue’s terms',unsupported:'I can’t drive this booking page',no_official_site:'I couldn’t find the venue’s own booking page',third_party_platform:'it books through a platform I’m not allowed to drive',partner_only_api:'that booking service is partner-only',unsafe_link:'the booking link didn’t look safe'};
+
+/** Checks live availability on the venue site and builds the proposal the owner must approve. Never books. */
+export async function checkDining(input:{id:string;conversationId:string;request:DiningRequest;venueName:string;route:BookingRoute;guestName:string;browser:DiningBrowser;now:number;revision?:number}):Promise<DiningBooking>{
+ const base:DiningBooking={id:input.id,conversationId:input.conversationId,revision:input.revision??1,status:'needs_details',request:input.request,venueName:clip(input.venueName,160)||input.request.venue,route:input.route,proposal:null,alternatives:[],handoffReason:null,receipt:null,expiresAt:input.now+DINING_APPROVAL_TTL_MS};
+ if(input.request.intent!=='reservation'||missingDiningFields(input.request).length||!input.request.venue)return base;
+ if(input.route.kind!=='venue_browser')return {...base,status:'handoff',handoffReason:input.route.reason};
+ const {date,time,timeZone}=input.request,partySize=input.request.partySize!;
+ const found=await input.browser.availability({url:input.route.url,date,time,partySize,timeZone});
+ if(found.state==='no_slots')return {...base,status:'no_availability'};
+ if(found.state==='handoff')return {...base,status:'handoff',handoffReason:found.reason};
+ if(found.state==='uncertain')return {...base,status:'unknown'};
+ if(found.state==='changed_slot'){const slots=found.slots.filter(validTime).slice(0,6);return slots.length?{...base,status:'needs_owner_choice',alternatives:slots}:{...base,status:'no_availability'};}
+ // The site must offer exactly the requested time. Anything else is a changed slot, never silently accepted.
+ if(!validTime(found.slot)||found.slot!==time)return validTime(found.slot)?{...base,status:'needs_owner_choice',alternatives:[found.slot]}:{...base,status:'unknown'};
+ if(found.terms.deposit!=='none')return {...base,status:'handoff',handoffReason:'payment',proposal:{slot:found.slot,partySize,date,timeZone,terms:found.terms,guestName:clip(input.guestName,120),checkedAt:input.now}};
+ return {...base,status:'awaiting_approval',proposal:{slot:found.slot,partySize,date,timeZone,terms:{deposit:'none',cancellation:clip(found.terms.cancellation,300)},guestName:clip(input.guestName,120),checkedAt:input.now}};
+}
+function assertLive(booking:DiningBooking,at:{conversationId:string;revision:number;now:number}){
+ if(at.conversationId!==booking.conversationId)throw new DiningError(403,'wrong_conversation','That booking belongs to another conversation.');
+ if(at.revision!==booking.revision)throw new DiningError(409,'stale_revision','That reply was for an older version of the booking. Check the latest one.');
+ if(at.now>=booking.expiresAt)throw new DiningError(409,'expired','That availability check is too old. Ask me to check again.');
+}
+/** Any edit (guests, time, date, name) makes a new revision that needs a fresh availability check and approval. */
+export function editDining(booking:DiningBooking,edit:{conversationId:string;revision:number;now:number;partySize?:number;time?:string;date?:string;guestName?:string}):{request:DiningRequest;revision:number;guestName:string}{
+ assertLive(booking,edit);
+ if(['booking','confirmed','unknown'].includes(booking.status))throw new DiningError(409,'not_editable','That booking can’t be changed from here any more.');
+ if(edit.partySize!==undefined&&(!Number.isInteger(edit.partySize)||edit.partySize<1||edit.partySize>MAX_PARTY))throw new DiningError(400,'invalid_party','Tell me a party size between 1 and 20.');
+ if(edit.time!==undefined&&!validTime(edit.time))throw new DiningError(400,'invalid_time','Tell me the time like 19:30.');
+ if(edit.date!==undefined&&!validDate(edit.date))throw new DiningError(400,'invalid_date','Tell me the date like 2026-12-01.');
+ return {request:{...booking.request,partySize:edit.partySize??booking.request.partySize,time:edit.time??booking.request.time,date:edit.date??booking.request.date},revision:booking.revision+1,guestName:edit.guestName!==undefined?clip(edit.guestName,120):booking.proposal?.guestName??''};
+}
+export const diningIdempotencyKey=(booking:DiningBooking)=>`dining:${booking.id}`;
+/**
+ * Approves and books exactly the proposal the owner saw. Callers must persist the returned `claimed` record
+ * with a compare-and-swap before awaiting `run`, so a second approval or a retry can never book again.
+ */
+export function approveDining(booking:DiningBooking,approval:{conversationId:string;revision:number;answer:'yes'|'no';now:number}):{claimed:DiningBooking;run:((browser:DiningBrowser,now:()=>number)=>Promise<DiningBooking>)|null}{
+ assertLive(booking,approval);
+ if(booking.status!=='awaiting_approval'||!booking.proposal||booking.route.kind!=='venue_browser')throw new DiningError(409,'not_approvable',booking.status==='booking'||booking.status==='confirmed'||booking.status==='unknown'?'That booking was already sent. I won’t send it twice.':'There’s nothing to approve yet.');
+ if(approval.answer==='no')return {claimed:{...booking,status:'declined'},run:null};
+ if(booking.proposal.terms.deposit!=='none')throw new DiningError(409,'payment_required','That booking needs payment, so you’ll need to finish it yourself.');
+ const claimed:DiningBooking={...booking,status:'booking'},proposal=booking.proposal,url=booking.route.url,key=diningIdempotencyKey(booking);
+ const verified=(result:{reference:string;slot:string;partySize:number}|null)=>!!result&&!!clip(result.reference,80)&&result.slot===proposal.slot&&result.partySize===proposal.partySize;
+ const run=async(browser:DiningBrowser,now:()=>number):Promise<DiningBooking>=>{
+  let result:BookingResult;
+  try{result=await browser.book({url,date:proposal.date,slot:proposal.slot,partySize:proposal.partySize,timeZone:proposal.timeZone,guestName:proposal.guestName,idempotencyKey:key});}catch{result={state:'uncertain'};}
+  if(result.state==='rejected')return {...claimed,status:'failed'};
+  if(result.state==='handoff')return {...claimed,status:'handoff',handoffReason:result.reason};
+  // A confirmation counts only when the venue's page reads back the same reference, slot and party. The booking is never re-sent.
+  let read:{reference:string;slot:string;partySize:number}|null=null;
+  try{read=await browser.readback({url,idempotencyKey:key});}catch{read=null;}
+  if(verified(read)&&(result.state!=='confirmed'||result.reference===read!.reference))return {...claimed,status:'confirmed',receipt:{reference:clip(read!.reference,80),slot:read!.slot,partySize:read!.partySize,verifiedAt:now()}};
+  return {...claimed,status:'unknown'};
+ };
+ return {claimed,run};
+}
+/** Resolves an unknown result by reading the venue page only. It never books. */
+export async function reconcileDining(booking:DiningBooking,browser:Pick<DiningBrowser,'readback'>,now:number):Promise<DiningBooking>{
+ if(booking.status!=='unknown'&&booking.status!=='booking')return booking;
+ if(!booking.proposal||booking.route.kind!=='venue_browser')return booking;
+ let read:{reference:string;slot:string;partySize:number}|null=null;
+ try{read=await browser.readback({url:booking.route.url,idempotencyKey:diningIdempotencyKey(booking)});}catch{return {...booking,status:'unknown'};}
+ return read&&clip(read.reference,80)&&read.slot===booking.proposal.slot&&read.partySize===booking.proposal.partySize?{...booking,status:'confirmed',receipt:{reference:clip(read.reference,80),slot:read.slot,partySize:read.partySize,verifiedAt:now}}:{...booking,status:'unknown'};
+}
+
+const day=(date:string)=>{try{return new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(`${date}T12:00:00Z`));}catch{return date;}};
+/** Chat reply. "Booked" appears only with a verified receipt; availability is never worded as a booking. */
+export function diningReply(booking:DiningBooking):string{
+ const where=booking.venueName||booking.request.venue||'the restaurant',link=booking.route.url?`\n${booking.route.url}`:'';
+ switch(booking.status){
+  case 'needs_details':return diningQuestion(booking.request)??'Which restaurant should I book?';
+  case 'no_availability':return `${where} shows nothing for ${booking.request.partySize} on ${day(booking.request.date)} around ${booking.request.time}. Want another time or day?`;
+  case 'needs_owner_choice':return `${where} doesn’t have ${booking.request.time}. It shows ${booking.alternatives.join(', ')}. Which one?`;
+  case 'awaiting_approval':{const p=booking.proposal!;return `${where} has a table, not booked yet\n\n• ${day(p.date)}, ${p.slot} (${p.timeZone})\n• ${p.partySize} ${p.partySize===1?'person':'people'}${p.guestName?`\n• Under: ${p.guestName}`:''}\n• Deposit: none\n• Cancellation: ${p.terms.cancellation||'not stated on the site'}\n\nReply yes to book it, or no to drop it`;}
+  case 'handoff':return `I can’t book ${where} for you: ${HANDOFF_TEXT[booking.handoffReason??'unsupported']??HANDOFF_TEXT.unsupported}. Nothing is booked, you’ll need to finish it yourself${link}`;
+  case 'booking':return `Sending the booking to ${where} now`;
+  case 'confirmed':return `Booked: ${where}, ${day(booking.proposal!.date)} at ${booking.receipt!.slot} for ${booking.receipt!.partySize}`;
+  case 'unknown':return `I couldn’t confirm whether ${where} took the booking. I haven’t retried, so check with the venue before booking again${link}`;
+  case 'declined':return 'Dropped, nothing was booked';
+  default:return `${where} didn’t accept the booking. Nothing is booked`;
+ }
+}
