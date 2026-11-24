@@ -11,7 +11,7 @@ const nulls={title:null,date:null,startTime:null,endTime:null,durationMinutes:nu
 
 function setup(context:Context){
  context.mock.timers.enable({apis:['Date'],now:NOW});
- const routed:{forced:boolean;tools:string[]}[]=[],answers:Data[]=[];
+ const routed:{forced:boolean;tools:string[]}[]=[],answers:Data[]=[],answer={text:'49'};
  const provider=(async(_input:RequestInfo|URL,init?:RequestInit)=>{
   const body=JSON.parse(String(init?.body)) as Data;
   if(body.tool_choice==='required'){
@@ -23,7 +23,7 @@ function setup(context:Context){
    return Response.json({output:[{type:'function_call',name:decision.name,arguments:JSON.stringify(decision.arguments)}],usage:{input_tokens:10,output_tokens:10}});
   }
   answers.push(body);
-  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({summary:'49',sections:[],sources:[],followUp:null})}]}],usage:{input_tokens:10,output_tokens:2}});
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({summary:answer.text,sections:[],sources:[],followUp:null})}]}],usage:{input_tokens:10,output_tokens:2}});
  }) as typeof fetch;
  const fixture:ReturnType<typeof venueFixture>=venueFixture(context,provider);
  fixture.insert('telegram-default','conversation',{title:'Telegram',messageCount:0});
@@ -45,7 +45,7 @@ function setup(context:Context){
  };
  const writes=()=>fixture.requests.filter(request=>request.url.includes('googleapis.com')&&request.method!=='GET').length;
  const actions=()=>Number((fixture.sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get() as {n:number}).n);
- return {get fixture(){return fixture;},routed,answers,telegram,openClarification,writes,actions};
+ return {get fixture(){return fixture;},routed,answers,answer,telegram,openClarification,writes,actions};
 }
 
 test('RT24: an unrelated Telegram question is answered while a Calendar title and time clarification is open',async context=>{
@@ -72,7 +72,11 @@ test('RT24: a stale continue_event booking label or a direct reply never re-asks
  const direct=await h.telegram(RT24);
  assert.equal(direct.reply.summary,'49',JSON.stringify(direct.reply));
  assert.notEqual(direct.reply.summary,pending.reply.summary);
- assert.equal(h.routed.length,3,'one router call per turn, none forced');
+ // A field-less "new event" label must not open a second clarification either.
+ h.fixture.enqueue('prepare_calendar_booking',{request:RT24,contextMode:'new_event',...nulls});
+ const relabelled=await h.telegram(RT24);
+ assert.equal(relabelled.reply.summary,'49',JSON.stringify(relabelled.reply));
+ assert.equal(h.routed.length,4,'one router call per turn, none forced');
  assert.ok(h.routed.every(call=>!call.forced));
  assert.equal(h.fixture.decisions.length,0);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
 });
@@ -115,8 +119,71 @@ test('a fresh booking while a clarification is open is still a new event',async 
 test('standalone requests are separated from event follow-ups',async()=>{
  const {emptyEventState,isStandaloneRequest}=await import('../lib/oron/calendar-event-state.ts');
  const state=emptyEventState('Europe/London');
- const standalone=[RT24,'What is the capital of France','Who won the 1966 World Cup?','Is Paris bigger than Rome?','Explain recursion briefly','Translate "bonjour" to English','Write a haiku about rain','Reply with just OK','12 * 4'];
- const followUps=['Dinner with Sam','Dinner with Sam?','"What is next?"','call it "What is next?"','Team sync','7pm','7','from 7 to 9pm','tomorrow','Friday','how about Friday','what about 7?','is 8 ok?','for 2 hours','1 hour','Lunch at Dishoom','can it be at the office?','King’s College','make it blue','ok','yes','thanks','What time is it in Tokyo?'];
+ const standalone=[RT24,'What is the capital of France','Who won the 1966 World Cup?','Is Paris bigger than Rome?','Explain recursion briefly','Translate "bonjour" to English','Who wrote "Dune"?','Write a haiku about rain','Reply with just OK','12 * 4',
+  // Generic words such as time, calendar, day, long or name do not make a question an event follow-up.
+  'What time is it in Tokyo?','Which calendar app supports offline access?','How long is a marathon?','What day is Christmas?','How many minutes are in 3 hours?','What should I name my cat?','What is a good morning routine?'];
+ const followUps=['Dinner with Sam','Dinner with Sam?','"What is next?"','call it "What is next?"','Team sync','7pm','7','from 7 to 9pm','tomorrow','Friday','how about Friday','what about 7?','What about tomorrow at 3?','is 8 ok?','for 2 hours','1 hour','Lunch at Dishoom','can it be at the office?','King’s College','make it blue','ok','yes','thanks','what time?','which day?','When does the meeting start?','What is the address of the Eiffel Tower?','Would "Team Sync" work?','"12 * 4"'];
  for(const message of standalone)assert.equal(isStandaloneRequest(message,state,NOW),true,message);
  for(const message of followUps)assert.equal(isStandaloneRequest(message,state,NOW),false,message);
+});
+
+test('a self-contained question that only shares a generic word with the event is not absorbed',async context=>{
+ const h=setup(context as unknown as Context);await h.fixture.connect();
+ const pending=await h.openClarification();
+ const tokyo='What time is it in Tokyo?';
+ h.answer.text='It is 7pm in Tokyo';
+ h.fixture.enqueue('prepare_calendar_booking',{request:tokyo,contextMode:'continue_event',...nulls});
+ const result=await h.telegram(tokyo);
+ assert.equal(result.reply.summary,'It is 7pm in Tokyo',JSON.stringify(result.reply));
+ assert.notEqual(result.reply.summary,pending.reply.summary);
+ assert.ok(h.routed.every(call=>!call.forced));
+ assert.equal(h.fixture.assistant()?.pausedEvent?.v,1);
+ assert.equal(h.fixture.decisions.length,0);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
+});
+
+test('a contextual question that supplies slot values still continues the event',async context=>{
+ const h=setup(context as unknown as Context);await h.fixture.connect();
+ await h.openClarification();
+ const followUp='What about tomorrow at 3?';
+ h.fixture.enqueue('reply_directly',{reply:'Sure'});
+ h.fixture.enqueue('prepare_calendar_booking',{request:followUp,contextMode:'continue_event',...nulls,date:'2026-11-25'});
+ const result=await h.telegram(followUp);
+ assert.equal(result.completion.status,'needs_input',JSON.stringify(result.reply));
+ assert.match(result.reply.summary,/3am or 3pm/,JSON.stringify(result.reply));
+ assert.ok(h.routed.at(-1)?.forced,'the mislabelled follow-up is re-routed to the booking tool');
+ assert.equal(h.fixture.assistant()?.actionIntent?.status,'needs_input');
+ assert.equal(h.answers.length,0);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
+});
+
+test('with no router the legacy booking fallbacks do not absorb a standalone request',async context=>{
+ const h=setup(context as unknown as Context);await h.fixture.connect();
+ const pending=await h.openClarification();
+ const env=(globalThis as unknown as {__oronVenueEnv:Data}).__oronVenueEnv,previous=env.MODEL_FIRST_ROUTER;
+ env.MODEL_FIRST_ROUTER='false';(context as unknown as Context).after(()=>{env.MODEL_FIRST_ROUTER=previous;});
+ const result=await h.telegram(RT24);
+ assert.equal(result.reply.summary,'49',JSON.stringify(result.reply));
+ assert.notEqual(result.reply.summary,pending.reply.summary);
+ assert.equal(h.routed.length,1,'only the opening request used the router');
+ assert.equal(h.fixture.assistant()?.pausedEvent?.v,1);
+ // The same no-router path still continues the event for a real answer.
+ const time=await h.telegram('7pm to 8pm');
+ assert.equal(time.completion.status,'needs_input',JSON.stringify(time.reply));
+ assert.match(time.reply.summary,/from 7pm to 8pm\. What should I call it\?$/,JSON.stringify(time.reply));
+ assert.equal(h.actions(),0);assert.equal(h.writes(),0);
+});
+
+test('an older pending-booking turn does not absorb a standalone request, with or without the router',async context=>{
+ const h=setup(context as unknown as Context);await h.fixture.connect();
+ const request='Book dinner with Sam on 25 November 2026',question='What time should “Dinner with Sam” start on Wed 25 Nov?';
+ h.fixture.insert('legacy-user','message',{conversationId:'telegram-default',role:'user',content:request},NOW-120_000);
+ h.fixture.insert('legacy-assistant','message',{conversationId:'telegram-default',role:'assistant',content:{summary:question},completion:{status:'needs_input'},booking:{pending:true,request,slot:null,options:[],title:'Dinner with Sam',location:null,description:null,omitted:[],missing:'time'}},NOW-60_000);
+ h.fixture.enqueue('prepare_calendar_booking',{request:RT24,contextMode:'continue_event',...nulls});
+ const routed=await h.telegram(RT24);
+ assert.equal(routed.reply.summary,'49',JSON.stringify(routed.reply));
+ h.fixture.sqlite.prepare("DELETE FROM records WHERE kind='message' AND id NOT IN ('legacy-user','legacy-assistant')").run();
+ const env=(globalThis as unknown as {__oronVenueEnv:Data}).__oronVenueEnv,previous=env.MODEL_FIRST_ROUTER;
+ env.MODEL_FIRST_ROUTER='false';(context as unknown as Context).after(()=>{env.MODEL_FIRST_ROUTER=previous;});
+ const unrouted=await h.telegram(RT24);
+ assert.equal(unrouted.reply.summary,'49',JSON.stringify(unrouted.reply));
+ assert.equal(h.routed.length,1);assert.equal(h.actions(),0);assert.equal(h.writes(),0);
 });

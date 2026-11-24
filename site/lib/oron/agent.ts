@@ -327,7 +327,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const eventChain=sourceIds===undefined&&attachments.length===0&&!isActionCancellation(message)&&!isSeparateEventRequest(message)?activePendingEvent(priorTurns as Data[],routingZone,Date.now()):null;
  // A self-contained request that carries no detail of the pending event is its
  // own turn: the event is paused (and resumes afterwards), never re-asked.
- const standaloneRequest=!!eventChain&&!options.generatedPrompt&&isStandaloneRequest(message,eventChain.state,Date.now());
+ // The older pending-booking state (slot offers, drafted follow-ups) gets the same separation.
+ const standaloneRequest=!options.generatedPrompt&&sourceIds===undefined&&attachments.length===0&&!looksLikeBookingRequest(message)&&(eventChain?isStandaloneRequest(message,eventChain.state,Date.now()):hasBookingFollowUp(priorTurns)&&isStandaloneRequest(message,emptyEventState(routingZone),Date.now()));
  const activeCalendarEvent=eventChain&&!standaloneRequest?{knownFields:{title:eventChain.state.title,date:eventChain.state.date,startTime:eventChain.state.startTime,endTime:eventChain.state.endTime,durationMinutes:eventChain.state.durationMinutes,location:eventChain.state.location,description:eventChain.state.description,colorId:eventChain.state.colorId},originalHumanRequest:eventChain.request}:null;
  const initialVenueAnchor=locationLookupFromTurns(priorTurns as Data[],message);
  const pendingVenueCandidates=(initialVenueAnchor?.state as (PendingLocationLookup&{candidates?:Array<{name:string;address:string}>})|null)?.candidates||[];
@@ -677,9 +678,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  // A short answer the router mislabels (a direct reply, a generic action) is
  // re-routed to the booking tool; read-only questions and status/cancel stay detours.
- // The router has no pending event to continue for a standalone request, so a
- // field-less "continue" label is a mislabel: the request is answered instead.
- if(standaloneRequest&&dispatch?.tool==='prepare_calendar_booking'&&dispatch.arguments.contextMode!=='new_event'&&!sourceRead){
+ // A standalone request gives the router no pending event to continue, so a
+ // "continue" label, or a "new event" with no title, date or time, is a
+ // mislabel: the request is answered instead of opening or re-asking an event.
+ const routedArgs=dispatch?.arguments;
+ if(standaloneRequest&&dispatch?.tool==='prepare_calendar_booking'&&!sourceRead&&(routedArgs?.contextMode!=='new_event'||!['title','date','startTime'].some(field=>typeof routedArgs[field]==='string'&&routedArgs[field]))){
   console.info('oron.integration.router_override',JSON.stringify({operation:'standalone_request',routed:dispatch.tool}));
   dispatch={tool:'answer_with_context',arguments:{request:message},model:dispatch.model,usage:dispatch.usage};
  }
@@ -1009,7 +1012,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // exact interval comes from saved metadata (offered slots or a legacy fixedStart
  // check), a fresh busy read guards the draft, and the Approve & run gate still
  // applies. Check/status continuations and explicit source scopes keep their paths.
- const bookingCandidate=sourceIds===undefined&&attachments.length===0&&!availabilityParse&&!calendarAgendaParse&&!continuation?.pendingCalendarAction&&continuation?.kind!=='check'&&continuation?.kind!=='status'&&(dispatch?dispatch.tool==='prepare_calendar_booking':(looksLikeBookingRequest(requestText)||hasBookingFollowUp(priorTurns)));
+ const bookingCandidate=sourceIds===undefined&&attachments.length===0&&!availabilityParse&&!calendarAgendaParse&&!continuation?.pendingCalendarAction&&continuation?.kind!=='check'&&continuation?.kind!=='status'&&(dispatch?dispatch.tool==='prepare_calendar_booking':!standaloneRequest&&(looksLikeBookingRequest(requestText)||hasBookingFollowUp(priorTurns)));
  const bookingSettings=bookingCandidate&&!ownerSettings?await settings(owner):ownerSettings;
  const bookingZone=validTimeZone(bookingSettings?.timeZone)?bookingSettings!.timeZone as string:'Europe/London';
  const bookingRequestText=freshCalendarTask?currentNewEventText:requestText;
