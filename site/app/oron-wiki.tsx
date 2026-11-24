@@ -9,6 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
+import ResearchPaper, { type PaperDraft, type PaperSaveResult } from "./oron-research-paper";
+import { request } from "./oron-shared";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { forgottenRecordIds, privateContextGeneration, publishPrivateContextForgotten, type PrivateContextForgotten } from "./oron-private-context";
@@ -68,6 +70,7 @@ async function api(path: string, method = "GET", body?: unknown, signal?: AbortS
 type BusyAction =
   | "compile"
   | "review"
+  | "paper"
   | "delete"
   | "export-folder"
   | "download"
@@ -401,6 +404,26 @@ export default function Wiki({
     });
   }
 
+  async function savePaper(draft: PaperDraft) {
+    if (wikiBusy) return;
+    return runMemoryMutation(async () => {
+      const sequence = beginPageMutation();
+      setBusyAction("paper");
+      setError("");
+      try {
+        const result = await request<PaperSaveResult & { pages: Page[] }>("/api/wiki/papers", {
+          method: "POST", body: JSON.stringify(draft),
+        });
+        if (sequence !== pageLoadSequence.current) return;
+        setPages(result.pages);
+        if (result.status === "created") setNotice("Paper saved to your wiki.");
+        return result;
+      } finally {
+        if (sequence === pageLoadSequence.current) setBusyAction(null);
+      }
+    });
+  }
+
   async function remove(id: string, label: string) {
     if (wikiBusy) return;
     setBusyAction("delete");
@@ -643,6 +666,16 @@ export default function Wiki({
           {notice}
         </AlertDescription></Alert>
       )}
+
+      <ResearchPaper
+        disabled={wikiBusy}
+        pages={pages}
+        onSave={savePaper}
+        onOpen={(id) => {
+          const page = pages.find((candidate) => candidate.id === id);
+          if (page) void selectPage(page);
+        }}
+      />
 
       <Card render={<section />} className="vault-import-card" aria-labelledby="vault-import-title">
         <div className="vault-import-intro">

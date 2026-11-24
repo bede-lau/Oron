@@ -10,7 +10,7 @@ import { type ChatAttachment } from "@/lib/oron/attachment-types";
 
 
 
-export type Page = "chat" | "agents" | "brief" | "drafts" | "memory" | "sources" | "settings";
+export type Page = "chat" | "agents" | "projects" | "brief" | "drafts" | "memory" | "sources" | "settings";
 export type Theme = "system" | "light" | "dark";
 export type AccentSet = "aurora" | "tide" | "citrus" | "slate";
 export type StateUpdater = (update: State | ((current: State) => State)) => void;

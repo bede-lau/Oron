@@ -28,8 +28,10 @@ export default function Memory({
   onError,
   onNotice,
   onNavigate,
+  wikiOpenRequest,
 }: {
   state: State;
+  wikiOpenRequest: number;
   onState: StateUpdater;
   onError: (e: string) => void;
   onNotice: (s: string) => void;
@@ -298,6 +300,12 @@ export default function Memory({
     : learningStatus
       ? `${learningStatus.enabled ? "Automatic memory is on." : "Automatic memory is off."}${learningProgress}`
       : null;
+
+  useEffect(() => {
+    if (!wikiOpenRequest) return;
+    setView("wiki");
+    setWikiContextRevision(revision => revision + 1);
+  }, [wikiOpenRequest]);
 
   useEffect(() => {
     const onCorrection = (event: Event) => {

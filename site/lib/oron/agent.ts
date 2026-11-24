@@ -1261,6 +1261,12 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     const completion={status:'evidence_ready' as const,checks:[{id:'calendar_existing_event',status:'satisfied' as const,detail:preflight.evidence?'The acceptance email and the live calendar both show this event. No draft or write was made.':'The live calendar already shows this event. No draft or write was made.'}],limitations:[]};
     return await saveDeterministicAnswer({reply,completion,details:{booking:{pending:false,existingEventId:event.id},evidenceRefs:preflight.refs},reason:'calendar_existing_invite',sourceRevisions:[],contextMessageRefs,guard:preflightGuard,timeoutMs:route.timeoutMs,conflict:'The conversation or Google connection changed while Oron was checking this event. Ask again.'});
    }
+   if(preflight.kind==='pending_registration'){
+    const detail='Gmail shows pending registration. A confirmation is needed before preparing this event.';
+    const reply=withoutRenderedTerminalPeriod({summary:preflight.question,sections:[],sources:sourcesOf(preflight.refs),followUp:null});
+    const completion={status:'needs_input' as const,checks:[{id:'calendar_event_confirmation',status:'missing' as const,detail}],limitations:[detail]};
+    return await saveDeterministicAnswer({reply,completion,details:{evidenceRefs:preflight.refs},reason:'calendar_registration_pending',sourceRevisions:[],contextMessageRefs,guard:preflightGuard,timeoutMs:route.timeoutMs,conflict:'The conversation or Google connection changed while Oron was checking registration. Ask again.'});
+   }
    if(preflight.kind==='ambiguous')return await saveBooking({summary:preflight.question,sections:[],sources:sourcesOf(preflight.refs),followUp:null},'needs_input','The evidence is ambiguous, so one answer is needed before a draft. Nothing has been drafted.',{booking:keepKnown(preflight.known),evidenceRefs:preflight.refs},[],preflightGuard);
    if(preflight.kind==='unavailable'){
     if(bookingPlan.kind==='clarify')return await saveBooking(plain(`${preflight.detail.replace(/[.]+$/,'')}. ${bookingPlan.question}`),'needs_input','Evidence could not be read, and one detail is needed before a draft. Nothing has been drafted.',{booking:keepKnown({...preflight.known,title:preflight.known.title??bookingPlan.pending.title,location:preflight.known.location??bookingPlan.pending.location})},[],preflightGuard);

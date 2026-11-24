@@ -2,7 +2,7 @@ import { createOpenAIAgentsApi } from './openai-agents-api.ts';
 import { createOpenAIDecisionsApi } from './openai-decisions-api.ts';
 import type { OpenAIAgentsApi } from './openai-agents-api.ts';
 import type { OpenAIDecisionsApi } from './openai-decisions-api.ts';
-import { describeOutsideEvent, evidenceQueries, findExistingInvite, parseIcsEvents, readEmailEvidence } from './calendar-evidence.ts';
+import { describeOutsideEvent, evidenceQueries, findExistingInvite, hasPendingRegistration, parseIcsEvents, readEmailEvidence } from './calendar-evidence.ts';
 import type { EmailEvidence, OutsideEvent } from './calendar-evidence.ts';
 import { readCalendarBusy } from './calendar-availability.ts';
 import { GoogleClient, type SourceDocument } from './providers.ts';
@@ -109,12 +109,6 @@ function bodyCandidate(document: SourceDocument, outside: OutsideEvent, timezone
   const optional = optionalEvent(read.evidence.title, '', typeof document.content === 'string' ? document.content : '');
   return [inviteEventFromEvidence(read.evidence, document.content ?? '', optional === true ? true : false, timezone)];
 }
-function pendingConfirmation(subject: string, body: string): boolean {
-  const text = `${subject}\n${body}`;
-  const pending = /\b(?:applied\s+to\s+attend|application\s+(?:received|submitted|pending)|pending\s+(?:approval|confirmation|acceptance)|we(?:'ll|\s+will)\s+contact\s+you.{0,100}\bconfirm|awaiting\s+confirmation|wait[- ]?list|not\s+yet\s+confirmed)\b/i.test(text);
-  const confirmed = /\b(?:you(?:'re|\s+are)\s+confirmed|registration\s+is\s+confirmed|your\s+registration\s+(?:has\s+been\s+)?confirmed|accepted\s+to)\b/i.test(text);
-  return pending && !confirmed;
-}
 function documentMessageId(document: SourceDocument): string {
   const metadata = document.metadata && typeof document.metadata === 'object' ? document.metadata as Record<string, unknown> : {};
   const id = typeof metadata.messageId === 'string' ? metadata.messageId : document.id.replace(/^gmail:/, '');
@@ -219,7 +213,7 @@ export function createEmailInvitationBookingProvider(overrides: EmailInvitationP
               if (metadata.calendarPartsIncomplete !== false) throw new Error('The invitation email has incomplete calendar attachment evidence.');
               const calendarParts = Array.isArray(metadata.calendarParts) ? metadata.calendarParts.filter((part): part is string => typeof part === 'string') : [];
               const calendarCancellation = calendarParts.some(part => /(?:^|\n)METHOD\s*:\s*CANCEL\s*(?:\n|$)/im.test(part.replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '')) || parseIcsEvents(part, timeZone).some(event => event.cancelled));
-              const pending = pendingConfirmation(title, bodyText);
+              const pending = hasPendingRegistration(title, bodyText);
               if (pending && !cancellation && !calendarCancellation) {
                 messages.set(messageId, { ownerId: request.ownerId, messageId, sender: documentSender(document), subject: title, bodyText, events: [], status: 'pending', threadId: typeof metadata.threadId === 'string' ? metadata.threadId : null, receivedAt: document.updatedAt ?? null });
                 continue;

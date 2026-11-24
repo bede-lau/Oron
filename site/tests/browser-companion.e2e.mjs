@@ -73,7 +73,8 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     assert.match(await runPopupAction(popup, "#pair"), /paired/i);
 
     // Find the fixture tab via the extension's privileged API, then make it active before every popup command.
-    const fixtureTabId = await popup.evaluate(async fixtureUrl => (await new Promise(resolve => chrome.tabs.query({ url: `${fixtureUrl}/*` }, resolve)))[0].id, origin);
+    const fixtureTabId = await tabForUrl(popup, `${origin}/browser-fixture`);
+    assert.ok(fixtureTabId, "the owned form tab is available independently of the relay tab");
     await activate(popup, fixtureTabId);
     // B8 read-only observation: the popup can record what the page is without creating an inspection, proposal or grant.
     assert.match(await runPopupAction(popup, "#observe"), /Observed .*Nothing was filled or approved/);
