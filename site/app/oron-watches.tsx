@@ -38,7 +38,7 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
   const [sourceId, setSourceId] = useState("");
   const [title, setTitle] = useState("");
   const [intervalMinutes, setIntervalMinutes] = useState("360");
-  const [nextCheck, setNextCheck] = useState<{ id: string; previous: number; time: string } | null>(null);
+  const [nextCheck, setNextCheck] = useState<{ id: string; previous: number; time: string; min: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const sources = state.sources.filter(source => source.status === "ready" && source.accessStatus !== "revoked" && !["public-page", "apple-price", "gov-news", "mastodon-account", "bluesky-account"].includes(source.provider));
@@ -203,12 +203,13 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       {["topic_watch", "publisher_feed", "mastodon_account", "bluesky_account"].includes(watch.condition || "") && watch.status === "active" && <Button type="button" variant="outline" disabled={busy} onClick={() => void checkNow(watch.id)}>{watch.condition === "mastodon_account" ? "Check now and send current statuses" : watch.condition === "bluesky_account" ? "Check now and send current posts" : "Check now and send current matches"}</Button>}{["topic_watch", "publisher_feed", "mastodon_account", "bluesky_account"].includes(watch.condition || "") && watch.status === "active" ? " " : null}
       {watch.status === "active" ? <><Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "stop")}>Pause</Button>{" "}<Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "snooze")}>Snooze 24h</Button></> : ["stopped", "snoozed"].includes(watch.status) ? <Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "resume")}>Resume</Button> : null}{" "}
       {watch.status === "active" && typeof watch.dueAt === "number" && nextCheck?.id !== watch.id &&
-        <Button type="button" variant="outline" disabled={busy} onClick={() => setNextCheck({
-          id: watch.id, previous: watch.dueAt!, time: localMinute(Math.max(Date.now() + 2 * 60_000, watch.dueAt!)),
-        })}>Change next check</Button>}
+        <Button type="button" variant="outline" disabled={busy} onClick={() => {
+          const openedAt = Date.now();
+          setNextCheck({ id: watch.id, previous: watch.dueAt!, time: localMinute(Math.max(openedAt + 2 * 60_000, watch.dueAt!)), min: localMinute(openedAt) });
+        }}>Change next check</Button>}
       {nextCheck?.id === watch.id && <form className="brief-schedule-form" onSubmit={schedule}>
         <label htmlFor="next-watch-check">Next check time</label>
-        <Input id="next-watch-check" name="nextCheckTime" type="datetime-local" required defaultValue={nextCheck.time} min={localMinute(Date.now())} />
+        <Input id="next-watch-check" name="nextCheckTime" type="datetime-local" required defaultValue={nextCheck.time} min={nextCheck.min} />
         <p>One-time change in {Intl.DateTimeFormat().resolvedOptions().timeZone}. Quiet hours still apply.</p>
         <div>
           <Button type="submit" disabled={busy}>Save next check</Button>{" "}
