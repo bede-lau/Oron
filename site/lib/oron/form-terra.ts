@@ -22,12 +22,12 @@ import {CONSENT_CONTROL as CONSENT,SENSITIVE_CONTROL} from '../../browser-compan
 import type {Data} from './store';
 import {CREDENTIAL_PLACEHOLDER,redactWithContext} from './credential-guard';
 
-export type FormControl={id:string;name?:string;label:string;type:string;autocomplete?:string;required?:boolean;options?:{value:string;label:string}[]};
+export type FormControl={id:string;name?:string;label:string;type:string;autocomplete?:string;required?:boolean;/** A choice the owner makes on the page. Drafted and reviewed, never filled. */manual?:boolean;options?:{value:string;label:string}[]};
 export type FormEvidence={id:string;kind:'memory'|'source'|'document'|'source-document'|'wiki-page';revision:number;text:string;title?:string;sourceId?:string;sourceRevision?:number};
 export type PublicResearch={content:string;urls:string[]};
 export type FieldClass='fillable'|'choice'|'consent'|'sensitive';
-export type FieldPlan={id:string;label:string;type:string;required:boolean;class:FieldClass;options:{value:string;label:string}[]};
-export type DraftField={id:string;label:string;required:boolean;class:FieldClass;value:string;status:'drafted'|'unknown'|'owner_only';provenance:'private'|'public'|'owner'|'none';evidence?:{id:string;kind:FormEvidence['kind'];revision:number;quote:string;sourceId?:string;sourceRevision?:number;title?:string};publicSource?:string;options?:{value:string;label:string}[];private:boolean};
+export type FieldPlan={id:string;label:string;type:string;required:boolean;class:FieldClass;options:{value:string;label:string}[];manual?:true};
+export type DraftField={/** Set for a menu choice the owner makes on the page: reviewed and listed, never filled by Oron. */manual?:true;id:string;label:string;required:boolean;class:FieldClass;value:string;status:'drafted'|'unknown'|'owner_only';provenance:'private'|'public'|'owner'|'none';evidence?:{id:string;kind:FormEvidence['kind'];revision:number;quote:string;sourceId?:string;sourceRevision?:number;title?:string};publicSource?:string;options?:{value:string;label:string}[];private:boolean};
 export type FormDraft={fields:DraftField[];unknown:string[];exchange:{questions:number;rounds:number};models:{private:string;public:string};research:{query:string;urls:string[]}|null};
 export type FormRequirement={kind:'ready'}|{kind:'login'|'payment'|'otp'|'captcha';message:string};
 
@@ -43,7 +43,7 @@ export function planFormFields(controls:FormControl[]):FieldPlan[]{
   const text=`${control.name??''} ${control.label} ${control.autocomplete??''}`;
   const options=(control.options??[]).slice(0,200).map(option=>({value:clip(option.value,300),label:clip(option.label,300)}));
   const kind:FieldClass=SENSITIVE_CONTROL.test(text)||control.type==='password'||control.type==='file'?'sensitive':control.type==='checkbox'&&CONSENT.test(text)?'consent':control.type==='select'||control.type==='checkbox'||control.type==='radio'?'choice':'fillable';
-  return {id:control.id,label:clip(control.label,160)||clip(control.name,120)||control.id,type:control.type,required:control.required===true,class:kind,options};
+  return {id:control.id,label:clip(control.label,160)||clip(control.name,120)||control.id,type:control.type,required:control.required===true,class:kind,options,...(control.manual===true&&kind==='choice'?{manual:true as const}:{})};
  });
 }
 
@@ -158,7 +158,7 @@ export async function draftFormWithTwoRoles(input:FormDraftInput):Promise<FormDr
  for(const draft of Array.isArray(publicFirst.drafts)?publicFirst.drafts as Data[]:[])if(typeof draft.fieldId==='string'&&byId.has(draft.fieldId)&&!publicDrafts.has(draft.fieldId))publicDrafts.set(draft.fieldId,draft);
  const optionValue=(field:FieldPlan,value:string)=>field.type==='checkbox'?(['true','false'].includes(value)?value:''):field.options.find(option=>option.value===value)?.value??field.options.find(option=>option.label.toLowerCase()===value.toLowerCase())?.value??'';
  const fields:DraftField[]=plan.map(field=>{
-  const base={id:field.id,label:field.label,required:field.required,class:field.class,...(field.options.length?{options:field.options}:{})};
+  const base={id:field.id,label:field.label,required:field.required,class:field.class,...(field.options.length?{options:field.options}:{}),...(field.manual?{manual:true as const}:{})};
   if(field.class==='sensitive'||field.class==='consent')return {...base,value:'',status:'owner_only',provenance:'none',private:field.class==='sensitive'};
   const answer=answers.get(field.id),source=safeEvidence.find(item=>item.id===answer?.evidenceId);
   let value=clip(answer?.value,2000);const quote=clip(answer?.quote,400);
@@ -233,10 +233,11 @@ export function decideFormReview(review:FormReview,decision:ReviewAt&{answer:'ye
  // A sign-in, captcha, payment, one-time code or required control Oron cannot review keeps the draft pending: no grant, no fill.
  if(review.blockers?.length)throw new FormReviewError(409,'blocked',formBlockerText(review.blockers));
  if(!decision.exactView&&hasMaskedValues(review))throw new FormReviewError(409,'needs_exact_review','This draft uses saved details I’ve hidden here. Check the exact values in Oron and approve there.');
- const missing=review.fields.filter(field=>field.required&&!field.value&&field.class!=='sensitive'&&field.class!=='consent');
+  // A required menu choice the owner makes on the page is theirs to pick there, like a consent box: it is never guessed and does not hold back the rest.
+const missing=review.fields.filter(field=>field.required&&!field.value&&field.class!=='sensitive'&&field.class!=='consent'&&!field.manual);
  if(missing.length)throw new FormReviewError(409,'required_missing',`Still missing: ${missing.map(field=>field.label).join(', ')}.`);
  // Sensitive fields and terms or consent boxes are never filled by Oron, whatever the draft holds.
- const fill=review.fields.filter(field=>field.class!=='sensitive'&&field.class!=='consent'&&field.value).map(field=>({id:field.id,value:field.value}));
+ const fill=review.fields.filter(field=>field.class!=='sensitive'&&field.class!=='consent'&&!field.manual&&field.value).map(field=>({id:field.id,value:field.value}));
  return {review:{...review,status:'approved'},fill,invalidatedGrantId:null};
 }
 /** A schema or document change closes the review and its grant. */
@@ -250,10 +251,10 @@ export function formReviewText(review:FormReview,options:{maskPrivate?:boolean}=
   const required=field.required?' (required)':'';
   if(field.class==='sensitive')return `• ${field.label}${required}: type this in the page yourself`;
   if(field.class==='consent')return `• ${field.label}${required}: tick this on the page yourself, I never do`;
-  if(!field.value)return `• ${field.label}${required}: I don’t know this`;
+  if(!field.value)return `• ${field.label}${required}: I don’t know this${field.manual&&field.options?.length?` (${field.options.map(option=>option.label||option.value).slice(0,8).join(' or ')}, your choice on the page)`:''}`;
   const shown=field.options?.length||field.class==='choice'?(field.options?.find(option=>option.value===field.value)?.label||(field.value==='true'?'Yes':field.value==='false'?'No':field.value)):options.maskPrivate!==false&&field.private&&field.provenance==='private'?mask(field.value):field.value;
   const from=field.provenance==='private'?'from your saved info':field.provenance==='public'?`public: ${field.publicSource}`:'you said';
-  return `• ${field.label}${required}: ${shown} (${from})`;
+  return `• ${field.label}${required}: ${shown} (${from})${field.manual?', choose this on the page yourself':''}`;
  });
  if(review.blockers?.length)return `Form on ${host}, draft ${review.revision}\n\n${lines.join('\n')}\n\n${formBlockerText(review.blockers)}. Reply no to drop it`;
  const end=review.submission==='fixture_auto'?'Reply yes and I’ll fill and submit this test form':'Reply yes and I’ll fill a locked preview in your browser to check. It can’t be sent from there, so you enter and send it yourself in a fresh tab';

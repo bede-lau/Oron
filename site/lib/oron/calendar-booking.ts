@@ -1,6 +1,7 @@
 import type {CalendarAction} from './action-types';
 import {isCalendarEventColorId} from './calendar-colors';
 import {localDateTime,zonedTimeToUtc,validTimeZone} from './schedule-time';
+import {NO_LOCATION_PHRASE,isNoLocationWord,namesLiteralVenue,ownerLocation} from './calendar-location';
 import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseKind,parseScope,readIntent,shortDate,type AvailabilityIntent,type AvailabilityKind,type OfferedSlot} from './calendar-availability';
 
 /**
@@ -37,7 +38,7 @@ const TITLE_DATE_TOKEN='(?:today|tonight|tomorrow|tmr|(?:(?:next|this)\\s+)?(?:m
 const TITLE_TIME_TOKEN='(?:midnight|noon|(?:1[0-2]|0?[1-9])(?::[0-5]\\d)?\\s*[ap]\\.?m\\.?|(?:[01]?\\d|2[0-3]):[0-5]\\d)';
 const TITLE_SCHEDULE_DETAIL=new RegExp(`\\s+(?=(?:(?:for|on)\\s+(?:${TITLE_DATE_TOKEN}|${TITLE_TIME_TOKEN})\\b|from\\s+(?:${TITLE_DATE_TOKEN}|${TITLE_TIME_TOKEN})\\b|at\\s+${TITLE_TIME_TOKEN}\\b))`,'i');
 const TITLE_CLAUSE_END=/[,;]|\s+(?:no|without)\b|\s+with\s+(?:no\s+)?(?:guests?|attendees?|location|venue|place|address|notes?|description)\b|\s+(?:and|but)\s+(?:no|without)\b/i;
-const NO_LOCATION=/\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|leave(?:\s+the)?|blank|omit(?:\s+the)?|remove(?:\s+the)?|drop(?:\s+the)?)\s+(?:a\s+)?(?:location|venue|place|address)\b|\b(?:location|venue|place)\s*(?:[:=]\s*|\s+is\s+)?(?:tbd|tbc|none|blank|empty|unknown|not\s+(?:yet|needed|known)|later|n\/a|yet)\b/i;
+const NO_LOCATION=NO_LOCATION_PHRASE;
 const NO_DESCRIPTION=/\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|leave(?:\s+the)?|blank|omit(?:\s+the)?|remove(?:\s+the)?|drop(?:\s+the)?)\s+(?:a\s+|any\s+|other\s+|extra\s+|further\s+|more\s+|action\s+)?(?:description|notes?|details|extras|agenda)\b|\b(?:description|notes?)\s*(?:[:=]\s*|\s+is\s+)?(?:tbd|tbc|none|blank|empty|n\/a)\b/i;
 const LOCATION_VALUE=/\b(?:location|venue|place)\s*(?:[:=]|\s+is|\s+at)\s*([^,.;]{1,200})/i;
 const DESCRIPTION_VALUE=/\b(?:description|notes?)\s*(?:[:=]|\s+is|\s+are|\s+say(?:s|ing)?)\s*([^;]{1,500})/i;
@@ -169,9 +170,12 @@ type Optional={location:string|null;description:string|null;omitted:OptionalFiel
 function parseOptional(text:string):Optional{
  const outside=unquoted(text);
  const omitted:OptionalField[]=[];
- if(NO_LOCATION.test(outside))omitted.push('location');
+ // A quoted or "called" venue is read from the full text, so a place really named Blank survives; a bare
+ // "location: none" or "location blank" is an omission, never a value.
+ const named=ownerLocation(LOCATION_VALUE.exec(text)?.[1]??LOCATION_VALUE.exec(outside)?.[1]??null,text);
+ if(!named.literal&&(NO_LOCATION.test(outside)||named.none))omitted.push('location');
  if(NO_DESCRIPTION.test(outside))omitted.push('description');
- const location=omitted.includes('location')?null:LOCATION_VALUE.exec(outside)?.[1]?.trim()||null;
+ const location=omitted.includes('location')?null:named.location;
  const description=omitted.includes('description')?null:DESCRIPTION_VALUE.exec(outside)?.[1]?.trim()||null;
  return {location,description,omitted};
 }
@@ -273,7 +277,8 @@ export function bookedInterval(slot:BookingSlot):BookingSlot{
 }
 function buildDraft(offered:BookingSlot,title:string,optional:Optional,assumed:string[],availabilityMessageId:string|null,request:string,colorId?:string|null):BookingDraft{
  const slot=bookedInterval(offered);
- const payload:CalendarAction={kind:'calendar',calendarId:slot.calendarId,title,start:isoWithOffset(slot.start,slot.timeZone),end:isoWithOffset(slot.end,slot.timeZone),timeZone:slot.timeZone,description:optional.description??'',location:optional.location??'',...(isCalendarEventColorId(colorId)?{colorId}:{})};
+ const literal=!!optional.location&&isNoLocationWord(optional.location)&&namesLiteralVenue(optional.location,request),location=optional.location&&(literal||!isNoLocationWord(optional.location))?optional.location:'';
+ const payload:CalendarAction={kind:'calendar',calendarId:slot.calendarId,title,start:isoWithOffset(slot.start,slot.timeZone),end:isoWithOffset(slot.end,slot.timeZone),timeZone:slot.timeZone,description:optional.description??'',location,...(literal?{literalLocation:true}:{}),...(isCalendarEventColorId(colorId)?{colorId}:{})};
  return {kind:'draft',payload,slot,assumed,availabilityMessageId,request,omitted:optional.omitted};
 }
 /** One short question for an unresolved selection; the pending state keeps every detail already given. */

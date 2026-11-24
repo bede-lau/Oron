@@ -82,41 +82,125 @@ const recordFor = async tabId => {
 };
 const pausedState = async tabId => (await chrome.storage.session.get(pausedKey(tabId)))[pausedKey(tabId)];
 
-const captureDocument = () => {
-  const allowedInputTypes = new Set(["text", "email", "tel", "url", "date"]);
+// One self-contained page function for both reading and filling, so the fill re-reads the form with exactly the
+// rules the inspection used. It returns { error } instead of throwing: Chrome reports a thrown page error as an
+// empty result, which used to surface as an unrelated message.
+const pageForm = request => {
+ try {
+  const supportedInputTypes = new Set(["text", "email", "tel", "url", "date"]);
   const sensitive = /(?:pass(?:word|code)?|credential|otp|one[ _-]?time|auth(?:entication|orization)?|cvc|cvv|card|cc-|payment|security.?code)/i;
+  const consent = /\b(?:terms|conditions|privacy\s+policy|consent|agree|accept|waiver|code\s+of\s+conduct|gdpr|marketing|newsletter|subscribe)\b/i;
+  const clean = value => (value || "").replace(/\s+/g, " ").trim();
   const visible = element => { const style = getComputedStyle(element), rect = element.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0; };
+  const control = element => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement;
+  // A text input that drives a script-built menu (React selects, autocompletes). Typing into it does not choose a value.
+  const widget = element => element instanceof HTMLInputElement && (element.getAttribute("role") === "combobox" || ["listbox", "menu", "tree", "grid", "dialog", "true"].includes(element.getAttribute("aria-haspopup") || "") || ["list", "both"].includes(element.getAttribute("aria-autocomplete") || ""));
   const eligible = element => {
-    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || !visible(element) || element.disabled || element.readOnly) return false;
+    if (!control(element) || !visible(element) || element.disabled || element.readOnly || widget(element)) return false;
     const description = `${element.name} ${element.id} ${element.autocomplete} ${element.getAttribute("aria-label") || ""}`;
     if (sensitive.test(description) || element.autocomplete === "one-time-code") return false;
-    return !(element instanceof HTMLInputElement) || allowedInputTypes.has(element.type) || element.type === "checkbox";
+    return !(element instanceof HTMLInputElement) || supportedInputTypes.has(element.type) || element.type === "checkbox";
   };
   const needed = element => element.required === true || element.getAttribute("aria-required") === "true";
-  const named = element => (element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.getAttribute("name") || element.id || "A required field").replace(/\s+/g, " ").slice(0, 160);
-  const all = [...document.querySelectorAll("input, textarea, select")].filter(eligible);
-  const form = all.map(element => element.closest("form")).find(Boolean);
-  if (!(form instanceof HTMLFormElement)) throw Error("No supported visible form was found in this tab.");
+  // The control's own label, then the single label of the nearest wrapper that holds this control and no other.
+  const nearLabel = element => {
+    for (let node = element.parentElement, depth = 0; node && depth < 5 && !(node instanceof HTMLFormElement); node = node.parentElement, depth++) {
+      if (node.querySelectorAll("input:not([type=hidden]), textarea, select").length !== 1) return "";
+      const labels = node.querySelectorAll("label");
+      if (labels.length === 1) return clean(labels[0].innerText);
+      if (labels.length > 1) return "";
+    }
+    return "";
+  };
+  const labelled = element => clean([...(element.getAttribute("aria-labelledby") || "").split(/\s+/)].map(id => id && document.getElementById(id)?.innerText).filter(Boolean).join(" "));
+  const labelOf = element => (clean(element.labels?.[0]?.innerText) || element.getAttribute("aria-label") || labelled(element) || nearLabel(element) || element.getAttribute("placeholder") || element.name || element.id || "Field").slice(0, 160);
+  // Luma only: its own page data lists each registration question. A menu question is reported with those options
+  // as a choice the owner makes on the page; Oron never types into or clicks the menu.
+  const lumaChoices = () => {
+    if (!["luma.com", "lu.ma"].includes(location.hostname)) return [];
+    try {
+      const questions = JSON.parse(document.querySelector("script#__NEXT_DATA__")?.textContent || "{}")?.props?.pageProps?.initialData?.data?.registration_questions;
+      return (Array.isArray(questions) ? questions : []).filter(question => question && ["select", "dropdown"].includes(question.question_type) && typeof question.label === "string" && Array.isArray(question.options) && question.options.length > 0 && question.options.length <= 200 && question.options.every(option => typeof option === "string" && option && option.length <= 300));
+    } catch { return []; }
+  };
+  const choices = lumaChoices();
+  const question = element => clean(labelOf(element).replace(/\*\s*$/, ""));
+  const manualChoice = element => {
+    if (!widget(element) || !visible(element) || element.disabled) return null;
+    const matches = choices.filter(item => clean(item.label) === question(element));
+    return matches.length === 1 ? matches[0] : null;
+  };
+  const fieldOk = element => eligible(element) || !!manualChoice(element);
+
+  // Scope: an open dialog wins over the page behind it. More than one candidate is refused, never guessed.
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"]')].filter(node => visible(node));
+  const outer = dialogs.filter(node => !dialogs.some(other => other !== node && other.contains(node)));
+  const withFields = outer.filter(node => [...node.querySelectorAll("input, textarea, select")].some(fieldOk));
+  if (withFields.length > 1) throw Error("More than one open dialog has fields. Close the others, then inspect again.");
+  const scope = withFields[0] || (outer.length ? null : document);
+  if (!scope) throw Error("The open dialog has no fields Oron can read. Close it or open the form, then inspect again.");
+  const all = [...scope.querySelectorAll("input, textarea, select")].filter(fieldOk);
+  if (!all.length) throw Error("No supported visible form was found in this tab.");
+  const forms = [...new Set(all.map(element => element.closest("form")).filter(Boolean))];
+  if (!forms.length) throw Error(scope === document ? "No supported visible form was found in this tab." : "The open dialog has fields but no form element, so Oron can’t bind to it. Fill it yourself.");
+  if (scope !== document && forms.length > 1) throw Error("The open dialog shows more than one form. Oron needs exactly one.");
+  const marked = request.formId ? forms.find(candidate => candidate.dataset.oronFormId === request.formId) : null;
+  if (request.formId && !marked) throw Error("The inspected form is no longer present.");
+  const form = marked || forms[0];
   const nonce = crypto.randomUUID().slice(0, 12);
   if (!form.dataset.oronFormId) form.dataset.oronFormId = `oron-form-${nonce}`;
-  const fields = all.filter(element => element.closest("form") === form).map((element, index) => {
+  const fields = [...form.querySelectorAll("input, textarea, select")].filter(fieldOk).map((element, index) => {
     if (!element.dataset.oronFieldId) element.dataset.oronFieldId = `oron-field-${nonce}-${index}`;
-    const label = element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.name || element.id || "Field";
-    const type = element instanceof HTMLTextAreaElement ? "textarea" : element instanceof HTMLSelectElement ? "select" : element.type;
-    return { id: element.dataset.oronFieldId, name: element.name || "", label, type, autocomplete: element.autocomplete || "", disabled: false, readOnly: false, visible: true, ...(needed(element) ? { required: true } : {}), ...(element instanceof HTMLSelectElement ? { options: [...element.options].map(option => ({ value: option.value, label: option.text })) } : {}) };
+    const choice = manualChoice(element);
+    const type = choice ? "select" : element instanceof HTMLTextAreaElement ? "textarea" : element instanceof HTMLSelectElement ? "select" : element.type;
+    const options = choice ? choice.options.map(option => ({ value: option, label: option })) : element instanceof HTMLSelectElement ? [...element.options].map(option => ({ value: option.value, label: option.text })) : null;
+    return { id: element.dataset.oronFieldId, name: element.name || "", label: labelOf(element), type, autocomplete: element.autocomplete || "", disabled: false, readOnly: false, visible: true, ...(needed(element) ? { required: true } : {}), ...(choice ? { manual: true } : {}), ...(options ? { options } : {}) };
   });
   if (!fields.length) throw Error("The form has no supported fields to inspect.");
+  if (fields.length > 30) throw Error(`This form has ${fields.length} fields. Oron reads at most 30.`);
   // States Oron never works through. Each one is reported, and the server then keeps the review pending and unapprovable.
   const blockers = [], block = (kind, label = "") => { if (blockers.length < 12 && !blockers.some(item => item.kind === kind && item.label === label)) blockers.push({ kind, label }); };
-  const shown = [...document.querySelectorAll("input, textarea, select")].filter(element => !(element instanceof HTMLInputElement && element.type === "hidden") && visible(element));
+  const shown = [...scope.querySelectorAll("input, textarea, select")].filter(element => !(element instanceof HTMLInputElement && element.type === "hidden") && visible(element));
   const words = element => `${element.name} ${element.id} ${element.autocomplete} ${element.getAttribute("aria-label") || ""} ${element.getAttribute("placeholder") || ""} ${element.labels?.[0]?.innerText || ""}`;
   if (shown.some(element => element.type === "password")) block("login");
   if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare.com"], iframe[title*="captcha" i], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]')) block("captcha");
   if (shown.some(element => /^cc-/.test(element.autocomplete || "") || /credit.?card|card.?(?:number|holder|expiry)|\bcvc\b|\bcvv\b|security.?code|\biban\b|sort.?code/i.test(words(element))) || document.querySelector('iframe[src*="js.stripe.com"], iframe[name^="__privateStripeFrame"], iframe[src*="checkout.com"], iframe[src*="adyen"], iframe[src*="braintree"], iframe[src*="paypal.com"]')) block("payment");
   if (shown.some(element => element.autocomplete === "one-time-code" || /\botp\b|one[ _-]?time|verification.?code|passcode|\b2fa\b/i.test(words(element)))) block("otp");
-  for (const element of shown) if (element.closest("form") === form && needed(element) && !element.disabled && !eligible(element) && element.type !== "password") block("required_unsupported", named(element));
-  for (const element of form.querySelectorAll('[aria-required="true"]:not(input):not(textarea):not(select)')) if (visible(element)) block("required_unsupported", named(element));
-  return { ...(blockers.length ? { blockers } : {}), url: location.href, navigationId: `${location.href}#${performance.timeOrigin}`, form: { id: form.dataset.oronFormId, action: form.action, method: (form.method || "get").toLowerCase() }, fields };
+  for (const element of shown) if (element.closest("form") === form && needed(element) && !element.disabled && !fieldOk(element) && element.type !== "password") block("required_unsupported", labelOf(element) === "Field" ? "A required field" : labelOf(element));
+  for (const element of form.querySelectorAll('[aria-required="true"]:not(input):not(textarea):not(select)')) if (visible(element)) block("required_unsupported", (element.getAttribute("aria-label") || element.id || "A required field").replace(/\s+/g, " ").slice(0, 160));
+  const snapshot = { ...(blockers.length ? { blockers } : {}), url: location.href, navigationId: `${location.href}#${performance.timeOrigin}`, form: { id: form.dataset.oronFormId, action: form.action, method: (form.method || "get").toLowerCase() }, fields };
+  if (request.mode !== "fill") return snapshot;
+
+  const { grant, expectedSnapshot } = request;
+  if (location.href !== grant.binding.url || snapshot.navigationId !== grant.binding.navigationId || form.action !== expectedSnapshot.form.action || snapshot.form.method !== expectedSnapshot.form.method) throw Error("The tab navigated or form changed after approval.");
+  if (blockers.length) throw Error("The page now shows something Oron never works through. Inspect it again.");
+  const same = (left, right) => ["id", "name", "label", "type", "autocomplete", "disabled", "readOnly", "visible"].every(key => left[key] === right[key]) && (left.required === true) === (right.required === true) && (left.manual === true) === (right.manual === true) && (left.options || []).length === (right.options || []).length && (left.options || []).every((option, index) => option.value === right.options[index].value && option.label === right.options[index].label);
+  if (fields.length !== expectedSnapshot.fields.length || fields.some((field, index) => !same(field, expectedSnapshot.fields[index]))) throw Error("The live form schema changed after inspection.");
+  for (const expected of expectedSnapshot.fields) {
+    const matches = [...document.querySelectorAll(`[data-oron-field-id="${CSS.escape(expected.id)}"]`)];
+    if (matches.length !== 1 || matches[0].closest("form") !== form || !fieldOk(matches[0])) throw Error("An approved field moved or became unsafe after inspection.");
+  }
+  const changed = [];
+  for (const field of grant.fields) {
+    const element = document.querySelector(`[data-oron-field-id="${CSS.escape(field.id)}"]`);
+    if (!control(element) || element.closest("form") !== form) throw Error(`Approved field ${field.id} is no longer writable.`);
+    if (manualChoice(element) || widget(element)) throw Error("Oron never sets a menu choice. Choose it on the page yourself.");
+    if (!eligible(element)) throw Error(`Approved field ${field.id} is no longer writable.`);
+    // Terms, consent, waiver and marketing boxes are never set here, whatever the grant holds.
+    if (element instanceof HTMLInputElement && element.type === "checkbox" && consent.test(`${element.name} ${labelOf(element)}`)) throw Error("Oron never ticks terms, consent or marketing boxes. Tick it on the page yourself.");
+    if (element instanceof HTMLInputElement && element.type === "checkbox") Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked").set.call(element, field.value === "true");
+    else {
+      // The prototype setter (not the element's own property) is what React-controlled inputs observe.
+      const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, field.value);
+    }
+    element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: field.value }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+    changed.push({ id: field.id, element });
+  }
+  // Read back after every event has run, so a page that rewrites or rejects a value is caught.
+  return { changed: changed.map(({ id, element }) => ({ id, value: element instanceof HTMLInputElement && element.type === "checkbox" ? String(element.checked) : element.value })) };
+ } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
 };
 const installSubmitGuard = () => {
   if (window.__oronSubmitGuard) return true;
@@ -128,59 +212,20 @@ const installSubmitGuard = () => {
   window.__oronSubmitGuard = guard;
   return true;
 };
-const fillDocument = ({ grant, expectedSnapshot }) => {
- try {
-  const supportedInputTypes = new Set(["text", "email", "tel", "url", "date"]);
-  const sensitive = /(?:pass(?:word|code)?|credential|otp|one[ _-]?time|auth(?:entication|orization)?|cvc|cvv|card|cc-|payment|security.?code)/i;
-  const visible = element => { const style = getComputedStyle(element), rect = element.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0; };
-  const eligible = element => {
-    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || !visible(element) || element.disabled || element.readOnly) return false;
-    const description = `${element.name} ${element.id} ${element.autocomplete} ${element.getAttribute("aria-label") || ""}`;
-    if (sensitive.test(description) || element.autocomplete === "one-time-code") return false;
-    return !(element instanceof HTMLInputElement) || supportedInputTypes.has(element.type) || element.type === "checkbox";
-  };
-  const descriptor = element => {
-    const label = element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.name || element.id || "Field";
-    const type = element instanceof HTMLTextAreaElement ? "textarea" : element instanceof HTMLSelectElement ? "select" : element.type;
-    return { id: element.dataset.oronFieldId || "", name: element.name || "", label, type, autocomplete: element.autocomplete || "", disabled: element.disabled, readOnly: element instanceof HTMLSelectElement ? false : element.readOnly, visible: visible(element), options: element instanceof HTMLSelectElement ? [...element.options].map(option => ({ value: option.value, label: option.text })) : [] };
-  };
-  const form = document.querySelector(`form[data-oron-form-id="${CSS.escape(expectedSnapshot.form.id)}"]`);
-  if (!(form instanceof HTMLFormElement)) throw Error("The inspected form is no longer present.");
-  if (location.href !== grant.binding.url || `${location.href}#${performance.timeOrigin}` !== grant.binding.navigationId || form.action !== expectedSnapshot.form.action || (form.method || "get").toLowerCase() !== expectedSnapshot.form.method) throw Error("The tab navigated or form changed after approval.");
-  const live = [...form.querySelectorAll("input, textarea, select")].filter(eligible).map(descriptor);
-  const sameDescriptor = (left, right) => ["id", "name", "label", "type", "autocomplete", "disabled", "readOnly", "visible"].every(key => left[key] === right[key]) && left.options.length === right.options.length && left.options.every((option, index) => option.value === right.options[index].value && option.label === right.options[index].label);
-  if (live.length !== expectedSnapshot.fields.length || live.some((field, index) => !sameDescriptor(field, expectedSnapshot.fields[index]))) throw Error("The live form schema changed after inspection.");
-  for (const expected of expectedSnapshot.fields) {
-    const matches = [...document.querySelectorAll(`[data-oron-field-id="${CSS.escape(expected.id)}"]`)];
-    if (matches.length !== 1 || matches[0].closest("form") !== form || !eligible(matches[0])) throw Error("An approved field moved or became unsafe after inspection.");
-  }
-  const changed = [];
-  for (const field of grant.fields) {
-    const element = document.querySelector(`[data-oron-field-id="${CSS.escape(field.id)}"]`);
-    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || element.closest("form") !== form || !eligible(element)) throw Error(`Approved field ${field.id} is no longer writable.`);
-    // Terms, consent, waiver and marketing boxes are never set here, whatever the grant holds.
-    if (element instanceof HTMLInputElement && element.type === "checkbox" && /\b(?:terms|conditions|privacy\s+policy|consent|agree|accept|waiver|code\s+of\s+conduct|gdpr|marketing|newsletter|subscribe)\b/i.test(`${element.name} ${descriptor(element).label}`)) throw Error("Oron never ticks terms, consent or marketing boxes. Tick it on the page yourself.");
-    if (element instanceof HTMLInputElement && element.type === "checkbox") Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked").set.call(element, field.value === "true");
-    else {
-      const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
-      Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, field.value);
-    }
-    element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: field.value }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    const value = element instanceof HTMLInputElement && element.type === "checkbox" ? String(element.checked) : element.value;
-    if (value !== field.value) throw Error(`The page did not accept the approved value for ${field.id}.`);
-    changed.push({ id: field.id, value });
-  }
-  return { changed };
- } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
-};
 const execute = async (tabId, func, args = [], world) => {
   const output = await chrome.scripting.executeScript({ target: { tabId }, func, args, ...(world ? { world } : {}) });
   if (!output[0] || !("result" in output[0])) throw Error("The page script did not return a result.");
   return output[0].result;
 };
+// Chrome hands back null when a page script throws or the page blocks it. Say that, rather than a later unrelated error.
+const readForm = async (tabId, request) => {
+  const result = await execute(tabId, pageForm, [request]);
+  if (!result || typeof result !== "object") throw Error("This page could not be read. Reload it, open the form, then inspect again.");
+  if (typeof result.error === "string") throw Error(result.error);
+  return result;
+};
 const verifyLiveRecord = async (tabId, record) => {
-  const raw = await execute(tabId, captureDocument);
+  const raw = await readForm(tabId, { mode: "read", formId: record.snapshot.form.id });
   const snapshot = normalizeSnapshot({ ...raw, tabId });
   if (await schemaHash(snapshot) !== record.schemaHash || snapshot.navigationId !== record.snapshot.navigationId || snapshot.form.id !== record.snapshot.form.id) throw Error("The live form schema changed after inspection. Inspect and review it again.");
   return snapshot;
@@ -229,6 +274,31 @@ const captureAvailability = () => {
   const blocker = controls.some(node => node.type === "password") ? "login"
     : document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha') ? "captcha"
     : controls.some(node => /^cc-/.test(node.getAttribute("autocomplete") || "")) ? "payment" : null;
+  // SevenRooms' own reservation page (opened as its own tab, as venues link to it). Its guests, date and times are
+  // buttons, not form fields, so they are read from the widget's own labelled parts. Only the selected day's grid
+  // counts: "Other dates with availability" is a separate block and is never read. The year comes from the
+  // address (?date=YYYY-MM-DD) and must agree with the day shown; with no date in the address the widget shows
+  // today, which is accepted only when the shown day and month are today's.
+  if (location.hostname === "www.sevenrooms.com" && /^\/explore\/[a-z0-9_-]+\/reservations\//i.test(location.pathname)) {
+    const search = document.querySelector('[role="search"]');
+    const pill = id => clean(search?.querySelector(`button[aria-controls="${id}"] span`)?.textContent);
+    const guests = /^(\d{1,2}) Guests?$/i.exec(pill("search-pill-guest-popover"));
+    const shown = /^(\d{1,2}) ([A-Za-z]{3})$/.exec(pill("search-pill-date-popover"));
+    const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const pad = value => String(value).padStart(2, "0"), today = new Date();
+    const param = new URLSearchParams(location.search).get("date") || "";
+    const agrees = iso => !!shown && /^\d{4}-\d{2}-\d{2}$/.test(iso) && Number(iso.slice(8)) === Number(shown[1]) && months[Number(iso.slice(5, 7)) - 1] === shown[2].toLowerCase();
+    const todayIso = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    const date = param ? (agrees(param) ? param : "") : agrees(todayIso) ? todayIso : "";
+    const grid = document.querySelector('[data-test="reservation-availability-grid-primary"]');
+    const slots = grid ? [...grid.querySelectorAll("button[data-time]")].filter(node => visible(node) && !node.disabled && node.getAttribute("aria-disabled") !== "true").map(node => node.getAttribute("data-time") || "").filter(text => time.test(text)).slice(0, 60) : [];
+    const name = clean(document.querySelector('[data-test="venue-information-name"]')?.textContent).slice(0, 120);
+    return {
+      url: location.href, provider: "sevenrooms", venue: clean(document.querySelector("h1")?.textContent).replace(/\s+-\s+Reservations$/i, "").slice(0, 160), branch: name,
+      date, partySize: guests ? guests[1] : "", slots: [...new Set(slots)], blocker,
+      soldOut: slots.length === 0 && !!grid === false && [...document.querySelectorAll('[data-test="widget-content"] p, [data-test="widget-content"] span, [role=alert], [role=status]')].some(node => node.children.length === 0 && visible(node) && /\b(no (tables?|availability|times?|slots?|reservations?)\b|fully booked|sold out)/i.test(clean(node.textContent).slice(0, 200))),
+    };
+  }
   return {
     url: location.href, venue: clean(document.querySelector("h1")?.textContent).slice(0, 160),
     branch: branchControl ? clean(branchControl.selectedOptions[0]?.textContent).slice(0, 120) : clean(document.querySelector("[data-branch]")?.textContent).slice(0, 120),
@@ -242,7 +312,7 @@ const readAvailability = async tabId => {
   return deviceFetch("/api/browser/device/availability", { method: "POST", body: { page } });
 };
 const inspect = async tabId => {
-  const raw = await execute(tabId, captureDocument);
+  const raw = await readForm(tabId, { mode: "read" });
   const snapshot = normalizeSnapshot({ ...raw, tabId });
   const response = await deviceFetch("/api/browser/device/inspect", { method: "POST", body: { snapshot } });
   const localHash = await schemaHash(snapshot);
@@ -264,14 +334,13 @@ const runGrant = async (tabId, grantId) => {
   if (!Array.isArray(grant?.fields) || !grant.fields.length) throw Error("The claimed grant did not include reviewed fields.");
   const hash = await fieldHash(grant.fields);
   if (!grant || (grant.operation !== "browser.form.fill" && grant.operation !== "browser.form.submit_owned") || grant.schemaHash !== record.schemaHash || grant.fieldHash !== hash || grant.binding?.url !== record.snapshot.url || grant.binding?.tabId !== tabId || grant.binding?.navigationId !== record.snapshot.navigationId || grant.binding?.schemaHash !== record.schemaHash || expiresAt(grant.expiresAt) <= Date.now()) throw Error("The claimed grant is not bound to this exact inspection.");
-  const allowed = new Set(record.snapshot.fields.map(field => field.id));
+  const allowed = new Set(record.snapshot.fields.filter(field => !field.manual).map(field => field.id));
   if (!grant.fields.length || grant.fields.some(field => !allowed.has(field.id))) throw Error("The claimed grant contains fields outside this inspection.");
   try {
     await verifyLiveRecord(tabId, record);
     await installNetworkGuard(tabId, grant.id);
     await execute(tabId, installSubmitGuard, [], "MAIN");
-    const readback = await execute(tabId, fillDocument, [{ grant: { ...grant, binding: { ...grant.binding, formId: record.snapshot.form.id } }, expectedSnapshot: record.snapshot }]);
-    if (!readback || readback.error) throw Error(readback?.error || "The page did not return a readable fill result.");
+    const readback = await readForm(tabId, { mode: "fill", formId: record.snapshot.form.id, grant, expectedSnapshot: record.snapshot });
     if (!Array.isArray(readback.changed)) throw Error("The page did not return a readable fill result.");
     if (await fieldHash(readback.changed) !== hash) throw Error("Read-back values differ from the approved grant.");
     inspectionByTab.set(tabId, { ...record, grant, fieldHash: hash, filled: true });

@@ -229,7 +229,7 @@ export function diningReply(booking:DiningBooking):string{
    if(booking.handoffReason==='needs_reading'&&shown?.unverified==='times')return `I read ${where}’s page for ${day(booking.request.date)} and ${people} but couldn’t find any times on it. That doesn’t mean it’s full, I just couldn’t read it. Nothing is booked. Check it on the venue’s page${link}`;
    if(booking.handoffReason==='needs_reading')return shown
     ?`The page in your browser is showing ${shown.date?day(shown.date):'no date'} for ${shown.partySize??'an unknown number of'} people${shown.branch?` at ${shown.branch}`:''}, not ${day(booking.request.date)} for ${people}${booking.request.area?` at ${booking.request.area}`:''}. Change it there, press “Read table times” in the Oron companion, then reply check${link}`
-    :`I can read ${where}’s table times from your paired browser, but I can’t book it for you. Open the booking page there, pick ${day(booking.request.date)} and ${people}, press “Read table times” in the Oron companion, then reply check${link}`;
+    :`I can read ${where}’s table times from your paired browser, but I can’t book it for you. Open the booking page there, pick ${day(booking.request.date)} and ${people}, press “Read table times” in the Oron companion, then reply check. If the times sit in an embedded SevenRooms box, open that booking page in its own tab first${link}`;
    return `I can’t book ${where} for you: ${HANDOFF_TEXT[booking.handoffReason??'unsupported']??HANDOFF_TEXT.unsupported}. Nothing is booked, you’ll need to finish it yourself${link}`;}
   case 'booking':return `Sending the booking to ${where} now`;
   case 'confirmed':return `Booked: ${where}, ${day(booking.proposal!.date)} at ${booking.receipt!.slot} for ${booking.receipt!.partySize}`;
@@ -284,7 +284,7 @@ function siteFor(venueName:string,urls:string[],area:string,branchPageRequired=f
 
 /* ---------- Read-only availability from the owner's paired browser ---------- */
 
-export type AvailabilityEvidence={id:string;deviceId:string;url:string;origin:string;venue:string;branch:string;date:string;partySize:number|null;slots:string[];/** True only when the page itself said in words that it has no tables for the selection. */soldOut:boolean;blocker:'login'|'captcha'|'payment'|null;readAt:number};
+export type AvailabilityEvidence={id:string;deviceId:string;url:string;origin:string;venue:string;branch:string;date:string;partySize:number|null;slots:string[];/** True only when the page itself said in words that it has no tables for the selection. */soldOut:boolean;blocker:'login'|'captcha'|'payment'|null;/** Set only for a reading of a known booking provider's own page for one venue. */provider?:'sevenrooms';readAt:number};
 export const AVAILABILITY_EVIDENCE_TTL_MS=10*60_000;
 const slotOf=(value:unknown)=>{
  const match=/^\s*(\d{1,2})[:.](\d{2})\s*(am|pm)?\s*$/i.exec(typeof value==='string'?value:'');if(!match)return '';
@@ -305,16 +305,22 @@ export function normalizeAvailabilityPage(raw:unknown):Omit<AvailabilityEvidence
  const text=(value:unknown,max:number)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,max):'';
  const date=text(input.date,10),party=typeof input.partySize==='string'&&/^\d{1,2}$/.test(input.partySize.trim())?Number(input.partySize.trim()):input.partySize;
  const slots=[...new Set((Array.isArray(input.slots)?input.slots.slice(0,60):[]).map(slotOf).filter(Boolean))].sort();
- return {url:url.toString(),origin:url.origin,venue:text(input.venue,160),branch:text(input.branch,120),date:validDate(date)?date:'',partySize:Number.isInteger(party)&&(party as number)>=1&&(party as number)<=MAX_PARTY?party as number:null,slots,soldOut:input.soldOut===true&&slots.length===0,blocker:input.blocker==='login'||input.blocker==='captcha'||input.blocker==='payment'?input.blocker:null};
+ return {url:url.toString(),origin:url.origin,venue:text(input.venue,160),branch:text(input.branch,120),date:validDate(date)?date:'',partySize:Number.isInteger(party)&&(party as number)>=1&&(party as number)<=MAX_PARTY?party as number:null,slots,soldOut:input.soldOut===true&&slots.length===0,blocker:input.blocker==='login'||input.blocker==='captcha'||input.blocker==='payment'?input.blocker:null,...(input.provider==='sevenrooms'&&isSevenRoomsVenuePage(url)?{provider:'sevenrooms' as const}:{})};
 }
+export const SEVENROOMS_ORIGIN='https://www.sevenrooms.com';
+const isSevenRoomsVenuePage=(url:URL)=>url.origin===SEVENROOMS_ORIGIN&&/^\/explore\/[a-z0-9_-]+\/reservations\//i.test(url.pathname);
 const foldPlace=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f'’]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 /**
  * Turns the newest reading into an availability answer for exactly the requested branch, day, time and party.
  * A reading from another site, an old reading, or one showing a different day, party or branch never counts.
  */
-export function availabilityFromEvidence(evidence:AvailabilityEvidence|null,want:{url:string;date:string;time:string;partySize:number;area:string},now:number):Availability{
+export function availabilityFromEvidence(evidence:AvailabilityEvidence|null,want:{url:string;date:string;time:string;partySize:number;area:string;/** The venue asked for. Needed to accept a booking provider's page in place of the venue's own site. */venue?:string},now:number):Availability{
  let origin='';try{origin=new URL(want.url).origin;}catch{return {state:'handoff',reason:'unsupported'};}
- if(!evidence||evidence.origin!==origin||now-evidence.readAt>=AVAILABILITY_EVIDENCE_TTL_MS||evidence.readAt>now+60_000)return {state:'needs_reading'};
+ // A provider page is on another origin, so it counts only when the page itself names the venue asked for
+ // (and the branch, when one was asked for). Another venue's or branch's provider page never matches.
+ const venueWords=foldPlace(want.venue??'').split(' ').filter(Boolean),pageName=` ${foldPlace(`${evidence?.venue??''} ${evidence?.branch??''}`)} `;
+ const providerPage=!!evidence&&evidence.provider==='sevenrooms'&&evidence.origin===SEVENROOMS_ORIGIN&&venueWords.length>0&&venueWords.every(word=>pageName.includes(` ${word} `))&&(!foldPlace(want.area)||pageName.includes(` ${foldPlace(want.area)} `));
+ if(!evidence||(evidence.origin!==origin&&!providerPage)||now-evidence.readAt>=AVAILABILITY_EVIDENCE_TTL_MS||evidence.readAt>now+60_000)return {state:'needs_reading'};
  if(evidence.blocker)return {state:'handoff',reason:evidence.blocker};
  const shown:PageShown={url:evidence.url,branch:evidence.branch,date:evidence.date,partySize:evidence.partySize,slots:evidence.slots,readAt:evidence.readAt};
  // The page must state its own selected day and party size. Without both there is nothing exact to match.
@@ -335,8 +341,16 @@ export function availabilityFromEvidence(evidence:AvailabilityEvidence|null,want
  return evidence.soldOut?{state:'no_slots'}:{state:'needs_reading',shown:{...shown,unverified:'times'}};
 }
 /** The browser used when only reading is supported. `book` cannot send anything and `readback` reads nothing. */
-export function readOnlyDiningBrowser(latest:(origin:string)=>Promise<AvailabilityEvidence|null>,area:string,now:()=>number):DiningBrowser{
+export function readOnlyDiningBrowser(latest:(origin:string)=>Promise<AvailabilityEvidence|null>,area:string,now:()=>number,venue=''):DiningBrowser{
  return {readOnly:true,
-  availability:async input=>{let origin='';try{origin=new URL(input.url).origin;}catch{return {state:'handoff',reason:'unsupported'};}return availabilityFromEvidence(await latest(origin),{...input,area},now());},
+  availability:async input=>{let origin='';try{origin=new URL(input.url).origin;}catch{return {state:'handoff',reason:'unsupported'};}
+   // The venue's own page first. When it has no usable reading (many venues only embed the provider's widget),
+   // a reading of the provider's own page for this venue is used instead.
+   const own=availabilityFromEvidence(await latest(origin),{...input,area,venue},now());
+   if(!venue||origin===SEVENROOMS_ORIGIN||(own.state!=='needs_reading'&&!(own.state==='handoff'&&own.reason==='unsupported')))return own;
+   const provider=await latest(SEVENROOMS_ORIGIN);
+   if(!provider?.provider)return own;
+   const viaProvider=availabilityFromEvidence(provider,{...input,area,venue},now());
+   return viaProvider.state==='needs_reading'&&!viaProvider.shown?own:viaProvider;},
   book:async()=>({state:'handoff',reason:'unsupported'}),readback:async()=>null};
 }

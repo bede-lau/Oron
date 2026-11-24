@@ -6,6 +6,7 @@ import {contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFenc
 import {autoMemorySnapshots,filterEligibleAutoMemories} from './auto-memory.ts';
 import {evidenceAnchorScopeSql} from './evidence-anchor-sql.ts';
 import {isCalendarEventColorId} from './calendar-colors.ts';
+import {isNoLocationWord,providerLocation} from './calendar-location';
 import {eventIdentity as canonicalEventIdentity} from './calendar-evidence.ts';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
@@ -50,29 +51,33 @@ export function normalizeAction(value:unknown):ActionPayload{
   return {kind:'email',to,subject,body};
  }
  if(x.kind==='calendar'){
-  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay','colorId','meet']);
+  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay','colorId','meet','literalLocation']);
+  if(x.literalLocation!==undefined&&typeof x.literalLocation!=='boolean')throw new ActionError(400,'Choose whether the location is a venue name.');
   if(x.meet!==undefined&&typeof x.meet!=='boolean')throw new ActionError(400,'Choose whether to add a Google Meet link.');
   if(x.meet===true&&x.allDay===true)throw new ActionError(400,'A Google Meet link needs a timed event.');
   if(x.colorId!==undefined&&x.colorId!==null&&x.colorId!==''&&!isCalendarEventColorId(x.colorId))throw new ActionError(400,'Choose a supported Google Calendar event colour.');
   const color=isCalendarEventColorId(x.colorId)?{colorId:x.colorId}:{};
-  const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title??'','an event title',200,true),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),location=text(x.location??'','a location',500,true);
+  const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title??'','an event title',200,true),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),givenLocation=text(x.location??'','a location',500,true);
+  // "none", "blank" and similar are never stored as a place unless the action marks a venue with that name.
+  const literal=x.literalLocation===true&&!!givenLocation&&isNoLocationWord(givenLocation),location=providerLocation({location:givenLocation,literalLocation:literal}),named=literal?{literalLocation:true as const}:{};
   if(x.allDay===true){
    const validDate=(value:string)=>{if(!/^\d{4}-\d\d-\d\d$/.test(value))return false;const parsed=new Date(`${value}T00:00:00.000Z`);return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;};
    if(!validDate(start)||!validDate(end)||end<=start||(Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))>31*86400000)throw new ActionError(400,'Use valid all-day dates with an exclusive end date after the start, within 31 days.');
    if(typeof x.timeZone!=='string'||!x.timeZone.trim())throw new ActionError(400,'Choose a valid IANA time zone.');
    try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
    if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-   return {kind:'calendar',calendarId,title,start,end,timeZone,description,location,allDay:true,...color};
+   return {kind:'calendar',calendarId,title,start,end,timeZone,description,location,...named,allDay:true,...color};
   }
   const explicit=/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
   if(!explicit.test(start)||!explicit.test(end)||!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end))||Date.parse(end)<=Date.parse(start)||Date.parse(end)-Date.parse(start)>31*86400000)throw new ActionError(400,'Use an end after the start, explicit UTC offsets, and a duration under 31 days.');
   try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
   if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location,...color,...(x.meet===true?{meet:true as const}:{})};
+  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location,...named,...color,...(x.meet===true?{meet:true as const}:{})};
  }
  if(x.kind==='calendar-update'){
-  only(x,['kind','calendarId','eventId','title','timeZone','start','end','location','previous']);
-  const calendarId=text(x.calendarId,'a calendar ID',254),eventId=text(x.eventId,'a calendar event ID',1024),title=text(x.title,'an event title',200),timeZone=text(x.timeZone,'an IANA time zone',80),start=text(x.start,'an ISO start date with offset',40),end=text(x.end,'an ISO end date with offset',40),location=text(x.location??'','a location',500,true);
+  only(x,['kind','calendarId','eventId','title','timeZone','start','end','location','previous','literalLocation']);
+  if(x.literalLocation!==undefined&&typeof x.literalLocation!=='boolean')throw new ActionError(400,'Choose whether the location is a venue name.');
+  const calendarId=text(x.calendarId,'a calendar ID',254),eventId=text(x.eventId,'a calendar event ID',1024),title=text(x.title,'an event title',200),timeZone=text(x.timeZone,'an IANA time zone',80),start=text(x.start,'an ISO start date with offset',40),end=text(x.end,'an ISO end date with offset',40),givenLocation=text(x.location??'','a location',500,true),literal=x.literalLocation===true&&!!givenLocation&&isNoLocationWord(givenLocation),location=providerLocation({location:givenLocation,literalLocation:literal});
   const previous=x.previous&&typeof x.previous==='object'&&!Array.isArray(x.previous)?x.previous as Record<string,unknown>:null;
   if(!previous)throw new ActionError(400,'A fresh calendar event snapshot is required.');
   const priorStart=text(previous.start,'the prior ISO start date with offset',40),priorEnd=text(previous.end,'the prior ISO end date with offset',40),priorLocation=text(previous.location??'','the prior location',500,true),etag=text(previous.etag,'the calendar event version',500),updated=text(previous.updated,'the calendar event update time',80);
@@ -80,7 +85,7 @@ export function normalizeAction(value:unknown):ActionPayload{
   if(!/^[A-Za-z0-9_-]{1,1024}$/.test(eventId)||/[\r\n]/.test(calendarId)||!explicit.test(start)||!explicit.test(end)||!explicit.test(priorStart)||!explicit.test(priorEnd)||![start,end,priorStart,priorEnd].every(value=>Number.isFinite(Date.parse(value)))||Date.parse(end)<=Date.parse(start)||Date.parse(priorEnd)<=Date.parse(priorStart)||Date.parse(end)-Date.parse(start)>31*86400000)throw new ActionError(400,'Use one current timed calendar event with valid explicit offsets.');
   try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
   if((start===new Date(priorStart).toISOString()&&end===new Date(priorEnd).toISOString()&&location===priorLocation)||/[\r\n]/.test(etag)||/[\r\n]/.test(updated))throw new ActionError(400,'Choose at least one calendar event change.');
-  return {kind:'calendar-update',calendarId,eventId,title,timeZone,start:new Date(start).toISOString(),end:new Date(end).toISOString(),location,previous:{start:new Date(priorStart).toISOString(),end:new Date(priorEnd).toISOString(),location:priorLocation,etag,updated}};
+  return {kind:'calendar-update',calendarId,eventId,title,timeZone,start:new Date(start).toISOString(),end:new Date(end).toISOString(),location,...(literal?{literalLocation:true as const}:{}),previous:{start:new Date(priorStart).toISOString(),end:new Date(priorEnd).toISOString(),location:priorLocation,etag,updated}};
  }
  if(x.kind==='task'){
   only(x,['kind','taskListId','title','notes','due']);const taskListId=text(x.taskListId,'a Google Tasks list ID',1024),title=text(x.title,'a task title',200),notes=text(x.notes??'','task notes',8000,true),due=x.due===null?null:text(x.due,'a due date',10);

@@ -212,7 +212,7 @@ test('read-only paired browser: asks for a reading, matches it exactly on check,
  const origins:string[]=[];
  h.deps.browserFor=(_route,request)=>readOnlyDiningBrowser(async origin=>{origins.push(origin);return reading;},request.area,()=>1000);
  await h.start();const ask=h.last().id;
- assert.match(h.last().text,/press “Read table times” in the Oron companion, then reply check\nhttps:\/\/blueheron\.example\/book$/);
+ assert.match(h.last().text,/press “Read table times” in the Oron companion, then reply check\. If the times sit in an embedded SevenRooms box, open that booking page in its own tab first\nhttps:\/\/blueheron\.example\/book$/);
  reading={id:'r',deviceId:'d',url:'https://blueheron.example/book',origin:'https://blueheron.example',venue:'Blue Heron',branch:'Sheffield',date:'2026-12-05',partySize:4,slots:['19:30'],soldOut:false,blocker:null,readAt:900};
  await h.reply('check',ask);const wrongDay=h.last().id;
  assert.match(h.last().text,/^The page in your browser is showing Sat, 5 Dec 2026 for 4 people at Sheffield, not Fri, 4 Dec 2026 for 4 people at Sheffield\. Change it there/);

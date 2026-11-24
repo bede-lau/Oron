@@ -57,7 +57,7 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     // a wildcard host permission. The second exact HTTPS origin is a routed synthetic
     // external form used to prove the DOM path never submits it; this does not prove
     // the toolbar's activeTab permission grant.
-    manifest.host_permissions = [`${origin}/*`, "https://example.test/*", "https://mutation.test/*", ...["login", "captcha", "payment", "otp", "required-unsupported"].map(host => `https://${host}.test/*`)];
+    manifest.host_permissions = [`${origin}/*`, "https://example.test/*", "https://mutation.test/*", "https://luma.com/*", "https://www.sevenrooms.com/*", ...["login", "captcha", "payment", "otp", "required-unsupported"].map(host => `https://${host}.test/*`)];
     if(process.env.ORON_LIVE_FORM_TEST==='1')manifest.host_permissions.push('https://httpbin.org/*');
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     context = await chromium.launchPersistentContext(profileDir, { headless: false, args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`] });
@@ -233,6 +233,24 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     await venuePage.evaluate(() => { const note = document.createElement("p"); note.textContent = "Sorry, we are fully booked for this date."; document.body.append(note); });
     assert.match(await runPopupAction(popup, "#availability"), /The page says it has no tables for 4 on 2026-12-04/);
     await venuePage.close();
+    // SevenRooms-shaped venue page, served by this test (no request reaches SevenRooms): guests, date and times are
+    // buttons. Only the selected day's grid is read, with the year from the address; other dates are ignored.
+    const slotButtons = times => times.map(time => `<button type="button" data-test="reservation-timeslot-button-${time}" data-time="${time}"><span data-test="time-slot-label">${time}</span><span data-test="time-slot-description">Dinner</span></button>`).join("");
+    const sevenHtml = `<!doctype html><h1 data-test="reservation-widget-title">Dishoom King's Cross - Reservations</h1><div role="search" aria-label="Search for reservations"><button aria-controls="search-pill-guest-popover"><p>Guests</p><span>2 Guests</span></button><button aria-controls="search-pill-date-popover"><p>Date</p><span>26 Nov</span></button><button aria-controls="search-pill-time-popover"><p>Time</p><span>All Times</span></button></div><div data-test="reservation-availability-grid-primary">${slotButtons(["16:45", "21:30"])}</div><div data-test="other-reservation-availability"><p>Other dates with availability</p><button type="button" data-time="17:00">17:00</button></div><p data-test="venue-information-name">Dishoom King's Cross</p><script>window.__events=0;for(const type of ["click","input","change","submit","focus","keydown"])addEventListener(type,()=>window.__events++,true)</script>`;
+    const sevenPage = await context.newPage();
+    let sevenWrites = 0;
+    await sevenPage.route("https://www.sevenrooms.com/**", route => { if (route.request().method() !== "GET") sevenWrites++; return route.request().method() === "GET" ? route.fulfill({ contentType: "text/html", body: sevenHtml }) : route.abort(); });
+    const sevenUrl = "https://www.sevenrooms.com/explore/dishoomkingscross/reservations/create/search/";
+    await sevenPage.goto(`${sevenUrl}?date=2026-11-26`);
+    await activate(popup, await tabForUrl(popup, "https://www.sevenrooms.com/*"));
+    assert.match(await runPopupAction(popup, "#availability"), /Read 2 time\(s\) for 2 on 2026-11-26 at Dishoom King's Cross: 16:45, 21:30\. Nothing was changed or booked/);
+    assert.equal(await sevenPage.evaluate(() => window.__events), 0); assert.equal(sevenWrites, 0);
+    const sevenRead = (await (await fetch(`${origin}/api/browser/availability`, { headers: ownerHeaders })).json()).readings[0];
+    assert.deepEqual([sevenRead.url, sevenRead.provider, sevenRead.venue, sevenRead.branch, sevenRead.date, sevenRead.partySize, sevenRead.slots], [sevenUrl, "sevenrooms", "Dishoom King's Cross", "Dishoom King's Cross", "2026-11-26", 2, ["16:45", "21:30"]]);
+    // An address date that disagrees with the day the widget shows gives no date, so nothing can be matched.
+    await sevenPage.goto(`${sevenUrl}?date=2027-11-27`);
+    assert.doesNotMatch(await runPopupAction(popup, "#availability"), /Read 2 time/);
+    await sevenPage.close();
     const externalSubmitPage = await context.newPage();
     await externalSubmitPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));
     await externalSubmitPage.goto("https://example.test/form");
@@ -272,6 +290,50 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
       assert.equal(await page.locator("[name=name]").inputValue(), ""); assert.equal(page.url(), `https://${host}/form`);
       await page.close();
     }
+
+    // Luma-shaped event page, served by this test for luma.com (no request reaches Luma): no form until the owner opens
+    // the Request to Join dialog, React-controlled inputs, a phone field labelled only by its wrapper, and a script-built menu.
+    const lumaData = JSON.stringify({ props: { pageProps: { initialData: { data: { registration_questions: [{ label: "What is your LinkedIn profile?", question_type: "linkedin" }, { label: "Would you like to share a demo at this event?", question_type: "dropdown", options: ["Yes", "No"] }] } } } } });
+    const lumaHtml = `<!doctype html><h1>Synthetic event</h1><button id="join">Request to Join</button><script id="__NEXT_DATA__" type="application/json">${lumaData}</script><script>
+      const controlled = input => { let state = ""; const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value");
+        Object.defineProperty(input, "value", { configurable: true, get: () => own.get.call(input), set: value => own.set.call(input, state === value ? value : state) });
+        input.addEventListener("input", () => { state = own.get.call(input); input.dataset.state = state; }); };
+      document.querySelector("#join").onclick = () => { const host = document.createElement("div");
+        host.innerHTML = '<div role="dialog" aria-modal="true"><form action="#"><label for="n">Name *</label><input id="n" name="name" required><label for="e">Email *</label><input id="e" type="email" name="email" required><div class="w"><label>Phone Number</label><div><input type="tel" autocomplete="tel"></div></div><label for="l">What is your LinkedIn profile? *</label><input id="l" type="text" aria-required="true"><label for="d"><div>Would you like to share a demo at this event?&nbsp;*</div></label><input id="d" type="text" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-required="true" autocomplete="off" placeholder="Select an option"><label for="t">Describe your demo</label><textarea id="t"></textarea><button type="submit">Request to Join</button></form></div>';
+        document.body.append(host); host.querySelectorAll("input:not([role]), textarea").forEach(controlled); };
+    </script>`;
+    const lumaPage = await context.newPage(); let lumaWrites = 0;
+    await lumaPage.route("https://luma.com/**", route => { if (route.request().method() !== "GET") lumaWrites++; return route.request().method() === "GET" ? route.fulfill({ contentType: "text/html", body: lumaHtml }) : route.abort(); });
+    await lumaPage.goto("https://luma.com/synthetic");
+    const lumaTabId = await tabForUrl(popup, "https://luma.com/*");
+    await activate(popup, lumaTabId);
+    // The page script's own error reaches the popup, not the old "at most 30 fields" message.
+    assert.equal(await runPopupAction(popup, "#inspect"), "No supported visible form was found in this tab.");
+    await lumaPage.locator("#join").click();
+    await activate(popup, lumaTabId);
+    const lumaInspection = await inspectFromPopup(popup);
+    const lumaState = await (await fetch(`${origin}/api/browser/state`, { headers: ownerHeaders })).json();
+    const lumaSnapshot = lumaState.inspections.find(item => item.id === lumaInspection).snapshot;
+    assert.deepEqual(lumaSnapshot.fields.map(field => [field.label, field.type, field.required === true, field.manual === true]), [["Name *", "text", true, false], ["Email *", "email", true, false], ["Phone Number", "tel", false, false], ["What is your LinkedIn profile? *", "text", true, false], ["Would you like to share a demo at this event? *", "select", true, true], ["Describe your demo", "textarea", false, false]]);
+    assert.deepEqual(lumaSnapshot.fields[4].options, [{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }]);
+    assert.equal(lumaSnapshot.blockers, undefined);
+    const lumaIds = lumaSnapshot.fields.map(field => field.id);
+    // The menu is the owner's choice on the page: approval for it is refused, the rest is approved without it.
+    const menuRefused = await apiResponse("/api/browser/approve", { inspectionId: lumaInspection, operation: "browser.form.fill", fields: [{ id: lumaIds[4], value: "No", evidence: { kind: "owner" } }] });
+    assert.equal(menuRefused.status, 403);
+    await approve(lumaInspection, "browser.form.fill", [[lumaIds[0], "Ada Lovelace"], [lumaIds[2], "+44 20 7946 0000"], [lumaIds[5], "A short line"]]);
+    await activate(popup, lumaTabId);
+    await runPopupAction(popup, "#refresh");
+    await popup.locator("#grant").selectOption({ index: 1 });
+    assert.match(await runPopupAction(popup, "#apply"), /fill|preview|locked/i);
+    // Controlled inputs kept the values (their own state saw the input event), the menu and unapproved fields are untouched, nothing was sent.
+    assert.deepEqual(await lumaPage.evaluate(() => [...document.querySelectorAll("form input, form textarea")].map(element => [element.value, element.dataset.state || ""])), [["Ada Lovelace", "Ada Lovelace"], ["", ""], ["+44 20 7946 0000", "+44 20 7946 0000"], ["", ""], ["", ""], ["A short line", "A short line"]]);
+    assert.equal(lumaWrites, 0); assert.equal(lumaPage.url(), "https://luma.com/synthetic");
+    // A second open dialog with fields is ambiguous and refused.
+    await lumaPage.evaluate(() => { const extra = document.createElement("div"); extra.setAttribute("role", "dialog"); extra.innerHTML = '<form><label>Code<input name="code"></label></form>'; document.body.append(extra); });
+    await activate(popup, lumaTabId);
+    assert.match(await runPopupAction(popup, "#inspect"), /More than one open dialog/);
+    await lumaPage.close();
 
     // Replacing a reviewed control with a password field that reuses its ID, and moving
     // another reviewed control outside the form, prevents claim/fill before any value
