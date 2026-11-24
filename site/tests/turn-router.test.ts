@@ -45,11 +45,11 @@ test('model is required to choose a tool, and forbidden public search is absent 
   return Response.json({output:[{type:'function_call',name:'search_personal_sources',arguments:JSON.stringify({query:'find the email',providers:['gmail'],artifactName:null})}],usage:{input_tokens:7,output_tokens:2}});
  };
  const result=await routeUserTurn({message:'Search my email',priorTurns:[],timeZone:'Europe/London',webAllowed:false,selectedSources:true,attachments:[]});
- assert.equal(result.tool,'search_personal_sources');assert.equal(result.model,'router-test-model');
+ assert.equal(result.tool,'search_personal_sources');assert.equal(result.model,'gpt-6.1-terra');
  assert.equal(requests.length,1,'routing makes one model request');
  const request=requests[0]!;
  assert.equal(request.tool_choice,'required');assert.equal(request.parallel_tool_calls,false);
- assert.equal(request.model,'router-test-model');
+ assert.equal(request.model,'gpt-6.1-terra');
  assert.ok(!request.tools.some((tool:Data)=>tool.name==='search_public_web'));
  assert.equal(request.store,false);
 });

@@ -11,11 +11,11 @@ Legend: [ ] pending, [~] in progress, [x] done with evidence (commit + run recor
 
 ## Phase 1: Terra model policy (gpt-6.1-terra, OpenAI Responses API)
 - [x] Trace every current interpretation / intent / field / revision model call on web and Telegram (decisions.md, read-only)
-- [ ] One authoritative configuration for interpretation roles
-- [ ] Remove silent wrong-model fallbacks on those paths; unsupported and timeout states traced
-- [ ] Deterministic safety gates preserved
-- [ ] Outbound payload `model` asserted per path (web, Telegram, new roles)
-- [ ] Production policy doc: how to set and verify, published rates, existing caps (no settings change)
+- [x] One authoritative configuration for interpretation roles (`site/lib/oron/interpretation-model.ts`)
+- [x] Remove silent wrong-model fallbacks on those paths; unsupported and timeout states traced. Exceptions on normal entry points are listed in terra-policy.md (deterministic pre-router parsers; two Agents API sessions still on gpt-6-luna)
+- [x] Deterministic safety gates preserved (no gate code changed; full backend suite green)
+- [~] Outbound payload `model` asserted: router (shared by web and Telegram), classifier, preparation, planner, behaviour classifier in `tests/interpretation-model.test.ts`. New Forms/Dining roles asserted in their phases
+- [x] Production policy doc: `docs/terra-workflows/terra-policy.md` (no settings changed)
 
 ## Phase 2: Calendar and Tasks
 - [ ] Optional title / description / location; omitted vs explicitly blank
@@ -68,3 +68,7 @@ None recorded yet. Every failure and every live gate that was not run is kept he
 ## Edit checkpoints
 - 2026-11-24: created status.md and decisions.md. No source edits yet.
 - 2026-11-24: decisions.md: trace of main and Phase 1 plan. No source edits yet.
+- 2026-11-24: site/lib/oron/interpretation-model.ts (new): single Terra policy + callInterpretation with named unsupported/timeout states. Not wired yet.
+- 2026-11-24: wired turn-router.ts, action-preparation.ts, composition.ts, agent.ts (classifier, preparation, draftForm, failed-dispatch receipt) to interpretation-model.ts. Tests not yet run.
+- 2026-11-24: workflow-planner.ts, behavior-semantic.ts, behavior-learning-store.ts, workflow-chat.ts wired to the policy after the owner's audit note; tests/interpretation-model.test.ts added; terra-policy.md written.
+- 2026-11-24 run (Node v24.22.3): `npx tsc --noEmit` clean; `node --experimental-loader ./tests/node-loader.mjs --test tests/*.test.ts` 2506 pass, 0 fail.

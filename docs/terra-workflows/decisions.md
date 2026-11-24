@@ -17,6 +17,8 @@ Model call sites that interpret owner input (all direct `fetch('https://api.open
 - `agent.ts` ~657: failed-dispatch receipt hard-codes `OPENAI_MODEL_FAST||'gpt-6-luna'`.
 Each site has its own `||'gpt-6-...'` literal, so a missing or mistyped setting silently selects another model. There is no shared configuration.
 
+Added after the owner's audit note (2026-11-24): `workflow-chat.ts` -> `workflow-planner.ts` `openAiPlanner` (was `OPENAI_MODEL_DEFAULT||'gpt-6-sol'`) and `behavior-semantic.ts` `openAiSemanticClassifier` (was `OPENAI_MODEL_FAST||'gpt-6-luna'`) also interpret owner text and are moved to the policy. Remaining exceptions on normal entry points are listed in terra-policy.md, not hidden.
+
 Not interpretation of owner input, left on their current routing: answer synthesis (`planRoute`), venue selection from public research (`calendar-venue.ts`), memory extraction/selection, inbox generation, Gmail history, workflow planner, public research, transcription, WhatsApp and Sheffield agent sessions.
 
 Existing pieces to reuse:
@@ -32,6 +34,8 @@ To be recorded per phase as it is decided, before the code that implements it.
 ### Phase 1 plan
 - New `site/lib/oron/interpretation-model.ts` is the only place that names the interpretation model. Default `gpt-6.1-terra`; optional override `OPENAI_MODEL_INTERPRETATION`. It never falls back to `OPENAI_MODEL_FAST` / `OPENAI_MODEL_DEFAULT`.
 - Every interpretation role (router, action classifier, action preparation, form drafter roles, dining interpreter) asks this module for the model and sends through one helper that records role, model, status (completed / unsupported / timeout / failed) in a trace.
+- Decision: Agents API sessions in `whatsapp-meeting-booking.ts` and `sheffield-event-workflow.ts` stay on `gpt-6-luna`. They are not Responses API calls and Terra on `/v1/agents` cannot be verified without a live call. Recorded as an exception.
+- Decision: telemetry is role, model, state, HTTP status, attempts, timing, optional numeric revision. Nothing else.
 - A provider "model not found / unsupported" answer or a timeout surfaces as a named state. Deterministic gates (approval, credential guards, sensitive labels, cancel detection) keep running in code regardless of the model.
 
 ## Alternatives considered

@@ -8,6 +8,7 @@
  * model never writes storage; every verdict is re-validated in code and inserted
  * under the same opt-in/privacy/lineage/suppression guards.
  */
+import { interpretationModel, traceInterpretation } from './interpretation-model';
 import { observeBehaviorCorrection, proposeRepeatedBehaviors, type BehaviorObservation } from './behavior-learning.ts';
 import { anyBehaviorSuppressed } from './behavior-suppression.ts';
 import { behaviorSuppressionKeys, openAiSemanticClassifier, semanticBehaviorKey, semanticFamiliesFor, validateSemanticVerdict, SEMANTIC_HABIT_VERSION, SEMANTIC_LIMITS, type SemanticCandidate, type SemanticClassifier } from './behavior-semantic.ts';
@@ -196,7 +197,10 @@ function defaultClassifier(): SemanticClassifier | null {
   const env = runtime() as Data;
   let rates: Record<string, number> | undefined;
   try { rates = env.OPENAI_OUTPUT_RATES_JSON ? JSON.parse(env.OPENAI_OUTPUT_RATES_JSON) : undefined; } catch { return null; }
-  return openAiSemanticClassifier({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_MODEL_FAST, maxCostUsd: env.OPENAI_MAX_OUTPUT_COST_USD ? Number(env.OPENAI_MAX_OUTPUT_COST_USD) : undefined, outputUsdPerMillion: rates });
+  let model: string;
+  // Background learning has no owner to tell: an invalid override disables the classifier instead of using another model.
+  try { model = interpretationModel(env); } catch { traceInterpretation('behavior_classifier', 'invalid', 'unsupported', null, Date.now()); return null; }
+  return openAiSemanticClassifier({ apiKey: env.OPENAI_API_KEY, model, maxCostUsd: env.OPENAI_MAX_OUTPUT_COST_USD ? Number(env.OPENAI_MAX_OUTPUT_COST_USD) : undefined, outputUsdPerMillion: rates });
 }
 
 /** Run the single fenced semantic classification for an eligible observation. */

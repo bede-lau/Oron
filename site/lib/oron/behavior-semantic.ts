@@ -1,3 +1,4 @@
+import { interpretationStateForStatus, traceInterpretation } from './interpretation-model';
 import { redactCredentials } from './credential-guard';
 /**
  * Selective semantic recognition of paraphrased owner habit corrections.
@@ -191,7 +192,9 @@ export function validateSemanticVerdict(raw: unknown, shortlist: ReadonlyArray<{
 /** Default classifier: OPENAI_MODEL_FAST, strict schema, no tools, bounded timeout/output. */
 export function openAiSemanticClassifier(config: { apiKey?: string; model?: string; maxCostUsd?: number; outputUsdPerMillion?: Record<string, number>; fetcher?: typeof fetch }): SemanticClassifier | null {
   if (!config.apiKey) return null;
-  const model = config.model || 'gpt-6-luna';
+  // The caller supplies the interpretation model; there is no fallback model here.
+  const model = config.model;
+  if (!model) return null;
   // Any configured budget must be finite and positive, with a known rate that fits; otherwise fail closed.
   if (config.maxCostUsd !== undefined) {
     if (typeof config.maxCostUsd !== 'number' || !Number.isFinite(config.maxCostUsd) || config.maxCostUsd <= 0) return null;
@@ -201,6 +204,7 @@ export function openAiSemanticClassifier(config: { apiKey?: string; model?: stri
   const fetcher = config.fetcher ?? fetch;
   return async ({ candidates }) => {
     let response: Response;
+    const startedAt = Date.now();
     try {
       response = await fetcher('https://api.openai.com/v1/responses', {
         method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(SEMANTIC_LIMITS.timeoutMs),
@@ -211,7 +215,8 @@ export function openAiSemanticClassifier(config: { apiKey?: string; model?: stri
           text: { format: { type: 'json_schema', name: 'oron_semantic_habit', strict: true, schema: semanticVerdictSchema } },
         }),
       });
-    } catch { return { status: 'transient' }; }
+    } catch { traceInterpretation('behavior_classifier', model, 'timeout', null, startedAt); return { status: 'transient' }; }
+    traceInterpretation('behavior_classifier', model, interpretationStateForStatus(response.status), response.status, startedAt);
     if (response.status === 429 || response.status >= 500) return { status: 'transient' };
     if (!response.ok) return { status: 'invalid' };
     try {

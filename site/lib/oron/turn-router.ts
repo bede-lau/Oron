@@ -1,5 +1,6 @@
+import {callInterpretation,InterpretationModelError} from './interpretation-model';
 import {redactCredentials,redactModelContext,redactWithContext} from './credential-guard';
-import {runtime,type Data} from './store';
+import type {Data} from './store';
 import {HttpError} from './auth';
 
 /**
@@ -86,8 +87,6 @@ function safeHistory(turns:Data[]){
 /** `activeCalendarEvent` is the typed unresolved event plus its saved human request; `forceTool` re-routes an answer to that event. */
 const ROUTER_ATTEMPT_MS=15_000,ROUTER_MAX_ATTEMPTS=2,ROUTER_TOTAL_MS=30_000;
 export async function routeUserTurn(input:{message:string;priorTurns:Data[];timeZone:string;webAllowed:boolean;selectedSources:boolean;attachments:{name:string;mimeType:string}[];activeCalendarEvent?:{knownFields:Data;originalHumanRequest:string}|null;activeCalendarDraft?:Data|null;forceTool?:TurnTool}):Promise<TurnDispatch>{
- const env=runtime(),model=env.OPENAI_MODEL_FAST||'gpt-6-luna';
- if(!env.OPENAI_API_KEY)throw new HttpError(503,'The OpenAI connection needs an API key.');
  const instructions=[
   'You are Oron’s first-step tool router. Every new user message reaches you before any workflow parser or connector. Choose exactly one function tool for this turn; never answer in plain text.',
   'Use recent turns only to resolve a clear reference to an active task or to answer an immediately pending clarification. A new request with its own event title or date/time is a separate task; do not merge old event details into it.',
@@ -107,23 +106,17 @@ export async function routeUserTurn(input:{message:string;priorTurns:Data[];time
  const allowedTools=input.webAllowed&&!input.selectedSources?tools:tools.filter(tool=>tool.name!=='search_public_web');
  const availableTools=input.forceTool?allowedTools.filter(tool=>tool.name===input.forceTool):allowedTools;
  const payload={message:input.message.slice(0,12000),recentTurns:safeHistory(input.priorTurns),attachments:input.attachments.slice(0,8).map(item=>({name:item.name.slice(0,160),mimeType:item.mimeType.slice(0,120)})),...(input.activeCalendarEvent?{activeCalendarEvent:{knownFields:redactModelContext(input.activeCalendarEvent.knownFields),originalHumanRequest:redactCredentials(input.activeCalendarEvent.originalHumanRequest).slice(0,4000)}}:{}),...(input.activeCalendarDraft?{activeCalendarDraft:redactModelContext(input.activeCalendarDraft)}:{})};
- const requestBody=JSON.stringify({model,store:false,max_output_tokens:700,reasoning:{effort:'low'},parallel_tool_calls:false,tool_choice:'required',tools:availableTools,instructions,input:JSON.stringify(payload)});
+ const requestBody={max_output_tokens:700,reasoning:{effort:'low'},parallel_tool_calls:false,tool_choice:'required',tools:availableTools,instructions,input:JSON.stringify(payload)};
  // Routing only classifies the turn and has no side effects, so one bounded retry is safe for a timeout,
  // network failure or provider 5xx/408. Total routing time stays within ROUTER_TOTAL_MS.
- const started=Date.now();let response:Response|undefined;let attempts=0;
- while(!response){
-  attempts++;
-  const remaining=ROUTER_TOTAL_MS-(Date.now()-started);
-  const canRetry=attempts<ROUTER_MAX_ATTEMPTS&&remaining-ROUTER_ATTEMPT_MS>=0;
-  try{
-   const attempt=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:requestBody,signal:AbortSignal.timeout(Math.max(1,Math.min(ROUTER_ATTEMPT_MS,remaining)))});
-   if((attempt.status>=500||attempt.status===408)&&canRetry)continue;
-   response=attempt;
-  }catch{if(canRetry)continue;throw new HttpError(504,'Oron took too long to route that message. Please try again.');}
+ let result:Data,model:string,attempts:number;
+ try{({data:result,model,attempts}=await callInterpretation({role:'turn_router',body:requestBody,timeoutMs:ROUTER_ATTEMPT_MS,totalMs:ROUTER_TOTAL_MS,maxAttempts:ROUTER_MAX_ATTEMPTS}));}
+ catch(error){
+  if(!(error instanceof InterpretationModelError))throw error;
+  if(error.state==='timeout')throw new InterpretationModelError(504,'Oron took too long to route that message. Please try again.','timeout',error.role,error.model);
+  if(error.state==='failed')throw new InterpretationModelError(502,'Oron could not choose a tool. Please try again.','failed',error.role,error.model);
+  throw error;
  }
- let result:Data;
- try{result=await response.json() as Data;}catch{throw new HttpError(502,'Oron could not read the tool decision. Please try again.');}
- if(!response.ok)throw new HttpError(response.status===429?429:502,response.status===429?'OpenAI is at its usage limit. Check API credits or try again shortly.':'Oron could not choose a tool. Please try again.');
  const calls=Array.isArray(result.output)?(result.output as Data[]).filter(item=>item.type==='function_call'&&availableTools.some(tool=>tool.name===item.name)):[];
  if(calls.length!==1)throw new HttpError(502,'Oron could not choose one tool for that message. Please try again.');
  let args:Data;

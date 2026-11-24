@@ -69,7 +69,7 @@ export function defaultCompositionAdapters(owner: string, selectedSourceIds: str
     // ambiguity into an action proposal.  Literal actions remain independent.
     const disputed = conflictingActionFields(child.scope, compareLabelledEvidence(joined), joined.length > 0);
     if (disputed.length) throw new Error(`Required evidence: selected sources disagree on ${disputed.join(' and ')}.`);
-    const prepared = await prepareActionProposal(child.scope, { protectedDocuments: joined }, [], runtime().OPENAI_MODEL_FAST || 'gpt-6-luna', { explicitRequest: true, capabilities: await actionCapabilities(owner), recentActions: [] });
+    const prepared = await prepareActionProposal(child.scope, { protectedDocuments: joined }, [], { explicitRequest: true, capabilities: await actionCapabilities(owner), recentActions: [] });
     if (!prepared.payload) throw new Error('Required details: '+(prepared.clarification || 'The exact action details are still needed.'));
     if(prepared.payload.kind!==child.lane.slice('action_'.length))throw new Error('Required details: The prepared action differs from the requested task step. Review its exact details.');
     const action = await actions.create(owner, prepared.payload, { conversationId: parent.conversationId, sourceRevisions: sourceRevisions.map(ref => ({ id: ref.id, revision: Number(ref.revision) })).filter(ref => Number.isFinite(ref.revision)), memoryRevisions: [], wikiRevisions: [], idempotencyKey: child.idempotencyKey, extraGuard: compositionLiveGuard(owner, parent.id, child.parentFence) });

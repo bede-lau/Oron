@@ -125,7 +125,7 @@ test('every chat turn is model-routed first, and a pending booking retains its t
  f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule a calendar event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const started=await ask('owner','I need you to schedule an event',false,undefined,social.conversation.id);
  assert.equal(started.reply.summary,'Which day and time?');
- assert.equal(started.model,'gpt-6-luna');
+ assert.equal(started.model,'gpt-6.1-terra');
  assert.equal(started.completion.status,'needs_input');
  f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule a dinner',title:'Bede <> Kassandra',date:'2026-10-23',startTime:'17:30',endTime:null,durationMinutes:90,location:'Yakiniku London',description:null,venueSearchQuery:null});
  const drafted=await ask('owner','For Friday, call it "Bede <> Kassandra" and set it for 5:30pm at Yakiniku London',false,undefined,started.conversation.id);
@@ -147,7 +147,7 @@ test('every chat turn is model-routed first, and a pending booking retains its t
  assert.equal(action.status,'draft');assert.equal(f.inserted.length,0,'model selection and venue confirmation cannot bypass owner approval');
  for(const request of f.routingRequests){
   assert.equal(request.tool_choice,'required');assert.equal(request.parallel_tool_calls,false);
-  assert.equal(request.model,'gpt-6-luna');assert.ok(Array.isArray(request.tools)&&request.tools.some((tool:Data)=>tool.name==='prepare_calendar_booking'));
+  assert.equal(request.model,'gpt-6.1-terra');assert.ok(Array.isArray(request.tools)&&request.tools.some((tool:Data)=>tool.name==='prepare_calendar_booking'));
  }
  assert.ok(JSON.stringify(f.routingRequests[2].input).includes('pendingBooking'),'the model sees the saved pending booking before it decides the next tool');
 });
