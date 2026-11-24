@@ -28,35 +28,35 @@ Legend: [ ] pending, [~] in progress, [x] done with evidence (commit + run recor
 - [x] Approval through existing reviewed actions; exact optional payloads and provider receipt verified against fixture responses. Web edit form and Telegram preview show Meet and a blank title
 
 ## Phase 3: Forms
-- [ ] Link / intent from web or Telegram to the authenticated owner Browser Companion path, schema inspected from the exact URL
-- [ ] Logged-in session reuse, explicit login handoff; login / payment / OTP / terms boundaries
-- [ ] Two Terra roles started simultaneously (private evidence researcher; public researcher + drafter), bounded structured exchange, final per-field draft
-- [ ] Telegram edits / yes / no bound to exact conversation and revision; changes invalidate grants
-- [ ] Full readable review to the linked owner; sensitive values protected; evidence and unknowns shown
-- [ ] Privacy: no private data in public searches or external pages before exact field / destination approval; page instructions untrusted; provenance and revocation
-- [ ] Device / tab / document / schema / grant / expiry protection; no autosubmit before review
-- [ ] Guarded fill with verified field readback
-- [ ] Submission policy: trusted fixture / provider flows only; manual final click otherwise
-- [ ] Tests: parallelism, instructions, outbound payloads, negative paths, schema drift, multi-choice, edits, fill, submission receipt on controlled target
+- [x] Link from web (pasted exact address) or Telegram to the owner's paired Browser Companion; draft bound to the newest fresh inspection of that exact address. Fixture and local UI only.
+- [~] Session reuse: the form is read in the owner's own browser, no forced sign-in, with pairing and sign-in fallbacks shown. Login, payment, OTP and captcha handoff rule is tested, but the companion does not detect those page states on a form. Terms and consent boxes are never filled (refused at approval and in the companion).
+- [x] Two Terra roles started together (private evidence; public drafter), bounded structured exchange, per-field draft. Stubbed model in tests; live Terra not run from the app.
+- [x] Telegram edits / yes / no bound to conversation and revision; an edit invalidates the grant (review CAS and grant in one transaction).
+- [x] Full review for the signed-in owner; masked Telegram values go to the protected exact review; evidence and unknowns shown. Local UI run: see Runs.
+- [x] Privacy: public role and search get no private evidence; form address searched only with owner consent, without query; credentials withheld and evidence cut to form-relevant passages before the private role; page text treated as untrusted.
+- [x] Device / tab / document / schema / grant / expiry protection; no autosubmit before review.
+- [x] Guarded fill with field read-back (fixture and synthetic external page).
+- [x] Submission: owned fixture only. External fill is a locked preview; the owner finishes by manual entry in a fresh tab.
+- [x] Tests: parallel start, untrusted instructions, outbound payloads, negative paths, schema drift, choices, edits, fill, fixture submission receipt, approve/edit races, credential withholding.
 
 ## Phase 4: Dining
-- [ ] Reservation intent vs Calendar-only dinner
-- [ ] Collect / clarify venue or area, party, date, timezone, time
-- [ ] Branch and booking link resolution from public sources without private identifiers
-- [ ] Authorized provider / browser integration only
-- [ ] Current slots verified; schedule vs availability vs confirmation distinguished
-- [ ] Exact time, party, venue, cancellation / deposit / terms shown before explicit approval
-- [ ] Supported free booking with verified receipt; owner handoff for auth / captcha / payment / terms / unsupported
-- [ ] Controlled booking fixture: available, no slots, changed slot, guest edits, no duplicate after uncertain result, receipt path
+- [x] Reservation intent vs Calendar-only dinner
+- [x] Collect / clarify venue or area, party, date, timezone, time (one question at a time)
+- [~] Official site and booking link from public search with owner-written or approved text only, positively validated. Live search not run. Branch is verified only from the paired-browser reading.
+- [x] Venue's own site through the paired browser or owner handoff only; no OpenTable or Google reservation APIs
+- [~] Read-only table times from the paired browser: exact day, party, time, positive branch identity, explicit sold-out wording. Run only against a synthetic page; no real venue site is confirmed as supported.
+- [x] Exact time, party, venue, deposit and cancellation shown before explicit approval (fixture browser only)
+- [~] Booking with verified receipt works on the controlled fixture only. No real venue has a booking driver, so every real request ends in an owner handoff (also for login, captcha, payment, terms, unsupported).
+- [x] Controlled booking fixture: available, no slots, changed slot, guest edits, no duplicate after uncertain result, receipt path, old yes vs edit vs new yes races
 
 ## Phase 5: verification
-- [ ] Clean clone, Node 24: install:ci, tsc, lint, test:backend, test:evaluations, build
-- [ ] scheduler-service and telegram-relay tests
-- [ ] Fixture browser e2e under a disposable profile
-- [ ] Local smoke
-- [ ] Phrasing matrix: typos, word order, ambiguous, multilingual, negative, conflicts, failure controls
-- [ ] Live Terra runs (only with existing securely scoped test auth)
-- [ ] Draft PR opened; head and evidence shared
+- [~] Node v24.22.3 in the working checkout (not a clean clone): tsc clean, lint 0 errors / 42 warnings, backend 2585 pass / 0 fail, build exit 0. install:ci and test:evaluations are left to CI on PR #25.
+- [~] scheduler-service and telegram-relay tests: CI on PR #25 only, not run locally
+- [x] Fixture browser e2e under a disposable profile: 1 pass (needs `ORON_E2E_TIMEOUT_MS`; times out at the default 25 s on this machine)
+- [x] Local smoke: signed-in `/browser` form review driven in a real browser on the disposable fixture, with a stub at the model boundary (see Runs)
+- [~] Phrasing: typos, word order, ambiguous, negative and failure cases are covered in the unit tests per area; no separate multilingual matrix was run
+- [~] Live Terra: primary QA by the owner only (provider-only Responses smoke). Not run by Devin; no app end-to-end live run; Agents API entitlement untested. Harness: `site/scripts/terra-live-harness.mjs`.
+- [x] Draft PR #25 opened; not merged, deployed or published
 
 ## Runs
 | When (UTC) | Commit | Command | Exit | Result |
@@ -104,7 +104,7 @@ None recorded yet. Every failure and every live gate that was not run is kept he
   - Not verified: the web review page (copy buttons, consent box) in a real browser, any real external form, live search, Terra, Telegram. Dining is not connected to chat.
 - 2026-11-24: Dining edits: telegram-dining.ts (reply-bound steps, CAS claim before booking), dining.ts officialSiteFrom, telegram.ts wiring (no real-site driver: handoff only), tests/telegram-dining.test.ts (9 pass).
 - 2026-11-24: Final checks on Node v24.22.3 after Dining wiring: `node --experimental-loader ./tests/node-loader.mjs --test tests/*.test.ts` 2575 pass, 0 fail; `npx tsc --noEmit` clean; `npm run lint` 0 errors, 42 warnings; `npm run build` exit 0. The companion E2E (1 pass) was last run before the Dining wiring, which does not touch the companion.
-- 2026-11-24: Owner-reported manual live Responses smoke (run by the owner on their own account, not by Devin; no key or output was shared): HTTP 200, model `gpt-6.1-terra`, status completed, 160 input / 30 output tokens, all three synthetic intents (Calendar, form edit, dining) classified correctly. This is a provider-only check. It is not an app end-to-end test, and it does not cover `/v1/agents/sessions`.
+- 2026-11-24: Primary QA (owner): manual live Responses smoke (run by the owner on their own account, not by Devin; no key or output was shared): HTTP 200, model `gpt-6.1-terra`, status completed, 160 input / 30 output tokens, all three synthetic intents (Calendar, form edit, dining) classified correctly. This is a provider-only check. It is not an app end-to-end test, and it does not cover `/v1/agents/sessions`.
 - 2026-11-24: Follow-up on PR #25 (review of c7ec69f, read-only availability, form evidence privacy, ZIP).
   - Dining revision safety (2b7f060). Finding confirmed: state was stored per Telegram message, so after an edit a yes on the older proposal could still book. Now one durable record per workflow (`dining-workflow:<owner>:<id>`) holds the current revision; a Telegram message stores only a pointer to workflow and revision. An edit or step supersedes the prior revision by compare-and-swap before any search, availability read or new message; a reply to an older message is refused without a model call, search or browser work. Yes claims the current revision by compare-and-swap before the venue is contacted. Tests: old yes after edit, old yes vs edit race, old yes vs new yes race (at most one booking call, and only for the winning revision), failure after claim.
   - Uncertain outcomes: a claimed booking with no confirmation is reported as "may or may not be booked", is never retried, and is reconciled only by read-back. The words "nothing booked" are not used once the venue may have been contacted.
@@ -120,5 +120,11 @@ None recorded yet. Every failure and every live gate that was not run is kept he
   - Branch: when a branch or area was requested, the reading must positively name it, through the page's selected branch or the page's address path. The same origin alone is not enough. A page that shows no branch is reported as branch unverified (handoff, nothing proposed); a contrary selected branch is a mismatch even when the path matches.
   - No slots: an empty parsed list of times no longer means sold out. `no_slots` needs the page's own words (for example "fully booked", "no availability") captured by the companion as `soldOut`; listed times override that phrase. An empty parse without those words is reported as unreadable, with "that doesn't mean it's full".
   - Tests added in `tests/dining.test.ts` and the companion E2E (empty page, then explicit "fully booked"). Node v24.22.3: `npx tsc --noEmit` clean; backend 2584 pass, 0 fail; companion E2E 1 pass; served ZIP rebuilt (15,316 bytes) and matches source.
-- 2026-11-24: Owner-reported Luma live inspection (done by the owner, not by Devin): signed in, a public event that requires host approval and has scarce capacity. The page was only read. "Request to Join" was not clicked because it may submit, so there was no signup. This is a read-only observation of a real page; it is not a test of Oron's draft, fill or handoff on Luma, which remain unverified on any real form.
+- 2026-11-24: Primary QA (owner): Luma live inspection (done by the owner, not by Devin): signed in, a public event that requires host approval and has scarce capacity. The page was only read. "Request to Join" was not clicked because it may submit, so there was no signup. This is a read-only observation of a real page; it is not a test of Oron's draft, fill or handoff on Luma, which remain unverified on any real form.
+- 2026-11-24: Local UI run of the signed-in `/browser` form review (testing agent, on 43ced4d, isolated copy, real UI, owner sign-in, local database and the companion extension; synthetic data; stub at the model boundary; no live Terra, search, external submission or production write).
+  - Passed (11): pairing fallback when unpaired; inspect and sign-in-yourself fallback when uninspected; exact address drafts and a changed query is refused; search consent box off by default and showing origin and path without query; evidence and quote shown; an unsaved edit disables approval and saving makes Draft 2 as owner-entered; approving Draft 2 makes a grant bound to revision 2 and the companion fills name and email; drop marks the draft declined with no grant; copy buttons and fresh-tab link on the approved review, copied value pasted into the empty fresh tab; locked-preview wording; terms unchecked and password blank in the new flow.
+  - Failed (1): the older "Review inspected forms" panel on the same page let the owner choose Checked for a terms box, approve it, and the companion ticked it. Nothing was submitted.
+  - Not exercised (2): the sensitive-field explanation (the companion excludes passwords from inspection) and the ten-minute inspection expiry in the UI.
+  - Fix after that run: `CONSENT_CONTROL` in `browser-companion/protocol.mjs` is shared by the draft classifier, by `approve` in browser-forms.ts (403 for a terms, consent, waiver or marketing checkbox with any value, on every approval path) and by the companion fill (refuses to set such a box). Tests: `tests/browser-forms.test.ts` and the companion E2E (terms box approval returns 403). The older panel was not re-driven in a browser after the fix.
+  - After the fix, Node v24.22.3: `npx tsc --noEmit` clean; `npm run lint` 0 errors, 42 warnings; backend 2585 pass, 0 fail; companion E2E 1 pass; `npm run build` exit 0; served ZIP rebuilt (15,643 bytes) and matches source.
 

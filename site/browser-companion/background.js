@@ -146,6 +146,8 @@ const fillDocument = ({ grant, expectedSnapshot }) => {
   for (const field of grant.fields) {
     const element = document.querySelector(`[data-oron-field-id="${CSS.escape(field.id)}"]`);
     if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || element.closest("form") !== form || !eligible(element)) throw Error(`Approved field ${field.id} is no longer writable.`);
+    // Terms, consent, waiver and marketing boxes are never set here, whatever the grant holds.
+    if (element instanceof HTMLInputElement && element.type === "checkbox" && /\b(?:terms|conditions|privacy\s+policy|consent|agree|accept|waiver|code\s+of\s+conduct|gdpr|marketing|newsletter|subscribe)\b/i.test(`${element.name} ${descriptor(element).label}`)) throw Error("Oron never ticks terms, consent or marketing boxes. Tick it on the page yourself.");
     if (element instanceof HTMLInputElement && element.type === "checkbox") Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked").set.call(element, field.value === "true");
     else {
       const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;

@@ -18,7 +18,7 @@
  * owner asks for a draft.
  */
 import type {InterpretationRole} from './interpretation-model';
-import {SENSITIVE_CONTROL} from '../../browser-companion/protocol.mjs';
+import {CONSENT_CONTROL as CONSENT,SENSITIVE_CONTROL} from '../../browser-companion/protocol.mjs';
 import type {Data} from './store';
 import {CREDENTIAL_PLACEHOLDER,redactWithContext} from './credential-guard';
 
@@ -31,7 +31,6 @@ export type DraftField={id:string;label:string;required:boolean;class:FieldClass
 export type FormDraft={fields:DraftField[];unknown:string[];exchange:{questions:number;rounds:number};models:{private:string;public:string};research:{query:string;urls:string[]}|null};
 export type FormRequirement={kind:'ready'}|{kind:'login'|'payment'|'otp'|'captcha';message:string};
 
-const CONSENT=/\b(?:terms|conditions|privacy\s+policy|consent|agree|accept|waiver|code\s+of\s+conduct|gdpr|marketing|newsletter|subscribe)\b/i;
 const PRIVATE_FIELD=/\b(?:name|e-?mail|phone|mobile|tel|address|birth|dob|age|gender|company|organi[sz]ation|employer|job|title|role|linkedin|twitter|github|website|url|country|city|nationality|postcode|zip|diet|allerg|access)\b/i;
 const MAX_QUESTIONS=6;
 export const FORM_EXCHANGE_ROUNDS=1;

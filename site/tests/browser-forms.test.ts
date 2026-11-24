@@ -159,3 +159,16 @@ test('read-only table times: only a paired device can post a reading; it is boun
  await f.store.revoke(OWNER,f.deviceId);
  assert.deepEqual(await f.store.availabilityReadings(OWNER),[],'a reading from a revoked browser is not evidence');assert.equal(await f.store.hasPairedDevice(OWNER),false);
 });
+
+test('a terms, consent or marketing checkbox can never be approved for fill, whatever value the owner chose',async t=>{
+ const f=await fixture(t);
+ for(const [name,label] of [['terms','I agree to the terms'],['newsletter','Subscribe to our newsletter'],['waiver','Liability waiver']]){
+  const snapshot={...f.snapshot,navigationId:crypto.randomUUID(),fields:[...f.snapshot.fields,{id:'box',name,label,type:'checkbox',autocomplete:'',visible:true,disabled:false,readOnly:false}]};
+  const inspection=await f.store.inspect(OWNER,f.deviceId,snapshot);
+  for(const value of ['true','false'])await rejects(f.store.approve(OWNER,{inspectionId:inspection.id,operation:'browser.form.fill',fields:[{id:'box',value,evidence:{kind:'owner'}}]}),403);
+ }
+ const plain={...f.snapshot,navigationId:crypto.randomUUID(),fields:[...f.snapshot.fields,{id:'box',name:'vegetarian',label:'Vegetarian meal',type:'checkbox',autocomplete:'',visible:true,disabled:false,readOnly:false}]};
+ const inspection=await f.store.inspect(OWNER,f.deviceId,plain);
+ const grant=await f.store.approve(OWNER,{inspectionId:inspection.id,operation:'browser.form.fill',fields:[{id:'box',value:'true',evidence:{kind:'owner'}}]});
+ assert.equal(grant.status,'approved');
+});

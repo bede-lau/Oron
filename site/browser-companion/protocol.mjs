@@ -1,6 +1,8 @@
 /** Shared wire canonicalisation: used by the paired extension and the server. */
 export const PROTOCOL_VERSION = 1;
 export const MAX_FIELDS = 30;
+// Terms, consent, waiver and marketing boxes. Oron never ticks these: the owner does it on the page.
+export const CONSENT_CONTROL = /\b(?:terms|conditions|privacy\s+policy|consent|agree|accept|waiver|code\s+of\s+conduct|gdpr|marketing|newsletter|subscribe)\b/i;
 export const SENSITIVE_CONTROL = /(?:pass(?:word|code)?|one.?time|\botp\b|credit.?card|card.?number|\bcvv\b|\bcvc\b|social.?security|\bssn\b|passport|bank.?account|routing.?number|api.?key|secret|auth.?token|verification.?code)/i;
 const TYPES = new Set(['text','email','tel','url','search','number','date','textarea','select','checkbox']);
 export function canonicalJson(value) {

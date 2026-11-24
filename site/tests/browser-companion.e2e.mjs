@@ -152,7 +152,7 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
 
     // The temporary test package grants this exact routed HTTPS fixture host. This
     // proves DOM behavior only; it does not substitute for a toolbar activeTab grant.
-    const externalHtml = '<!doctype html><form id="external" method="post" action="https://example.test/submit"><label>Name<input name="name"></label><label>Email<input type="email" name="email"></label><label>Plan<select name="plan"><option value="basic">Basic</option><option value="pro">Pro</option></select></label><label>Subscribe<input type="checkbox" name="subscribe"></label><input type="file" name="upload"><input type="hidden" name="hidden" value="keep"><input name="card_number" value="not-a-card"><button>Submit</button></form>';
+    const externalHtml = '<!doctype html><form id="external" method="post" action="https://example.test/submit"><label>Name<input name="name"></label><label>Email<input type="email" name="email"></label><label>Plan<select name="plan"><option value="basic">Basic</option><option value="pro">Pro</option></select></label><label>Vegetarian meal<input type="checkbox" name="vegetarian"></label><label>I agree to the terms<input type="checkbox" name="terms"></label><input type="file" name="upload"><input type="hidden" name="hidden" value="keep"><input name="card_number" value="not-a-card"><button>Submit</button></form>';
     const externalPage = await context.newPage();
     await externalPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));
     await externalPage.goto("https://example.test/form");
@@ -161,13 +161,16 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     const externalInspection = await inspectFromPopup(popup);
     const externalDescriptors = await externalPage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
     const externalByName = Object.fromEntries(externalDescriptors.map(field => [field.name, field.id]));
-    await approve(externalInspection, "browser.form.fill", [[externalByName.name, "External proof"], [externalByName.email, "external@example.test"], [externalByName.plan, "pro"], [externalByName.subscribe, "true"]]);
+    // A terms box can be inspected but never approved for fill, even with an explicit owner value.
+    const termsRefused = await apiResponse("/api/browser/approve", { inspectionId: externalInspection, operation: "browser.form.fill", fields: [{ id: externalByName.terms, value: "true", evidence: { kind: "owner" } }] });
+    assert.equal(termsRefused.status, 403, await termsRefused.clone().text());
+    await approve(externalInspection, "browser.form.fill", [[externalByName.name, "External proof"], [externalByName.email, "external@example.test"], [externalByName.plan, "pro"], [externalByName.vegetarian, "true"]]);
     await activate(popup, externalTabId);
     await runPopupAction(popup, "#refresh");
     await popup.locator("#grant").selectOption({ index: 1 });
     assert.match(await runPopupAction(popup, "#apply"), /filled/i);
     assert.equal(externalPage.url(), "https://example.test/form");
-    assert.deepEqual(await externalPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.email.value, form.elements.plan.value, form.elements.subscribe.checked, form.elements.upload.files.length, form.elements.hidden.value, form.elements.card_number.value]), ["External proof", "external@example.test", "pro", true, 0, "keep", "not-a-card"]);
+    assert.deepEqual(await externalPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.email.value, form.elements.plan.value, form.elements.vegetarian.checked, form.elements.upload.files.length, form.elements.hidden.value, form.elements.card_number.value]), ["External proof", "external@example.test", "pro", true, 0, "keep", "not-a-card"]);
 
     // External handoff. The filled tab is a locked preview: the owner's own click on the page's button sends
     // nothing. The owner finishes in a fresh tab opened from the popup, where the companion fills nothing and

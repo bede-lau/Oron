@@ -1,7 +1,7 @@
 import {assertOperation} from './integration-operations';
 import {sourceContextGuard} from './source-context-guard';
 import {forgottenContextGuard} from './private-context-guard';
-import {canonicalJson,sha256,normalizeSnapshot,normalizeFieldMap,fieldHash,type FormSnapshot} from '../../browser-companion/protocol.mjs';
+import {canonicalJson,sha256,normalizeSnapshot,normalizeFieldMap,fieldHash,CONSENT_CONTROL,type FormSnapshot} from '../../browser-companion/protocol.mjs';
 
 export class BrowserFormError extends Error {readonly status:number;readonly code?:string;constructor(status:number,message:string,code?:string){super(message);this.status=status;this.code=code;this.name='BrowserFormError';}}
 type Row={id:string;data:string;created_at:number;updated_at:number};
@@ -150,7 +150,7 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   const d=await device(owner,inspection!.deviceId);if(d.generation!==inspection!.generation||inspection!.privacyRevision!==await privacy(owner))fail(409,'The browser or private context changed. Inspect again.');
   if(input.operation==='browser.form.submit_owned'&&!owned(inspection!.snapshot))fail(403,'Automatic submission is limited to the owned fixture.');
   let values:{id:string;value:string}[];try{values=normalizeFieldMap(input.fields);}catch(e){return fail(400,e instanceof Error?e.message:'Invalid fields.');}
-  const fields=values.map(value=>{const control=inspection!.snapshot.fields.find(f=>f.id===value.id),original=input.fields.find(f=>f.id===value.id);if(!control||!original)fail(400,'The field map differs from the inspected form.');if(control.type==='select'&&!control.options.some(o=>o.value===value.value))fail(400,'Choose an inspected select option.');if(control.type==='checkbox'&&!['true','false'].includes(value.value))fail(400,'Checkbox values must be true or false.');return {...value,evidence:original.evidence};});
+  const fields=values.map(value=>{const control=inspection!.snapshot.fields.find(f=>f.id===value.id),original=input.fields.find(f=>f.id===value.id);if(!control||!original)fail(400,'The field map differs from the inspected form.');if(control.type==='select'&&!control.options.some(o=>o.value===value.value))fail(400,'Choose an inspected select option.');if(control.type==='checkbox'&&CONSENT_CONTROL.test(`${control.name} ${control.label}`))fail(403,'Oron never ticks terms, consent or marketing boxes. Tick it on the page yourself.');if(control.type==='checkbox'&&!['true','false'].includes(value.value))fail(400,'Checkbox values must be true or false.');return {...value,evidence:original.evidence};});
   await evidence(owner,fields);
   const proposal=input.proposalId?await load<{inspectionId:string;compositionParentId:string;childId:string}>(owner,'browser-proposal',input.proposalId):null;
   if(input.proposalId&&(!proposal||proposal.inspectionId!==inspection.id))fail(409,'This review belongs to another form inspection.');
