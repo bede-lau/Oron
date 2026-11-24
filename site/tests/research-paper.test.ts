@@ -200,6 +200,67 @@ test('previews a pasted bookmark list as canonical deduplicated entries without 
   assert.equal(other.entries[0].existingId, null);
 });
 
+test('keeps Markdown labels with angle-bracketed destinations, nested or escaped brackets, and falls back to bare links', async t => {
+  const { database } = fixture(t);
+  const titles = async (text: string) => (await previewResearchPapers(database, 'owner', { text })).entries.map(entry => [entry.id, entry.url, entry.title]);
+  assert.deepEqual(await titles([
+    '- [Angle Destination](<https://arxiv.org/abs/2401.00001>)',
+    '- [Survey [v2] of [nested [deep]] labels](https://arxiv.org/abs/2401.00002v2)',
+    '- [Nested [and] angled](<https://arxiv.org/pdf/2401.00003.pdf>) trailing text',
+    '- [Escaped \\[bracket\\] label](https://arxiv.org/abs/2401.00004)',
+    '- [First](https://arxiv.org/abs/2401.00005) then [Second [two]](<https://arxiv.org/abs/2401.00006>)',
+    'bare https://arxiv.org/abs/2401.00007, and <https://arxiv.org/abs/2401.00008>',
+    'not a label] (https://arxiv.org/abs/2401.00009)',
+    'unbalanced ] label](https://arxiv.org/abs/2401.00010)',
+    '[<https://arxiv.org/abs/2401.00011>](<https://arxiv.org/abs/2401.00011>)',
+    '[![cover [img]](https://arxiv.org/abs/2401.00013) Image Label](https://arxiv.org/abs/2401.00012)',
+  ].join('\n')), [
+    ['2401.00001', 'https://arxiv.org/abs/2401.00001', 'Angle Destination'],
+    ['2401.00002', 'https://arxiv.org/abs/2401.00002v2', 'Survey [v2] of [nested [deep]] labels'],
+    ['2401.00003', 'https://arxiv.org/abs/2401.00003', 'Nested [and] angled'],
+    ['2401.00004', 'https://arxiv.org/abs/2401.00004', 'Escaped [bracket] label'],
+    ['2401.00005', 'https://arxiv.org/abs/2401.00005', 'First'],
+    ['2401.00006', 'https://arxiv.org/abs/2401.00006', 'Second [two]'],
+    ['2401.00007', 'https://arxiv.org/abs/2401.00007', ''],
+    ['2401.00008', 'https://arxiv.org/abs/2401.00008', ''],
+    ['2401.00009', 'https://arxiv.org/abs/2401.00009', ''],
+    ['2401.00010', 'https://arxiv.org/abs/2401.00010', ''],
+    ['2401.00011', 'https://arxiv.org/abs/2401.00011', ''],
+    ['2401.00012', 'https://arxiv.org/abs/2401.00012', '![cover [img]](https://arxiv.org/abs/2401.00013) Image Label'],
+  ]);
+});
+
+test('a repeated paper keeps its first link and adopts the first nonempty label', async t => {
+  const { database } = fixture(t);
+  const preview = await previewResearchPapers(database, 'owner', { text: [
+    'https://arxiv.org/abs/2401.00001v1',
+    '[   ](https://arxiv.org/abs/2401.00001v2)',
+    '[First Real Label](<https://arxiv.org/pdf/2401.00001v3.pdf>)',
+    '[Later Label](https://arxiv.org/abs/2401.00001v4)',
+    '[Original Label](https://arxiv.org/abs/2401.00002)',
+    '[Replacement Label](https://arxiv.org/abs/2401.00002v5)',
+    'https://arxiv.org/abs/2401.00003v2',
+    'https://arxiv.org/abs/2401.00003',
+  ].join('\n') });
+  assert.deepEqual(preview.entries, [
+    { id: '2401.00001', url: 'https://arxiv.org/abs/2401.00001v1', title: 'First Real Label', duplicates: 3, existingId: null },
+    { id: '2401.00002', url: 'https://arxiv.org/abs/2401.00002', title: 'Original Label', duplicates: 1, existingId: null },
+    { id: '2401.00003', url: 'https://arxiv.org/abs/2401.00003v2', title: '', duplicates: 1, existingId: null },
+  ]);
+});
+
+test('rejects text over the character limit whole, so a cut five-digit id is never read as another paper', async t => {
+  fixture(t);
+  const tail = 'https://arxiv.org/abs/2401.12345';
+  const exact = `${'#'.repeat(20000 - tail.length - 1)}\n${tail}`;
+  assert.equal(exact.length, 20000);
+  const atLimit = await http('POST', '/papers/preview', { text: exact });
+  assert.equal(atLimit.status, 200);
+  assert.deepEqual((await atLimit.json() as { entries: { id: string }[] }).entries.map(entry => entry.id), ['2401.12345']);
+  assert.equal((await http('POST', '/papers/preview', { text: `#${exact}` })).status, 400);
+  assert.equal(researchPaperReference(`#${exact}`.slice(0, 20000).split('\n')[1]).id, '2401.1234', 'the truncated text would have named a different valid paper');
+});
+
 test('bounds a pasted list and reports what was left out', async t => {
   fixture(t);
   const link = (n: number) => `https://arxiv.org/abs/2401.${String(n).padStart(5, '0')}`;

@@ -81,6 +81,24 @@ export const paperBatchLimits = { characters: 20000, links: 100, papers: 25 } as
 export type PaperBatchEntry = { id: string; url: string; title: string; duplicates: number; existingId: string | null };
 export type PaperBatchPreview = { entries: PaperBatchEntry[]; invalid: { text: string; reason: string }[]; overLimit: number; ignoredLines: number };
 
+/** Label of a Markdown link `[label](url)` or `[label](<url>)` whose destination starts at `start`; brackets in the label may nest or be escaped. */
+function markdownLabel(line: string, start: number): { label: string; labelStart: number; labelEnd: number } {
+  const none = { label: '', labelStart: -1, labelEnd: -1 };
+  const close = start - (line[start - 1] === '<' ? 3 : 2);
+  if (close < 1 || line.slice(close, close + 2) !== '](') return none;
+  const escaped = (index: number) => { let slashes = 0; while (line[index - 1 - slashes] === '\\') slashes += 1; return slashes % 2 === 1; };
+  if (escaped(close)) return none;
+  let depth = 1;
+  for (let index = close - 1; index >= Math.max(0, close - 400); index -= 1) {
+    if (line[index] !== '[' && line[index] !== ']' || escaped(index)) continue;
+    depth += line[index] === ']' ? 1 : -1;
+    if (depth) continue;
+    const label = line.slice(index + 1, close).replace(/\\([[\]\\])/g, '$1').replace(/\s+/g, ' ').trim();
+    return { label, labelStart: index, labelEnd: close };
+  }
+  return none;
+}
+
 /** Reads pasted bookmark or note text into canonical, deduplicated paper entries. Makes no external request and writes nothing. */
 export async function previewResearchPapers(database: D1Database, owner: string, input: unknown): Promise<PaperBatchPreview> {
   const text = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>).text : undefined;
@@ -91,22 +109,24 @@ export async function previewResearchPapers(database: D1Database, owner: string,
   const invalid: PaperBatchPreview['invalid'] = [];
   let overLimit = 0, ignoredLines = 0, links = 0;
   for (const line of text.split(/\r?\n/)) {
-    const found = [...line.matchAll(/(?:\[([^\]\n]{1,300})\]\()?\b(https?:\/\/[^\s<>()[\]"'`]+)/gi)];
+    const found = [...line.matchAll(/\bhttps?:\/\/[^\s<>()[\]"'`]+/gi)].map(match => ({ link: match[0], start: match.index, ...markdownLabel(line, match.index) }));
     if (!found.length) { if (line.trim()) ignoredLines += 1; continue; }
     for (const match of found) {
+      // A link written inside another link's label is that label's text, not a separate entry.
+      if (found.some(other => other.labelStart >= 0 && match.start > other.labelStart && match.start < other.labelEnd)) continue;
       if (++links > paperBatchLimits.links) { overLimit += 1; continue; }
-      const link = match[2].replace(/[.,;:!?*_]+$/, '');
+      const link = match.link.replace(/[.,;:!?*_]+$/, '');
       let paper: { id: string; url: string };
       try { paper = researchPaperReference(link); }
       catch {
         invalid.push({ text: link.slice(0, 200), reason: /^https:\/\/(?:www\.)?arxiv\.org[/?#]/i.test(link) ? 'Not an arXiv abstract, PDF or HTML paper link.' : /^http:\/\/(?:www\.)?arxiv\.org\//i.test(link) ? 'Use the HTTPS arXiv link.' : 'Not an arXiv link.' });
         continue;
       }
+      const title = /^(?:<?https?:\/\/|$)/i.test(match.label) ? '' : match.label.slice(0, titleLimit);
       const seen = entries.get(paper.id);
-      if (seen) { seen.duplicates += 1; continue; }
+      if (seen) { seen.duplicates += 1; seen.title ||= title; continue; }
       if (entries.size === paperBatchLimits.papers) { overLimit += 1; continue; }
-      const label = (match[1] ?? '').replace(/\s+/g, ' ').trim();
-      entries.set(paper.id, { ...paper, title: /^https?:\/\//i.test(label) ? '' : label.slice(0, titleLimit), duplicates: 0, existingId: null });
+      entries.set(paper.id, { ...paper, title, duplicates: 0, existingId: null });
     }
   }
   const list = [...entries.values()];

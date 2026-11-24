@@ -20,7 +20,7 @@ type Preview = {
 type Status = "ready" | "saving" | "saved" | "existing" | "failed";
 type Row = {
   id: string; url: string; title: string; notes: string; duplicates: number;
-  selected: boolean; status: Status; noteId: string; message: string; authors: string;
+  selected: boolean; status: Status; noteId: string; message: string; authors: string; titleEdited: boolean;
 };
 const statusLabel: Record<Status, string> = {
   ready: "Not saved", saving: "Saving…", saved: "Saved", existing: "Already in your wiki", failed: "Not saved, try again",
@@ -77,10 +77,12 @@ export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOp
       setIssues({ invalid: result.invalid, overLimit: result.overLimit, ignoredLines: result.ignoredLines });
       setRows(current => {
         const known = new Set(current.map(row => row.id));
-        return [...current, ...result.entries.filter(entry => !known.has(entry.id)).map(entry => ({
+        const labels = new Map(result.entries.map(entry => [entry.id, entry.title]));
+        // A paper already in the list keeps its link and anything the reviewer typed; it only gains a label it never had.
+        return [...current.map(row => pending(row) && !row.title && !row.titleEdited && labels.get(row.id) ? { ...row, title: labels.get(row.id)! } : row), ...result.entries.filter(entry => !known.has(entry.id)).map(entry => ({
           id: entry.id, url: entry.url, title: entry.title, notes: "", duplicates: entry.duplicates,
           selected: !entry.existingId, status: entry.existingId ? "existing" as const : "ready" as const,
-          noteId: entry.existingId ?? "", message: "", authors: "",
+          noteId: entry.existingId ?? "", message: "", authors: "", titleEdited: false,
         }))];
       });
       if (result.entries.length) focusAfter.current = queueRef;
@@ -193,7 +195,7 @@ export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOp
           {editable && <>
             <Field>
               <FieldLabel htmlFor={`paper-batch-title-${row.id}`}>Paper title (optional)</FieldLabel>
-              <Input nativeInput id={`paper-batch-title-${row.id}`} maxLength={160} disabled={busy} value={row.title} onChange={event => patch(row.id, { title: event.target.value })} />
+              <Input nativeInput id={`paper-batch-title-${row.id}`} maxLength={160} disabled={busy} value={row.title} onChange={event => patch(row.id, { title: event.target.value, titleEdited: true })} />
             </Field>
             <Field>
               <FieldLabel htmlFor={`paper-batch-notes-${row.id}`}>Reading notes (optional)</FieldLabel>
