@@ -39,7 +39,9 @@ export function normalizeSnapshot(raw) {
     const options=field.type==='select'?(Array.isArray(rawField.options)?rawField.options.map(option=>({value:str(option.value,300),label:str(option.label||'',300)})):[]):[];
     if(options.length>200)throw Error('This select has too many options.');
     // `required` and `blockers` appear only when set, so a snapshot without them hashes as it always has.
-    return {...field,options,...(rawField.required===true?{required:true}:{})};
+    // `manual` marks a choice the owner makes on the page (a script-built menu). It is hashed, shown in the review and never filled.
+    if(rawField.manual===true&&(field.type!=='select'||!options.length))throw Error('Invalid form descriptor.');
+    return {...field,options,...(rawField.required===true?{required:true}:{}),...(rawField.manual===true?{manual:true}:{})};
   });
   if(raw.blockers!==undefined&&(!Array.isArray(raw.blockers)||raw.blockers.length>12))throw Error('Invalid form descriptor.');
   const blockers=(raw.blockers||[]).map(blocker=>{

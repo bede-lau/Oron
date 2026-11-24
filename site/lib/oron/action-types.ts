@@ -2,7 +2,7 @@ export type EmailAction={kind:'email';to:string;subject:string;body:string};
 /** A booking drafted from a checked free interval: its current interval is re-read right before the write. */
 export type AvailabilityCheck={calendars:string[];start:number;end:number;checkedAt:number};
 /** `colorId` is the Google Calendar event colour identifier ("1"–"11"; "9" is blue). */
-export type CalendarAction={kind:'calendar';calendarId:string;title:string;start:string;end:string;timeZone:string;description:string;location:string;allDay?:boolean;colorId?:string;/** Ask Google Calendar to attach a new Google Meet conference. */meet?:boolean};
+export type CalendarAction={kind:'calendar';calendarId:string;title:string;start:string;end:string;timeZone:string;description:string;location:string;allDay?:boolean;colorId?:string;/** Ask Google Calendar to attach a new Google Meet conference. */meet?:boolean;/** The location is a venue whose name is also a no-location word (for example a bar called Blank). */literalLocation?:boolean};
 /** A public venue candidate must be confirmed before it is applied to an event. */
 export type CalendarLocationCandidate={name:string;address:string;url:string};
 /** A researched venue awaiting confirmation for one existing, unapproved calendar update draft. */
@@ -10,7 +10,7 @@ export type PendingCalendarUpdateLocation={actionId:string;revision:number;candi
 /** Validated event details retained while the user supplies a missing end time. */
 export type PendingCalendarAction=Pick<CalendarAction,'calendarId'|'title'|'start'|'timeZone'|'description'|'location'>&{locationCandidate?:CalendarLocationCandidate;pendingEndTime?:string;pendingConfirmation?:'location'|'end_time';pendingLocationArea?:boolean;pendingLocationBranch?:boolean;locationSearchArea?:string;restaurantSearchTerm?:string};
 /** A reviewed, conditional edit of one already-read timed Calendar event. */
-export type CalendarUpdateAction={kind:'calendar-update';calendarId:string;eventId:string;title:string;timeZone:string;start:string;end:string;location:string;previous:{start:string;end:string;location:string;etag:string;updated:string}};
+export type CalendarUpdateAction={kind:'calendar-update';calendarId:string;eventId:string;title:string;timeZone:string;start:string;end:string;location:string;literalLocation?:boolean;previous:{start:string;end:string;location:string;etag:string;updated:string}};
 export type TaskAction={kind:'task';taskListId:string;title:string;notes:string;due:string|null};
 export type NotionAction={kind:'notion';pageId:string;text:string};
 export type ActionPayload=EmailAction|CalendarAction|CalendarUpdateAction|TaskAction|NotionAction;

@@ -2,7 +2,7 @@ export const PROTOCOL_VERSION: 1;
 export const MAX_FIELDS: number;
 export const SENSITIVE_CONTROL: RegExp;
 export const CONSENT_CONTROL: RegExp;
-export type FormField = {id:string;name:string;label:string;type:string;autocomplete:string;disabled:boolean;readOnly:boolean;visible:boolean;options:{value:string;label:string}[];required?:true};
+export type FormField = {id:string;name:string;label:string;type:string;autocomplete:string;disabled:boolean;readOnly:boolean;visible:boolean;options:{value:string;label:string}[];required?:true;manual?:true};
 export type FormSnapshot = {url:string;tabId:number;navigationId:string;form:{id:string;action:string;method:string};fields:FormField[];blockers?:FormBlocker[]};
 export const FORM_BLOCKERS: readonly string[];
 export type FormBlocker = {kind:'login'|'captcha'|'payment'|'otp'|'required_unsupported';label:string};

@@ -1,3 +1,4 @@
+import { draftLocation } from './calendar-location';
 import { redactContextRecord } from './credential-guard';
 /**
  * Bounded, durable step runner. The validated plan drives module execution;
@@ -245,7 +246,7 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
         : module === 'action.task' ? { kind: 'task', taskListId: '@default', title: input.text('title'), notes: input.text('notes') ?? '', due: input.text('due') ?? null }
         : module === 'action.notion' ? { kind: 'notion', pageId: input.text('pageId'), text: input.text('text') } : null;
       if (!raw) throw new Error('unknown');
-      payload = normalizeAction(raw);
+      payload = normalizeAction(draftLocation(raw));
     } catch { return { status: 'needs_input', detail: 'Some exact action details are missing or invalid, so nothing was drafted.' }; }
     // Bounded by the tick deadline. A draft that completes late (or never reports back) is
     // reconciled next tick through its stable idempotency key, never by a blind new draft;

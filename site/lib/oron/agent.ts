@@ -869,9 +869,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   // case-only difference keeps the router's spelling), and a required field the
   // text leaves unclear is dropped from both so the known value is preserved.
   const text=extractEventText(message,eventChain.state,Date.now());
-  const routedUpdate:PendingEventUpdate=dispatch?eventFieldsFromArgs(dispatch.arguments):{};
+  const routedUpdate:PendingEventUpdate=dispatch?eventFieldsFromArgs(dispatch.arguments,message):{};
   const textUpdate:PendingEventUpdate={...text.update};
   if(routedUpdate.venueSearchQuery||eventChain.state.venueSearchQuery){delete textUpdate.location;delete routedUpdate.location;}
+  // The owner's own "no location" outranks a venue the router inferred in the same turn.
+  if(textUpdate.noLocation){delete routedUpdate.location;delete routedUpdate.venueSearchQuery;delete routedUpdate.literalLocation;}
   for(const key of ['title','location','description'] as const){const a=textUpdate[key],b=routedUpdate[key];if(a&&b&&a.trim().toLowerCase()===b.trim().toLowerCase())delete textUpdate[key];}
   for(const item of text.ambiguous){
    if(item.field==='date'){delete routedUpdate.date;delete textUpdate.date;}
@@ -1025,7 +1027,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(query)bookingPlan={...bookingPlan,pending:{...bookingPlan.pending,location:null,venueSearchQuery:query}};
  }
  if(!bookingPlan&&freshCalendarTask&&dispatch?.tool==='prepare_calendar_booking'){
-  const initial=emptyEventState(bookingZone),routed=eventFieldsFromArgs(dispatch.arguments),human=extractEventText(message,initial,Date.now());
+  const initial=emptyEventState(bookingZone),routed=eventFieldsFromArgs(dispatch.arguments,message),human=extractEventText(message,initial,Date.now());
   if(routed.venueSearchQuery)delete human.update.location;
   const state=mergeEventState(mergeEventState(initial,routed),human.update);
   const missing=missingEventFields(state,Date.now());

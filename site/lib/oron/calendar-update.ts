@@ -4,6 +4,7 @@ import {localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {parseCalendarDay} from './calendar-agenda-intent';
 import {hasOwnerEditAuthority} from './owner-authority';
 import type {CalendarUpdateAction} from './action-types';
+import {NO_LOCATION_PHRASE,ownerLocation} from './calendar-location';
 import type {GoogleConnectionGuard} from './conversations';
 
 type Json=Record<string,unknown>;
@@ -28,8 +29,11 @@ function clock(message:string):string|null{
  const match=message.match(/\b(?:time\s+)?(?:to|at)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
  if(!match)return null;let hour=Number(match[1]);const minute=Number(match[2]||'0');if(hour<1||hour>12||minute>59)return null;hour=(hour%12)+(match[3].toLowerCase()==='pm'?12:0);return `${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
 }
-function requestedLocation(message:string):string|null{
- const match=message.match(/\b(?:location|venue|place)\s+(?:to|as)\s+([^,.!?;]{1,180})/i);return match?.[1]?.trim()||null;
+/** A new venue, or '' when the owner asks for the location to be removed. */
+function requestedLocation(message:string):{location:string;literal:boolean}|null{
+ const match=message.match(/\b(?:location|venue|place)\s+(?:to|as)\s+([^,.!?;]{1,180})/i);
+ if(match){const named=ownerLocation(match[1],message);return named.none?{location:'',literal:false}:named.location?{location:named.location,literal:named.literal}:null;}
+ return NO_LOCATION_PHRASE.test(message)?{location:'',literal:false}:null;
 }
 export function isCalendarUpdateRequest(message:string):boolean{
  // A named target avoids taking a bare clarification away from a pending create flow;
@@ -93,9 +97,9 @@ export async function prepareCalendarUpdate(owner:string,message:string,options:
  let nextStart=previous.start,nextEnd=previous.end;
  // The owner's replacement clock is interpreted on the event's local day in the request/user zone.
  if(newClock){const date=localDateTime(Date.parse(previous.start),zone).date,next=zonedTimeToUtc(date,newClock,zone),duration=Date.parse(previous.end)-Date.parse(previous.start);nextStart=new Date(next).toISOString();nextEnd=new Date(next+duration).toISOString();}
- const nextLocation=location??previous.location;
+ const nextLocation=location?location.location:previous.location;
  if(nextStart===previous.start&&nextEnd===previous.end&&nextLocation===previous.location)return {payload:null,clarification:'That event already has those details'};
  if(current&&identity(current)!==identity(await settings(owner)))throw new Error('The Google connection changed while checking the event');
  if(current){const field=typeof current.googleRefreshToken==='string'&&current.googleRefreshToken?'googleRefreshToken':'googleAccessToken',value=current[field];if(typeof value!=='string'||!value)throw new Error('The Google connection is unavailable');options.onConnectionGuard?.({field,value} as GoogleConnectionGuard);}
- return {payload:{kind:'calendar-update',calendarId:'primary',eventId:id,title,timeZone,start:nextStart,end:nextEnd,location:nextLocation,previous},clarification:null};
+ return {payload:{kind:'calendar-update',calendarId:'primary',eventId:id,title,timeZone,start:nextStart,end:nextEnd,location:nextLocation,...(location?.literal?{literalLocation:true}:{}),previous},clarification:null};
 }
