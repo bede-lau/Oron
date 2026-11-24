@@ -18,13 +18,13 @@ export type DiningIntent='reservation'|'calendar_only'|'none';
 export type DiningRequest={intent:DiningIntent;venue:string;area:string;partySize:number|null;date:string;time:string;timeZone:string;notes:string};
 export type DiningField='venue'|'partySize'|'date'|'time'|'timeZone';
 
-const RESERVE=/\b(?:book|reserve|get|grab|find|make|secure)\b[^.?!]{0,60}\b(?:table|reservation|booking|seats?)\b|\b(?:table|reservation)\s+(?:for|at)\b|\b(?:订位|訂位|订座|預約|预约|réserv\w+|reserva\w*|reservier\w+|prenota\w*)\b|(?:订位|訂位|订座|预约|予約)/i;
+const RESERVE=/\b(?:book|reserve|get|grab|find|make|secure)\b[^.?!]{0,60}\b(?:table|reservation|booking|seats?)\b|\b(?:book|reserve)\b[^.?!]{0,40}\b(?:dinner|lunch|brunch|breakfast|supper|restaurant)\b|\b(?:table|reservation)\s+(?:for|at)\b|\b(?:订位|訂位|订座|預約|预约|réserv\w+|reserva\w*|reservier\w+|prenota\w*)\b|(?:订位|訂位|订座|预约|予約)/i;
 const CALENDAR_ONLY=/\b(?:add|put|create|schedule|block|note|log|pencil)\b[^.?!]{0,80}\b(?:calendar|event|diary|schedule)\b|\b(?:already|i(?:'ve| have)|we(?:'ve| have))\s+(?:booked|reserved|got a (?:table|reservation))\b|\bno need to (?:book|reserve)\b|\b(?:don'?t|do not)\s+(?:book|reserve)\b/i;
 const MEAL=/\b(?:dinner|lunch|brunch|breakfast|supper|restaurant|bistro|cafe|café|table|reservation|omakase|izakaya|tapas)\b|(?:订位|訂位|订座|预约|予約|晚餐|午餐)/i;
 /** Deterministic first cut. "Add dinner to my calendar" and "I already booked" never start a reservation. */
 export function diningIntentOf(text:string):DiningIntent{
  const value=text.trim();
- if(!MEAL.test(value))return 'none';
+ if(!MEAL.test(value)||/\btable\s+(?:tennis|football|games?)\b|\bpool table\b/i.test(value))return 'none';
  if(CALENDAR_ONLY.test(value))return 'calendar_only';
  return RESERVE.test(value)?'reservation':'none';
 }
