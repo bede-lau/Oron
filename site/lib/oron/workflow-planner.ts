@@ -1,3 +1,4 @@
+import { interpretationAbortState, interpretationStateForStatus, traceInterpretation } from './interpretation-model';
 import { redactModelContext } from './credential-guard';
 /**
  * Cheap workflow eligibility, code-owned family detection, a bounded injected
@@ -73,7 +74,9 @@ function compactContracts(capabilities: ReadonlySet<string>) {
 /** Default planner: OPENAI_MODEL_DEFAULT, strict schema, no tools, timeout and output budget. */
 export function openAiPlanner(config: { apiKey?: string; model?: string; maxCostUsd?: number; outputUsdPerMillion?: Record<string, number>; fetcher?: typeof fetch }): Planner | null {
   if (!config.apiKey) return null;
-  const model = config.model || 'gpt-6-sol';
+  // The caller supplies the interpretation model; there is no fallback model here.
+  const model = config.model;
+  if (!model) return null;
   if (config.maxCostUsd !== undefined) {
     if (!Number.isFinite(config.maxCostUsd) || config.maxCostUsd <= 0) return null;
     const rate = config.outputUsdPerMillion && Object.hasOwn(config.outputUsdPerMillion, model) ? config.outputUsdPerMillion[model] : undefined;
@@ -82,6 +85,7 @@ export function openAiPlanner(config: { apiKey?: string; model?: string; maxCost
   const fetcher = config.fetcher ?? fetch;
   return async input => {
     let response: Response;
+    const startedAt = Date.now();
     try {
       response = await fetcher('https://api.openai.com/v1/responses', {
         method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(WORKFLOW_LIMITS.plannerTimeoutMs),
@@ -92,7 +96,8 @@ export function openAiPlanner(config: { apiKey?: string; model?: string; maxCost
           text: { format: { type: 'json_schema', name: 'oron_workflow_plan', strict: true, schema: plannerSchema } },
         }),
       });
-    } catch { return { status: 'timeout' }; }
+    } catch (error) { traceInterpretation('workflow_planner', model, interpretationAbortState(error), null, startedAt); return { status: 'timeout' }; }
+    traceInterpretation('workflow_planner', model, interpretationStateForStatus(response.status), response.status, startedAt);
     if (!response.ok) return response.status === 429 || response.status >= 500 ? { status: 'timeout' } : { status: 'invalid' };
     try {
       const data = await response.json() as { output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }> };

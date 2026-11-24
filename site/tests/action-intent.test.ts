@@ -197,7 +197,7 @@ test('composite restaurant search keeps the explicitly requested calendar date, 
 
 test('deterministic scheduling returns a calendar connection reason instead of starting a clarification chain',async()=>{
  const unavailable={available:false,reason:'Reconnect Google Calendar and try again.'};
- const result=await prepareActionProposal('Can you schedule event "Dinner" for 11pm today',{},[], 'unused-model', {capabilities:{email:unavailable,calendar:unavailable,task:unavailable,notion:unavailable}});
+ const result=await prepareActionProposal('Can you schedule event "Dinner" for 11pm today',{},[], {capabilities:{email:unavailable,calendar:unavailable,task:unavailable,notion:unavailable}});
  assert.equal(result.payload,null);assert.equal(result.pendingCalendarAction,undefined);
  assert.match(result.clarification||'',/Reconnect Google Calendar/);
 });

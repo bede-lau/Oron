@@ -68,7 +68,7 @@ test('benign booking controls keep dates, rooms, amounts and descriptions',async
 
 test('action classifier human history guards a label and value split across turns',async t=>{
  const bodies=capture(t,()=>Response.json({output:[{type:'function_call',name:'classify_action_turn',call_id:'classify',arguments:JSON.stringify({intent:'status',kind:null})}],usage:{input_tokens:5,output_tokens:2}}));
- const result=await classifyActionTurn('What about that?',[{role:'user',content:'What is my bank PIN?'},{role:'user',content:'It is 2026.'},{role:'user',content:'Draft a note about the 2031 fair.'}],'router-guard-model');
+ const result=await classifyActionTurn('What about that?',[{role:'user',content:'What is my bank PIN?'},{role:'user',content:'It is 2026.'},{role:'user',content:'Draft a note about the 2031 fair.'}]);
  assert.deepEqual(result,{intent:'status',kind:null},'the model classification was used, not the fallback');
  const input=JSON.stringify(JSON.parse(bodies[0]!).input);
  assert.ok(!input.includes('2026'));

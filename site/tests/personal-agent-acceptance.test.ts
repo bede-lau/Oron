@@ -1561,7 +1561,7 @@ test('PA-51 mixed restaurant and Calendar wording keeps the user’s explicit ev
   return Response.json({output:[{type:'function_call',name:'prepare_external_action',arguments:JSON.stringify(incomplete)}]});
  }) as typeof fetch;
  const available={available:true};const unavailable={available:false,reason:'Not requested'};
- const result=await prepareActionProposal(request,{},[],'fixture-fast-model',{capabilities:{email:unavailable,calendar:available,task:unavailable,notion:unavailable},explicitRequest:true});
+ const result=await prepareActionProposal(request,{},[],{capabilities:{email:unavailable,calendar:available,task:unavailable,notion:unavailable},explicitRequest:true});
  assert.equal(calls,1);
  assert.equal(result.clarification,null);
  assert.equal(result.payload?.kind,'calendar');

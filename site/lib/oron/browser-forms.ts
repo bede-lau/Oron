@@ -1,9 +1,9 @@
 import {assertOperation} from './integration-operations';
 import {sourceContextGuard} from './source-context-guard';
 import {forgottenContextGuard} from './private-context-guard';
-import {canonicalJson,sha256,normalizeSnapshot,normalizeFieldMap,fieldHash,type FormSnapshot} from '../../browser-companion/protocol.mjs';
+import {canonicalJson,sha256,normalizeSnapshot,normalizeFieldMap,fieldHash,CONSENT_CONTROL,type FormSnapshot} from '../../browser-companion/protocol.mjs';
 
-export class BrowserFormError extends Error {readonly status:number;constructor(status:number,message:string){super(message);this.status=status;this.name='BrowserFormError';}}
+export class BrowserFormError extends Error {readonly status:number;readonly code?:string;constructor(status:number,message:string,code?:string){super(message);this.status=status;this.code=code;this.name='BrowserFormError';}}
 type Row={id:string;data:string;created_at:number;updated_at:number};
 export type BrowserEvidence={kind:'owner'}|{kind:'source'|'document'|'source-document'|'memory'|'wiki-page'|'composition-child';id:string;revision:number;quote:string;sourceId?:string;sourceRevision?:number;/** Required for composition proof: one verified document, never an aggregate child body. */documentId?:string};
 export type BrowserReviewedField={id:string;value:string;evidence:BrowserEvidence};
@@ -11,7 +11,7 @@ export type BrowserProposal={id:string;reviewId:string;inspectionId:string;compo
 export type BrowserBinding={url:string;tabId:number;navigationId:string;schemaHash:string};
 type Device={id:string;label:string;extensionId:string;tokenHash:string;generation:string;revoked:boolean};
 type Inspection={id:string;deviceId:string;generation:string;snapshot:FormSnapshot;schemaHash:string;privacyRevision:number;createdAt:number};
-export type BrowserGrant={id:string;deviceId:string;generation:string;inspectionId:string;proposalId?:string;compositionParentId?:string;compositionChildId?:string;operation:'browser.form.fill'|'browser.form.submit_owned';binding:BrowserBinding;schemaHash:string;fieldHash:string;fields:BrowserReviewedField[];privacyRevision:number;expiresAt:number;status:'approved'|'claimed'|'filled'|'submitted'|'failed'|'unknown';receiptNonceHash?:string;receiptId?:string;detail?:string;createdAt:number};
+export type BrowserGrant={/** Set when a Forms review authorized this grant. The grant is usable only while that review is approved at this revision and names this grant. */formReviewId?:string;formReviewRevision?:number;id:string;deviceId:string;generation:string;inspectionId:string;proposalId?:string;compositionParentId?:string;compositionChildId?:string;operation:'browser.form.fill'|'browser.form.submit_owned';binding:BrowserBinding;schemaHash:string;fieldHash:string;fields:BrowserReviewedField[];privacyRevision:number;expiresAt:number;status:'approved'|'claimed'|'filled'|'submitted'|'failed'|'unknown';receiptNonceHash?:string;receiptId?:string;detail?:string;createdAt:number};
 const validId=(id:unknown):id is string=>typeof id==='string'&&/^[a-zA-Z0-9_-]{8,120}$/.test(id);
 function fail(status:number,message:string):never{throw new BrowserFormError(status,message);}
 function equal(a:string,b:string){if(a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0;}
@@ -69,6 +69,35 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'browser.observation.recorded',key:id});}catch{/* telemetry never blocks */}
   return observation;
  }
+ /**
+  * Read-only table times from a venue page in the paired browser. Stores only the bounded reading: the page address
+  * without query or fragment, the branch, day and party size the page had selected, and the times it listed.
+  */
+ async function readAvailability(owner:string,deviceId:string,raw:unknown){
+  const d=await device(owner,deviceId);
+  const {normalizeAvailabilityPage}=await import('./dining'),page=normalizeAvailabilityPage(raw);
+  if(!page)fail(400,'Table times can only be read from a secure venue page.');
+  const id=crypto.randomUUID(),reading={id,deviceId,generation:d.generation,...page!,readOnly:true as const,readAt:now()};
+  await insert(owner,'dining-availability',id,reading);
+  await database.prepare("DELETE FROM records WHERE owner=? AND kind='dining-availability' AND id NOT IN (SELECT id FROM records WHERE owner=? AND kind='dining-availability' ORDER BY created_at DESC,rowid DESC LIMIT 20)").bind(owner,owner).run();
+  return reading;
+ }
+ /** Newest readings from browsers that are still paired at the generation that took them. */
+ async function availabilityReadings(owner:string,origin?:string){
+  const rows=(await database.prepare("SELECT data FROM records WHERE owner=? AND kind='dining-availability' ORDER BY created_at DESC,rowid DESC LIMIT 20").bind(owner).all<{data:string}>()).results||[];
+  const out:(import('./dining').AvailabilityEvidence&{generation:string})[]=[];
+  for(const row of rows){
+   const reading=JSON.parse(row.data) as import('./dining').AvailabilityEvidence&{generation:string};
+   if(origin&&reading.origin!==origin)continue;
+   const d=await load<Device>(owner,'browser-device',reading.deviceId);
+   if(d&&!d.revoked&&d.generation===reading.generation)out.push(reading);
+  }
+  return out;
+ }
+ async function hasPairedDevice(owner:string){
+  const rows=(await database.prepare("SELECT data FROM records WHERE owner=? AND kind='browser-device' ORDER BY created_at DESC LIMIT 20").bind(owner).all<{data:string}>()).results||[];
+  return rows.some(row=>{return !(JSON.parse(row.data) as Device).revoked;});
+ }
  async function observations(owner:string,limit=20){
   const rows=(await database.prepare("SELECT data FROM records WHERE owner=? AND kind='browser-observation' ORDER BY created_at DESC,rowid DESC LIMIT ?").bind(owner,Math.min(limit,50)).all<{data:string}>()).results||[];
   return rows.map(row=>JSON.parse(row.data) as {id:string;deviceId:string;url:string;origin:string;title:string;headings:string[];fieldCount:number;formCount:number;readOnly:true;observedAt:number});
@@ -105,20 +134,40 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
  const refs=(g:BrowserGrant)=>g.fields.flatMap(f=>f.evidence.kind==='owner'?[]:[{kind:f.evidence.kind,id:f.evidence.id},...(f.evidence.sourceId?[{kind:'source',id:f.evidence.sourceId}]:[])]);
  function guards(owner:string,g:BrowserGrant){const source=sourceContextGuard(owner,refs(g).filter(ref=>ref.kind!=='composition-child'),now()),forgotten=forgottenContextGuard(owner,refs(g));return {sql:`AND COALESCE((SELECT json_extract(pr.data,'$.revision') FROM records pr WHERE pr.owner=? AND pr.kind='privacy-revision' LIMIT 1),0)=? AND (?='' OR EXISTS (SELECT 1 FROM records cp WHERE cp.owner=? AND cp.kind='composition-parent' AND cp.id=? AND NOT json_extract(cp.data,'$.cancelled') AND json_extract(cp.data,'$.status') NOT IN ('cancelled','stale','failed') AND json_extract(cp.data,'$.privacyRevision')=?)) AND NOT EXISTS (SELECT 1 FROM json_each(?) f LEFT JOIN records e ON e.owner=? AND e.kind=json_extract(f.value,'$.evidence.kind') AND e.id=json_extract(f.value,'$.evidence.id') LEFT JOIN records p ON p.owner=e.owner AND p.kind='source' AND p.id=json_extract(f.value,'$.evidence.sourceId') WHERE json_extract(f.value,'$.evidence.kind')<>'owner' AND (e.id IS NULL OR COALESCE(json_extract(e.data,'$.revision'),json_extract(e.data,'$.parentRevision'),json_extract(e.data,'$.version'),json_extract(e.data,'$.syncedAt'),e.updated_at)<>json_extract(f.value,'$.evidence.revision') OR (json_extract(f.value,'$.evidence.sourceId') IS NOT NULL AND (p.id IS NULL OR COALESCE(json_extract(p.data,'$.revision'),json_extract(p.data,'$.syncedAt'),p.updated_at)<>json_extract(f.value,'$.evidence.sourceRevision'))))) ${source.sql} ${forgotten.sql}`,bindings:[owner,g.privacyRevision,g.compositionParentId||'',owner,g.compositionParentId||'',g.privacyRevision,JSON.stringify(g.fields),owner,...source.bindings,...forgotten.bindings]};}
  function owned(snapshot:FormSnapshot){const u=new URL(snapshot.url);return u.origin===site&&u.pathname==='/browser-fixture'&&!u.search&&snapshot.form.action===new URL('/api/browser/fixture-submit',site).href&&snapshot.form.method==='post';}
- async function approve(owner:string,input:{inspectionId:string;operation:BrowserGrant['operation'];fields:BrowserReviewedField[];proposalId?:string}){
+ /**
+  * A grant made from a Forms review is fenced by that review in the same SQL statement that claims or submits it:
+  * an edit, a decline, a newer revision or a lost approval race leaves it unusable.
+  */
+ function reviewGuard(owner:string,g:BrowserGrant){
+  if(!g.formReviewId)return {sql:'',bindings:[] as unknown[]};
+  return {sql:"AND EXISTS (SELECT 1 FROM records fr WHERE fr.owner=? AND fr.kind='browser-form-review' AND fr.id=? AND json_extract(fr.data,'$.status')='approved' AND json_extract(fr.data,'$.revision')=? AND json_extract(fr.data,'$.grantId')=?)",bindings:[owner,g.formReviewId,g.formReviewRevision??-1,g.id] as unknown[]};
+ }
+ async function approve(owner:string,input:{inspectionId:string;operation:BrowserGrant['operation'];fields:BrowserReviewedField[];proposalId?:string;
+  /** Forms review approval: `next(grantId)` is the approved review to store. The review compare-and-swap and the grant insert run in one transaction. */
+  review?:{id:string;revision:number;previousData:string;next:(grantId:string)=>unknown}}){
   if(!['browser.form.fill','browser.form.submit_owned'].includes(input.operation))fail(400,'Choose fill or owned-fixture submit.');
   const inspection=await load<Inspection>(owner,'browser-inspection',input.inspectionId);if(!inspection||inspection.createdAt+10*60_000<=now())fail(409,'Inspect this form again.');
   const d=await device(owner,inspection!.deviceId);if(d.generation!==inspection!.generation||inspection!.privacyRevision!==await privacy(owner))fail(409,'The browser or private context changed. Inspect again.');
+  // Fail closed: a page that showed a sign-in, captcha, payment, one-time code or a required control Oron cannot review gets no grant at all.
+  if(inspection!.snapshot.blockers?.length)fail(409,`This page can’t be filled by Oron (${[...new Set(inspection!.snapshot.blockers.map(blocker=>blocker.kind==='required_unsupported'?'a required field Oron can’t fill':blocker.kind==='otp'?'a one-time code':blocker.kind))].join(', ')}). Finish it on the page yourself.`);
   if(input.operation==='browser.form.submit_owned'&&!owned(inspection!.snapshot))fail(403,'Automatic submission is limited to the owned fixture.');
   let values:{id:string;value:string}[];try{values=normalizeFieldMap(input.fields);}catch(e){return fail(400,e instanceof Error?e.message:'Invalid fields.');}
-  const fields=values.map(value=>{const control=inspection!.snapshot.fields.find(f=>f.id===value.id),original=input.fields.find(f=>f.id===value.id);if(!control||!original)fail(400,'The field map differs from the inspected form.');if(control.type==='select'&&!control.options.some(o=>o.value===value.value))fail(400,'Choose an inspected select option.');if(control.type==='checkbox'&&!['true','false'].includes(value.value))fail(400,'Checkbox values must be true or false.');return {...value,evidence:original.evidence};});
+  const fields=values.map(value=>{const control=inspection!.snapshot.fields.find(f=>f.id===value.id),original=input.fields.find(f=>f.id===value.id);if(!control||!original)fail(400,'The field map differs from the inspected form.');if(control.type==='select'&&!control.options.some(o=>o.value===value.value))fail(400,'Choose an inspected select option.');if(control.type==='checkbox'&&CONSENT_CONTROL.test(`${control.name} ${control.label}`))fail(403,'Oron never ticks terms, consent or marketing boxes. Tick it on the page yourself.');if(control.type==='checkbox'&&!['true','false'].includes(value.value))fail(400,'Checkbox values must be true or false.');return {...value,evidence:original.evidence};});
   await evidence(owner,fields);
   const proposal=input.proposalId?await load<{inspectionId:string;compositionParentId:string;childId:string}>(owner,'browser-proposal',input.proposalId):null;
   if(input.proposalId&&(!proposal||proposal.inspectionId!==inspection.id))fail(409,'This review belongs to another form inspection.');
   if(proposal){const parent=await load<{cancelled:boolean;status:string;privacyRevision:number}>(owner,'composition-parent',proposal.compositionParentId);if(!parent||parent.cancelled||['cancelled','stale','failed'].includes(parent.status)||parent.privacyRevision!==inspection.privacyRevision)fail(409,'The parent task changed. Prepare a fresh review.');}
-  const g:BrowserGrant={id:crypto.randomUUID(),deviceId:d.id,generation:d.generation,inspectionId:inspection!.id,...(proposal?{proposalId:input.proposalId,compositionParentId:proposal.compositionParentId,compositionChildId:proposal.childId}:{}),operation:input.operation,binding:{url:inspection!.snapshot.url,tabId:inspection!.snapshot.tabId,navigationId:inspection!.snapshot.navigationId,schemaHash:inspection!.schemaHash},schemaHash:inspection!.schemaHash,fieldHash:await fieldHash(fields),fields,privacyRevision:inspection!.privacyRevision,expiresAt:now()+5*60_000,status:'approved',createdAt:now()};
+  const g:BrowserGrant={...(input.review?{formReviewId:input.review.id,formReviewRevision:input.review.revision}:{}),id:crypto.randomUUID(),deviceId:d.id,generation:d.generation,inspectionId:inspection!.id,...(proposal?{proposalId:input.proposalId,compositionParentId:proposal.compositionParentId,compositionChildId:proposal.childId}:{}),operation:input.operation,binding:{url:inspection!.snapshot.url,tabId:inspection!.snapshot.tabId,navigationId:inspection!.snapshot.navigationId,schemaHash:inspection!.schemaHash},schemaHash:inspection!.schemaHash,fieldHash:await fieldHash(fields),fields,privacyRevision:inspection!.privacyRevision,expiresAt:now()+5*60_000,status:'approved',createdAt:now()};
   assertOperation(g.operation,{kind:'write',approval:g.operation==='browser.form.fill'?'owner_review':'owner_review_owned_fixture',executor:'browser.companion'});
-  await insert(owner,'browser-grant',g.id,g);return g;
+  if(!input.review){await insert(owner,'browser-grant',g.id,g);return g;}
+  // Atomic: the review moves to approved only if nothing changed it, and the grant row is written only if that happened.
+  const at=now(),guard=reviewGuard(owner,g);
+  const results=await database.batch([
+   database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='browser-form-review' AND id=? AND data=?").bind(JSON.stringify(input.review.next(g.id)),at,owner,input.review.id,input.review.previousData),
+   database.prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE 1=1 ${guard.sql}`).bind(g.id,owner,'browser-grant',JSON.stringify(g),at,at,...guard.bindings)
+  ]);
+  if(!results[0]?.meta.changes||!results[1]?.meta.changes)fail(409,'That draft just changed. Check the latest one.');
+  return g;
  }
  async function live(owner:string,g:BrowserGrant){const d=await device(owner,g.deviceId);if(d.generation!==g.generation||g.expiresAt<=now()||g.privacyRevision!==await privacy(owner))fail(409,'Approval expired or its private context changed. Review again.');if(g.compositionParentId){const p=await load<{cancelled:boolean;status:string;privacyRevision:number}>(owner,'composition-parent',g.compositionParentId);if(!p||p.cancelled||['cancelled','stale','failed'].includes(p.status)||p.privacyRevision!==g.privacyRevision)fail(409,'The parent task was cancelled or changed.');}await evidence(owner,g.fields);return d;}
  async function claim(owner:string,deviceId:string,input:{grantId:string;binding:BrowserBinding}){
@@ -127,9 +176,9 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   if(canonicalJson(g.binding)!==canonicalJson(input.binding))fail(409,'The tab, navigation or form changed. Inspect and review again.');
   await live(owner,g);assertOperation(g.operation,{kind:'write',executor:'browser.companion',approval:g.operation==='browser.form.fill'?'owner_review':'owner_review_owned_fixture'});
   const receiptNonce=g.operation==='browser.form.submit_owned'?secret():undefined;
-  const next={...g,status:'claimed' as const,...(receiptNonce?{receiptNonceHash:await sha256(receiptNonce)}:{})},guard=guards(owner,g);
-  const changed=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND data=? AND COALESCE((SELECT json_extract(data,'$.revision') FROM records WHERE owner=? AND kind='privacy-revision' LIMIT 1),0)=? AND EXISTS (SELECT 1 FROM records d WHERE d.owner=? AND d.kind='browser-device' AND d.id=? AND json_extract(d.data,'$.generation')=? AND NOT json_extract(d.data,'$.revoked')) ${guard.sql}`).bind(JSON.stringify(next),now(),owner,g.id,old!.data,owner,g.privacyRevision,owner,g.deviceId,g.generation,...guard.bindings).run();
-  if(!changed.meta.changes)fail(409,'Approval was consumed, revoked, or its evidence changed.');
+  const next={...g,status:'claimed' as const,...(receiptNonce?{receiptNonceHash:await sha256(receiptNonce)}:{})},guard=guards(owner,g),fence=reviewGuard(owner,g);
+  const changed=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND data=? AND COALESCE((SELECT json_extract(data,'$.revision') FROM records WHERE owner=? AND kind='privacy-revision' LIMIT 1),0)=? AND EXISTS (SELECT 1 FROM records d WHERE d.owner=? AND d.kind='browser-device' AND d.id=? AND json_extract(d.data,'$.generation')=? AND NOT json_extract(d.data,'$.revoked')) ${guard.sql} ${fence.sql}`).bind(JSON.stringify(next),now(),owner,g.id,old!.data,owner,g.privacyRevision,owner,g.deviceId,g.generation,...guard.bindings,...fence.bindings).run();
+  if(!changed.meta.changes)fail(409,'Approval was consumed, revoked, edited, or its evidence changed.');
   return {...metadata(next),fields:g.fields.map(({id,value})=>({id,value})),...(receiptNonce?{receiptNonce}:{})};
  }
  function metadata(g:BrowserGrant){return {id:g.id,operation:g.operation,binding:g.binding,schemaHash:g.schemaHash,fieldHash:g.fieldHash,expiresAt:g.expiresAt,status:g.status,receiptId:g.receiptId,detail:g.detail,proposalId:g.proposalId,compositionParentId:g.compositionParentId,compositionChildId:g.compositionChildId};}
@@ -212,9 +261,14 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   const values=g.fields.map(f=>{const control=inspection.snapshot.fields.find(c=>c.id===f.id);if(!control?.name||input.values[control.name]!==f.value)fail(409,'Submitted fields differ from the reviewed values.');return{id:f.id,value:input.values[control.name]};});
   const allowed=new Set(g.fields.map(f=>inspection.snapshot.fields.find(c=>c.id===f.id)!.name));if(Object.entries(input.values).some(([k,v])=>v&&!allowed.has(k)))fail(409,'The form contains unreviewed values.');
   if(await fieldHash(values)!==g.fieldHash)fail(409,'Submitted values changed.');
-  const next={...g,status:'submitted' as const,receiptId:crypto.randomUUID()},guard=guards(owner,g);
-  const changed=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND data=? ${guard.sql}`).bind(JSON.stringify(next),now(),owner,g.id,old!.data,...guard.bindings).run();
-  if(!changed.meta.changes)fail(409,'Submission already received or evidence changed.');return metadata(next);
+  const next={...g,status:'submitted' as const,receiptId:crypto.randomUUID()},guard=guards(owner,g),fence=reviewGuard(owner,g);
+  const changed=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND data=? ${guard.sql} ${fence.sql}`).bind(JSON.stringify(next),now(),owner,g.id,old!.data,...guard.bindings,...fence.bindings).run();
+  if(!changed.meta.changes)fail(409,'Submission already received, or the review or its evidence changed.');return metadata(next);
  }
- return {pairing,connect,authenticate,revoke,inspect,observe,observations,approve,claim,receipt,status,state,fixtureSubmit,propose,compositionReceipt};
+ /** Drops an approval the owner has since edited or declined. Only a not-yet-claimed grant can be withdrawn. */
+ async function invalidateGrant(owner:string,grantId:string){
+  const changed=await database.prepare("UPDATE records SET data=json_set(data,'$.status','failed','$.detail','Review changed before fill.'),updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND json_extract(data,'$.status')='approved'").bind(now(),owner,grantId).run();
+  return {invalidated:!!changed.meta.changes};
+ }
+ return {pairing,connect,authenticate,revoke,inspect,observe,observations,readAvailability,availabilityReadings,hasPairedDevice,approve,claim,receipt,status,state,fixtureSubmit,propose,compositionReceipt,invalidateGrant};
 }

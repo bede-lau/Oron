@@ -21,7 +21,7 @@ function dependencies(overrides: Partial<MeetingBookingDependencies> = {}) {
       { type: 'predicate', name: 'owner_explicitly_authorized_calendar_write', probability: 0.99 },
       { type: 'predicate', name: 'source_has_a_specific_meeting', probability: 0.99 },
     ] }; } },
-    agents: { createAndRunSession: async () => { calls.agents++; return { session: { id: 'session-1' }, completion: { type: 'agent.session.turn.completed', text: JSON.stringify(extracted) } }; }, listItems: async () => ({ data: [] }) },
+    agents: { createAndRunSession: async (body: { agent?: { model?: string; tools?: unknown }; environment?: unknown }) => { calls.agents++; assert.equal(body.agent?.model, 'gpt-6.1-terra'); assert.equal(body.agent?.tools, undefined); assert.deepEqual(body.environment, { type: 'none' }); return { session: { id: 'session-1' }, completion: { type: 'agent.session.turn.completed', text: JSON.stringify(extracted) } }; }, listItems: async () => ({ data: [] }) },
     getTimeZone: async () => 'Europe/London',
     getCalendars: async () => ['primary'],
     findCalendarDuplicate: async () => { calls.duplicates++; return { status: 'none' as const, connectionGuard: { field: 'googleRefreshToken' as const, value: 'opaque-current-guard' } }; },

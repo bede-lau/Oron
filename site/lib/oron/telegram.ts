@@ -179,12 +179,13 @@ function calendarInterval(start:string,end:string,timeZone:string,allDay=false){
 /** Concise, human-readable review text for calendar drafts; provider identifiers stay internal. */
 export function renderTelegramCalendarReview(payload:Extract<ActionPayload,{kind:'calendar'|'calendar-update'}>){
  if(payload.kind==='calendar-update')return `Here’s the calendar update:\n\n“${payload.title}”\nWas: ${calendarInterval(payload.previous.start,payload.previous.end,payload.timeZone)}\nNow: ${calendarInterval(payload.start,payload.end,payload.timeZone)}${payload.previous.location!==payload.location?`\nLocation: ${payload.location||'none'}`:''}`;
- return `Here’s the calendar draft:\n\n“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.description?`\nNote: ${payload.description}`:''}`;
+ return `Here’s the calendar draft:\n\n${calendarTitleLine(payload.title)}\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.description?`\nNote: ${payload.description}`:''}`;
 }
-function calendarColorLine(payload:Extract<ActionPayload,{kind:'calendar'}>){const label=calendarColorLabel(payload.colorId);return label?`\nColour: ${label}`:'';}
+function calendarColorLine(payload:Extract<ActionPayload,{kind:'calendar'}>){const label=calendarColorLabel(payload.colorId);return `${label?`\nColour: ${label}`:''}${payload.meet?'\nGoogle Meet link: will be added':''}`;}
+const calendarTitleLine=(title:string)=>title?`“${title}”`:'(No title)';
 function renderActionPayload(payload:ActionPayload){
  if(payload.kind==='email')return `To: ${payload.to}\nSubject: ${payload.subject}\n\nMessage:\n${payload.body}`;
- if(payload.kind==='calendar')return `“${payload.title}”\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.description?`\nNote: ${payload.description}`:''}`;
+ if(payload.kind==='calendar')return `${calendarTitleLine(payload.title)}\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.description?`\nNote: ${payload.description}`:''}`;
  if(payload.kind==='calendar-update')return `“${payload.title}”\nWas: ${calendarInterval(payload.previous.start,payload.previous.end,payload.timeZone)}\nNow: ${calendarInterval(payload.start,payload.end,payload.timeZone)}${payload.previous.location!==payload.location?`\nLocation: ${payload.location||'none'}`:''}`;
  if(payload.kind==='task')return `Task: ${payload.title}\nGoogle Tasks list ID: ${payload.taskListId}\nDue: ${payload.due||'No due date'}${payload.notes?`\n\nNotes:\n${payload.notes}`:''}`;
  return `Notion page ID: ${payload.pageId}\n\nText to append:\n${payload.text}`;
@@ -232,6 +233,38 @@ const reviewCommand=/^\/review(?:@\w+)?(?:\s+(\S{1,200}))?$/i;
  * saved pending draft with a fresh exact challenge. No new draft, no provider write,
  * no model call. Several pending drafts -> short exact choices.
  */
+async function telegramFormDeps(token:string){
+ const {browserApi}=await import('./browser-api'),api=browserApi(db(),runtime().SITE_ORIGIN?.trim()||'');
+ return {keyGet,keySet,send:async(chatId:string,text:string)=>await call(token,'sendMessage',{chat_id:chatId,text}) as {message_id?:number},
+  reviewLink:(reviewId:string)=>`${runtime().SITE_ORIGIN?.trim()||''}/browser?review=${encodeURIComponent(reviewId)}`,
+  draft:(owner:string,input:{url:string;conversationId:string})=>api.formDraft(owner,input),
+  reply:(owner:string,input:{reviewId:string;conversationId:string;revision:number;text:string})=>api.formReply(owner,input)};
+}
+/** Reads a reservation request once. Null when the message is not one, so Calendar and normal chat handle it. */
+async function diningRequestFor(text:string):Promise<{text:string;request:Promise<import('./dining').DiningRequest>}|null>{
+ const dining=await import('./dining');if(dining.diningIntentOf(text)!=='reservation')return null;
+ const {localDateTime}=await import('./schedule-time');
+ try{const request=await dining.interpretDiningRequest({text,today:localDateTime(Date.now(),'Europe/London').date,defaultTimeZone:'Europe/London'});return request.intent==='reservation'?{text,request:Promise.resolve(request)}:null;}
+ catch(error){const failed=Promise.reject(error);failed.catch(()=>{});return {text,request:failed};}
+}
+/**
+ * Dining in Telegram. No booking driver for real venue sites exists: a real request ends in an owner handoff with
+ * the venue's own link, after a read-only check of table times when a browser is paired. Nothing is booked from here.
+ */
+async function telegramDiningDeps(token:string,owner:string,first?:{text:string;request:Promise<import('./dining').DiningRequest>}){
+ const dining=await import('./dining'),{localDateTime}=await import('./schedule-time'),zone='Europe/London';
+ return {keyGet,send:async(chatId:string,text:string)=>await call(token,'sendMessage',{chat_id:chatId,text}) as {message_id?:number},
+  keyCas:async(key:string,expected:string|null,next:string)=>{const now=Date.now(),done=expected===null?await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(key,next,now).run():await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(next,now,key,expected).run();return (done.meta?.changes??0)>0;},
+  interpret:(input:{text:string;previous?:import('./dining').DiningRequest})=>first&&!input.previous&&input.text===first.text?first.request:dining.interpretDiningRequest({...input,today:localDateTime(Date.now(),zone).date,defaultTimeZone:zone}),
+  findVenue:async(query:string,place:{venue:string;area:string})=>{const found=await (await import('./web-research')).researchWeb(query),name=place.venue||query.replace(/ restaurant official website reservations$/,'');return {name,...dining.officialSiteFrom(name,found.urls,place.venue?place.area:'')};},
+  // Read-only: with a paired browser, table times the owner's browser read from the venue's own page are matched
+  // exactly. `book` on this browser cannot send anything, so real booking stays unavailable.
+  browserFor:async(_route:import('./dining').BookingRoute,request:import('./dining').DiningRequest)=>{
+   const {browserForms}=await import('./browser-forms'),forms=browserForms(db(),{siteOrigin:runtime().SITE_ORIGIN?.trim()||'https://oron.invalid'});
+   if(!await forms.hasPairedDevice(owner))return null;
+   return dining.readOnlyDiningBrowser(async origin=>(await forms.availabilityReadings(owner,origin))[0]??null,request.area,Date.now);
+  },guestName:async()=>''};
+}
 async function reviewPendingAction(owner:string,token:string,chatId:string,userId:string,text:string){
  const requested=reviewCommand.exec(text.trim())?.[1];
  const pending=(await ownerActions().list(owner)).filter(action=>action.status==='draft'||action.status==='approved');
@@ -413,12 +446,31 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    const goalReplyId=Number(message.reply_to_message?.message_id);
+   let diningFirst:Awaited<ReturnType<typeof diningRequestFor>>=null;
    const goalReply=!voiceDerived&&Number.isSafeInteger(goalReplyId)&&(await import('./accountability')).classifyCheckinReply(message.text).kind!=='unknown'&&await keyGet(`goal-checkin:${owner}:${goalReplyId}`);
    if(goalReply){
     if(!await beginDelivery('goal check-in response'))return;deliveryStarted=true;
     const {answerGoalCheckin}=await import('./accountability');
     const answer=await answerGoalCheckin(owner,goalReplyId,String(message.chat.id),String(message.from.id),message.text.trim());
     await call(token,'sendMessage',{chat_id:message.chat.id,text:answer||'That check-in is no longer available'});
+   }
+   else if(!voiceDerived&&Number.isSafeInteger(goalReplyId)&&await keyGet(`form-review:${owner}:${goalReplyId}`)){
+    if(!await beginDelivery('form review reply'))return;deliveryStarted=true;
+    const forms=await import('./telegram-forms');
+    await forms.replyTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
+   }
+   else if(!voiceDerived&&(await import('./telegram-forms')).isFormRequest(message.text)){
+    if(!await beginDelivery('form draft'))return;deliveryStarted=true;
+    const forms=await import('./telegram-forms');
+    await forms.startTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id),forms.formRequestUrl(message.text.trim()));
+   }
+   else if(!voiceDerived&&Number.isSafeInteger(goalReplyId)&&await keyGet(`dining:${owner}:${goalReplyId}`)){
+    if(!await beginDelivery('dining reply'))return;deliveryStarted=true;
+    await (await import('./telegram-dining')).replyTelegramDining(await telegramDiningDeps(token,owner),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
+   }
+   else if(!voiceDerived&&(diningFirst=await diningRequestFor(message.text))){
+    if(!await beginDelivery('dining request'))return;deliveryStarted=true;
+    await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,diningFirst),owner,String(message.chat.id),String(message.from.id),message.text);
    }
    else if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
    else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}

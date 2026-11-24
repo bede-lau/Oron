@@ -83,7 +83,7 @@ const recordFor = async tabId => {
 const pausedState = async tabId => (await chrome.storage.session.get(pausedKey(tabId)))[pausedKey(tabId)];
 
 const captureDocument = () => {
-  const allowedInputTypes = new Set(["text", "email", "tel", "date"]);
+  const allowedInputTypes = new Set(["text", "email", "tel", "url", "date"]);
   const sensitive = /(?:pass(?:word|code)?|credential|otp|one[ _-]?time|auth(?:entication|orization)?|cvc|cvv|card|cc-|payment|security.?code)/i;
   const visible = element => { const style = getComputedStyle(element), rect = element.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0; };
   const eligible = element => {
@@ -92,6 +92,8 @@ const captureDocument = () => {
     if (sensitive.test(description) || element.autocomplete === "one-time-code") return false;
     return !(element instanceof HTMLInputElement) || allowedInputTypes.has(element.type) || element.type === "checkbox";
   };
+  const needed = element => element.required === true || element.getAttribute("aria-required") === "true";
+  const named = element => (element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.getAttribute("name") || element.id || "A required field").replace(/\s+/g, " ").slice(0, 160);
   const all = [...document.querySelectorAll("input, textarea, select")].filter(eligible);
   const form = all.map(element => element.closest("form")).find(Boolean);
   if (!(form instanceof HTMLFormElement)) throw Error("No supported visible form was found in this tab.");
@@ -101,10 +103,20 @@ const captureDocument = () => {
     if (!element.dataset.oronFieldId) element.dataset.oronFieldId = `oron-field-${nonce}-${index}`;
     const label = element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.name || element.id || "Field";
     const type = element instanceof HTMLTextAreaElement ? "textarea" : element instanceof HTMLSelectElement ? "select" : element.type;
-    return { id: element.dataset.oronFieldId, name: element.name || "", label, type, autocomplete: element.autocomplete || "", disabled: false, readOnly: false, visible: true, ...(element instanceof HTMLSelectElement ? { options: [...element.options].map(option => ({ value: option.value, label: option.text })) } : {}) };
+    return { id: element.dataset.oronFieldId, name: element.name || "", label, type, autocomplete: element.autocomplete || "", disabled: false, readOnly: false, visible: true, ...(needed(element) ? { required: true } : {}), ...(element instanceof HTMLSelectElement ? { options: [...element.options].map(option => ({ value: option.value, label: option.text })) } : {}) };
   });
   if (!fields.length) throw Error("The form has no supported fields to inspect.");
-  return { url: location.href, navigationId: `${location.href}#${performance.timeOrigin}`, form: { id: form.dataset.oronFormId, action: form.action, method: (form.method || "get").toLowerCase() }, fields };
+  // States Oron never works through. Each one is reported, and the server then keeps the review pending and unapprovable.
+  const blockers = [], block = (kind, label = "") => { if (blockers.length < 12 && !blockers.some(item => item.kind === kind && item.label === label)) blockers.push({ kind, label }); };
+  const shown = [...document.querySelectorAll("input, textarea, select")].filter(element => !(element instanceof HTMLInputElement && element.type === "hidden") && visible(element));
+  const words = element => `${element.name} ${element.id} ${element.autocomplete} ${element.getAttribute("aria-label") || ""} ${element.getAttribute("placeholder") || ""} ${element.labels?.[0]?.innerText || ""}`;
+  if (shown.some(element => element.type === "password")) block("login");
+  if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare.com"], iframe[title*="captcha" i], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]')) block("captcha");
+  if (shown.some(element => /^cc-/.test(element.autocomplete || "") || /credit.?card|card.?(?:number|holder|expiry)|\bcvc\b|\bcvv\b|security.?code|\biban\b|sort.?code/i.test(words(element))) || document.querySelector('iframe[src*="js.stripe.com"], iframe[name^="__privateStripeFrame"], iframe[src*="checkout.com"], iframe[src*="adyen"], iframe[src*="braintree"], iframe[src*="paypal.com"]')) block("payment");
+  if (shown.some(element => element.autocomplete === "one-time-code" || /\botp\b|one[ _-]?time|verification.?code|passcode|\b2fa\b/i.test(words(element)))) block("otp");
+  for (const element of shown) if (element.closest("form") === form && needed(element) && !element.disabled && !eligible(element) && element.type !== "password") block("required_unsupported", named(element));
+  for (const element of form.querySelectorAll('[aria-required="true"]:not(input):not(textarea):not(select)')) if (visible(element)) block("required_unsupported", named(element));
+  return { ...(blockers.length ? { blockers } : {}), url: location.href, navigationId: `${location.href}#${performance.timeOrigin}`, form: { id: form.dataset.oronFormId, action: form.action, method: (form.method || "get").toLowerCase() }, fields };
 };
 const installSubmitGuard = () => {
   if (window.__oronSubmitGuard) return true;
@@ -118,7 +130,7 @@ const installSubmitGuard = () => {
 };
 const fillDocument = ({ grant, expectedSnapshot }) => {
  try {
-  const supportedInputTypes = new Set(["text", "email", "tel", "date"]);
+  const supportedInputTypes = new Set(["text", "email", "tel", "url", "date"]);
   const sensitive = /(?:pass(?:word|code)?|credential|otp|one[ _-]?time|auth(?:entication|orization)?|cvc|cvv|card|cc-|payment|security.?code)/i;
   const visible = element => { const style = getComputedStyle(element), rect = element.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0; };
   const eligible = element => {
@@ -146,6 +158,8 @@ const fillDocument = ({ grant, expectedSnapshot }) => {
   for (const field of grant.fields) {
     const element = document.querySelector(`[data-oron-field-id="${CSS.escape(field.id)}"]`);
     if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || element.closest("form") !== form || !eligible(element)) throw Error(`Approved field ${field.id} is no longer writable.`);
+    // Terms, consent, waiver and marketing boxes are never set here, whatever the grant holds.
+    if (element instanceof HTMLInputElement && element.type === "checkbox" && /\b(?:terms|conditions|privacy\s+policy|consent|agree|accept|waiver|code\s+of\s+conduct|gdpr|marketing|newsletter|subscribe)\b/i.test(`${element.name} ${descriptor(element).label}`)) throw Error("Oron never ticks terms, consent or marketing boxes. Tick it on the page yourself.");
     if (element instanceof HTMLInputElement && element.type === "checkbox") Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked").set.call(element, field.value === "true");
     else {
       const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
@@ -197,6 +211,36 @@ const observe = async tabId => {
   const response = await deviceFetch("/api/browser/device/observe", { method: "POST", body: { page } });
   return { observationId: response.id, url: response.url, title: response.title, headings: response.headings?.length || 0, fieldCount: response.fieldCount, formCount: response.formCount, tabId };
 };
+// Read-only table times: reads what a venue's booking page is already showing (selected branch, day, party size and the
+// listed times). It dispatches no events, clicks nothing, fills nothing and changes nothing on the page.
+const captureAvailability = () => {
+  const clean = value => (value || "").replace(/\s+/g, " ").trim();
+  const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
+  const describe = node => `${node.getAttribute("name") || ""} ${node.id || ""} ${node.getAttribute("aria-label") || ""} ${clean(node.labels?.[0]?.textContent)}`;
+  const controls = [...document.querySelectorAll("input, select")].filter(node => node.type !== "hidden" && visible(node));
+  const named = pattern => controls.find(node => pattern.test(describe(node)));
+  const dateControl = controls.find(node => node.type === "date") || named(/\b(date|day)\b/i);
+  const partyControl = named(/party|guest|cover|people|pax|diners|size/i);
+  const branchControl = controls.find(node => node instanceof HTMLSelectElement && /location|branch|restaurant|venue|site/i.test(describe(node)));
+  const time = /^\d{1,2}[:.]\d{2}\s*(am|pm)?$/i;
+  const slots = [...document.querySelectorAll("button, a, [role=button], [role=radio], label")]
+    .filter(node => visible(node) && !node.disabled && node.getAttribute("aria-disabled") !== "true" && !(node instanceof HTMLLabelElement && node.control?.disabled))
+    .map(node => clean(node.textContent)).filter(text => time.test(text)).slice(0, 60);
+  const blocker = controls.some(node => node.type === "password") ? "login"
+    : document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha') ? "captcha"
+    : controls.some(node => /^cc-/.test(node.getAttribute("autocomplete") || "")) ? "payment" : null;
+  return {
+    url: location.href, venue: clean(document.querySelector("h1")?.textContent).slice(0, 160),
+    branch: branchControl ? clean(branchControl.selectedOptions[0]?.textContent).slice(0, 120) : clean(document.querySelector("[data-branch]")?.textContent).slice(0, 120),
+    date: dateControl ? String(dateControl.value || "") : "", partySize: partyControl ? String(partyControl.value || "") : "", slots, blocker,
+    // Sold out only when the page says so in words. An empty list of times alone is never treated as sold out.
+    soldOut: slots.length === 0 && [...document.querySelectorAll("p, div, span, li, h2, h3, [role=alert], [role=status]")].some(node => node.children.length === 0 && visible(node) && /\b(no (tables?|availability|times?|slots?) (are |is )?(available|left)?|fully booked|sold out|no availability)\b/i.test(clean(node.textContent).slice(0, 200))),
+  };
+};
+const readAvailability = async tabId => {
+  const page = await execute(tabId, captureAvailability);
+  return deviceFetch("/api/browser/device/availability", { method: "POST", body: { page } });
+};
 const inspect = async tabId => {
   const raw = await execute(tabId, captureDocument);
   const snapshot = normalizeSnapshot({ ...raw, tabId });
@@ -206,7 +250,7 @@ const inspect = async tabId => {
   const record = { snapshot, schemaHash: localHash, inspectionId: response.id };
   inspectionByTab.set(tabId, record);
   await persistInspection(tabId, record);
-  return { inspectionId: response.id, schemaHash: localHash, fields: snapshot.fields.length, tabId, recovering: Boolean(await pausedState(tabId)) };
+  return { inspectionId: response.id, schemaHash: localHash, fields: snapshot.fields.length, blockers: [...new Set((snapshot.blockers || []).map(item => item.kind))], tabId, recovering: Boolean(await pausedState(tabId)) };
 };
 const grants = async tabId => {
   const record = await recordFor(tabId); if (!record) throw Error("Inspect this tab before checking approvals.");
@@ -232,7 +276,7 @@ const runGrant = async (tabId, grantId) => {
     if (await fieldHash(readback.changed) !== hash) throw Error("Read-back values differ from the approved grant.");
     inspectionByTab.set(tabId, { ...record, grant, fieldHash: hash, filled: true });
     await receipt(grant.id, "filled", hash);
-    return { operation: grant.operation, fields: readback.changed.length };
+    return { operation: grant.operation, fields: readback.changed.length, locked: true };
   } catch (error) { await receipt(grant.id, "failed", hash, error instanceof Error ? error.message : String(error)); throw error; }
 };
 
@@ -258,6 +302,15 @@ const submitOwnedFixture = async tabId => {
   return { submitted: true };
 };
 
+// The filled tab stays locked (no submit, no network). The owner finishes by hand in a fresh, unguarded tab
+// of the same inspected address. Nothing is filled or sent there by the companion.
+const openHandoff = async tabId => {
+  const record = await recordFor(tabId); if (!record) throw Error("Inspect this tab first.");
+  const url = new URL(record.snapshot.url); if (url.protocol !== "https:" && url.origin !== await originFor()) throw Error("Only a secure page can be reopened.");
+  const tab = await chrome.tabs.create({ url: url.href, active: true });
+  return { tabId: tab.id, url: url.href };
+};
+
 chrome.tabs.onRemoved.addListener(tabId => {
   if (relayTabId === tabId) relayTabId = undefined;
   void removeNetworkGuard(tabId);
@@ -280,11 +333,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (message.type === "inspect") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await inspect(active.id)); return; }
+    if (message.type === "availability") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await readAvailability(active.id)); return; }
     if (message.type === "observe") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await observe(active.id)); return; }
     const tabId = Number.isSafeInteger(message.tabId) ? message.tabId : active?.id;
     if (!tabId) throw Error("No inspected tab is available.");
     if (message.type === "grants") { sendResponse({ grants: await grants(tabId) }); return; }
     if (message.type === "apply") { sendResponse(await runGrant(tabId, message.grantId)); return; }
+    if (message.type === "handoff") { sendResponse(await openHandoff(tabId)); return; }
     if (message.type === "submit-owned") { sendResponse(await submitOwnedFixture(tabId)); return; }
     throw Error("Unknown companion action.");
   })().catch(error => sendResponse({ error: error instanceof Error ? error.message : String(error) }));

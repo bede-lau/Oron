@@ -4,6 +4,7 @@
  * template), executed through real Oron adapters, and saved as one guarded chat
  * answer. Ineligible requests return null and keep the legacy path unchanged.
  */
+import { interpretationModel } from './interpretation-model';
 import { db, get, runtime, settings, type Data, type RecordItem } from './store';
 import { putUnderTurn } from './turns';
 import { conversationStore } from './conversations';
@@ -310,7 +311,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
   const selected = ctx.sourceIds ?? null;
   const started = Date.now();
   const allSources = await loadChatSources(owner);
-  const planner = ctx.options.workflowPlanner === undefined ? openAiPlanner({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_MODEL_DEFAULT, maxCostUsd: maxCost(env), outputUsdPerMillion: rates(env) }) : ctx.options.workflowPlanner;
+  const planner = ctx.options.workflowPlanner === undefined ? openAiPlanner({ apiKey: env.OPENAI_API_KEY, model: interpretationModel(), maxCostUsd: maxCost(env), outputUsdPerMillion: rates(env) }) : ctx.options.workflowPlanner;
   const context = await loadEligiblePlannerMessages(owner, conversation.id, selected, allSources);
   // Reserve a stable request identity before planning: turn identity, a validated
   // caller ID, or a fingerprint bound to the pre-planning committed conversation head.
@@ -438,7 +439,7 @@ export async function maybeRunWorkflowTurn(ctx: WorkflowTurnContext) {
 
 const HEAD_CHANGED = 'This conversation changed since this request started. Send it as a new request.';
 function workflowRoute(env: Env, run: WorkflowRun | null) {
-  return { tier: 'standard' as const, model: run?.budget.planningCalls ? String(env.OPENAI_MODEL_DEFAULT || 'gpt-6-sol') : 'workflow-template', web: !!run?.plan.capabilities.includes('web.search'), reason: run?.plan.template?.state === 'verified' && !run.budget.planningCalls ? 'verified_workflow_reuse' : 'adaptive_workflow_plan', maxOutputTokens: WORKFLOW_LIMITS.plannerMaxOutputTokens, maxToolCalls: 0, timeoutMs: WORKFLOW_LIMITS.plannerTimeoutMs, estimatedMaxCostUsd: null };
+  return { tier: 'standard' as const, model: run?.budget.planningCalls ? interpretationModel() : 'workflow-template', web: !!run?.plan.capabilities.includes('web.search'), reason: run?.plan.template?.state === 'verified' && !run.budget.planningCalls ? 'verified_workflow_reuse' : 'adaptive_workflow_plan', maxOutputTokens: WORKFLOW_LIMITS.plannerMaxOutputTokens, maxToolCalls: 0, timeoutMs: WORKFLOW_LIMITS.plannerTimeoutMs, estimatedMaxCostUsd: null };
 }
 function workflowStatus(requestId: string, run: WorkflowRun | null, fallback: string) {
   return run ? { requestId, runId: run.id, status: run.status, steps: run.plan.steps.map(step => ({ label: WORKFLOW_MODULES[step.module]!.label, status: run.steps[step.id]!.status })), reused: run.plan.template ? run.plan.template.state : null } : { requestId, runId: null, status: fallback, steps: [], reused: null };

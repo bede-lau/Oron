@@ -57,7 +57,7 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     // a wildcard host permission. The second exact HTTPS origin is a routed synthetic
     // external form used to prove the DOM path never submits it; this does not prove
     // the toolbar's activeTab permission grant.
-    manifest.host_permissions = [`${origin}/*`, "https://example.test/*", "https://mutation.test/*"];
+    manifest.host_permissions = [`${origin}/*`, "https://example.test/*", "https://mutation.test/*", ...["login", "captcha", "payment", "otp", "required-unsupported"].map(host => `https://${host}.test/*`)];
     if(process.env.ORON_LIVE_FORM_TEST==='1')manifest.host_permissions.push('https://httpbin.org/*');
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     context = await chromium.launchPersistentContext(profileDir, { headless: false, args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`] });
@@ -153,7 +153,7 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
 
     // The temporary test package grants this exact routed HTTPS fixture host. This
     // proves DOM behavior only; it does not substitute for a toolbar activeTab grant.
-    const externalHtml = '<!doctype html><form id="external" method="post" action="https://example.test/submit"><label>Name<input name="name"></label><label>Email<input type="email" name="email"></label><label>Plan<select name="plan"><option value="basic">Basic</option><option value="pro">Pro</option></select></label><label>Subscribe<input type="checkbox" name="subscribe"></label><input type="file" name="upload"><input type="hidden" name="hidden" value="keep"><input name="card_number" value="not-a-card"><button>Submit</button></form>';
+    const externalHtml = '<!doctype html><form id="external" method="post" action="https://example.test/submit"><label>Name<input name="name"></label><label>Email<input type="email" name="email"></label><label>Plan<select name="plan"><option value="basic">Basic</option><option value="pro">Pro</option></select></label><label>Vegetarian meal<input type="checkbox" name="vegetarian"></label><label>I agree to the terms<input type="checkbox" name="terms"></label><input type="file" name="upload"><input type="hidden" name="hidden" value="keep"><input name="api_credential" value="not-a-card"><button>Submit</button></form>';
     const externalPage = await context.newPage();
     await externalPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));
     await externalPage.goto("https://example.test/form");
@@ -162,13 +162,77 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     const externalInspection = await inspectFromPopup(popup);
     const externalDescriptors = await externalPage.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => ({ id: element.dataset.oronFieldId, name: element.name })));
     const externalByName = Object.fromEntries(externalDescriptors.map(field => [field.name, field.id]));
-    await approve(externalInspection, "browser.form.fill", [[externalByName.name, "External proof"], [externalByName.email, "external@example.test"], [externalByName.plan, "pro"], [externalByName.subscribe, "true"]]);
+    // A terms box can be inspected but never approved for fill, even with an explicit owner value.
+    const termsRefused = await apiResponse("/api/browser/approve", { inspectionId: externalInspection, operation: "browser.form.fill", fields: [{ id: externalByName.terms, value: "true", evidence: { kind: "owner" } }] });
+    assert.equal(termsRefused.status, 403, await termsRefused.clone().text());
+    await approve(externalInspection, "browser.form.fill", [[externalByName.name, "External proof"], [externalByName.email, "external@example.test"], [externalByName.plan, "pro"], [externalByName.vegetarian, "true"]]);
     await activate(popup, externalTabId);
     await runPopupAction(popup, "#refresh");
     await popup.locator("#grant").selectOption({ index: 1 });
     assert.match(await runPopupAction(popup, "#apply"), /filled/i);
     assert.equal(externalPage.url(), "https://example.test/form");
-    assert.deepEqual(await externalPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.email.value, form.elements.plan.value, form.elements.subscribe.checked, form.elements.upload.files.length, form.elements.hidden.value, form.elements.card_number.value]), ["External proof", "external@example.test", "pro", true, 0, "keep", "not-a-card"]);
+    assert.deepEqual(await externalPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.email.value, form.elements.plan.value, form.elements.vegetarian.checked, form.elements.upload.files.length, form.elements.hidden.value, form.elements.api_credential.value]), ["External proof", "external@example.test", "pro", true, 0, "keep", "not-a-card"]);
+
+    // External handoff. The filled tab is a locked preview: the owner's own click on the page's button sends
+    // nothing. The owner finishes in a fresh tab opened from the popup, where the companion fills nothing and
+    // the page's own submit works.
+    assert.match(await popup.locator("#status").textContent(), /locked preview\. This tab cannot submit or load anything\. To send the form, open a fresh tab and enter the values yourself/);
+    assert.equal(await popup.locator("#handoff").isHidden(), false);
+    assert.equal(await popup.locator("#submit").isHidden(), true);
+    let lockedPosts = 0; const handoffPosts = [];
+    await externalPage.route("https://example.test/submit", route => { lockedPosts++; return route.fulfill({ contentType: "text/html", body: "sent" }); });
+    await context.route("https://example.test/**", route => {
+      if (route.request().method() === "POST") { handoffPosts.push(route.request().postData() || ""); return route.fulfill({ contentType: "text/html", body: "<!doctype html><p id=received>received</p>" }); }
+      return route.fulfill({ contentType: "text/html", body: externalHtml });
+    });
+    await externalPage.locator("#external button").click();
+    await externalPage.evaluate(() => { document.querySelector("#external").requestSubmit(); try { document.querySelector("#external").submit(); } catch { /* guarded */ } });
+    await externalPage.waitForTimeout(500);
+    assert.equal(externalPage.url(), "https://example.test/form", "the locked preview tab does not navigate on the owner's click");
+    assert.equal(lockedPosts, 0, "the locked preview tab sends nothing, including on the owner's own click");
+    const freshPromise = context.waitForEvent("page");
+    assert.match(await runPopupAction(popup, "#handoff"), /Opened the form in a fresh tab\. Nothing is filled there/);
+    const freshPage = await freshPromise;
+    await freshPage.waitForLoadState("domcontentloaded");
+    // The tab the companion opened is a different tab, pointed at exactly the inspected address.
+    const freshTab = await popup.evaluate(async omit => (await new Promise(resolve => chrome.tabs.query({ active: true, lastFocusedWindow: true }, resolve))).filter(tab => !omit.includes(tab.id)).map(tab => ({ id: tab.id, url: tab.pendingUrl || tab.url }))[0], [externalTabId]);
+    assert.equal(freshTab.url, "https://example.test/form");
+    // example.test is synthetic: a tab opened by the extension can start loading before the test's routing
+    // attaches, so load the same address again under routing. No companion action runs in this tab.
+    if (freshPage.url() !== "https://example.test/form") await freshPage.goto("https://example.test/form");
+    assert.deepEqual(await freshPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.email.value, Boolean(window.__oronSubmitGuard)]), ["", "", false], "the fresh tab is not filled or guarded by the companion");
+    // The owner types the copy-ready reviewed values and presses the page's own button.
+    await freshPage.locator('[name="name"]').fill("External proof");
+    await freshPage.locator('[name="email"]').fill("external@example.test");
+    await freshPage.locator('[name="plan"]').selectOption("pro");
+    await Promise.all([freshPage.waitForURL("https://example.test/submit"), freshPage.locator("#external button").click()]);
+    assert.equal(await freshPage.locator("#received").textContent(), "received");
+    assert.equal(handoffPosts.length, 1);
+    assert.match(handoffPosts[0], /name=External\+proof&email=external%40example\.test&plan=pro/);
+    assert.equal(lockedPosts, 0);
+    await freshPage.close();
+    await context.unroute("https://example.test/**");
+    // Read-only table times on a venue page: the companion reads what the page shows and changes nothing.
+    const venueHtml = '<!doctype html><h1>Blue Heron</h1><form id="search" method="post" action="https://example.test/venue-submit"><label>Location<select name="location"><option>Leeds</option><option selected>Sheffield</option></select></label><label>Date<input type="date" name="date" value="2026-12-04"></label><label>Guests<select name="guests"><option>2</option><option selected>4</option></select></label><button type="button" class="slot">7:00 pm</button><button type="button" class="slot">19:30</button><button type="button" class="slot" disabled>20:15</button><button type="button" class="slot" style="display:none">21:00</button><button id="reserve">Reserve</button></form><script>window.__events=0;for(const type of ["click","input","change","submit","focus"])document.addEventListener(type,()=>{window.__events++},true);</script>';
+    const venuePage = await context.newPage();
+    let venueWrites = 0;
+    await venuePage.route("https://example.test/**", route => { if (route.request().method() !== "GET") venueWrites++; return route.fulfill({ contentType: "text/html", body: venueHtml }); });
+    await venuePage.goto("https://example.test/venue");
+    const venueBefore = await venuePage.content();
+    await activate(popup, await tabForUrl(popup, "https://example.test/venue"));
+    assert.match(await runPopupAction(popup, "#availability"), /Read 2 time\(s\) for 4 on 2026-12-04 at Sheffield: 19:00, 19:30\. Nothing was changed or booked/);
+    assert.equal(await venuePage.evaluate(() => window.__events), 0, "reading dispatches no page events");
+    assert.equal(await venuePage.content(), venueBefore, "reading leaves the page unchanged");
+    assert.equal(venuePage.url(), "https://example.test/venue"); assert.equal(venueWrites, 0);
+    const readings = (await (await fetch(`${origin}/api/browser/availability`, { headers: ownerHeaders })).json()).readings;
+    assert.deepEqual([readings[0].url, readings[0].venue, readings[0].branch, readings[0].date, readings[0].partySize, readings[0].slots], ["https://example.test/venue", "Blue Heron", "Sheffield", "2026-12-04", 4, ["19:00", "19:30"]]);
+    assert.equal(readings[0].soldOut, false);
+    // A page with no readable times is not reported as full unless it says so in words.
+    await venuePage.evaluate(() => { for (const slot of document.querySelectorAll(".slot")) slot.remove(); });
+    assert.match(await runPopupAction(popup, "#availability"), /Couldn't find any times on this page\. That does not mean it is full/);
+    await venuePage.evaluate(() => { const note = document.createElement("p"); note.textContent = "Sorry, we are fully booked for this date."; document.body.append(note); });
+    assert.match(await runPopupAction(popup, "#availability"), /The page says it has no tables for 4 on 2026-12-04/);
+    await venuePage.close();
     const externalSubmitPage = await context.newPage();
     await externalSubmitPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));
     await externalSubmitPage.goto("https://example.test/form");
@@ -179,6 +243,35 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     const externalSubmitByName = Object.fromEntries(externalSubmitDescriptors.map(field => [field.name, field.id]));
     const externalResponse = await apiResponse("/api/browser/approve", { inspectionId: externalSubmitInspection, operation: "browser.form.submit_owned", fields: [{ id: externalSubmitByName.name, value: "Never submitted", evidence: { kind: "owner" } }] });
     assert.equal(externalResponse.status, 403);
+
+    // Sign-in, payment, one-time code, captcha and required controls Oron cannot review: each is reported by the
+    // inspection, no grant can be made for the page, and nothing on it is changed.
+    const blocked = {
+      login: '<label>Password<input type="password" name="pw"></label>',
+      payment: '<label>Card number<input name="number" autocomplete="cc-number"></label>',
+      otp: '<label>Code<input name="code" autocomplete="one-time-code"></label>',
+      captcha: '<div class="g-recaptcha" data-sitekey="synthetic"></div>',
+      required_unsupported: '<label>CV<input type="file" name="cv" required></label><label>Guests<input type="number" name="guests" required></label><div role="combobox" aria-required="true" aria-label="Profession" style="width:80px;height:20px"></div>',
+    };
+    let blockedTabs = [];
+    for (const [kind, extra] of Object.entries(blocked)) {
+      const host = `${kind.replace("_", "-")}.test`, page = await context.newPage();
+      await page.route(`https://${host}/**`, route => route.request().method() === "GET" ? route.fulfill({ contentType: "text/html", body: `<!doctype html><form id="blocked" method="post" action="https://${host}/submit"><label>Name<input name="name"></label><label>Phone<input type="tel" name="phone" required></label><label>LinkedIn<input type="url" name="linkedin" aria-required="true"></label>${extra}<button>Register</button></form>` }) : route.abort());
+      await page.goto(`https://${host}/form`);
+      const tabId = await tabForUrl(popup, `https://${host}/*`); blockedTabs.push(tabId);
+      await activate(popup, tabId);
+      const inspectionId = await inspectFromPopup(popup);
+      const state = await (await fetch(`${origin}/api/browser/state`, { headers: ownerHeaders })).json();
+      const snapshot = state.inspections.find(item => item.id === inspectionId).snapshot;
+      assert.deepEqual([...new Set(snapshot.blockers.map(item => item.kind))], [kind]);
+      if (kind === "required_unsupported") assert.deepEqual(snapshot.blockers.map(item => item.label), ["CV", "Guests", "Profession"]);
+      assert.deepEqual(snapshot.fields.map(field => [field.name, field.required === true]), [["name", false], ["phone", true], ["linkedin", true]]);
+      const ids = Object.fromEntries((await page.evaluate(() => [...document.querySelectorAll("[data-oron-field-id]")].map(element => [element.name, element.dataset.oronFieldId]))));
+      const refused = await apiResponse("/api/browser/approve", { inspectionId, operation: "browser.form.fill", fields: [{ id: ids.name, value: "Never written", evidence: { kind: "owner" } }] });
+      assert.equal(refused.status, 409, `${kind}: ${await refused.clone().text()}`);
+      assert.equal(await page.locator("[name=name]").inputValue(), ""); assert.equal(page.url(), `https://${host}/form`);
+      await page.close();
+    }
 
     // Replacing a reviewed control with a password field that reuses its ID, and moving
     // another reviewed control outside the form, prevents claim/fill before any value
@@ -202,7 +295,7 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     await popup.locator("#grant").selectOption({ index: 1 });
     await runPopupAction(popup, "#apply");
     assert.match(await popup.locator("#status").textContent(), /schema changed|inspect and review|unsafe/i);
-    assert.deepEqual(await mutationPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.hidden.value, form.elements.card_number.value, form.elements.upload.files.length]), ["", "keep", "not-a-card", 0]);
+    assert.deepEqual(await mutationPage.locator("#external").evaluate(form => [form.elements.name.value, form.elements.hidden.value, form.elements.api_credential.value, form.elements.upload.files.length]), ["", "keep", "not-a-card", 0]);
     if(process.env.ORON_LIVE_FORM_TEST==='1'){
       const livePage=await context.newPage();let externalPosts=0;
       await livePage.route('https://httpbin.org/**',route=>{if(route.request().method()==='POST'){externalPosts++;return route.abort();}return route.continue();});

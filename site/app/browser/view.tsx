@@ -2,6 +2,7 @@
 
 import {useCallback,useEffect,useState} from 'react';
 import Link from 'next/link';
+import FormReviews from './form-review';
 
 type Evidence={kind:'owner'|'source'|'document'|'source-document'|'memory'|'wiki-page'|'composition-child';id?:string;revision?:number;quote?:string;sourceId?:string;sourceRevision?:number};
 type Field={id:string;label:string;name:string;type:string;autocomplete?:string;options?:Array<{value:string;label:string}>};
@@ -52,6 +53,7 @@ export default function BrowserCompanion(){
    {code&&<p><strong>Copy this code into the companion:</strong> <code>{code}</code>{codeExpiry&&<> <small>(expires {new Date(codeExpiry).toLocaleTimeString()})</small></>}</p>}
    <ul>{state.devices.map(device=><li key={device.id}><strong>{device.label}</strong> <small>({device.id})</small> · {device.revoked?'Revoked':'Paired'} {!device.revoked&&<button type="button" disabled={loading===`revoke:${device.id}`} onClick={()=>void perform(`revoke:${device.id}`,async()=>{await call('revoke',{deviceId:device.id});})}>Revoke browser</button>}</li>)}</ul>
   </section>
+  <FormReviews onChanged={()=>void refresh()}/>
   <section style={sectionStyle} aria-labelledby="reviews"><h2 id="reviews">Review inspected forms</h2><button type="button" onClick={()=>void refresh()}>Refresh inspections</button>{!reviews.length&&<p>No forms have been inspected yet. Use the companion toolbar on the form you want to review.</p>}
    {reviews.map(({inspection,proposal})=>{const destination=new URL(inspection.snapshot.url),owned=destination.origin===location.origin&&destination.pathname==='/browser-fixture',unknown=state.grants.find(grant=>grant.inspectionId===inspection.id&&grant.status==='unknown');return <article key={`${inspection.id}:${proposal?.id||'direct'}`} style={{borderTop:'1px solid #ddd',marginTop:20,paddingTop:16}}>
     <h3>{proposal?'Form fields for your combined task':'Inspected form'}</h3>{proposal&&<p><Link href="/compositions">View combined task</Link><br/><small>{proposal.selectedSourceIds===undefined?'Only verified task fields are available.':proposal.selectedSourceIds===null?'Suggestions use the sources allowed for this task.':`Restricted to ${proposal.selectedSourceIds.length} selected source${proposal.selectedSourceIds.length===1?'':'s'}.`}</small></p>}

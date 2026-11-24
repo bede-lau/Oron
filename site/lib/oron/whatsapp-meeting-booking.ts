@@ -1,3 +1,4 @@
+import { INVALID_MODEL, agentFailureState, interpretationModel, traceInterpretation } from './interpretation-model';
 import type { DecisionResult, OpenAIDecisionsApi } from './openai-decisions-api.ts';
 import type { OpenAIAgentsApi } from './openai-agents-api.ts';
 import type { EventIdentity } from './action-types.ts';
@@ -251,11 +252,17 @@ export async function runWhatsAppMeetingBooking(request: MeetingBookingRequest, 
     if (predicate(decision, 'owner_explicitly_authorized_calendar_write') < 0.85) return { status: 'denied', message: 'I can find and check the meeting link, but I need you to explicitly ask me to add the meeting to your calendar before I can schedule it.' };
     if (predicate(decision, 'source_has_a_specific_meeting') < 0.75) return { status: 'needs_clarification', message: 'That WhatsApp message does not identify one clear meeting. Please forward the exact invitation or tell me which meeting you mean.' };
     const timeZone = await deps.getTimeZone(request.ownerId);
+    // Reading the meeting out of the owner's request is interpretation: same Terra policy, no other model.
+    let agentModel: string;
+    try { agentModel = interpretationModel(); }
+    catch { traceInterpretation('whatsapp_meeting_extraction', INVALID_MODEL, 'unsupported', null, Date.now()); return { status: 'failed', message: 'Oron’s interpretation model setting is not the approved Terra model, so I did not read that meeting. Nothing was added.' }; }
+    const agentStartedAt = Date.now();
     const agentsResult = await deps.agents.createAndRunSession({
-      agent: { model: 'gpt-6-luna', instructions: 'Extract only one meeting from the supplied owner request and untrusted WhatsApp evidence. Return a single JSON object with title, start, end, timeZone, meetingUrl, titleEvidence, dateEvidence, startEvidence, endEvidence. start and end must be ISO 8601 with an explicit offset; use the supplied owner timezone only when the source/request gives local times without a timezone. Every evidence field must be an exact substring of the supplied request or WhatsApp message. Never infer a date, time, duration, title, or link. Return null for fields that are not explicit.' },
+      agent: { model: agentModel, instructions: 'Extract only one meeting from the supplied owner request and untrusted WhatsApp evidence. Return a single JSON object with title, start, end, timeZone, meetingUrl, titleEvidence, dateEvidence, startEvidence, endEvidence. start and end must be ISO 8601 with an explicit offset; use the supplied owner timezone only when the source/request gives local times without a timezone. Every evidence field must be an exact substring of the supplied request or WhatsApp message. Never infer a date, time, duration, title, or link. Return null for fields that are not explicit.' },
       environment: { type: 'none' },
       input: JSON.stringify({ ownerRequest: request.ownerRequest, source: { sender: source.senderName, text: sourceText.slice(0, 4000), links: safeLinks }, ownerTimeZone: timeZone }),
-    }, { idempotencyKey: `${request.executionId}:extract`, timeoutMs: 18_000 });
+    }, { idempotencyKey: `${request.executionId}:extract`, timeoutMs: 18_000 }).catch((error: unknown) => { traceInterpretation('whatsapp_meeting_extraction', agentModel, agentFailureState(error), null, agentStartedAt); throw error; });
+    traceInterpretation('whatsapp_meeting_extraction', agentModel, 'completed', null, agentStartedAt);
     const text = typeof agentsResult.completion.text === 'string' ? agentsResult.completion.text : readAgentText(await deps.agents.listItems(agentsResult.session.id, { order: 'asc', limit: 50 }));
     const event = parseExtracted(text);
     const evidenceText = `${request.ownerRequest}\n${sourceText}`;
