@@ -117,7 +117,10 @@ test('Check now sends an explicitly requested current search-cited digest to Tel
 
   const articleUrl = 'https://news.example.org/student-startup-launch';
   const articleTitle = 'Student startup launches a new app';
-  const claim = 'Student startup launches a new app. Published 29 October 2026.';
+  const published = new Date(createdAt + 2 * 24 * 60 * 60_000);
+  const publishedIso = published.toISOString().slice(0,10);
+  const evidenceText = 'Published ' + new Intl.DateTimeFormat('en-GB', {day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(published) + '.';
+  const claim = articleTitle + '. ' + evidenceText;
   const payloads: Data[] = [];
   const requests: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -129,7 +132,7 @@ test('Check now sends an explicitly requested current search-cited digest to Tel
       const fact = (value: unknown, evidenceText: string) => ({ value, evidenceText });
       const item = {
         sourceUrl: articleUrl, title: articleTitle, summary: claim,
-        publishedAt: fact('2026-10-29', 'Published 29 October 2026.'), updatedAt: null, eventDate: null,
+        publishedAt: fact(publishedIso, evidenceText), updatedAt: null, eventDate: null,
         location: null, price: null, availability: null, variant: null, unknowns: [], conflictingFacts: false,
       };
       return Response.json({ status: 'completed', model: 'gpt-6-luna', usage: { input_tokens: 200, output_tokens: 100 }, output: [
@@ -208,6 +211,7 @@ test('MCP watch check records an isolated tick receipt and status exposes counts
 });
 
 test('MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-16T04:00:00Z'));
   const { sqlite, insert } = fixture(t);
   const { POST: mcpPost } = await import('../app/mcp/route.ts');
   const call = (name: string, extraHeaders: Record<string,string> = {}) => mcpPost(new Request('https://oron.test/mcp', {

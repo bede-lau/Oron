@@ -93,6 +93,7 @@ test('known city Alice Springs remains eligible when absent from private context
 });
 
 test('a bare Cape Town answer after British Consulate no-match reuses the same draft and only searches public venue plus city',async context=>{
+ context.mock.timers.enable({apis:['Date'],now:new Date('2026-10-29T12:00:00Z')});
  const fixture=venueFixture(context);await fixture.connect();
  const title='Oron venue test';
  const request='Create a calendar draft titled "Oron venue test" for 5 November 2026, 11am to noon Europe/London at British Consulate. Draft only. Do not approve it or create a Calendar event.';
@@ -172,6 +173,7 @@ async function pendingBritishConsulateCandidates(context:{after:(fn:()=>void)=>v
 }
 
 test('a new Cape Town city after two British Consulate candidates searches the exact refined public query',async context=>{
+ context.mock.timers.enable({apis:['Date'],now:new Date('2026-10-29T12:00:00Z')});
  const {fixture,first,actionId,before,title,initialCandidates}=await pendingBritishConsulateCandidates(context);
  const place={name:'British Consulate Cape Town',address:'1 Example Street, Cape Town, 8001',url:'https://consulate.example/cape-town'};
  fixture.webResults.push(venueWebResult(place));fixture.selections.push({status:'found',...place,question:null});
@@ -207,6 +209,7 @@ test('a new Cape Town city after two British Consulate candidates searches the e
 });
 
 for(const reply of ['Alice Springs confidential review','Unknownville Heights','no'])test(`non-city-choice reply ${reply} does not guess between British Consulate candidates`,async context=>{
+ context.mock.timers.enable({apis:['Date'],now:new Date('2026-10-29T12:00:00Z')});
  const {fixture,first,actionId,before,initialCandidates}=await pendingBritishConsulateCandidates(context);
  const searchesBefore=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
  fixture.enqueue('reply_directly',{reply:'Which British Consulate should I use?' });
@@ -219,6 +222,7 @@ for(const reply of ['Alice Springs confidential review','Unknownville Heights','
 });
 
 test('cancel while two British Consulate candidates are pending makes no Calendar write or venue search',async context=>{
+ context.mock.timers.enable({apis:['Date'],now:new Date('2026-10-29T12:00:00Z')});
  const {fixture,first,actionId,before}=await pendingBritishConsulateCandidates(context);
  const searchesBefore=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search')).length;
  fixture.enqueue('reply_directly',{reply:'Cancelled the pending venue lookup'});

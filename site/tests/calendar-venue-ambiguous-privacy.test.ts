@@ -65,6 +65,7 @@ for(const city of ['Hong Kong','Kuala Lumpur'])test(`active branch clarification
 });
 
 test('a city answer keeps an explicitly requested venue from the original synthetic draft request',async context=>{
+ context.mock.timers.enable({apis:['Date'],now:new Date('2026-10-29T12:00:00Z')});
  const fixture=venueFixture(context);await fixture.connect();
  const title='ORON-TEST-v149-20261029-BRITISH-CONSULATE';
  const request='Create a calendar draft titled "ORON-TEST-v149-20261029-BRITISH-CONSULATE" for 3 November 2026, 11am to noon Europe/London at British Consulate. Draft only. Do not approve it or create a Calendar event.';
