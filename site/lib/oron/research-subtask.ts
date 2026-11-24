@@ -1,4 +1,4 @@
-import { db, type Data } from './store';
+import { db } from './store';
 import { assertOperation } from './integration-operations';
 import { publicQueryProblem, WORKFLOW_LIMITS, sha256Hex, TERMINAL_RUN_STATUSES } from './workflow-contracts';
 
@@ -147,4 +147,3 @@ export async function joinResearchChild(owner: string, id: string, probe: Parent
   return { status: 'ok', evidence };
 }
 export async function getResearchChild(owner: string, id: string) { return load(owner, id); }
-export function childrenData(children: ResearchChild[]): Data[] { return children.map(child => ({ id: child.id, status: child.status, operation: child.operation })); }

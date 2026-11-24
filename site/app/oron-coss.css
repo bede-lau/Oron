@@ -59,7 +59,6 @@ body { background: var(--background); }
 .composer-field { flex: 1; min-width: 0; align-self: stretch; position: relative; display: flex; }
 .composer-field [data-slot="textarea-control"] { display: contents; }
 .composer[data-slot="input-group"] textarea { min-height: 36px; max-height: 168px; padding: 8px 10px; field-sizing: fixed; resize: none; font-size: 14px; line-height: 20px; border-radius: 0; }
-.composer-field .prompt-hint { top: 8px; left: 10px; right: 10px; font-size: 14px; line-height: 20px; }
 .composer .composer-actions { display: flex; gap: 4px; }
 .composer[data-slot="input-group"] [data-slot="button"] { align-self: flex-end; }
 .composer-source-label { font-size: 11px; }
@@ -119,7 +118,7 @@ body { background: var(--background); }
  .page-header > [data-slot="button"],.page-header > .button-row { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
  .empty-chat-heading .page-illustration { width: 58px; height: 58px; }
  .source-selection { grid-template-columns: 1fr; }
- .composer[data-slot="input-group"] textarea,.composer-field .prompt-hint { font-size: 16px; }
+ .composer[data-slot="input-group"] textarea { font-size: 16px; }
  .suggestions .prompt-copy small { display: none; }
  .chat-thread [data-slot="bubble"] { max-width: 100%; }
  .composer .composer-source-label { display: none; }
@@ -195,7 +194,6 @@ body { background: var(--background); }
 .composer[data-slot="input-group"] { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: start; min-height: 50px; }
 .composer-field { width: 100%; align-self: start; }
 .composer[data-slot="input-group"] textarea { min-height: 38px; padding: 9px 10px; }
-.composer-field .prompt-hint { inset: 0 10px auto; height: 38px; padding: 0; line-height: 20px; }
 .composer .composer-actions { align-items: center; height: 38px; margin: 0; }
 .composer[data-slot="input-group"] [data-slot="button"] { align-self: start; height: 38px; min-height: 38px; padding-inline: 10px; }
 .composer[data-slot="input-group"] .send-button { width: 38px; padding: 0; }

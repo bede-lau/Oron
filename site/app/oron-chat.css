@@ -137,7 +137,6 @@
 .composer[data-slot="input-group"]:focus-within { border-color: var(--workspace-control); box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-selected) 78%, transparent), 0 7px 22px rgb(13 24 28 / 8%); }
 .composer-field { min-height: 42px; }
 .composer[data-slot="input-group"] textarea { min-height: 42px; max-height: 168px; padding: 9px 10px; font-size: 16px; line-height: 1.5; caret-color: var(--workspace-action); }
-.composer-field .prompt-hint { top: 10px; font-size: 16px; line-height: 1.5; }
 .composer[data-slot="input-group"] [data-slot="button"] { width: 44px; height: 44px; min-height: 44px; border-radius: 11px; }
 .composer[data-slot="input-group"] .send-button { width: 44px; background: var(--workspace-action); color: var(--workspace-action-ink); box-shadow: 0 3px 8px color-mix(in srgb, var(--workspace-action) 20%, transparent); }
 .composer[data-slot="input-group"] .send-button:disabled { background: var(--workspace-muted); color: var(--workspace-secondary); }

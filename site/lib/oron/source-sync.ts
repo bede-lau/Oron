@@ -1,4 +1,4 @@
-import {settings,type Data} from './store';
+import {type Data} from './store';
 
 export const REVOKED_SOURCE_RETRY_MS=6*60*60_000;
 
@@ -28,8 +28,4 @@ export function isRevokedSourceCoolingDown(source:Data,generation:string|null,no
  // Legacy sources have no recorded generation. Give the current connection one chance to restore them,
  // then the failed attempt records its generation and the cooldown prevents a hot retry loop.
  return !generation||generation===revokedGeneration;
-}
-
-export async function currentSourceConnectionGeneration(owner:string,provider:string){
- return sourceConnectionGeneration(await settings(owner),provider);
 }
