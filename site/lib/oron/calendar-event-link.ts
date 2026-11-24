@@ -1,3 +1,4 @@
+import { draftLocation } from './calendar-location';
 import { normalizeAction } from './actions-store.ts';
 import type { ActionPayload } from './action-types.ts';
 import { localDateTime, validClockTime, validTimeZone, zonedTimeToUtc } from './schedule-time.ts';
@@ -325,7 +326,7 @@ export async function prepareLinkedCalendarEvent(
       kind: 'calendar', calendarId: 'primary', title, start: adjusted.start, end: adjusted.end, timeZone,
       description: originalUrl, location: eventLocation(event.location),
     };
-    try { return { payload: normalizeAction(candidate), clarification: null }; }
+    try { return { payload: normalizeAction(draftLocation(candidate)), clarification: null }; }
     catch { return clarification(); }
   } finally {
     clearTimeout(timer);

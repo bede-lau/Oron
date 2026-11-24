@@ -6,7 +6,7 @@ import {contextMessagesGuard,turnFenceGuard,type ContextMessageRef,type TurnFenc
 import {autoMemorySnapshots,filterEligibleAutoMemories} from './auto-memory.ts';
 import {evidenceAnchorScopeSql} from './evidence-anchor-sql.ts';
 import {isCalendarEventColorId} from './calendar-colors.ts';
-import {isNoLocationWord,providerLocation} from './calendar-location';
+import {isNoLocationWord} from './calendar-location';
 import {eventIdentity as canonicalEventIdentity} from './calendar-evidence.ts';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
@@ -58,8 +58,9 @@ export function normalizeAction(value:unknown):ActionPayload{
   if(x.colorId!==undefined&&x.colorId!==null&&x.colorId!==''&&!isCalendarEventColorId(x.colorId))throw new ActionError(400,'Choose a supported Google Calendar event colour.');
   const color=isCalendarEventColorId(x.colorId)?{colorId:x.colorId}:{};
   const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title??'','an event title',200,true),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),givenLocation=text(x.location??'','a location',500,true);
-  // "none", "blank" and similar are never stored as a place unless the action marks a venue with that name.
-  const literal=x.literalLocation===true&&!!givenLocation&&isNoLocationWord(givenLocation),location=providerLocation({location:givenLocation,literalLocation:literal}),named=literal?{literalLocation:true as const}:{};
+  // The stored location is never rewritten here, so drafts and receipts saved earlier keep their exact payload and hash.
+  // Placeholder words are dropped where a draft is built (draftLocation) and again at the provider write.
+  const literal=x.literalLocation===true&&!!givenLocation&&isNoLocationWord(givenLocation),location=givenLocation,named=literal?{literalLocation:true as const}:{};
   if(x.allDay===true){
    const validDate=(value:string)=>{if(!/^\d{4}-\d\d-\d\d$/.test(value))return false;const parsed=new Date(`${value}T00:00:00.000Z`);return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;};
    if(!validDate(start)||!validDate(end)||end<=start||(Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))>31*86400000)throw new ActionError(400,'Use valid all-day dates with an exclusive end date after the start, within 31 days.');
@@ -77,7 +78,7 @@ export function normalizeAction(value:unknown):ActionPayload{
  if(x.kind==='calendar-update'){
   only(x,['kind','calendarId','eventId','title','timeZone','start','end','location','previous','literalLocation']);
   if(x.literalLocation!==undefined&&typeof x.literalLocation!=='boolean')throw new ActionError(400,'Choose whether the location is a venue name.');
-  const calendarId=text(x.calendarId,'a calendar ID',254),eventId=text(x.eventId,'a calendar event ID',1024),title=text(x.title,'an event title',200),timeZone=text(x.timeZone,'an IANA time zone',80),start=text(x.start,'an ISO start date with offset',40),end=text(x.end,'an ISO end date with offset',40),givenLocation=text(x.location??'','a location',500,true),literal=x.literalLocation===true&&!!givenLocation&&isNoLocationWord(givenLocation),location=providerLocation({location:givenLocation,literalLocation:literal});
+  const calendarId=text(x.calendarId,'a calendar ID',254),eventId=text(x.eventId,'a calendar event ID',1024),title=text(x.title,'an event title',200),timeZone=text(x.timeZone,'an IANA time zone',80),start=text(x.start,'an ISO start date with offset',40),end=text(x.end,'an ISO end date with offset',40),givenLocation=text(x.location??'','a location',500,true),literal=x.literalLocation===true&&!!givenLocation&&isNoLocationWord(givenLocation),location=givenLocation;
   const previous=x.previous&&typeof x.previous==='object'&&!Array.isArray(x.previous)?x.previous as Record<string,unknown>:null;
   if(!previous)throw new ActionError(400,'A fresh calendar event snapshot is required.');
   const priorStart=text(previous.start,'the prior ISO start date with offset',40),priorEnd=text(previous.end,'the prior ISO end date with offset',40),priorLocation=text(previous.location??'','the prior location',500,true),etag=text(previous.etag,'the calendar event version',500),updated=text(previous.updated,'the calendar event update time',80);

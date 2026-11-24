@@ -16,3 +16,4 @@ Checkpoints were written with the edit they describe, in the same command, not a
 - Edit: handoff wording mentions opening an embedded SevenRooms box in its own tab; telegram-dining test updated; companion ZIP rebuilt at 0.1.2.
 - Edit: companion E2E gains a SevenRooms-shaped fixture (test-only host permission).
 - Edit: `form-terra.ts`: an unknown required manual choice no longer blocks approval of native fields (never filled); test added.
+- Edit (review round 1): stored payloads stay exact (`normalizeAction` no longer rewrites location; `draftLocation` at draft entry points; `locationMatches` on readback); unchanged update location kept; "leave the location unchanged" not a removal; quoted titles not venues; provider page name must equal venue+branch; provider reading filtered per venue; undated provider reading keeps retry prompt; fixtures use invented names.

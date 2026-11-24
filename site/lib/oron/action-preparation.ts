@@ -1,3 +1,4 @@
+import {draftLocation} from './calendar-location';
 import {callInterpretation,type InterpretationRole} from './interpretation-model';
 import {meetRequestIn} from './calendar-event-state';
 import {redactWithContext} from './credential-guard';
@@ -342,7 +343,7 @@ function normalizeProposal(raw:string,steps:number,tools:string[],request:string
   if(x.taskListId===null){if(/\bgoogle tasks?\b/i.test(request))value.taskListId='@default';else return {payload:null,clarification:'Which task list should I use? Say “Google Tasks” and I’ll use its verified default list.',trace:{steps,tools}};}
   if(x.notes===null)value.notes='';
  }
- try{return {payload:normalizeAction(value),clarification:null,trace:{steps,tools}};}catch{return {payload:null,clarification:'What should I draft, and where should it go?',trace:{steps,tools}};}
+ try{return {payload:normalizeAction(draftLocation(value)),clarification:null,trace:{steps,tools}};}catch{return {payload:null,clarification:'What should I draft, and where should it go?',trace:{steps,tools}};}
 }
 
 function pendingCalendarAction(value:PreparedInput):PendingCalendarAction|undefined{

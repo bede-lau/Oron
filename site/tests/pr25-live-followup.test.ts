@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { executeProviderAction } from "../lib/oron/action-providers.ts";
-import { normalizeAction } from "../lib/oron/actions-store.ts";
+import { executeProviderAction, reconcileProviderAction } from "../lib/oron/action-providers.ts";
+import { actionHash, normalizeAction } from "../lib/oron/actions-store.ts";
+import { parseBookingRequest } from "../lib/oron/calendar-booking.ts";
 import { emptyEventState, eventFieldsFromArgs, eventFieldsFromText, eventStateDraft, mergeEventState, readPendingEvent } from "../lib/oron/calendar-event-state.ts";
-import { isNoLocationWord, ownerLocation, providerLocation } from "../lib/oron/calendar-location.ts";
+import { draftLocation, isNoLocationWord, ownerLocation, providerLocation } from "../lib/oron/calendar-location.ts";
 import { prepareCalendarUpdate } from "../lib/oron/calendar-update.ts";
 import { availabilityFromEvidence, normalizeAvailabilityPage, readOnlyDiningBrowser, checkDining, diningReply, type AvailabilityEvidence } from "../lib/oron/dining.ts";
 import { normalizeSnapshot, schemaHash } from "../browser-companion/protocol.mjs";
@@ -25,11 +26,11 @@ const draftOf = (state: ReturnType<typeof base>) => eventStateDraft(state, "QA")
 
 test("no-location words are not places; real venues are", () => {
   for (const word of ["none", "None", "blank", "Blank", "empty", "n/a", "N/A", "tbd", "remove", "no location", "nothing", "-", "", "  ", "“blank”"]) assert.equal(isNoLocationWord(word), true, word);
-  for (const place of ["Blank Street Coffee", "The Empty Glass", "Dishoom King's Cross", "Room 4", "None Such Bar"]) assert.equal(isNoLocationWord(place), false, place);
+  for (const place of ["Blank Street Coffee", "The Empty Glass", "Blue Heron Harbour Row", "Room 4", "None Such Bar"]) assert.equal(isNoLocationWord(place), false, place);
   assert.deepEqual(ownerLocation("blank", "QA tomorrow 3pm, location blank"), { location: null, none: true, literal: false });
   assert.deepEqual(ownerLocation("Blank", "QA tomorrow 3pm at the bar called Blank"), { location: "Blank", none: false, literal: true });
   assert.deepEqual(ownerLocation("Blank", "location is “Blank”"), { location: "Blank", none: false, literal: true });
-  assert.deepEqual(ownerLocation("Dishoom", "at Dishoom"), { location: "Dishoom", none: false, literal: false });
+  assert.deepEqual(ownerLocation("Blue Heron", "at Blue Heron"), { location: "Blue Heron", none: false, literal: false });
 });
 
 test("router arguments and owner text: none/blank/empty/remove give no location, a real venue is kept", () => {
@@ -37,7 +38,7 @@ test("router arguments and owner text: none/blank/empty/remove give no location,
     const update = eventFieldsFromArgs(args, message);
     assert.equal(update.location, undefined, message); assert.equal(update.noLocation, true, message);
   }
-  assert.deepEqual(eventFieldsFromArgs({ location: "Dishoom King's Cross" }, "at Dishoom King's Cross"), { location: "Dishoom King's Cross" });
+  assert.deepEqual(eventFieldsFromArgs({ location: "Blue Heron Harbour Row" }, "at Blue Heron Harbour Row"), { location: "Blue Heron Harbour Row" });
   for (const text of ["QA tomorrow at 3pm, no location", "location blank", "leave the location blank", "location: none", "the location is empty", "remove the location", "without a location", "location n/a", "no location needed"]) {
     const update = eventFieldsFromText(text, emptyEventState("Europe/London"), NOW);
     assert.equal(update.location, undefined, text); assert.equal(update.noLocation, true, text);
@@ -68,11 +69,11 @@ test("an older saved state holding a literal placeholder is read as no location"
 });
 
 test("remove clears an earlier venue, a later venue replaces no location, and a venue called Blank is kept", () => {
-  let state = mergeEventState(base(), { location: "Dishoom King's Cross" });
+  let state = mergeEventState(base(), { location: "Blue Heron Harbour Row" });
   state = mergeEventState(state, eventFieldsFromText("actually remove the location", state, NOW));
   assert.equal(draftOf(state).location, "");
-  state = mergeEventState(state, eventFieldsFromArgs({ location: "Dishoom King's Cross" }, "put it at Dishoom King's Cross"));
-  assert.equal(state.noLocation, undefined); assert.equal(draftOf(state).location, "Dishoom King's Cross");
+  state = mergeEventState(state, eventFieldsFromArgs({ location: "Blue Heron Harbour Row" }, "put it at Blue Heron Harbour Row"));
+  assert.equal(state.noLocation, undefined); assert.equal(draftOf(state).location, "Blue Heron Harbour Row");
   state = mergeEventState(base(), eventFieldsFromArgs({ location: "Blank" }, "it's at the bar called Blank"));
   const named = draftOf(state);
   assert.deepEqual([named.location, named.literalLocation], ["Blank", true]);
@@ -80,17 +81,66 @@ test("remove clears an earlier venue, a later venue replaces no location, and a 
 });
 
 const event = (extra: Partial<CalendarAction> = {}): CalendarAction => ({ kind: "calendar", calendarId: "primary", title: "QA", start: "2026-12-01T16:00:00+00:00", end: "2026-12-01T16:30:00+00:00", timeZone: "Europe/London", description: "Regression notes", location: "", colorId: "9", ...extra });
-test("the action validator stores no placeholder location unless it is marked as a venue name", () => {
-  for (const word of ["blank", "None", "empty", "n/a", "remove"]) assert.equal((normalizeAction(event({ location: word })) as CalendarAction).location, "", word);
-  const literal = normalizeAction(event({ location: "Blank", literalLocation: true })) as CalendarAction;
+test("stored payloads stay exact; placeholders are dropped only where a draft is built", async () => {
+  // An older saved draft or applied action with a literal placeholder keeps its exact payload and hash.
+  for (const word of ["blank", "None", "empty"]) {
+    const old = event({ location: word });
+    const stored = normalizeAction(old) as CalendarAction;
+    assert.equal(stored.location, word); assert.equal("literalLocation" in stored, false);
+    assert.equal(await actionHash(normalizeAction(stored)), await actionHash(stored), word);
+  }
+  // New drafts from model input never carry the placeholder.
+  for (const word of ["blank", "None", "empty", "n/a", "remove"]) assert.equal((normalizeAction(draftLocation(event({ location: word }))) as CalendarAction).location, "", word);
+  const literal = normalizeAction(draftLocation(event({ location: "Blank", literalLocation: true }))) as CalendarAction;
   assert.deepEqual([literal.location, literal.literalLocation], ["Blank", true]);
-  const real = normalizeAction(event({ location: "Dishoom King's Cross", literalLocation: true })) as CalendarAction;
-  assert.deepEqual([real.location, real.literalLocation], ["Dishoom King's Cross", undefined]);
+  const real = normalizeAction(draftLocation(event({ location: "Blue Heron Harbour Row", literalLocation: true }))) as CalendarAction;
+  assert.deepEqual([real.location, real.literalLocation], ["Blue Heron Harbour Row", undefined]);
   assert.equal(providerLocation({ location: "blank" }), ""); assert.equal(providerLocation({ location: "Blank", literalLocation: true }), "Blank");
 });
 
+test("an event written earlier with a literal placeholder still reconciles to a verified receipt", async () => {
+  const old = event({ location: "blank", meet: undefined });
+  await withFetch(call => json({ id: call.url.pathname.split("/").at(-1), summary: old.title, description: old.description, location: "blank", colorId: old.colorId, start: { dateTime: old.start, timeZone: old.timeZone }, end: { dateTime: old.end, timeZone: old.timeZone } }), async calls => {
+    const receipt = await reconcileProviderAction(old as ActionPayload, { googleAccessToken: "token" }, "exec-old");
+    assert.match(receipt!.detail, /verified/i);
+    assert.equal(calls.every(call => call.method === "GET"), true);
+  });
+});
+
+const update = (location: string, previousLocation: string, extra: Record<string, unknown> = {}) => ({ kind: "calendar-update", calendarId: "primary", eventId: "evt1", title: "Dinner", timeZone: "Europe/London", start: "2026-12-01T20:00:00.000Z", end: "2026-12-01T21:00:00.000Z", location, ...extra, previous: { start: "2026-12-01T19:00:00.000Z", end: "2026-12-01T20:00:00.000Z", location: previousLocation, etag: "\"1\"", updated: "2026-11-20T10:00:00.000Z" } });
+test("a time-only edit keeps an existing location exactly, even one that reads like a placeholder", async () => {
+  for (const venue of ["Blank", "TBD", "None", "Blue Heron Harbour Row"]) {
+    const action = normalizeAction(draftLocation(update(venue, venue)));
+    assert.equal((action as { location: string }).location, venue);
+    let patched: Record<string, unknown> | null = null;
+    const stored = (start: string, end: string) => ({ id: "evt1", status: "confirmed", summary: "Dinner", etag: "\"1\"", updated: "2026-11-20T10:00:00.000Z", location: venue, htmlLink: "https://calendar.google.com/calendar/event?eid=x", start: { dateTime: start, timeZone: "Europe/London" }, end: { dateTime: end, timeZone: "Europe/London" } });
+    await withFetch(call => { if (call.method === "PATCH") { patched = call.body; return json(stored("2026-12-01T20:00:00Z", "2026-12-01T21:00:00Z")); } return json(patched ? stored("2026-12-01T20:00:00Z", "2026-12-01T21:00:00Z") : stored("2026-12-01T19:00:00Z", "2026-12-01T20:00:00Z")); }, async () => {
+      await executeProviderAction(action, { googleAccessToken: "token" }, `exec-update-${venue}`);
+    });
+    assert.deepEqual(Object.keys(patched!).sort(), ["end", "start"], venue);
+  }
+  // A requested removal still writes an empty location; a placeholder the model supplied as the new value is dropped.
+  assert.equal((normalizeAction(draftLocation(update("none", "Blue Heron Harbour Row"))) as { location: string }).location, "");
+});
+
+test("leaving or keeping the location is not a removal; quoted titles are not venues", async () => {
+  for (const text of ["move it to 4pm and leave the location unchanged", "leave the location as it is", "keep the location", "don't remove the location", "do not clear the venue"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, undefined, text);
+  for (const text of ["leave the location blank", "leave location empty", "leave the venue out"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, true, text);
+  // An event titled "Blank" with location blank has no location.
+  assert.deepEqual(ownerLocation("blank", "add an event called “Blank” tomorrow 3pm, location: blank"), { location: null, none: true, literal: false });
+  assert.deepEqual(ownerLocation("blank", "add “Blank” tomorrow 3pm, location blank"), { location: null, none: true, literal: false });
+  assert.deepEqual(ownerLocation("Blank", "QA tomorrow 3pm at “Blank”"), { location: "Blank", none: false, literal: true });
+  // A title that contains "location: ..." does not supply the venue; the clause outside the quotes does.
+  const options = { now: NOW, timeZone: "Europe/London", calendarId: "primary" };
+  const plan = parseBookingRequest("book “Review location: London plan” on 1 Dec 2026 3pm to 4pm, location: Room 4", options as never);
+  const none = parseBookingRequest("book “Review location: London plan” on 1 Dec 2026 3pm to 4pm", options as never);
+  assert.equal(JSON.stringify(plan).includes("London plan\",\"location"), false);
+  if (plan) assert.match(JSON.stringify(plan), /Room 4/);
+  if (none) assert.doesNotMatch(JSON.stringify(none), /"location":"London/);
+});
+
 test("Google create: exact body for no location, a placeholder that slipped through, a real venue and a venue called Blank", async () => {
-  const cases: [Partial<CalendarAction>, string | undefined][] = [[{ location: "" }, undefined], [{ location: "blank" }, undefined], [{ location: "None" }, undefined], [{ location: "Dishoom King's Cross" }, "Dishoom King's Cross"], [{ location: "Blank", literalLocation: true }, "Blank"]];
+  const cases: [Partial<CalendarAction>, string | undefined][] = [[{ location: "" }, undefined], [{ location: "blank" }, undefined], [{ location: "None" }, undefined], [{ location: "Blue Heron Harbour Row" }, "Blue Heron Harbour Row"], [{ location: "Blank", literalLocation: true }, "Blank"]];
   for (const [extra, expected] of cases) {
     let sent: Record<string, unknown> = {};
     await withFetch(call => {
@@ -109,24 +159,24 @@ test("Google create: exact body for no location, a placeholder that slipped thro
 });
 
 test("calendar update: 'location to none' prepares an empty location and a real venue is unchanged", async () => {
-  const stored = { id: "evt1", status: "confirmed", summary: "Dinner with Maya", etag: "\"1\"", updated: "2026-11-20T10:00:00.000Z", location: "Dishoom", start: { dateTime: "2026-12-01T19:00:00Z", timeZone: "Europe/London" }, end: { dateTime: "2026-12-01T20:00:00Z", timeZone: "Europe/London" } };
+  const stored = { id: "evt1", status: "confirmed", summary: "Dinner with Maya", etag: "\"1\"", updated: "2026-11-20T10:00:00.000Z", location: "Blue Heron", start: { dateTime: "2026-12-01T19:00:00Z", timeZone: "Europe/London" }, end: { dateTime: "2026-12-01T20:00:00Z", timeZone: "Europe/London" } };
   const fetcher = (async (input: RequestInfo | URL) => String(input).includes("/events/evt1") ? json(stored) : json({ items: [stored], timeZone: "Europe/London" })) as typeof fetch;
   const options = { fetcher, token: async () => "token", now: () => NOW, timeZone: "Europe/London" };
   const removed = await prepareCalendarUpdate("owner", "change the dinner with Maya location to none", options);
-  assert.equal(removed.payload?.location, ""); assert.equal(removed.payload?.previous.location, "Dishoom");
-  const moved = await prepareCalendarUpdate("owner", "change the dinner with Maya location to Hoppers Soho", options);
-  assert.equal(moved.payload?.location, "Hoppers Soho");
+  assert.equal(removed.payload?.location, ""); assert.equal(removed.payload?.previous.location, "Blue Heron");
+  const moved = await prepareCalendarUpdate("owner", "change the dinner with Maya location to Grey Wren Mill Lane", options);
+  assert.equal(moved.payload?.location, "Grey Wren Mill Lane");
 });
 
 /* ---------- Dining: SevenRooms provider page ---------- */
 
-const page = (extra: Record<string, unknown> = {}) => ({ url: "https://www.sevenrooms.com/explore/dishoomkingscross/reservations/create/search/?date=2026-11-26", provider: "sevenrooms", venue: "Dishoom King's Cross", branch: "Dishoom King's Cross", date: "2026-11-26", partySize: "2", slots: ["16:45", "21:30", "21:30"], blocker: null, soldOut: false, ...extra });
+const page = (extra: Record<string, unknown> = {}) => ({ url: "https://www.sevenrooms.com/explore/blueheronharbourrow/reservations/create/search/?date=2026-11-26", provider: "sevenrooms", venue: "Blue Heron Harbour Row", branch: "Blue Heron Harbour Row", date: "2026-11-26", partySize: "2", slots: ["16:45", "21:30", "21:30"], blocker: null, soldOut: false, ...extra });
 const reading = (extra: Record<string, unknown> = {}): AvailabilityEvidence => ({ ...normalizeAvailabilityPage(page(extra))!, id: "r1", deviceId: "d1", readAt: NOW });
-const want = { url: "https://www.dishoom.com/kings-cross/", date: "2026-11-26", time: "16:45", partySize: 2, area: "King's Cross", venue: "Dishoom" };
+const want = { url: "https://www.blueheron.example/harbour-row/", date: "2026-11-26", time: "16:45", partySize: 2, area: "Harbour Row", venue: "Blue Heron" };
 
 test("a SevenRooms venue page reading is normalized with provider, exact date, party and branch", () => {
   const read = reading();
-  assert.deepEqual([read.provider, read.origin, read.url, read.date, read.partySize, read.branch, read.slots], ["sevenrooms", "https://www.sevenrooms.com", "https://www.sevenrooms.com/explore/dishoomkingscross/reservations/create/search/", "2026-11-26", 2, "Dishoom King's Cross", ["16:45", "21:30"]]);
+  assert.deepEqual([read.provider, read.origin, read.url, read.date, read.partySize, read.branch, read.slots], ["sevenrooms", "https://www.sevenrooms.com", "https://www.sevenrooms.com/explore/blueheronharbourrow/reservations/create/search/", "2026-11-26", 2, "Blue Heron Harbour Row", ["16:45", "21:30"]]);
   // The provider mark is only kept for SevenRooms' own venue reservation page.
   assert.equal(normalizeAvailabilityPage(page({ url: "https://example.com/explore/x/reservations/a" }))!.provider, undefined);
   assert.equal(normalizeAvailabilityPage(page({ url: "https://www.sevenrooms.com/landing/x" }))!.provider, undefined);
@@ -140,23 +190,32 @@ test("provider reading answers only the exact branch, day and party", () => {
   assert.equal(availabilityFromEvidence(reading({ partySize: "4" }), want, NOW).state, "needs_reading");
   assert.equal(availabilityFromEvidence(reading({ date: "" }), want, NOW).state, "handoff");
   // Another branch or another venue on the same provider never counts, nor does an unmarked page on that origin.
-  for (const other of [{ venue: "Dishoom Shoreditch", branch: "Dishoom Shoreditch" }, { venue: "Hoppers King's Cross", branch: "Hoppers King's Cross" }, { provider: undefined }]) assert.deepEqual(availabilityFromEvidence(reading(other), want, NOW), { state: "needs_reading" });
+  for (const other of [{ venue: "Blue Heron Mill Lane", branch: "Blue Heron Mill Lane" }, { venue: "Grey Wren Harbour Row", branch: "Grey Wren Harbour Row" }, { provider: undefined }]) assert.deepEqual(availabilityFromEvidence(reading(other), want, NOW), { state: "needs_reading" });
   assert.deepEqual(availabilityFromEvidence(reading(), { ...want, venue: undefined }, NOW), { state: "needs_reading" });
+  // A similarly named restaurant in the same area is another venue.
+  for (const name of ["Blue Heron Café Harbour Row", "Little Blue Heron Harbour Row", "Blue Heron"]) assert.deepEqual(availabilityFromEvidence(reading({ venue: name, branch: name }), want, NOW), { state: "needs_reading" }, name);
   assert.deepEqual(availabilityFromEvidence({ ...reading(), readAt: NOW - 11 * 60_000 }, want, NOW), { state: "needs_reading" });
   assert.deepEqual(availabilityFromEvidence(reading({ blocker: "captcha" }), want, NOW), { state: "handoff", reason: "captcha" });
 });
 
 test("the read-only browser falls back to the provider page and the result is never approvable", async () => {
   const origins: string[] = [];
-  const browser = readOnlyDiningBrowser(async origin => { origins.push(origin); return origin === "https://www.sevenrooms.com" ? reading() : null; }, "King's Cross", () => NOW, "Dishoom");
-  const request = { intent: "reservation" as const, venue: "Dishoom", area: "King's Cross", partySize: 2, date: "2026-11-26", time: "16:45", timeZone: "Europe/London", notes: "" };
-  const booking = await checkDining({ id: "b1", conversationId: "tg:1", request, venueName: "Dishoom", route: { kind: "venue_browser", url: want.url }, guestName: "", browser, now: NOW });
-  assert.deepEqual(origins, ["https://www.dishoom.com", "https://www.sevenrooms.com"]);
-  assert.deepEqual([booking.status, booking.handoffReason, booking.proposal?.slot, booking.evidence?.branch, booking.evidence?.date], ["handoff", "read_only", "16:45", "Dishoom King's Cross", "2026-11-26"]);
+  const browser = readOnlyDiningBrowser(async origin => { origins.push(origin); return origin === "https://www.sevenrooms.com" ? reading() : null; }, "Harbour Row", () => NOW, "Blue Heron");
+  const request = { intent: "reservation" as const, venue: "Blue Heron", area: "Harbour Row", partySize: 2, date: "2026-11-26", time: "16:45", timeZone: "Europe/London", notes: "" };
+  const booking = await checkDining({ id: "b1", conversationId: "tg:1", request, venueName: "Blue Heron", route: { kind: "venue_browser", url: want.url }, guestName: "", browser, now: NOW });
+  assert.deepEqual(origins, ["https://www.blueheron.example", "https://www.sevenrooms.com"]);
+  assert.deepEqual([booking.status, booking.handoffReason, booking.proposal?.slot, booking.evidence?.branch, booking.evidence?.date], ["handoff", "read_only", "16:45", "Blue Heron Harbour Row", "2026-11-26"]);
   assert.match(diningReply(booking), /shows 16:45 for 2 people .* It isn’t booked/);
   assert.deepEqual(await browser.book({ url: want.url, date: want.date, slot: "16:45", partySize: 2, timeZone: "Europe/London", guestName: "", idempotencyKey: "k" }), { state: "handoff", reason: "unsupported" });
+  // A newer reading of another restaurant on the provider does not hide this venue's still-current reading.
+  const both = [reading({ venue: "Grey Wren Harbour Row", branch: "Grey Wren Harbour Row" }), reading()];
+  const shared = readOnlyDiningBrowser(async (origin, accept) => origin === "https://www.sevenrooms.com" ? both.find(item => !accept || accept(item)) ?? null : null, "Harbour Row", () => NOW, "Blue Heron");
+  assert.equal((await shared.availability({ ...want, timeZone: "Europe/London" })).state, "available");
+  // A provider reading with no verified date keeps the "read it again" prompt instead of ending the check.
+  const undated = readOnlyDiningBrowser(async origin => origin === "https://www.sevenrooms.com" ? reading({ date: "" }) : null, "Harbour Row", () => NOW, "Blue Heron");
+  assert.deepEqual(await undated.availability({ ...want, timeZone: "Europe/London" }), { state: "needs_reading" });
   // Without the venue name, or with another venue's provider page, the provider reading is not used.
-  const other = readOnlyDiningBrowser(async origin => origin === "https://www.sevenrooms.com" ? reading({ venue: "Dishoom Shoreditch", branch: "Dishoom Shoreditch" }) : null, "King's Cross", () => NOW, "Dishoom");
+  const other = readOnlyDiningBrowser(async origin => origin === "https://www.sevenrooms.com" ? reading({ venue: "Blue Heron Mill Lane", branch: "Blue Heron Mill Lane" }) : null, "Harbour Row", () => NOW, "Blue Heron");
   assert.equal((await other.availability({ ...want, timeZone: "Europe/London" })).state, "needs_reading");
 });
 
