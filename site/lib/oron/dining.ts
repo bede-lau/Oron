@@ -311,7 +311,8 @@ export const SEVENROOMS_ORIGIN='https://www.sevenrooms.com';
 const isSevenRoomsVenuePage=(url:URL)=>url.origin===SEVENROOMS_ORIGIN&&/^\/explore\/[a-z0-9_-]+\/reservations\//i.test(url.pathname);
 /** True when the provider page's own name is exactly the venue, or the venue with the requested branch, in either order. */
 export function providerPageNames(page:{venue:string;branch:string},venue:string,area:string):boolean{
- const words=(value:string)=>foldPlace(value).split(' ').filter(Boolean).sort().join(' '),wanted=words(`${venue} ${area}`);
+ // Each word counts once, so a venue already given with its branch ("Blue Heron Harbour Row" in "Harbour Row") is the same name.
+ const words=(value:string)=>[...new Set(foldPlace(value).split(' ').filter(Boolean))].sort().join(' '),wanted=words(`${venue} ${area}`);
  if(!foldPlace(venue))return false;
  return [page.venue,page.branch].some(name=>!!foldPlace(name)&&words(name)===wanted);
 }
