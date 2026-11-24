@@ -28,6 +28,7 @@ function planRows(rows: ProjectPlanRow[] = []): ProjectPlanRow[] {
 }
 
 const samePlan = (a: ProjectPlanRow[] | undefined, b: ProjectPlanRow[] | undefined) => JSON.stringify(planRows(a)) === JSON.stringify(planRows(b));
+const planRowUnnamed = (row: ProjectPlanRow) => !row.project.trim() && row.roles.trim() !== "";
 const planInputId = (key: number, field: keyof ProjectPlanRow) => `project-plan-${key}-${field}`;
 
 const emptyProject: ProjectFields = { title: "", criteria: "", notes: "", query: "" };
@@ -174,7 +175,6 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
 
   function updatePlanRow(key: number, field: keyof ProjectPlanRow, value: string) {
     setPlan(current => current.map(row => row.key === key ? { ...row, [field]: value } : row));
-    if (field === "project") setPlanErrors(current => current.filter(item => item !== key));
     setStatus("");
   }
 
@@ -212,7 +212,7 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!draft.title.trim()) { titleRef.current?.focus(); return; }
-    const unnamed = plan.filter(row => !row.project.trim() && row.roles.trim()).map(row => row.key);
+    const unnamed = plan.filter(planRowUnnamed).map(row => row.key);
     if (unnamed.length) {
       focusAfterRender.current = planInputId(unnamed[0], "project");
       setPlanErrors(unnamed);
@@ -364,7 +364,8 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
                 <legend>Project plan</legend>
                 <p id="project-plan-hint" className="project-muted">Map planned portfolio work to the roles it demonstrates. Private to you: never sent to public research.</p>
                 {plan.length > 0 && <ol className="project-plan-rows">{plan.map((row, index) => {
-                  const invalid = planErrors.includes(row.key);
+                  // Flagged by a save attempt, shown only while the row still has roles and no name.
+                  const invalid = planErrors.includes(row.key) && planRowUnnamed(row);
                   const errorId = `project-plan-${row.key}-error`;
                   return <li key={row.key} role="group" aria-label={`Plan row ${index + 1}`}>
                     <div className="project-plan-field">
