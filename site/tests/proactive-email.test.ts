@@ -46,7 +46,7 @@ test('first Gmail poll records a baseline and does not backfill existing mail',a
 });
 
 test('new urgent messages are classified once and sent only to the linked private chat',async t=>{
- const {save}=fixture(t);await save();let reads=0,sends:Data[]=[];let historyCalls=0;
+ const {save}=fixture(t);await save();let reads=0;const sends:Data[]=[];let historyCalls=0;
  const createClient=()=>({getGmailProfile:async()=>({emailAddress:'owner@example.test',historyId:'100'}),listGmailHistory:async()=>{historyCalls++;return {historyId:'101',nextPageToken:null,messageIds:['new-message']};},readGmailMessages:async(ids:string[])=>{reads++;return ids.map(message);}});
  const result=await checkProactiveEmail('owner',deps({createClient,send:async(owner,chatId,text)=>{sends.push({owner,chatId,text});}}));
  assert.equal(result.alertsSent,1);assert.equal(reads,1);assert.equal(historyCalls,1);assert.equal(sends.length,1);assert.equal(sends[0].owner,'owner');assert.equal(sends[0].chatId,'42');assert.match(sends[0].text,/Account access requires a response/);
