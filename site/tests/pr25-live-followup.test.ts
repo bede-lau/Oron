@@ -134,7 +134,7 @@ test("a time-only edit keeps an existing location exactly, even one that reads l
 });
 
 test("leaving or keeping the location is not a removal; quoted titles are not venues", async () => {
-  for (const text of ["move it to 4pm and leave the location unchanged", "leave the location as it is", "keep the location", "don't remove the location", "do not clear the venue"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, undefined, text);
+  for (const text of ["move it to 4pm and leave the location unchanged", "leave the location as it is", "keep the location", "don't remove the location", "do not clear the venue", "move it to 4pm and keep the venue rather than leave the venue unset", "don't leave the location blank"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, undefined, text);
   for (const text of ["leave the location blank", "leave location empty", "leave the venue out", "move it to 4pm and leave the location unset"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, true, text);
   // An event titled "Blank" with location blank has no location.
   assert.deepEqual(ownerLocation("blank", "add an event called “Blank” tomorrow 3pm, location: blank"), { location: null, none: true, literal: false });
@@ -211,6 +211,7 @@ test("provider reading answers only the exact branch, day and party", () => {
   assert.deepEqual(availabilityFromEvidence(reading(), { ...want, venue: undefined }, NOW), { state: "needs_reading" });
   // The venue may already be given with its branch.
   assert.equal(availabilityFromEvidence(reading(), { ...want, venue: "Blue Heron Harbour Row" }, NOW).state, "available");
+  assert.deepEqual(availabilityFromEvidence(reading({ venue: "Blue Blue Heron Harbour Row", branch: "Blue Blue Heron Harbour Row" }), want, NOW), { state: "needs_reading" });
   // A similarly named restaurant in the same area is another venue.
   for (const name of ["Blue Heron Café Harbour Row", "Little Blue Heron Harbour Row", "Blue Heron"]) assert.deepEqual(availabilityFromEvidence(reading({ venue: name, branch: name }), want, NOW), { state: "needs_reading" }, name);
   assert.deepEqual(availabilityFromEvidence({ ...reading(), readAt: NOW - 11 * 60_000 }, want, NOW), { state: "needs_reading" });
