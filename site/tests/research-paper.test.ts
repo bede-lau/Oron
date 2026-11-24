@@ -214,6 +214,8 @@ test('keeps Markdown labels with angle-bracketed destinations, nested or escaped
     'unbalanced ] label](https://arxiv.org/abs/2401.00010)',
     '[<https://arxiv.org/abs/2401.00011>](<https://arxiv.org/abs/2401.00011>)',
     '[![cover [img]](https://arxiv.org/abs/2401.00013) Image Label](https://arxiv.org/abs/2401.00012)',
+    '[see https://arxiv.org/abs/2401.00015 too](https://arxiv.org/abs/2401.00014)',
+    '[Indexing `a[i` and ``x]`y`` in code](https://arxiv.org/abs/2401.00016)',
   ].join('\n')), [
     ['2401.00001', 'https://arxiv.org/abs/2401.00001', 'Angle Destination'],
     ['2401.00002', 'https://arxiv.org/abs/2401.00002v2', 'Survey [v2] of [nested [deep]] labels'],
@@ -226,7 +228,11 @@ test('keeps Markdown labels with angle-bracketed destinations, nested or escaped
     ['2401.00009', 'https://arxiv.org/abs/2401.00009', ''],
     ['2401.00010', 'https://arxiv.org/abs/2401.00010', ''],
     ['2401.00011', 'https://arxiv.org/abs/2401.00011', ''],
+    ['2401.00013', 'https://arxiv.org/abs/2401.00013', 'cover [img]'],
     ['2401.00012', 'https://arxiv.org/abs/2401.00012', '![cover [img]](https://arxiv.org/abs/2401.00013) Image Label'],
+    ['2401.00015', 'https://arxiv.org/abs/2401.00015', ''],
+    ['2401.00014', 'https://arxiv.org/abs/2401.00014', 'see https://arxiv.org/abs/2401.00015 too'],
+    ['2401.00016', 'https://arxiv.org/abs/2401.00016', 'Indexing `a[i` and ``x]`y`` in code'],
   ]);
 });
 

@@ -81,16 +81,18 @@ export const paperBatchLimits = { characters: 20000, links: 100, papers: 25 } as
 export type PaperBatchEntry = { id: string; url: string; title: string; duplicates: number; existingId: string | null };
 export type PaperBatchPreview = { entries: PaperBatchEntry[]; invalid: { text: string; reason: string }[]; overLimit: number; ignoredLines: number };
 
-/** Label of a Markdown link `[label](url)` or `[label](<url>)` whose destination starts at `start`; brackets in the label may nest or be escaped. */
+/** Label of a Markdown link `[label](url)` or `[label](<url>)` whose destination starts at `start`; brackets in the label may nest, be escaped, or sit in inline code. */
 function markdownLabel(line: string, start: number): { label: string; labelStart: number; labelEnd: number } {
   const none = { label: '', labelStart: -1, labelEnd: -1 };
   const close = start - (line[start - 1] === '<' ? 3 : 2);
   if (close < 1 || line.slice(close, close + 2) !== '](') return none;
   const escaped = (index: number) => { let slashes = 0; while (line[index - 1 - slashes] === '\\') slashes += 1; return slashes % 2 === 1; };
   if (escaped(close)) return none;
+  const code = new Set<number>();
+  for (const span of line.slice(0, close).matchAll(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g)) for (let index = span.index; index < span.index + span[0].length; index += 1) code.add(index);
   let depth = 1;
   for (let index = close - 1; index >= Math.max(0, close - 400); index -= 1) {
-    if (line[index] !== '[' && line[index] !== ']' || escaped(index)) continue;
+    if (line[index] !== '[' && line[index] !== ']' || escaped(index) || code.has(index)) continue;
     depth += line[index] === ']' ? 1 : -1;
     if (depth) continue;
     const label = line.slice(index + 1, close).replace(/\\([[\]\\])/g, '$1').replace(/\s+/g, ' ').trim();
@@ -112,8 +114,8 @@ export async function previewResearchPapers(database: D1Database, owner: string,
     const found = [...line.matchAll(/\bhttps?:\/\/[^\s<>()[\]"'`]+/gi)].map(match => ({ link: match[0], start: match.index, ...markdownLabel(line, match.index) }));
     if (!found.length) { if (line.trim()) ignoredLines += 1; continue; }
     for (const match of found) {
-      // A link written inside another link's label is that label's text, not a separate entry.
-      if (found.some(other => other.labelStart >= 0 && match.start > other.labelStart && match.start < other.labelEnd)) continue;
+      // `[url](url)` is one link whose label is its own address; any other link inside a label is still read.
+      if (found.some(other => match.start > other.labelStart && match.start < other.labelEnd && other.label.replace(/^<|>$/g, '') === match.link)) continue;
       if (++links > paperBatchLimits.links) { overLimit += 1; continue; }
       const link = match.link.replace(/[.,;:!?*_]+$/, '');
       let paper: { id: string; url: string };
