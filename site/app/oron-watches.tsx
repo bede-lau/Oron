@@ -25,6 +25,10 @@ type Watch = {
   stopReason?: string;
 };
 
+/** Reads the clock at call time. Call it from event handlers, not during render. */
+function isFuture(timestamp: number) {
+  return timestamp > Date.now();
+}
 function localMinute(timestamp: number) {
   const date = new Date(timestamp);
   return new Date(timestamp - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
@@ -124,7 +128,7 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
     if (!nextCheck || busy) return;
     const time = new FormData(event.currentTarget).get("nextCheckTime");
     const dueAt = typeof time === "string" ? new Date(time).getTime() : NaN;
-    if (!Number.isFinite(dueAt) || dueAt <= Date.now() || localMinute(dueAt) !== time) {
+    if (!Number.isFinite(dueAt) || !isFuture(dueAt) || localMinute(dueAt) !== time) {
       onError("Choose a valid future time for the next check.");
       return;
     }
