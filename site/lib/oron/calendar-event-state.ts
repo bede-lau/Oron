@@ -235,6 +235,33 @@ export function isQuestionDetour(message:string){
  return /\?\s*$/.test(value)||/^(?:what|when|where|who|why|how|which|is|are|do|does|did|can you (?:tell|check|find|show|look))\b/i.test(value)||isHighConfidenceCalendarRead(value);
 }
 
+const STANDALONE_LEAD='(?:(?:ok(?:ay)?|so|and|also|now|hey|hi|btw|please|pls|quick\\s+question|(?:can|could|would|will)\\s+you|i\\s+(?:want|need)\\s+you\\s+to)[,:\\s]+)*';
+const WH_QUESTION=new RegExp(`^${STANDALONE_LEAD}(?:what|what's|whats|who|who's|whose|why|how|which|where|when)\\b`,'i');
+const AUX_QUESTION=/^(?:is|are|was|were|do|does|did|can|could|would|will|should|has|have)\b[\s\S]*\?$/i;
+const ANSWER_COMMAND=new RegExp(`^${STANDALONE_LEAD}(?:reply|respond|answer|tell\\s+me|explain|summari[sz]e|translate|calculate|compute|solve|define|compare|convert|count|spell|describe|recommend|suggest|list|write|give\\s+me|show\\s+me|help\\s+me|search|look\\s+up|google|research)\\b`,'i');
+// Words that can name, supply or point back at a detail of the event being set up.
+const EVENT_REFERENCE=/\b(?:title|titled|named?|call(?:ed)?\s+it|date|day|time|times|start(?:s|ing)?|end(?:s|ing)?|finish(?:es)?|duration|long|location|venue|address|place|colou?r|description|notes?|calendar|event|meeting|appointment|booking|draft|invite|earlier|later|longer|shorter|hours?|hrs?|minutes?|mins?|morning|afternoon|evening|tonight|today|tomorrow|tmr|noon|midnight|week|weekend|month)\b|\b(?:make|call|name|set|put|move|keep|book|schedule|add|change|use)\s+(?:it|that|this)\b|^(?:(?:ok(?:ay)?|so|and|or)[,\s]+)?(?:what|how)\s+about\b/i;
+/**
+ * A self-contained request (a question or an instruction to answer) that
+ * neither supplies nor refers to a detail of the pending event. It is a turn
+ * of its own: the pending clarification is paused, never re-asked, and the
+ * message is never merged as event data. Anything that carries or mentions an
+ * event field, and any short non-question answer, stays a continuation.
+ */
+export function isStandaloneRequest(message:string,state:Pick<PendingEventState,'startTime'|'endTime'|'durationMinutes'>,now:number){
+ const value=message.trim().replace(/[’‘]/g,"'");
+ if(!value||EVENT_REFERENCE.test(value))return false;
+ const text=extractEventText(value,state,now);
+ // Naming phrases ("called", "title", "call it") were excluded above, so a title
+ // here is a bare quotation: the subject of the question, not an event title.
+ const fields=Object.keys(text.update).filter(key=>key!=='title');
+ if(fields.length||text.ambiguous.length)return false;
+ const sentences=value.split(/(?<=[.!?])\s+|\n+/).map(sentence=>sentence.trim()).filter(Boolean);
+ // A yes/no question about “it”, “that” or a bare number is about the pending event.
+ const auxiliary=(sentence:string)=>AUX_QUESTION.test(sentence)&&!/\b(?:it|that|this|there|\d{1,2})\b/i.test(sentence);
+ return sentences.some(sentence=>WH_QUESTION.test(sentence)||auxiliary(sentence)||ANSWER_COMMAND.test(sentence))||/\d\s*(?:[+*×÷=]|\s\/\s)\s*\d/.test(value);
+}
+
 /**
  * Rebuild typed state for a generic needs_input action (e.g. a
  * prepare_external_action clarification saved with only its request and the

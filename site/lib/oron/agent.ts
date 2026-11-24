@@ -69,7 +69,7 @@ import {calendarBookingRequest,routeUserTurn,type TurnDispatch} from './turn-rou
 import {maybeRunComposedTurn} from './composition';
 import {rebindCompositionHead} from './composition-store';
 import {asksForEvidenceComparison,compareLabelledEvidence} from './evidence-conflicts';
-import {activePendingEvent,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
+import {activePendingEvent,emptyEventState,eventFieldsFromArgs,extractEventText,eventStateDraft,eventStateQuestion,isQuestionDetour,isSeparateEventRequest,isStandaloneRequest,mergeEventState,missingEventFields,type PendingEventState,type PendingEventUpdate} from './calendar-event-state';
 import {calendarColorIdFor} from './calendar-colors';
 import {canEditVenue,confirmsVenueCandidate,confirmsPublicLocationSearch,declinesPublicLocationSearch,isAmbiguousBarePublicArea,isRecognizedPublicArea,locationLookupFromTurns,locationLookupRequested,publicVenueSpan,publicVenueQuery,publicBookingVenueQuery,resolveCalendarVenue,safeVenueUrl,type PendingLocationLookup} from './calendar-venue';
 import {modelStageReceipt,type ModelStageReceipt} from './web-research';
@@ -325,7 +325,10 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // an explicit cancellation, or a clearly separate event. A router label alone
  // (new_event, a direct reply) can never reset it.
  const eventChain=sourceIds===undefined&&attachments.length===0&&!isActionCancellation(message)&&!isSeparateEventRequest(message)?activePendingEvent(priorTurns as Data[],routingZone,Date.now()):null;
- const activeCalendarEvent=eventChain?{knownFields:{title:eventChain.state.title,date:eventChain.state.date,startTime:eventChain.state.startTime,endTime:eventChain.state.endTime,durationMinutes:eventChain.state.durationMinutes,location:eventChain.state.location,description:eventChain.state.description,colorId:eventChain.state.colorId},originalHumanRequest:eventChain.request}:null;
+ // A self-contained request that carries no detail of the pending event is its
+ // own turn: the event is paused (and resumes afterwards), never re-asked.
+ const standaloneRequest=!!eventChain&&!options.generatedPrompt&&isStandaloneRequest(message,eventChain.state,Date.now());
+ const activeCalendarEvent=eventChain&&!standaloneRequest?{knownFields:{title:eventChain.state.title,date:eventChain.state.date,startTime:eventChain.state.startTime,endTime:eventChain.state.endTime,durationMinutes:eventChain.state.durationMinutes,location:eventChain.state.location,description:eventChain.state.description,colorId:eventChain.state.colorId},originalHumanRequest:eventChain.request}:null;
  const initialVenueAnchor=locationLookupFromTurns(priorTurns as Data[],message);
  const pendingVenueCandidates=(initialVenueAnchor?.state as (PendingLocationLookup&{candidates?:Array<{name:string;address:string}>})|null)?.candidates||[];
  const independentSearchText=message.trim().replace(/^\s*(?:separately|unrelated|different topic|new topic|separate question)\s*[:,]\s*/i,'');
@@ -674,8 +677,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  // A short answer the router mislabels (a direct reply, a generic action) is
  // re-routed to the booking tool; read-only questions and status/cancel stay detours.
+ // The router has no pending event to continue for a standalone request, so a
+ // field-less "continue" label is a mislabel: the request is answered instead.
+ if(standaloneRequest&&dispatch?.tool==='prepare_calendar_booking'&&dispatch.arguments.contextMode!=='new_event'&&!sourceRead){
+  console.info('oron.integration.router_override',JSON.stringify({operation:'standalone_request',routed:dispatch.tool}));
+  dispatch={tool:'answer_with_context',arguments:{request:message},model:dispatch.model,usage:dispatch.usage};
+ }
  const otherActionKind=dispatch?.tool==='prepare_external_action'&&['email','task','notion'].includes(String(dispatch.arguments.kind));
- if(eventChain&&dispatch&&!sourceRead&&dispatch.tool!=='prepare_calendar_booking'&&!otherActionKind&&!['cancel_action','check_action_status'].includes(dispatch.tool)&&!(dispatch.tool!=='reply_directly'&&isQuestionDetour(message))){
+ if(eventChain&&!standaloneRequest&&dispatch&&!sourceRead&&dispatch.tool!=='prepare_calendar_booking'&&!otherActionKind&&!['cancel_action','check_action_status'].includes(dispatch.tool)&&!(dispatch.tool!=='reply_directly'&&isQuestionDetour(message))){
   const first=dispatch;
   try{
    dispatch=await latency.measure('intent_dispatch',()=>dispatchTurn({...routeInput,forceTool:'prepare_calendar_booking'}));
@@ -691,11 +700,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // A clear read-only calendar question is a detour even with no router: it is
  // answered from Calendar and the pending event resumes afterwards.
  const zeroModelReadDetour=!dispatch&&(!!sourceRead||(isQuestionDetour(message)&&(isCalendarReadQuestion(message)||looksLikeCalendarAgendaRequest(message))));
- const eventChainActive=!!eventChain&&!sourceRead&&(dispatch?dispatch.tool==='prepare_calendar_booking':!zeroModelReadDetour);
+ const eventChainActive=!!eventChain&&!standaloneRequest&&!sourceRead&&(dispatch?dispatch.tool==='prepare_calendar_booking':!zeroModelReadDetour);
  // A read-only question while the event waits is a paused detour: its answer is
  // marked so the next follow-up skips it (and its question) and resumes the
  // original event. The detour is never merged as event data.
- const pausedEvent=eventChain&&!eventChainActive&&(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda'].includes(dispatch.tool):zeroModelReadDetour)?{v:1 as const,eventTurnId:eventChain.turnId??null}:null;
+ const pausedEvent=eventChain&&!eventChainActive&&(dispatch?['answer_with_context','search_personal_sources','search_public_web','check_calendar_availability','read_calendar_agenda',...(standaloneRequest?['reply_directly']:[])].includes(dispatch.tool):zeroModelReadDetour||standaloneRequest)?{v:1 as const,eventTurnId:eventChain.turnId??null}:null;
  pausedEventMarker=pausedEvent;
  const venueContinuationActive=!!initialVenueAnchor?.state&&!isSeparateEventRequest(message)&&locationLookupRequested(message,initialVenueAnchor.state,dispatch?.tool==='prepare_calendar_booking'?dispatch.arguments.venueSearchQuery:undefined);
  const modelStartsNewCalendarEvent=!venueContinuationActive&&!eventChainActive&&sourceIds===undefined&&attachments.length===0
@@ -920,13 +929,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // lookup. Keep its current-turn research handoff while excluding older turns.
  let continuation=restaurantCalendarDraft?.locationSearchArea
   ?{request:message,kind:'research' as const,pendingCalendarAction:restaurantCalendarDraft,locationArea:restaurantCalendarDraft.locationSearchArea,sourceTurn:{role:'user',content:message}}
-  :freshCalendarTask||eventChainDraft||sourceRead?null:resolveContinuation(priorTurns);
+  :freshCalendarTask||eventChainDraft||sourceRead||standaloneRequest?null:resolveContinuation(priorTurns);
  // A read detour that paused an older prompt is not that prompt's latest state.
  const latestAssistant=[...priorTurns].reverse().find(turn=>turn.role==='assistant'&&!isPausedReadDetour(turn as Data));
  const latestAssistantText=typeof latestAssistant?.content==='object'&&latestAssistant.content&&'summary' in latestAssistant.content?String((latestAssistant.content as Data).summary||''):'';
  const latestAssistantNeedsInput=(latestAssistant?.completion as {status?:string}|undefined)?.status==='needs_input'||(latestAssistant as Data|undefined)?.actionIntent?.status==='needs_input'||/^(?:what should i draft, and where should it go|i couldn't pin that down\. what should it say, and where should it go)[.!]?$/i.test(latestAssistantText.trim());
  const shortFollowup=message.trim().length<=80&&!message.includes('?')&&!freshCalendarTask;
- const mayContinueOlderAction=!freshCalendarTask&&!eventChainDraft&&!sourceRead&&(isPendingActionResearchFollowup(message)||isActionStatusQuestion(message)||latestAssistantNeedsInput&&shortFollowup);
+ const mayContinueOlderAction=!freshCalendarTask&&!eventChainDraft&&!sourceRead&&!standaloneRequest&&(isPendingActionResearchFollowup(message)||isActionStatusQuestion(message)||latestAssistantNeedsInput&&shortFollowup);
  // Telegram can accumulate years of messages in its single default conversation.
  // Page backward only within this exact conversation until its latest anchored
  // action is found; never recover an action from another chat or from prose alone.
