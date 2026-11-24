@@ -12,7 +12,7 @@ Legend: [ ] pending, [~] in progress, [x] done with evidence (commit + run recor
 ## Phase 1: Terra model policy (gpt-6.1-terra, OpenAI Responses API)
 - [x] Trace every current interpretation / intent / field / revision model call on web and Telegram (decisions.md, read-only)
 - [x] One authoritative configuration for interpretation roles (`site/lib/oron/interpretation-model.ts`)
-- [x] Remove silent wrong-model fallbacks on those paths; unsupported and timeout states traced. Exceptions on normal entry points are listed in terra-policy.md (deterministic pre-router parsers; two Agents API sessions still on gpt-6-luna)
+- [x] Remove silent wrong-model fallbacks on those paths; unsupported and timeout states traced. Exceptions on normal entry points are listed in terra-policy.md (deterministic pre-router parsers). The two Agents API sessions (WhatsApp meeting, Sheffield event) were moved to the policy model `gpt-6.1-terra` in 0f139e5 and are no longer an exception; their live entitlement on `/v1/agents/sessions` is untested.
 - [x] Deterministic safety gates preserved (no gate code changed; full backend suite green)
 - [~] Outbound payload `model` asserted: router (shared by web and Telegram), classifier, preparation, planner, behaviour classifier in `tests/interpretation-model.test.ts`. New Forms/Dining roles asserted in their phases
 - [x] Production policy doc: `docs/terra-workflows/terra-policy.md` (no settings changed)
@@ -62,9 +62,42 @@ Legend: [ ] pending, [~] in progress, [x] done with evidence (commit + run recor
 | When (UTC) | Commit | Command | Exit | Result |
 | --- | --- | --- | --- | --- |
 | 2026-11-24 | 9cd84fe | tsc --noEmit; backend tests tests/*.test.ts (Node v24.22.3) | 0 | 2506 pass, 0 fail |
+| 2026-11-24 | fbec758 | tsc --noEmit; npm run lint; backend tests tests/*.test.ts; npm run build (Node v24.22.3) | 0 | tsc clean; lint 0 errors, 42 warnings; 2585 pass, 0 fail; build ok |
+| 2026-11-24 | fbec758 | tests/browser-companion.e2e.mjs (Chromium, Playwright 1.65.1, `ORON_E2E_TIMEOUT_MS=180000`) | 0 | 1 pass |
+| 2026-11-24 | fbec758 | GitHub Actions CI, [run 45319183774](https://github.com/bede-lau/Oron/actions/runs/45319183774) | success | Site (install, types, lint, tests, evaluations, build): success; Scheduler service and Telegram relay tests: success |
 
 ## Failures and unverified live gates
-None recorded yet. Every failure and every live gate that was not run is kept here, not removed.
+Every failure and every live gate that was not run is kept here, not removed. Details and dates are in the edit checkpoints below.
+
+Failures found and fixed on this branch:
+- Phase 1: tests expecting the previous model IDs; invalid override logged a truncated raw value; timeout, network failure and cancellation were one state (fixed in 9cd84fe and 0f139e5).
+- Forms (review of c3451cc): a grant could be created before the review compare-and-swap and be orphaned; a masked Telegram view could approve unseen values; evidence was memory only (fixed in ab1de6b).
+- Forms (review of ab1de6b): the companion's guards block the owner's final click in the filled tab, and earlier wording said it worked; form address paths and model-chosen venue text could reach public search (fixed in 6bfdea2).
+- Dining (review of c7ec69f): state was per Telegram message, so an older proposal stayed approvable after an edit; an unconfirmed outcome could be worded as not booked (fixed in 2b7f060).
+- Forms privacy: raw connected document text, including credentials, could reach the private model (fixed in 2b7f060).
+- Dining read-back review: same origin was accepted without positive branch identity, and an empty parsed list of times meant sold out (fixed in 6a45762).
+- Forms UI run on 43ced4d: the older "Review inspected forms" panel let an approved value tick a terms box (fixed in fbec758; retested in the browser on fbec758: HTTP 403, no grant, box unticked).
+
+Open, not fixed:
+- The older "Review inspected forms" panel still offers the terms selector, and its refusal text shows at the top of `/browser`, away from the approval button.
+- The companion E2E times out at its default 25 s on this machine and needs `ORON_E2E_TIMEOUT_MS`.
+- The companion does not detect login, payment, OTP or captcha states on a form page.
+- The CI run for 43ced4d ended as cancelled; the runs for 6a45762 and fbec758 succeeded.
+
+Live gates, current state:
+
+| Gate | State |
+| --- | --- |
+| Terra on the Responses API | Primary QA by the owner only: provider-only smoke, HTTP 200, completed, 3 of 3 synthetic intents. Not run by Devin. |
+| Terra from the app, end to end | Not run |
+| Agents API entitlement for `gpt-6.1-terra` on `/v1/agents/sessions` | Not run |
+| Telegram | Not run (no live message sent) |
+| Google Calendar, Tasks and Meet | Not run (fixtures only) |
+| Public search for forms and dining | Not run |
+| Real external form, including Luma | Primary QA by the owner only: read-only look at a live Luma page, Request to Join not clicked, no signup. Oron's draft, fill and handoff were not run on any real form. |
+| Real venue page, read-only table times | Not run (synthetic page only); no real site is confirmed as supported |
+| Real table booking | Unavailable by design: no venue has a verified booking driver |
+| Deployment, publication, merge, production settings | None done. The nested Sites remote was not pushed, so the live Site does not have these changes. PR #25 is a draft. |
 
 ## Edit checkpoints
 - 2026-11-24: created status.md and decisions.md. No source edits yet.
@@ -133,4 +166,3 @@ None recorded yet. Every failure and every live gate that was not run is kept he
   - Control: approving name and email only succeeded, the companion filled those two fields, the single grant for the inspection held only name and email with status `filled`, and the terms box stayed unticked.
   - Remaining gaps on that panel: it still offers the terms selector, and the refusal text appears in the status area at the top of `/browser`, out of view from the approval button. Neither was changed.
   - No production action, external submission, live model call or search.
-

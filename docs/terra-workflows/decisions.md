@@ -96,4 +96,3 @@ The paired browser may read table times from the venue's own page. A reading cou
 ## Forms: evidence is guarded before the private role
 
 Connected document text is passed through the shared credential guard and cut to form-relevant passages inside `draftFormWithTwoRoles`, so every caller gets it. The public role and public search still receive no evidence.
-
