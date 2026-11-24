@@ -115,9 +115,6 @@ export async function getRun(owner: string, id: string): Promise<WorkflowRun | n
   const value = parse<WorkflowRun>(await row(owner, 'workflow-run', id));
   return value && value.owner === owner ? value : null;
 }
-export async function runForRequest(owner: string, requestId: string) {
-  return getRun(owner, `wfrun-${await sha256Hex(`${owner}\u0000${requestId}`)}`);
-}
 
 /** Create the single run for a reservation (idempotent); binds the reservation to it. */
 export async function createRun(owner: string, input: { requestId: string; conversationId: string; plan: WorkflowPlan; planHash: string; lineage: WorkflowRun['lineage']; privacyRevision: number; planningCalls: number; replans: number; realWorld: boolean; planningFence: number | null;

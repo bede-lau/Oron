@@ -42,7 +42,6 @@ export type WorkflowAdapters = {
   now?: () => number;
 };
 export type RunPersistence = { save: (run: WorkflowRun) => Promise<WorkflowRun> };
-export class TransientModuleError extends Error {}
 
 type StepOutcome = { status: 'succeeded'; output: Record<string, unknown>; verified: boolean; documents?: EvidenceDoc[]; sources?: SourceRef[]; connection?: ConnectionRef }
   | { status: 'failed' | 'needs_input' | 'paused_unknown'; detail: string; actionId?: string }
