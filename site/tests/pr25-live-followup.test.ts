@@ -135,7 +135,7 @@ test("a time-only edit keeps an existing location exactly, even one that reads l
 
 test("leaving or keeping the location is not a removal; quoted titles are not venues", async () => {
   for (const text of ["move it to 4pm and leave the location unchanged", "leave the location as it is", "keep the location", "don't remove the location", "do not clear the venue"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, undefined, text);
-  for (const text of ["leave the location blank", "leave location empty", "leave the venue out"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, true, text);
+  for (const text of ["leave the location blank", "leave location empty", "leave the venue out", "move it to 4pm and leave the location unset"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, true, text);
   // An event titled "Blank" with location blank has no location.
   assert.deepEqual(ownerLocation("blank", "add an event called “Blank” tomorrow 3pm, location: blank"), { location: null, none: true, literal: false });
   assert.deepEqual(ownerLocation("blank", "add “Blank” tomorrow 3pm, location blank"), { location: null, none: true, literal: false });
@@ -146,6 +146,8 @@ test("leaving or keeping the location is not a removal; quoted titles are not ve
   const none = parseBookingRequest("book “Review location: London plan” on 1 Dec 2026 3pm to 4pm", options as never);
   assert.equal(JSON.stringify(plan).includes("London plan\",\"location"), false);
   if (plan) assert.match(JSON.stringify(plan), /Room 4/);
+  // A quoted venue keeps its apostrophe.
+  for (const quoted of ['"Jamie\'s office"', "“Jamie’s office”", "'Jamie's office'"]) assert.match(JSON.stringify(parseBookingRequest(`book “QA” on 1 Dec 2026 3pm to 4pm, location: ${quoted}`, options as never)), /"location":"Jamie['’]s office"/, quoted);
   if (none) assert.doesNotMatch(JSON.stringify(none), /"location":"London/);
 });
 
@@ -207,6 +209,8 @@ test("provider reading answers only the exact branch, day and party", () => {
   // Another branch or another venue on the same provider never counts, nor does an unmarked page on that origin.
   for (const other of [{ venue: "Blue Heron Mill Lane", branch: "Blue Heron Mill Lane" }, { venue: "Grey Wren Harbour Row", branch: "Grey Wren Harbour Row" }, { provider: undefined }]) assert.deepEqual(availabilityFromEvidence(reading(other), want, NOW), { state: "needs_reading" });
   assert.deepEqual(availabilityFromEvidence(reading(), { ...want, venue: undefined }, NOW), { state: "needs_reading" });
+  // The venue may already be given with its branch.
+  assert.equal(availabilityFromEvidence(reading(), { ...want, venue: "Blue Heron Harbour Row" }, NOW).state, "available");
   // A similarly named restaurant in the same area is another venue.
   for (const name of ["Blue Heron Café Harbour Row", "Little Blue Heron Harbour Row", "Blue Heron"]) assert.deepEqual(availabilityFromEvidence(reading({ venue: name, branch: name }), want, NOW), { state: "needs_reading" }, name);
   assert.deepEqual(availabilityFromEvidence({ ...reading(), readAt: NOW - 11 * 60_000 }, want, NOW), { state: "needs_reading" });
