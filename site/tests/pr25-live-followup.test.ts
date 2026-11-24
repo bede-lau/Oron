@@ -168,7 +168,8 @@ test("Google create: the stored, approved location is written exactly; a new dra
     assert.equal(sent.location, expected, JSON.stringify(extra));
     assert.equal("location" in sent && sent.location !== undefined, expected !== undefined);
     assert.deepEqual([sent.summary, sent.description, sent.colorId, sent.attendees], ["QA", "Regression notes", "9", undefined]);
-    assert.deepEqual(sent.start, { dateTime: "2026-12-01T16:00:00+00:00", timeZone: "Europe/London" });
+    assert.deepEqual(sent.start, { dateTime: extra.start, timeZone: "Europe/London" });
+    assert.equal(Date.parse(extra.start), Date.parse("2026-12-01T16:00:00Z"));
   }
 });
 
