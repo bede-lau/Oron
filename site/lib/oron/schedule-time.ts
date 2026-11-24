@@ -56,3 +56,10 @@ export function isQuietTime(timestamp: number, timeZone: string, hours: QuietHou
 export function isBriefDue(timestamp: number, briefTime: string, timeZone: string): boolean {
   return localDateTime(timestamp, timeZone).time >= briefTime;
 }
+
+/** Use the next local morning for the evening part of a cross-midnight window. */
+export function quietHoursEnd(timestamp: number, timeZone: string, hours: QuietHours): number {
+  const current = localDateTime(timestamp, timeZone);
+  const date = hours.start > hours.end && current.time >= hours.start ? addLocalDays(current.date, 1) : current.date;
+  return zonedTimeToUtc(date, hours.end, timeZone);
+}

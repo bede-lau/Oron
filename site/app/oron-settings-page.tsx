@@ -7,6 +7,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
 import OronHealth from "./oron-health";
+import WellbeingJournal from "./oron-wellbeing-journal";
 import OronCapabilities from "./oron-capabilities";
 import OronInboxPanel from "./oron-inbox-panel";
 import { ArrowDownToLine, Bell, Cpu, KeyRound, Link2, MessageCircle, Monitor, Moon, Palette, RefreshCw, ShieldCheck, Sun } from "lucide-react";
@@ -67,6 +68,7 @@ function AccentChoice({
 
 export default function Settings({
   state,
+  active = true,
   onState,
   onError,
   onNotice,
@@ -77,6 +79,7 @@ export default function Settings({
   onNavigate,
 }: {
   state: State;
+  active?: boolean;
   onState: StateUpdater;
   onError: (e: string) => void;
   onNotice: (s: string) => void;
@@ -86,6 +89,7 @@ export default function Settings({
   onAccent: (next: AccentSet) => void;
   onNavigate: Navigate;
 }) {
+  const [journalOpen, setJournalOpen] = useState(false);
   const [telegramToken, setTelegramToken] = useState("");
   const [githubToken, setGithubToken] = useState("");
   const [notionToken, setNotionToken] = useState("");
@@ -534,6 +538,12 @@ export default function Settings({
           </Button>
         </div>}
       </Form>
+      {active && <div className="settings-group">
+        {journalOpen ? <>
+          <Button type="button" variant="ghost" onClick={()=>setJournalOpen(false)}>Close private journal</Button>
+          <WellbeingJournal />
+        </> : <Button type="button" variant="outline" onClick={()=>setJournalOpen(true)}>Open private wellbeing journal</Button>}
+      </div>}
       <p className="settings-attribution">Place-name data: <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>. Latest city feature modified 28 October 2026. Licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a></p>
       </div>
     </section>

@@ -17,8 +17,8 @@ const blank=():AccountabilitySetupDraft=>({proposalId:crypto.randomUUID(),expire
 const nextMissing=(draft:AccountabilitySetupDraft):AccountabilitySetupDraft['waitingFor']=>!draft.goal?'goal':!draft.nextStep?'nextStep':!draft.cadence?'cadence':!draft.timeZone?'timeZone':!draft.tone?'tone':'confirmation';
 const clean=(value:string,max:number)=>{const normalized=value.trim().replace(/\s+/g,' ');return normalized&&normalized.length<=max?normalized:null;};
 const mentionsOneOffDueDate=(text:string)=>{
- const explicit=/\b(?:by|due(?:\s+on)?|deadline(?:\s+is|\s*:)?)\s+(?:the\s+)?(?:end\s+of\s+(?:today|this\s+week|the\s+week|this\s+month|the\s+month)|(?:this|next)\s+(?:week|weekend|month|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|\d{1,2}(?:st|nd|rd|th)?(?:\s+[A-Za-z]+)?|[A-Za-z]+\s+\d{1,2}(?:st|nd|rd|th)?)/i.test(text);
- const actionDeadline=/\b(?:finish|complete|submit|send|write|read|practice|study|draft|turn\s+in)\b[\s\S]{0,160}(?<!and )\b(?:today|tomorrow|tonight)\s*[.!?]?$/.test(text);
+ const explicit=/\b(?:by|due(?:\s+on)?|deadline(?:\s+is|\s*:)?)\s+(?:the\s+)?(?:today\b|tomorrow\b|tonight\b|end\s+of\s+(?:today|this\s+week|the\s+week|this\s+month|the\s+month)|(?:this|next)\s+(?:week|weekend|month|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|\d{1,2}(?:st|nd|rd|th)?(?:\s+[A-Za-z]+)?|[A-Za-z]+\s+\d{1,2}(?:st|nd|rd|th)?)/i.test(text);
+ const actionDeadline=/\b(?:finish|complete|submit|send|write|read|practice|study|draft|turn\s+in)\b[\s\S]{0,160}(?<!and )\b(?:today|tomorrow|tonight)\s*[.!?]?$/i.test(text);
  return explicit||actionDeadline;
 };
 const dueDateNotice=(draft:AccountabilitySetupDraft)=>draft.oneOffDueDateMentioned?'\n\nThis setup schedules recurring check-ins only. It does not schedule a one-off deadline or reminder for the date you mentioned.':'';
@@ -44,15 +44,15 @@ export function isAccountabilitySetupIntent(text:string){
 
 export function explicitCadence(text:string):AccountabilitySetupDraft['cadence']{
  const timeText='(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?';
- const daily=new RegExp(`\\bdaily(?:\\s+at)?\\s+${timeText}\\b`,'i').exec(text);
- const weekly=new RegExp(`\\bweekly(?:\\s+on)?\\s+(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\\s+at\\s+${timeText}\\b`,'i').exec(text);
+ const daily=new RegExp(`\\bdaily(?:\\s+at)?\\s+${timeText}\\b(?!:)`,'i').exec(text);
+ const weekly=new RegExp(`\\bweekly(?:\\s+on)?\\s+(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\\s+at\\s+${timeText}\\b(?!:)`,'i').exec(text);
  const match=daily||weekly;if(!match)return null;
  const offset=daily?1:2,hour=Number(match[offset]),minute=Number(match[offset+1]||'0'),meridiem=match[offset+2]?.toLowerCase();
  if(!meridiem&&!match[offset+1])return null;
- if(minute>59||hour<1||hour>(meridiem?12:23)||(!meridiem&&hour>23))return null;
+ if(minute>59||hour<(meridiem?1:0)||hour>(meridiem?12:23))return null;
  const normalizedHour=meridiem?(hour%12+(meridiem==='pm'?12:0)):hour;
  const time=`${String(normalizedHour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
- return daily?{type:'daily',time}:{type:'weekly',time,weekday:weekdays.indexOf(match[1])};
+ return daily?{type:'daily',time}:{type:'weekly',time,weekday:weekdays.findIndex(day=>day.toLowerCase()===match[1].toLowerCase())};
 }
 function explicitGoal(text:string){
  const exactCall=/\b(?:call it|name it)\s+exactly\s*[:=]?\s*(.+?)(?=\s+(?:the\s+)?next step\b|$)/i.exec(text);
@@ -110,7 +110,8 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
   if(!draft.timeZone&&defaults.timeZone){try{new Intl.DateTimeFormat('en',{timeZone:defaults.timeZone}).format();draft.timeZone=defaults.timeZone;}catch{/* invalid profile value is never used */}}
   draft.tone=defaults.tone??null;
   draft.waitingFor=nextMissing(draft);
-  return {kind:'reply' as const,summary:`${question(draft.waitingFor)}${dueDateNotice(draft)}`,draft};
+  const summary=draft.waitingFor==='confirmation'?reviewSummary(draft,defaults.telegramReady===true):`${question(draft.waitingFor)}${dueDateNotice(draft)}`;
+  return {kind:'reply' as const,summary,draft};
  }
  if(existing.waitingFor==='confirmation'){
   if(/^confirm goal[.!]?$/i.test(message))return {kind:'confirm' as const,draft:existing};

@@ -9,7 +9,7 @@ registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:worker
 
 const {createJob,tickJobs,listJobRuns,getJob,pauseJob,resumeJob,cancelJob,acknowledgeRun,nextOccurrence,validateJobInput,jobsSummary,JOB_LIMITS,GOAL_RUN_SOURCE_PATHS}=await import('../lib/oron/jobs.ts');
 const {createGoal,listGoals,changeGoal,checkinText,checkGoalNow,sendGoalCheckin,deleteGoal,classifyCheckinReply,answerGoalCheckin,SAFETY_REPLY}=await import('../lib/oron/accountability.ts');
-const {accountabilitySetupFromTurn,isAccountabilitySetupIntent}=await import('../lib/oron/accountability-conversation.ts');
+const {accountabilitySetupFromTurn,isAccountabilitySetupIntent,explicitCadence}=await import('../lib/oron/accountability-conversation.ts');
 const {TelegramDeliveryError,handleUpdate}=await import('../lib/oron/telegram.ts');
 const {serviceTick,serviceGoalTick}=await import('../lib/oron/service.ts');
 const {cancelTurn,turnRecordId}=await import('../lib/oron/turns.ts');
@@ -538,6 +538,22 @@ test('F02 setup captures explicitly labeled fields, accepts combined cadence/tim
  assert.ok(correctedPunctuation);assert.equal(correctedPunctuation.draft?.goal,'Prep for Ph.D. exam.','punctuation inside an exact quoted correction is preserved');assert.equal(correctedPunctuation.draft?.nextStep,'Review the Ph.D. notes');
 });
 
+test('goal setup accepts plain-language casing and midnight, and reviews a complete first message',()=>{
+ assert.deepEqual(explicitCadence('weekly on tuesday at 00:00'),{type:'weekly',weekday:2,time:'00:00'});
+ assert.deepEqual(explicitCadence('daily at 12am'),{type:'daily',time:'00:00'});
+ assert.equal(explicitCadence('daily at 18:00:30'),null);
+ assert.equal(explicitCadence('daily at 24:00'),null);
+ const first=accountabilitySetupFromTurn('Set up a study goal: Algebra. The next step is solve one problem. The schedule is weekly on tuesday at 00:00 Europe/London.',null,{tone:'gentle'});
+ assert.equal(first?.kind,'reply');assert.equal(first?.draft?.waitingFor,'confirmation');
+ assert.match(first?.summary??'',/Weekly on Tuesday at 00:00/);
+ assert.match(first?.summary??'',/Nothing has been saved or scheduled yet/);
+ const deadline=accountabilitySetupFromTurn('Help me finish my dissertation Tomorrow',null,{timeZone:'Europe/London'});
+ assert.equal(deadline?.draft?.cadence,null);
+ assert.match(deadline?.summary??'',/one-off deadline/);
+ const due=accountabilitySetupFromTurn('Set up a study goal due Tomorrow',null);
+ assert.match(due?.summary??'',/one-off deadline/);
+});
+
 test('replaying one conversational goal proposal returns its existing goal without a second schedule',async t=>{
  const {sqlite}=fixture(t);const proposalId='11111111-1111-4111-8111-111111111111';
  const input={title:'Study biology',nextStep:'Read chapter one',schedule:{type:'daily',time:'09:00'},timeZone:'Europe/London',tone:'gentle'};
@@ -732,4 +748,607 @@ test('mixed-clause or unrecognised replies reach the general route without touch
  for(const [text,expected] of [['did half','Progress counts'],['started but didn’t finish','Progress counts'],['made some progress','Progress counts'],['couldn’t, too much this week','not a failure'],['too tired today','not a failure'],['nope','not a failure'],['didn’t get to it','not a failure']] as const){
   const {state,replies}=await send(text);unchanged(state,text);assert.equal(replies.length,1,text);assert.match(replies[0],new RegExp(expected),text);
  }
+});
+
+test('a commitment draft separates deadline and reminder, requires exact approval, then sends once without closing the task', async t => {
+ const {telegram}=fixture(t);
+ const realNow=Date.now;
+ Date.now=()=>T0;
+ t.after(()=>{Date.now=realNow;});
+ await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const chats=conversationStore(db());
+ const thread=await chats.create('owner');
+ const other=await chats.create('owner');
+ const {listFollowups,deliverDueFollowups,completeCommitment}=await import('../lib/oron/followups.ts');
+ const send=(message:string,id=thread.id)=>ask('owner',message,false,undefined,id,{deferMemoryJob:true});
+ const draft=await send('Capture a commitment: Send the slides to Maya by Tomorrow. Person: Maya. Remind me today at 18:30.');
+ assert.match(draft.reply.summary,/Send the slides to Maya/);
+ assert.match(draft.reply.summary,/Deadline: 2026-03-03/);
+ assert.match(draft.reply.summary,/Reminder: 2026-03-02 at 18:30/);
+ assert.match(draft.reply.summary,/confirm commitment/);
+ assert.equal((await listFollowups('owner')).length,0);
+ assert.match((await send('confirm commitment',other.id)).reply.summary,/no current commitment/i);
+ assert.match((await send('yes')).reply.summary,/Nothing has been saved/);
+ assert.equal((await listFollowups('owner')).length,0);
+ assert.match((await send('confirm commitment')).reply.summary,/Commitment saved/);
+ assert.match((await send('confirm commitment')).reply.summary,/no current commitment/i);
+ const [item]=await listFollowups('owner');
+ assert.equal(item.commitment.person,'Maya');
+ assert.equal(item.commitment.conversationId,thread.id);
+ assert.equal(item.commitment.deadline,'2026-03-03');
+ assert.equal(item.dueAt,Date.parse('2026-03-02T18:30:00Z'));
+ assert.deepEqual(await listFollowups('other'),[]);
+ assert.equal(await deliverDueFollowups('owner',item.dueAt-1),0);
+ assert.equal(await deliverDueFollowups('owner',item.dueAt),1);
+ assert.equal(await deliverDueFollowups('owner',item.dueAt+60_000),0);
+ assert.equal(telegram.length,1);
+ assert.match(telegram[0],/Commitment reminder: Send the slides to Maya/);
+ assert.equal((await listFollowups('owner'))[0].status,'active');
+ assert.equal(await completeCommitment('other',item.id),null);
+ const finished=await completeCommitment('owner',item.id);
+ assert.equal(finished?.status,'completed');
+ assert.equal((await completeCommitment('owner',item.id))?.completedAt,finished?.completedAt);
+});
+
+test('commitment parser asks for missing or ambiguous dates, and superseded or expired proposals cannot save', async () => {
+ const {commitmentFromTurn}=await import('../lib/oron/commitment-conversation.ts');
+ const options={timeZone:'Europe/London',telegramReady:false,now:Date.parse('2026-03-28T08:00:00Z')};
+ const reply=(value:string)=>commitmentFromTurn(value,undefined,options);
+ assert.match(reply('Capture a commitment: Send slides by next Friday.')?.kind==='reply' ? (reply('Capture a commitment: Send slides by next Friday.') as {summary:string}).summary : '', /Which day/);
+ for(const time of ['2026-03-29 at 01:30','2026-10-25 at 01:30']){
+  const outcome=reply(`Capture a commitment: Send slides. Remind me ${time}.`);
+  assert.equal(outcome?.kind,'reply');
+  assert.match(outcome.summary,/time change/);
+ }
+ assert.equal(reply('How do I say "Capture a commitment: Send slides"?'),null);
+ const expired=reply('Capture a commitment: Send slides to Maya by tomorrow.');
+ assert.equal(expired?.kind,'reply');
+ assert.equal(expired.draft?.person,'Maya');
+ const confirm=commitmentFromTurn('confirm commitment',expired.draft,{...options,now:options.now+16*60_000});
+ assert.equal(confirm?.kind,'reply');
+ assert.match(confirm.summary,/no current commitment/);
+ const cancel=commitmentFromTurn('cancel commitment',expired.draft,options);
+ assert.equal(cancel?.kind,'reply');
+ assert.equal(cancel.draft,undefined);
+});
+
+test('natural reminders use explicit local times and keep quoted, ongoing and unclear schedules out of one-off review',async()=>{
+ const {commitmentFromTurn}=await import('../lib/oron/commitment-conversation.ts');
+ const options={timeZone:'Europe/London',telegramReady:true,now:Date.parse('2026-03-28T08:00:00Z')};
+ const next=(message:string,prior?:Parameters<typeof commitmentFromTurn>[1])=>commitmentFromTurn(message,prior,options);
+ const simple=next('Please remind me to Call Maya today at 17:30.');
+ assert.equal(simple?.kind,'reply');
+ assert.equal(simple.draft?.person,'Maya');
+ assert.equal(simple.draft?.reminder?.at,Date.parse('2026-03-28T17:30:00Z'));
+ const dates=next('Remind me to email Maya by 2026-03-30 tomorrow at 5:30 pm America/New_York!');
+ assert.equal(dates?.kind,'reply');
+ assert.equal(dates.draft?.deadline,'2026-03-30');
+ assert.equal(dates.draft?.reminder?.at,Date.parse('2026-03-29T21:30:00Z'));
+ const invalid=next('Remind me to text Maya tomorrow at 01:30.');
+ assert.equal(invalid?.kind,'reply');
+ assert.match(invalid.summary,/time change/);
+ assert.equal(invalid.draft,undefined);
+ const vague=next('Remind me to finish the assignment tomorrow at 8.');
+ assert.equal(vague?.kind,'reply');
+ assert.equal(vague.draft?.pendingReminderDate,'2026-03-29');
+ assert.equal(next('8',vague.draft)?.kind,'reply');
+ assert.equal(next('confirm commitment',vague.draft)?.kind,'reply');
+ const olderStyle=next('Capture a commitment: Send the slides to Maya please by tomorrow.');
+ assert.equal(olderStyle?.kind,'reply');
+ assert.equal(olderStyle.draft?.person,null);
+ for(const text of ['“Remind me to ask Maya tomorrow.”','Remind me to practice every week tomorrow at 8 pm','Remind me to practice daily starting tomorrow','Remind me to finish the essay by tomorrow']){
+  assert.equal(next(text),null,text);
+ }
+});
+
+test('historical follow-ups cannot block current reminders and quiet hours defer beyond midnight',async t=>{
+ const {telegram}=fixture(t);
+ await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
+ const {createFollowup,completeFollowup,deliverDueFollowups}=await import('../lib/oron/followups.ts');
+ for(let i=0;i<23;i++){
+  const past=await createFollowup('owner',{title:`Past follow-up ${i}`,dueAt:T0-i-100});
+  await completeFollowup('owner',past.id);
+ }
+ const late=Date.parse('2026-03-02T22:30:00Z');
+ await createFollowup('owner',{title:'Deliver after quiet hours',dueAt:late});
+ assert.equal(await deliverDueFollowups('owner',late),0);
+ assert.equal(await deliverDueFollowups('owner',Date.parse('2026-03-03T06:59:00Z')),0);
+ assert.equal(await deliverDueFollowups('owner',Date.parse('2026-03-03T07:00:00Z')),1);
+ assert.match(telegram[0],/Deliver after quiet hours/);
+});
+
+test('the brief reads important unread Gmail metadata only when asked, and keeps provider outcomes separate',async t=>{
+ const {sqlite}=fixture(t);
+ const realNow=Date.now;
+ Date.now=()=>T0;
+ t.after(()=>{Date.now=realNow;delete environment.TOKEN_ENCRYPTION_KEY;});
+ environment.TOKEN_ENCRYPTION_KEY=btoa('0123456789abcdef0123456789abcdef');
+ const {seal}=await import('../lib/oron/store.ts');
+ const prefs={timeZone:'Europe/London',googleAccessToken:await seal('gateway-fixture','owner'),googleExpires:T0+3600_000};
+ await saveSettings('owner',prefs);
+ sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,1,1)').run('gmail-source','owner','source',JSON.stringify({provider:'gmail',status:'ready',accessStatus:'available',revision:0}));
+ let mode:'match'|'full'|'empty'|'denied'|'broken'|'moved'|'revoked'='match';
+ const requests:URL[]=[];
+ globalThis.fetch=(async(input,options)=>{
+  const url=new URL(String(input));
+  assert.equal(options?.method??'GET','GET');
+  if(url.pathname.startsWith('/calendar/'))return Response.json({items:[]});
+  assert.equal(url.hostname,'gmail.googleapis.com');
+  requests.push(url);
+  if(url.pathname.endsWith('/messages')){
+   assert.deepEqual(url.searchParams.getAll('labelIds').sort(),['IMPORTANT','INBOX','UNREAD']);
+   if(mode==='denied')return Response.json({}, {status:403});
+   if(mode==='broken')return Response.json({messages:'not an array'});
+   if(mode==='full')return Response.json({messages:['exact_ref','ref2','ref3','ref4','ref5'].map(id=>({id})),nextPageToken:'more'});
+   return Response.json(mode==='empty'?{resultSizeEstimate:0}:{messages:[{id:'exact_ref'}],nextPageToken:'more'});
+  }
+  const ref=url.pathname.split('/').at(-1);
+  assert.match(url.pathname,/^\/gmail\/v1\/users\/me\/messages\/(exact_ref|ref[2-5])$/);
+  assert.equal(url.searchParams.get('format'),'metadata');
+  assert.deepEqual(url.searchParams.getAll('metadataHeaders'),['Subject']);
+  if(mode==='revoked') sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='gmail-source'").run();
+  return Response.json({id:ref,labelIds:mode==='moved'?['INBOX','IMPORTANT']:['INBOX','UNREAD','IMPORTANT'],payload:{headers:[{name:'Subject',value:`Submit the lab report · ${ref}`}],body:{data:'BODY_MUST_NOT_LEAK'}}});
+ }) as typeof fetch;
+ const chat=await conversationStore(db()).create('owner');
+ const send=(message:string)=>ask('owner',message,false,undefined,chat.id,{deferMemoryJob:true});
+ const plain=await send('Show me my brief for today');
+ assert.equal(plain.reply.sections.length,2);
+ assert.equal(requests.length,0);
+ const command='Show me my brief for today with important unread Gmail';
+ const {executeTurn}=await import('../lib/oron/turns.ts');
+ const request={owner:'owner',conversationId:chat.id,key:'gmail-brief',requestHash:'gmail-brief',channel:'web' as const};
+ const outcome=await executeTurn(request,turn=>ask('owner',command,false,undefined,chat.id,{turn,deferMemoryJob:true}));
+ assert.equal(outcome.kind,'completed');
+ const included=outcome.result;
+ const replay=await executeTurn(request,()=>{throw new Error('A replay must not read Gmail again');});
+ assert.equal(replay.kind,'replayed');
+ assert.equal(included.completion.status,'evidence_ready');
+ assert.equal(requests.length,2);
+ const inbox=(result:typeof included)=>result.reply.sections.find(section=>/Gmail/.test(section.title));
+ assert.match(inbox(included)?.items.join('\n')??'',/Submit the lab report/);
+ assert.match(inbox(included)?.items.join('\n')??'',/more/i);
+ assert.ok(included.reply.sources.some(source=>source.url.endsWith('/exact_ref')));
+ assert.ok(!JSON.stringify(included).includes('BODY_MUST_NOT_LEAK'));
+ mode='full';
+ const saturated=await executeTurn({...request,key:'gmail-brief-saturated'},turn=>ask('owner',command,false,undefined,chat.id,{turn,deferMemoryJob:true}));
+ assert.equal(saturated.kind,'completed');
+ assert.equal(saturated.result.reply.sources.length,5);
+ assert.ok(saturated.result.reply.sources.some(source=>source.title==='Open filtered Gmail inbox'));
+ assert.match(inbox(saturated.result)?.items.join('\n')??'',/Open Gmail for more results/);
+ for(const [state,word] of [['empty','No important unread'],['denied','Reconnect'],['broken','unavailable']] as const){
+  mode=state;
+  const answer=await send(command);
+  assert.equal(answer.completion.status,state==='empty'?'evidence_ready':'incomplete');
+  assert.match(inbox(answer)?.items.join(' ')??'',new RegExp(word,'i'));
+  assert.deepEqual(answer.reply.sections.find(s=>s.title==='Calendar')?.items,['No events found.']);
+  assert.ok(answer.reply.sources.every(source=>!source.url.endsWith('/exact_ref')));
+ }
+ mode='moved';
+ const moved=await send(command);
+ assert.match(inbox(moved)?.items.join(' ')??'',/changes since this check/);
+ assert.ok(!JSON.stringify(moved).includes('Submit the lab report'));
+ assert.doesNotMatch(inbox(moved)?.items.join(' ')??'',/No important unread/);
+ mode='revoked';
+ const revoked=await send(command);
+ assert.equal(revoked.completion.status,'incomplete');
+ assert.match(inbox(revoked)?.items.join(' ')??'',/connection changed/i);
+ assert.ok(!JSON.stringify(revoked).includes('Submit the lab report'));
+ const requestCount=requests.length;
+ const disconnected=await send(command);
+ assert.match(inbox(disconnected)?.items.join(' ')??'',/Connect Gmail in Settings/);
+ assert.equal(requests.length,requestCount);
+});
+
+test('the daily brief keeps open commitments separate from unavailable Calendar',async t=>{
+ fixture(t);
+ const realNow=Date.now;
+ Date.now=()=>T0;
+ t.after(()=>{Date.now=realNow;});
+ await saveSettings('owner',{timeZone:'Europe/London'});
+ const chats=conversationStore(db()),thread=await chats.create('owner');
+ const send=(message:string)=>ask('owner',message,false,undefined,thread.id,{deferMemoryJob:true});
+ await send('Capture a commitment: Send slides to Maya by tomorrow.');
+ await send('confirm commitment');
+ await send('Capture a commitment: Meet Luca by 2026-03-05.');
+ await send('confirm commitment');
+ const result=await send('Show me my brief for tomorrow');
+ assert.equal(result.completion.status,'incomplete');
+ assert.match(result.reply.summary,/2026-03-03/);
+ const calendar=result.reply.sections.find(section=>section.title==='Calendar');
+ assert.match(calendar?.items.join(' ')??'',/isn’t connected/);
+ const commitments=result.reply.sections.find(section=>section.title==='Open commitments');
+ assert.match(commitments?.items.join(' ')??'',/Send slides to Maya/);
+ assert.doesNotMatch(commitments?.items.join(' ')??'',/Meet Luca/);
+ assert.deepEqual(result.reply.sources,[]);
+});
+
+test('the daily brief distinguishes empty live Calendar from a failed Calendar read and uses the owner local day', async t => {
+ const {sqlite}=fixture(t);
+ const previousKey=environment.TOKEN_ENCRYPTION_KEY;
+ environment.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,1).toString('base64');
+ t.after(()=>{environment.TOKEN_ENCRYPTION_KEY=previousKey;});
+ const {seal}=await import('../lib/oron/store.ts');
+ const now=Date.parse('2026-03-02T23:20:00Z'), realNow=Date.now;
+ Date.now=()=>now;
+ t.after(()=>{Date.now=realNow;});
+ await saveSettings('owner',{timeZone:'Europe/Paris',googleAccessToken:await seal('fixture-access','owner'),googleExpires:now+3_600_000,googleConnectionId:'fixture-connection'});
+ sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('bad-brief-item','owner','followup','{not json',1,1);
+ const thread=await conversationStore(db()).create('owner');
+ let reject=false, requests=0;
+ const savedFetch=globalThis.fetch;
+ globalThis.fetch=(async (input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname!=='www.googleapis.com')return savedFetch(input,init);
+  requests++;
+  assert.equal(url.pathname,'/calendar/v3/calendars/primary/events');
+  assert.equal(url.searchParams.get('timeMin'),'2026-03-03T23:00:00.000Z');
+  assert.equal(url.searchParams.get('timeMax'),'2026-03-04T23:00:00.000Z');
+  return reject?Response.json({error:'private provider detail'},{status:403}):Response.json({items:[]});
+ }) as typeof fetch;
+ const send=()=>ask('owner','Brief me for tomorrow',false,undefined,thread.id,{deferMemoryJob:true});
+ const read=await send();
+ assert.equal(read.completion.status,'evidence_ready', JSON.stringify({reply:read.reply,completion:read.completion,requests}));
+ assert.match(read.reply.summary,/2026-03-04/);
+ assert.match(read.reply.sections[0].items.join(' '),/No events found/);
+ assert.match(read.reply.sources[0].url,/\/2026\/03\/04$/);
+ reject=true;
+ const blocked=await send();
+ assert.equal(blocked.completion.status,'incomplete');
+ assert.match(blocked.reply.sections[0].items.join(' '),/Reconnect Google Calendar/);
+ assert.doesNotMatch(JSON.stringify(blocked.reply),/No events found|private provider detail/);
+ assert.deepEqual(blocked.reply.sources,[]);
+ assert.equal(requests,2);
+});
+
+test('appointment scouting checks one public Cal.com day with an exact local time window and no booking write', async t => {
+ fixture(t);
+ const realNow=Date.now;
+ Date.now=()=>Date.parse('2026-03-07T15:00:00Z');
+ t.after(()=>{Date.now=realNow;});
+ await saveSettings('owner',{timeZone:'America/New_York'});
+ const reads:URL[]=[];
+ let mode:'available'|'many'|'empty'|'gone'|'bad'|'bad_group'|'redirect'='available';
+ globalThis.fetch=(async(input,options)=>{
+  const url=new URL(String(input));
+  assert.equal(url.origin+url.pathname,'https://api.cal.com/v2/slots');
+  assert.equal(options?.method??'GET','GET');
+  assert.equal(options?.redirect,'manual','Workers only implements manual and follow');
+  assert.equal(new Headers(options?.headers).get('cal-api-version'),'2024-09-04');
+  assert.equal(new Headers(options?.headers).get('authorization'),null);
+  assert.equal(url.searchParams.get('username'),'example');
+  assert.equal(url.searchParams.get('eventTypeSlug'),'consultation');
+  assert.equal(url.searchParams.get('start'),'2026-03-08T05:00:00.000Z');
+  assert.equal(url.searchParams.get('end'),'2026-03-09T04:00:00.000Z');
+  assert.equal(url.searchParams.get('timeZone'),'America/New_York');
+  reads.push(url);
+  if(mode==='gone')return Response.json({status:'error'},{status:404});
+  if(mode==='redirect')return Response.redirect('https://attacker.test/appointments');
+  if(mode==='bad')return Response.json({status:'success',data:{'2026-03-08':[{start:'unknown'}]}});
+  if(mode==='bad_group')return Response.json({status:'success',data:{unexpected:[]}});
+  if(mode==='many')return Response.json({status:'success',data:{'2026-03-08':Array.from({length:10},(_,i)=>({start:`2026-03-08T${String(i+8).padStart(2,'0')}:00:00Z`}))}});
+  if(mode==='empty')return Response.json({status:'success',data:{}});
+  return Response.json({status:'success',data:{'2026-03-08':[{start:'2026-03-08T15:00:00Z'},{start:'2026-03-08T09:00:00-04:00'},{start:'2026-03-08T15:00:00Z'},{start:'2026-03-09T04:00:00Z'}]}});
+ }) as typeof fetch;
+ const chat=await conversationStore(db()).create('owner');
+ const send=(message:string)=>ask('owner',message,false,undefined,chat.id,{deferMemoryJob:true});
+ const link='https://cal.com/example/consultation';
+ const prompt=`Check available appointment times for ${link} on 2026-03-08`;
+ const result=await send(prompt);
+ assert.equal(result.completion.status,'evidence_ready');
+ const slots=result.reply.sections[0]?.items??[];
+ assert.equal(slots.length,2);
+ assert.match(slots[0],/^09:00/);
+ assert.match(slots[1],/^11:00/);
+ assert.equal(result.reply.sources[0]?.url,link);
+ for(const [state,status,pattern] of [['empty','evidence_ready',/no available/i],['gone','incomplete',/couldn’t find/i],['bad','incomplete',/couldn’t verify/i],['bad_group','incomplete',/couldn’t verify/i],['redirect','incomplete',/couldn’t verify/i]] as const){
+  mode=state;
+  const answer=await send(prompt);
+  assert.equal(answer.completion.status,status);
+  assert.match(answer.reply.summary,pattern);
+ }
+ mode='many';
+ const limited=await send(prompt.replace('2026-03-08','tomorrow'));
+ assert.equal(limited.completion.status,'evidence_ready');
+ assert.equal(limited.reply.sections[0]?.items.length,9);
+ assert.match(limited.reply.sections[0]?.items[8]??'',/2 more times/);
+ for(const invalid of [prompt.replace(link,'https://cal.com@attacker.test/example/consultation'),prompt.replace(link,link+'?token=secret'),prompt.replace('2026-03-08','2026-02-30'),prompt.replace('2026-03-08','2026-03-06'),`Check available appointment times for ${link}`]){
+  const reply=await send(invalid);
+  assert.equal(reply.completion.status,'needs_input');
+ }
+ assert.equal(reads.length,7);
+});
+
+test('an App Store comparison ranks only verified GBP offers and keeps failures visible', async t => {
+ fixture(t);
+ const id1='123400001',id2='123400002',id3='123400003';
+ const url=(id:string)=>`https://apps.apple.com/gb/app/id${id}`;
+ const thread=await conversationStore(db()).create('owner');
+ const original=globalThis.fetch;
+ const calls:string[]=[];
+ globalThis.fetch=(async(input,init)=>{
+  const endpoint=new URL(String(input));
+  if(endpoint.hostname!=='itunes.apple.com') return original(input,init);
+  assert.equal(endpoint.searchParams.get('country'),'gb');
+  assert.equal(init?.redirect,'manual');
+  const id=endpoint.searchParams.get('id')!;
+  calls.push(id);
+  if(id===id3) return Response.json({error:'private provider error'},{status:429});
+  return Response.json({resultCount:1,results:[{trackId:Number(id),trackName:id===id1?'Studio App':'Notes App',kind:'software',currency:'GBP',price:id===id1?4.99:0}]});
+ }) as typeof fetch;
+ const send=(message:string)=>ask('owner',message,false,undefined,thread.id,{deferMemoryJob:true});
+ const result=await send(`Compare UK App Store prices for ${url(id1)} and ${url(id2)} and ${url(id3)} plus ${url(id1)}`);
+ assert.equal(result.completion.status,'incomplete');
+ assert.match(result.reply.sections[0].items[0],/Notes App · £0\.00/);
+ assert.match(result.reply.sections[0].items[1],/Studio App · £4\.99/);
+ assert.match(result.reply.sections.flatMap(section=>section.items).join(' '),/1 listing unavailable/);
+ assert.doesNotMatch(JSON.stringify(result.reply),/private provider error/);
+ assert.deepEqual(result.reply.sources.map(item=>item.url),[url(id2),url(id1)]);
+ assert.deepEqual(calls.sort(),[id1,id2,id3]);
+ const rejected=await send(`Compare UK App Store prices for ${url(id1)} and https://apps.apple.com/us/app/id${id2}`);
+ assert.match(rejected.reply.summary,/UK App Store links/);
+ assert.equal(calls.length,3);
+});
+
+test('private journal requires opt-in and protects entry contents, revisions, and separate overview consent',async t=>{
+ const {sqlite}=fixture(t);
+ const previousKey=environment.TOKEN_ENCRYPTION_KEY;
+ environment.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,2).toString('base64');
+ t.after(()=>{environment.TOKEN_ENCRYPTION_KEY=previousKey;});
+ const {saveJournalPreferences,writeJournalEntry,readJournal}=await import('../lib/oron/wellbeing-journal.ts');
+ const date='2026-03-02', entry={date,mood:3,note:'synthetic private reflection'};
+ assert.deepEqual((await readJournal('owner',T0)).preferences,{enabled:false,overview:false});
+ await assert.rejects(()=>writeJournalEntry('owner',entry,null,T0),/Enable/);
+ await saveJournalPreferences('owner',{enabled:true,overview:false});
+ const created=await writeJournalEntry('owner',entry,null,T0);
+ assert.doesNotMatch(String(sqlite.prepare("SELECT data FROM records WHERE id=?").get(created.id)?.data),/synthetic private|2026-03-02/);
+ assert.deepEqual((await readJournal('other',T0)).entries,[]);
+ assert.equal((await readJournal('owner',T0)).overview,null);
+ await assert.rejects(()=>writeJournalEntry('owner',{...entry,mood:6},null,T0),/1 to 5/);
+ await assert.rejects(()=>writeJournalEntry('owner',{...entry,date:'2026-02-30'},null,T0),/valid date/);
+ const edit=await writeJournalEntry('owner',{...entry,mood:4},{id:created.id,revision:created.revision},T0+1);
+ await assert.rejects(()=>writeJournalEntry('owner',entry,{id:created.id,revision:created.revision},T0+2),/changed/);
+ assert.equal(edit.mood,4);
+ await saveJournalPreferences('owner',{enabled:true,overview:true});
+ const summary=await readJournal('owner',T0);
+ assert.equal(summary.overview?.entryCount,1);
+ assert.equal(summary.overview?.ratingCount,1);
+ assert.equal(summary.overview?.dates[0],date);
+ assert.equal(summary.overview?.range,null);
+ await saveJournalPreferences('owner',{enabled:false,overview:true});
+ const disabled=await readJournal('owner',T0);
+ assert.equal(disabled.overview,null);
+ assert.equal(disabled.entries[0].note,entry.note);
+ await assert.rejects(()=>writeJournalEntry('owner',entry,null,T0),/Enable/);
+});
+
+test('the private journal compares two local weeks using distinct rated days and links supporting entries',async t=>{
+ const {sqlite}=fixture(t);
+ const previousKey=environment.TOKEN_ENCRYPTION_KEY;
+ environment.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,4).toString('base64');
+ t.after(()=>{environment.TOKEN_ENCRYPTION_KEY=previousKey;});
+ const {saveJournalPreferences,writeJournalEntry,readJournal}=await import('../lib/oron/wellbeing-journal.ts');
+ await saveJournalPreferences('owner',{enabled:true,overview:true});
+ await saveSettings('owner',{timeZone:'Pacific/Auckland'});
+ const now=Date.parse('2026-03-01T13:00:00Z'); // Monday 02:00 in Auckland.
+ const write=(date:string,mood:number|null)=>writeJournalEntry('owner',{date,mood,note:'synthetic fixture only'},null,now);
+ await write('2026-03-02',1);
+ await write('2026-03-02',1);
+ await write('2026-03-02',1);
+ await write('2026-03-01',5);
+ await write('2026-02-24',4);
+ await write('2026-02-23',2);
+ await write('2026-02-22',4);
+ await write('2026-02-21',null);
+ await write('2026-02-16',5);
+ assert.equal((await readJournal('owner',now)).overview?.comparison,null);
+ const third=await write('2026-02-17',3);
+ const view=await readJournal('owner',now);
+ assert.equal(view.today,'2026-03-02');
+ const comparison=view.overview?.comparison;
+ assert.ok(comparison);
+ assert.deepEqual(comparison.map(period=>[period.start,period.end,period.median,period.evidence.map(entry=>entry.date)]),[
+  ['2026-02-24','2026-03-02',4,['2026-02-24','2026-03-01','2026-03-02']],
+  ['2026-02-17','2026-02-23',3,['2026-02-17','2026-02-22','2026-02-23']],
+ ]);
+ assert.equal(comparison[1].evidence[0].entryId,third.id);
+ assert.ok(!JSON.stringify(comparison).includes('synthetic fixture'));
+ assert.equal((await readJournal('other',now)).overview,null);
+ await saveJournalPreferences('owner',{enabled:true,overview:false});
+ assert.equal((await readJournal('owner',now)).overview,null);
+ await saveJournalPreferences('owner',{enabled:true,overview:true});
+ const original=environment.DB.prepare;
+ environment.DB.prepare=(sql:string)=>{
+  const statement=original(sql);
+  if(!sql.startsWith('SELECT id,data FROM records WHERE owner=? AND kind=?'))return statement;
+  return {...statement,bind:(...values:SQLInputValue[])=>{
+   const bound=statement.bind(...values);
+   return {...bound,all:async()=>{
+    const rows=await bound.all();
+    sqlite.prepare("UPDATE keys SET value=? WHERE key='wellbeing-journal-consent:owner'").run('{"enabled":true,"overview":false}');
+    return rows;
+   }};
+  }};
+ };
+ const revoked=await readJournal('owner',now);
+ assert.equal(revoked.overview,null);
+ assert.equal(revoked.preferences.overview,false);
+ assert.equal(revoked.entries.length,view.entries.length);
+});
+
+test('journal mutations reject cross-origin input and respect revocation at the guarded write',async t=>{
+ const {sqlite}=fixture(t);
+ const previousKey=environment.TOKEN_ENCRYPTION_KEY;
+ environment.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,3).toString('base64');
+ t.after(()=>{environment.TOKEN_ENCRYPTION_KEY=previousKey;});
+ await keySet('owner','owner');
+ const request=(path:string,body:unknown,origin='http://localhost')=>new Request('http://localhost/api/journal'+path,{method:'POST',headers:{'content-type':'application/json',origin},body:JSON.stringify(body)});
+ assert.equal((await ROUTE_POST(request('/preferences',{enabled:true,overview:true},'https://external.example'))).status,403);
+ const setup=await ROUTE_POST(request('/preferences',{enabled:true,overview:false}));
+ assert.equal(setup.status,200);
+ const readback=await ROUTE_GET(new Request('http://localhost/api/journal'));
+ assert.match(readback.headers.get('cache-control')??'',/no-store/);
+ const before=environment.DB.prepare;
+ environment.DB.prepare=(sql:string)=>{
+  const original=before(sql);
+  if(!sql.trimStart().startsWith('INSERT INTO records(id,owner,kind,data,created_at,updated_at)'))return original;
+  return {...original,bind:(...params:SQLInputValue[])=>{
+   const bound=original.bind(...params);
+   return {...bound,run:async()=>{
+    sqlite.prepare("UPDATE keys SET value=? WHERE key='wellbeing-journal-consent:owner'").run('{"enabled":false,"overview":false}');
+    return bound.run();
+   }};
+  }};
+ };
+ const response=await ROUTE_POST(request('',{date:'2026-03-02',mood:3,note:'private fixture'}));
+ assert.equal(response.status,409);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS total FROM records WHERE kind='wellbeing-journal'").get()?.total,0);
+});
+
+test('a budget check calculates exactly from the supplied period and currency without a bank or model call',async t=>{
+ fixture(t);
+ const thread=await conversationStore(db()).create('owner');
+ const send=(message:string)=>ask('owner',message,false,undefined,thread.id,{deferMemoryJob:true});
+ const clean=await send('Budget check monthly: income £1,234.56; essentials £700.10; flexible £224.22; savings £110.24');
+ assert.equal(clean.completion.status,'evidence_ready');
+ assert.match(clean.reply.summary,/£200\.00 left|£200\.00 remaining/);
+ assert.match(JSON.stringify(clean.reply),/figures you entered/);
+ const over=await send('Budget check weekly: income €5.00; essentials €3.02; flexible €3.33; savings €0');
+ assert.match(over.reply.summary,/€1\.35 over/);
+ const missing=await send('Budget check weekly: income £10; essentials £5; flexible £2');
+ assert.equal(missing.completion.status,'needs_input');
+ assert.match(JSON.stringify(missing.reply),/savings/);
+ const mixed=await send('Budget check monthly: income £800; essentials €400; flexible £100; savings £0');
+ assert.match(mixed.reply.summary,/one currency/i);
+ const duplicate=await send('Budget check weekly: income £20; income £40; essentials £10; flexible £5; savings £3');
+ assert.match(duplicate.reply.summary,/only once/);
+});
+
+test('a private daily budget uses exact minor units and counts both endpoints in the owner’s zone',async t=>{
+ fixture(t);
+ const now=Date.now;
+ Date.now=()=>Date.parse('2026-03-01T13:00:00Z');
+ t.after(()=>{Date.now=now;});
+ await saveSettings('owner',{timeZone:'Pacific/Auckland',memoryLearning:{enabled:true}});
+ const chats=conversationStore(db()),thread=await chats.create('owner');
+ const send=(message:string)=>ask('owner',message,false,undefined,thread.id,{deferMemoryJob:true});
+ const threeDays=await send('Budget check daily: £10 through 2026-03-04');
+ assert.equal(threeDays.completion.status,'evidence_ready');
+ assert.match(threeDays.reply.summary,/£3\.33 per day/);
+ assert.match(JSON.stringify(threeDays.reply.sections),/2026-03-02.*2026-03-04/);
+ assert.match(JSON.stringify(threeDays.reply.sections),/£0\.01/);
+ const twoDays=await send('How much can I spend each day if I have €0.01 left until tomorrow?');
+ assert.match(twoDays.reply.summary,/€0\.00 per day/);
+ assert.match(JSON.stringify(twoDays.reply.sections),/2 days/);
+ const sameDay=await send('Budget check daily: USD 5 through today');
+ assert.match(sameDay.reply.summary,/USD\s+5\.00 per day/);
+ for(const prompt of ['Budget check daily: £5 through 2026-02-30','How much can I spend each day with £4.555 through tomorrow?','Budget check daily: £5 through 2026-03-01','Budget check daily: £5 until payday']){
+  assert.equal((await send(prompt)).completion.status,'needs_input');
+ }
+ assert.ok((await chats.messages('owner',thread.id))?.messages.every(message=>message.privateCalculation));
+ assert.deepEqual((await chats.search('owner','through',{excludePrivateCalculations:true})).matches,[]);
+});
+
+test('budget figures stay visible to the owner but are excluded from conversation recall and learning',async t=>{
+ const {sqlite}=fixture(t);
+ const chats=conversationStore(db()),thread=await chats.create('owner');
+ const result=await ask('owner','Budget check monthly: income £7777; essentials £76; flexible £5; savings £0',false,undefined,thread.id,{deferMemoryJob:true});
+ const messages=(await chats.messages('owner',thread.id))?.messages??[];
+ assert.equal(messages.length,2);
+ assert.ok(messages.every(message=>message.privateCalculation));
+ assert.match(String(messages[0].content),/7777/);
+ assert.equal((await chats.get('owner',thread.id))?.title,'Budget check');
+ assert.ok((await chats.search('owner','7777')).matches.length);
+ assert.deepEqual((await chats.search('owner','7777',{excludePrivateCalculations:true,adjacent:true})).matches,[]);
+ const {enqueueMemoryAnchor}=await import('../lib/oron/auto-memory.ts');
+ await saveSettings('owner',{memoryLearning:{enabled:true}});
+ assert.equal(await enqueueMemoryAnchor('owner','message',result.userId),false);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS total FROM records WHERE kind='memory-learning-job'").get()?.total,0);
+});
+
+test('the separate group preview enforces exact invitations and revokes all future group access',async t=>{
+ const {sqlite}=fixture(t);
+ const context=globalThis as unknown as Data;
+ const previousUser=context.__oronJobsUser,previousFlag=environment.GROUP_COORDINATION_PREVIEW;
+ t.after(()=>{context.__oronJobsUser=previousUser;environment.GROUP_COORDINATION_PREVIEW=previousFlag;});
+ await keySet('owner','owner');
+ const route=async (actor:string|null,path:string,body?:Data,origin='http://localhost')=>{
+  context.__oronJobsUser=actor?{userId:actor}:null;
+  const url='http://localhost/api/group-coordination'+path;
+  const result=body===undefined?await ROUTE_GET(new Request(url)):await ROUTE_POST(new Request(url,{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(body)}));
+  return {status:result.status,body:await result.json() as Data};
+ };
+ assert.equal((await route('owner','',{title:'QA study group'})).status,404);
+ environment.GROUP_COORDINATION_PREVIEW='true';
+ assert.equal((await route(null,'',{title:'QA study group'})).status,401);
+ assert.equal((await route('owner','',{title:'QA study group'},'https://untrusted.example')).status,403);
+ const group=await route('owner','',{title:'QA study group',privateMemory:'outside the shared room'});
+ assert.equal(group.status,201);
+ const path='/'+group.body.id;
+ assert.equal((await route('member',path)).status,404);
+ const invite=await route('owner',path,{operation:'invite',participant:'member',revision:group.body.revision});
+ assert.equal(invite.status,200);
+ const pending=await route('member',path);
+ assert.equal(pending.body.access,'invited');
+ assert.deepEqual(Object.keys(pending.body).sort(),['access','expiresAt','id','revision','title']);
+ assert.equal((await route('stranger',path,{operation:'join',revision:pending.body.revision})).status,404);
+ const decline=await route('member',path,{operation:'decline',revision:pending.body.revision});
+ assert.equal(decline.body.access,'declined');
+ assert.equal((await route('member',path)).status,404);
+ const reinvited=await route('owner',path,{operation:'invite',participant:'member',revision:decline.body.revision});
+ assert.equal((await route('member',path,{operation:'join',revision:pending.body.revision})).status,409);
+ const joined=await route('member',path,{operation:'join',revision:reinvited.body.revision});
+ assert.equal(joined.body.access,'member');
+ assert.equal((await route('member',path,{operation:'invite',participant:'stranger',revision:joined.body.revision})).status,403);
+ const task=await route('member',path,{operation:'add-task',title:'Share reading list',revision:joined.body.revision});
+ assert.equal(task.body.tasks[0].title,'Share reading list');
+ assert.doesNotMatch(JSON.stringify(task.body),/outside the shared room/);
+ assert.equal((await route('stranger',path)).status,404);
+ const revoke=await route('owner',path,{operation:'revoke',participant:'member',revision:task.body.revision});
+ assert.equal(revoke.status,200);
+ assert.equal(revoke.body.tasks[0].assignee,null);
+ assert.equal((await route('member',path)).status,404);
+ assert.equal((await route('member',path,{operation:'add-task',title:'Should not persist',revision:revoke.body.revision})).status,404);
+ assert.equal((await route('member',path,{operation:'join',revision:revoke.body.revision})).status,404);
+ assert.equal(sqlite.prepare("SELECT value FROM keys WHERE key='owner'").get()?.value,'owner');
+ const privateState=await ROUTE_GET(new Request('http://localhost/api/state'));
+ assert.equal(privateState.status,403,'group participation never changes personal workspace access');
+});
+
+test('expired group invites and a stale concurrent task cannot survive membership changes',async t=>{
+ fixture(t);
+ const {createGroup,changeGroup,readGroup}=await import('../lib/oron/group-coordination.ts');
+ const group=await createGroup('owner',{title:'Offline preview'},T0);
+ const start=await changeGroup('owner',group.id,{operation:'invite',participant:'member',revision:group.revision},T0);
+ const expired=T0+48*60*60_000;
+ await assert.rejects(()=>readGroup('member',group.id,expired),/not found/i);
+ await assert.rejects(()=>changeGroup('member',group.id,{operation:'join',revision:start.revision},expired),/not found/i);
+ const invite=await changeGroup('owner',group.id,{operation:'invite',participant:'member',revision:start.revision},expired);
+ const joined=await changeGroup('member',group.id,{operation:'join',revision:invite.revision},expired);
+ const left=await changeGroup('member',group.id,{operation:'leave',revision:joined.revision},expired);
+ assert.equal(left.access,'left');
+ await assert.rejects(()=>readGroup('member',group.id,expired),/not found/i);
+ const refresh=await changeGroup('owner',group.id,{operation:'invite',participant:'member',revision:left.revision},expired);
+ const rejoined=await changeGroup('member',group.id,{operation:'join',revision:refresh.revision},expired);
+ const real=environment.DB.prepare;
+ let raced=false;
+ environment.DB.prepare=(sql:string)=>{
+  const base=real(sql);
+  if(!sql.startsWith('UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=?'))return base;
+  return {...base,bind:(...params:SQLInputValue[])=>{
+   const bound=base.bind(...params);
+   return {...bound,run:async()=>{
+    if(!raced&&typeof params[0]==='string'&&params[0].includes('Task after revocation')){
+     raced=true;
+     await changeGroup('owner',group.id,{operation:'revoke',participant:'member',revision:rejoined.revision},expired);
+    }
+    return bound.run();
+   }};
+  }};
+ };
+ await assert.rejects(()=>changeGroup('member',group.id,{operation:'add-task',title:'Task after revocation',revision:rejoined.revision},expired),/changed/i);
+ const visible=await readGroup('owner',group.id,expired);
+ assert.equal(raced,true);
+ assert.ok('tasks' in visible);
+ assert.deepEqual(visible.tasks,[]);
+ await assert.rejects(()=>readGroup('member',group.id,expired),/not found/i);
 });

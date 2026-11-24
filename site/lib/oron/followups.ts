@@ -1,14 +1,17 @@
 import { db, get, list, put, remove, runtime, settings, type RecordItem } from './store';
-import { addLocalDays, isQuietTime, localDateTime, zonedTimeToUtc, type QuietHours } from './schedule-time';
+import { isQuietTime, quietHoursEnd, type QuietHours } from './schedule-time';
 import { sendPlainText } from './telegram';
 import { refreshPublicWatchSource } from './public-watch-store';
 import { formatWatchAlert, updatedPageExcerpt, formatApplePriceAlert, formatGovNewsAlert, formatPublicSearchDigest, formatPublisherFeedAlert, formatMastodonDigest, formatBlueskyDigest } from './watch-alert';
 import { changedSearchWatchItems, qualifySearchWatchItem, type SearchWatchItem, type SearchWatchSnapshot } from './public-search-watch';
 import { claimMonitorFetch, releaseMonitorFetch } from './monitor-limits';
 import { HttpError } from './auth';
+import { isOverloadError } from './d1-errors';
 import { PUBLISHER_FEEDS, type PublisherFeedItem, type PublisherFeedSnapshot } from './publisher-feed';
 import type { MastodonWatchItem } from './mastodon-watch';
 import type { BlueskyWatchItem } from './bluesky-watch';
+import { turnFenceGuard, type TurnFence } from './turn-guard';
+import type { CommitmentProposal } from './commitment-conversation';
 
 export type FollowupStatus = 'active' | 'snoozed' | 'dismissed' | 'stopped' | 'completed';
 export type FollowupKind = 'followup' | 'watch' | 'decision';
@@ -68,6 +71,28 @@ export async function createFollowup(owner: string, input: FollowupInput) {
   });
 }
 
+/** A reviewed commitment is an unfinished task, with an optional one-off reminder. */
+export async function saveCommitment(owner: string, draft: CommitmentProposal, conversationId: string, turn?: TurnFence) {
+  const existing = await get(owner, 'followup', draft.id);
+  if (existing?.commitment?.conversationId === conversationId) return existing;
+  const now = Date.now();
+  const guard = turnFenceGuard(owner, turn);
+  const data = {
+    title: draft.title,
+    detail: [draft.person && `Person: ${draft.person}`, draft.deadline && `Deadline: ${draft.deadline} (${draft.timeZone})`].filter(Boolean).join('\n'),
+    dueAt: draft.reminder?.at ?? null,
+    kind: 'followup',
+    status: 'active',
+    createdBy: 'owner',
+    commitment: { person: draft.person, deadline: draft.deadline, timeZone: draft.timeZone, conversationId },
+  };
+  await db().prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'followup',?,?,? WHERE 1=1${guard.sql}`)
+    .bind(draft.id, owner, JSON.stringify(data), now, now, ...guard.bindings).run();
+  const saved = await get(owner, 'followup', draft.id);
+  if (saved?.commitment?.conversationId !== conversationId) throw new HttpError(409, 'The commitment was not saved. Open the current chat and try again.');
+  return saved;
+}
+
 async function hashContent(content: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -113,6 +138,29 @@ export async function snoozeFollowup(owner: string, id: string, until?: number) 
 export async function dismissFollowup(owner: string, id: string) { return setStatus(owner, id, 'dismissed', { dismissedAt: Date.now() }); }
 export async function stopFollowup(owner: string, id: string) { return setStatus(owner, id, 'stopped', { stoppedAt: Date.now() }); }
 export async function completeFollowup(owner: string, id: string) { return setStatus(owner, id, 'completed', { completedAt: Date.now() }); }
+export async function completeCommitment(owner: string, id: string) {
+  if (!validId(id)) return null;
+  const now = Date.now();
+  await db().prepare("UPDATE records SET data=json_set(data,'$.status','completed','$.completedAt',?),updated_at=? WHERE owner=? AND kind='followup' AND id=? AND json_type(data,'$.commitment')='object' AND json_extract(data,'$.status') IN ('active','snoozed')")
+    .bind(now, now, owner, id).run();
+  const current = await get(owner, 'followup', id);
+  return current?.commitment && current.status === 'completed' ? current : null;
+}
+/** Move a single scheduled check. The scheduler still owns retrieval and delivery. */
+export async function scheduleNextWatchCheck(owner: string, id: string, input: { dueAt?: unknown; expectedDueAt?: unknown }) {
+  const dueAt = input?.dueAt;
+  if (!validDue(dueAt) || !Number.isSafeInteger(dueAt) || dueAt <= Date.now() || dueAt > 8.64e15) {
+    throw new HttpError(400, 'Choose a future time for the next check.');
+  }
+  const watch = validId(id) ? await get(owner, 'watch', id) : null;
+  if (!watch) throw new HttpError(404, 'Watch not found.');
+  if (watch.status !== 'active') throw new HttpError(409, 'Resume the watch before changing its next check.');
+  if (watch.dueAt !== input.expectedDueAt || !await saveWatchProgress(owner, watch, { dueAt })) {
+    throw new HttpError(409, 'The watch changed. Refresh it and try again.');
+  }
+  return { dueAt };
+}
+
 export async function resumeWatch(owner: string, id: string) {
   const watch = validId(id) ? await get(owner, 'watch', id) : null;
   if (!watch) return null;
@@ -142,8 +190,12 @@ export async function deleteFollowup(owner: string, id: string) {
 }
 
 export async function getPendingDecisions(owner: string) {
-  const all = await listFollowups(owner);
-  return all.filter((item) => ['active', 'snoozed'].includes(item.status) && (item.kind === 'decision' || item.kind === 'followup'));
+  const rows = await db().prepare(`SELECT id,data,created_at,updated_at FROM records
+    WHERE owner=? AND kind='followup' AND CASE WHEN json_valid(data) THEN
+      json_extract(data,'$.status') IN ('active','snoozed') AND json_extract(data,'$.kind') IN ('decision','followup')
+    ELSE 0 END ORDER BY COALESCE(json_extract(data,'$.dueAt'),created_at),id LIMIT 200`)
+    .bind(owner).all<{id:string;data:string;created_at:number;updated_at:number}>();
+  return (rows.results ?? []).map(row=>({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at} as RecordItem));
 }
 
 type DeliveryState = { status: 'sending' | 'sent' | 'uncertain' | 'failed'; startedAt: number; sentAt?: number };
@@ -169,41 +221,60 @@ async function claimReminder(id: string, now: number): Promise<boolean> {
   return !!updated.meta.changes;
 }
 
+// Recheck admission and update only delivery fields, so a concurrent edit or
+// completion cannot be overwritten by a stale scheduler snapshot.
+async function markReminder(owner: string, item: RecordItem, state: 'sent' | 'uncertain', now: number) {
+  const patch = state === 'sent'
+    ? { reminderSentAt: now, ...(!item.commitment ? { status: 'completed' } : {}) }
+    : { deliveryState: 'uncertain' };
+  await db().prepare("UPDATE records SET data=json_patch(data,?),updated_at=? WHERE owner=? AND kind='followup' AND id=? AND json_extract(data,'$.status') IN ('active','snoozed')")
+    .bind(JSON.stringify(patch), now, owner, item.id).run();
+}
+
 export async function deliverDueFollowups(owner: string, now = Date.now(), timeZone = 'Europe/London', quietHours: QuietHours = { start: '22:00', end: '07:00' }) {
   const prefs = await settings(owner);
   if (!prefs.telegramChatId || (!prefs.telegramToken && !runtime().TELEGRAM_BOT_TOKEN)) return 0;
-  const items = await listFollowups(owner);
+  // Leave due items in place during quiet hours. The next ordinary tick will
+  // recheck them, including across midnight and a daylight-saving change.
+  if (isQuietTime(now, timeZone, quietHours)) return 0;
+  const due = "CASE WHEN json_extract(data,'$.status')='snoozed' THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END";
+  const rows = await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='followup' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status') IN ('active','snoozed') AND json_extract(data,'$.reminderSentAt') IS NULL AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain' AND typeof(${due}) IN ('integer','real') AND ${due}>0 AND ${due}<=? ELSE 0 END ORDER BY ${due},id LIMIT 20`)
+    .bind(owner, now).all<{id:string}>();
   let sent = 0;
-  for (const item of items.slice(0, 20)) {
-    if (item.kind === 'watch') continue;
-    if (item.status !== 'active' && item.status !== 'snoozed') continue;
+  for (const row of rows.results ?? []) {
+    const item = await get(owner, 'followup', row.id);
+    if (!item || !['active','snoozed'].includes(item.status) || item.reminderSentAt || item.deliveryState === 'uncertain') continue;
     const dueAt = item.status === 'snoozed' ? item.snoozedUntil : item.dueAt;
     if (!validDue(dueAt) || dueAt > now) continue;
-    if (isQuietTime(now, timeZone, quietHours)) {
-      const localDate = localDateTime(now, timeZone).date;
-      const dueAt = zonedTimeToUtc(localDate, quietHours.end, timeZone);
-      await put(owner, item.kind === 'watch' ? 'watch' : 'followup', { ...item, status: 'active', dueAt, snoozedUntil: null }, item.id);
+    const key = `followup-delivery:${item.id}`;
+    if (!await claimReminder(item.id, now)) {
+      const state = await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{ value: string }>();
+      let delivery: DeliveryState | null = null;
+      try { delivery = state ? JSON.parse(state.value) as DeliveryState : null; } catch { /* Keep the reminder available for review. */ }
+      if (delivery?.status === 'sent') await markReminder(owner, item, 'sent', delivery.sentAt || now);
+      else if (delivery?.status === 'uncertain') await markReminder(owner, item, 'uncertain', now);
       continue;
     }
-    if (!await claimReminder(item.id, now)) {
-      const state = await db().prepare('SELECT value FROM keys WHERE key=?').bind(`followup-delivery:${item.id}`).first<{ value: string }>();
-      let delivery: DeliveryState | null = null;
-      try { delivery = state ? JSON.parse(state.value) as DeliveryState : null; } catch { /* Keep the reminder visible for manual review. */ }
-      if (delivery?.status === 'sent') await put(owner, item.kind === 'watch' ? 'watch' : 'followup', { ...item, status: 'completed', reminderSentAt: delivery.sentAt || now }, item.id);
-      else if (delivery?.status === 'uncertain') await put(owner, item.kind === 'watch' ? 'watch' : 'followup', { ...item, deliveryState: 'uncertain' }, item.id);
+    const current = await get(owner, 'followup', item.id);
+    if (!current || current.updatedAt !== item.updatedAt || current.status !== item.status || current.dueAt !== item.dueAt || current.snoozedUntil !== item.snoozedUntil || current.reminderSentAt || current.deliveryState === 'uncertain') {
+      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'failed',startedAt:now} satisfies DeliveryState),now,key).run();
       continue;
     }
     try {
-      const kind = item.kind === 'watch' ? 'Watch' : item.kind === 'decision' ? 'Decision' : 'Follow-up';
-      await sendPlainText(owner, `${kind}: ${item.title}${item.detail ? `\n${item.detail}` : ''}`);
-      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: 'sent', startedAt: now, sentAt: Date.now() } satisfies DeliveryState), Date.now(), `followup-delivery:${item.id}`).run();
-      await put(owner, item.kind === 'watch' ? 'watch' : 'followup', { ...item, status: 'completed', reminderSentAt: Date.now() }, item.id);
-      sent++;
+      const label = current.commitment ? 'Commitment reminder' : current.kind === 'decision' ? 'Decision' : 'Follow-up';
+      await sendPlainText(owner, `${label}: ${current.title}${current.detail ? `\n${current.detail}` : ''}`);
     } catch (error) {
       const uncertain = error instanceof Error && 'uncertain' in error && error.uncertain === true;
-      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: uncertain ? 'uncertain' : 'failed', startedAt: now }), Date.now(), `followup-delivery:${item.id}`).run();
-      if (uncertain) await put(owner, item.kind === 'watch' ? 'watch' : 'followup', { ...item, deliveryState: 'uncertain' }, item.id);
+      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: uncertain ? 'uncertain' : 'failed', startedAt: now }), Date.now(), key).run();
+      if (uncertain) await markReminder(owner, current, 'uncertain', now);
+      continue;
     }
+    // Keep a claim in sending if receipt persistence throws. A later runner
+    // classifies it as uncertain, so an accepted send can't be replayed.
+    const sentAt = Date.now();
+    await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: 'sent', startedAt: now, sentAt } satisfies DeliveryState), sentAt, key).run();
+    await markReminder(owner, current, 'sent', sentAt);
+    sent++;
   }
   return sent;
 }
@@ -234,6 +305,7 @@ async function saveWatchProgress(owner: string, item: RecordItem, patch: Record<
 
 const WATCH_LEASE_MS = 4 * 60_000;
 const DEFAULT_WATCH_INTERVAL_MINUTES = 360;
+const PUBLIC_WATCH_QUIET_HOURS = { start:'22:00', end:'07:00' };
 
 async function claimWatchNotification(key: string, now: number): Promise<'claimed' | 'busy' | 'sent' | 'uncertain'> {
   const current = await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{ value: string }>();
@@ -243,7 +315,8 @@ async function claimWatchNotification(key: string, now: number): Promise<'claime
     return result.meta.changes ? 'claimed' : 'busy';
   }
   let state: DeliveryState | null = null;
-  try { state = JSON.parse(current.value) as DeliveryState; } catch { /* A corrupt receipt must not trigger duplicate delivery. */ }
+  try { state = JSON.parse(current.value) as DeliveryState; } catch { return 'uncertain'; }
+  if (!state || !['sending','sent','uncertain','failed'].includes(state.status)) return 'uncertain';
   if (state?.status === 'sent') return 'sent';
   if (state?.status === 'uncertain') return 'uncertain';
   if (state?.status === 'sending' && now - state.startedAt < WATCH_LEASE_MS) return 'busy';
@@ -254,6 +327,20 @@ async function claimWatchNotification(key: string, now: number): Promise<'claime
   const next: DeliveryState = { status: 'sending', startedAt: now };
   const result = await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify(next), now, key, current.value).run();
   return result.meta.changes ? 'claimed' : 'busy';
+}
+
+async function recordAcceptedWatch(key: string, startedAt: number, saveBaseline: () => Promise<boolean>): Promise<boolean> {
+  const now = Date.now();
+  try {
+    await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?')
+      .bind(JSON.stringify({status:'sent',startedAt,sentAt:now} satisfies DeliveryState),now,key).run();
+    return await saveBaseline();
+  } catch (error) {
+    // Telegram already accepted. Leave either the sending claim or the sent
+    // receipt intact, and let the next tick reconcile without repeating it.
+    if (isOverloadError(error)) throw error;
+    return false;
+  }
 }
 
 /** Check saved-source revisions and alert only when the watched content changes. */
@@ -279,8 +366,7 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
     const dueAt = item.status === 'snoozed' ? item.snoozedUntil : item.dueAt;
     if (!validDue(dueAt) || dueAt > now) continue;
     if (isQuietTime(now, timeZone, quietHours)) {
-      const date = localDateTime(now, timeZone).date;
-      const deferredUntil = zonedTimeToUtc(date, quietHours.end, timeZone);
+      const deferredUntil = quietHoursEnd(now, timeZone, quietHours);
       await saveWatchProgress(owner, item, { status: 'active', dueAt: deferredUntil, snoozedUntil: null });
       continue;
     }
@@ -362,16 +448,16 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
         try { sourceLink = validSourceUrl(source.url); } catch { /* A snapshot without a safe link remains a snapshot-only alert. */ }
         const excerpt = priorPublicContent === null ? null : updatedPageExcerpt(priorPublicContent, source.content || '');
         await sendPlainText(owner, specificMessage || formatWatchAlert({ title: item.title, sourceTitle: title, sourceUrl: sourceLink, refreshedAt: sourceTime, excerpt }));
-        await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: 'sent', startedAt: now, sentAt: Date.now() } satisfies DeliveryState), Date.now(), receiptKey).run();
-        await saveWatchProgress(owner, item, { ...statePatch, observedHash: currentHash, observationVersion: version + 1, lastNotifiedHash: currentHash, monitorState: 'watching', lastCheckedAt: now, dueAt: now + interval * 60_000 });
-        notified++;
       } catch (error) {
         const uncertain = error instanceof Error && 'uncertain' in error && error.uncertain === true;
         const state: DeliveryState = { status: uncertain ? 'uncertain' : 'failed', startedAt: now };
         await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify(state), Date.now(), receiptKey).run();
         await saveWatchProgress(owner, item, { monitorState: uncertain ? 'delivery_uncertain' : 'delivery_failed', lastCheckedAt: now, dueAt: now + interval * 60_000 });
         try { const { emitEvent } = await import('./events'); await emitEvent(owner, { type: 'followup.delivery.failed', key: `${item.id}:${currentHash}`, note: uncertain ? 'delivery uncertain' : 'delivery failed' }); } catch { /* telemetry never blocks the monitor */ }
+        continue;
       }
+      notified++;
+      await recordAcceptedWatch(receiptKey,now,()=>saveWatchProgress(owner,item,{...statePatch,observedHash:currentHash,observationVersion:version+1,lastNotifiedHash:currentHash,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000}));
     } finally {
       if (lease) await releaseMonitorFetch(item.id, lease);
     }
@@ -412,6 +498,10 @@ async function deferWatchRetry(owner:string,item:RecordItem,now:number,reason:st
 }
 async function runPublisherWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='publisher_feed'||item.status!=='active'||item.feedId!=='techcrunch'||typeof item.sourceId!=='string')return {checked:false,notified:false,reason:'This publisher feed watch is unavailable.'};
+  if(options.automatic&&isQuietTime(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS)){
+    await saveWatchProgress(owner,item,{dueAt:quietHoursEnd(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS),monitorState:'quiet_hours_deferred'});
+    return {checked:false,notified:false,reason:'New posts are held until quiet hours end.'};
+  }
   const source=await get(owner,'source',item.sourceId);
   if(!source||source.provider!=='publisher-feed'||source.feedId!=='techcrunch'||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The publisher feed source is no longer available.'});return {checked:false,notified:false,reason:'The publisher feed source is unavailable.'};}
   if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The publisher feed source is not ready.');return {checked:false,notified:false,reason:'The publisher feed source is not ready.'};}
@@ -432,6 +522,7 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:{sendDiges
     const interval=Number.isInteger(latest.intervalMinutes)&&latest.intervalMinutes>=60&&latest.intervalMinutes<=10080?latest.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
     const previewItems=options.sendDigest?recent:fresh;
     const preview=previewItems.slice(0,10).map(feedItem=>({title:feedItem.title,url:feedItem.url,summary:feedItem.summary,publishedAt:feedItem.publishedAt,eventDate:null,location:null,price:null,availability:null,evidenceLevel:'publisher_feed' as const}));
+    if(!options.automatic&&!options.sendDigest)return {checked:true,notified:false,reason:'Preview of new matching TechCrunch posts.',matchCount:previewItems.length,preview};
     if(options.sendDigest&&!recent.length)return {checked:true,notified:false,reason:'No current TechCrunch feed items met this topic.',matchCount:0,preview:[]};
     if(options.sendDigest||fresh.length) {
       const manual=options.sendDigest===true;
@@ -445,27 +536,24 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:{sendDiges
       if(!await saveWatchProgress(owner,latest,{monitorState:manual?'sending_manual':'sending'},refreshed))return {checked:false,notified:false,reason:'The feed watch changed during its check.'};
       try {
         await sendPlainText(owner,formatPublisherFeedAlert({publisher:PUBLISHER_FEEDS.techcrunch.publisher,feedTitle:snapshot.feedTitle,feedUrl:snapshot.feedUrl,items:previewItems,checkedAt:snapshot.checkedAt,query,currentMatches:manual}));
-        await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'sent',startedAt:now,sentAt:Date.now()} satisfies DeliveryState),Date.now(),receiptKey).run();
-        await saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,observationVersion:Number(latest.observationVersion||0)+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
-        return {checked:true,notified:true,reason:manual?'Sent a requested TechCrunch feed digest.':'Sent new TechCrunch feed items.',matchCount:previewItems.length,preview};
       } catch(error) {
         const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
         await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();
         await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
         return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:previewItems.length,preview};
       }
+      const recorded=await recordAcceptedWatch(receiptKey,now,()=>saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,observationVersion:Number(latest.observationVersion||0)+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed));
+      return {checked:true,notified:true,reason:recorded?(manual?'Sent a requested TechCrunch feed digest.':'Sent new TechCrunch feed items.'):'Telegram accepted the feed digest. Watch bookkeeping will reconcile on the next check.',matchCount:previewItems.length,preview};
     }
     const saved=await saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,monitorState:snapshot.items.length?'watching':'partial',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:snapshot.items.length?null:'The feed returned an empty snapshot; prior item IDs were preserved.'},refreshed);
     return {checked:saved,notified:false,reason:'No new TechCrunch feed items matched this watch.',matchCount:0,preview:[]};
-  } catch {await deferWatchRetry(owner,item,now,'The TechCrunch feed could not be refreshed.');return {checked:false,notified:false,reason:'The TechCrunch feed could not be refreshed.'};}
+  } catch(error) {if(isOverloadError(error))throw error;await deferWatchRetry(owner,item,now,'The TechCrunch feed could not be refreshed.');return {checked:false,notified:false,reason:'The TechCrunch feed could not be refreshed.'};}
   finally {await releaseMonitorFetch(item.id,lease);}
 }
 async function runMastodonWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='mastodon_account'||item.status!=='active'||typeof item.sourceId!=='string'||typeof item.username!=='string')return {checked:false,notified:false,reason:'This active Mastodon account watch is unavailable.'};
-  if(options.automatic&&isQuietTime(now,'Europe/London',{start:'22:00',end:'07:00'})){
-    const local=localDateTime(now,'Europe/London');
-    const date=local.time>='22:00'?addLocalDays(local.date,1):local.date;
-    const dueAt=zonedTimeToUtc(date,'07:00','Europe/London');
+  if(options.automatic&&isQuietTime(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS)){
+    const dueAt=quietHoursEnd(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS);
     const saved=await saveWatchProgress(owner,item,{monitorState:'quiet_hours_deferred',dueAt,lastCheckAttemptAt:now});
     return {checked:saved,notified:false,reason:'Automatic Mastodon checks are held until quiet hours end.'};
   }
@@ -522,8 +610,8 @@ async function runMastodonWatch(owner:string,item:RecordItem,options:{sendDigest
 }
 async function runBlueskyWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='bluesky_account'||item.status!=='active'||typeof item.sourceId!=='string'||typeof item.username!=='string'||typeof item.did!=='string')return {checked:false,notified:false,reason:'This active Bluesky account watch is unavailable.'};
-  if(options.automatic&&isQuietTime(now,'Europe/London',{start:'22:00',end:'07:00'})){
-    const local=localDateTime(now,'Europe/London');const date=local.time>='22:00'?addLocalDays(local.date,1):local.date;const dueAt=zonedTimeToUtc(date,'07:00','Europe/London');
+  if(options.automatic&&isQuietTime(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS)){
+    const dueAt=quietHoursEnd(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS);
     const saved=await saveWatchProgress(owner,item,{monitorState:'quiet_hours_deferred',dueAt,lastCheckAttemptAt:now});
     return {checked:saved,notified:false,reason:'Automatic Bluesky checks are held until quiet hours end.'};
   }
@@ -579,9 +667,6 @@ async function runSearchWatch(owner:string,item:RecordItem,options:{sendDigest?:
   if(originalQuery.length<3||originalQuery.length>240)return {checked:false,notified:false,reason:'The saved search query is invalid.'};
   const settingsValue=await settings(owner);
   if((options.sendDigest||options.automatic)&&(!settingsValue.telegramChatId||(!settingsValue.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN))){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}
-  if(!options.sendDigest&&isQuietTime(now,'Europe/London',{start:'22:00',end:'07:00'})) {
-    // A preview-only owner check can still run; only automatic delivery is quiet-hour deferred.
-  }
   const source=await get(owner,'source',item.sourceId);
   if(!source||source.provider!=='web-search-watch'||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The public search source is no longer available.'});return {checked:false,notified:false,reason:'The public search source is unavailable.'};}
   if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The public search source is not ready.');return {checked:false,notified:false,reason:'The public search source is not ready.'};}
@@ -626,21 +711,21 @@ async function runSearchWatch(owner:string,item:RecordItem,options:{sendDigest?:
       const message=formatPublicSearchDigest({query:originalQuery,items:current,checkedAt:snapshot.checkedAt,coverage:[snapshot.coverage,refreshed.coverage].filter(Boolean).join(' '),currentMatches:true});
       try {
         await sendPlainText(owner,message);
-        await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'sent',startedAt:now,sentAt:Date.now()} satisfies DeliveryState),Date.now(),manualReceiptKey).run();
-        await saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),baselinePending:false,observedHash:await hashContent(refreshed.content),monitorState:limitation?'partial':'watching',lastCheckedAt:now,partialReason:limitation},refreshed);
-        return {checked:true,notified:true,reason:'Sent a user-requested digest of current search-cited matches.',matchCount:current.length,preview};
       } catch(error) {
         const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
         await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),manualReceiptKey).run();
         await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed'},refreshed);
         return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:current.length,preview};
       }
+      const manualHash=await hashContent(refreshed.content);
+      const recorded=await recordAcceptedWatch(manualReceiptKey,now,()=>saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),baselinePending:false,observedHash:manualHash,monitorState:limitation?'partial':'watching',lastCheckedAt:now,partialReason:limitation},refreshed));
+      return {checked:true,notified:true,reason:recorded?'Sent a user-requested digest of current search-cited matches.':'Telegram accepted the digest. Watch bookkeeping will reconcile on the next check.',matchCount:current.length,preview};
     }
-    const isQuiet=isQuietTime(now,'Europe/London',{start:'22:00',end:'07:00'});
+    if(!options.automatic)return {checked:true,notified:false,reason:limitation||'Preview of new or changed search results.',matchCount:changed.length,preview};
+    const isQuiet=isQuietTime(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS);
     if(isQuiet&&changed.length) {
-      const localDate=localDateTime(now,'Europe/London').date;
-      const dueAt=zonedTimeToUtc(localDate,'07:00','Europe/London');
-      await saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),observedHash:await hashContent(refreshed.content),lastCheckedAt:now,dueAt,monitorState:'quiet_hours_deferred'},refreshed);
+      const dueAt=quietHoursEnd(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS);
+      await saveWatchProgress(owner,latest,{lastCheckedAt:now,dueAt,monitorState:'quiet_hours_deferred'},refreshed);
       return {checked:true,notified:false,reason:'New matches are held until quiet hours end.',matchCount:changed.length,preview};
     }
     if(!changed.length) {
@@ -658,16 +743,17 @@ async function runSearchWatch(owner:string,item:RecordItem,options:{sendDigest?:
     if(!await saveWatchProgress(owner,latest,{monitorState:'sending'},refreshed))return {checked:false,notified:false,reason:'The watch changed during its check.'};
     try {
       await sendPlainText(owner,formatPublicSearchDigest({query:originalQuery,items:changed,checkedAt:snapshot.checkedAt,coverage:[snapshot.coverage,refreshed.coverage].filter(Boolean).join(' ')}));
-      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'sent',startedAt:now,sentAt:Date.now()} satisfies DeliveryState),Date.now(),receiptKey).run();
-      await saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),observedHash:await hashContent(refreshed.content),observationVersion:version+1,lastNotifiedHash:semanticHash,monitorState:limitation?'partial':'watching',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:limitation},refreshed);
-      return {checked:true,notified:true,reason:'Sent new or changed citation-linked search results.',matchCount:changed.length,preview};
     } catch(error) {
       const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
       await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();
       await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
       return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:changed.length,preview};
     }
+    const observedHash=await hashContent(refreshed.content);
+    const recorded=await recordAcceptedWatch(receiptKey,now,()=>saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),observedHash,observationVersion:version+1,lastNotifiedHash:semanticHash,monitorState:limitation?'partial':'watching',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:limitation},refreshed));
+    return {checked:true,notified:true,reason:recorded?'Sent new or changed citation-linked search results.':'Telegram accepted the alert. Watch bookkeeping will reconcile on the next check.',matchCount:changed.length,preview};
   } catch(error) {
+    if(isOverloadError(error))throw error;
     const rateLimited=error instanceof HttpError&&error.status===429;
     const reason=rateLimited?'The public search watch is rate limited; retry on its next scheduled check.':'The public search watch could not be refreshed.';
     await deferWatchRetry(owner,item,now,reason,rateLimited?'rate_limited':'source_check_failed');

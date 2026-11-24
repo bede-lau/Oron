@@ -514,6 +514,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
         </div>}
         {visited.includes("settings") && <div className="workspace-view" hidden={page !== "settings"}>
           <Settings
+            active={page === "settings"}
             state={state}
             onState={updateState}
             onError={setError}

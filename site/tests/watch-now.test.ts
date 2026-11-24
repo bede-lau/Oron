@@ -41,6 +41,7 @@ class D1Fixture {
 
 const { keySet, get } = await import('../lib/oron/store.ts');
 const { runPublicWatchNow } = await import('../lib/oron/followups.ts');
+const { serviceWatchTick } = await import('../lib/oron/service.ts');
 const { planWebRetrieval } = await import('../lib/oron/retrieval-strategy.ts');
 const owner = 'watch-owner';
 const defaultQuery = 'Notify me when Nike Air Max 90 size 8 is under £80 and in stock in London.';
@@ -93,6 +94,8 @@ async function fixture(t: { after: (callback: () => void) => void }, sourceSnaps
   includeEventFacts = withEventFacts;
   missingEventDate = searchQuery.includes('pop-up') && !withEventFacts;
   runtimeEnv.DB = fake as unknown as D1Database;
+  runtimeEnv.SITE_OWNER_PRIVATE = 'true';
+  runtimeEnv.SERVICE_TICKS_ENABLED = 'true';
   runtimeEnv.OPENAI_API_KEY = 'test-only';
   runtimeEnv.OPENAI_MODEL_DEFAULT = 'gpt-6-sol';
   runtimeEnv.TELEGRAM_BOT_TOKEN = '12345:test-token';
@@ -176,27 +179,45 @@ test('run-now is owner and watch scoped, preview-only by default, and digest is 
   assert.equal(JSON.parse(unrelated.data).dueAt, now - 100, 'the selected watch runner does not invoke scheduler work for unrelated due watches');
 });
 
-test('automatic watch checks send only newly changed qualifying facts', { concurrency: false }, async t => {
-  const { now } = await fixture(t);
-  const daytime = new Date(now); daytime.setUTCHours(12, 0, 0, 0);
-  const changed = await runPublicWatchNow(owner, 'watch-target', {}, daytime.getTime());
-  assert.equal(changed.notified, true, `runner reason: ${changed.reason}; fetches: ${fetchCount}`);
-  assert.equal(telegramMessages.length, 1);
-  assert.match(telegramMessages[0]!, /New or changed search results/);
+function scheduleTarget(fake: D1Fixture, due: number) {
+  fake.sqlite.prepare("UPDATE records SET data=json_set(data,'$.dueAt',?) WHERE id='unrelated-due'").run(due+48*60*60_000);
+}
 
-  const duplicate = await runPublicWatchNow(owner, 'watch-target', {}, daytime.getTime() + 1);
-  assert.equal(duplicate.notified, false);
-  assert.equal(telegramMessages.length, 1, 'unchanged facts do not repeat an automatic alert');
+function nextDaytime(now: number) {
+  const daytime=new Date(now);
+  daytime.setUTCHours(12,0,0,0);
+  return daytime.getTime()>=now?daytime.getTime():daytime.getTime()+24*60*60_000;
+}
+
+test('preview does not advance the baseline and automatic service checks send newly changed qualifying facts once', { concurrency: false }, async t => {
+  const { fake, now } = await fixture(t);
+  const daytime = nextDaytime(now);
+  t.mock.method(Date,'now',()=>daytime);
+  scheduleTarget(fake,daytime);
+  const preview = await runPublicWatchNow(owner, 'watch-target', {}, daytime);
+  assert.equal(preview.notified, false);
+  assert.equal(preview.matchCount, 4);
+  assert.equal((await get(owner,'watch','watch-target'))?.observationVersion,0);
+  const changed = await serviceWatchTick(owner,daytime+60_000);
+  assert.deepEqual(changed.result,{checked:1,notified:1}, String(changed.error));
+  assert.equal(telegramMessages.length,1);
+  assert.match(telegramMessages[0]!, /New or changed search results/);
+  const next=(await get(owner,'watch','watch-target'))?.dueAt;
+  assert.equal(typeof next,'number');
+  t.mock.method(Date,'now',()=>next);
+  const duplicate = await serviceWatchTick(owner,next);
+  assert.deepEqual(duplicate.result,{checked:1,notified:0});
+  assert.equal(telegramMessages.length,1,'unchanged facts do not repeat an automatic alert');
 });
 
 test('an event watch with missing event dates returns partial coverage and sends no match alert', { concurrency: false }, async t => {
   const searchQuery = 'Monitor London pop-up markets in November 2026 across multiple independent organizer and venue sources; alert me when exact event dates, locations, prices or ticketing change.';
-  const { now } = await fixture(t, [], searchQuery);
-  const result = await runPublicWatchNow(owner, 'watch-target', {}, now);
-  assert.equal(result.checked, true);
-  assert.equal(result.notified, false);
-  assert.match(result.reason, /incomplete|event date/i);
-  assert.equal(result.matchCount, 0);
+  const { fake, now } = await fixture(t, [], searchQuery);
+  const daytime=nextDaytime(now);
+  t.mock.method(Date,'now',()=>daytime);
+  scheduleTarget(fake,daytime);
+  const result = await serviceWatchTick(owner,daytime);
+  assert.deepEqual(result.result,{checked:1,notified:0});
   assert.equal(telegramMessages.length, 0);
   const source = await get(owner, 'source', 'source-target');
   assert.match(String(source?.partialReason), /event date/i, 'missing required facts are persisted as a coverage limitation');
@@ -256,6 +277,10 @@ test('publisher run-now preserves TechCrunch title, canonical article link and a
   insert('source-techcrunch', 'source', source, startedAt);
   insert('watch-techcrunch', 'watch', watch, startedAt);
 
+  const preview = await runPublicWatchNow(owner, 'watch-techcrunch', {}, now);
+  assert.equal(preview.matchCount,1);
+  assert.equal(preview.notified,false);
+  assert.equal(telegramMessages.length,0);
   const result = await runPublicWatchNow(owner, 'watch-techcrunch', { sendDigest: true }, now);
   assert.equal(result.checked, true);
   assert.equal(result.notified, true);
@@ -270,4 +295,28 @@ test('publisher run-now preserves TechCrunch title, canonical article link and a
   assert.match(telegramMessages[0]!, /TechCrunch RSS/);
   assert.doesNotMatch(telegramMessages[0]!, /Published:/, 'the digest must not relabel updatedAt as publication time');
   assert.doesNotMatch(telegramMessages[0]!, /Old student housing story|Undated student housing story/);
+});
+
+test('an overnight search match remains available for the morning service tick', async t=>{
+  const {fake,now}=await fixture(t);
+  const {localDateTime,quietHoursEnd,zonedTimeToUtc}=await import('../lib/oron/schedule-time.ts');
+  const zone='Europe/London',hours={start:'22:00',end:'07:00'};
+  const day=localDateTime(nextDaytime(now),zone).date;
+  const evening=zonedTimeToUtc(day,'22:15',zone);
+  const morning=quietHoursEnd(evening,zone,hours);
+  let clock=evening;
+  t.mock.method(Date,'now',()=>clock);
+  scheduleTarget(fake,evening);
+  assert.deepEqual((await serviceWatchTick(owner,clock)).result,{checked:1,notified:0});
+  const pending=await get(owner,'watch','watch-target');
+  assert.equal(pending?.dueAt,morning);
+  assert.equal(pending?.observationVersion,0);
+  assert.equal(pending?.searchSnapshot.items.length,0,'quiet hours never consume the unseen match');
+  assert.equal(telegramMessages.length,0);
+  clock=morning;
+  assert.deepEqual((await serviceWatchTick(owner,clock)).result,{checked:1,notified:1});
+  assert.equal(telegramMessages.length,1);
+  assert.match(telegramMessages[0]!,/New or changed search results/);
+  assert.match(telegramMessages[0]!,/GBP 74\.99/);
+  assert.match(telegramMessages[0]!,/https:\/\/shop1\.example\.com\/nike-air-max-90/);
 });

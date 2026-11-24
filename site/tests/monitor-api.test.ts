@@ -285,3 +285,28 @@ test('broad MCP and HTTP service ticks retain their distinct server route labels
  const httpCheckin=((finalGoals.goals as Data[]).find(item=>item.id===httpGoal.id)?.lastCheckin) as Data;
  assert.equal(httpCheckin.sourcePath,'/api/service/tick');assert.notEqual(httpCheckin.sourcePath,'/mcp/tools/call#oron_run_updates');
 });
+
+test('moving the next automatic check changes only that watch’s due time without running it', async t => {
+  const { insert, sqlite } = fixture(t);
+  const stored = { ...topicWatch('edited-watch', 'source'), observedHash:'baseline', lastCheckedAt:Date.now()-1_000 };
+  insert('edited-watch', 'watch', stored);
+  insert('paused-watch', 'watch', { ...stored, status:'stopped' });
+  insert('foreign-watch', 'watch', stored, 'other-owner');
+  insert('unrelated-followup', 'followup', { kind:'followup', status:'active', dueAt:stored.dueAt });
+  let calls = 0;
+  globalThis.fetch = (async () => { calls++; throw new Error('Automatic check edits must never use a provider'); }) as typeof fetch;
+  const dueAt = Date.now()+5*60_000;
+  const body = { dueAt, expectedDueAt:stored.dueAt };
+  assert.equal((await post('followups/edited-watch/schedule',body,{origin:'https://outside.test'})).status,403);
+  assert.equal((await post('followups/foreign-watch/schedule',body)).status,404);
+  assert.equal((await post('followups/unrelated-followup/schedule',body)).status,404);
+  assert.equal((await post('followups/paused-watch/schedule',body)).status,409);
+  assert.equal((await post('followups/edited-watch/schedule',{...body,dueAt:Date.now()-1})).status,400);
+  const changed = await post('followups/edited-watch/schedule',body);
+  assert.equal(changed.status,200);
+  assert.equal((await changed.json() as Data).dueAt,dueAt);
+  const row=sqlite.prepare('SELECT data FROM records WHERE id=?').get('edited-watch');
+  assert.deepEqual(JSON.parse(String(row?.data)),{...stored,dueAt});
+  assert.equal((await post('followups/edited-watch/schedule',{...body,dueAt:dueAt+60_000})).status,409);
+  assert.equal(calls,0);
+});

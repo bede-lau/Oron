@@ -269,6 +269,41 @@ function deadline<T>(work:Promise<T>,remaining:number,abort?:AbortController){
  return Promise.race([work,timeout]).finally(()=>{if(timer!==undefined)clearTimeout(timer);});
 }
 
+export async function readGmailBrief(owner: string, sources: RecordItem[]) {
+ const unavailableBrief = (reason: string) => ({ status: 'unavailable' as const, reason });
+ assertOperation('gmail.read', { kind: 'read', provider: 'gmail' });
+ const source = await liveAnchor(owner, sources);
+ const before = await connectionState(owner);
+ if (!source || !before.guard.value) return unavailableBrief('Connect Gmail in Settings to include important unread messages.');
+ const revision = source.revision ?? source.syncedAt ?? source.updatedAt;
+ const until = Date.now() + 9000;
+ const abort = new AbortController();
+ try {
+  const token = await deadline(googleToken(owner), until - Date.now(), abort);
+  const ready = await connectionState(owner);
+  if (ready.fingerprint !== before.fingerprint || ready.guard.value !== before.guard.value) {
+   return unavailableBrief('The Gmail connection changed. Ask again to use the current account.');
+  }
+  const client = new GoogleClient(token, {
+   timeoutMs: 5000,
+   fetcher: (input, init) => fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([abort.signal, init.signal]) : abort.signal }),
+  });
+  const result = await deadline(client.readImportantUnreadInbox(), until - Date.now(), abort);
+  const [current, after] = await Promise.all([get(owner, 'source', source.id), connectionState(owner)]);
+  if (!current || current.provider !== 'gmail' || !isSourceEligible(current) || (current.revision ?? current.syncedAt ?? current.updatedAt) !== revision || after.fingerprint !== ready.fingerprint || after.guard.value !== ready.guard.value) {
+   return unavailableBrief('The Gmail connection changed. Ask again to use the current account.');
+  }
+  return { status: 'read' as const, ...result, source: { id: source.id, revision }, guard: ready.guard };
+ } catch (error) {
+  if ((error instanceof ProviderApiError && [401, 403].includes(error.status)) || (error instanceof HttpError && [401, 409].includes(error.status))) {
+   return unavailableBrief('Reconnect Gmail in Settings to check important unread messages.');
+  }
+  return unavailableBrief('Gmail is temporarily unavailable.');
+ } finally {
+  abort.abort();
+ }
+}
+
 function documentFrom(sourceId:string,document:SourceDocument,remaining:number):GmailHistoryDocument|null{
  if(remaining<=0)return null;
  const metadata=document.metadata as Data;

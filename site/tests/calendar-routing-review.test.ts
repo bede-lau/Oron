@@ -486,13 +486,15 @@ test('R5/R7 polite field answers complete a pending edit; instruction requests n
 });
 
 test('R6: a complete named edit binds day membership and the replacement clock to the owner zone across midnight and DST',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-10-20T12:00:00Z')});
  const {calendar,connect,rows}=fixture(t);await connect();
+ const fridayBeforeClockChange='2026-10-23';
  const la=(date:string,start:string,end:string)=>({start:{dateTime:at(date,start),timeZone:'America/Los_Angeles'},end:{dateTime:at(date,end),timeZone:'America/Los_Angeles'}});
- calendar.events=[event('late-k','Dinner with Kassandra',friday.date,'00:30','01:30',la(friday.date,'00:30','01:30'))];
+ calendar.events=[event('late-k','Dinner with Kassandra',fridayBeforeClockChange,'00:30','01:30',la(fridayBeforeClockChange,'00:30','01:30'))];
  const late=await ask('owner','Move dinner with Kassandra on Friday to 1am');
  assert.equal(late.route.reason,'calendar_update_review');
  let action=rows('action').at(-1)!;
- assert.equal(action.payload.eventId,'late-k');assert.equal(action.payload.start,at(friday.date,'01:00'));assert.equal(action.payload.timeZone,'America/Los_Angeles');
+ assert.equal(action.payload.eventId,'late-k');assert.equal(action.payload.start,at(fridayBeforeClockChange,'01:00'));assert.equal(action.payload.timeZone,'America/Los_Angeles');
  calendar.events=[event('dst-ada','Brunch with Ada','2026-10-25','09:00','10:00',la('2026-10-25','09:00','10:00'))];
  await ask('owner','Move brunch with Ada on 25 October 2026 to 10am');
  action=rows('action').at(-1)!;
