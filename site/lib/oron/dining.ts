@@ -222,3 +222,18 @@ export function diningReply(booking:DiningBooking):string{
   default:return `${where} didn’t accept the booking. Nothing is booked`;
  }
 }
+
+/**
+ * Picks the venue's own site from public search results, by positive match only: an https host whose name
+ * contains the venue's name, and that is not a booking platform or partner API. Returns nothing when no
+ * link matches, so the owner is told no official page was found rather than being sent to a guess.
+ */
+export function officialSiteFrom(venueName:string,urls:string[]):{officialSite:string|null;bookingLinks:string[]}{
+ const slug=venueName.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/^the\s+/,'').replace(/[^a-z0-9]/g,'');
+ if(slug.length<4)return {officialSite:null,bookingLinks:[]};
+ const own:URL[]=[];
+ for(const value of urls.slice(0,20)){try{const url=new URL(value);if(url.protocol==='https:'&&!url.username&&!PLATFORM.test(url.hostname)&&!PARTNER_API.test(url.hostname)&&url.hostname.toLowerCase().replace(/[^a-z0-9.]/g,'').split('.').slice(0,-1).some(label=>label.includes(slug)))own.push(url);}catch{/* not a link */}}
+ if(!own.length)return {officialSite:null,bookingLinks:[]};
+ const site=own[0],booking=own.filter(url=>url.hostname===site.hostname&&/book|reserv|table/i.test(url.pathname));
+ return {officialSite:site.origin,bookingLinks:booking.map(url=>`${url.origin}${url.pathname}`)};
+}
