@@ -172,8 +172,8 @@ function parseOptional(text:string):Optional{
  const omitted:OptionalField[]=[];
  // A quoted or "called" venue is read from the full text, so a place really named Blank survives; a bare
  // "location: none" or "location blank" is an omission, never a value.
- const quotedVenue=/\b(?:location|venue|place)\s*(?:[:=]|\s+is|\s+at)\s*(?:called\s+|named\s+)?(?:the\s+)?["“‘']([^"”’'\n]{1,200})["”’']/i.exec(text);
- const named=ownerLocation(LOCATION_VALUE.exec(outside)?.[1]?.trim()||quotedVenue?.[1]||null,text);
+ const quotedVenue=/\b(?:location|venue|place)\s*(?:[:=]|\s+is|\s+at)\s*(?:called\s+|named\s+)?(?:the\s+)?(?:"([^"\n]{1,200})"|“([^”\n]{1,200})”|[‘']([^\n]{1,200}?)[’'](?![\p{L}\p{N}]))/iu.exec(text);
+ const named=ownerLocation(LOCATION_VALUE.exec(outside)?.[1]?.trim()||quotedVenue?.[1]||quotedVenue?.[2]||quotedVenue?.[3]||null,text);
  if(!named.literal&&(NO_LOCATION.test(outside)||named.none))omitted.push('location');
  if(NO_DESCRIPTION.test(outside))omitted.push('description');
  const location=omitted.includes('location')?null:named.location;
