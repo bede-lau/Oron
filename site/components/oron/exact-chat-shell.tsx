@@ -1,7 +1,6 @@
 "use client";
 
 import { ChevronDown, CirclePlus, Ellipsis, Search, type LucideIcon } from "lucide-react";
-import { type ReactNode } from "react";
 import { OronAvatar } from "@/components/oron/marks";
 
 export type ExactNavigationItem = {
@@ -116,34 +115,4 @@ export function ExactSidebar({
       </div>
     </aside>
   );
-}
-
-type ExactChatHeaderProps = {
-  title: string;
-  subtitle?: string;
-  onNewChat?: () => void;
-  actions?: ReactNode;
-};
-
-/** Optional header slots for the live chat view; actions remain parent-owned. */
-export function ExactChatHeader({ title, subtitle, onNewChat, actions }: ExactChatHeaderProps) {
-  return (
-    <header className="exact-chat-header">
-      <div className="exact-chat-header__identity">
-        <OronAvatar />
-        <div>
-          <h1>{title}</h1>
-          {subtitle ? <p>{subtitle}</p> : null}
-        </div>
-      </div>
-      <div className="exact-chat-header__actions">
-        {onNewChat ? <button type="button" onClick={onNewChat}><CirclePlus aria-hidden="true" size={16} /><span>New chat</span></button> : null}
-        {actions}
-      </div>
-    </header>
-  );
-}
-
-export function ExactChatPanel({ children }: { children: ReactNode }) {
-  return <section className="exact-chat-panel">{children}</section>;
 }
