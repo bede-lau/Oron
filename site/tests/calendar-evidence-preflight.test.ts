@@ -36,7 +36,7 @@ const {parseBookingRequest}=await import('../lib/oron/calendar-booking.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
-type Mail={id:string;subject:string;from:string;body:string;ics?:string;icsAttachment?:boolean};
+type Mail={id:string;subject:string;from:string;body:string;ics?:string;icsAttachment?:boolean;threadId?:string;receivedAt?:number};
 type CalendarEvent={id:string;summary:string;start:string;end:string;location?:string;iCalUID?:string;status?:string;hidden?:boolean};
 // Friday 30 Oct 2026 22:11 Europe/London (GMT): the moment of the live report.
 const NOW=Date.UTC(2026,9,30,22,11);
@@ -59,14 +59,19 @@ function fixture(t:Context){
  environment.BUCKET={put:async()=>undefined,get:async()=>null,delete:async()=>undefined,list:async()=>({objects:[],truncated:false})};
  const original=globalThis.fetch;
  t.after(()=>{globalThis.fetch=original;});
- const f={mailbox:[] as Mail[],events:[] as CalendarEvent[],inserted:[] as Data[],requests:[] as {url:URL;method:string;body:Data|null}[],gmailStatus:200,calendarStatus:200,conflictIds:new Set<string>(),queries:[] as string[],calendarLists:0,onCalendarList:null as null|((count:number)=>Promise<void>)};
+ const f={mailbox:[] as Mail[],events:[] as CalendarEvent[],inserted:[] as Data[],requests:[] as {url:URL;method:string;body:Data|null}[],gmailStatus:200,calendarStatus:200,conflictIds:new Set<string>(),queries:[] as string[],calendarLists:0,onCalendarList:null as null|((count:number)=>Promise<void>),router:[] as Data[]};
  const eventJson=(event:CalendarEvent)=>({id:event.id,status:event.status??'confirmed',summary:event.summary,start:{dateTime:event.start,timeZone:'Europe/London'},end:{dateTime:event.end,timeZone:'Europe/London'},location:event.location??'',iCalUID:event.iCalUID??`${event.id}@google.com`,htmlLink:'https://calendar.google.com/calendar/event?eid='+event.id,eventType:event.iCalUID?'fromGmail':'default'});
  const insertedJson=(body:Data)=>({id:body.id,htmlLink:'https://calendar.google.com/event?eid='+body.id,status:'confirmed',summary:body.summary,start:body.start,end:body.end,location:body.location??'',description:body.description??'',iCalUID:`${body.id}@google.com`});
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input));const method=init?.method||'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
   f.requests.push({url,method,body});
-  if(url.hostname==='api.openai.com')throw new Error('The deterministic booking path must not call the model');
+  if(url.hostname==='api.openai.com'){
+   const decision=f.router.shift();
+   assert.ok(decision,'only explicitly stubbed router calls are permitted');
+   assert.ok(body?.tools?.some((tool:Data)=>tool.name==='prepare_calendar_booking'));
+   return Response.json({output:[{type:'function_call',name:'prepare_calendar_booking',arguments:JSON.stringify(decision)}]});
+  }
   if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/profile')return Response.json({emailAddress:'owner@example.com'});
   if(url.hostname==='gmail.googleapis.com'&&url.pathname==='/gmail/v1/users/me/messages'){
    if(f.gmailStatus!==200)return new Response('{}',{status:f.gmailStatus});
@@ -81,7 +86,7 @@ function fixture(t:Context){
    const parts:Data[]=[{mimeType:'text/plain',body:{data:b64(mail.body)}}];
    if(mail.ics&&!mail.icsAttachment)parts.push({mimeType:'text/calendar',filename:'invite.ics',body:{data:b64(mail.ics)}});
    if(mail.ics&&mail.icsAttachment)parts.push({mimeType:'application/ics',filename:'invite.ics',body:{attachmentId:'att-'+mail.id,size:mail.ics.length}});
-   return Response.json({id:mail.id,threadId:'t-'+mail.id,internalDate:String(NOW-2*3_600_000),labelIds:['INBOX'],snippet:mail.body.slice(0,80),payload:{mimeType:'multipart/mixed',headers:[{name:'Subject',value:mail.subject},{name:'From',value:mail.from},{name:'Date',value:'Fri, 30 Oct 2026 20:05:00 +0000'}],parts}});
+   return Response.json({id:mail.id,threadId:mail.threadId??'t-'+mail.id,internalDate:String(mail.receivedAt??NOW-2*3_600_000),labelIds:['INBOX'],snippet:mail.body.slice(0,80),payload:{mimeType:'multipart/mixed',headers:[{name:'Subject',value:mail.subject},{name:'From',value:mail.from},{name:'Date',value:'Fri, 30 Oct 2026 20:05:00 +0000'}],parts}});
   }
   if(url.hostname==='www.googleapis.com'&&/^\/calendar\/v3\/calendars\/primary\/events$/.test(url.pathname)&&method==='GET'){
    if(f.calendarStatus!==200)return new Response('{}',{status:f.calendarStatus});
@@ -150,6 +155,62 @@ test('email only: evidence-backed draft, owner approval, one deterministic inser
  const again=await ask('owner',LIVE);
  assert.match(again.reply.summary,/Already on your calendar|Already booked/);
  assert.equal(f.inserted.length,1);assert.equal(f.actionCount(),1);
+});
+
+const APPLICATION_RECEIPT:Mail={
+ ...ACCEPTANCE,id:'m-application',subject:'Application received: DevDay Community Hackathon: London',
+ body:'We received your application to the OpenAI Codex hackathon. We will contact you to confirm attendance.\n\nSunday, November 1\n9:00 AM - 7:30 PM GMT\n\nLocation\nHoxton Docks',
+};
+
+test('an application receipt with usable dates and an attached invite does not verify registration or draft a calendar event',async t=>{
+ const f=fixture(t);await f.connect();f.mailbox.push(APPLICATION_RECEIPT);
+ const result=await ask('owner',LIVE);
+ assert.equal(result.completion.status,'needs_input',result.reply.summary);
+ assert.match(result.reply.summary,/registration is still pending/i);
+ assert.deepEqual(result.actionIds,[]);assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
+ assert.ok(result.reply.sources.some(source=>source.url.endsWith('/m-application')));
+});
+
+test('a later relevant pending message stops an older confirmation, while a later same-thread acceptance can be reviewed',async t=>{
+ const f=fixture(t);await f.connect();
+ const receivedAt=NOW-2*3_600_000,threadId='event-thread';
+ f.mailbox.push({...ACCEPTANCE,receivedAt,threadId},{...APPLICATION_RECEIPT,receivedAt:receivedAt+1000,threadId});
+ const pending=await ask('owner',LIVE);
+ assert.match(pending.reply.summary,/registration is still pending/i);
+ assert.deepEqual(pending.actionIds,[]);assert.equal(f.actionCount(),0);
+
+ f.mailbox[0]={...ACCEPTANCE,threadId,receivedAt:receivedAt+2000,ics:ICS.replace(UID,'different-occurrence@events.example')};
+ const mismatched=await ask('owner',LIVE);
+ assert.match(mismatched.reply.summary,/registration is still pending/i);
+ assert.deepEqual(mismatched.actionIds,[]);assert.equal(f.actionCount(),0);
+
+ f.mailbox[0]={...ACCEPTANCE,threadId,receivedAt:receivedAt+2000};
+ const confirmed=await ask('owner',LIVE);
+ assert.match(confirmed.reply.summary,/Found the acceptance email/);
+ assert.equal(confirmed.completion.status,'approval_required');assert.equal(confirmed.actionIds.length,1);
+ assert.equal(f.inserted.length,0,'drafting still requires explicit approval');
+});
+
+test('the production model-first route keeps pending registration separate from Calendar fields and rechecks on retry',async t=>{
+ const f=fixture(t);await f.connect();
+ const previous=environment.MODEL_FIRST_ROUTER;environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ const threadId='event-thread',receivedAt=NOW-2*3_600_000;
+ f.mailbox.push({...APPLICATION_RECEIPT,threadId,receivedAt});
+ const route={request:LIVE,contextMode:'new_event',title:null,date:'2026-11-01',startTime:null,endTime:null,location:null,description:null};
+ f.router.push(route,route);
+
+ const first=await ask('owner',LIVE);
+ assert.equal(first.route.reason,'calendar_registration_pending');
+ assert.match(first.reply.summary,/registration is still pending/i);
+ assert.deepEqual(first.actionIds,[]);
+
+ f.mailbox.push({...ACCEPTANCE,threadId,receivedAt:receivedAt+1000});
+ const second=await ask('owner',LIVE,false,undefined,first.conversation.id);
+ assert.equal(second.completion.status,'approval_required',second.reply.summary);
+ assert.equal(second.actionIds.length,1);assert.equal(f.inserted.length,0);
+ assert.equal(f.router.length,0);
+ assert.equal(f.requests.filter(item=>item.url.hostname==='api.openai.com').length,2,'mail stays in deterministic verification rather than synthesis');
 });
 
 test('two distinct approved copies racing => exactly one insert; a distinct sibling draft is blocked while a same-key retry replays its own draft',async t=>{

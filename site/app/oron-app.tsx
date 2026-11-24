@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isSourceEligible } from "@/lib/oron/knowledge";
-import { Archive, ArrowDown, ArrowUpRight, ChevronDown, BookOpen, CalendarDays, Bot, Check, CircleAlert, Clock3, FilePenLine, FileText, GitBranch, Globe2, Lightbulb, ImagePlus, MessageCircle, MoreHorizontal, PanelLeft, Plus, RefreshCw, Search, Settings2, ShieldCheck, ShoppingBag, Sun, Trash2, X } from "lucide-react";
+import { Archive, ArrowDown, ArrowUpRight, ChevronDown, BookOpen, CalendarDays, Bot, Check, CircleAlert, Clock3, FilePenLine, FileText, FolderOpen, GitBranch, Globe2, Lightbulb, ImagePlus, MessageCircle, MoreHorizontal, PanelLeft, Plus, RefreshCw, Search, Settings2, ShieldCheck, ShoppingBag, Sun, Trash2, X } from "lucide-react";
 import { ClipboardEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePageMotion } from "./oron-motion";
 import { ConfirmProvider, useConfirm } from "./oron-ui";
@@ -45,6 +45,7 @@ const Sources = lazy(() => import("./oron-sources-page"));
 const Drafts = lazy(() => import("./oron-drafts-page"));
 const Settings = lazy(() => import("./oron-settings-page"));
 const Agents = lazy(() => import("./oron-agents-page"));
+const Projects = lazy(() => import("./oron-project-pages"));
 
 type TaskScope = { sourceIds: string[] | null; web: boolean } | null;
 /** A message the owner has sent from this tab. `waiting` and `held` exist only in
@@ -93,6 +94,7 @@ type ChatCommands = { newChat: () => void; select: (id: string) => void; prompt:
 const nav: { id: Page; label: string; short: string; icon: typeof MessageCircle }[] = [
   { id: "chat", label: "Chat", short: "Chat", icon: MessageCircle },
   { id: "agents", label: "Agents", short: "Agents", icon: Bot },
+  { id: "projects", label: "Projects", short: "Projects", icon: FolderOpen },
   { id: "brief", label: "Morning brief", short: "Brief", icon: Sun },
   { id: "drafts", label: "Drafts", short: "Drafts", icon: FilePenLine },
   { id: "memory", label: "Memory", short: "Memory", icon: BookOpen },
@@ -221,6 +223,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
   const [error, setError] = useState<string | null>(initialError || null);
   const [notice, setNotice] = useState<string | null>(null);
   const [requestRun, setRequestRun] = useState<OronWorkspaceRequest>();
+  const [wikiOpenRequest, setWikiOpenRequest] = useState(0);
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatHistoryQuery, setChatHistoryQuery] = useState("");
@@ -257,6 +260,15 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
     setVisited((items) => items.includes(next) ? items : [...items, next]);
     if (window.location.hash !== `#${next}`) window.location.hash = next;
   }, []);
+
+  const handoffToChat = useCallback<ChatCommands["handoff"]>(async (text, conversationId, scope) => {
+    const opened = await chatCommandsRef.current?.handoff(text, conversationId, scope);
+    if (opened) {
+      pendingChatFocus.current = true;
+      navigate("chat");
+    }
+    return !!opened;
+  }, [navigate]);
 
   useEffect(() => {
     const syncRoute = () => {
@@ -484,7 +496,8 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
           />
         </div>
         <Suspense fallback={<div className="chat-load-status" role="status"><Spinner /> Loading page…</div>}>
-        {visited.includes("agents") && <div className="workspace-view" hidden={page !== "agents"}><Agents active={page === "agents"} state={state} requestRun={requestRun} onNavigate={navigate} onPrompt={async (text, conversationId, scope) => { const opened = await chatCommandsRef.current?.handoff(text, conversationId, scope); if (opened) { pendingChatFocus.current = true; navigate("chat"); } return !!opened; }} /></div>}
+        {visited.includes("agents") && <div className="workspace-view" hidden={page !== "agents"}><Agents active={page === "agents"} state={state} requestRun={requestRun} onNavigate={navigate} onPrompt={handoffToChat} /></div>}
+        {visited.includes("projects") && <div className="workspace-view" hidden={page !== "projects"}><Projects active={page === "projects"} onPrompt={handoffToChat} onOpenWiki={() => { setWikiOpenRequest(value => value + 1); navigate("memory"); }} /></div>}
         {visited.includes("brief") && <div className="workspace-view" hidden={page !== "brief"}><Brief active={page === "brief"} state={state} onState={updateState} onError={setError} onNavigate={navigate} /></div>}
         {visited.includes("drafts") && <div className="workspace-view" hidden={page !== "drafts"}>
           <Drafts
@@ -496,6 +509,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
         </div>}
         {visited.includes("memory") && <div className="workspace-view" hidden={page !== "memory"}>
           <Memory
+            wikiOpenRequest={wikiOpenRequest}
             state={state}
             onState={updateState}
             onError={setError}

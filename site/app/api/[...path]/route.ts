@@ -173,6 +173,19 @@ async function handle(request:Request){
    throw new HttpError(404,'Group operation not found.');
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
+  if(path[0]==='project-pages'){
+   const {projectPages}=await import('@/lib/oron/project-pages');
+   const projects=projectPages(db());
+   if(method==='GET'&&!path[1])return json({pages:await projects.list(owner)});
+   if(method==='POST'&&!path[1])return json({page:await projects.create(owner,await jsonBody(request))},201);
+   const id=path[1];
+   if(id&&/^[0-9a-f-]{36}$/.test(id)){
+    if(method==='PATCH'&&!path[2])return json({page:await projects.edit(owner,id,await jsonBody(request))});
+    if(method==='POST'&&path[2]==='refresh'&&!path[3])return json({page:await projects.refresh(owner,id,await jsonBody(request),request.signal)});
+    if(method==='POST'&&path[2]==='wiki'&&!path[3]){const note=await projects.saveReportToWiki(owner,id,await jsonBody(request));return json(note,note.created?201:200);}
+   }
+   throw new HttpError(404,'Project operation not found.');
+  }
   if(path[0]==='journal'){
    const journal=await import('@/lib/oron/wellbeing-journal');
    if(method==='GET'&&!path[1])return json(await journal.readJournal(owner));
@@ -235,6 +248,15 @@ async function handle(request:Request){
    }
    if(path[1]==='export'&&method==='GET'){const [memories,sources,pages]=await Promise.all([list(owner,'memory'),list(owner,'source'),list(owner,'wiki-page')]);return json({files:exportObsidian({memories:memories.map(m=>({id:m.id,title:m.title,content:m.content})),sources:sources.map(s=>({id:s.id,title:s.title,url:s.url||'',content:s.content||'',updatedAt:new Date(s.updatedAt).toISOString()})),pages:pages.map(p=>({id:p.id,title:p.title,content:p.content,sourceIds:p.sourceIds||[],links:p.links||[],reviewed:p.reviewed===true}))})});}
    if(path[1]==='compile'&&method==='POST')return json(await compileWiki(owner));
+   if(path[1]==='papers'&&path[2]==='lookup'&&!path[3]&&method==='POST'){
+    const {lookupResearchPaper}=await import('@/lib/oron/research-paper');
+    const body=await jsonBody(request);return json({paper:await lookupResearchPaper(body?.url,request.signal)});
+   }
+   if(path[1]==='papers'&&!path[2]&&method==='POST'){
+    const {saveResearchPaper}=await import('@/lib/oron/research-paper');
+    const result=await saveResearchPaper(db(),owner,await jsonBody(request));
+    return json({...result,pages:await list(owner,'wiki-page')},result.status==='created'?201:200);
+   }
    if(path[1]&&method==='DELETE'){const forgotten=await forgetPrivateRecord(owner,'wiki-page',path[1]);return json({...forgotten,pages:await list(owner,'wiki-page')});}
    if(path[1]&&method==='POST'){
     const b=await jsonBody(request);if(typeof b.title!=='string'||typeof b.content!=='string'||!b.title.trim()||!b.content.trim()||b.content.length>20000)throw new HttpError(400,'Add a title and a note under 20,000 characters.');
@@ -617,10 +639,11 @@ async function handle(request:Request){
    if(method==='DELETE'&&path[1]){await remove(owner,'draft',path[1]);return json({ok:true});}
    if(method==='POST'){
     const b=await jsonBody(request);
+    if(path[2]==='save-progress'&&path[1]&&!path[3])return json(await formsStore(db()).saveProgress(owner,path[1],b.fields,b.updatedAt,new URL(request.url).origin));
     if(path[2]==='approve'){
-     return json(await formsStore(db()).approve(owner,path[1],b.fields,new URL(request.url).origin));
+     return json(await formsStore(db()).approve(owner,path[1],b.fields,new URL(request.url).origin,b.updatedAt));
     }
-    if(path[2]==='execute')return json(await formsStore(db()).execute(owner,path[1],new URL(request.url).origin));
+    if(path[2]==='execute')return json(await formsStore(db()).execute(owner,path[1],new URL(request.url).origin,b.updatedAt));
     if(path[2]==='reconcile')return json(await formsStore(db()).reconcile(owner,path[1]));
     let url:URL;try{url=new URL(b.url);}catch{throw new HttpError(400,'Enter the form’s full URL.');}
     if(url.protocol!=='https:'||url.username||url.password)throw new HttpError(400,'Use an HTTPS form link.');

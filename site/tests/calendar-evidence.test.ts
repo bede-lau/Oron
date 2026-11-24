@@ -94,6 +94,19 @@ test('title agreement is conservative',()=>{
  assert.equal(titlesAgree('Registration approved for DevDay Community Hackathon: London','DevDay Community Hackathon: London'),true,'a known confirmation-subject alias is the same title');
 });
 
+test('a quoted older confirmation and the attached program do not override a current waitlist notice',()=>{
+ const subject='DevDay Community Hackathon: London';
+ const metadata={messageId:'m-thread',calendarParts:[ICS]};
+ const document={id:'gmail:m-thread',title:subject,url:'',updatedAt:new Date(NOW).toISOString(),metadata};
+ const waitlist='You’re on the waitlist for the OpenAI Codex hackathon.\n\nOn Thu, 29 Oct 2026, the organizer wrote:\n> Your registration is confirmed.';
+ const request=describeOutsideEvent(LIVE)!;
+ const pending=readEmailEvidence({...document,content:waitlist},anchor,request);
+ assert.equal(pending.reason,'pending');
+ assert.equal(pending.evidence,null);
+ const accepted=readEmailEvidence({...document,content:'You are confirmed for the OpenAI Codex hackathon.\n> Your application was received.'},anchor,request);
+ assert.equal(accepted.reason,'ok');
+});
+
 const existing={id:'evt1',status:'confirmed',summary:'DevDay Community Hackathon: London',start:{dateTime:'2026-11-01T09:00:00Z'},end:{dateTime:'2026-11-01T19:30:00Z'},location:'Hoxton Docks, 55 Laburnum St, London E2 8BD',iCalUID:'devday-ldn-2026@luma',eventType:'fromGmail',htmlLink:'https://www.google.com/calendar/event?eid=evt1'};
 const token=async()=>'synthetic-token';
 const listing=(items:unknown[])=>async(input:RequestInfo|URL)=>{const url=new URL(String(input));assert.equal(url.origin,'https://www.googleapis.com');assert.ok(url.searchParams.get('fields')?.includes('iCalUID'));return Response.json({items});};

@@ -1,0 +1,76 @@
+.draft-editor .draft-unanswered-count,
+.draft-row .draft-unanswered-count {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.draft-manual-handoff {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+
+.draft-manual-handoff h3,
+.draft-manual-handoff p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.draft-manual-handoff h3 {
+  font-size: var(--fs-14);
+  font-weight: 600;
+}
+
+.draft-manual-handoff p {
+  font-size: var(--fs-13);
+}
+
+.draft-editor .draft-manual-handoff a {
+  display: block;
+  width: fit-content;
+  min-height: 32px;
+  padding-block: 6px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.draft-manual-handoff a svg {
+  display: inline-block;
+  margin-inline-end: 4px;
+  vertical-align: text-bottom;
+}
+
+.draft-review-controls,
+.draft-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.draft-review-controls:empty {
+  display: none;
+}
+
+.draft-review-controls button {
+  flex: 1 1 auto;
+  white-space: normal;
+  height: auto;
+  min-height: 36px;
+}
+
+.draft-answer [data-slot="textarea-control"] {
+  flex: 1 1 150px;
+}
+
+.draft-answer textarea {
+  min-height: 38px;
+  max-height: 220px;
+}
