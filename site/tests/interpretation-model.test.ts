@@ -48,7 +48,7 @@ test('an invalid override fails visibly and never dispatches another model',asyn
  for(const bad of ['gpt-6-luna','gpt-6-sol','gpt-6.1-terra ','GPT-6.1-TERRA','gpt-6.1-terra-mini',' ',42]){
   environment.OPENAI_MODEL_INTERPRETATION=bad;
   await assert.rejects(routeUserTurn(routerInput),(error:unknown)=>error instanceof policy.InterpretationModelError&&error.state==='unsupported'&&error.status===503&&error.code==='interpretation_unsupported');
-  assert.throws(()=>policy.interpretationModel(),policy.InterpretationModelError);
+  assert.throws(()=>policy.interpretationModel(),(error:unknown)=>error instanceof policy.InterpretationModelError&&error.model==='invalid');
  }
  assert.equal(sent.length,0);
  assert.ok(policy.recentInterpretationTraces().every(trace=>trace.state==='unsupported'&&trace.attempts===0));
@@ -116,4 +116,39 @@ test('a caller cannot override the model in the body, and traces hold no prompt,
  assert.equal(trace.revision,7);
  const telemetry=JSON.stringify(policy.recentInterpretationTraces())+logged.join('\n');
  assert.ok(!telemetry.includes(SECRET_TEXT));assert.match(logged.join('\n'),/oron\.interpretation/);
+});
+
+test('an invalid override is logged only as the literal invalid, never its raw value',async t=>{
+ const sent=capture(t,()=>toolCall('answer_with_context',{request:'x'}));
+ const pasted='sk-live-mistakenly-pasted-key-0000';
+ environment.OPENAI_MODEL_INTERPRETATION=pasted;
+ const errors:unknown[]=[];
+ await routeUserTurn(routerInput).catch(error=>errors.push(error));
+ await policy.callInterpretation({role:'form_revision',timeoutMs:1000,body:{}}).catch(error=>errors.push(error));
+ policy.traceInterpretation('workflow_planner',pasted,'unsupported',null,Date.now());
+ assert.equal(sent.length,0);assert.equal(errors.length,2);
+ const logged=JSON.stringify([policy.recentInterpretationTraces(),errors.map(error=>({...(error as object),message:(error as Error).message}))]);
+ assert.equal(logged.includes(pasted),false);assert.equal(logged.includes('sk-live'),false);
+ assert.ok(policy.recentInterpretationTraces().length===3&&policy.recentInterpretationTraces().every(trace=>trace.model==='invalid'));
+ assert.equal(policy.safeModelName('gpt-6.1-terra-2026-10-01'),'gpt-6.1-terra-2026-10-01');assert.equal(policy.safeModelName('gpt-6-luna'),'invalid');
+});
+
+test('a network failure is not a timeout: named network_failed, retried within the bound',async t=>{
+ const sent=capture(t,()=>{throw new TypeError('fetch failed');});
+ await assert.rejects(policy.callInterpretation({role:'dining_request',timeoutMs:1000,maxAttempts:2,body:{}}),(error:unknown)=>error instanceof policy.InterpretationModelError&&error.state==='network_failed'&&error.status===502&&error.code==='interpretation_network_failed');
+ assert.equal(sent.length,2);assert.ok(sent.every(item=>item.body.model==='gpt-6.1-terra'));
+ assert.deepEqual(policy.recentInterpretationTraces().map(trace=>[trace.state,trace.attempts]),[['network_failed',2]]);
+});
+
+test('a caller cancellation is not a timeout: named cancelled and never retried',async t=>{
+ const controller=new AbortController();
+ const sent=capture(t,()=>{controller.abort();throw new DOMException('This operation was aborted','AbortError');});
+ await assert.rejects(policy.callInterpretation({role:'form_public_drafter',timeoutMs:1000,maxAttempts:3,signal:controller.signal,body:{}}),(error:unknown)=>error instanceof policy.InterpretationModelError&&error.state==='cancelled'&&error.status===499);
+ assert.equal(sent.length,1);
+ assert.deepEqual(policy.recentInterpretationTraces().map(trace=>[trace.state,trace.attempts]),[['cancelled',1]]);
+ assert.equal(policy.interpretationAbortState(new DOMException('t','TimeoutError')),'timeout');
+ assert.equal(policy.interpretationAbortState(new DOMException('t','TimeoutError'),controller.signal),'cancelled');
+ assert.equal(policy.agentFailureState(new TypeError('fetch failed')),'network_failed');
+ assert.equal(policy.agentFailureState(Object.assign(new Error('x'),{status:504})),'timeout');
+ assert.equal(policy.agentFailureState(new Error('x'),controller.signal),'cancelled');
 });

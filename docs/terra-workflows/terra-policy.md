@@ -14,7 +14,8 @@
 | `form_private_evidence`, `form_public_drafter`, `form_revision`, `dining_request` | new roles added by this branch | Forms and Dining |
 
 ## Failure behaviour
-There is no second model. Each call ends in one named state: `completed`, `unconfigured` (no API key), `unsupported` (invalid override, or the account answers model not found / no access), `timeout`, `rate_limited`, `failed`.
+There is no second model. Each call ends in one named state: `completed`, `unconfigured` (no API key), `unsupported` (invalid override, or the account answers model not found / no access), `timeout` (the deadline passed), `network_failed` (the request never got an answer), `cancelled` (the caller aborted; never retried), `rate_limited`, `failed`.
+- An invalid override is reported only as the literal `invalid`, in errors and telemetry. The raw setting is never logged, because it could be a mistakenly pasted key. Telemetry model names are an allowlisted Terra name or `invalid`.
 - The turn router keeps its one bounded retry (15 s per attempt, 30 s total) for timeout, network error, 408 and 5xx. The retry sends the same model.
 - `classifyActionTurn` still falls back to the deterministic intent parser on any model error. That is code, not another model, and the failed call is traced.
 - An invalid `OPENAI_MODEL_INTERPRETATION` throws `InterpretationModelError` (`503`, code `interpretation_unsupported`) before any request is sent. Background behaviour learning disables its classifier instead, because no owner is present to see an error.
@@ -25,7 +26,7 @@ There is no second model. Each call ends in one named state: `completed`, `uncon
 ## Not covered, on normal entry points
 These read or act on owner text and are not routed through the policy. They are listed so nobody reads the table above as "all interpretation is Terra".
 - Deterministic parsers that run before or beside the router in `agent.ts` `executeTurn` (no model): CodeGraph question detection, pasted social links, class-question and brief shortcuts, saved-source counts, tool and specialist slash commands, calendar agenda / availability parsers, `calendar-event-state.ts` continuation and cancel detection, `requestsSupportedAction`, `telegram-natural-language.ts` candidate tests, `accountability.classifyCheckinReply`. A router label can be overridden by these (`oron.integration.router_override`).
-- `whatsapp-meeting-booking.ts` and `sheffield-event-workflow.ts`: reached from Telegram, they run an OpenAI Agents API session (`/v1/agents`) with the literal `gpt-6-luna` that extracts a meeting from the owner's request plus untrusted evidence. They are not on the Responses API, so moving them is a separate change that needs its own live check. Left unchanged.
+- (Resolved in review, 2026-11-24) `whatsapp-meeting-booking.ts` and `sheffield-event-workflow.ts` run an OpenAI Agents API session (`/v1/agents/sessions`). They now take `agent.model` from the same policy (`gpt-6.1-terra`, no Luna exception), with roles `whatsapp_meeting_extraction` and `email_invitation_booking`. Their tools, `environment: none`, idempotency keys, timeouts and server-side booking gates are unchanged. An invalid override returns a visible failed result and starts no session. The outbound `agent.model` is asserted statically in tests; live entitlement of Terra on the Agents API for the production account is NOT tested (no inference was run). The owner's metadata check covered `GET /v1/models/gpt-6.1-terra` only.
 - `MODEL_FIRST_ROUTER=false` removes the router; the classifier and preparation calls above are still Terra.
 - Turns marked `generatedPrompt` (prompts Oron writes for itself, for example scheduled runs) skip several deterministic shortcuts but use the same router.
 

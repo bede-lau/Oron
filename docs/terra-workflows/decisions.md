@@ -34,7 +34,13 @@ To be recorded per phase as it is decided, before the code that implements it.
 ### Phase 1 plan
 - New `site/lib/oron/interpretation-model.ts` is the only place that names the interpretation model. Default `gpt-6.1-terra`; optional override `OPENAI_MODEL_INTERPRETATION`. It never falls back to `OPENAI_MODEL_FAST` / `OPENAI_MODEL_DEFAULT`.
 - Every interpretation role (router, action classifier, action preparation, form drafter roles, dining interpreter) asks this module for the model and sends through one helper that records role, model, status (completed / unsupported / timeout / failed) in a trace.
-- Decision: Agents API sessions in `whatsapp-meeting-booking.ts` and `sheffield-event-workflow.ts` stay on `gpt-6-luna`. They are not Responses API calls and Terra on `/v1/agents` cannot be verified without a live call. Recorded as an exception.
+- Decision (revised after review of 9cd84fe): the two Agents API sessions (`whatsapp-meeting-booking.ts`, `sheffield-event-workflow.ts`) use the same policy model. OpenAI's Agents sessions guide uses `agent.model: gpt-6.1-terra`. Scopes and controls unchanged. Live entitlement on `/v1/agents/sessions` is untested.
+- Decision: an invalid override is logged as the literal `invalid` only; `safeModelName` allowlists every traced model name.
+- Decision: `timeout`, `network_failed` and `cancelled` are separate states. The caller's abort signal wins over a deadline; a cancelled call is never retried.
+- Decision (Dining): OpenTable's APIs need approved partner access and Google's end-to-end dining is a merchant partner integration, so neither is called. Dining uses the venue's own website through the owner's authorized Browser Companion, or an owner handoff. No unofficial APIs.
+- Decision (Calendar): Meet is requested with `conferenceDataVersion=1` and a `createRequest.requestId` derived from the execution id, so a retry or reconcile cannot create a second conference. A pending conference is only re-read (bounded, 4 reads); still pending is reported as unknown, not created. Only a `hangoutsMeet` conference with a `https://meet.google.com/xxx-xxxx-xxx` URL counts.
+- Decision (Calendar): an explicit "no title" is stored as `noTitle` and sent with no `summary`; a title that was never mentioned is still asked for. Blank location/description are omitted from the request and verified blank on read-back.
+- Decision (Tasks): a Task request that explicitly asks for a location, colour, Meet link, start/end time or guests gets one question offering a Calendar event or the detail in notes. Nothing is dropped silently.
 - Decision: telemetry is role, model, state, HTTP status, attempts, timing, optional numeric revision. Nothing else.
 - A provider "model not found / unsupported" answer or a timeout surfaces as a named state. Deterministic gates (approval, credential guards, sensitive labels, cancel detection) keep running in code regardless of the model.
 

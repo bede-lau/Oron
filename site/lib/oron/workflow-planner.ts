@@ -1,4 +1,4 @@
-import { interpretationStateForStatus, traceInterpretation } from './interpretation-model';
+import { interpretationAbortState, interpretationStateForStatus, traceInterpretation } from './interpretation-model';
 import { redactModelContext } from './credential-guard';
 /**
  * Cheap workflow eligibility, code-owned family detection, a bounded injected
@@ -96,7 +96,7 @@ export function openAiPlanner(config: { apiKey?: string; model?: string; maxCost
           text: { format: { type: 'json_schema', name: 'oron_workflow_plan', strict: true, schema: plannerSchema } },
         }),
       });
-    } catch { traceInterpretation('workflow_planner', model, 'timeout', null, startedAt); return { status: 'timeout' }; }
+    } catch (error) { traceInterpretation('workflow_planner', model, interpretationAbortState(error), null, startedAt); return { status: 'timeout' }; }
     traceInterpretation('workflow_planner', model, interpretationStateForStatus(response.status), response.status, startedAt);
     if (!response.ok) return response.status === 429 || response.status >= 500 ? { status: 'timeout' } : { status: 'invalid' };
     try {

@@ -1,4 +1,5 @@
 import {callInterpretation,type InterpretationRole} from './interpretation-model';
+import {meetRequestIn} from './calendar-event-state';
 import {redactWithContext} from './credential-guard';
 import {normalizeAction} from './actions-store';
 import type {ActionCapabilities,ActionPayload,ActionRecord,PendingCalendarAction} from './action-types';
@@ -40,6 +41,28 @@ function stripQuotedInstructions(value:string){
  return value.replace(/```[\s\S]*?```/g,' ').replace(/"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<!\w)'[^'\n]*'(?!\w)/g,' ').replace(/^\s*>.*$/gm,' ');
 }
 
+const TASK_UNSUPPORTED:[TaskUnsupportedField,RegExp][]=[
+ ['Meet link',/\b(?:google\s+meet|g\s?meet|meet\s+(?:link|call|invite)|video\s+(?:call\s+)?link|conference\s+link)\b/i],
+ ['colour',/\bcolou?r(?:ed)?\b|\b(?:make|mark|set)\s+(?:it|this|that|the\s+task)\s+(?:in\s+)?(?:blue|red|green|yellow|orange|purple|pink|grey|gray|lavender|sage)\b/i],
+ ['location',/\b(?:location|venue|address)\s*(?:[:=]|(?:is|at)\b)|\b(?:with|add|set)\s+(?:an?\s+|the\s+)?(?:location|venue|address)\b/i],
+ ['start and end time',/\b(?:from|between)\s+\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?\s*(?:-|–|to|until|till|and)\s*\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)\b/i],
+ ['guests',/\b(?:invite|guests?|attendees?)\b/i]
+];
+export type TaskUnsupportedField='Meet link'|'colour'|'location'|'start and end time'|'guests';
+/**
+ * Google Tasks has a title, notes and a date-only due date. Calendar-only
+ * fields the owner explicitly asked for are never dropped silently or
+ * squeezed into a Task: Oron offers the supported alternatives instead.
+ * Explicit declines ("no location") are not requests.
+ */
+export function taskUnsupportedFields(request:string):TaskUnsupportedField[]{
+ const text=request.replace(/[’‘]/g,"'").replace(/[“"][^”"\n]*[”"]/g,' ').replace(/\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|don'?t\s+(?:add|include|need)(?:\s+an?)?)\s+(?:google\s+meet|meet\s+link|meet|colou?r|location|venue|address|guests?|attendees?)\b/gi,' ');
+ return TASK_UNSUPPORTED.filter(([,pattern])=>pattern.test(text)).map(([field])=>field);
+}
+export function taskAlternativeQuestion(fields:TaskUnsupportedField[]){
+ const list=fields.length>1?`${fields.slice(0,-1).join(', ')} or ${fields[fields.length-1]}`:fields[0];
+ return `Google Tasks can’t hold a ${list}, only a title, notes and a due date. Want a Calendar event instead, or a task with that detail written in its notes?`;
+}
 type PreparedInput={requestedAction:boolean;kind:'email'|'calendar'|'task'|'notion'|null;clarification:string|null;to:string|null;subject:string|null;body:string|null;calendarId:string|null;title:string|null;start:string|null;end:string|null;timeZone:string|null;description:string|null;location:string|null;allDay:boolean|null;taskListId:string|null;notes:string|null;due:string|null;pageId:string|null;text:string|null};
 const fields=['to','subject','body','calendarId','title','start','end','timeZone','description','location','allDay','taskListId','notes','due','pageId','text'] as const;
 const actionSchema={type:'object',additionalProperties:false,required:['requestedAction','kind','clarification',...fields],properties:{requestedAction:{type:'boolean'},kind:{type:['string','null'],enum:['email','calendar','task','notion',null]},clarification:{type:['string','null']},...Object.fromEntries(fields.map(k=>[k,k==='allDay'?{type:['boolean','null']}:{type:['string','null']}]))}};
@@ -316,7 +339,10 @@ function normalizeProposal(raw:string,steps:number,tools:string[],request:string
    }
   }
  }else if(x.kind==='calendar'&&x.allDay===null)delete value.allDay;
+ if(x.kind==='calendar'&&value.allDay!==true&&meetRequestIn(request)===true)value.meet=true;
  if(x.kind==='task'){
+  const unsupported=taskUnsupportedFields(request);
+  if(unsupported.length)return {payload:null,clarification:taskAlternativeQuestion(unsupported),trace:{steps,tools}};
   if(x.taskListId===null){if(/\bgoogle tasks?\b/i.test(request))value.taskListId='@default';else return {payload:null,clarification:'Which task list should I use? Say “Google Tasks” and I’ll use its verified default list.',trace:{steps,tools}};}
   if(x.notes===null)value.notes='';
  }

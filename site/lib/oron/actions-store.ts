@@ -50,10 +50,12 @@ export function normalizeAction(value:unknown):ActionPayload{
   return {kind:'email',to,subject,body};
  }
  if(x.kind==='calendar'){
-  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay','colorId']);
+  only(x,['kind','calendarId','title','start','end','timeZone','description','location','allDay','colorId','meet']);
+  if(x.meet!==undefined&&typeof x.meet!=='boolean')throw new ActionError(400,'Choose whether to add a Google Meet link.');
+  if(x.meet===true&&x.allDay===true)throw new ActionError(400,'A Google Meet link needs a timed event.');
   if(x.colorId!==undefined&&x.colorId!==null&&x.colorId!==''&&!isCalendarEventColorId(x.colorId))throw new ActionError(400,'Choose a supported Google Calendar event colour.');
   const color=isCalendarEventColorId(x.colorId)?{colorId:x.colorId}:{};
-  const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title,'an event title',200),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),location=text(x.location??'','a location',500,true);
+  const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title??'','an event title',200,true),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),location=text(x.location??'','a location',500,true);
   if(x.allDay===true){
    const validDate=(value:string)=>{if(!/^\d{4}-\d\d-\d\d$/.test(value))return false;const parsed=new Date(`${value}T00:00:00.000Z`);return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;};
    if(!validDate(start)||!validDate(end)||end<=start||(Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))>31*86400000)throw new ActionError(400,'Use valid all-day dates with an exclusive end date after the start, within 31 days.');
@@ -66,7 +68,7 @@ export function normalizeAction(value:unknown):ActionPayload{
   if(!explicit.test(start)||!explicit.test(end)||!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end))||Date.parse(end)<=Date.parse(start)||Date.parse(end)-Date.parse(start)>31*86400000)throw new ActionError(400,'Use an end after the start, explicit UTC offsets, and a duration under 31 days.');
   try{new Intl.DateTimeFormat('en',{timeZone}).format();}catch{throw new ActionError(400,'Choose a valid IANA time zone.');}
   if(/[\r\n]/.test(calendarId))throw new ActionError(400,'Choose a valid calendar ID.');
-  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location,...color};
+  return {kind:'calendar',calendarId,title,start:new Date(start).toISOString(),end:new Date(end).toISOString(),timeZone,description,location,...color,...(x.meet===true?{meet:true as const}:{})};
  }
  if(x.kind==='calendar-update'){
   only(x,['kind','calendarId','eventId','title','timeZone','start','end','location','previous']);

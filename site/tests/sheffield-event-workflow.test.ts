@@ -67,7 +67,7 @@ function dependencies(options: { messages?: InvitationEmailEvidence[]; decisions
     gmail: { searchInvitationMessages: async input => { calls.gmail++; assert.equal(input.ownerId, ownerId); assert.equal(input.maxResults, 8); return options.messages ?? [email()]; } },
     decisions: { createDecision: async input => { calls.decision++; assert.equal(input.questions.length, 3); return options.decisions ?? decision(); } } as OpenAIDecisionsApi,
     agents: { createAndRunSession: async (body: CreateSessionRequest, runOptions: CreateAndRunOptions) => {
-      calls.agent++; assert.equal(body.stream, true); assert.deepEqual(body.environment, { type: 'none' });
+      calls.agent++; assert.equal(body.stream, true); assert.deepEqual(body.environment, { type: 'none' }); assert.equal(body.agent?.model, 'gpt-6.1-terra');
       const tools = (body.agent?.tools ?? []) as Array<Record<string, unknown>>;
       assert.deepEqual(tools[0], { type: 'function', name: 'book_invitation_events', description: tools[0].description, parameters: { type: 'object', properties: {}, required: [], additionalProperties: false } });
       if (options.agentTool !== false) {

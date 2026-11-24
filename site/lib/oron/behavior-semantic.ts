@@ -1,4 +1,4 @@
-import { interpretationStateForStatus, traceInterpretation } from './interpretation-model';
+import { interpretationAbortState, interpretationStateForStatus, traceInterpretation } from './interpretation-model';
 import { redactCredentials } from './credential-guard';
 /**
  * Selective semantic recognition of paraphrased owner habit corrections.
@@ -215,7 +215,7 @@ export function openAiSemanticClassifier(config: { apiKey?: string; model?: stri
           text: { format: { type: 'json_schema', name: 'oron_semantic_habit', strict: true, schema: semanticVerdictSchema } },
         }),
       });
-    } catch { traceInterpretation('behavior_classifier', model, 'timeout', null, startedAt); return { status: 'transient' }; }
+    } catch (error) { traceInterpretation('behavior_classifier', model, interpretationAbortState(error), null, startedAt); return { status: 'transient' }; }
     traceInterpretation('behavior_classifier', model, interpretationStateForStatus(response.status), response.status, startedAt);
     if (response.status === 429 || response.status >= 500) return { status: 'transient' };
     if (!response.ok) return { status: 'invalid' };

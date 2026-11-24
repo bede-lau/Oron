@@ -17,11 +17,11 @@ import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedul
  * `sourceMessageIds` are the human turns that supplied its fields; they become
  * the context-message guard of every later clarification and the draft.
  */
-export type PendingEventState={v:1;calendarId:string;timeZone:string;title:string|null;date:string|null;startTime:string|null;endTime:string|null;durationMinutes:number|null;location:string|null;description:string|null;colorId:string|null;venueSearchQuery?:string|null;anchorMessageId?:string;sourceMessageIds:string[]};
+export type PendingEventState={v:1;calendarId:string;timeZone:string;title:string|null;date:string|null;startTime:string|null;endTime:string|null;durationMinutes:number|null;location:string|null;description:string|null;colorId:string|null;/** The owner asked for a Google Meet link on this event. */meet?:boolean;/** The owner explicitly asked for no title, which differs from not having given one yet. */noTitle?:boolean;venueSearchQuery?:string|null;anchorMessageId?:string;sourceMessageIds:string[]};
 /** An unanswered event clarification older than this is not resumed by a later short reply. */
 export const PENDING_EVENT_TTL_MS=12*3_600_000;
 const MAX_SOURCE_MESSAGES=24;
-const MERGEABLE=['title','date','startTime','endTime','durationMinutes','location','description','colorId','venueSearchQuery'] as const;
+const MERGEABLE=['title','date','startTime','endTime','durationMinutes','location','description','colorId','venueSearchQuery','meet','noTitle'] as const;
 export type PendingEventUpdate=Partial<Pick<PendingEventState,typeof MERGEABLE[number]>>;
 export type EventField='title'|'date'|'startTime'|'end';
 export type ActiveEventChain={state:PendingEventState;request:string;anchorMessageId?:string;refs:string[];turnId?:string};
@@ -38,7 +38,7 @@ const CALENDAR_REQUEST=/\b(?:calendar|event|meeting|appointment|dinner|lunch|bre
 
 export function readPendingEvent(value:unknown):PendingEventState|null{
  if(!isRecord(value)||value.v!==1||!validTimeZone(value.timeZone)||typeof value.calendarId!=='string'||!value.calendarId||value.calendarId.length>254)return null;
- return {v:1,calendarId:value.calendarId,timeZone:value.timeZone,title:str(value.title,200),date:validDate(value.date)?value.date:null,startTime:clock(value.startTime),endTime:clock(value.endTime),durationMinutes:duration(value.durationMinutes),location:str(value.location,500),description:str(value.description,8000),colorId:isCalendarEventColorId(value.colorId)?value.colorId:null,...(str(value.venueSearchQuery,200)?{venueSearchQuery:str(value.venueSearchQuery,200)}:{}),...(typeof value.anchorMessageId==='string'?{anchorMessageId:value.anchorMessageId}:{}),sourceMessageIds:Array.isArray(value.sourceMessageIds)?value.sourceMessageIds.filter((id):id is string=>typeof id==='string'&&!!id&&id.length<=200).slice(-MAX_SOURCE_MESSAGES):[]};
+ return {v:1,calendarId:value.calendarId,timeZone:value.timeZone,title:str(value.title,200),date:validDate(value.date)?value.date:null,startTime:clock(value.startTime),endTime:clock(value.endTime),durationMinutes:duration(value.durationMinutes),location:str(value.location,500),description:str(value.description,8000),colorId:isCalendarEventColorId(value.colorId)?value.colorId:null,...(value.meet===true?{meet:true}:{}),...(value.noTitle===true&&!str(value.title,200)?{noTitle:true}:{}),...(str(value.venueSearchQuery,200)?{venueSearchQuery:str(value.venueSearchQuery,200)}:{}),...(typeof value.anchorMessageId==='string'?{anchorMessageId:value.anchorMessageId}:{}),sourceMessageIds:Array.isArray(value.sourceMessageIds)?value.sourceMessageIds.filter((id):id is string=>typeof id==='string'&&!!id&&id.length<=200).slice(-MAX_SOURCE_MESSAGES):[]};
 }
 
 export function emptyEventState(timeZone:string):PendingEventState{
@@ -59,6 +59,9 @@ export function eventFieldsFromArgs(args:Record<string,unknown>):PendingEventUpd
  if(location&&!venueSearchQuery)update.location=location;
  if(description)update.description=description;
  if(colorId)update.colorId=colorId;
+ if(args.meet===true)update.meet=true;
+ if(args.meet===false)update.meet=false;
+ if(args.noTitle===true&&!title)update.noTitle=true;
  return update;
 }
 
@@ -153,7 +156,19 @@ export function eventFieldsFromText(text:string,state:Pick<PendingEventState,'st
  if(location&&!/^(?:a|an|tbd|tbc|none)$/i.test(location[1].trim()))update.location=str(location[1],500)!;
  const description=/\b(?:description|notes?)\s*(?:is|:|=|says?|should\s+say)\s+([^;\n]{1,500})/i.exec(outside);
  if(description)update.description=str(description[1],8000)!;
+ const meet=meetRequestIn(outside);
+ if(meet!==null)update.meet=meet;
+ if(!update.title&&NO_TITLE.test(outside))update.noTitle=true;
  return update;
+}
+const NO_TITLE=/\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|leave(?:\s+the)?|blank|omit(?:\s+the)?|drop(?:\s+the)?)\s+(?:a\s+|any\s+)?(?:title|name)\b|\b(?:title|name)\s*(?:[:=]\s*|\s+is\s+)?(?:none|blank|empty|n\/a)\b|\b(?:leave|keep)\s+(?:it|the\s+(?:title|name))\s+(?:untitled|blank|empty)\b|\buntitled\b/i;
+const MEET=/\b(?:google\s+meet|g\s?meet|meet\s+(?:link|call|invite|url)|hangouts?\s+meet|(?:video|online|virtual)\s+(?:call|meeting|conference)\s+link|(?:video|conference|conferencing)\s+link)\b/i;
+const NO_MEET=/\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|remove(?:\s+the)?|drop(?:\s+the)?|don'?t\s+(?:add|include|need|want)(?:\s+an?|\s+the)?|do\s+not\s+(?:add|include|need|want)(?:\s+an?|\s+the)?)\s+(?:google\s+meet|g\s?meet|meet\s+(?:link|call)|meet|video\s+(?:call|link)|conference\s+link)\b/i;
+/** true when the owner asks for a Google Meet link, false when they decline one, null when the text says neither. */
+export function meetRequestIn(text:string):boolean|null{
+ const value=text.replace(/[’‘]/g,"'");
+ if(NO_MEET.test(value))return false;
+ return MEET.test(value)?true:null;
 }
 
 /** Newly supplied values replace older ones; absent values never erase known fields. */
@@ -161,6 +176,10 @@ export function mergeEventState(state:PendingEventState,update:PendingEventUpdat
  const next={...state};
  // Only event fields are mergeable; identity, calendar, zone and provenance never come from an update.
  for(const key of MERGEABLE){const value=update[key];if(value!==null&&value!==undefined)(next as Record<string,unknown>)[key]=value;}
+ if(update.title)next.noTitle=false;
+ else if(update.noTitle===true)next.title=null;
+ if(!next.meet)delete next.meet;
+ if(!next.noTitle)delete next.noTitle;
  if(update.endTime)next.durationMinutes=null;
  else if(update.durationMinutes)next.endTime=null;
  return next;
@@ -179,7 +198,7 @@ function interval(state:PendingEventState):{start:number;end:number}|null{
 
 export function missingEventFields(state:PendingEventState,now:number):{missing:EventField[];note?:string}{
  const missing:EventField[]=[];
- if(!state.title)missing.push('title');
+ if(!state.title&&!state.noTitle)missing.push('title');
  if(!state.date)missing.push('date');
  if(!state.startTime)missing.push('startTime');
  if(!state.endTime&&!state.durationMinutes)missing.push('end');
@@ -196,7 +215,7 @@ function timeLabel(value:string){const [h,m]=value.split(':').map(Number);return
 export function eventStateQuestion(state:PendingEventState,result:{missing:readonly string[];note?:string},ambiguity?:EventAmbiguity){
  // An unclear field is asked about alone and left out of the recap.
  if(ambiguity)state={...state,...(ambiguity.field==='date'?{date:null}:ambiguity.field==='startTime'?{startTime:null}:ambiguity.field==='colour'?{colorId:null}:{endTime:null})};
- const recap=[state.title?`“${state.title}”`:'',state.date?`on ${shortDate(state.date)}`:'',state.startTime?`from ${timeLabel(state.startTime)}${state.endTime?` to ${timeLabel(state.endTime)}`:''}`:'',state.location?`at ${state.location}`:'',state.colorId&&isCalendarEventColorId(state.colorId)?`in ${CALENDAR_EVENT_COLORS[state.colorId].plain}`:''].filter(Boolean).join(' ');
+ const recap=[state.title?`“${state.title}”`:state.noTitle?'no title':'',state.date?`on ${shortDate(state.date)}`:'',state.startTime?`from ${timeLabel(state.startTime)}${state.endTime?` to ${timeLabel(state.endTime)}`:''}`:'',state.location?`at ${state.location}`:'',state.colorId&&isCalendarEventColorId(state.colorId)?`in ${CALENDAR_EVENT_COLORS[state.colorId].plain}`:'',state.meet?'with a Google Meet link':''].filter(Boolean).join(' ');
  const has=(field:EventField)=>result.missing.includes(field as string);
  let ask:string;
  if(ambiguity)ask=ambiguity.ask;
@@ -211,9 +230,9 @@ export function eventStateQuestion(state:PendingEventState,result:{missing:reado
 /** A complete state becomes the existing booking draft, so the fresh busy re-check, normalization and approval gate still apply. */
 export function eventStateDraft(state:PendingEventState,request:string):BookingDraft|null{
  const range=interval(state);
- if(!range||!state.title)return null;
+ if(!range||(!state.title&&!state.noTitle))return null;
  const slot={start:range.start,end:range.end,timeZone:state.timeZone,calendarId:state.calendarId,kind:'general' as const,from:'explicit' as const,durationMinutes:Math.round((range.end-range.start)/60_000)};
- const payload:CalendarAction={kind:'calendar',calendarId:state.calendarId,title:state.title,start:isoWithOffset(range.start,state.timeZone),end:isoWithOffset(range.end,state.timeZone),timeZone:state.timeZone,description:state.description??'',location:state.location??'',...(state.colorId&&isCalendarEventColorId(state.colorId)?{colorId:state.colorId}:{})};
+ const payload:CalendarAction={kind:'calendar',calendarId:state.calendarId,title:state.title??'',start:isoWithOffset(range.start,state.timeZone),end:isoWithOffset(range.end,state.timeZone),timeZone:state.timeZone,description:state.description??'',location:state.location??'',...(state.colorId&&isCalendarEventColorId(state.colorId)?{colorId:state.colorId}:{}),...(state.meet?{meet:true}:{})};
  return {kind:'draft',payload,slot,assumed:[],availabilityMessageId:null,request:request.slice(0,12000),omitted:[]};
 }
 

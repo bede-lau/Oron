@@ -11,9 +11,9 @@ import {HttpError} from './auth';
 export const TERRA_MODEL_ID='gpt-6.1-terra' as const;
 export const INTERPRETATION_MODEL_ENV='OPENAI_MODEL_INTERPRETATION' as const;
 export const INTERPRETATION_ENDPOINT='https://api.openai.com/v1/responses' as const;
-export const INTERPRETATION_ROLES=['turn_router','action_classifier','action_preparation','form_field_draft','form_private_evidence','form_public_drafter','form_revision','dining_request','workflow_planner','behavior_classifier'] as const;
+export const INTERPRETATION_ROLES=['turn_router','action_classifier','action_preparation','form_field_draft','form_private_evidence','form_public_drafter','form_revision','dining_request','workflow_planner','behavior_classifier','whatsapp_meeting_extraction','email_invitation_booking'] as const;
 export type InterpretationRole=typeof INTERPRETATION_ROLES[number];
-export type InterpretationState='completed'|'unconfigured'|'unsupported'|'timeout'|'rate_limited'|'failed';
+export type InterpretationState='completed'|'unconfigured'|'unsupported'|'timeout'|'network_failed'|'cancelled'|'rate_limited'|'failed';
 /** Telemetry is limited to these fields: no prompt, owner text, form value or model output. */
 export type InterpretationTrace={role:InterpretationRole;model:string;state:InterpretationState;httpStatus:number|null;attempts:number;ms:number;startedAt:number;revision?:number};
 import type {Data} from './store';
@@ -25,10 +25,25 @@ export class InterpretationModelError extends HttpError{
 
 /** Terra, or a dated Terra snapshot. Anything else is refused rather than used. */
 const ALLOWED=/^gpt-6\.1-terra(?:-\d{4}-\d{2}-\d{2})?$/;
+/** A refused setting is only ever reported as this literal: the raw value could be a mistakenly pasted secret. */
+export const INVALID_MODEL='invalid' as const;
+/** Telemetry and errors carry an allowlisted model name or the literal 'invalid', never a raw setting. */
+export const safeModelName=(value:unknown):string=>typeof value==='string'&&ALLOWED.test(value)?value:INVALID_MODEL;
+/**
+ * Tells a real deadline from a caller cancellation and from a network failure.
+ * The caller's own signal wins: an owner who cancelled did not hit a timeout.
+ */
+export function interpretationAbortState(error:unknown,callerSignal?:AbortSignal|null):'timeout'|'cancelled'|'network_failed'{
+ if(callerSignal?.aborted)return 'cancelled';
+ const name=error&&typeof error==='object'&&'name' in error?String((error as {name:unknown}).name):'';
+ if(name==='TimeoutError')return 'timeout';
+ if(name==='AbortError')return 'cancelled';
+ return 'network_failed';
+}
 export function interpretationPolicy(env:Data=runtime() as Data):{model:string;source:'default'|'setting';setting:typeof INTERPRETATION_MODEL_ENV;api:'responses'}{
  const raw=env[INTERPRETATION_MODEL_ENV];
  if(raw===undefined||raw===null||raw==='')return {model:TERRA_MODEL_ID,source:'default',setting:INTERPRETATION_MODEL_ENV,api:'responses'};
- if(typeof raw!=='string'||!ALLOWED.test(raw))throw new InterpretationModelError(503,'Oron’s interpretation model setting is not the approved Terra model. Fix it in Settings and try again.','unsupported',null,typeof raw==='string'?raw.slice(0,80):'invalid');
+ if(typeof raw!=='string'||!ALLOWED.test(raw))throw new InterpretationModelError(503,'Oron’s interpretation model setting is not the approved Terra model. Fix it in Settings and try again.','unsupported',null,INVALID_MODEL);
  return {model:raw,source:'setting',setting:INTERPRETATION_MODEL_ENV,api:'responses'};
 }
 export const interpretationModel=(env?:Data)=>interpretationPolicy(env).model;
@@ -38,7 +53,7 @@ const recent:InterpretationTrace[]=[];
 export function recentInterpretationTraces():InterpretationTrace[]{return recent.slice();}
 export function clearInterpretationTraces(){recent.length=0;}
 function record(trace:InterpretationTrace,sink?:InterpretationTrace[]){
- const safe:InterpretationTrace={role:trace.role,model:String(trace.model).slice(0,80),state:trace.state,httpStatus:trace.httpStatus,attempts:trace.attempts,ms:trace.ms,startedAt:trace.startedAt,...(Number.isSafeInteger(trace.revision)?{revision:trace.revision}:{})};
+ const safe:InterpretationTrace={role:trace.role,model:safeModelName(trace.model),state:trace.state,httpStatus:trace.httpStatus,attempts:trace.attempts,ms:trace.ms,startedAt:trace.startedAt,...(Number.isSafeInteger(trace.revision)?{revision:trace.revision}:{})};
  recent.push(safe);if(recent.length>50)recent.shift();sink?.push(safe);
  console.info('oron.interpretation',JSON.stringify({role:safe.role,model:safe.model,state:safe.state,httpStatus:safe.httpStatus,attempts:safe.attempts,...(safe.revision!==undefined?{revision:safe.revision}:{})}));
 }
@@ -78,9 +93,13 @@ export async function callInterpretation(call:InterpretationCall):Promise<{data:
    const attempt=await fetch(INTERPRETATION_ENDPOINT,{method:'POST',redirect:'manual',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:requestBody,signal:call.signal?AbortSignal.any([timeout,call.signal]):timeout});
    if((attempt.status>=500||attempt.status===408)&&canRetry)continue;
    response=attempt;
-  }catch{
-   if(canRetry)continue;
-   done('timeout',null,attempts);
+  }catch(error){
+   const state=interpretationAbortState(error,call.signal);
+   // A cancelled call is never retried; a timeout or network failure is retried only within the caller's bound.
+   if(state!=='cancelled'&&canRetry)continue;
+   done(state,null,attempts);
+   if(state==='cancelled')throw new InterpretationModelError(499,'That request was cancelled. Nothing was changed.','cancelled',call.role,model);
+   if(state==='network_failed')throw new InterpretationModelError(502,'Oron could not reach OpenAI. Nothing was changed. Please try again.','network_failed',call.role,model);
    throw new InterpretationModelError(504,'Oron took too long to read that message. Please try again.','timeout',call.role,model);
   }
  }
@@ -94,4 +113,17 @@ export async function callInterpretation(call:InterpretationCall):Promise<{data:
  }
  if(!data){done('failed',response.status,attempts);throw new InterpretationModelError(502,'Oron could not read the model reply. Please try again.','failed',call.role,model);}
  return {data,model,attempts,trace:done('completed',response.status,attempts)};
+}
+
+/** Outcome of an Agents API session for telemetry: a deadline, a caller cancellation, a network failure, or a provider failure. */
+export function agentFailureState(error:unknown,callerSignal?:AbortSignal|null):Exclude<InterpretationState,'completed'>{
+ if(callerSignal?.aborted)return 'cancelled';
+ const name=error&&typeof error==='object'&&'name' in error?String((error as {name:unknown}).name):'';
+ const status=error&&typeof error==='object'&&'status' in error?Number((error as {status:unknown}).status):NaN;
+ if(name==='TimeoutError'||status===504||status===408)return 'timeout';
+ if(name==='AbortError')return 'cancelled';
+ if(status===429)return 'rate_limited';
+ if(status===404)return 'unsupported';
+ if(name==='TypeError')return 'network_failed';
+ return 'failed';
 }

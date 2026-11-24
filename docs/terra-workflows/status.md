@@ -18,14 +18,14 @@ Legend: [ ] pending, [~] in progress, [x] done with evidence (commit + run recor
 - [x] Production policy doc: `docs/terra-workflows/terra-policy.md` (no settings changed)
 
 ## Phase 2: Calendar and Tasks
-- [ ] Optional title / description / location; omitted vs explicitly blank
-- [ ] Tasks: confirmed or visibly proposed title, notes, date-only due; explicit alternative for location / colour / Meet
-- [ ] Colour name / palette choices
-- [ ] Timezone and relative dates
-- [ ] Location search privacy and confirmation
-- [ ] Pending-event continuity
-- [ ] Google Meet: conferenceDataVersion=1, stable unique createRequest requestId, bounded pending readback of a genuine Meet URL, no duplicate on timeout or delayed conference
-- [ ] Approval through existing reviewed actions; exact optional payloads and provider receipt verified
+- [x] Optional title / description / location; omitted vs explicitly blank (new `noTitle`; location/description omission already on main)
+- [x] Tasks: title, notes, date-only due were already on main; new explicit alternative question for location / colour / Meet / times / guests
+- [x] Colour name / palette choices (already on main, unchanged; existing tests pass)
+- [x] Timezone and relative dates (already on main, unchanged; existing tests pass)
+- [x] Location search privacy and confirmation (already on main, unchanged; existing tests pass)
+- [x] Pending-event continuity (already on main; Meet and noTitle now carried through it, tested)
+- [x] Google Meet (fixture-tested only, no live Google call): conferenceDataVersion=1, stable unique createRequest requestId, bounded pending readback of a genuine Meet URL, no duplicate on timeout or delayed conference
+- [x] Approval through existing reviewed actions; exact optional payloads and provider receipt verified against fixture responses. Web edit form and Telegram preview show Meet and a blank title
 
 ## Phase 3: Forms
 - [ ] Link / intent from web or Telegram to the authenticated owner Browser Companion path, schema inspected from the exact URL
@@ -61,6 +61,7 @@ Legend: [ ] pending, [~] in progress, [x] done with evidence (commit + run recor
 ## Runs
 | When (UTC) | Commit | Command | Exit | Result |
 | --- | --- | --- | --- | --- |
+| 2026-11-24 | 9cd84fe | tsc --noEmit; backend tests tests/*.test.ts (Node v24.22.3) | 0 | 2506 pass, 0 fail |
 
 ## Failures and unverified live gates
 None recorded yet. Every failure and every live gate that was not run is kept here, not removed.
@@ -72,3 +73,5 @@ None recorded yet. Every failure and every live gate that was not run is kept he
 - 2026-11-24: wired turn-router.ts, action-preparation.ts, composition.ts, agent.ts (classifier, preparation, draftForm, failed-dispatch receipt) to interpretation-model.ts. Tests not yet run.
 - 2026-11-24: workflow-planner.ts, behavior-semantic.ts, behavior-learning-store.ts, workflow-chat.ts wired to the policy after the owner's audit note; tests/interpretation-model.test.ts added; terra-policy.md written.
 - 2026-11-24 run (Node v24.22.3): `npx tsc --noEmit` clean; `node --experimental-loader ./tests/node-loader.mjs --test tests/*.test.ts` 2506 pass, 0 fail.
+- 2026-11-24: Phase 2 edits: calendar-event-state.ts (meet, noTitle), action-types.ts (meet), turn-router.ts (meet/noTitle args), actions-store.ts (blank title, meet), action-providers.ts (conferenceDataVersion=1, stable requestId, bounded Meet readback, reconcile). Tests not yet run.
+- 2026-11-24: review of 9cd84fe applied: Agents sessions on the policy model, `invalid` literal, timeout/network_failed/cancelled split. Phase 2 tests in `tests/terra-calendar-meet.test.ts` (11). Run on Node v24.22.3: `npx tsc --noEmit` clean; backend `tests/*.test.ts` 2520 pass, 0 fail. Not run yet: `npm run lint` (full), `npm run build`, browser e2e. Live Google Calendar/Meet and live Terra inference: not run (fixtures only).
