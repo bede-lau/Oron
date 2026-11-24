@@ -59,3 +59,14 @@ None yet.
 ## Verification gaps
 - Nothing has been run yet.
 - Whether a securely scoped test credential exists for live Terra runs is not yet established.
+
+## Forms (Phase 3)
+
+- The public role receives only origin+path of the page, the field schema and public notes. Query strings and fragments are dropped because they can carry private invite tokens. It never receives owner evidence or private answers.
+- The exchange between roles is one round, at most 6 questions, and carries only inspected field ids plus an enum. No free text crosses from the public role to the private role.
+- A private value is accepted only when its quote exists verbatim in the named evidence and contains the value. A public draft can never fill an identity-style field.
+- Sensitive controls and consent boxes are classified in code and never sent to a model. Oron fills a consent box only when the owner set it in review.
+- A reply that is not a plain yes or no goes to `form_revision`, which may only return edits. A model "approve" is not trusted, so "yes, and change X" becomes an edit and the owner approves the revision they actually saw.
+- In Telegram the owner answers by replying to the draft message. That message is bound to review, revision, chat and user, so an answer to an older draft is refused as stale before any model reads it. Private values drawn from saved info are masked in Telegram and shown in full on web.
+- Automatic submission stays limited to the owned fixture, enforced twice (review policy and the existing grant check). All other forms, including Luma, end with the owner's own final click.
+- Luma: no forced sign-in. The form is used as inspected in the owner's browser; a login handoff is raised only when the page shows a login wall and no form.

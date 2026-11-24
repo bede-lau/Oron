@@ -233,6 +233,13 @@ const reviewCommand=/^\/review(?:@\w+)?(?:\s+(\S{1,200}))?$/i;
  * saved pending draft with a fresh exact challenge. No new draft, no provider write,
  * no model call. Several pending drafts -> short exact choices.
  */
+async function telegramFormDeps(token:string){
+ const {browserApi}=await import('./browser-api'),api=browserApi(db(),runtime().SITE_ORIGIN?.trim()||'');
+ return {keyGet,keySet,send:async(chatId:string,text:string)=>await call(token,'sendMessage',{chat_id:chatId,text}) as {message_id?:number},
+  latestInspection:async(owner:string)=>{const latest=(await api.forms.state(owner)).inspections[0];return latest?{id:latest.id,createdAt:latest.createdAt}:null;},
+  draft:(owner:string,input:{inspectionId:string;conversationId:string})=>api.formDraft(owner,input),
+  reply:(owner:string,input:{reviewId:string;conversationId:string;revision:number;text:string})=>api.formReply(owner,input)};
+}
 async function reviewPendingAction(owner:string,token:string,chatId:string,userId:string,text:string){
  const requested=reviewCommand.exec(text.trim())?.[1];
  const pending=(await ownerActions().list(owner)).filter(action=>action.status==='draft'||action.status==='approved');
@@ -420,6 +427,16 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     const {answerGoalCheckin}=await import('./accountability');
     const answer=await answerGoalCheckin(owner,goalReplyId,String(message.chat.id),String(message.from.id),message.text.trim());
     await call(token,'sendMessage',{chat_id:message.chat.id,text:answer||'That check-in is no longer available'});
+   }
+   else if(!voiceDerived&&Number.isSafeInteger(goalReplyId)&&await keyGet(`form-review:${owner}:${goalReplyId}`)){
+    if(!await beginDelivery('form review reply'))return;deliveryStarted=true;
+    const forms=await import('./telegram-forms');
+    await forms.replyTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
+   }
+   else if(!voiceDerived&&(await import('./telegram-forms')).isFormRequest(message.text)){
+    if(!await beginDelivery('form draft'))return;deliveryStarted=true;
+    const forms=await import('./telegram-forms');
+    await forms.startTelegramForm(await telegramFormDeps(token),owner,String(message.chat.id),String(message.from.id));
    }
    else if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
    else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}

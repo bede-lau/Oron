@@ -216,5 +216,10 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   const changed=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND data=? ${guard.sql}`).bind(JSON.stringify(next),now(),owner,g.id,old!.data,...guard.bindings).run();
   if(!changed.meta.changes)fail(409,'Submission already received or evidence changed.');return metadata(next);
  }
- return {pairing,connect,authenticate,revoke,inspect,observe,observations,approve,claim,receipt,status,state,fixtureSubmit,propose,compositionReceipt};
+ /** Drops an approval the owner has since edited or declined. Only a not-yet-claimed grant can be withdrawn. */
+ async function invalidateGrant(owner:string,grantId:string){
+  const changed=await database.prepare("UPDATE records SET data=json_set(data,'$.status','failed','$.detail','Review changed before fill.'),updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND json_extract(data,'$.status')='approved'").bind(now(),owner,grantId).run();
+  return {invalidated:!!changed.meta.changes};
+ }
+ return {pairing,connect,authenticate,revoke,inspect,observe,observations,approve,claim,receipt,status,state,fixtureSubmit,propose,compositionReceipt,invalidateGrant};
 }

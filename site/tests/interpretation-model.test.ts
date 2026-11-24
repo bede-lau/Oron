@@ -152,3 +152,15 @@ test('a caller cancellation is not a timeout: named cancelled and never retried'
  assert.equal(policy.agentFailureState(Object.assign(new Error('x'),{status:504})),'timeout');
  assert.equal(policy.agentFailureState(new Error('x'),controller.signal),'cancelled');
 });
+
+test('the Forms roles send model gpt-6.1-terra with store:false, started together',async t=>{
+ const {draftFormWithTwoRoles,interpretFormReply,createFormReview}=await import('../lib/oron/form-terra.ts');
+ const sent=capture(t,()=>Response.json({output:[{type:'message',content:[{type:'output_text',text:'{"answers":[],"drafts":[],"questions":[],"intent":"unclear","edits":[]}'}]}]}));
+ const draft=await draftFormWithTwoRoles({url:'https://forms.example/x',controls:[{id:'f-name',label:'Full name',type:'text'}],evidence:[{id:'m1',kind:'memory',revision:1,text:SECRET_TEXT}],revision:4});
+ await interpretFormReply('change the name please',createFormReview({id:'r',inspectionId:'i',schemaHash:'h',url:'https://forms.example/x',conversationId:'c',draft,submission:'manual_final_click',now:0}));
+ assert.equal(sent.length,3);
+ assert.ok(sent.every(item=>item.url===policy.INTERPRETATION_ENDPOINT&&item.body.model==='gpt-6.1-terra'&&item.body.store===false));
+ assert.deepEqual(policy.recentInterpretationTraces().map(trace=>trace.role).sort(),['form_private_evidence','form_public_drafter','form_revision']);
+ assert.equal(JSON.stringify(policy.recentInterpretationTraces()).includes(SECRET_TEXT),false);
+ assert.deepEqual(policy.recentInterpretationTraces().filter(trace=>trace.role!=='form_revision').map(trace=>trace.revision),[4,4]);
+});
