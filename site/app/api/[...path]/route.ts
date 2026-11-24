@@ -252,10 +252,21 @@ async function handle(request:Request){
     const {lookupResearchPaper}=await import('@/lib/oron/research-paper');
     const body=await jsonBody(request);return json({paper:await lookupResearchPaper(body?.url,request.signal)});
    }
+   if(path[1]==='papers'&&path[2]==='preview'&&!path[3]&&method==='POST'){
+    const {previewResearchPapers}=await import('@/lib/oron/research-paper');
+    return json(await previewResearchPapers(db(),owner,await jsonBody(request)));
+   }
    if(path[1]==='papers'&&!path[2]&&method==='POST'){
     const {saveResearchPaper}=await import('@/lib/oron/research-paper');
     const result=await saveResearchPaper(db(),owner,await jsonBody(request));
     return json({...result,pages:await list(owner,'wiki-page')},result.status==='created'?201:200);
+   }
+   if(path[1]==='page'&&path[2]&&!path[3]&&method==='GET'){
+    // One owner-scoped note by id, for opening a note that is older than the listed page of notes. A note being forgotten is not readable.
+    const id=decodeURIComponent(path[2]),forgotten=forgottenContextGuard(owner,[{kind:'wiki-page',id}]);
+    const row=await db().prepare(`SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='wiki-page' AND id=? ${forgotten.sql}`).bind(owner,id,...forgotten.bindings).first<{id:string;data:string;created_at:number;updated_at:number}>();
+    if(!row)throw new HttpError(404,'This note is no longer in your wiki.');
+    return json({page:{...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at}});
    }
    if(path[1]&&method==='DELETE'){const forgotten=await forgetPrivateRecord(owner,'wiki-page',path[1]);return json({...forgotten,pages:await list(owner,'wiki-page')});}
    if(path[1]&&method==='POST'){

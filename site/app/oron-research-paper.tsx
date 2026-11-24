@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import ResearchPaperBatch from "./oron-research-paper-batch";
 import { request } from "./oron-shared";
 
 export type PaperDraft = { url: string; title: string; notes: string; relatedPageId: string };
@@ -20,14 +21,16 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
   disabled: boolean;
   pages: WikiNote[];
   onSave: (draft: PaperDraft) => Promise<PaperSaveResult | undefined>;
-  onOpen: (id: string) => void;
+  onOpen: (id: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [draft, setDraft] = useState(emptyDraft);
   const [paper, setPaper] = useState<Lookup | null>(null);
   const [pending, setPending] = useState<"lookup" | "save" | null>(null);
   const [error, setError] = useState("");
   const [existingId, setExistingId] = useState("");
+  const [openError, setOpenError] = useState("");
   const operation = useRef(false);
   const lookup = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -96,7 +99,7 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
       const result = await onSave(draft);
       if (!result) return;
       if (result.status === "existing") {
-        setExistingId(result.id);
+        setExistingId(result.id); setOpenError("");
       } else {
         setDraft(emptyDraft);
         setPaper(null);
@@ -114,10 +117,10 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
   return <Card render={<section />} className="vault-import-card" aria-labelledby="research-paper-title">
     <div className="vault-import-intro">
       <span className="vault-import-icon"><BookOpen size={19} aria-hidden="true" /></span>
-      <div><h3 id="research-paper-title">Research papers</h3><p>Save an arXiv citation and reading notes to your wiki for Obsidian export.</p></div>
+      <div><h3 id="research-paper-title">Research papers</h3><p>Save arXiv citations and reading notes to your wiki for Obsidian export.</p></div>
     </div>
     <div className="vault-import-controls">
-      <div className="button-row"><Button ref={toggleRef} type="button" variant="outline" className="secondary-button" disabled={busy} aria-expanded={open} aria-controls={open ? "research-paper-form" : undefined} onClick={toggle}>{open ? "Hide capture form" : "Capture paper"}</Button></div>
+      <div className="button-row"><Button ref={toggleRef} type="button" variant="outline" className="secondary-button" disabled={busy} aria-expanded={open} aria-controls={open ? "research-paper-form" : undefined} onClick={toggle}>{open ? "Hide capture form" : "Capture paper"}</Button><Button type="button" variant="outline" className="secondary-button" disabled={busy} aria-expanded={batchOpen} aria-controls="paper-batch" onClick={() => setBatchOpen(!batchOpen)}>{batchOpen ? "Hide bookmark links" : "Paste bookmark links"}</Button></div>
       {open && <form id="research-paper-form" className="vault-import-controls" onSubmit={save}>
         <Field>
           <FieldLabel htmlFor="paper-url">arXiv paper URL</FieldLabel>
@@ -143,10 +146,12 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
         {error && <Alert variant="error" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
         {existingId && <Alert variant="info" role="status"><AlertDescription>
           This paper is already in your wiki. Your draft is still here.
-          {pages.some(page => page.id === existingId) && <Button type="button" variant="ghost" className="quiet-button" disabled={busy} onClick={() => onOpen(existingId)}>Open existing note</Button>}
+          <Button type="button" variant="ghost" className="quiet-button" disabled={busy} onClick={() => { setOpenError(""); onOpen(existingId).catch((failure: unknown) => setOpenError(`${failure instanceof Error ? failure.message : "Could not open this note."} Your draft is still here; try again.`)); }}>Open existing note</Button>
         </AlertDescription></Alert>}
+        {existingId && openError && <Alert variant="error" role="alert"><AlertDescription>{openError}</AlertDescription></Alert>}
         <div className="button-row"><Button type="submit" variant="default" className="primary-button" disabled={busy || !draft.url.trim()}>{pending === "save" ? "Saving…" : "Save reviewed note"}</Button></div>
       </form>}
+      <ResearchPaperBatch open={batchOpen} disabled={busy} onSave={onSave} onOpen={onOpen} />
     </div>
   </Card>;
 }

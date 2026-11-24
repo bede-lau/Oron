@@ -292,3 +292,83 @@
     transition: none;
   }
 }
+
+/* Batch paper capture: review list inside the Research papers card. */
+.paper-batch,
+.paper-batch-list,
+.paper-batch-row {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.paper-batch-list,
+.paper-batch-invalid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.paper-batch-heading,
+.paper-batch-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.paper-batch-heading h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 550;
+}
+
+.paper-batch-heading h4 span,
+.paper-batch-status {
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.paper-batch .button-row {
+  margin-top: 0;
+}
+
+.paper-batch-row {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.paper-batch-row-head label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 24px;
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.paper-batch-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.paper-batch-row[data-status="failed"] .paper-batch-status,
+.paper-batch-row[data-status="failed"] .paper-batch-message {
+  color: var(--destructive);
+}
+
+.paper-batch-row p,
+.paper-batch-invalid li {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.paper-batch-summary:empty {
+  display: none;
+}
