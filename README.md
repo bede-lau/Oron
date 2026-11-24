@@ -132,6 +132,8 @@ npm run install:ci
 npm run dev
 ```
 
+Working from another coding environment or account? See [CONTRIBUTING.md](CONTRIBUTING.md) for GitHub access, the CI checks, a credential-free local smoke test, private staging, and the release handoff.
+
 The local preview uses the Sites development authentication mock. Use it to work on the app. It does not validate production identity or private service access. Model routing throws if `OPENAI_API_KEY` is missing, so a preview without that key is not a working assistant. Put secrets in the ignored `site/.dev.vars`, or in private Site environment settings. Never commit them.
 
 | Command | Purpose |

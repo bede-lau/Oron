@@ -1,0 +1,61 @@
+name: CI
+
+# Secretless checks for pull requests. Every provider and model call in these
+# suites is intercepted by fixtures; nothing here deploys or reads an environment.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: Site (install, types, lint, tests, evaluations, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install locked dependencies
+        run: npm run install:ci
+      - name: TypeScript
+        run: npx tsc --noEmit
+      - name: Lint
+        run: npm run lint
+      - name: Backend tests
+        run: npm run test:backend
+      - name: Evaluations (fixture providers)
+        run: npm run test:evaluations
+      - name: Build
+        run: npm run build
+
+  services:
+    name: Scheduler service and Telegram relay tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Scheduler service tests
+        working-directory: scheduler-service
+        run: npm test
+      - name: Telegram relay tests
+        working-directory: telegram-relay
+        run: node --test tests/*.test.mjs
