@@ -171,3 +171,35 @@ test('guest edits make a new revision that needs a fresh availability check and 
  assert.equal(done.receipt!.partySize,6);
  assert.throws(()=>editDining(done,{conversationId:'tg:100',revision:2,now:2500,partySize:2}),code('not_editable'));
 });
+
+test('read-only availability: only a fresh reading of the venue\'s own page with the exact day, party and branch counts',async()=>{
+ const {availabilityFromEvidence,normalizeAvailabilityPage,readOnlyDiningBrowser,checkDining:check,approveDining:approve,diningReply:reply}=await import('../lib/oron/dining.ts');
+ const page=normalizeAvailabilityPage({url:'https://blueheron.example/book?invite=PRIVATE#x',venue:'  Blue   Heron ',branch:'Sheffield City Centre',date:'2026-12-04',partySize:'4',slots:['7:30 pm','19.00','20:15','7:30 PM','lunch','25:00'],blocker:null})!;
+ assert.deepEqual(page,{url:'https://blueheron.example/book',origin:'https://blueheron.example',venue:'Blue Heron',branch:'Sheffield City Centre',date:'2026-12-04',partySize:4,slots:['19:00','19:30','20:15'],blocker:null});
+ assert.equal(normalizeAvailabilityPage({url:'http://blueheron.example/book'}),null);
+ assert.equal(normalizeAvailabilityPage({url:'https://blueheron.example/book',date:'4 Dec',partySize:'four',slots:[]})!.date,'');
+ const reading={id:'r1',deviceId:'d1',readAt:1000,...page},want={url:'https://blueheron.example/book',date:'2026-12-04',time:'19:30',partySize:4,area:'Sheffield'};
+ const found=availabilityFromEvidence(reading,want,2000);
+ assert.equal(found.state,'available');assert.deepEqual(found.state==='available'&&found.evidence,{url:'https://blueheron.example/book',branch:'Sheffield City Centre',date:'2026-12-04',partySize:4,slots:['19:00','19:30','20:15'],readAt:1000});
+ assert.deepEqual(availabilityFromEvidence(reading,{...want,time:'18:00'},2000),{state:'changed_slot',slots:['19:00','19:30','20:15'],terms:{deposit:'unknown',cancellation:''}});
+ assert.deepEqual(availabilityFromEvidence({...reading,slots:[]},want,2000),{state:'no_slots'});
+ for(const [label,evidence,request] of [
+  ['none',null,want],['other site',{...reading,origin:'https://evil.example'},want],['stale',reading,want,1000+10*60_000] as never,['future',{...reading,readAt:999_999},want]
+ ] as [string,typeof reading|null,typeof want,number?][])assert.deepEqual(availabilityFromEvidence(evidence,request,label==='stale'?1000+10*60_000:2000),{state:'needs_reading'},label);
+ for(const [label,evidence,request] of [['day',reading,{...want,date:'2026-12-05'}],['party',reading,{...want,partySize:5}],['branch',reading,{...want,area:'Leeds'}]] as [string,typeof reading,typeof want][]){
+  const mismatch=availabilityFromEvidence(evidence,request,2000);assert.equal(mismatch.state,'needs_reading',label);assert.ok(mismatch.state==='needs_reading'&&mismatch.shown,label);
+ }
+ assert.deepEqual(availabilityFromEvidence({...reading,date:''},want,2000),{state:'handoff',reason:'unsupported'});
+ assert.deepEqual(availabilityFromEvidence({...reading,partySize:null},want,2000),{state:'handoff',reason:'unsupported'});
+ assert.deepEqual(availabilityFromEvidence({...reading,blocker:'login'},want,2000),{state:'handoff',reason:'login'});
+ // Through the workflow: evidence is preserved, the reply never says booked, and it can never be approved.
+ const browser=readOnlyDiningBrowser(async()=>reading,'Sheffield',()=>2000);
+ const request={intent:'reservation' as const,venue:'Blue Heron',area:'Sheffield',partySize:4,date:'2026-12-04',time:'19:30',timeZone:'Europe/London',notes:''};
+ const booking=await check({id:'b',conversationId:'c',request,venueName:'Blue Heron',route:{kind:'venue_browser',url:'https://blueheron.example/book'},guestName:'Alex',browser,now:2000});
+ assert.equal(booking.status,'handoff');assert.equal(booking.handoffReason,'read_only');assert.deepEqual(booking.evidence?.slots,['19:00','19:30','20:15']);
+ assert.equal(reply(booking),'Blue Heron (Sheffield City Centre) shows 19:30 for 4 people on Fri, 4 Dec 2026, read from your browser at 01:00. It isn’t booked: I can’t book this site for you yet, so finish it on the venue’s page\nhttps://blueheron.example/book');
+ assert.throws(()=>approve(booking,{conversationId:'c',revision:1,answer:'yes',now:2000}),/nothing to approve/i);
+ assert.deepEqual(await browser.book({url:'https://blueheron.example/book',date:'2026-12-04',slot:'19:30',partySize:4,timeZone:'Europe/London',guestName:'Alex',idempotencyKey:'k'}),{state:'handoff',reason:'unsupported'});
+ const unread=await check({id:'b',conversationId:'c',request,venueName:'Blue Heron',route:{kind:'venue_browser',url:'https://blueheron.example/book'},guestName:'',browser:readOnlyDiningBrowser(async()=>null,'Sheffield',()=>2000),now:2000});
+ assert.match(reply(unread),/^I can read Blue Heron’s table times from your paired browser, but I can’t book it for you\. Open the booking page there, pick Fri, 4 Dec 2026 and 4 people, press “Read table times”/);
+});

@@ -248,16 +248,22 @@ async function diningRequestFor(text:string):Promise<{text:string;request:Promis
  catch(error){const failed=Promise.reject(error);failed.catch(()=>{});return {text,request:failed};}
 }
 /**
- * Dining in Telegram. No driver for real venue sites exists, so `browserFor` returns null and a real request ends
- * in an owner handoff with the venue's own link. Nothing is booked from here.
+ * Dining in Telegram. No booking driver for real venue sites exists: a real request ends in an owner handoff with
+ * the venue's own link, after a read-only check of table times when a browser is paired. Nothing is booked from here.
  */
-async function telegramDiningDeps(token:string,first?:{text:string;request:Promise<import('./dining').DiningRequest>}){
+async function telegramDiningDeps(token:string,owner:string,first?:{text:string;request:Promise<import('./dining').DiningRequest>}){
  const dining=await import('./dining'),{localDateTime}=await import('./schedule-time'),zone='Europe/London';
  return {keyGet,send:async(chatId:string,text:string)=>await call(token,'sendMessage',{chat_id:chatId,text}) as {message_id?:number},
   keyCas:async(key:string,expected:string|null,next:string)=>{const now=Date.now(),done=expected===null?await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(key,next,now).run():await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(next,now,key,expected).run();return (done.meta?.changes??0)>0;},
   interpret:(input:{text:string;previous?:import('./dining').DiningRequest})=>first&&!input.previous&&input.text===first.text?first.request:dining.interpretDiningRequest({...input,today:localDateTime(Date.now(),zone).date,defaultTimeZone:zone}),
   findVenue:async(query:string)=>{const found=await (await import('./web-research')).researchWeb(query),name=query.replace(/ restaurant official website reservations$/,'');return {name,...dining.officialSiteFrom(name,found.urls)};},
-  browserFor:()=>null,guestName:async()=>''};
+  // Read-only: with a paired browser, table times the owner's browser read from the venue's own page are matched
+  // exactly. `book` on this browser cannot send anything, so real booking stays unavailable.
+  browserFor:async(_route:import('./dining').BookingRoute,request:import('./dining').DiningRequest)=>{
+   const {browserForms}=await import('./browser-forms'),forms=browserForms(db(),{siteOrigin:runtime().SITE_ORIGIN?.trim()||'https://oron.invalid'});
+   if(!await forms.hasPairedDevice(owner))return null;
+   return dining.readOnlyDiningBrowser(async origin=>(await forms.availabilityReadings(owner,origin))[0]??null,request.area,Date.now);
+  },guestName:async()=>''};
 }
 async function reviewPendingAction(owner:string,token:string,chatId:string,userId:string,text:string){
  const requested=reviewCommand.exec(text.trim())?.[1];
@@ -460,11 +466,11 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
    }
    else if(!voiceDerived&&Number.isSafeInteger(goalReplyId)&&await keyGet(`dining:${owner}:${goalReplyId}`)){
     if(!await beginDelivery('dining reply'))return;deliveryStarted=true;
-    await (await import('./telegram-dining')).replyTelegramDining(await telegramDiningDeps(token),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
+    await (await import('./telegram-dining')).replyTelegramDining(await telegramDiningDeps(token,owner),owner,String(message.chat.id),String(message.from.id),goalReplyId,message.text);
    }
    else if(!voiceDerived&&(diningFirst=await diningRequestFor(message.text))){
     if(!await beginDelivery('dining request'))return;deliveryStarted=true;
-    await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,diningFirst),owner,String(message.chat.id),String(message.from.id),message.text);
+    await (await import('./telegram-dining')).startTelegramDining(await telegramDiningDeps(token,owner,diningFirst),owner,String(message.chat.id),String(message.from.id),message.text);
    }
    else if(reviewCommand.test(message.text.trim())&&!voiceDerived){if(!await beginDelivery('review recovery'))return;deliveryStarted=true;await reviewPendingAction(owner,token,String(message.chat.id),String(message.from.id),message.text);}
    else if(message.text==='/start'){if(!await beginDelivery('start response'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, you’re all set. Send me a question or ask for /brief.'});}

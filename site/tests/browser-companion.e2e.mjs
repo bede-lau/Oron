@@ -208,6 +208,21 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     assert.equal(lockedPosts, 0);
     await freshPage.close();
     await context.unroute("https://example.test/**");
+    // Read-only table times on a venue page: the companion reads what the page shows and changes nothing.
+    const venueHtml = '<!doctype html><h1>Blue Heron</h1><form id="search" method="post" action="https://example.test/venue-submit"><label>Location<select name="location"><option>Leeds</option><option selected>Sheffield</option></select></label><label>Date<input type="date" name="date" value="2026-12-04"></label><label>Guests<select name="guests"><option>2</option><option selected>4</option></select></label><button type="button" class="slot">7:00 pm</button><button type="button" class="slot">19:30</button><button type="button" class="slot" disabled>20:15</button><button type="button" class="slot" style="display:none">21:00</button><button id="reserve">Reserve</button></form><script>window.__events=0;for(const type of ["click","input","change","submit","focus"])document.addEventListener(type,()=>{window.__events++},true);</script>';
+    const venuePage = await context.newPage();
+    let venueWrites = 0;
+    await venuePage.route("https://example.test/**", route => { if (route.request().method() !== "GET") venueWrites++; return route.fulfill({ contentType: "text/html", body: venueHtml }); });
+    await venuePage.goto("https://example.test/venue");
+    const venueBefore = await venuePage.content();
+    await activate(popup, await tabForUrl(popup, "https://example.test/venue"));
+    assert.match(await runPopupAction(popup, "#availability"), /Read 2 time\(s\) for 4 on 2026-12-04 at Sheffield: 19:00, 19:30\. Nothing was changed or booked/);
+    assert.equal(await venuePage.evaluate(() => window.__events), 0, "reading dispatches no page events");
+    assert.equal(await venuePage.content(), venueBefore, "reading leaves the page unchanged");
+    assert.equal(venuePage.url(), "https://example.test/venue"); assert.equal(venueWrites, 0);
+    const readings = (await (await fetch(`${origin}/api/browser/availability`, { headers: ownerHeaders })).json()).readings;
+    assert.deepEqual([readings[0].url, readings[0].venue, readings[0].branch, readings[0].date, readings[0].partySize, readings[0].slots], ["https://example.test/venue", "Blue Heron", "Sheffield", "2026-12-04", 4, ["19:00", "19:30"]]);
+    await venuePage.close();
     const externalSubmitPage = await context.newPage();
     await externalSubmitPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));
     await externalSubmitPage.goto("https://example.test/form");

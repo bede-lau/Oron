@@ -69,6 +69,35 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   try{const {emitEvent}=await import('./events');await emitEvent(owner,{type:'browser.observation.recorded',key:id});}catch{/* telemetry never blocks */}
   return observation;
  }
+ /**
+  * Read-only table times from a venue page in the paired browser. Stores only the bounded reading: the page address
+  * without query or fragment, the branch, day and party size the page had selected, and the times it listed.
+  */
+ async function readAvailability(owner:string,deviceId:string,raw:unknown){
+  const d=await device(owner,deviceId);
+  const {normalizeAvailabilityPage}=await import('./dining'),page=normalizeAvailabilityPage(raw);
+  if(!page)fail(400,'Table times can only be read from a secure venue page.');
+  const id=crypto.randomUUID(),reading={id,deviceId,generation:d.generation,...page!,readOnly:true as const,readAt:now()};
+  await insert(owner,'dining-availability',id,reading);
+  await database.prepare("DELETE FROM records WHERE owner=? AND kind='dining-availability' AND id NOT IN (SELECT id FROM records WHERE owner=? AND kind='dining-availability' ORDER BY created_at DESC,rowid DESC LIMIT 20)").bind(owner,owner).run();
+  return reading;
+ }
+ /** Newest readings from browsers that are still paired at the generation that took them. */
+ async function availabilityReadings(owner:string,origin?:string){
+  const rows=(await database.prepare("SELECT data FROM records WHERE owner=? AND kind='dining-availability' ORDER BY created_at DESC,rowid DESC LIMIT 20").bind(owner).all<{data:string}>()).results||[];
+  const out:(import('./dining').AvailabilityEvidence&{generation:string})[]=[];
+  for(const row of rows){
+   const reading=JSON.parse(row.data) as import('./dining').AvailabilityEvidence&{generation:string};
+   if(origin&&reading.origin!==origin)continue;
+   const d=await load<Device>(owner,'browser-device',reading.deviceId);
+   if(d&&!d.revoked&&d.generation===reading.generation)out.push(reading);
+  }
+  return out;
+ }
+ async function hasPairedDevice(owner:string){
+  const rows=(await database.prepare("SELECT data FROM records WHERE owner=? AND kind='browser-device' ORDER BY created_at DESC LIMIT 20").bind(owner).all<{data:string}>()).results||[];
+  return rows.some(row=>{return !(JSON.parse(row.data) as Device).revoked;});
+ }
  async function observations(owner:string,limit=20){
   const rows=(await database.prepare("SELECT data FROM records WHERE owner=? AND kind='browser-observation' ORDER BY created_at DESC,rowid DESC LIMIT ?").bind(owner,Math.min(limit,50)).all<{data:string}>()).results||[];
   return rows.map(row=>JSON.parse(row.data) as {id:string;deviceId:string;url:string;origin:string;title:string;headings:string[];fieldCount:number;formCount:number;readOnly:true;observedAt:number});
@@ -239,5 +268,5 @@ export function browserForms(database:D1Database,options:{siteOrigin:string;now?
   const changed=await database.prepare("UPDATE records SET data=json_set(data,'$.status','failed','$.detail','Review changed before fill.'),updated_at=? WHERE owner=? AND kind='browser-grant' AND id=? AND json_extract(data,'$.status')='approved'").bind(now(),owner,grantId).run();
   return {invalidated:!!changed.meta.changes};
  }
- return {pairing,connect,authenticate,revoke,inspect,observe,observations,approve,claim,receipt,status,state,fixtureSubmit,propose,compositionReceipt,invalidateGrant};
+ return {pairing,connect,authenticate,revoke,inspect,observe,observations,readAvailability,availabilityReadings,hasPairedDevice,approve,claim,receipt,status,state,fixtureSubmit,propose,compositionReceipt,invalidateGrant};
 }

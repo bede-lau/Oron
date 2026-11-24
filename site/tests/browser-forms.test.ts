@@ -142,3 +142,20 @@ test('source-document field proof is invalidated by parent source revocation',as
  f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='profile-source'").run();
  await rejects(f.store.claim(OWNER,f.deviceId,{grantId:g.id,binding:f.binding}),409);
 });
+
+test('read-only table times: only a paired device can post a reading; it is bounded, owner-scoped and dropped when the device is revoked',async t=>{
+ const f=await fixture(t),headers={Authorization:'Bearer '+f.connection.token,'X-Oron-Device':f.deviceId,'Content-Type':'application/json'};
+ const page={url:'https://blueheron.example/book?invite=PRIVATE-CODE#frag',venue:'Blue Heron',branch:'Sheffield',date:'2026-12-04',partySize:'4',slots:['7:30 pm','20:15','x'.repeat(5000)],blocker:null,extra:'ignored'};
+ const denied=await fetch(f.origin+'/api/browser/device/availability',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({page})});assert.equal(denied.status,401);
+ const insecure=await fetch(f.origin+'/api/browser/device/availability',{method:'POST',headers,body:JSON.stringify({page:{...page,url:'http://blueheron.example/book'}})});assert.equal(insecure.status,400);
+ const ok=await fetch(f.origin+'/api/browser/device/availability',{method:'POST',headers,body:JSON.stringify({page})});assert.equal(ok.status,200);
+ const reading=await ok.json() as {url:string;date:string;partySize:number;slots:string[]};
+ assert.equal(reading.url,'https://blueheron.example/book');assert.equal(reading.date,'2026-12-04');assert.equal(reading.partySize,4);assert.deepEqual(reading.slots,['19:30','20:15']);
+ const stored=await f.store.availabilityReadings(OWNER,'https://blueheron.example');
+ assert.equal(stored.length,1);assert.equal(JSON.stringify(stored).includes('PRIVATE-CODE'),false);assert.equal(JSON.stringify(stored).includes('ignored'),false);
+ assert.deepEqual(await f.store.availabilityReadings(OWNER,'https://other.example'),[]);
+ assert.deepEqual(await f.store.availabilityReadings('someone-else'),[]);
+ assert.equal(await f.store.hasPairedDevice(OWNER),true);
+ await f.store.revoke(OWNER,f.deviceId);
+ assert.deepEqual(await f.store.availabilityReadings(OWNER),[],'a reading from a revoked browser is not evidence');assert.equal(await f.store.hasPairedDevice(OWNER),false);
+});

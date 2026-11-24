@@ -174,3 +174,22 @@ test('a failure after the claim is reported as unconfirmed, never as not booked,
  assert.equal(h.count('book'),0,'never re-sent');assert.equal(h.count('readback'),2);
  assert.match(h.last().text,/couldn’t confirm it/);
 });
+
+test('read-only paired browser: asks for a reading, matches it exactly on check, and never books on yes',async()=>{
+ const {readOnlyDiningBrowser}=await import('../lib/oron/dining.ts');
+ const h=harness();let reading:Parameters<typeof readOnlyDiningBrowser>[0] extends (origin:string)=>Promise<infer R>?R:never=null;
+ const origins:string[]=[];
+ h.deps.browserFor=(_route,request)=>readOnlyDiningBrowser(async origin=>{origins.push(origin);return reading;},request.area,()=>1000);
+ await h.start();const ask=h.last().id;
+ assert.match(h.last().text,/press “Read table times” in the Oron companion, then reply check\nhttps:\/\/blueheron\.example\/book$/);
+ reading={id:'r',deviceId:'d',url:'https://blueheron.example/book',origin:'https://blueheron.example',venue:'Blue Heron',branch:'Sheffield',date:'2026-12-05',partySize:4,slots:['19:30'],blocker:null,readAt:900};
+ await h.reply('check',ask);const wrongDay=h.last().id;
+ assert.match(h.last().text,/^The page in your browser is showing Sat, 5 Dec 2026 for 4 people at Sheffield, not Fri, 4 Dec 2026 for 4 people at Sheffield\. Change it there/);
+ reading={...reading,date:'2026-12-04'};
+ await h.reply('check',ask);assert.match(h.last().text,/older version/,'the superseded prompt cannot be used');
+ await h.reply('done',wrongDay);const shown=h.last().id;
+ assert.match(h.last().text,/^Blue Heron \(Sheffield\) shows 19:30 for 4 people on Fri, 4 Dec 2026, read from your browser at \d\d:\d\d\. It isn’t booked: I can’t book this site for you yet/);
+ await h.reply('yes',shown);assert.equal(h.last().text,'I can’t book this one for you. Finish it on the venue’s page');
+ assert.equal(h.interpreted.length,1,'check and yes need no model call');assert.deepEqual([...new Set(origins)],['https://blueheron.example']);
+ assert.equal(h.sent.some(message=>/^Booked|has a table, not booked yet|Reply yes/.test(message.text)),false);assert.equal(h.count('book'),0);
+});

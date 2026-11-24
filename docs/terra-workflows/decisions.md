@@ -84,3 +84,16 @@ None yet.
 - Supersedes "external forms require the owner's final click": the filled tab cannot send anything, by design, and the guard is not released for external pages. The owner finishes by manual entry in a fresh tab with copy-ready reviewed values. A release path for external pages was not added because it would let a page script send the filled values the moment the block lifts.
 - Supersedes "public role receives origin/path": without owner approval of the exact address, no public search runs and the public role sees only the origin. A path can be a private invite code.
 - Dining venue and area come from a model, so they reach public search only after positive validation (plain name, written by the owner) or explicit owner approval of the exact text.
+
+## Dining: one current revision per workflow (replaces per-message state)
+
+Telegram dining state was stored per message, which left an older proposal approvable after an edit. The authority is now one record per owner and workflow with a current revision. Messages are pointers. Supersede happens by compare-and-swap before any external work or new message, and the claim happens on that record before the venue is contacted. An outcome that cannot be confirmed is reported as unconfirmed and reconciled by read-back only.
+
+## Dining: read-only availability, no booking driver
+
+The paired browser may read table times from the venue's own page. A reading counts only for the validated official origin, when fresh, and when day, party size and (if shown) branch match exactly. Booking through the browser stays unavailable until a driver is verified against a specific venue site; until then every real request ends in an owner handoff. OpenTable and Google reservation APIs remain unused (partner-only).
+
+## Forms: evidence is guarded before the private role
+
+Connected document text is passed through the shared credential guard and cut to form-relevant passages inside `draftFormWithTwoRoles`, so every caller gets it. The public role and public search still receive no evidence.
+

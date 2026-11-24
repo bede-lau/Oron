@@ -197,6 +197,34 @@ const observe = async tabId => {
   const response = await deviceFetch("/api/browser/device/observe", { method: "POST", body: { page } });
   return { observationId: response.id, url: response.url, title: response.title, headings: response.headings?.length || 0, fieldCount: response.fieldCount, formCount: response.formCount, tabId };
 };
+// Read-only table times: reads what a venue's booking page is already showing (selected branch, day, party size and the
+// listed times). It dispatches no events, clicks nothing, fills nothing and changes nothing on the page.
+const captureAvailability = () => {
+  const clean = value => (value || "").replace(/\s+/g, " ").trim();
+  const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
+  const describe = node => `${node.getAttribute("name") || ""} ${node.id || ""} ${node.getAttribute("aria-label") || ""} ${clean(node.labels?.[0]?.textContent)}`;
+  const controls = [...document.querySelectorAll("input, select")].filter(node => node.type !== "hidden" && visible(node));
+  const named = pattern => controls.find(node => pattern.test(describe(node)));
+  const dateControl = controls.find(node => node.type === "date") || named(/\b(date|day)\b/i);
+  const partyControl = named(/party|guest|cover|people|pax|diners|size/i);
+  const branchControl = controls.find(node => node instanceof HTMLSelectElement && /location|branch|restaurant|venue|site/i.test(describe(node)));
+  const time = /^\d{1,2}[:.]\d{2}\s*(am|pm)?$/i;
+  const slots = [...document.querySelectorAll("button, a, [role=button], [role=radio], label")]
+    .filter(node => visible(node) && !node.disabled && node.getAttribute("aria-disabled") !== "true" && !(node instanceof HTMLLabelElement && node.control?.disabled))
+    .map(node => clean(node.textContent)).filter(text => time.test(text)).slice(0, 60);
+  const blocker = controls.some(node => node.type === "password") ? "login"
+    : document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha') ? "captcha"
+    : controls.some(node => /^cc-/.test(node.getAttribute("autocomplete") || "")) ? "payment" : null;
+  return {
+    url: location.href, venue: clean(document.querySelector("h1")?.textContent).slice(0, 160),
+    branch: branchControl ? clean(branchControl.selectedOptions[0]?.textContent).slice(0, 120) : clean(document.querySelector("[data-branch]")?.textContent).slice(0, 120),
+    date: dateControl ? String(dateControl.value || "") : "", partySize: partyControl ? String(partyControl.value || "") : "", slots, blocker,
+  };
+};
+const readAvailability = async tabId => {
+  const page = await execute(tabId, captureAvailability);
+  return deviceFetch("/api/browser/device/availability", { method: "POST", body: { page } });
+};
 const inspect = async tabId => {
   const raw = await execute(tabId, captureDocument);
   const snapshot = normalizeSnapshot({ ...raw, tabId });
@@ -289,6 +317,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (message.type === "inspect") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await inspect(active.id)); return; }
+    if (message.type === "availability") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await readAvailability(active.id)); return; }
     if (message.type === "observe") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await observe(active.id)); return; }
     const tabId = Number.isSafeInteger(message.tabId) ? message.tabId : active?.id;
     if (!tabId) throw Error("No inspected tab is available.");

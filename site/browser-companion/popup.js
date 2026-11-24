@@ -27,6 +27,13 @@ document.querySelector("#pair").addEventListener("click", async () => {
 document.querySelector("#observe").addEventListener("click", async () => {
   try { await act({ type: "observe" }, result => `Observed ${result.title || result.url} (${result.fieldCount} field(s), ${result.formCount} form(s)). Nothing was filled or approved.`); } catch (error) { status.textContent = error.message; }
 });
+document.querySelector("#availability").addEventListener("click", async () => {
+  try {
+    await act({ type: "availability" }, result => result.blocker ? `This page needs you (${result.blocker}). Nothing was read as available and nothing was booked.`
+      : !result.date || !result.partySize ? "Couldn't find the selected day and party size on this page, so nothing counts as available. Nothing was changed or booked."
+      : `Read ${result.slots.length} time(s) for ${result.partySize} on ${result.date}${result.branch ? ` at ${result.branch}` : ""}: ${result.slots.join(", ") || "none"}. Nothing was changed or booked. Reply "check" to Oron.`);
+  } catch (error) { status.textContent = error.message; }
+});
 document.querySelector("#inspect").addEventListener("click", async () => {
   try { const result = await act({ type: "inspect" }, result => result.recovering ? `Reinspection sent. A prior action remains paused; this new review cannot auto-submit it.` : `Inspection ${result.inspectionId} sent with ${result.fields} fields.`); inspectedTabId = result.tabId; document.querySelector("#inspection").textContent = `Inspection: ${result.inspectionId}`; await refreshGrants(); } catch (error) { status.textContent = error.message; }
 });
