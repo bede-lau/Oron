@@ -7,10 +7,10 @@ Legend: [ ] pending, [~] in progress, [x] done with evidence (commit + run recor
 
 ## Phase 0: tracking
 - [x] Branch created from verified main head
-- [~] status.md and decisions.md pushed before any source edit (this commit)
+- [x] status.md and decisions.md pushed before any source edit (5f422ce)
 
 ## Phase 1: Terra model policy (gpt-6.1-terra, OpenAI Responses API)
-- [ ] Trace every current interpretation / intent / field / revision model call on web and Telegram
+- [x] Trace every current interpretation / intent / field / revision model call on web and Telegram (decisions.md, read-only)
 - [ ] One authoritative configuration for interpretation roles
 - [ ] Remove silent wrong-model fallbacks on those paths; unsupported and timeout states traced
 - [ ] Deterministic safety gates preserved
@@ -67,3 +67,4 @@ None recorded yet. Every failure and every live gate that was not run is kept he
 
 ## Edit checkpoints
 - 2026-11-24: created status.md and decisions.md. No source edits yet.
+- 2026-11-24: decisions.md: trace of main and Phase 1 plan. No source edits yet.
