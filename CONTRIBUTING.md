@@ -25,7 +25,7 @@ Work in the outer repository only. The nested Sites source checkout described in
 
 ## 2. Local checks (same as CI)
 
-Requirements: Git and Node.js 24 (CI's version; `site/package.json` requires `>=22.13.0`). No credentials, `.dev.vars`, or environment variables are needed.
+Requirements: Git and Node.js 24. Node 24 is the verified contributor version: CI and the clean-clone checks use it. `site/package.json` allows `>=22.13.0`, but the backend suite is not verified on Node 22. No credentials, `.dev.vars`, or environment variables are needed.
 
 ```sh
 cd site
@@ -60,9 +60,13 @@ for f in drizzle/*.sql; do
     --persist-to .wrangler/state --file "$f"
 done
 
-# Ignored by Git. Synthetic local values only.
-printf 'SITE_OWNER_PRIVATE=true\nTOKEN_ENCRYPTION_KEY=%s\n' \
-  "$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" > .dev.vars
+# Ignored by Git. Synthetic local values only. Never overwrites an existing .dev.vars.
+if [ -e .dev.vars ]; then
+  echo ".dev.vars exists, left untouched. It must define SITE_OWNER_PRIVATE=true and TOKEN_ENCRYPTION_KEY."
+else
+  printf 'SITE_OWNER_PRIVATE=true\nTOKEN_ENCRYPTION_KEY=%s\n' \
+    "$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" > .dev.vars
+fi
 
 npm run dev -- --port 3311
 ```
@@ -131,12 +135,18 @@ Keep values in the ignored `site/.dev.vars` or in the staging Site's private set
 | `main` | GitHub integration branch. Contributor pull requests and CI target it. |
 | `codex/oron-v<N>-…` | Snapshot of the source for a deployed Site version, pushed by the owner. |
 
-At the time of writing (24 November 2026), `main` is `66c64a30` while the deployed Site is v228, built from Sites source commit `092286a9072a4a5a4ad8347d80478c468cdfbab8`. Its GitHub snapshot is `codex/oron-v228-routing-base` at `e1a37237b8c717cbf8b12339b150610669a70cbc`, which descends from `main`. So `main` is behind production until the owner merges that snapshot.
+Check drift before you start, because it changes:
 
 ```sh
 git fetch origin
-git log --oneline origin/main..origin/codex/oron-v228-routing-base   # what production has that main lacks
+git log --oneline origin/main..origin/<snapshot-branch>   # what that release has that main lacks
+git log --oneline origin/<snapshot-branch>..origin/main   # what main has that the release lacks
 ```
+
+Recorded state on 24 November 2026:
+
+- `main` is `2feed2bcef3ce36d07648b410490ca4419b93945`. It contains the v228 snapshot `codex/oron-v228-routing-base` (`e1a37237b8c717cbf8b12339b150610669a70cbc`, Sites source commit `092286a9072a4a5a4ad8347d80478c468cdfbab8`), so the earlier drift between `main` (`66c64a30`) and v228 is closed.
+- The deployed Site is v229, built from Sites source commit `bdcc955fd6648f71f9fe07a673d6f25f3f4fde2b`. Sites source commits live in the owner's Sites remote and are not GitHub commits, so a GitHub clone cannot confirm that `main` matches v229. Only the owner can confirm it, or push a `codex/oron-v229-…` snapshot.
 
 - A fix for behaviour seen in production should be checked against the matching snapshot branch, not only `main`.
 - Do not merge, rebase, or force-push snapshot branches; they are records.
@@ -144,11 +154,11 @@ git log --oneline origin/main..origin/codex/oron-v228-routing-base   # what prod
 
 ## 7. Production release handoff
 
-Contributors stop at a reviewed pull request with green CI. They do not deploy.
+Contributors stop at a reviewed pull request with green CI. They do not deploy, and a coding environment never needs production credentials to finish its work.
 
-1. Open a pull request against `main` with the base ref, the checks run, and any staging evidence (synthetic content only).
-2. The owner reviews and merges.
-3. The owner alone, from the owner's own checkout and identity, pushes the `site/` source to the Sites source remote, publishes that exact commit, and verifies the live Site, as described in [AGENTS.md](AGENTS.md).
-4. The owner pushes the matching snapshot to GitHub so the next contributor can select it.
+1. **Contributor:** open a pull request against `main` stating the base ref, the checks run, and any staging evidence (synthetic content only).
+2. **Owner:** review and merge on GitHub.
+3. **Owner, from the owner's own checkout and identity** (see [AGENTS.md](AGENTS.md)): bring the merged `site/` source into the Sites source checkout, run the checks in section 2, push it to the Sites source remote, publish that exact commit, and confirm the deployment and the live Site.
+4. **Owner:** make sure GitHub `main` holds the same `site/` source as the published version, or push a `codex/oron-v<N>-…` snapshot, and record the Site version and source commit so the next contributor can select it.
 
-Handoff passes a commit, never authority: no production secret, Site role, database export, connector session, or owner sign-in is shared with a contributor or a coding environment.
+Handoff passes a commit, never authority: no production secret, Site role, database export, connector session, or owner sign-in is shared with a contributor or a coding environment. If a release needs something only the owner has, the contributor reports it as a prerequisite and stops.
