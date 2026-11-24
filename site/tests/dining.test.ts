@@ -175,14 +175,25 @@ test('guest edits make a new revision that needs a fresh availability check and 
 test('read-only availability: only a fresh reading of the venue\'s own page with the exact day, party and branch counts',async()=>{
  const {availabilityFromEvidence,normalizeAvailabilityPage,readOnlyDiningBrowser,checkDining:check,approveDining:approve,diningReply:reply}=await import('../lib/oron/dining.ts');
  const page=normalizeAvailabilityPage({url:'https://blueheron.example/book?invite=PRIVATE#x',venue:'  Blue   Heron ',branch:'Sheffield City Centre',date:'2026-12-04',partySize:'4',slots:['7:30 pm','19.00','20:15','7:30 PM','lunch','25:00'],blocker:null})!;
- assert.deepEqual(page,{url:'https://blueheron.example/book',origin:'https://blueheron.example',venue:'Blue Heron',branch:'Sheffield City Centre',date:'2026-12-04',partySize:4,slots:['19:00','19:30','20:15'],blocker:null});
+ assert.deepEqual(page,{url:'https://blueheron.example/book',origin:'https://blueheron.example',venue:'Blue Heron',branch:'Sheffield City Centre',date:'2026-12-04',partySize:4,slots:['19:00','19:30','20:15'],soldOut:false,blocker:null});
  assert.equal(normalizeAvailabilityPage({url:'http://blueheron.example/book'}),null);
  assert.equal(normalizeAvailabilityPage({url:'https://blueheron.example/book',date:'4 Dec',partySize:'four',slots:[]})!.date,'');
  const reading={id:'r1',deviceId:'d1',readAt:1000,...page},want={url:'https://blueheron.example/book',date:'2026-12-04',time:'19:30',partySize:4,area:'Sheffield'};
  const found=availabilityFromEvidence(reading,want,2000);
  assert.equal(found.state,'available');assert.deepEqual(found.state==='available'&&found.evidence,{url:'https://blueheron.example/book',branch:'Sheffield City Centre',date:'2026-12-04',partySize:4,slots:['19:00','19:30','20:15'],readAt:1000});
  assert.deepEqual(availabilityFromEvidence(reading,{...want,time:'18:00'},2000),{state:'changed_slot',slots:['19:00','19:30','20:15'],terms:{deposit:'unknown',cancellation:''}});
- assert.deepEqual(availabilityFromEvidence({...reading,slots:[]},want,2000),{state:'no_slots'});
+ // Empty parsed times alone never mean sold out; only the page's own words do.
+ const empty=availabilityFromEvidence({...reading,slots:[]},want,2000);
+ assert.equal(empty.state,'needs_reading');assert.equal(empty.state==='needs_reading'&&empty.shown?.unverified,'times');
+ assert.deepEqual(availabilityFromEvidence({...reading,slots:[],soldOut:true},want,2000),{state:'no_slots'});
+ assert.equal(normalizeAvailabilityPage({url:'https://blueheron.example/book',soldOut:true,slots:['19:30']})!.soldOut,false,'listed times override a sold-out phrase');
+ // A requested branch needs positive identity: the page's branch or its address path. Same origin is not enough.
+ const noBranch=availabilityFromEvidence({...reading,branch:''},want,2000);
+ assert.equal(noBranch.state,'needs_reading');assert.equal(noBranch.state==='needs_reading'&&noBranch.shown?.unverified,'branch');
+ assert.equal(availabilityFromEvidence({...reading,branch:'',url:'https://blueheron.example/sheffield/book'},want,2000).state,'available');
+ assert.equal(availabilityFromEvidence({...reading,branch:'',url:'https://blueheron.example/leeds/book'},want,2000).state,'needs_reading');
+ assert.equal(availabilityFromEvidence({...reading,branch:'Leeds',url:'https://blueheron.example/sheffield/book'},want,2000).state,'needs_reading','a contrary selected branch beats the path');
+ assert.equal(availabilityFromEvidence({...reading,branch:''},{...want,area:''},2000).state,'available','no branch was requested');
  for(const [label,evidence,request] of [
   ['none',null,want],['other site',{...reading,origin:'https://evil.example'},want],['stale',reading,want,1000+10*60_000] as never,['future',{...reading,readAt:999_999},want]
  ] as [string,typeof reading|null,typeof want,number?][])assert.deepEqual(availabilityFromEvidence(evidence,request,label==='stale'?1000+10*60_000:2000),{state:'needs_reading'},label);
@@ -202,4 +213,16 @@ test('read-only availability: only a fresh reading of the venue\'s own page with
  assert.deepEqual(await browser.book({url:'https://blueheron.example/book',date:'2026-12-04',slot:'19:30',partySize:4,timeZone:'Europe/London',guestName:'Alex',idempotencyKey:'k'}),{state:'handoff',reason:'unsupported'});
  const unread=await check({id:'b',conversationId:'c',request,venueName:'Blue Heron',route:{kind:'venue_browser',url:'https://blueheron.example/book'},guestName:'',browser:readOnlyDiningBrowser(async()=>null,'Sheffield',()=>2000),now:2000});
  assert.match(reply(unread),/^I can read Blue Heron’s table times from your paired browser, but I can’t book it for you\. Open the booking page there, pick Fri, 4 Dec 2026 and 4 people, press “Read table times”/);
+});
+
+test('read-only availability wording: an unverified branch or unreadable times is never reported as available or full',async()=>{
+ const {readOnlyDiningBrowser,checkDining:check,diningReply:reply}=await import('../lib/oron/dining.ts');
+ const base={id:'r1',deviceId:'d1',readAt:1000,url:'https://blueheron.example/book',origin:'https://blueheron.example',venue:'Blue Heron',branch:'',date:'2026-12-04',partySize:4,slots:['19:30'],soldOut:false,blocker:null};
+ const request={intent:'reservation' as const,venue:'Blue Heron',area:'Sheffield',partySize:4,date:'2026-12-04',time:'19:30',timeZone:'Europe/London',notes:''};
+ const run=(reading:typeof base)=>check({id:'b',conversationId:'c',request,venueName:'Blue Heron',route:{kind:'venue_browser',url:'https://blueheron.example/book'},guestName:'',browser:readOnlyDiningBrowser(async()=>reading,'Sheffield',()=>2000),now:2000});
+ const branch=await run(base);assert.equal(branch.status,'handoff');assert.equal(branch.proposal,null);
+ assert.match(reply(branch),/doesn’t say which branch it’s for, so I can’t tell if that’s Sheffield\. Nothing is booked/);
+ const times=await run({...base,branch:'Sheffield',slots:[]});assert.equal(times.status,'handoff');
+ assert.match(reply(times),/couldn’t find any times on it\. That doesn’t mean it’s full/);
+ const full=await run({...base,branch:'Sheffield',slots:[],soldOut:true});assert.equal(full.status,'no_availability');
 });

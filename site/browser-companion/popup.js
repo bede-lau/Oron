@@ -31,6 +31,7 @@ document.querySelector("#availability").addEventListener("click", async () => {
   try {
     await act({ type: "availability" }, result => result.blocker ? `This page needs you (${result.blocker}). Nothing was read as available and nothing was booked.`
       : !result.date || !result.partySize ? "Couldn't find the selected day and party size on this page, so nothing counts as available. Nothing was changed or booked."
+      : !result.slots.length ? (result.soldOut ? `The page says it has no tables for ${result.partySize} on ${result.date}. Nothing was changed or booked. Reply "check" to Oron.` : "Couldn't find any times on this page. That does not mean it is full. Nothing was changed or booked.")
       : `Read ${result.slots.length} time(s) for ${result.partySize} on ${result.date}${result.branch ? ` at ${result.branch}` : ""}: ${result.slots.join(", ") || "none"}. Nothing was changed or booked. Reply "check" to Oron.`);
   } catch (error) { status.textContent = error.message; }
 });

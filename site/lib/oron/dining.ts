@@ -125,7 +125,7 @@ export function bookingRoute(venue:{officialSite:string|null;bookingLinks:string
 
 export type DiningTerms={deposit:'none'|'required'|'unknown';cancellation:string};
 /** What the venue page in the owner's paired browser was showing when it was read. Kept as exact evidence. */
-export type PageShown={url:string;branch:string;date:string;partySize:number|null;slots:string[];readAt:number};
+export type PageShown={url:string;branch:string;date:string;partySize:number|null;slots:string[];readAt:number;/** What the reading could not establish, when the day and party did match. */unverified?:'branch'|'times'};
 export type Availability={state:'available';slot:string;terms:DiningTerms;evidence?:PageShown}|{state:'changed_slot';slots:string[];terms:DiningTerms}|{state:'no_slots'}|{state:'handoff';reason:'login'|'captcha'|'payment'|'terms'|'unsupported'}|{state:'uncertain'}|{state:'needs_reading';shown?:PageShown};
 export type BookingResult={state:'confirmed';reference:string;slot:string;partySize:number}|{state:'handoff';reason:'login'|'captcha'|'payment'|'terms'|'unsupported'}|{state:'uncertain'}|{state:'rejected'};
 /** The authorized venue-site browser. Implemented by the Browser Companion; tests use a fixture. */
@@ -225,6 +225,8 @@ export function diningReply(booking:DiningBooking):string{
   case 'handoff':{
    const people=`${booking.request.partySize} ${booking.request.partySize===1?'person':'people'}`,shown=booking.evidence;
    if(booking.handoffReason==='read_only'&&booking.proposal&&shown)return `${where}${shown.branch?` (${shown.branch})`:''} shows ${booking.proposal.slot} for ${people} on ${day(booking.proposal.date)}, read from your browser at ${clock(shown.readAt,booking.proposal.timeZone)}. It isn’t booked: I can’t book this site for you yet, so finish it on the venue’s page${link}`;
+   if(booking.handoffReason==='needs_reading'&&shown?.unverified==='branch')return `I read ${where}’s page for ${day(booking.request.date)} and ${people}, but it doesn’t say which branch it’s for, so I can’t tell if that’s ${booking.request.area}. Nothing is booked. Check the branch and finish it on the venue’s page${link}`;
+   if(booking.handoffReason==='needs_reading'&&shown?.unverified==='times')return `I read ${where}’s page for ${day(booking.request.date)} and ${people} but couldn’t find any times on it. That doesn’t mean it’s full, I just couldn’t read it. Nothing is booked. Check it on the venue’s page${link}`;
    if(booking.handoffReason==='needs_reading')return shown
     ?`The page in your browser is showing ${shown.date?day(shown.date):'no date'} for ${shown.partySize??'an unknown number of'} people${shown.branch?` at ${shown.branch}`:''}, not ${day(booking.request.date)} for ${people}${booking.request.area?` at ${booking.request.area}`:''}. Change it there, press “Read table times” in the Oron companion, then reply check${link}`
     :`I can read ${where}’s table times from your paired browser, but I can’t book it for you. Open the booking page there, pick ${day(booking.request.date)} and ${people}, press “Read table times” in the Oron companion, then reply check${link}`;
@@ -254,7 +256,7 @@ export function officialSiteFrom(venueName:string,urls:string[]):{officialSite:s
 
 /* ---------- Read-only availability from the owner's paired browser ---------- */
 
-export type AvailabilityEvidence={id:string;deviceId:string;url:string;origin:string;venue:string;branch:string;date:string;partySize:number|null;slots:string[];blocker:'login'|'captcha'|'payment'|null;readAt:number};
+export type AvailabilityEvidence={id:string;deviceId:string;url:string;origin:string;venue:string;branch:string;date:string;partySize:number|null;slots:string[];/** True only when the page itself said in words that it has no tables for the selection. */soldOut:boolean;blocker:'login'|'captcha'|'payment'|null;readAt:number};
 export const AVAILABILITY_EVIDENCE_TTL_MS=10*60_000;
 const slotOf=(value:unknown)=>{
  const match=/^\s*(\d{1,2})[:.](\d{2})\s*(am|pm)?\s*$/i.exec(typeof value==='string'?value:'');if(!match)return '';
@@ -275,7 +277,7 @@ export function normalizeAvailabilityPage(raw:unknown):Omit<AvailabilityEvidence
  const text=(value:unknown,max:number)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,max):'';
  const date=text(input.date,10),party=typeof input.partySize==='string'&&/^\d{1,2}$/.test(input.partySize.trim())?Number(input.partySize.trim()):input.partySize;
  const slots=[...new Set((Array.isArray(input.slots)?input.slots.slice(0,60):[]).map(slotOf).filter(Boolean))].sort();
- return {url:url.toString(),origin:url.origin,venue:text(input.venue,160),branch:text(input.branch,120),date:validDate(date)?date:'',partySize:Number.isInteger(party)&&(party as number)>=1&&(party as number)<=MAX_PARTY?party as number:null,slots,blocker:input.blocker==='login'||input.blocker==='captcha'||input.blocker==='payment'?input.blocker:null};
+ return {url:url.toString(),origin:url.origin,venue:text(input.venue,160),branch:text(input.branch,120),date:validDate(date)?date:'',partySize:Number.isInteger(party)&&(party as number)>=1&&(party as number)<=MAX_PARTY?party as number:null,slots,soldOut:input.soldOut===true&&slots.length===0,blocker:input.blocker==='login'||input.blocker==='captcha'||input.blocker==='payment'?input.blocker:null};
 }
 const foldPlace=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 /**
@@ -289,12 +291,20 @@ export function availabilityFromEvidence(evidence:AvailabilityEvidence|null,want
  const shown:PageShown={url:evidence.url,branch:evidence.branch,date:evidence.date,partySize:evidence.partySize,slots:evidence.slots,readAt:evidence.readAt};
  // The page must state its own selected day and party size. Without both there is nothing exact to match.
  if(!evidence.date||evidence.partySize===null)return {state:'handoff',reason:'unsupported'};
- const area=foldPlace(want.area),branch=foldPlace(evidence.branch);
- const branchOk=!branch||!area||` ${branch} `.includes(` ${area} `)||` ${area} `.includes(` ${branch} `);
- if(evidence.date!==want.date||evidence.partySize!==want.partySize||!branchOk)return {state:'needs_reading',shown};
+ if(evidence.date!==want.date||evidence.partySize!==want.partySize)return {state:'needs_reading',shown};
+ // A requested branch needs positive identity from the page: its selected branch, or its address path, must name
+ // it. The same site alone proves nothing, and a page that shows no branch leaves the branch unverified.
+ const area=foldPlace(want.area),branch=foldPlace(evidence.branch);let path='';try{path=foldPlace(decodeURIComponent(new URL(evidence.url).pathname));}catch{path='';}
+ const names=(text:string)=>!!text&&(` ${text} `.includes(` ${area} `)||` ${area} `.includes(` ${text} `));
+ if(area){
+  if(branch&&!names(branch))return {state:'needs_reading',shown};
+  if(!branch&&!` ${path} `.includes(` ${area} `))return {state:'needs_reading',shown:{...shown,unverified:'branch'}};
+ }
  const terms:DiningTerms={deposit:'unknown',cancellation:''};
  if(evidence.slots.includes(want.time))return {state:'available',slot:want.time,terms,evidence:shown};
- return evidence.slots.length?{state:'changed_slot',slots:evidence.slots,terms}:{state:'no_slots'};
+ if(evidence.slots.length)return {state:'changed_slot',slots:evidence.slots,terms};
+ // No parsed times is not "sold out": the reader may simply not understand the page. Only the page's own words count.
+ return evidence.soldOut?{state:'no_slots'}:{state:'needs_reading',shown:{...shown,unverified:'times'}};
 }
 /** The browser used when only reading is supported. `book` cannot send anything and `readback` reads nothing. */
 export function readOnlyDiningBrowser(latest:(origin:string)=>Promise<AvailabilityEvidence|null>,area:string,now:()=>number):DiningBrowser{

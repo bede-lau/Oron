@@ -222,6 +222,12 @@ test("MV3 companion pairs, fills native DOM controls, blocks automatic submit, a
     assert.equal(venuePage.url(), "https://example.test/venue"); assert.equal(venueWrites, 0);
     const readings = (await (await fetch(`${origin}/api/browser/availability`, { headers: ownerHeaders })).json()).readings;
     assert.deepEqual([readings[0].url, readings[0].venue, readings[0].branch, readings[0].date, readings[0].partySize, readings[0].slots], ["https://example.test/venue", "Blue Heron", "Sheffield", "2026-12-04", 4, ["19:00", "19:30"]]);
+    assert.equal(readings[0].soldOut, false);
+    // A page with no readable times is not reported as full unless it says so in words.
+    await venuePage.evaluate(() => { for (const slot of document.querySelectorAll(".slot")) slot.remove(); });
+    assert.match(await runPopupAction(popup, "#availability"), /Couldn't find any times on this page\. That does not mean it is full/);
+    await venuePage.evaluate(() => { const note = document.createElement("p"); note.textContent = "Sorry, we are fully booked for this date."; document.body.append(note); });
+    assert.match(await runPopupAction(popup, "#availability"), /The page says it has no tables for 4 on 2026-12-04/);
     await venuePage.close();
     const externalSubmitPage = await context.newPage();
     await externalSubmitPage.route("https://example.test/**", route => route.fulfill({ contentType: "text/html", body: externalHtml }));

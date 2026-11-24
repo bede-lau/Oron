@@ -136,7 +136,7 @@ export function browserApi(database:D1Database,siteOrigin:string,flow:FormFlowDe
   const input=await body(request);
   if(action==='inspect')return forms.inspect(owner,id,input.snapshot);
   if(action==='observe')return forms.observe(owner,id,input.page);
-  if(action==='availability'){const reading=await forms.readAvailability(owner,id,input.page);return {id:reading.id,url:reading.url,venue:reading.venue,branch:reading.branch,date:reading.date,partySize:reading.partySize,slots:reading.slots,blocker:reading.blocker,readAt:reading.readAt};}
+  if(action==='availability'){const reading=await forms.readAvailability(owner,id,input.page);return {id:reading.id,url:reading.url,venue:reading.venue,branch:reading.branch,date:reading.date,partySize:reading.partySize,slots:reading.slots,soldOut:reading.soldOut,blocker:reading.blocker,readAt:reading.readAt};}
   if(action==='claim')return forms.claim(owner,id,input);
   if(action==='receipt')return forms.receipt(owner,id,input);
   throw new BrowserFormError(404,'Browser operation not found.');

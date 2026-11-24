@@ -16,6 +16,6 @@ Run the disposable test with `node --experimental-transform-types --experimental
 
 ## Read table times (read-only)
 
-"Read table times (read-only)" reads what a venue's own booking page is already showing: the selected branch, day and party size, and the times it lists as available. It clicks nothing, fills nothing and changes nothing on the page. Oron uses the reading only when the page address, day, party size and branch match your request exactly and the reading is under ten minutes old.
+"Read table times (read-only)" reads what a venue's own booking page is already showing: the selected branch, day and party size, and the times it lists as available. It clicks nothing, fills nothing and changes nothing on the page. Oron uses the reading only when the page address, day, party size and branch match your request exactly and the reading is under ten minutes old. If you asked for a branch, the page must name that branch itself (its selected branch or its address); otherwise the branch stays unverified. A page with no times Oron can read is not treated as full unless the page says so in words.
 
 Oron cannot book a table for you: no venue site has a verified booking driver. After the reading, finish the booking yourself on the venue's page.

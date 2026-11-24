@@ -219,6 +219,8 @@ const captureAvailability = () => {
     url: location.href, venue: clean(document.querySelector("h1")?.textContent).slice(0, 160),
     branch: branchControl ? clean(branchControl.selectedOptions[0]?.textContent).slice(0, 120) : clean(document.querySelector("[data-branch]")?.textContent).slice(0, 120),
     date: dateControl ? String(dateControl.value || "") : "", partySize: partyControl ? String(partyControl.value || "") : "", slots, blocker,
+    // Sold out only when the page says so in words. An empty list of times alone is never treated as sold out.
+    soldOut: slots.length === 0 && [...document.querySelectorAll("p, div, span, li, h2, h3, [role=alert], [role=status]")].some(node => node.children.length === 0 && visible(node) && /\b(no (tables?|availability|times?|slots?) (are |is )?(available|left)?|fully booked|sold out|no availability)\b/i.test(clean(node.textContent).slice(0, 200))),
   };
 };
 const readAvailability = async tabId => {
