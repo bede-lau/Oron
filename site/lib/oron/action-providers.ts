@@ -1,5 +1,4 @@
 import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
-import { locationMatches, providerLocation } from './calendar-location';
 import {assertOperation, operationForAction} from './integration-operations';
 
 const TIMEOUT_MS = 15_000;
@@ -292,7 +291,7 @@ async function calendar(action: CalendarAction, token: string, executionId: stri
   const allDay=action.allDay===true;
   let inserted: Json, alreadyPresent = false;
   try {
-    inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title || undefined, ...(meetId ? { conferenceData: { createRequest: { requestId: meetId, conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}), description: action.description || undefined, location: providerLocation(action) || undefined, colorId: action.colorId || undefined, start: allDay?{date:action.start}:{ dateTime: action.start, timeZone: action.timeZone }, end: allDay?{date:action.end}:{ dateTime: action.end, timeZone: action.timeZone } }) }, true);
+    inserted = await request("calendar", url, token, { method: "POST", body: JSON.stringify({ id, reminders:{useDefault:false}, summary: action.title || undefined, ...(meetId ? { conferenceData: { createRequest: { requestId: meetId, conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}), description: action.description || undefined, location: action.location || undefined, colorId: action.colorId || undefined, start: allDay?{date:action.start}:{ dateTime: action.start, timeZone: action.timeZone }, end: allDay?{date:action.end}:{ dateTime: action.end, timeZone: action.timeZone } }) }, true);
   } catch (error) {
     // Google does not guarantee duplicate-id detection at creation; when it does report one, verify the
     // existing event exactly instead of claiming a creation. The owner-scoped reservation remains the race guard.
@@ -305,7 +304,7 @@ async function calendar(action: CalendarAction, token: string, executionId: stri
   const event = await uncertainReadback(request("calendar", get, token), "Calendar may have created the event, but its details could not be confirmed.");
   const eventStart=object(event.start),eventEnd=object(event.end);
   const timeMatches=allDay?eventStart.date===action.start&&eventEnd.date===action.end:Date.parse(String(eventStart.dateTime))===Date.parse(action.start)&&eventStart.timeZone===action.timeZone&&Date.parse(String(eventEnd.dateTime))===Date.parse(action.end)&&eventEnd.timeZone===action.timeZone;
-  if (event.id !== id || String(event.summary ?? "") !== action.title || !timeMatches || String(event.description ?? "") !== action.description || !locationMatches(String(event.location ?? ""), action) || !calendarColorMatches(event, action)) throw new ActionProviderError(alreadyPresent ? 409 : 502, alreadyPresent ? "failed" : "unknown", alreadyPresent ? "An event with this identity already exists with different details. Nothing was added." : "Calendar created an event, but its details could not be verified.");
+  if (event.id !== id || String(event.summary ?? "") !== action.title || !timeMatches || String(event.description ?? "") !== action.description || String(event.location ?? "") !== action.location || !calendarColorMatches(event, action)) throw new ActionProviderError(alreadyPresent ? 409 : 502, alreadyPresent ? "failed" : "unknown", alreadyPresent ? "An event with this identity already exists with different details. Nothing was added." : "Calendar created an event, but its details could not be verified.");
   const meetUrl = meetId ? await verifiedMeetUrl(event, get, token, meetId) : null;
   return receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), (alreadyPresent ? "Calendar event already present and verified; nothing new was created." : "Calendar event created and verified.") + (meetUrl ? ` Google Meet link verified: ${meetUrl}` : ""));
 }
@@ -316,11 +315,9 @@ function calendarEventSnapshot(event: Json): { start: string; end: string; locat
   if(values.some(value=>typeof value!=="string")||!Number.isFinite(Date.parse(String(start.dateTime)))||!Number.isFinite(Date.parse(String(end.dateTime))))return null;
   return {start:new Date(String(start.dateTime)).toISOString(),end:new Date(String(end.dateTime)).toISOString(),location:typeof event.location==="string"?event.location:"",etag:String(event.etag),updated:String(event.updated)};
 }
-/** An unchanged location is left exactly as the event has it; a changed one never writes a placeholder word. */
-const calendarUpdateLocation=(action:CalendarUpdateAction)=>action.location===action.previous.location?action.location:providerLocation(action);
 function calendarUpdateMatches(event: Json, action: CalendarUpdateAction): boolean {
   const snapshot=calendarEventSnapshot(event);
-  return event.id===action.eventId&&event.status!=="cancelled"&&event.summary===action.title&&snapshot!==null&&snapshot.start===action.start&&snapshot.end===action.end&&snapshot.location===calendarUpdateLocation(action);
+  return event.id===action.eventId&&event.status!=="cancelled"&&event.summary===action.title&&snapshot!==null&&snapshot.start===action.start&&snapshot.end===action.end&&snapshot.location===action.location;
 }
 /** Performs one conditional, minimally scoped PATCH after exact event preflight. */
 async function calendarUpdate(action: CalendarUpdateAction, token: string): Promise<ActionProviderReceipt> {
@@ -331,7 +328,7 @@ async function calendarUpdate(action: CalendarUpdateAction, token: string): Prom
   const patch:Json={};
   if(action.start!==action.previous.start)patch.start={dateTime:action.start,timeZone:action.timeZone};
   if(action.end!==action.previous.end)patch.end={dateTime:action.end,timeZone:action.timeZone};
-  if(calendarUpdateLocation(action)!==action.previous.location)patch.location=calendarUpdateLocation(action);
+  if(action.location!==action.previous.location)patch.location=action.location;
   if(!Object.keys(patch).length)throw new ActionProviderError(409,"failed","This calendar update no longer has any changes to apply.");
   await request("calendar",new URL(base),token,{method:"PATCH",headers:{"If-Match":action.previous.etag},body:JSON.stringify(patch)},true);
   const verified=await uncertainReadback(request("calendar",new URL(base),token),"Calendar may have updated the event, but its details could not be confirmed.");
@@ -456,7 +453,7 @@ export async function reconcileProviderAction(action: ActionPayload, credentials
       const event = await request("calendar", url, token);
       const start=object(event.start),end=object(event.end),timeMatches=action.allDay===true?start.date===action.start&&end.date===action.end:Date.parse(String(start.dateTime))===Date.parse(action.start)&&start.timeZone===action.timeZone&&Date.parse(String(end.dateTime))===Date.parse(action.end)&&end.timeZone===action.timeZone;
       const meetId = action.meet ? await meetRequestId(executionId) : null;
-      const matches = event.id === id && String(event.summary ?? "") === action.title && timeMatches && String(event.description ?? "") === action.description && locationMatches(String(event.location ?? ""), action) && calendarColorMatches(event, action);
+      const matches = event.id === id && String(event.summary ?? "") === action.title && timeMatches && String(event.description ?? "") === action.description && String(event.location ?? "") === action.location && calendarColorMatches(event, action);
       // The event exists exactly once under its deterministic id; only the Meet link is read again, never re-requested.
       const meetUrl = matches && meetId ? await verifiedMeetUrl(event, url, token, meetId) : null;
       return matches ? receipt("calendar", id, safeReceiptUrl(event.htmlLink, "calendar.google.com", `https://calendar.google.com/calendar/u/0/r/eventedit/${encodeURIComponent(id)}`), "Calendar event found and verified." + (meetUrl ? ` Google Meet link verified: ${meetUrl}` : "")) : null;

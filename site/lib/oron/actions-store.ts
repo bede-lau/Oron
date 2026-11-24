@@ -59,7 +59,7 @@ export function normalizeAction(value:unknown):ActionPayload{
   const color=isCalendarEventColorId(x.colorId)?{colorId:x.colorId}:{};
   const calendarId=text(x.calendarId,'a calendar ID',254),title=text(x.title??'','an event title',200,true),start=text(x.start,x.allDay===true?'a start date':'an ISO start date with offset',40),end=text(x.end,x.allDay===true?'an exclusive end date':'an ISO end date with offset',40),timeZone=text(x.timeZone,'an IANA time zone',80),description=text(x.description??'','a description',8000,true),givenLocation=text(x.location??'','a location',500,true);
   // The stored location is never rewritten here, so drafts and receipts saved earlier keep their exact payload and hash.
-  // Placeholder words are dropped where a draft is built (draftLocation) and again at the provider write.
+  // Placeholder words are dropped where a draft is built (draftLocation); the provider write sends the stored value exactly.
   const literal=x.literalLocation===true&&!!givenLocation&&isNoLocationWord(givenLocation),location=givenLocation,named=literal?{literalLocation:true as const}:{};
   if(x.allDay===true){
    const validDate=(value:string)=>{if(!/^\d{4}-\d\d-\d\d$/.test(value))return false;const parsed=new Date(`${value}T00:00:00.000Z`);return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;};

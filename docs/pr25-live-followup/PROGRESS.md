@@ -17,3 +17,4 @@ Checkpoints were written with the edit they describe, in the same command, not a
 - Edit: companion E2E gains a SevenRooms-shaped fixture (test-only host permission).
 - Edit: `form-terra.ts`: an unknown required manual choice no longer blocks approval of native fields (never filled); test added.
 - Edit (review round 1): stored payloads stay exact (`normalizeAction` no longer rewrites location; `draftLocation` at draft entry points; `locationMatches` on readback); unchanged update location kept; "leave the location unchanged" not a removal; quoted titles not venues; provider page name must equal venue+branch; provider reading filtered per venue; undated provider reading keeps retry prompt; fixtures use invented names.
+- Edit (review round 2): provider execution writes and verifies the exact stored location (no write-boundary rewrite); no-location is only a new-draft responsibility (`draftLocation`); regressions for legacy literal create/update after approval.

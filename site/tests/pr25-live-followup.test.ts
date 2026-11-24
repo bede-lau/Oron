@@ -4,7 +4,7 @@ import { executeProviderAction, reconcileProviderAction } from "../lib/oron/acti
 import { actionHash, normalizeAction } from "../lib/oron/actions-store.ts";
 import { parseBookingRequest } from "../lib/oron/calendar-booking.ts";
 import { emptyEventState, eventFieldsFromArgs, eventFieldsFromText, eventStateDraft, mergeEventState, readPendingEvent } from "../lib/oron/calendar-event-state.ts";
-import { draftLocation, isNoLocationWord, ownerLocation, providerLocation } from "../lib/oron/calendar-location.ts";
+import { draftLocation, isNoLocationWord, ownerLocation } from "../lib/oron/calendar-location.ts";
 import { prepareCalendarUpdate } from "../lib/oron/calendar-update.ts";
 import { availabilityFromEvidence, normalizeAvailabilityPage, readOnlyDiningBrowser, checkDining, diningReply, type AvailabilityEvidence } from "../lib/oron/dining.ts";
 import { normalizeSnapshot, schemaHash } from "../browser-companion/protocol.mjs";
@@ -95,7 +95,6 @@ test("stored payloads stay exact; placeholders are dropped only where a draft is
   assert.deepEqual([literal.location, literal.literalLocation], ["Blank", true]);
   const real = normalizeAction(draftLocation(event({ location: "Blue Heron Harbour Row", literalLocation: true }))) as CalendarAction;
   assert.deepEqual([real.location, real.literalLocation], ["Blue Heron Harbour Row", undefined]);
-  assert.equal(providerLocation({ location: "blank" }), ""); assert.equal(providerLocation({ location: "Blank", literalLocation: true }), "Blank");
 });
 
 test("an event written earlier with a literal placeholder still reconciles to a verified receipt", async () => {
@@ -119,6 +118,17 @@ test("a time-only edit keeps an existing location exactly, even one that reads l
     });
     assert.deepEqual(Object.keys(patched!).sort(), ["end", "start"], venue);
   }
+  // A legacy reviewed update that sets the venue to "Blank" (no flag) patches exactly that; a new draft's removal patches "".
+  for (const [action, sentLocation] of [[normalizeAction(update("Blank", "Room 4")), "Blank"], [normalizeAction(draftLocation(update("none", "Room 4"))), ""]] as const) {
+    const approved = await actionHash(action);
+    let patched: Record<string, unknown> | null = null;
+    const stored = (moved: boolean) => ({ id: "evt1", status: "confirmed", summary: "Dinner", etag: "\"1\"", updated: "2026-11-20T10:00:00.000Z", ...((moved ? sentLocation : "Room 4") ? { location: moved ? sentLocation : "Room 4" } : {}), htmlLink: "https://calendar.google.com/calendar/event?eid=x", start: { dateTime: moved ? "2026-12-01T20:00:00Z" : "2026-12-01T19:00:00Z", timeZone: "Europe/London" }, end: { dateTime: moved ? "2026-12-01T21:00:00Z" : "2026-12-01T20:00:00Z", timeZone: "Europe/London" } });
+    await withFetch(call => { if (call.method === "PATCH") { patched = call.body; return json(stored(true)); } return json(stored(!!patched)); }, async () => {
+      await executeProviderAction(action, { googleAccessToken: "token" }, `exec-update-legacy-${sentLocation}`);
+    });
+    assert.equal(patched!.location, sentLocation);
+    assert.equal(await actionHash(normalizeAction(action)), approved);
+  }
   // A requested removal still writes an empty location; a placeholder the model supplied as the new value is dropped.
   assert.equal((normalizeAction(draftLocation(update("none", "Blue Heron Harbour Row"))) as { location: string }).location, "");
 });
@@ -139,18 +149,22 @@ test("leaving or keeping the location is not a removal; quoted titles are not ve
   if (none) assert.doesNotMatch(JSON.stringify(none), /"location":"London/);
 });
 
-test("Google create: exact body for no location, a placeholder that slipped through, a real venue and a venue called Blank", async () => {
-  const cases: [Partial<CalendarAction>, string | undefined][] = [[{ location: "" }, undefined], [{ location: "blank" }, undefined], [{ location: "None" }, undefined], [{ location: "Blue Heron Harbour Row" }, "Blue Heron Harbour Row"], [{ location: "Blank", literalLocation: true }, "Blank"]];
+test("Google create: the stored, approved location is written exactly; a new draft with no location omits it", async () => {
+  // Stored as reviewed (legacy, no flag): written exactly. New drafts: a placeholder is dropped before storage, so nothing is sent.
+  const draft = (extra: Partial<CalendarAction>) => normalizeAction(draftLocation(event(extra))) as CalendarAction;
+  const cases: [CalendarAction, string | undefined][] = [[normalizeAction(event({ location: "" })) as CalendarAction, undefined], [normalizeAction(event({ location: "Blank" })) as CalendarAction, "Blank"], [normalizeAction(event({ location: "TBD" })) as CalendarAction, "TBD"], [draft({ location: "" }), undefined], [draft({ location: "blank" }), undefined], [draft({ location: "None" }), undefined], [draft({ location: "Blue Heron Harbour Row" }), "Blue Heron Harbour Row"], [draft({ location: "Blank", literalLocation: true }), "Blank"]];
   for (const [extra, expected] of cases) {
+    const approved = await actionHash(extra);
     let sent: Record<string, unknown> = {};
     await withFetch(call => {
       if (call.method === "POST") { sent = call.body!; return json({ id: sent.id }); }
       return json({ id: call.url.pathname.split("/").at(-1), summary: sent.summary, description: sent.description, ...(sent.location ? { location: sent.location } : {}), colorId: sent.colorId, start: sent.start, end: sent.end });
     }, async calls => {
-      const receipt = await executeProviderAction(event({ ...extra, meet: undefined }) as ActionPayload, { googleAccessToken: "token" }, `exec-${JSON.stringify(extra)}`);
+      const receipt = await executeProviderAction(extra as ActionPayload, { googleAccessToken: "token" }, `exec-create-${cases.findIndex(item => item[0] === extra)}`);
       assert.match(receipt.detail, /created and verified/);
       assert.equal(calls.filter(call => call.method === "POST").length, 1);
     });
+    assert.equal(await actionHash(normalizeAction(extra)), approved);
     assert.equal(sent.location, expected, JSON.stringify(extra));
     assert.equal("location" in sent && sent.location !== undefined, expected !== undefined);
     assert.deepEqual([sent.summary, sent.description, sent.colorId, sent.attendees], ["QA", "Regression notes", "9", undefined]);
