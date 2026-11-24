@@ -127,6 +127,37 @@ test('the official site is chosen by positive match only',()=>{
  assert.deepEqual(officialSiteFrom('Café Zoë',['https://cafezoe.example/reservations']),{officialSite:'https://cafezoe.example',bookingLinks:['https://cafezoe.example/reservations']});
 });
 
+test('a brand with branches resolves to the brand site and only the requested branch page',()=>{
+ const urls=['https://www.opentable.co.uk/r/marlowe-kings-cross','https://www.marlowe.example/kings-cross/','https://www.marlowe.example/shoreditch/reservations','https://www.marlowe.example/kings-cross/?utm=1','https://www.marlowe.example/menu'];
+ assert.deepEqual(officialSiteFrom('Marlowe',urls,"King's Cross"),{officialSite:'https://www.marlowe.example',bookingLinks:['https://www.marlowe.example/kings-cross/']});
+ // The collapsed name the search query used to produce no longer hides the brand, and resolves the same way.
+ assert.deepEqual(officialSiteFrom("Marlowe King's Cross",urls),{officialSite:'https://www.marlowe.example',bookingLinks:['https://www.marlowe.example/kings-cross/']});
+ // Only another branch's page was found: the site is known but that page is never offered.
+ assert.deepEqual(officialSiteFrom('Marlowe',['https://www.marlowe.example/shoreditch/reservations'],'Kings Cross'),{officialSite:'https://www.marlowe.example',bookingLinks:[]});
+ assert.deepEqual(officialSiteFrom('Marlowe Kings Cross',['https://www.marlowe.example/shoreditch/reservations']),{officialSite:null,bookingLinks:[]});
+ // A site-wide booking page is fine for any branch; the reading must still name the branch before a time counts.
+ assert.deepEqual(officialSiteFrom('Marlowe',['https://marlowe.co.uk/reservations','https://marlowe.co.uk/camden/book'],'Kings Cross'),{officialSite:'https://marlowe.co.uk',bookingLinks:['https://marlowe.co.uk/reservations']});
+ assert.deepEqual(officialSiteFrom('Marlowe',['https://marlowekingscross.example/book'],'Kings Cross').officialSite,'https://marlowekingscross.example');
+ assert.deepEqual(officialSiteFrom('The Marlowe',['https://www.themarlowerestaurant.example/book']).officialSite,'https://www.themarlowerestaurant.example');
+});
+
+test('a look-alike host is never the venue',()=>{
+ const none={officialSite:null,bookingLinks:[]};
+ for(const spoof of ['https://marlowe.evil.example/kings-cross/','https://marlowe-bookings.example/kings-cross/','https://marlowe-kings-cross.tables.example/book','https://evil.example/marlowe/kings-cross','https://notmarlowe.example/kings-cross/','https://marlowes.example/kings-cross/','https://user@marlowe.example/kings-cross/','http://marlowe.example/kings-cross/','https://marlowe.example.evil.co.uk/kings-cross/'])
+  assert.deepEqual(officialSiteFrom('Marlowe',[spoof],'Kings Cross'),none,spoof);
+ assert.deepEqual(officialSiteFrom('Marlowe Kings Cross',['https://marlowe.evil.example/kings-cross/','https://kings.example/cross']),none);
+ assert.deepEqual(officialSiteFrom('Blue Heron',['https://blue.example/heron-review']),none);
+});
+
+test('the search names venue and area apart, and a real brand request ends in a handoff to its branch page',async()=>{
+ const seen:unknown[]=[],h=harness({driver:false,requests:[{...full,venue:'Marlowe',area:"King's Cross"}]});
+ const find=h.deps.findVenue;h.deps.findVenue=async(query,place)=>{seen.push(place);await find(query,place);return {name:place.venue,...officialSiteFrom(place.venue,['https://www.marlowe.example/kings-cross/','https://www.marlowe.example/soho/'],place.area)};};
+ await h.start("book a table for 4 at Marlowe in King's Cross on 4 Dec at 7:30pm");
+ assert.deepEqual(seen,[{venue:'Marlowe',area:"King's Cross"}]);
+ assert.match(h.last().text,/https:\/\/www\.marlowe\.example\/kings-cross\//);assert.doesNotMatch(h.last().text,/soho/);
+ assert.equal(h.count('book'),0);
+});
+
 const six={...full,partySize:6};
 test('an edit supersedes the old proposal: a yes on the old message books nothing',async()=>{
  const h=harness({requests:[full,six]});await h.start();const old=h.last().id;

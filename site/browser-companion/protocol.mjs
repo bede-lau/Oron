@@ -4,6 +4,8 @@ export const MAX_FIELDS = 30;
 // Terms, consent, waiver and marketing boxes. Oron never ticks these: the owner does it on the page.
 export const CONSENT_CONTROL = /\b(?:terms|conditions|privacy\s+policy|consent|agree|accept|waiver|code\s+of\s+conduct|gdpr|marketing|newsletter|subscribe)\b/i;
 export const SENSITIVE_CONTROL = /(?:pass(?:word|code)?|one.?time|\botp\b|credit.?card|card.?number|\bcvv\b|\bcvc\b|social.?security|\bssn\b|passport|bank.?account|routing.?number|api.?key|secret|auth.?token|verification.?code)/i;
+// States a form inspection can report that Oron never works through. Any one of them keeps the review pending and unapprovable.
+export const FORM_BLOCKERS = ['login','captcha','payment','otp','required_unsupported'];
 const TYPES = new Set(['text','email','tel','url','search','number','date','textarea','select','checkbox']);
 export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -36,9 +38,15 @@ export function normalizeSnapshot(raw) {
     ids.add(field.id);
     const options=field.type==='select'?(Array.isArray(rawField.options)?rawField.options.map(option=>({value:str(option.value,300),label:str(option.label||'',300)})):[]):[];
     if(options.length>200)throw Error('This select has too many options.');
-    return {...field,options};
+    // `required` and `blockers` appear only when set, so a snapshot without them hashes as it always has.
+    return {...field,options,...(rawField.required===true?{required:true}:{})};
   });
-  return {url,tabId:raw.tabId,navigationId,form,fields};
+  if(raw.blockers!==undefined&&(!Array.isArray(raw.blockers)||raw.blockers.length>12))throw Error('Invalid form descriptor.');
+  const blockers=(raw.blockers||[]).map(blocker=>{
+    if(!blocker||typeof blocker!=='object'||!FORM_BLOCKERS.includes(blocker.kind))throw Error('Invalid form descriptor.');
+    return {kind:blocker.kind,label:str(blocker.label||'',160)};
+  });
+  return {url,tabId:raw.tabId,navigationId,form,fields,...(blockers.length?{blockers}:{})};
 }
 export const schemaHash = snapshot => sha256(normalizeSnapshot(snapshot));
 export function normalizeFieldMap(fields) {

@@ -249,3 +249,54 @@ test('public search runs only when the signed-in owner approved exactly the addr
  await f.api.formDraft(OWNER,{url:LUMA,conversationId:'web:review',publicSearch:LUMA},{protectedReview:true});
  assert.equal(f.drafted[4].publicSearchApproved,LUMA);
 });
+
+test('fail closed: sign-in, captcha, payment, one-time code and unreviewable required fields keep the exact review pending with no grant',async t=>{
+ for(const kind of ['login','captcha','payment','otp','required_unsupported'] as const){
+  const f=await fixture(t,{external:true,inspect:false,privateName:false});
+  const snapshot={...f.snapshot(LUMA),blockers:[{kind,label:kind==='required_unsupported'?'Profession':''}]};
+  const inspection=await f.api.forms.inspect(OWNER,f.deviceId,snapshot);
+  const view=await f.api.formDraft(OWNER,{url:LUMA,conversationId:'web:review'},{protectedReview:true});
+  assert.deepEqual(view.blockers,snapshot.blockers);
+  assert.match(view.text,/^Form on lu\.ma, draft 1\n/);assert.match(view.text,/I can’t fill this page: .+\. Nothing was filled or sent\. Finish it on the page yourself/);assert.doesNotMatch(view.text,/Reply yes/);
+  if(kind==='required_unsupported')assert.match(view.text,/requires things I can’t fill or check \(Profession\)/);
+  // Edits are still kept on the pending review, but no answer can approve it, on the web or in Telegram.
+  const edited=await f.web(view.id,1,{edits:EMAIL});assert.equal(edited.outcome,'edited');
+  await rejects(f.web(view.id,2,{answer:'yes'}),409,'blocked');
+  f.say({intent:'approve'});await rejects(f.api.formReply(OWNER,{reviewId:view.id,conversationId:'web:review',revision:2,text:'yes'}),409,'blocked');
+  await rejects(f.api.forms.approve(OWNER,{inspectionId:inspection.id,operation:'browser.form.fill',fields:[{id:'name',value:'x',evidence:{kind:'owner'}}]}),409,/can’t be filled by Oron/);
+  const kept=(await f.api.formReviews(OWNER,view.id)).reviews[0];
+  assert.deepEqual([kept.status,kept.revision,kept.grantId,kept.handoff],['awaiting_owner',2,null,null]);
+  assert.equal(kept.fields!.find(field=>field.id==='email')!.value,'alex@example.test');
+  assert.equal(f.grants().length,0);
+ }
+});
+
+test('a required field the page marks, such as a phone number, reaches the draft as required and blocks approval until the owner supplies it',async t=>{
+ const f=await fixture(t,{external:true,inspect:false,flow:{draft:undefined,evidence:async()=>[]}});
+ const snapshot=f.snapshot(LUMA);
+ snapshot.fields.push({id:'phone',name:'phone',label:'Phone',type:'tel',autocomplete:'tel',visible:true,disabled:false,readOnly:false,required:true} as never,{id:'linkedin',name:'linkedin',label:'LinkedIn',type:'url',autocomplete:'',visible:true,disabled:false,readOnly:false} as never);
+ await f.api.forms.inspect(OWNER,f.deviceId,snapshot);
+ const api=browserApi(f.database as D1Database,f.origin,{research:null,evidence:async()=>[],draft:input=>import('../lib/oron/form-terra').then(m=>m.draftFormWithTwoRoles({...input,call:async()=>({output:[{type:'message',content:[{type:'output_text',text:'{"answers":[],"drafts":[],"questions":[]}'}]}]})}))});
+ const view=await api.formDraft(OWNER,{url:LUMA,conversationId:'web:review'},{protectedReview:true});
+ assert.match(view.text,/• Phone \(required\): I don’t know this/);assert.match(view.text,/• LinkedIn: I don’t know this/);
+ const reply=(revision:number,input:object)=>api.formReply(OWNER,{reviewId:view.id,revision,...input},{protectedReview:true});
+ await reply(1,{edits:[{fieldId:'name',value:'Alex Example'},{fieldId:'email',value:'alex@example.test'}]});
+ await rejects(reply(2,{answer:'yes'}),409,'required_missing');
+ assert.equal(f.grants().length,0);
+ await reply(2,{edits:[{fieldId:'phone',value:'+44 20 7946 0000'}]});
+ const approved=await reply(3,{answer:'yes'});
+ const grant=await f.grant(approved.grantId!);
+ assert.equal(grant.operation,'browser.form.fill');assert.deepEqual(grant.fields.map((field:{id:string})=>field.id),['email','name','phone']);
+});
+
+test('the required and blocker marks are part of the inspected schema, and a snapshot without them hashes as before',async()=>{
+ const {schemaHash,normalizeSnapshot}=await import('../browser-companion/protocol.mjs');
+ const base={url:LUMA,tabId:1,navigationId:'n',form:{id:'f',action:LUMA,method:'post'},fields:[{id:'a',name:'a',label:'A',type:'text',autocomplete:'',visible:true,disabled:false,readOnly:false}]};
+ const plain=await schemaHash(base);
+ assert.equal(plain,await schemaHash({...base,blockers:[],fields:[{...base.fields[0],required:false}]}));
+ assert.deepEqual(Object.keys(normalizeSnapshot(base)),['url','tabId','navigationId','form','fields']);
+ assert.notEqual(plain,await schemaHash({...base,fields:[{...base.fields[0],required:true}]}));
+ assert.notEqual(plain,await schemaHash({...base,blockers:[{kind:'captcha',label:''}]}));
+ assert.throws(()=>normalizeSnapshot({...base,blockers:[{kind:'other',label:''}]}));
+ assert.throws(()=>normalizeSnapshot({...base,blockers:'login'}));
+});

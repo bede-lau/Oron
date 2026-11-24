@@ -36,7 +36,7 @@ document.querySelector("#availability").addEventListener("click", async () => {
   } catch (error) { status.textContent = error.message; }
 });
 document.querySelector("#inspect").addEventListener("click", async () => {
-  try { const result = await act({ type: "inspect" }, result => result.recovering ? `Reinspection sent. A prior action remains paused; this new review cannot auto-submit it.` : `Inspection ${result.inspectionId} sent with ${result.fields} fields.`); inspectedTabId = result.tabId; document.querySelector("#inspection").textContent = `Inspection: ${result.inspectionId}`; await refreshGrants(); } catch (error) { status.textContent = error.message; }
+  try { const result = await act({ type: "inspect" }, result => result.recovering ? `Reinspection sent. A prior action remains paused; this new review cannot auto-submit it.` : `Inspection ${result.inspectionId} sent with ${result.fields} fields.${result.blockers?.length ? ` Oron will not fill this page (${result.blockers.map(kind => ({ login: "sign-in", captcha: "captcha", payment: "payment", otp: "one-time code", required_unsupported: "a required field it cannot fill" })[kind]).join(", ")}). Finish it yourself.` : ""}`); inspectedTabId = result.tabId; document.querySelector("#inspection").textContent = `Inspection: ${result.inspectionId}`; await refreshGrants(); } catch (error) { status.textContent = error.message; }
 });
 document.querySelector("#refresh").addEventListener("click", async () => {
   try { await refreshGrants(); status.textContent = "Approved grants refreshed."; } catch (error) { status.textContent = error.message; }

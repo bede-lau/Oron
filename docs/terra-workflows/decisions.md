@@ -96,3 +96,11 @@ The paired browser may read table times from the venue's own page. A reading cou
 ## Forms: evidence is guarded before the private role
 
 Connected document text is passed through the shared credential guard and cut to form-relevant passages inside `draftFormWithTwoRoles`, so every caller gets it. The public role and public search still receive no evidence.
+
+## Forms: a page Oron cannot finish is blocked, not drafted for approval
+
+A login, captcha, payment, one-time code or required control Oron cannot fill is recorded by the companion as a blocker on the inspection. The server, not the companion, is the authority: approval is refused with 409 before any grant exists, and the review stays pending and editable. Alternative rejected: filling the fields Oron can and leaving the rest, because an approved partial fill on a payment or login page reads as consent to proceed. `required` is kept on every field so a required phone field cannot be presented as optional.
+
+## Dining: brand and branch are separate facts
+
+The official site is identified by the venue's brand alone; the area only selects which page of that site is offered. A host must be the brand at its registrable name, so a brand in a subdomain, a path, or with extra words on another domain is not accepted. When no page names the requested branch, only site-wide booking pages are offered and another branch's page never is. Availability still needs a fresh reading from that origin that names the exact branch, day and party. No booking driver exists and none was added, because no owner-authorized sandbox on a venue site is available.

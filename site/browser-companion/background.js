@@ -83,7 +83,7 @@ const recordFor = async tabId => {
 const pausedState = async tabId => (await chrome.storage.session.get(pausedKey(tabId)))[pausedKey(tabId)];
 
 const captureDocument = () => {
-  const allowedInputTypes = new Set(["text", "email", "tel", "date"]);
+  const allowedInputTypes = new Set(["text", "email", "tel", "url", "date"]);
   const sensitive = /(?:pass(?:word|code)?|credential|otp|one[ _-]?time|auth(?:entication|orization)?|cvc|cvv|card|cc-|payment|security.?code)/i;
   const visible = element => { const style = getComputedStyle(element), rect = element.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0; };
   const eligible = element => {
@@ -92,6 +92,8 @@ const captureDocument = () => {
     if (sensitive.test(description) || element.autocomplete === "one-time-code") return false;
     return !(element instanceof HTMLInputElement) || allowedInputTypes.has(element.type) || element.type === "checkbox";
   };
+  const needed = element => element.required === true || element.getAttribute("aria-required") === "true";
+  const named = element => (element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.getAttribute("name") || element.id || "A required field").replace(/\s+/g, " ").slice(0, 160);
   const all = [...document.querySelectorAll("input, textarea, select")].filter(eligible);
   const form = all.map(element => element.closest("form")).find(Boolean);
   if (!(form instanceof HTMLFormElement)) throw Error("No supported visible form was found in this tab.");
@@ -101,10 +103,20 @@ const captureDocument = () => {
     if (!element.dataset.oronFieldId) element.dataset.oronFieldId = `oron-field-${nonce}-${index}`;
     const label = element.labels?.[0]?.innerText.trim() || element.getAttribute("aria-label") || element.getAttribute("placeholder") || element.name || element.id || "Field";
     const type = element instanceof HTMLTextAreaElement ? "textarea" : element instanceof HTMLSelectElement ? "select" : element.type;
-    return { id: element.dataset.oronFieldId, name: element.name || "", label, type, autocomplete: element.autocomplete || "", disabled: false, readOnly: false, visible: true, ...(element instanceof HTMLSelectElement ? { options: [...element.options].map(option => ({ value: option.value, label: option.text })) } : {}) };
+    return { id: element.dataset.oronFieldId, name: element.name || "", label, type, autocomplete: element.autocomplete || "", disabled: false, readOnly: false, visible: true, ...(needed(element) ? { required: true } : {}), ...(element instanceof HTMLSelectElement ? { options: [...element.options].map(option => ({ value: option.value, label: option.text })) } : {}) };
   });
   if (!fields.length) throw Error("The form has no supported fields to inspect.");
-  return { url: location.href, navigationId: `${location.href}#${performance.timeOrigin}`, form: { id: form.dataset.oronFormId, action: form.action, method: (form.method || "get").toLowerCase() }, fields };
+  // States Oron never works through. Each one is reported, and the server then keeps the review pending and unapprovable.
+  const blockers = [], block = (kind, label = "") => { if (blockers.length < 12 && !blockers.some(item => item.kind === kind && item.label === label)) blockers.push({ kind, label }); };
+  const shown = [...document.querySelectorAll("input, textarea, select")].filter(element => !(element instanceof HTMLInputElement && element.type === "hidden") && visible(element));
+  const words = element => `${element.name} ${element.id} ${element.autocomplete} ${element.getAttribute("aria-label") || ""} ${element.getAttribute("placeholder") || ""} ${element.labels?.[0]?.innerText || ""}`;
+  if (shown.some(element => element.type === "password")) block("login");
+  if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare.com"], iframe[title*="captcha" i], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]')) block("captcha");
+  if (shown.some(element => /^cc-/.test(element.autocomplete || "") || /credit.?card|card.?(?:number|holder|expiry)|\bcvc\b|\bcvv\b|security.?code|\biban\b|sort.?code/i.test(words(element))) || document.querySelector('iframe[src*="js.stripe.com"], iframe[name^="__privateStripeFrame"], iframe[src*="checkout.com"], iframe[src*="adyen"], iframe[src*="braintree"], iframe[src*="paypal.com"]')) block("payment");
+  if (shown.some(element => element.autocomplete === "one-time-code" || /\botp\b|one[ _-]?time|verification.?code|passcode|\b2fa\b/i.test(words(element)))) block("otp");
+  for (const element of shown) if (element.closest("form") === form && needed(element) && !element.disabled && !eligible(element) && element.type !== "password") block("required_unsupported", named(element));
+  for (const element of form.querySelectorAll('[aria-required="true"]:not(input):not(textarea):not(select)')) if (visible(element)) block("required_unsupported", named(element));
+  return { ...(blockers.length ? { blockers } : {}), url: location.href, navigationId: `${location.href}#${performance.timeOrigin}`, form: { id: form.dataset.oronFormId, action: form.action, method: (form.method || "get").toLowerCase() }, fields };
 };
 const installSubmitGuard = () => {
   if (window.__oronSubmitGuard) return true;
@@ -118,7 +130,7 @@ const installSubmitGuard = () => {
 };
 const fillDocument = ({ grant, expectedSnapshot }) => {
  try {
-  const supportedInputTypes = new Set(["text", "email", "tel", "date"]);
+  const supportedInputTypes = new Set(["text", "email", "tel", "url", "date"]);
   const sensitive = /(?:pass(?:word|code)?|credential|otp|one[ _-]?time|auth(?:entication|orization)?|cvc|cvv|card|cc-|payment|security.?code)/i;
   const visible = element => { const style = getComputedStyle(element), rect = element.getBoundingClientRect(); return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0; };
   const eligible = element => {
@@ -238,7 +250,7 @@ const inspect = async tabId => {
   const record = { snapshot, schemaHash: localHash, inspectionId: response.id };
   inspectionByTab.set(tabId, record);
   await persistInspection(tabId, record);
-  return { inspectionId: response.id, schemaHash: localHash, fields: snapshot.fields.length, tabId, recovering: Boolean(await pausedState(tabId)) };
+  return { inspectionId: response.id, schemaHash: localHash, fields: snapshot.fields.length, blockers: [...new Set((snapshot.blockers || []).map(item => item.kind))], tabId, recovering: Boolean(await pausedState(tabId)) };
 };
 const grants = async tabId => {
   const record = await recordFor(tabId); if (!record) throw Error("Inspect this tab before checking approvals.");

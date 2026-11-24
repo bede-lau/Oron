@@ -192,6 +192,12 @@ test('read-only availability: only a fresh reading of the venue\'s own page with
  assert.equal(noBranch.state,'needs_reading');assert.equal(noBranch.state==='needs_reading'&&noBranch.shown?.unverified,'branch');
  assert.equal(availabilityFromEvidence({...reading,branch:'',url:'https://blueheron.example/sheffield/book'},want,2000).state,'available');
  assert.equal(availabilityFromEvidence({...reading,branch:'',url:'https://blueheron.example/leeds/book'},want,2000).state,'needs_reading');
+ // An apostrophe in the owner's wording does not hide the branch the page or its address names, and another branch still never counts.
+ const cross={...want,area:"King’s Cross"};
+ assert.equal(availabilityFromEvidence({...reading,branch:'',url:'https://blueheron.example/kings-cross/book'},cross,2000).state,'available');
+ assert.equal(availabilityFromEvidence({...reading,branch:"King's Cross"},cross,2000).state,'available');
+ assert.equal(availabilityFromEvidence({...reading,branch:'Shoreditch',url:'https://blueheron.example/kings-cross/book'},cross,2000).state,'needs_reading');
+ assert.equal(availabilityFromEvidence({...reading,branch:'',url:'https://blueheron.example/kings-road/book'},cross,2000).state,'needs_reading');
  assert.equal(availabilityFromEvidence({...reading,branch:'Leeds',url:'https://blueheron.example/sheffield/book'},want,2000).state,'needs_reading','a contrary selected branch beats the path');
  assert.equal(availabilityFromEvidence({...reading,branch:''},{...want,area:''},2000).state,'available','no branch was requested');
  for(const [label,evidence,request] of [

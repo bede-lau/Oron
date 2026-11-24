@@ -20,7 +20,8 @@ export type TelegramDiningDeps={
  keyCas:(key:string,expected:string|null,next:string)=>Promise<boolean>;
  interpret:(input:{text:string;previous?:DiningRequest})=>Promise<DiningRequest>;
  /** Public search. It receives only publicVenueQuery output. */
- findVenue:(query:string)=>Promise<DiningVenue|null>;
+ /** `place` carries the venue name and area separately: the name alone identifies the brand's own site. */
+ findVenue:(query:string,place:{venue:string;area:string})=>Promise<DiningVenue|null>;
  /** The browser for a venue's own site: a booking driver, a read-only reader, or null (the owner then gets the link). */
  browserFor:(route:BookingRoute,request:DiningRequest)=>DiningBrowser|null|Promise<DiningBrowser|null>;
  guestName:(owner:string)=>Promise<string>;
@@ -62,7 +63,7 @@ async function advance(deps:TelegramDiningDeps,owner:string,raw:string|null,next
   return settle({...working,stage:'search_consent',consentText:consent.text},consent.question,true);
  }
  let venue:DiningVenue|null;
- try{venue=await deps.findVenue(query);}catch{venue=null;}
+ try{venue=await deps.findVenue(query,{venue:working.request.venue,area:working.request.area});}catch{venue=null;}
  const route=bookingRoute(venue??{officialSite:null,bookingLinks:[]});
  const browser=route.kind==='venue_browser'?await deps.browserFor(route,working.request)??NO_DRIVER:NO_DRIVER;
  const booking=await checkDining({id:working.id,conversationId:conversation(working.chatId),request:working.request,venueName:venue?.name||working.request.venue,route,guestName:await deps.guestName(owner),browser,now:(deps.now??Date.now)(),revision:working.revision});

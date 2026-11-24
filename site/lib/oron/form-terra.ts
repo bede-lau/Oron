@@ -179,7 +179,16 @@ export async function draftFormWithTwoRoles(input:FormDraftInput):Promise<FormDr
 
 /* ---------- Review: bound to one conversation and one revision ---------- */
 
-export type FormReview={id:string;inspectionId:string;schemaHash:string;url:string;conversationId:string;revision:number;fields:DraftField[];status:'awaiting_owner'|'approved'|'declined'|'stale';grantId:string|null;submission:'fixture_auto'|'manual_final_click';expiresAt:number;/** What was sent to public search, if the owner approved one. */research?:{query:string;urls:string[]}|null};
+export type FormReview={id:string;inspectionId:string;schemaHash:string;url:string;conversationId:string;revision:number;fields:DraftField[];status:'awaiting_owner'|'approved'|'declined'|'stale';grantId:string|null;submission:'fixture_auto'|'manual_final_click';expiresAt:number;/** What was sent to public search, if the owner approved one. */research?:{query:string;urls:string[]}|null;/** What the inspected page showed that Oron never works through. While any is present the review cannot be approved. */blockers?:FormBlocker[]};
+export type FormBlocker={kind:'login'|'captcha'|'payment'|'otp'|'required_unsupported';label:string};
+/** One plain sentence for the states that keep a form with the owner. Empty when nothing blocks it. */
+export function formBlockerText(blockers:FormBlocker[]|undefined):string{
+ if(!blockers?.length)return '';
+ const has=(kind:FormBlocker['kind'])=>blockers.some(blocker=>blocker.kind===kind);
+ const unsupported=[...new Set(blockers.filter(blocker=>blocker.kind==='required_unsupported').map(blocker=>clip(blocker.label,80)).filter(Boolean))].slice(0,6);
+ const reasons=[has('login')&&'it asks you to sign in',has('captcha')&&'it has a captcha',has('payment')&&'it takes payment details',has('otp')&&'it asks for a one-time code',has('required_unsupported')&&(unsupported.length?`it requires things I can’t fill or check (${unsupported.join(', ')})`:'it requires things I can’t fill or check')].filter(Boolean);
+ return `I can’t fill this page: ${reasons.join(', ')}. Nothing was filled or sent. Finish it on the page yourself, then ask me to look again if it changes`;
+}
 export class FormReviewError extends Error{readonly status:number;readonly code:string;constructor(status:number,code:string,message:string){super(message);this.status=status;this.code=code;this.name='FormReviewError';}}
 export const FORM_REVIEW_TTL_MS=15*60_000;
 
@@ -187,8 +196,8 @@ export const FORM_REVIEW_TTL_MS=15*60_000;
 export function submissionPolicy(snapshot:{url:string;form:{action:string;method:string}},siteOrigin:string):FormReview['submission']{
  try{const url=new URL(snapshot.url);return url.origin===new URL(siteOrigin).origin&&url.pathname==='/browser-fixture'&&!url.search&&snapshot.form.action===new URL('/api/browser/fixture-submit',siteOrigin).href&&snapshot.form.method==='post'?'fixture_auto':'manual_final_click';}catch{return 'manual_final_click';}
 }
-export function createFormReview(input:{id:string;inspectionId:string;schemaHash:string;url:string;conversationId:string;draft:FormDraft;submission:FormReview['submission'];now:number}):FormReview{
- return {id:input.id,inspectionId:input.inspectionId,schemaHash:input.schemaHash,url:input.url,conversationId:input.conversationId,revision:1,fields:input.draft.fields,status:'awaiting_owner',grantId:null,submission:input.submission,expiresAt:input.now+FORM_REVIEW_TTL_MS,research:input.draft.research};
+export function createFormReview(input:{id:string;inspectionId:string;schemaHash:string;url:string;conversationId:string;draft:FormDraft;submission:FormReview['submission'];now:number;blockers?:FormBlocker[]}):FormReview{
+ return {id:input.id,inspectionId:input.inspectionId,schemaHash:input.schemaHash,url:input.url,conversationId:input.conversationId,revision:1,fields:input.draft.fields,status:'awaiting_owner',grantId:null,submission:input.submission,expiresAt:input.now+FORM_REVIEW_TTL_MS,research:input.draft.research,...(input.blockers?.length?{blockers:input.blockers}:{})};
 }
 /** `protectedReview` is the owner's signed-in web review, which shows every value exactly. It may act on a draft started in another conversation. */
 type ReviewAt={conversationId:string;revision:number;schemaHash?:string;now:number;protectedReview?:boolean};
@@ -221,6 +230,8 @@ export const hasMaskedValues=(review:FormReview)=>review.fields.some(field=>fiel
 export function decideFormReview(review:FormReview,decision:ReviewAt&{answer:'yes'|'no';schemaHash:string;exactView:boolean}):{review:FormReview;fill:{id:string;value:string}[];invalidatedGrantId:string|null}{
  assertCurrent(review,decision);
  if(decision.answer==='no')return {review:{...review,status:'declined',grantId:null},fill:[],invalidatedGrantId:review.grantId};
+ // A sign-in, captcha, payment, one-time code or required control Oron cannot review keeps the draft pending: no grant, no fill.
+ if(review.blockers?.length)throw new FormReviewError(409,'blocked',formBlockerText(review.blockers));
  if(!decision.exactView&&hasMaskedValues(review))throw new FormReviewError(409,'needs_exact_review','This draft uses saved details I’ve hidden here. Check the exact values in Oron and approve there.');
  const missing=review.fields.filter(field=>field.required&&!field.value&&field.class!=='sensitive'&&field.class!=='consent');
  if(missing.length)throw new FormReviewError(409,'required_missing',`Still missing: ${missing.map(field=>field.label).join(', ')}.`);
@@ -244,6 +255,7 @@ export function formReviewText(review:FormReview,options:{maskPrivate?:boolean}=
   const from=field.provenance==='private'?'from your saved info':field.provenance==='public'?`public: ${field.publicSource}`:'you said';
   return `• ${field.label}${required}: ${shown} (${from})`;
  });
+ if(review.blockers?.length)return `Form on ${host}, draft ${review.revision}\n\n${lines.join('\n')}\n\n${formBlockerText(review.blockers)}. Reply no to drop it`;
  const end=review.submission==='fixture_auto'?'Reply yes and I’ll fill and submit this test form':'Reply yes and I’ll fill a locked preview in your browser to check. It can’t be sent from there, so you enter and send it yourself in a fresh tab';
  return `Form on ${host}, draft ${review.revision}\n\n${lines.join('\n')}\n\n${end}. Reply no to drop it, or tell me what to change`;
 }

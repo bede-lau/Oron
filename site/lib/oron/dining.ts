@@ -240,18 +240,46 @@ export function diningReply(booking:DiningBooking):string{
 }
 
 /**
- * Picks the venue's own site from public search results, by positive match only: an https host whose name
- * contains the venue's name, and that is not a booking platform or partner API. Returns nothing when no
+ * Picks the venue's own site from public search results, by positive match only. The brand is the venue name
+ * alone, never the area: "Dishoom" in "King's Cross" is dishoom.com, not a host spelling out both. The host's
+ * registrable name must be the brand itself (optionally with "the", the area, or a plain trade word), on https,
+ * and not a booking platform or partner API. A brand as a subdomain or path of someone else's site, or with
+ * anything else attached, is not the venue. With an area, only pages whose address names that branch, or
+ * site-wide booking pages, are offered: another branch's page is never returned. Returns nothing when no
  * link matches, so the owner is told no official page was found rather than being sent to a guess.
  */
-export function officialSiteFrom(venueName:string,urls:string[]):{officialSite:string|null;bookingLinks:string[]}{
- const slug=venueName.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/^the\s+/,'').replace(/[^a-z0-9]/g,'');
+const TRADE_WORD=/^(?:restaurants?|kitchen|bar|cafe|dining|group|uk|london)?$/;
+const SECOND_LEVEL=new Set(['co','com','org','net','ac','gov']);
+export function officialSiteFrom(venueName:string,urls:string[],area=''):{officialSite:string|null;bookingLinks:string[]}{
+ const direct=siteFor(venueName,urls,area);if(direct.officialSite||area.trim())return direct;
+ // A name given as one phrase ("Dishoom Kings Cross") may be brand then branch. That reading is accepted only on
+ // evidence: the brand's host must itself have a page whose address names the rest as its branch.
+ const words=venueName.trim().split(/\s+/);
+ for(let cut=words.length-1;cut>=1;cut--){const split=siteFor(words.slice(0,cut).join(' '),urls,words.slice(cut).join(' '),true);if(split.officialSite)return split;}
+ return direct;
+}
+function siteFor(venueName:string,urls:string[],area:string,branchPageRequired=false):{officialSite:string|null;bookingLinks:string[]}{
+ const squash=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
+ const slug=squash(venueName.replace(/^\s*the\s+/i,'')),place=squash(area);
  if(slug.length<4)return {officialSite:null,bookingLinks:[]};
+ const brandHost=(hostname:string)=>{
+  const labels=hostname.toLowerCase().split('.');labels.pop();
+  if(labels.length>1&&SECOND_LEVEL.has(labels[labels.length-1]))labels.pop();
+  const name=(labels.pop()??'').replace(/[^a-z0-9]/g,'').replace(/^the/,'');
+  if(!name.startsWith(slug))return false;
+  const rest=name.slice(slug.length);
+  return TRADE_WORD.test(rest)||!!place&&rest===place;
+ };
  const own:URL[]=[];
- for(const value of urls.slice(0,20)){try{const url=new URL(value);if(url.protocol==='https:'&&!url.username&&!PLATFORM.test(url.hostname)&&!PARTNER_API.test(url.hostname)&&url.hostname.toLowerCase().replace(/[^a-z0-9.]/g,'').split('.').slice(0,-1).some(label=>label.includes(slug)))own.push(url);}catch{/* not a link */}}
+ for(const value of urls.slice(0,20)){try{const url=new URL(value);if(url.protocol==='https:'&&!url.username&&!url.password&&!PLATFORM.test(url.hostname)&&!PARTNER_API.test(url.hostname)&&brandHost(url.hostname))own.push(url);}catch{/* not a link */}}
  if(!own.length)return {officialSite:null,bookingLinks:[]};
- const site=own[0],booking=own.filter(url=>url.hostname===site.hostname&&/book|reserv|table/i.test(url.pathname));
- return {officialSite:site.origin,bookingLinks:booking.map(url=>`${url.origin}${url.pathname}`)};
+ const site=own[0],same=own.filter(url=>url.hostname===site.hostname),bookingWord=/book|reserv|table/i;
+ const segments=(url:URL)=>{try{return decodeURIComponent(url.pathname).split('/').filter(Boolean);}catch{return ['?'];}};
+ const forBranch=same.filter(url=>!!place&&segments(url).some(segment=>squash(segment)===place));
+ const siteWide=same.filter(url=>{const parts=segments(url);return parts.length>0&&(place?parts.every(part=>bookingWord.test(part)):bookingWord.test(url.pathname));});
+ if(branchPageRequired&&!forBranch.length)return {officialSite:null,bookingLinks:[]};
+ const links=[...new Set((forBranch.length?forBranch:siteWide).map(url=>`${url.origin}${url.pathname}`))];
+ return {officialSite:site.origin,bookingLinks:links};
 }
 
 /* ---------- Read-only availability from the owner's paired browser ---------- */
@@ -279,7 +307,7 @@ export function normalizeAvailabilityPage(raw:unknown):Omit<AvailabilityEvidence
  const slots=[...new Set((Array.isArray(input.slots)?input.slots.slice(0,60):[]).map(slotOf).filter(Boolean))].sort();
  return {url:url.toString(),origin:url.origin,venue:text(input.venue,160),branch:text(input.branch,120),date:validDate(date)?date:'',partySize:Number.isInteger(party)&&(party as number)>=1&&(party as number)<=MAX_PARTY?party as number:null,slots,soldOut:input.soldOut===true&&slots.length===0,blocker:input.blocker==='login'||input.blocker==='captcha'||input.blocker==='payment'?input.blocker:null};
 }
-const foldPlace=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const foldPlace=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f'’]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 /**
  * Turns the newest reading into an availability answer for exactly the requested branch, day, time and party.
  * A reading from another site, an old reading, or one showing a different day, party or branch never counts.

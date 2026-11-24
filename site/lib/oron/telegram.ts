@@ -256,7 +256,7 @@ async function telegramDiningDeps(token:string,owner:string,first?:{text:string;
  return {keyGet,send:async(chatId:string,text:string)=>await call(token,'sendMessage',{chat_id:chatId,text}) as {message_id?:number},
   keyCas:async(key:string,expected:string|null,next:string)=>{const now=Date.now(),done=expected===null?await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(key,next,now).run():await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(next,now,key,expected).run();return (done.meta?.changes??0)>0;},
   interpret:(input:{text:string;previous?:import('./dining').DiningRequest})=>first&&!input.previous&&input.text===first.text?first.request:dining.interpretDiningRequest({...input,today:localDateTime(Date.now(),zone).date,defaultTimeZone:zone}),
-  findVenue:async(query:string)=>{const found=await (await import('./web-research')).researchWeb(query),name=query.replace(/ restaurant official website reservations$/,'');return {name,...dining.officialSiteFrom(name,found.urls)};},
+  findVenue:async(query:string,place:{venue:string;area:string})=>{const found=await (await import('./web-research')).researchWeb(query),name=place.venue||query.replace(/ restaurant official website reservations$/,'');return {name,...dining.officialSiteFrom(name,found.urls,place.venue?place.area:'')};},
   // Read-only: with a paired browser, table times the owner's browser read from the venue's own page are matched
   // exactly. `book` on this browser cannot send anything, so real booking stays unavailable.
   browserFor:async(_route:import('./dining').BookingRoute,request:import('./dining').DiningRequest)=>{
