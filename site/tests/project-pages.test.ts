@@ -172,3 +172,109 @@ test('project research exports a reviewable wiki draft once without copying priv
     .bind('fence', 'owner', JSON.stringify({ targetKind: 'wiki-page', targetId: noteId })).run();
   assert.equal((await archive(current.revision)).status, 409);
 });
+
+const planRows = [
+  { project: 'Private telemetry dashboard rebuild', roles: 'Private platform engineer role' },
+  { project: 'Private retrieval benchmark', roles: 'Private applied research role' },
+];
+
+test('project plan rows are bounded, owner-private, and kept by saves that omit them', async t => {
+  const database = fixture(t);
+  const store = projectPages(database, async () => { throw new Error('Unexpected research'); });
+  const rejected = [
+    'rows', null, {}, [null], ['row'], [[]], [{ project: 7, roles: '' }], [{ project: 'Named', roles: 7 }],
+    [{ project: ' ', roles: 'Role without a project' }], [{ roles: 'Role without a project' }],
+    [{ project: 'x'.repeat(161), roles: '' }], [{ project: 'Named', roles: 'x'.repeat(241) }],
+    Array.from({ length: 13 }, (_, index) => ({ project: `Project ${index}`, roles: '' })),
+  ];
+  for (const plan of rejected) assert.equal((await http('POST', '', { ...fields, plan })).status, 400, JSON.stringify(plan));
+  assert.deepEqual(await store.list('owner'), []);
+
+  const legacy = await createdPage();
+  assert.equal('plan' in legacy, false);
+  const stored = async (id: string) => JSON.parse((await database.prepare('SELECT data FROM records WHERE owner=? AND id=?').bind('owner', id).first<{ data: string }>())!.data) as ProjectPage;
+  assert.equal('plan' in await stored(legacy.id), false);
+
+  const full = Array.from({ length: 12 }, (_, index) => ({ project: index ? `Project ${index}` : `  ${'p'.repeat(157)} `, roles: index ? '' : 'r'.repeat(240), extra: 'dropped' }));
+  const created = await http('POST', '', { ...fields, plan: full });
+  assert.equal(created.status, 201);
+  const page = (await created.json() as { page: ProjectPage }).page;
+  assert.equal(page.plan?.length, 12);
+  assert.deepEqual(page.plan?.[0], { project: 'p'.repeat(157), roles: 'r'.repeat(240) });
+  assert.deepEqual(page.plan?.[1], { project: 'Project 1', roles: '' });
+
+  // A legacy record gains rows through the existing edit request.
+  const added = await http('PATCH', `/${legacy.id}`, { ...fields, plan: planRows, revision: legacy.revision });
+  assert.equal(added.status, 200);
+  const planned = (await added.json() as { page: ProjectPage }).page;
+  assert.deepEqual(planned.plan, planRows);
+  assert.equal(planned.revision, 2);
+
+  // An existing client that does not know the field keeps the rows.
+  const omitted = await http('PATCH', `/${legacy.id}`, { ...fields, notes: 'Edited by an older client', revision: planned.revision });
+  assert.equal(omitted.status, 200);
+  const kept = (await omitted.json() as { page: ProjectPage }).page;
+  assert.deepEqual(kept.plan, planRows);
+  assert.equal(kept.notes, 'Edited by an older client');
+
+  // Rejected and stale saves change nothing.
+  for (const plan of rejected) assert.equal((await http('PATCH', `/${legacy.id}`, { ...fields, plan, revision: kept.revision })).status, 400, JSON.stringify(plan));
+  assert.equal((await http('PATCH', `/${legacy.id}`, { ...fields, plan: [], revision: planned.revision })).status, 409);
+  assert.deepEqual(await stored(legacy.id), { title: kept.title, criteria: kept.criteria, notes: kept.notes, query: kept.query, revision: kept.revision, plan: planRows });
+
+  // Another owner can neither read nor change the rows.
+  assert.deepEqual(await store.list('other'), []);
+  await assert.rejects(store.edit('other', legacy.id, { ...fields, plan: [], revision: kept.revision }), { status: 404 });
+  login.userId = 'another-user';
+  assert.equal((await http('GET')).status, 403);
+  assert.equal((await http('PATCH', `/${legacy.id}`, { ...fields, plan: [], revision: kept.revision })).status, 403);
+  login.userId = 'owner';
+  assert.deepEqual((await stored(legacy.id)).plan, planRows);
+
+  // An explicit empty list clears the plan and the record returns to the legacy shape.
+  const cleared = await http('PATCH', `/${legacy.id}`, { ...fields, plan: [], revision: kept.revision });
+  assert.equal(cleared.status, 200);
+  assert.equal('plan' in (await cleared.json() as { page: ProjectPage }).page, false);
+  assert.equal('plan' in await stored(legacy.id), false);
+  const list = (await (await http('GET')).json() as { pages: ProjectPage[] }).pages;
+  assert.deepEqual(list.map(item => item.plan?.length ?? 0).sort(), [0, 12]);
+});
+
+test('project plan rows survive research refresh and never reach research or the wiki draft', async t => {
+  const database = fixture(t);
+  const created = await http('POST', '', { ...fields, plan: planRows });
+  assert.equal(created.status, 201);
+  const page = (await created.json() as { page: ProjectPage }).page;
+  const bodies: string[] = [];
+  let calls = 0;
+  globalThis.fetch = async (destination, init) => {
+    assert.equal(destination, 'https://api.openai.com/v1/responses');
+    bodies.push(String(init?.body));
+    calls += 1;
+    if (calls === 2) return Response.json({ error: 'fixture upstream failure' }, { status: 503 });
+    return providerResponse(`https://example.com/${calls}`, `Report ${calls}`);
+  };
+  const refresh = (revision: number) => http('POST', `/${page.id}/refresh`, { revision });
+  const first = (await (await refresh(page.revision)).json() as { page: ProjectPage }).page;
+  assert.deepEqual(first.plan, planRows);
+  assert.equal((await refresh(first.revision)).status, 502);
+  const second = (await (await refresh(first.revision)).json() as { page: ProjectPage }).page;
+  assert.deepEqual(second.plan, planRows);
+  assert.deepEqual(second.previousReport, first.report);
+  assert.equal(calls, 3);
+  for (const body of bodies) assert.doesNotMatch(body, /Private telemetry|Private platform|Private retrieval|Private applied/);
+
+  // Editing the plan keeps both reports; refreshing after an older client's edit keeps the plan.
+  const edited = (await (await http('PATCH', `/${page.id}`, { ...fields, plan: [planRows[1]], revision: second.revision })).json() as { page: ProjectPage }).page;
+  assert.deepEqual([edited.plan, edited.report, edited.previousReport], [[planRows[1]], second.report, second.previousReport]);
+  const older = (await (await http('PATCH', `/${page.id}`, { ...fields, revision: edited.revision })).json() as { page: ProjectPage }).page;
+  const third = (await (await refresh(older.revision)).json() as { page: ProjectPage }).page;
+  assert.deepEqual(third.plan, [planRows[1]]);
+
+  const wiki = await http('POST', `/${page.id}/wiki`, { revision: third.revision });
+  assert.equal(wiki.status, 201);
+  const { results } = await database.prepare("SELECT data FROM records WHERE owner=? AND kind<>'project-page'").bind('owner').all<{ data: string }>();
+  assert.ok(results.length > 0);
+  for (const row of results) assert.doesNotMatch(row.data, /Private telemetry|Private platform|Private retrieval|Private applied/);
+  assert.deepEqual((await (await http('GET')).json() as { pages: ProjectPage[] }).pages[0].plan, [planRows[1]]);
+});

@@ -5,6 +5,7 @@ import { sanitizeMarkdown } from './wiki';
 const kind = 'project-page';
 const pageLimit = 100;
 const fieldLimits = { title: 120, criteria: 4000, notes: 12000, query: 1000 };
+export const projectPlanLimits = { rows: 12, project: 160, roles: 240 };
 
 type ProjectFields = Record<keyof typeof fieldLimits, string>;
 export type ProjectReport = {
@@ -13,8 +14,10 @@ export type ProjectReport = {
   sources: { title: string; url: string }[];
   createdAt: number;
 };
+export type ProjectPlanRow = { project: string; roles: string };
 type ProjectData = ProjectFields & {
   revision: number;
+  plan?: ProjectPlanRow[];
   report?: ProjectReport;
   previousReport?: ProjectReport;
 };
@@ -42,6 +45,31 @@ function readFields(input: Record<string, unknown>): ProjectFields {
   const title = field('title', 'Title');
   if (!title) throw new HttpError(400, 'Give the project a title.');
   return { title, criteria: field('criteria', 'Criteria'), notes: field('notes', 'Notes'), query: field('query', 'Public search question') };
+}
+
+// Owner-private. Undefined means the client did not send a plan; an empty array clears it.
+function readPlan(input: Record<string, unknown>): ProjectPlanRow[] | undefined {
+  const value = input.plan;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new HttpError(400, 'Project plan must be a list of rows.');
+  if (value.length > projectPlanLimits.rows) throw new HttpError(400, `Project plan can have up to ${projectPlanLimits.rows} rows.`);
+  return value.map((row: unknown, index) => {
+    const entry = row && typeof row === 'object' && !Array.isArray(row) ? row as Record<string, unknown> : null;
+    function field(name: 'project' | 'roles', label: string) {
+      const text = entry?.[name] ?? '';
+      if (!entry || typeof text !== 'string' || text.length > projectPlanLimits[name]) {
+        throw new HttpError(400, `Project plan row ${index + 1}: ${label} must be ${projectPlanLimits[name]} characters or fewer.`);
+      }
+      return text.trim();
+    }
+    const project = field('project', 'Project or upgrade');
+    if (!project) throw new HttpError(400, `Project plan row ${index + 1}: name the project or upgrade.`);
+    return { project, roles: field('roles', 'Target roles') };
+  });
+}
+
+function withPlan<T extends object>(data: T, plan: ProjectPlanRow[] | undefined): T & { plan?: ProjectPlanRow[] } {
+  return plan?.length ? { ...data, plan } : data;
 }
 
 function readRevision(input: Record<string, unknown>): number {
@@ -82,7 +110,8 @@ export function projectPages(database: D1Database, search: Research = (query, si
       return results.map(readPage);
     },
     async create(owner: string, input: unknown): Promise<ProjectPage> {
-      const data = { ...readFields(requestObject(input)), revision: 1 };
+      const body = requestObject(input);
+      const data = withPlan({ ...readFields(body), revision: 1 }, readPlan(body));
       const id = crypto.randomUUID();
       const now = Date.now();
       const written = await database.prepare('INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?) < ?')
@@ -93,8 +122,9 @@ export function projectPages(database: D1Database, search: Research = (query, si
     async edit(owner: string, id: string, input: unknown): Promise<ProjectPage> {
       const body = requestObject(input);
       const fields = readFields(body);
+      const plan = readPlan(body);
       const page = await current(owner, id, readRevision(body));
-      return save(owner, page, { ...fields, revision: page.revision, report: page.report, previousReport: page.previousReport });
+      return save(owner, page, withPlan({ ...fields, revision: page.revision, report: page.report, previousReport: page.previousReport }, plan ?? page.plan));
     },
     async saveReportToWiki(owner: string, id: string, input: unknown): Promise<{ noteId: string; created: boolean }> {
       const page = await current(owner, id, readRevision(requestObject(input)));
