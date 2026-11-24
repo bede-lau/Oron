@@ -252,6 +252,10 @@ async function handle(request:Request){
     const {lookupResearchPaper}=await import('@/lib/oron/research-paper');
     const body=await jsonBody(request);return json({paper:await lookupResearchPaper(body?.url,request.signal)});
    }
+   if(path[1]==='papers'&&path[2]==='preview'&&!path[3]&&method==='POST'){
+    const {previewResearchPapers}=await import('@/lib/oron/research-paper');
+    return json(await previewResearchPapers(db(),owner,await jsonBody(request)));
+   }
    if(path[1]==='papers'&&!path[2]&&method==='POST'){
     const {saveResearchPaper}=await import('@/lib/oron/research-paper');
     const result=await saveResearchPaper(db(),owner,await jsonBody(request));

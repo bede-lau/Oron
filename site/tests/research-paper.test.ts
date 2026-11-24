@@ -24,7 +24,7 @@ registerHooks({
   },
 });
 const { GET, POST } = await import('../app/api/[...path]/route.ts');
-const { lookupResearchPaper, researchPaperReference, saveResearchPaper } = await import('../lib/oron/research-paper.ts');
+const { lookupResearchPaper, previewResearchPapers, researchPaperReference, saveResearchPaper } = await import('../lib/oron/research-paper.ts');
 
 function fixture(t: TestContext) {
   const sqlite = new DatabaseSync(':memory:');
@@ -156,4 +156,79 @@ test('deduplicates concurrent saves per owner, validates related notes, and resp
   sqlite.prepare('DELETE FROM records WHERE id=?').run(first);
   await assert.rejects(save('owner', { url: pdf }), { status: 409 });
   assert.equal(sqlite.prepare('SELECT data FROM records WHERE id=?').get(first), undefined);
+});
+
+test('previews a pasted bookmark list as canonical deduplicated entries without saving or fetching', async t => {
+  const { database, sqlite } = fixture(t);
+  login.userId = null;
+  assert.equal((await http('POST', '/papers/preview', { text: abs })).status, 401);
+  login.userId = 'owner';
+  assert.equal((await http('POST', '/papers/preview', { text: abs }, 'https://cross-origin.test')).status, 403);
+  for (const text of [undefined, '', '   ', 7, 'x'.repeat(20001), `${abs}\u0000`]) {
+    assert.equal((await http('POST', '/papers/preview', { text })).status, 400);
+  }
+  const saved = await (await http('POST', '/papers', { url: 'https://arxiv.org/abs/2409.00001', title: 'Kept title' })).json() as { id: string };
+  const text = [
+    'Reading list from bookmarks',
+    `- [Field Tests & a Paper](${pdf}), see section 3.`,
+    `${abs}v1 and again ${abs}.`,
+    '',
+    'https://arxiv.org/html/2409.00001v3',
+    'http://arxiv.org/abs/2410.12345',
+    'https://arxiv.org/list/cs.AI/recent',
+    'https://example.test/abs/2410.12345',
+    '[https://arxiv.org/abs/math.GT/0309136](https://arxiv.org/abs/math.GT/0309136)',
+  ].join('\r\n');
+  const response = await http('POST', '/papers/preview', { text });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(await response.json(), {
+    entries: [
+      { id: '2410.12345', url: `${abs}v2`, title: 'Field Tests & a Paper', duplicates: 2, existingId: null },
+      { id: '2409.00001', url: 'https://arxiv.org/abs/2409.00001v3', title: '', duplicates: 0, existingId: saved.id },
+      { id: 'math/0309136', url: 'https://arxiv.org/abs/math/0309136', title: '', duplicates: 0, existingId: null },
+    ],
+    invalid: [
+      { text: 'http://arxiv.org/abs/2410.12345', reason: 'Use the HTTPS arXiv link.' },
+      { text: 'https://arxiv.org/list/cs.AI/recent', reason: 'Not an arXiv abstract, PDF or HTML paper link.' },
+      { text: 'https://example.test/abs/2410.12345', reason: 'Not an arXiv link.' },
+    ],
+    overLimit: 0,
+    ignoredLines: 1,
+  });
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='wiki-page'").get()?.n, 1);
+  const other = await previewResearchPapers(database, 'other', { text: 'https://arxiv.org/abs/2409.00001' });
+  assert.equal(other.entries[0].existingId, null);
+});
+
+test('bounds a pasted list and reports what was left out', async t => {
+  fixture(t);
+  const link = (n: number) => `https://arxiv.org/abs/2401.${String(n).padStart(5, '0')}`;
+  const many = await (await http('POST', '/papers/preview', { text: Array.from({ length: 30 }, (_, n) => link(n)).join('\n') })).json() as { entries: { id: string }[]; overLimit: number };
+  assert.equal(many.entries.length, 25);
+  assert.equal(many.entries[24].id, '2401.00024');
+  assert.equal(many.overLimit, 5);
+  const repeated = await (await http('POST', '/papers/preview', { text: Array.from({ length: 120 }, () => link(1)).join(' ') })).json() as { entries: { duplicates: number }[]; overLimit: number };
+  assert.deepEqual(repeated.entries.map(entry => entry.duplicates), [99]);
+  assert.equal(repeated.overLimit, 20);
+});
+
+test('saves a previewed batch one paper at a time so a failure or duplicate leaves the others intact and a retry is safe', async t => {
+  const { sqlite } = fixture(t);
+  const preview = await (await http('POST', '/papers/preview', { text: `${pdf}\nhttps://arxiv.org/abs/2409.00001\nhttps://arxiv.org/abs/2409.00002` })).json() as { entries: { url: string }[] };
+  const [first, second, third] = preview.entries;
+  assert.equal((await http('POST', '/papers', { url: first.url, title: 'First', notes: 'Note one' })).status, 201);
+  assert.equal((await http('POST', '/papers', { url: second.url, title: 'x'.repeat(161) })).status, 400);
+  assert.equal((await http('POST', '/papers', { url: third.url, notes: 'Note three' })).status, 201);
+  assert.equal((await http('POST', '/papers', { url: first.url, title: 'Retry would overwrite' })).status, 200);
+  const retried = await http('POST', '/papers', { url: second.url, title: 'Second' });
+  assert.equal(retried.status, 201);
+  const titles = sqlite.prepare("SELECT json_extract(data,'$.title') AS title, json_extract(data,'$.version') AS version, json_extract(data,'$.reviewed') AS reviewed FROM records WHERE kind='wiki-page' ORDER BY title").all();
+  assert.deepEqual(titles.map(row => ({ ...row })), [
+    { title: 'First', version: 1, reviewed: 1 }, { title: 'Second', version: 1, reviewed: 1 }, { title: 'arXiv:2409.00002', version: 1, reviewed: 1 },
+  ]);
+  const again = await (await http('POST', '/papers/preview', { text: `${abs}\nhttps://arxiv.org/abs/2409.00003` })).json() as { entries: { existingId: string | null }[] };
+  assert.deepEqual(again.entries.map(entry => Boolean(entry.existingId)), [true, false]);
+  const files = (await (await http('GET', '/vault')).json() as { files: VaultFile[] }).files;
+  assert.equal(files.length, 3);
+  assert.ok(files.some(file => /<https:\/\/arxiv\.org\/abs\/2410\.12345v2>/.test(file.content) && /Note one/.test(file.content)));
 });
