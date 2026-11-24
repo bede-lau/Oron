@@ -1,6 +1,6 @@
 # Adaptive workflow implementation review
 
-Live review log, 21 October 2026. This is not a completion report. Codex owns this file; Devin owns implementation and regression tests. Baseline source snapshot and full baseline details are in the coordination record.
+Live review log, 21 October 2026. This is not a completion report. Codex owns this file; Devin owns implementation and regression tests. Baseline: a source-only snapshot of 237 files plus the existing Git diff/status, taken from the dirty `codex/manja-turn-memory` checkout (not a clean HEAD; ignored credentials excluded). The focused pre-implementation run of `tests/task-plan.test.ts`, `tests/behavior-learning.test.ts` and `tests/behavior-learning-store.test.ts` (`--test-concurrency=1`, no network, model or provider calls) passed 28/28; the full pre-implementation backend result is recorded below.
 
 ## Pass 1: semantic module (implementation still in progress)
 

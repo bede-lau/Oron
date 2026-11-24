@@ -36,6 +36,8 @@ Events use the private inbound schema including `chatId`, `senderId`, `messageId
 No live login or real-account connection is part of installation or tests. The root service must provision the scoped service token and implement the endpoint contract before the bridge can forward messages.
 
 
+Set `ORON_WA_RECEIVE_ONLY=1` (exactly `1`; any other value keeps the default) to run the bridge in receive-only mode, for example during verification. It still forwards incoming events and settles delivery acknowledgements already recorded in the outbound WAL, but never claims new work from `/outbox`. Unset the variable and restart the bridge to resume outbound delivery.
+
 ## Unattended macOS operation
 
 The optional `keychain-runner.mjs` reads the existing Generic Password named **Oron personal inbox service**, account **whatsapp-bridge**, and starts the bridge once. The credential stays in memory and the child environment; it is never embedded in its command line or LaunchAgent plist. See [the runner contract](../scripts/personal-inbox-bridge/README-keychain-runner.md). A LaunchAgent can supply only `ORON_SITE_ORIGIN`, use absolute Node and runner paths, and restart unsuccessful exits. Keep session data and logs private.

@@ -24,12 +24,6 @@ export async function behaviorSuppressionStatement(
     .bind(id, owner, JSON.stringify({ reason }), now, now);
 }
 
-export async function behaviorIsSuppressed(database: D1Database, owner: string, behaviorKey: string): Promise<boolean> {
-  const id = await behaviorSuppressionId(owner, behaviorKey);
-  return Boolean(await database.prepare("SELECT 1 AS present FROM records WHERE owner=? AND kind='behavior-suppression' AND id=?")
-    .bind(owner, id).first<{ present: number }>());
-}
-
 /** Opaque suppression IDs for a complete key set (see behaviorSuppressionKeys). */
 export async function behaviorSuppressionIds(owner: string, keys: readonly string[]): Promise<string[]> {
   return [...new Set(await Promise.all(keys.map(key => behaviorSuppressionId(owner, key))))].sort();

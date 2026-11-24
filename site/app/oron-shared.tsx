@@ -137,10 +137,6 @@ export type Message = {
 export type PendingAttachment = ChatAttachment & { file: File };
 export type ComposerDraft = { message: string; attachments: PendingAttachment[] };
 export const fileSize = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-export function createOptimisticMessage(content: string, conversationId: string): Message {
-  const createdAt = Date.now();
-  return { id: `local-${createdAt}`, role: "user", content, conversationId, createdAt };
-}
 export type Reply = {
   summary: string;
   sections: { title: string; items: string[] }[];

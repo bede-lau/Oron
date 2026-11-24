@@ -64,7 +64,7 @@ Each conversation and its messages are owner-scoped records. Existing messages m
 
 Interaction timing is tokenized at 100ms press, 140ms hover, 160ms pop, and 220ms page entry. The sole page transition is a 4px/opacity GSAP settle using the entry token. Overlays use 200ms enter and 160ms exit timing. The small-screen chat inbox is exposed as a modal dialog, makes the transcript inert while open, traps keyboard focus, and restores it to the inbox trigger on dismissal; reduced motion removes its transition. [oron-editorial.css](app/oron-editorial.css) [oron-motion.tsx](app/oron-motion.tsx) [oron-app.tsx](app/oron-app.tsx) [oron-workspace.css](app/oron-workspace.css)
 
-Reduced motion is respected in every new motion path: exact thinking/card transitions and the busy-send rotation become static; Coss slot transitions are removed, RubberSegment jumps directly to its target, and StatusMark uses a static/reduced representation elsewhere. [oron-exact-cards.css](app/oron-exact-cards.css) [oron-motion.tsx](app/oron-motion.tsx) [oron-coss.css](app/oron-coss.css) [RubberSegment.tsx](components/react-bits/RubberSegment.tsx:114) [StatusMark.tsx](components/react-bits/StatusMark.tsx:66)
+Reduced motion is respected in every new motion path: exact thinking/card transitions and the busy-send rotation become static; Coss slot transitions are removed and RubberSegment jumps directly to its target. [oron-exact-cards.css](app/oron-exact-cards.css) [oron-motion.tsx](app/oron-motion.tsx) [oron-coss.css](app/oron-coss.css) [RubberSegment.tsx](components/react-bits/RubberSegment.tsx:114)
 
 The shell retains a skip link, navigation announces the active route with `aria-current`, page changes move programmatic focus to the active heading, errors use a semantic Alert, and the loading answer has a polite status label. Agents handoffs focus the composer after navigation. Thinking disclosures have named controls and make closed traces inert. Question dismissal restores useful focus without overriding parent navigation. [oron-app.tsx](app/oron-app.tsx)
 
@@ -76,7 +76,7 @@ The seven-section workspace has an exact permanent white/sage sidebar on larger 
 
 ## Data visualisation
 
-`ChartBar` is available as a reusable Coss Card/Recharts composition, but is not mounted in a page. It accepts caller-provided `data`, `seriesLabel`, and optional `change`; it must only be introduced when a page has real, intelligible time-series or categorical data. Do not use it as decorative dashboard fill. [chart-bar.tsx](components/oron/chart-bar.tsx:10)
+No chart component is mounted in a page. Introduce one only when a page has real, intelligible time-series or categorical data. Do not use charts as decorative dashboard fill.
 
 ## References
 
@@ -84,7 +84,7 @@ The seven-section workspace has an exact permanent white/sage sidebar on larger 
 - [Coss styling guide](https://coss.com/ui/docs/styling) — semantic tokens, font variables, and portal isolation.
 - [REUI Cascader](https://reui.io/docs/components/radix/cascader) — grouped, keyboard-navigable source browsing.
 - [GSAP React](https://github.com/greensock/react) — scoped page and hint animation lifecycle.
-- [Motion for React](https://motion.dev/docs/react) — RubberSegment and StatusMark motion values with reduced-motion support.
+- [Motion for React](https://motion.dev/docs/react) — RubberSegment motion values with reduced-motion support.
 - [CopilotKit UI notes](docs/COPILOTKIT_UI.md) — browser runtime, same-origin AG-UI gateway, and fallback boundary.
 
 Panel-width alignment, source-status badges, Google branding, and shared Oron avatars: [UI polish review](docs/UI-POLISH-2026-10-01.md).

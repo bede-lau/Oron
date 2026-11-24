@@ -143,11 +143,6 @@ h1,h2,h3,h4 { letter-spacing: -.028em; font-weight: 550; }
 .composer:focus-within { border-color: var(--brand-focus); box-shadow: var(--sh-3),0 0 0 2px var(--accent-ring); }
 .composer-field { position: relative; flex: 1; min-width: 0; align-self: center; }
 .composer textarea { width: 100%; min-height: 38px; max-height: 168px; height: 38px; padding: 8px 6px; font-size: 14px; line-height: 22px; }
-.prompt-hint { position: absolute; inset: 0; padding-inline: 6px; display: flex; align-items: center; color: var(--text-3); font-size: 14px; pointer-events: none; overflow: hidden; white-space: nowrap; }
-.prompt-hint > span { overflow: hidden; text-overflow: ellipsis; }
-.prompt-hint i { flex: none; width: 1px; height: 15px; background: var(--brand-focus); margin-left: 2px; animation: prompt-caret 1s steps(1,end) infinite; }
-.prompt-hint[data-animated="false"] i { display: none; }
-@keyframes prompt-caret { 0%,45%,100% { opacity: 1; } 50%,95% { opacity: 0; } }
 .composer-actions { margin: 0; gap: 3px; flex: none; }
 .source-picker { padding: 0; margin: 0; border: 0; flex: none; align-self: end; }
 .source-picker summary,.composer-source-link { min-height: 38px; display: inline-flex; gap: 5px; align-items: center; padding: 0 10px; border: 0; border-radius: 11px; background: var(--surface-2); color: var(--text-2); font-size: 11px; font-weight: 450; white-space: nowrap; }
@@ -355,7 +350,6 @@ h1,h2,h3,h4 { letter-spacing: -.028em; font-weight: 550; }
   .composer-wrap { padding: 0 16px 8px; }
   .composer { border-radius: 16px; padding: 4px; gap: 3px; }
   .composer textarea { font-size: 16px; }
-  .prompt-hint { font-size: 14px; }
   .source-picker summary,.composer-source-link,.web-toggle { min-height: 44px; padding-inline: 8px; }
   .send-button { width: 40px; height: 40px; margin-block: 2px; }
   .composer-caption { font-size: 9px; margin-top: 5px; }
@@ -403,5 +397,4 @@ h1,h2,h3,h4 { letter-spacing: -.028em; font-weight: 550; }
 @media (prefers-reduced-motion: reduce) {
   :root button:active:not(:disabled),:root summary:active { transform: none !important; }
   :root .scroll-bottom:active:not(:disabled) { transform: translateX(-50%) !important; }
-  .prompt-hint i { display: none; }
 }
