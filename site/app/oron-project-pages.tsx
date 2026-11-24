@@ -1,17 +1,35 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { FolderOpen, Plus, RefreshCw } from "lucide-react";
+import { FolderOpen, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import type { ProjectPage, ProjectReport } from "@/lib/oron/project-pages";
+import type { ProjectPage, ProjectPlanRow, ProjectReport } from "@/lib/oron/project-pages";
 import { projectCriteriaDraft, projectWatchDraft } from "@/lib/oron/project-followups";
 import { formatStamp, request, Spinner } from "./oron-shared";
 import "./oron-project-pages.css";
 
 type ProjectFields = Pick<ProjectPage, "title" | "criteria" | "notes" | "query">;
 type ReportSource = ProjectReport["sources"][number];
+type PlanDraftRow = ProjectPlanRow & { key: number };
+
+// Mirrors projectPlanLimits on the server.
+const planLimits = { rows: 12, project: 160, roles: 240 };
+let planKey = 0;
+
+function planDraft(page?: ProjectPage): PlanDraftRow[] {
+  return (page?.plan ?? []).map(row => ({ key: ++planKey, project: row.project, roles: row.roles }));
+}
+
+// Rows as the server stores them: trimmed, with untouched blank rows left out.
+function planRows(rows: ProjectPlanRow[] = []): ProjectPlanRow[] {
+  return rows.map(row => ({ project: row.project.trim(), roles: row.roles.trim() })).filter(row => row.project || row.roles);
+}
+
+const samePlan = (a: ProjectPlanRow[] | undefined, b: ProjectPlanRow[] | undefined) => JSON.stringify(planRows(a)) === JSON.stringify(planRows(b));
+const planRowUnnamed = (row: ProjectPlanRow) => !row.project.trim() && row.roles.trim() !== "";
+const planInputId = (key: number, field: keyof ProjectPlanRow) => `project-plan-${key}-${field}`;
 
 const emptyProject: ProjectFields = { title: "", criteria: "", notes: "", query: "" };
 const fields = ["title", "criteria", "notes", "query"] as const;
@@ -78,6 +96,9 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
   const [pages, setPages] = useState<ProjectPage[] | null>(null);
   const [editing, setEditing] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<ProjectFields>(emptyProject);
+  const [plan, setPlan] = useState<PlanDraftRow[]>([]);
+  const [planErrors, setPlanErrors] = useState<number[]>([]);
+  const focusAfterRender = useRef("");
   const [pending, setPending] = useState<"load" | "save" | "refresh" | "reload" | "chat" | "wiki" | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -91,7 +112,8 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
   const pendingOperation = useRef(false);
 
   const project = pages?.find(item => item.id === editing);
-  const changed = fields.some(field => draft[field] !== (project?.[field] ?? ""));
+  const planChanged = !samePlan(plan, project?.plan);
+  const changed = planChanged || fields.some(field => draft[field] !== (project?.[field] ?? ""));
   const busy = pending !== null;
 
   const run = useCallback(async (operation: NonNullable<typeof pending>, work: () => Promise<void>, fallback: string) => {
@@ -118,6 +140,7 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
     if (first) {
       setEditing(first.id);
       setDraft(projectFields(first));
+      setPlan(planDraft(first));
     }
   }, "Could not load projects."), [run]);
 
@@ -131,6 +154,39 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
     if (active && error) errorRef.current?.focus();
   }, [active, error]);
 
+  useEffect(() => {
+    if (!focusAfterRender.current) return;
+    document.getElementById(focusAfterRender.current)?.focus();
+    focusAfterRender.current = "";
+  }, [plan, planErrors]);
+
+  function resetPlan(page?: ProjectPage) {
+    setPlan(planDraft(page));
+    setPlanErrors([]);
+  }
+
+  function addPlanRow() {
+    if (plan.length >= planLimits.rows) return;
+    const key = ++planKey;
+    focusAfterRender.current = planInputId(key, "project");
+    setPlan(current => [...current, { key, project: "", roles: "" }]);
+    setStatus("");
+  }
+
+  function updatePlanRow(key: number, field: keyof ProjectPlanRow, value: string) {
+    setPlan(current => current.map(row => row.key === key ? { ...row, [field]: value } : row));
+    setStatus("");
+  }
+
+  function removePlanRow(key: number) {
+    const index = plan.findIndex(row => row.key === key);
+    const neighbour = plan[index + 1] ?? plan[index - 1];
+    focusAfterRender.current = neighbour ? planInputId(neighbour.key, "project") : "project-plan-add";
+    setPlan(current => current.filter(row => row.key !== key));
+    setPlanErrors(current => current.filter(item => item !== key));
+    setStatus(`Plan row ${index + 1} removed. Save the project to keep this change.`);
+  }
+
   function open(page?: ProjectPage) {
     if (changed) {
       setError("Save or discard your changes before switching projects.");
@@ -138,6 +194,7 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
     }
     setEditing(page?.id ?? "new");
     setDraft(projectFields(page));
+    resetPlan(page);
     setFollowUp("");
     setSourceUrl("");
     setShowReload(false);
@@ -155,14 +212,23 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!draft.title.trim()) { titleRef.current?.focus(); return; }
+    const unnamed = plan.filter(planRowUnnamed).map(row => row.key);
+    if (unnamed.length) {
+      focusAfterRender.current = planInputId(unnamed[0], "project");
+      setPlanErrors(unnamed);
+      setStatus("");
+      return;
+    }
+    const body = { ...draft, plan: planRows(plan) };
     void run("save", async () => {
       const result = await request<{ page: ProjectPage }>(project ? projectPath(project.id) : api, {
         method: project ? "PATCH" : "POST",
-        body: JSON.stringify(project ? { ...draft, revision: project.revision } : draft),
+        body: JSON.stringify(project ? { ...body, revision: project.revision } : body),
       });
       remember(result.page);
       setEditing(result.page.id);
       setDraft(projectFields(result.page));
+      resetPlan(result.page);
       setShowReload(false);
       setStatus("Project saved.");
     }, "Could not save this project.");
@@ -176,6 +242,7 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
       });
       remember(result.page);
       setDraft(projectFields(result.page));
+      resetPlan(result.page);
       setSourceUrl("");
       setShowReload(false);
       setStatus("Research updated.");
@@ -195,6 +262,9 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
         if (latest[field] !== project[field] && latest[field] !== draft[field]) conflicts.push(fieldLabels[field]);
         merged[field] = draft[field];
       }
+      if (planChanged) {
+        if (!samePlan(latest.plan, project.plan) && !samePlan(latest.plan, plan)) conflicts.push("Project plan");
+      } else resetPlan(latest);
       setPages(latestPages);
       setDraft(merged);
       setSourceUrl("");
@@ -290,9 +360,34 @@ export default function Projects({ active, onPrompt, onOpenWiki }: {
                 <p id="project-query-hint" className="project-muted">Only this field is sent to public web research. Keep personal details in criteria or notes.</p>
                 <Textarea id="project-query" aria-describedby="project-query-hint" rows={2} value={draft.query} onChange={event => updateField("query", event.target.value)} maxLength={1000} />
               </fieldset>
+              <fieldset className="project-plan" disabled={busy} aria-describedby="project-plan-hint">
+                <legend>Project plan</legend>
+                <p id="project-plan-hint" className="project-muted">Map planned portfolio work to the roles it demonstrates. Private to you: never sent to public research.</p>
+                {plan.length > 0 && <ol className="project-plan-rows">{plan.map((row, index) => {
+                  // Flagged by a save attempt, shown only while the row still has roles and no name.
+                  const invalid = planErrors.includes(row.key) && planRowUnnamed(row);
+                  const errorId = `project-plan-${row.key}-error`;
+                  return <li key={row.key} role="group" aria-label={`Plan row ${index + 1}`}>
+                    <div className="project-plan-field">
+                      <label htmlFor={planInputId(row.key, "project")}>Project or upgrade</label>
+                      <Input nativeInput id={planInputId(row.key, "project")} value={row.project} onChange={event => updatePlanRow(row.key, "project", event.target.value)} maxLength={planLimits.project} aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined} />
+                      {invalid && <p id={errorId} className="project-error">Name the project or upgrade, or remove this row.</p>}
+                    </div>
+                    <div className="project-plan-field">
+                      <label htmlFor={planInputId(row.key, "roles")}>Target roles</label>
+                      <Input nativeInput id={planInputId(row.key, "roles")} value={row.roles} onChange={event => updatePlanRow(row.key, "roles", event.target.value)} maxLength={planLimits.roles} />
+                    </div>
+                    <Button type="button" variant="outline" className="secondary-button project-plan-remove" aria-label={`Remove plan row ${index + 1}${row.project.trim() ? `: ${row.project.trim()}` : ""}`} onClick={() => removePlanRow(row.key)}><Trash2 size={16} aria-hidden="true" /> Remove</Button>
+                  </li>;
+                })}</ol>}
+                <div className="project-controls">
+                  <Button type="button" id="project-plan-add" variant="outline" className="secondary-button" disabled={plan.length >= planLimits.rows} onClick={addPlanRow}><Plus size={16} aria-hidden="true" /> Add plan row</Button>
+                  {plan.length >= planLimits.rows && <span className="project-muted">A plan can have up to {planLimits.rows} rows.</span>}
+                </div>
+              </fieldset>
               <div className="project-controls">
                 <Button type="submit" className="primary-button" disabled={busy || !changed || !draft.title.trim()}>{pending === "save" ? "Saving…" : "Save project"}</Button>
-                {changed && <Button type="button" variant="outline" className="secondary-button" disabled={busy} onClick={() => { setDraft(projectFields(project)); setError(""); setStatus(""); }}>Discard changes</Button>}
+                {changed && <Button type="button" variant="outline" className="secondary-button" disabled={busy} onClick={() => { setDraft(projectFields(project)); resetPlan(project); setError(""); setStatus(""); }}>Discard changes</Button>}
               </div>
             </form>
 

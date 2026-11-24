@@ -156,6 +156,55 @@
   color: var(--workspace-text);
 }
 
+.project-plan {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--workspace-border);
+}
+
+.project-plan legend {
+  float: left;
+  width: 100%;
+  font-weight: 650;
+}
+
+.project-plan-rows {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-plan-rows li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 12px;
+  padding: 12px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 10px;
+}
+
+.project-plan-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.project-panel .project-plan-field label {
+  margin-top: 0;
+}
+
+.project-plan-field .project-error {
+  font-size: .875rem;
+}
+
+.project-plan-remove {
+  min-height: 44px;
+  margin-top: 26px;
+}
+
 .project-muted,
 .project-pages time,
 .project-report-query {
@@ -225,5 +274,14 @@
 
   .project-index ul {
     grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  }
+
+  .project-plan-rows li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .project-plan-remove {
+    margin-top: 0;
+    justify-self: start;
   }
 }
