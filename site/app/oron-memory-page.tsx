@@ -301,11 +301,14 @@ export default function Memory({
       ? `${learningStatus.enabled ? "Automatic memory is on." : "Automatic memory is off."}${learningProgress}`
       : null;
 
-  useEffect(() => {
-    if (!wikiOpenRequest) return;
-    setView("wiki");
-    setWikiContextRevision(revision => revision + 1);
-  }, [wikiOpenRequest]);
+  const [handledWikiOpenRequest, setHandledWikiOpenRequest] = useState(0);
+  if (wikiOpenRequest !== handledWikiOpenRequest) {
+    setHandledWikiOpenRequest(wikiOpenRequest);
+    if (wikiOpenRequest) {
+      setView("wiki");
+      setWikiContextRevision(revision => revision + 1);
+    }
+  }
 
   useEffect(() => {
     const onCorrection = (event: Event) => {

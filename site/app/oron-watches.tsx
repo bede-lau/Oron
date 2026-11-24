@@ -29,6 +29,28 @@ type Watch = {
 function isFuture(timestamp: number) {
   return timestamp > Date.now();
 }
+type WatchMatch = { title: string; url: string; summary: string };
+type WatchCheck = { checked: boolean; notified: boolean; reason: string; matchCount?: number; preview?: unknown };
+const PUBLIC_WATCH_CONDITIONS = ["topic_watch", "publisher_feed", "mastodon_account", "bluesky_account"];
+
+/** Keeps only returned matches with a title and an HTTPS citation. */
+function previewMatches(value: unknown): WatchMatch[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(item => {
+    const match = item as Partial<WatchMatch> | null;
+    if (!match || typeof match.title !== "string" || !match.title.trim() || typeof match.url !== "string") return [];
+    let url: URL;
+    try { url = new URL(match.url); } catch { return []; }
+    if (url.protocol !== "https:") return [];
+    return [{ title: match.title.trim(), url: url.href, summary: typeof match.summary === "string" ? match.summary.trim() : "" }];
+  });
+}
+function matchLabel(condition: string | undefined, count: number) {
+  if (condition === "publisher_feed") return `current TechCrunch feed item${count === 1 ? "" : "s"}`;
+  if (condition === "mastodon_account") return `current public Mastodon status${count === 1 ? "" : "es"}`;
+  if (condition === "bluesky_account") return `current public Bluesky post${count === 1 ? "" : "s"}`;
+  return `current search-cited match${count === 1 ? "" : "es"}`;
+}
 function localMinute(timestamp: number) {
   const date = new Date(timestamp);
   return new Date(timestamp - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
@@ -43,6 +65,7 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
   const [title, setTitle] = useState("");
   const [intervalMinutes, setIntervalMinutes] = useState("360");
   const [nextCheck, setNextCheck] = useState<{ id: string; previous: number; time: string; min: string } | null>(null);
+  const [preview, setPreview] = useState<{ id: string; reason: string; count: number; matches: WatchMatch[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const sources = state.sources.filter(source => source.status === "ready" && source.accessStatus !== "revoked" && !["public-page", "apple-price", "gov-news", "mastodon-account", "bluesky-account"].includes(source.provider));
@@ -147,21 +170,26 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       setNextCheck(null);
     } finally { setBusy(false); }
   };
-  const checkNow = async (id: string) => {
-    if (busy) return;
+  const checkNow = async (id: string, sendDigest: boolean) => {
+    if (busy || (sendDigest && !deliveryReady)) return;
     setBusy(true); setNotice("");
+    if (preview?.id === id) setPreview(null);
     try {
-      const result = await request<{ checked: boolean; notified: boolean; reason: string; matchCount?: number }>(`/api/followups/${encodeURIComponent(id)}/check`, { method: "POST", body: JSON.stringify({ sendDigest: true }) });
+      const result = await request<WatchCheck>(`/api/followups/${encodeURIComponent(id)}/check`, { method: "POST", body: JSON.stringify({ sendDigest }) });
       await refresh();
       const count = result.matchCount ?? 0;
-      const condition = watches.find(watch => watch.id === id)?.condition;
-      const label = condition === "publisher_feed" ? "current TechCrunch feed item" : condition === "mastodon_account" ? "current public Mastodon status" : condition === "bluesky_account" ? "current public Bluesky post" : "current search-cited match";
+      const label = matchLabel(watches.find(watch => watch.id === id)?.condition, count);
+      if (!sendDigest) {
+        if (result.checked) setPreview({ id, reason: result.reason, count, matches: previewMatches(result.preview) });
+        setNotice(result.checked ? `Previewed ${count} ${label}. Nothing was sent to Telegram.` : `Watch was not checked. ${result.reason}`);
+        return;
+      }
       setNotice(result.notified
-        ? `Checked now: sent a digest with ${count} ${label}${count === 1 ? "" : label === "current TechCrunch feed item" ? "s" : "es"} to Telegram. These may not be new discoveries.`
+        ? `Checked now: sent a digest with ${count} ${label} to Telegram. These may not be new discoveries.`
         : result.checked
-          ? `Checked now: ${count} ${label}${count === 1 ? "" : label === "current TechCrunch feed item" ? "s" : "es"}. ${result.reason}`
+          ? `Checked now: ${count} ${label}. ${result.reason}`
           : `Watch was not checked. ${result.reason}`);
-    } catch (error) { onError(error instanceof Error ? error.message : "Could not check this watch now."); }
+    } catch (error) { onError(error instanceof Error ? error.message : sendDigest ? "Could not check this watch now." : "Could not preview this watch."); }
     finally { setBusy(false); }
   };
   const stamp = (value?: number) => {
@@ -204,7 +232,20 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       {watch.lastCheckAttemptAt && watch.monitorState === "source_check_failed" ? <p>Last attempt: {stamp(watch.lastCheckAttemptAt)}</p> : null}
       {monitorMessage(watch) && <p>{monitorMessage(watch)}</p>}
       {watch.stopReason && <p>{watch.stopReason}</p>}
-      {["topic_watch", "publisher_feed", "mastodon_account", "bluesky_account"].includes(watch.condition || "") && watch.status === "active" && <Button type="button" variant="outline" disabled={busy} onClick={() => void checkNow(watch.id)}>{watch.condition === "mastodon_account" ? "Check now and send current statuses" : watch.condition === "bluesky_account" ? "Check now and send current posts" : "Check now and send current matches"}</Button>}{["topic_watch", "publisher_feed", "mastodon_account", "bluesky_account"].includes(watch.condition || "") && watch.status === "active" ? " " : null}
+      {PUBLIC_WATCH_CONDITIONS.includes(watch.condition || "") && watch.status === "active" && <>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => void checkNow(watch.id, false)}>Preview matches</Button>{" "}
+        <Button type="button" variant="outline" disabled={busy || !deliveryReady} aria-describedby={deliveryReady ? undefined : `watch-send-unavailable-${watch.id}`} onClick={() => void checkNow(watch.id, true)}>Check and send to Telegram</Button>{" "}
+        {!deliveryReady && <p id={`watch-send-unavailable-${watch.id}`}>Sending is unavailable until Telegram delivery is set up. Preview still works.</p>}
+        {preview?.id === watch.id && <div role="region" aria-label={`Preview for ${watch.title}`}>
+          <p>Preview only, nothing was sent to Telegram. {preview.reason}</p>
+          {preview.matches.length ? <ul>{preview.matches.map(match => <li key={match.url}>
+            <strong>{match.title}</strong>
+            <p><a href={match.url} target="_blank" rel="noopener noreferrer">{match.url}</a></p>
+            {match.summary && <p>{match.summary}</p>}
+          </li>)}</ul> : <p>{preview.count ? "No match details with an HTTPS citation were returned." : "No matches to show."}</p>}
+          <Button type="button" variant="outline" disabled={busy} onClick={() => setPreview(null)}>Hide preview</Button>
+        </div>}
+      </>}
       {watch.status === "active" ? <><Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "stop")}>Pause</Button>{" "}<Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "snooze")}>Snooze 24h</Button></> : ["stopped", "snoozed"].includes(watch.status) ? <Button type="button" variant="outline" disabled={busy} onClick={() => void change(watch.id, "resume")}>Resume</Button> : null}{" "}
       {watch.status === "active" && typeof watch.dueAt === "number" && nextCheck?.id !== watch.id &&
         <Button type="button" variant="outline" disabled={busy} onClick={() => {
