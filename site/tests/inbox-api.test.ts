@@ -68,6 +68,24 @@ async function connect(sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') {
 }
 const eventBody = (generation: string, overrides: Record<string, unknown> = {}) => ({ provider: 'whatsapp', accountId: ACCOUNT, generation, chatId: CONTACT, senderId: CONTACT, messageId: 'message-1', receivedAt: now, chatType: 'private', incoming: true, isBot: false, text: 'Hi', ...overrides });
 
+test('class-window requires a current bridge and returns recurrence times without other event content',async t=>{
+ const generation=await connect();
+ await errorStatus(inboxServiceRequest(OWNER,request({accountId:ACCOUNT,generation:'stale'}),'class-window'),403);
+ runtimeEnv.TOKEN_ENCRYPTION_KEY=btoa('k'.repeat(32));
+ const {seal}=await import('../lib/oron/store.ts');
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,?)').run('settings:'+OWNER,JSON.stringify({googleAccessToken:await seal('calendar-test-token',OWNER),googleExpires:now+3600_000,timeZone:'Europe/London'}),now);
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;delete runtimeEnv.TOKEN_ENCRYPTION_KEY;});
+ globalThis.fetch=async input=>{
+  const url=new URL(String(input));assert.equal(url.hostname,'www.googleapis.com');assert.equal(url.searchParams.get('singleEvents'),'true');
+  return Response.json({items:[{id:'teaching',summary:'4CCE1MAP MATHEMATICS SEM1 000001/Tut02/01',start:{dateTime:new Date(now).toISOString()},end:{dateTime:new Date(now+3600_000).toISOString()}},{id:'other',summary:'Coffee',start:{dateTime:new Date(now).toISOString()},end:{dateTime:new Date(now+3600_000).toISOString()}}]});
+ };
+ const result=await inboxServiceRequest(OWNER,request({accountId:ACCOUNT,generation}),'class-window') as {status:string;classes:unknown[]};
+ assert.equal(result.status,'complete');assert.deepEqual(result.classes,[{id:'primary/teaching',start:now,end:now+3600_000}]);
+ assert.doesNotMatch(JSON.stringify(result),/MATHEMATICS|Coffee/);
+ globalThis.fetch=async()=>{await store.disconnect(OWNER,'whatsapp');return Response.json({items:[]});};
+ await errorStatus(inboxServiceRequest(OWNER,request({accountId:ACCOUNT,generation}),'class-window'),403);
+});
+
 test('service connect requires a persistent UUID session and refuses Telegram injection and stale generations', async () => {
   await errorStatus(inboxServiceRequest(OWNER, request({ provider: 'whatsapp', accountId: ACCOUNT }), 'connect'), 400);
   await errorStatus(inboxServiceRequest(OWNER, request({ provider: 'whatsapp', accountId: ACCOUNT, sessionId: 'not-a-uuid' }), 'connect'), 400);

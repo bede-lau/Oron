@@ -22,6 +22,7 @@ registerHooks({
 const {ask}=await import('../lib/oron/agent.ts');
 const {seal,get}=await import('../lib/oron/store.ts');
 const {renderTelegramReply}=await import('../lib/oron/format.ts');
+const {currentClassReply,isCurrentClassQuestion,isTeachingEvent}=await import('../lib/oron/calendar-class.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 function fixture(t:{after:(fn:()=>void)=>void}){
@@ -37,6 +38,67 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 }
 const event={id:'dinner-event',summary:'Bede <> Kassandra',status:'confirmed',start:{dateTime:'2026-10-23T19:00:00+01:00'},end:{dateTime:'2026-10-23T20:30:00+01:00'},htmlLink:'https://calendar.google.com/calendar/event?eid=dinner-event'};
 const page=(items:unknown[])=>Response.json({items});
+
+test('current class reads expanded occurrences from the owner’s selected timetable with no model or action',async t=>{
+ const {sqlite,requests,mock}=fixture(t);
+ const at=Date.now();
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:at+3_600_000,timeZone:'Europe/London'}));
+ sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('timetable','owner','source',JSON.stringify({provider:'calendar',title:'Timetable',status:'ready',accessStatus:'available',revision:1,selection:{calendarId:'course@group.calendar.google.com'}}),at,at);
+ const current={...event,id:'class-occurrence',summary:'4CCE1MAP MATHEMATICS AND SEM1 000001/Tut02/01',recurringEventId:'class-series',start:{dateTime:new Date(at-60_000).toISOString()},end:{dateTime:new Date(at+60_000).toISOString()},location:'Room 302',htmlLink:'https://calendar.google.com/calendar/event?eid=class-occurrence'};
+ mock(url=>{
+  assert.equal(url.hostname,'www.googleapis.com');
+  assert.equal(url.searchParams.get('singleEvents'),'true');
+  assert.equal(url.searchParams.get('timeZone'),'Europe/London');
+  return url.pathname.endsWith('/primary/events')?page([{...current,id:'other',summary:'Spin class'}]):page([current,{...current,id:'cancelled',status:'cancelled'}]);
+ });
+ const result=await ask('owner','Do I have a class right now?');
+ assert.equal(result.model,'deterministic');
+ assert.equal(result.route.reason,'calendar_current_class');
+ assert.equal(result.completion.status,'evidence_ready');
+ assert.equal(result.reply.summary,'Your calendar shows a class in progress.');
+ assert.match(result.reply.sections[0].items[0],/Tut02\/01\n.*\nRoom 302/);
+ assert.deepEqual(result.reply.sources,[{title:current.summary,url:current.htmlLink}]);
+ assert.equal(requests.length,2);
+ assert.equal(result.actionIds.length,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()?.n,0);
+ const telegram=renderTelegramReply(result.reply,{includeSources:true});
+ assert.ok(telegram.entities.some(entity=>entity.type==='text_link'&&entity.url===current.htmlLink));
+});
+
+test('current class distinguishes an inaccessible timetable from a clear read without classes',async t=>{
+ const {sqlite,mock}=fixture(t);
+ sqlite.prepare('INSERT INTO keys VALUES (?,?,1)').run('settings:owner',JSON.stringify({googleAccessToken:await seal('calendar-token','owner'),googleExpires:Date.now()+3_600_000}));
+ mock(url=>{assert.equal(url.hostname,'www.googleapis.com');return new Response(null,{status:403});});
+ const unavailable=await ask('owner','What class do I have now?');
+ assert.equal(unavailable.completion.status,'incomplete');
+ assert.match(unavailable.reply.summary,/couldn’t read your Google Calendar/);
+ assert.deepEqual(unavailable.reply.sources,[]);
+
+ mock(url=>{assert.equal(url.hostname,'www.googleapis.com');return page([]);});
+ const empty=await ask('owner','Is my class ongoing right now?');
+ assert.equal(empty.completion.status,'evidence_ready');
+ assert.match(empty.reply.summary,/on the Google calendars I checked/);
+ assert.equal(empty.reply.sources.length,1);
+});
+
+test('current class uses inclusive starts and exclusive ends, with distinct UK local display',()=>{
+ for(const title of ['4CCE1MAP MATHEMATICS AND SEM1 000001/Workshop02/01','4CCE1DTH DESIGN THINKING SEM1 000001/Prac03/01','4CCE1MAP MATHEMATICS AND SEM1 000001/Test/01'])assert.equal(isTeachingEvent(title),true,title);
+ const start=Date.parse('2027-06-07T11:00:00Z');
+ const end=Date.parse('2027-06-07T12:00:00Z');
+ const base={id:'lecture',calendarId:'primary',title:'Materials Lecture 4',start,end,allDay:false,location:null,url:'https://calendar.google.com/calendar/event?eid=lecture'};
+ const events=[base,{...base,id:'all-day',allDay:true},{...base,id:'ended',end:start},{...base,id:'future',start:start+1},{...base,id:'maths',title:'Tutorial: Mathematics',url:'https://calendar.google.com/calendar/event?eid=maths'},{...base,id:'reminder',title:'Reminder to prepare for class'}];
+ const read={status:'complete' as const,events,calendars:['primary']};
+ const reply=currentClassReply(read,start,'2027-06-07','Europe/London',5);
+ assert.equal(reply.summary,'Your calendar shows 2 overlapping classes.');
+ assert.deepEqual(reply.sections[0].items,['Materials Lecture 4\n12 pm–1 pm','Tutorial: Mathematics\n12 pm–1 pm']);
+ assert.equal(currentClassReply(read,end,'2027-06-07','Europe/London',5).sections.length,0);
+ const longEvent={...base,title:`Lecture: ${'🧪'.repeat(600)}`,location:'Long room name '.repeat(150),url:base.url+'a'.repeat(2048)};
+ const compact=currentClassReply({...read,events:[longEvent]},start,'2027-06-07','Europe/London',5);
+ assert.match(compact.sources[0].url,/\/r\/day\/2027\/06\/07$/);
+ assert.match(renderTelegramReply(compact,{includeSources:true}).text,/Lecture: 🧪/);
+ assert.equal(isCurrentClassQuestion('Do I have a class right now? Send an attendance code.'),false);
+ assert.equal(isCurrentClassQuestion('Do I have a class tomorrow?'),false);
+});
 
 test('a read with an explicit no-change suffix bypasses a model router and never creates an action',async t=>{
  const {sqlite,requests,mock}=fixture(t);

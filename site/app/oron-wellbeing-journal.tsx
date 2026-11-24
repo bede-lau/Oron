@@ -1,0 +1,144 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { BookHeart } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import type { JournalEntry, JournalView } from "@/lib/oron/wellbeing-journal";
+import { request } from "./oron-shared";
+
+export default function WellbeingJournal() {
+  const [view, setView] = useState<JournalView | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [entry, setEntry] = useState<JournalEntry | null>(null);
+  const [date, setDate] = useState("");
+  const [mood, setMood] = useState("");
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    request<JournalView>("/api/journal", { signal:controller.signal })
+      .then(next => { if (!controller.signal.aborted) { setView(next); setDate(next.today); } })
+      .catch(() => { if (!controller.signal.aborted) setError("I couldn’t load your journal."); });
+    return () => controller.abort();
+  }, []);
+
+  async function change(operation: () => Promise<unknown>, message: string, reset = false) {
+    if (busy) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await operation();
+      const next = await request<JournalView>("/api/journal");
+      setView(next); setNotice(message);
+      if (reset) {
+        setEntry(null); setDate(next.today); setMood(""); setNote("");
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "I couldn’t update your journal.");
+    } finally { setBusy(false); }
+  }
+
+  function storePreferences(enabled: boolean, overview: boolean) {
+    void change(
+      () => request("/api/journal/preferences",{ method:"POST",body:JSON.stringify({enabled,overview}) }),
+      enabled ? (overview ? "Weekly overview enabled." : "Journal preferences saved.") : "Journal paused. Your saved entries are still here.",
+      !enabled,
+    );
+  }
+
+  function saveEntry(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,...(entry ? {revision:entry.revision} : {})});
+    const target = entry ? `/api/journal/${encodeURIComponent(entry.id)}` : "/api/journal";
+    void change(() => request(target,{method:entry?"PATCH":"POST",body}),"Entry saved.",true);
+  }
+
+  function removeEntry(item: JournalEntry) {
+    if (!window.confirm("Remove this journal entry?")) return;
+    void change(() => request(`/api/journal/${encodeURIComponent(item.id)}`,{method:"DELETE",body:JSON.stringify({revision:item.revision})}),"Entry removed.",entry?.id===item.id);
+  }
+
+  function exportEntries() {
+    if (!view) return;
+    const content = view.entries.map(({ date:day, mood:rating, note:text }) => ({date:day,rating,note:text}));
+    const link = document.createElement("a");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:"application/json"}));
+    link.href = url;
+    link.download = "oron-journal.json";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url),1000);
+  }
+
+  const focusEntry = (item: JournalEntry) => {
+    setEntry(item); setDate(item.date); setMood(item.mood === null ? "" : String(item.mood)); setNote(item.note);
+    window.requestAnimationFrame(() => document.getElementById("oron-journal-note")?.focus());
+  };
+
+  return <Card render={<section />} className="settings-card" aria-labelledby="oron-wellbeing-title">
+    <div className="settings-title">
+      <BookHeart size={19} aria-hidden="true" />
+      <div><h2 id="oron-wellbeing-title">Private wellbeing journal</h2><p>Reflect on your day. Entries are encrypted and visible in this journal.</p></div>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {!view && !error && <p role="status">Loading your journal…</p>}
+    {view && <>
+      {!view.preferences.enabled ? <Button type="button" disabled={busy} onClick={()=>storePreferences(true,false)}>Enable journal</Button> :
+        <>
+          <div className="settings-actions">
+            <Button type="button" variant="outline" disabled={busy} onClick={()=>storePreferences(false,false)}>Pause journal</Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={()=>storePreferences(true,!view.preferences.overview)}>{view.preferences.overview?"Turn off weekly overview":"Enable weekly overview"}</Button>
+          </div>
+          <form onSubmit={saveEntry} className="settings-card">
+            <h3>{entry?"Edit entry":"Add an entry"}</h3>
+            <label htmlFor="oron-journal-date">Date</label>
+            <input id="oron-journal-date" type="date" required value={date} max={view.today} onChange={event=>setDate(event.target.value)} />
+            <label htmlFor="oron-journal-mood">Mood rating</label>
+            <select id="oron-journal-mood" value={mood} onChange={event=>setMood(event.target.value)}>
+              <option value="">Skip</option><option value="1">1 · Very low</option><option value="2">2 · Low</option><option value="3">3 · Okay</option><option value="4">4 · Good</option><option value="5">5 · Very good</option>
+            </select>
+            <label htmlFor="oron-journal-note">Reflection</label>
+            <textarea id="oron-journal-note" value={note} onChange={event=>setNote(event.target.value)} maxLength={2000} rows={3} placeholder="What’s on your mind today?" />
+            <div className="settings-actions">
+              <Button type="submit" disabled={busy || (!note.trim() && !mood)}>Save entry</Button>
+              {entry && <Button type="button" variant="ghost" onClick={()=>{setEntry(null);setDate(view.today);setMood("");setNote("");}}>Cancel edit</Button>}
+            </div>
+          </form>
+        </>}
+      {view.overview && <section aria-label="Seven-day overview">
+        <h3>Seven-day overview</h3>
+        <p>{view.overview.entryCount ? `${view.overview.entryCount} entries on ${view.overview.dates.length} days. ${view.overview.ratingCount} included a mood rating.` : "Add an entry to see your weekly overview."}</p>
+        {view.overview.ratingCount >= 3 && view.overview.dates.length >= 3 && view.overview.range && <p>Your recorded ratings ranged from {view.overview.range.low} to {view.overview.range.high} out of 5.</p>}
+        {!!view.overview.dates.length && <p>Entry dates {view.overview.dates.join(", ")}</p>}
+        {view.overview.comparison ? <section aria-label="Two-week rating comparison">
+          <h4>Compare your ratings</h4>
+          <p>Each day you rated counts once. The comparison uses the median of those daily ratings.</p>
+          <ul>{view.overview.comparison.map((week, index) => <li key={week.start}>
+            <strong>{index === 0 ? "Last seven days" : "Previous seven days"}</strong>
+            <p><time dateTime={week.start}>{week.start}</time> to <time dateTime={week.end}>{week.end}</time> · {week.median}/5 across {week.evidence.length} rated days</p>
+            <details>
+              <summary>View rated days</summary>
+              <ul>{week.evidence.map(day => <li key={day.date}>
+                <Button type="button" variant="ghost" onClick={()=>document.getElementById(`oron-journal-entry-${day.entryId}`)?.focus()}>
+                  <time dateTime={day.date}>{day.date}</time><span className="sr-only"> journal entries</span>
+                </Button>
+              </li>)}</ul>
+            </details>
+          </li>)}</ul>
+        </section> : view.overview.entryCount > 0 && <p>Rate at least three days in each week to see a comparison.</p>}
+      </section>}
+      {!!view.entries.length && <section aria-label="Saved journal entries">
+        <h3>Saved entries</h3>
+        <Button type="button" variant="outline" onClick={exportEntries}>Export entries as JSON</Button>
+        <ul>{view.entries.map(item=><li key={item.id} id={`oron-journal-entry-${item.id}`} tabIndex={-1}>
+          <h4><time dateTime={item.date}>{item.date}</time>{item.mood !== null && ` · Mood ${item.mood}/5`}</h4>
+          {item.note && <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{item.note}</p>}
+          {view.preferences.enabled && <Button type="button" variant="ghost" disabled={busy} onClick={()=>focusEntry(item)}>Edit <span className="sr-only">entry from {item.date}</span></Button>}
+          <Button type="button" variant="ghost" disabled={busy} onClick={()=>removeEntry(item)}>Remove <span className="sr-only">entry from {item.date}</span></Button>
+        </li>)}</ul>
+      </section>}
+    </>}
+  </Card>;
+}

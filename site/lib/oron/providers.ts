@@ -842,6 +842,42 @@ export class GoogleClient extends ReadOnlyProvider {
     return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial));
   }
 
+  /** One bounded page of important unread inbox subjects. Gmail never returns bodies for this read. */
+  async readImportantUnreadInbox(): Promise<{ messages: { id: string; subject: string }[]; partial: boolean }> {
+    const mailbox = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
+    const labels = ['INBOX', 'IMPORTANT', 'UNREAD'];
+    const limit = 5;
+    const url = new URL(mailbox);
+    for (const label of labels) url.searchParams.append('labelIds', label);
+    url.searchParams.set('maxResults', String(limit));
+    url.searchParams.set('fields', 'messages(id),nextPageToken,resultSizeEstimate');
+    const page = await this.requestJson(url, this.accessToken);
+    const refs: unknown = page.messages ?? (page.resultSizeEstimate === 0 ? [] : null);
+    if (!Array.isArray(refs) || refs.length > limit || (page.nextPageToken !== undefined && typeof page.nextPageToken !== 'string')) {
+      throw new ProviderApiError('Google', 'Gmail returned an invalid inbox page.', 502);
+    }
+    const ids = refs.map(ref => plainObject(ref).id);
+    if (ids.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) || new Set(ids).size !== ids.length) {
+      throw new ProviderApiError('Google', 'Gmail returned invalid inbox messages.', 502);
+    }
+    const results = await mapWithConcurrency(ids as string[], GMAIL_DETAIL_CONCURRENCY, async id => {
+      const detail = new URL(`${mailbox}/${encodeURIComponent(id)}`);
+      detail.search = new URLSearchParams({ format: 'metadata', metadataHeaders: 'Subject', fields: 'id,labelIds,payload(headers(name,value))' }).toString();
+      const message = await this.requestJson(detail, this.accessToken);
+      const headers = plainObject(message.payload).headers ?? [];
+      if (message.id !== id || !Array.isArray(message.labelIds) || !Array.isArray(headers)) {
+        throw new ProviderApiError('Google', 'Gmail returned invalid message metadata.', 502);
+      }
+      if (!labels.every(label => message.labelIds.includes(label))) return null;
+      const header = headers.find(entry => String(plainObject(entry).name ?? '').toLowerCase() === 'subject');
+      const value: unknown = header?.value;
+      const subject = typeof value === 'string' ? value.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 180) : '';
+      return { id, subject: subject || '(No subject)' };
+    });
+    const messages = results.filter(result => result !== null);
+    return { messages, partial: Boolean(page.nextPageToken) || messages.length !== results.length };
+  }
+
   /** Reads exact Gmail IDs without running a mailbox query. */
   async readGmailMessages(messageIds: string[]): Promise<SourceDocument[]> {
     if (!Array.isArray(messageIds) || messageIds.length < 1 || messageIds.length > 8 || messageIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) || new Set(messageIds).size !== messageIds.length) {

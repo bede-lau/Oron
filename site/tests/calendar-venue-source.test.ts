@@ -88,6 +88,7 @@ test('actual legacy chain discards a legitimate expanded router alias and search
 });
 
 test('a sparse new booking with a literal public venue location and a missing optional router query still researches before filling',async context=>{
+ context.mock.timers.enable({apis:['Date'],now:new Date('2026-10-29T12:00:00Z')});
  const fixture=venueFixture(context);await fixture.connect();const old=await fixture.seedDraft();fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),title:'New sparse appointment',date:'2026-11-03',startTime:'10:00',location:'Strand Campus KCL'});
  const answer=await ask('owner','Add another event for 10am on 3 November 2026 called "New sparse appointment" at strand campus KCL for 1 hour',false,undefined,'venue-conversation');let action=await ownerActions().get('owner',answer.actionIds[0]);assert.notEqual(action.id,old.id);assert.equal(action.status,'draft');assert.equal(answer.completion.status,'needs_input');assert.equal(action.payload.kind,'calendar');if(action.payload.kind==='calendar')assert.equal(action.payload.location||null,null);
  fixture.enqueue('reply_directly',{reply:'Location confirmed'});const confirmed=await ask('owner','yes please',false,undefined,'venue-conversation');assert.equal(confirmed.completion.status,'approval_required');action=await ownerActions().get('owner',action.id);

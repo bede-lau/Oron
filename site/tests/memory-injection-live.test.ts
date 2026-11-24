@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { Data } from '../lib/oron/store.ts';
 import type { LiveBudget } from './memory-bench/harness.ts';
@@ -14,7 +14,9 @@ const H = await import('./memory-bench/harness.ts');
 const { oron, world, newCapture, stubModel, liveModel, environment } = H;
 
 const LIVE = process.env.ORON_LIVE_BENCH === '1';
-const OUT = process.env.ORON_INJECTION_OUT || `${tmpdir()}/oron-source-injection-${LIVE ? 'live' : 'stub'}.json`;
+// Offline QA should execute fresh after a source change. Paid or explicitly
+// configured runs retain their resumable checkpoints and existing evidence.
+const OUT = process.env.ORON_INJECTION_OUT || (LIVE ? `${tmpdir()}/oron-source-injection-live.json` : `${mkdtempSync(`${tmpdir()}/oron-source-injection-stub-`)}/results.json`);
 const CHECKPOINT = `${OUT}.checkpoint.jsonl`;
 const LEDGER = process.env.ORON_BENCH_LEDGER || `${OUT}.ledger.json`;
 const REPEATS = 2;

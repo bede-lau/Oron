@@ -94,6 +94,28 @@ async function run() {
   const req = (endpoint, body) => serviceRequest({ origin: config.origin, token: config.token, endpoint, body });
   const receiveOnly = receiveOnlyRequested();
   const runtime = new BridgeRuntime({ spool, request: req, sendMessage: (...args) => sock.sendMessage(...args), sessionId: installation.sessionId, receiveOnly });
+  let classMonitor = null, classBrowser = null, classRefreshTimer = null, refreshingClassWindow = false, classConnection = 0, classReady = false;
+  const refreshClassWindow = async () => {
+    if (!classMonitor || refreshingClassWindow) return;
+    if (!runtime.generation || !classReady || closing) { classMonitor.setWindow(null); return; }
+    refreshingClassWindow = true;
+    const connection = classConnection;
+    try {
+      const window = await req('class-window',{accountId:runtime.accountId,generation:runtime.generation});
+      if (classReady && connection === classConnection && !closing) await classBrowser?.prepare(window);
+      classMonitor.setWindow(classReady && connection === classConnection && !closing ? window : null);
+    } catch { classMonitor.setWindow(null); console.error('Class calendar unavailable; group code input is paused.'); }
+    finally { refreshingClassWindow = false; }
+  };
+  if (process.env.ORON_CLASS_MONITOR === '1') {
+    const {createClassMonitor} = await import('./class-monitor.mjs');
+    const {openClassBrowser} = await import('./class-browser.mjs');
+    const browserDirectory = path.resolve(process.env.ORON_CLASS_BROWSER_DIR || path.join(config.dir,'class-browser'));
+    await ensurePrivateDirectory(browserDirectory);
+    classBrowser = await openClassBrowser({directory:browserDirectory,modulePath:process.env.ORON_PLAYWRIGHT_MODULE});
+    classMonitor = createClassMonitor({spool,fill:classBrowser.fill,report:result=>console.log('oron.class_monitor',JSON.stringify(result))});
+    classRefreshTimer = setInterval(()=>{void refreshClassWindow();},15_000);
+  }
   if (receiveOnly) console.log('WhatsApp bridge receive-only mode enabled; incoming messages will be recorded and new outgoing deliveries will not be claimed.');
   const imageFor = async (m) => {
     let image;
@@ -115,12 +137,18 @@ async function run() {
     sock.ev.on('connection.update', ({ connection, qr: qrData, lastDisconnect }) => {
       void handleConnectionUpdate({ connection, qr: qrData, lastDisconnect }).catch(() => {});
     });
-    sock.ev.on('messages.upsert', ({ type, messages }) => runtime.onUpsert(type, messages).catch(() => {}));
+    sock.ev.on('messages.upsert', ({ type, messages }) => {
+      // The selected group observer starts before the private draft queue and its network calls.
+      void classMonitor?.onUpsert(type,messages).catch(()=>console.error('Class code input failed.'));
+      void runtime.onUpsert(type,messages).catch(() => {});
+    });
     sock.ev.on('messages.update', (updates) => runtime.onMessageUpdates(updates).catch(() => {}));
   };
   const handleConnectionUpdate = async ({ connection, qr: qrData, lastDisconnect }) => {
       if (qrData) qrTerminal.generate(qrData, { small: true });
       if (connection === 'close') {
+        classReady = false; classConnection++;
+        classMonitor?.setWindow(null);
         lifecycle.stopPolling();
         const code = lastDisconnect?.error?.output?.statusCode;
         const openDuration = socketOpenedAt === null ? null : Date.now() - socketOpenedAt;
@@ -146,6 +174,14 @@ async function run() {
           if (error?.status === 409) console.error('This Oron account is linked to another bridge session; disconnect that session in Oron before retrying.');
           else console.error('Could not connect bridge to Oron service; queued messages will retry.');
         }
+        if (classMonitor) {
+          try {
+            const {resolveClassGroups} = await import('./class-monitor.mjs');
+            classMonitor.setGroups(resolveClassGroups(await sock.groupFetchAllParticipating()));
+            classReady = true;
+            await refreshClassWindow();
+          } catch { classMonitor.setWindow(null); console.error('Selected class groups could not be resolved uniquely; monitoring is paused.'); }
+        }
         lifecycle.startPolling();
       }
   };
@@ -157,7 +193,7 @@ async function run() {
     onPollUnauthorized: status => console.error(`Oron bridge authorization failed (HTTP ${status}); reconnect the bridge in Oron settings.`),
     onUnavailable: () => console.error('Could not validate the current WhatsApp web revision; retrying shortly.'),
   });
-  const stop = async () => { closing = true; lifecycle.stop(); await runtime.serial; try { sock?.end(undefined); } catch {} await spool.releaseLock(); };
+  const stop = async () => { closing = true; classMonitor?.stop(); clearInterval(classRefreshTimer); lifecycle.stop(); await runtime.serial; try { sock?.end(undefined); } catch {} await classBrowser?.close(); await spool.releaseLock(); };
   process.once('SIGINT', () => stop().finally(() => process.exit(0)));
   process.once('SIGTERM', () => stop().finally(() => process.exit(0)));
   await lifecycle.start();

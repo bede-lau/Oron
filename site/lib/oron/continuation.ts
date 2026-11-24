@@ -103,7 +103,7 @@ export async function buildContinuation(owner:string,conversationId:string,optio
  const sources=new Map((await Promise.all(sourceIds.map(id=>get(owner,'source',id)))).filter((s):s is RecordItem=>!!s).map(s=>[s.id,s]));
  const sourceOk=(turn:Message)=>provenanceIds(turn).every(id=>{const source=sources.get(id);return !!source&&isSourceEligible(source as never,now);})
   &&(turn.sourceRevisions||[]).every(ref=>{const source=sources.get(ref.id);return !!source&&(!ref.expiresAt||ref.expiresAt>now)&&(ref.revision===undefined||ref.revision===(source.revision??source.syncedAt??source.updatedAt));});
- const admitted=older.filter(turn=>(turn.role==='user'||turn.role==='assistant')&&!turn.attachments?.length&&turn.unscopedContext!==true&&sourceOk(turn));
+ const admitted=older.filter(turn=>(turn.role==='user'||turn.role==='assistant')&&!turn.privateCalculation&&!turn.attachments?.length&&turn.unscopedContext!==true&&sourceOk(turn));
  const turns=admitted.map(turn=>({role:turn.role,text:turnText(turn),message:turn}));
  let summary='',method:ContinuationSummary['method']='extractive',model:string|undefined;
  let quoted=turns;

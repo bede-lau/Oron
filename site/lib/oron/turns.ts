@@ -287,7 +287,7 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
   ]);
   if(sources.some((source,index)=>!source||!isSourceEligible(source)||(()=>{
     const saved=sourceRevisions.find(ref=>ref.id===sourceIds[index]);
-    return saved?.revision!==undefined&&String(source.revision||source.syncedAt||source.updatedAt)!==String(saved.revision);
+    return saved?.revision!==undefined&&String(source.revision??source.syncedAt??source.updatedAt)!==String(saved.revision);
   })())||memories.some(item=>!item)||wiki.some(item=>!item))return null;
   // Learned memories: the ORIGINAL revision the answer used must still be current, and
   // each must still be eligible with its exact supporting evidence (anchor/quote/hash/URL);

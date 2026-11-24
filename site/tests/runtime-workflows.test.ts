@@ -675,3 +675,46 @@ test('legacy watch receipts are honored on the first versioned observation', asy
     } finally { fake.close(); }
   }
 });
+
+test('accepted watch alerts are not resent after receipt or baseline persistence fails', async () => {
+  for (const failure of ['receipt', 'baseline'] as const) {
+    const fake = await fixture();
+    const originalRun = D1Statement.prototype.run;
+    let injected = false;
+    try {
+      const source = await put(owner, 'source', { title: 'Watch receipt source', content: 'Before', status: 'ready', accessStatus: 'available' });
+      const watch = await createFollowup(owner, { title: 'Watch receipt test', kind: 'watch', sourceId: source.id, dueAt: now - 1000 });
+      await put(owner, 'source', { ...source, content: 'After' }, source.id);
+      D1Statement.prototype.run = async function () {
+        const first = String(this.values[0]);
+        const receipt = failure === 'receipt' && first.includes('"status":"sent"') && String(this.values[2]).startsWith(`watch-delivery:${watch.id}:`);
+        const baseline = failure === 'baseline' && this.sql.includes("kind='watch'") && first.includes('"observationVersion":1') && first.includes('lastNotifiedHash');
+        if (!injected && (receipt || baseline)) { injected = true; throw new Error('fixture persistence failure after accepted send'); }
+        return originalRun.call(this);
+      };
+      const quiet = { start: '00:00', end: '00:00' };
+      assert.equal(await checkDueWatches(owner, now, 'UTC', quiet), 1, failure);
+      assert.equal(injected, true, failure);
+      assert.equal(await checkDueWatches(owner, now + 61 * 60_000, 'UTC', quiet), 0, failure);
+      assert.equal(telegramCalls.filter(call => call.method === 'sendMessage').length, 1, failure);
+      const saved=await get(owner,'watch',watch.id);
+      assert.equal(saved?.monitorState, failure === 'receipt' ? 'delivery_uncertain' : 'watching', failure);
+    } finally { D1Statement.prototype.run = originalRun; fake.close(); }
+  }
+});
+
+test('an evening watch defers once to tomorrow morning and sends after quiet hours',async()=>{
+  const fake = await fixture();
+  try {
+    const night = Date.parse('2026-11-16T22:15:00Z');
+    const morning = Date.parse('2026-11-17T07:00:00Z');
+    const source = await put(owner, 'source', { title:'Updates', content:'Before', status:'ready' });
+    const watch = await createFollowup(owner, {title:'Evening quiet watch',kind:'watch',sourceId:source.id,dueAt:night-1000});
+    await put(owner,'source',{...source,content:'After'},source.id);
+    assert.equal(await checkDueWatches(owner,night,'Europe/London'),0);
+    assert.equal((await get(owner,'watch',watch.id))?.dueAt,morning);
+    assert.equal(await checkDueWatches(owner,morning-60_000,'Europe/London'),0);
+    assert.equal(await checkDueWatches(owner,morning,'Europe/London'),1);
+    assert.equal(telegramCalls.filter(call=>call.method==='sendMessage').length,1);
+  } finally { fake.close(); }
+});

@@ -453,7 +453,8 @@ test('owner-supplied hiking text without one explicit full-year date fails close
   assert.match(String(sent.at(-1)?.payload.text), /one full date/i);
 });
 
-test('owner-supplied hike Yes asks for exact time, checks availability, and creates one verified event with provenance label', async () => {
+test('owner-supplied hike Yes asks for exact time, checks availability, and creates one verified event with provenance label', async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
   await readyForOwnerSuppliedHike();
   const advisory = sqlite.prepare("SELECT id,data FROM records WHERE owner=? AND kind='whatsapp-advisory' AND json_extract(data,'$.sourceProvider')='owner_supplied'").get(OWNER) as { id: string; data: string };
   const initial = JSON.parse(advisory.data) as Record<string, unknown>;
@@ -481,7 +482,8 @@ test('owner-supplied hike Yes asks for exact time, checks availability, and crea
   assert.equal(writes(), 1, 'duplicate time replies do not create a second event');
 });
 
-test('yes followed by an exact time creates one SQLite ownerAction and verifies its mocked Calendar receipt', async () => {
+test('yes followed by an exact time creates one SQLite ownerAction and verifies its mocked Calendar receipt', async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
   await readyForTimeReply();
   const { writes } = await installRealActionsStore();
   const update = { update_id: 71, message: { text: '10:00–12:00', from: { id: USER }, chat: { id: CHAT, type: 'private' }, reply_to_message: { message_id: 300 } } };
@@ -497,7 +499,8 @@ test('yes followed by an exact time creates one SQLite ownerAction and verifies 
   assert.equal(writes(), 1, 'duplicate time delivery must not create a second Calendar event');
 });
 
-test('WhatsApp source invalidation between action inspection and execution blocks Calendar provider call', async () => {
+test('WhatsApp source invalidation between action inspection and execution blocks Calendar provider call', async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
   await readyForTimeReply();
   const { writes } = await installRealActionsStore(async store => {
     const inspect = store.inspect as (...args: unknown[]) => Promise<unknown>;
@@ -513,7 +516,8 @@ test('WhatsApp source invalidation between action inspection and execution block
   assert.equal(record().status, 'unknown');
 });
 
-test('WhatsApp account generation change after inspection blocks Calendar execution', async () => {
+test('WhatsApp account generation change after inspection blocks Calendar execution', async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
   await readyForTimeReply();
   const { writes } = await installRealActionsStore(async store => {
     const inspect = store.inspect as (...args: unknown[]) => Promise<unknown>;

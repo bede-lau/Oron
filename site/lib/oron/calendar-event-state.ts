@@ -235,6 +235,37 @@ export function isQuestionDetour(message:string){
  return /\?\s*$/.test(value)||/^(?:what|when|where|who|why|how|which|is|are|do|does|did|can you (?:tell|check|find|show|look))\b/i.test(value)||isHighConfidenceCalendarRead(value);
 }
 
+const STANDALONE_LEAD='(?:(?:ok(?:ay)?|so|and|also|now|hey|hi|btw|please|pls|quick\\s+question|(?:can|could|would|will)\\s+you|i\\s+(?:want|need)\\s+you\\s+to)[,:\\s]+)*';
+const WH_QUESTION=new RegExp(`^${STANDALONE_LEAD}(?:what|what's|whats|who|who's|whose|why|how|which|where|when)\\b`,'i');
+const AUX_QUESTION=/^(?:is|are|was|were|do|does|did|can|could|would|will|should|has|have)\b[\s\S]*\?$/i;
+const ANSWER_COMMAND=new RegExp(`^${STANDALONE_LEAD}(?:reply|respond|answer|tell\\s+me|explain|summari[sz]e|translate|calculate|compute|solve|define|compare|convert|count|spell|describe|recommend|suggest|list|write|give\\s+me|show\\s+me|help\\s+me|search|look\\s+up|google|research)\\b`,'i');
+// The message points back at the pending event itself, not merely at a word such as "time" or "calendar".
+const EVENT_REFERENCE=/\b(?:make|call|name|title|set|put|move|keep|book|schedule|add|change)\s+(?:it|that|this)\b|\b(?:the|this|that)\s+(?:event|meeting|appointment|booking|draft|invite)\b|^(?:(?:ok(?:ay)?|so|and|or)[,\s]+)?(?:what|how)\s+about\b/i;
+const NAMING=/\b(?:title[ds]?|called|named)\b/i;
+/**
+ * A self-contained question or answer instruction that neither supplies a slot
+ * value for the pending event nor refers to that event. It is a turn of its
+ * own: the pending clarification is paused, never re-asked, and the message is
+ * never merged as event data. Slot values are judged by the same extraction
+ * the event merge uses, so "What about tomorrow at 3?" continues the event
+ * while "What time is it in Tokyo?" does not. Short non-question answers and
+ * anything that carries a field always stay continuations.
+ */
+export function isStandaloneRequest(message:string,state:Pick<PendingEventState,'startTime'|'endTime'|'durationMinutes'>,now:number){
+ const value=message.trim().replace(/[’‘]/g,"'");
+ if(!value||EVENT_REFERENCE.test(value))return false;
+ const text=extractEventText(value,state,now);
+ // A bare quotation in a question is its subject ('Who wrote "Dune"?'), a title only when the message names it.
+ const slots=Object.keys(text.update).filter(key=>key!=='title'||NAMING.test(value));
+ if(slots.length||text.ambiguous.length)return false;
+ const sentences=value.split(/(?<=[.!?])\s+|\n+/).map(sentence=>sentence.trim()).filter(Boolean);
+ // "what time?" or "which day?" echoes the pending question; a self-contained question says what it is about.
+ const wh=(sentence:string)=>WH_QUESTION.test(sentence)&&sentence.split(/\s+/).length>2;
+ // A yes/no question about "it", "that", a bare number or a quoted name ("Would 'Team Sync' work?") is about the pending event.
+ const auxiliary=(sentence:string)=>AUX_QUESTION.test(sentence)&&!text.update.title&&!/\b(?:it|that|this|there|\d{1,2})\b/i.test(sentence);
+ return sentences.some(sentence=>wh(sentence)||auxiliary(sentence)||ANSWER_COMMAND.test(sentence))||/\d\s*(?:[+*×÷=]|\s\/\s)\s*\d/.test(value.replace(/["“][^"”\n]*["”]/g,' '));
+}
+
 /**
  * Rebuild typed state for a generic needs_input action (e.g. a
  * prepare_external_action clarification saved with only its request and the

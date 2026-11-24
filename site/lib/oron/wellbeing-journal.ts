@@ -1,0 +1,131 @@
+import { HttpError } from './auth';
+import { addLocalDays, localDateTime, validTimeZone } from './schedule-time';
+import { db, get, keyGet, keySet, seal, settings, unseal } from './store';
+
+const KIND = 'wellbeing-journal';
+const LIMIT = 200;
+const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const consentKey = (owner: string) => `wellbeing-journal-consent:${owner}`;
+const encryptionScope = (owner: string) => `${owner}:wellbeing-journal`;
+const consentSql = "EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.enabled')=1)";
+
+type Preferences = { enabled: boolean; overview: boolean };
+type JournalInput = { date: string; mood: number | null; note: string };
+export type JournalEntry = JournalInput & { id: string; revision: string };
+type Target = { id: string; revision: string };
+
+async function preferences(owner: string): Promise<Preferences> {
+  const raw = await keyGet(consentKey(owner));
+  if (!raw) return {enabled:false,overview:false};
+  const value = JSON.parse(raw) as Preferences;
+  return { enabled:value.enabled === true, overview:value.enabled === true && value.overview === true };
+}
+
+export async function saveJournalPreferences(owner: string, value: Partial<Preferences>) {
+  if (typeof value?.enabled !== 'boolean' || typeof value?.overview !== 'boolean') throw new HttpError(400,'Choose your journal and overview preferences.');
+  const next = { enabled:value.enabled, overview:value.enabled && value.overview };
+  await keySet(consentKey(owner), JSON.stringify(next));
+  return next;
+}
+
+async function journalDate(owner: string, now: number) {
+  const prefs = await settings(owner);
+  const zone = validTimeZone(prefs.timeZone) ? prefs.timeZone : 'Europe/London';
+  return localDateTime(now, zone).date;
+}
+
+function validateEntry(value: Partial<JournalInput>, today: string): JournalInput {
+  const date = value?.date;
+  const millis = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(date+'T00:00:00Z') : NaN;
+  if (!date || !Number.isFinite(millis) || new Date(millis).toISOString().slice(0,10) !== date || date > today) {
+    throw new HttpError(400,'Choose a valid date up to today.');
+  }
+  const mood = value.mood;
+  if (mood !== null && (typeof mood !== 'number' || !Number.isInteger(mood) || mood < 1 || mood > 5)) throw new HttpError(400,'Choose a rating from 1 to 5 or leave it blank.');
+  const note = typeof value.note === 'string' ? value.note.trim() : '';
+  if (typeof value.note !== 'string' || note.length > 2000 || (!note && mood === null)) throw new HttpError(400,'Add a note up to 2,000 characters or a rating.');
+  return {date,mood,note};
+}
+
+function targetIsValid(target: Target) {
+  return typeof target.id === 'string' && ID.test(target.id) && typeof target.revision === 'string' && ID.test(target.revision);
+}
+
+export async function writeJournalEntry(owner: string, value: Partial<JournalInput>, target: Target | null, now = Date.now()): Promise<JournalEntry> {
+  if (!(await preferences(owner)).enabled) throw new HttpError(409,'Enable your private journal before adding or editing an entry.');
+  if (target && !targetIsValid(target)) throw new HttpError(400,'Choose a valid journal entry and revision.');
+  const entry = validateEntry(value, await journalDate(owner,now));
+  const revision = crypto.randomUUID();
+  const id = target?.id ?? crypto.randomUUID();
+  const data = JSON.stringify({revision,payload:await seal(JSON.stringify(entry),encryptionScope(owner))});
+  if (target) {
+    const result = await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND ${consentSql}`)
+      .bind(data,now,owner,KIND,id,target.revision,consentKey(owner)).run();
+    if (!result.meta.changes) throw new HttpError(409,'This entry or your consent changed. Refresh and try again.');
+  } else {
+    const result = await db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
+      SELECT ?,?,?,?,?,? WHERE ${consentSql} AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?`)
+      .bind(id,owner,KIND,data,now,now,consentKey(owner),owner,KIND,LIMIT).run();
+    if (!result.meta.changes) throw new HttpError(409,'Your consent changed or the journal has reached 200 entries. Refresh to review.');
+  }
+  return { id, revision, ...entry };
+}
+
+export async function removeJournalEntry(owner: string, target: Target) {
+  if (!targetIsValid(target)) throw new HttpError(400,'Choose a valid journal entry and revision.');
+  const result=await db().prepare("DELETE FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=?")
+    .bind(owner,KIND,target.id,target.revision).run();
+  if (!result.meta.changes && await get(owner,KIND,target.id)) throw new HttpError(409,'This entry changed. Refresh before removing it.');
+}
+
+function median(values: number[]) {
+  const ordered = [...values].sort((a, b) => a - b);
+  const middle = (ordered.length - 1) / 2;
+  return (ordered[Math.floor(middle)] + ordered[Math.ceil(middle)]) / 2;
+}
+
+function describeRatedPeriod(entries: JournalEntry[], start: string, end: string) {
+  const days = new Map<string, { entryId: string; ratings: number[] }>();
+  for (const entry of entries) {
+    if (entry.mood === null || entry.date < start || entry.date > end) continue;
+    const day = days.get(entry.date);
+    if (day) day.ratings.push(entry.mood);
+    else days.set(entry.date, { entryId: entry.id, ratings: [entry.mood] });
+  }
+  if (days.size < 3) return null;
+  const evidence = [...days].map(([date, content]) => ({ date, entryId: content.entryId })).sort((a, b) => a.date.localeCompare(b.date));
+  return { start, end, median: median([...days.values()].map(day => median(day.ratings))), evidence };
+}
+
+function describeWeek(entries: JournalEntry[], today: string) {
+  const earliest = addLocalDays(today,-6);
+  const recent = entries.filter(entry=>entry.date>=earliest && entry.date<=today);
+  const rated = recent.filter(entry=>entry.mood!==null);
+  const dates = [...new Set(recent.map(entry=>entry.date))].sort();
+  const ratedDays = new Set(rated.map(entry=>entry.date)).size;
+  const range = ratedDays >= 3 ? {low:Math.min(...rated.map(entry=>entry.mood!)),high:Math.max(...rated.map(entry=>entry.mood!))} : null;
+  const current = describeRatedPeriod(recent, earliest, today);
+  const prior = current ? describeRatedPeriod(entries, addLocalDays(today, -13), addLocalDays(today, -7)) : null;
+  const comparison = current && prior ? [current, prior] as const : null;
+  return {entryCount:recent.length,ratingCount:rated.length,dates,range,comparison};
+}
+
+export async function readJournal(owner: string, now = Date.now()) {
+  const [selected,today,list] = await Promise.all([
+    preferences(owner),
+    journalDate(owner,now),
+    db().prepare('SELECT id,data FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC,id LIMIT ?').bind(owner,KIND,LIMIT).all<{id:string;data:string}>(),
+  ]);
+  const entries: JournalEntry[] = [];
+  // Avoid fan-out bursts of decryptions on Worker threads.
+  for (const row of list.results ?? []) {
+    const stored = JSON.parse(row.data) as {revision:string;payload:string};
+    const input = JSON.parse(await unseal(stored.payload,encryptionScope(owner))) as JournalInput;
+    entries.push({id:row.id,revision:stored.revision,...input});
+  }
+  entries.sort((a,b)=>b.date.localeCompare(a.date));
+  // A consent change in flight cannot turn a finished read into a new report.
+  const current = await preferences(owner);
+  return {preferences:current,today,entries,overview:selected.overview && current.overview ? describeWeek(entries,today) : null};
+}
+export type JournalView = Awaited<ReturnType<typeof readJournal>>;

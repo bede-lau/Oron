@@ -145,11 +145,11 @@ test('successful Telegram delivery remains deduplicated when post-send watch per
 });
 
 test('scheduled checks send a new status once and preserve unknown timestamp semantics', { concurrency: false }, async t => {
+  const daytimeAt = Date.parse('2026-11-16T12:00:00Z');
+  t.mock.method(Date, 'now', () => daytimeAt);
   const { fake, now, seed } = await fixture(t);
   await seed([], now - 1);
   statuses = [status('102', 'scheduled update')];
-  const daytime = new Date(); daytime.setHours(12, 0, 0, 0);
-  const daytimeAt = daytime.getTime();
   const first = await checkDuePublicWatches(owner, daytimeAt);
   assert.deepEqual(first, { checked: 1, notified: 1 }, `scheduled check result: ${JSON.stringify(first)}; requests=${JSON.stringify(requests)}`);
   assert.match(telegramMessages[0]!, /New or edited Mastodon statuses/u);
