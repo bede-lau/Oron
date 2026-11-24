@@ -20,3 +20,4 @@ Checkpoints were written with the edit they describe, in the same command, not a
 - Edit (review round 2): provider execution writes and verifies the exact stored location (no write-boundary rewrite); no-location is only a new-draft responsibility (`draftLocation`); regressions for legacy literal create/update after approval.
 - Edit (review round 2): provider page name counts each word once (venue given with its branch); quoted venues keep apostrophes; "leave the location unset" is a removal.
 - Edit (review round 3): provider page name compares repeated words exactly; "rather than / do not leave the location unset" is not a removal.
+- Edit (review round 4): provider page heading may append the branch even when the venue name contains the area.

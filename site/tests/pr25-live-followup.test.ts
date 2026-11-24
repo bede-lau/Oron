@@ -215,6 +215,9 @@ test("provider reading answers only the exact branch, day and party", () => {
   // The venue may already be given with its branch.
   assert.equal(availabilityFromEvidence(reading(), { ...want, venue: "Blue Heron Harbour Row" }, NOW).state, "available");
   assert.deepEqual(availabilityFromEvidence(reading({ venue: "Blue Blue Heron Harbour Row", branch: "Blue Blue Heron Harbour Row" }), want, NOW), { state: "needs_reading" });
+  // A venue whose own name contains the area still matches a heading that appends the branch.
+  assert.equal(availabilityFromEvidence(reading({ venue: "Harbour Row Kitchen Harbour Row", branch: "Harbour Row Kitchen Harbour Row" }), { ...want, venue: "Harbour Row Kitchen" }, NOW).state, "available");
+  assert.equal(availabilityFromEvidence(reading({ venue: "Harbour Row Kitchen", branch: "Harbour Row Kitchen" }), { ...want, venue: "Harbour Row Kitchen" }, NOW).state, "available");
   // A similarly named restaurant in the same area is another venue.
   for (const name of ["Blue Heron Café Harbour Row", "Little Blue Heron Harbour Row", "Blue Heron"]) assert.deepEqual(availabilityFromEvidence(reading({ venue: name, branch: name }), want, NOW), { state: "needs_reading" }, name);
   assert.deepEqual(availabilityFromEvidence({ ...reading(), readAt: NOW - 11 * 60_000 }, want, NOW), { state: "needs_reading" });
