@@ -20,6 +20,7 @@
 import type {InterpretationRole} from './interpretation-model';
 import {SENSITIVE_CONTROL} from '../../browser-companion/protocol.mjs';
 import type {Data} from './store';
+import {CREDENTIAL_PLACEHOLDER,redactWithContext} from './credential-guard';
 
 export type FormControl={id:string;name?:string;label:string;type:string;autocomplete?:string;required?:boolean;options?:{value:string;label:string}[]};
 export type FormEvidence={id:string;kind:'memory'|'source'|'document'|'source-document'|'wiki-page';revision:number;text:string;title?:string;sourceId?:string;sourceRevision?:number};
@@ -94,6 +95,30 @@ export type FormDraftInput={url:string;controls:FormControl[];evidence:FormEvide
  /** Test seam: defaults to the Terra interpretation call. */
  call?:(role:InterpretationRole,requestBody:Data)=>Promise<Data>};
 
+const EVIDENCE_ALIASES:[RegExp,string[]][]=[[/compan|organi[sz]ation|employer|work/i,['company','work','works','employer','organisation','organization','ltd','inc']],[/name/i,['name','called']],[/e-?mail/i,['email','mail']],[/phone|mobile|tel/i,['phone','mobile','tel','telephone','number']],[/url|website|link|linkedin|github|portfolio/i,['http','https','www','linkedin','github','website','site']],[/title|role|position|job/i,['title','role','position','job']],[/city|country|address|location|based/i,['city','country','address','live','lives','based','location']],[/diet|allerg|food|meal/i,['diet','dietary','allergy','allergies','vegetarian','vegan','food']]];
+const STOP=new Set(['the','and','for','your','you','what','which','this','that','are','with','have','please','enter','select','type','about','will','from']);
+/**
+ * What the private role may see. Credentials are withheld with the shared credential guard before anything is sent,
+ * so a key or password in a connected GitHub or Drive document never reaches a model. Saved memories are kept
+ * whole; connected documents are cut down to the passages that share a word with a form question, and a document
+ * with no such passage is left out. The result is bounded in items and in total size.
+ */
+export function formEvidenceForModel(evidence:FormEvidence[],labels:string[]):FormEvidence[]{
+ const words=new Set<string>();
+ for(const label of labels){for(const word of label.toLowerCase().split(/[^a-z0-9]+/))if(word.length>=3&&!STOP.has(word))words.add(word);for(const [pattern,more] of EVIDENCE_ALIASES)if(pattern.test(label))for(const word of more)words.add(word);}
+ const relevant=(passage:string)=>passage.toLowerCase().split(/[^a-z0-9]+/).some(word=>words.has(word));
+ const out:FormEvidence[]=[];let total=0;
+ for(const item of evidence.slice(0,200)){
+  if(out.length>=24||total>=24_000)break;
+  const guarded=String(redactWithContext(item.title??'',item.text??''));
+  const passages=guarded.split(/(?<=[.!?;])\s+|\n+/).map(part=>part.trim()).filter(part=>part&&!part.includes(CREDENTIAL_PLACEHOLDER));
+  const kept=item.kind==='memory'?passages:passages.filter(relevant);
+  const text=clip(kept.join('\n'),item.kind==='memory'?2000:800);
+  if(!text)continue;
+  out.push({...item,text,...(item.title?{title:clip(String(redactWithContext('',item.title)),160)}:{})});total+=text.length;
+ }
+ return out;
+}
 /**
  * Starts both roles at the same time, allows one bounded structured exchange
  * (public questions -> private answers), and assembles the draft in code.
@@ -115,7 +140,7 @@ export async function draftFormWithTwoRoles(input:FormDraftInput):Promise<FormDr
   return outputJson(await call('form_public_drafter',body(PUBLIC_INSTRUCTIONS,publicView,'form_public_draft',publicSchema)));
  };
  const privateFields=(ids:Set<string>|null)=>draftable.filter(field=>!ids||ids.has(field.id)).map(field=>({fieldId:field.id,label:field.label,type:field.type,options:field.options.map(option=>option.value)}));
- const evidence=input.evidence.slice(0,40).map(item=>({evidenceId:item.id,text:clip(item.text,2000)}));
+ const safeEvidence=formEvidenceForModel(input.evidence,draftable.map(field=>field.label)),evidence=safeEvidence.map(item=>({evidenceId:item.id,text:item.text}));
  const firstPrivate=draftable.filter(field=>PRIVATE_FIELD.test(field.label));
  const [privateFirst,publicFirst]=await Promise.all([
   firstPrivate.length&&evidence.length?call('form_private_evidence',body(PRIVATE_INSTRUCTIONS,{fields:privateFields(new Set(firstPrivate.map(field=>field.id))),evidence},'form_private_answers',privateSchema)).then(outputJson):Promise.resolve({} as Data),
@@ -136,7 +161,7 @@ export async function draftFormWithTwoRoles(input:FormDraftInput):Promise<FormDr
  const fields:DraftField[]=plan.map(field=>{
   const base={id:field.id,label:field.label,required:field.required,class:field.class,...(field.options.length?{options:field.options}:{})};
   if(field.class==='sensitive'||field.class==='consent')return {...base,value:'',status:'owner_only',provenance:'none',private:field.class==='sensitive'};
-  const answer=answers.get(field.id),source=input.evidence.find(item=>item.id===answer?.evidenceId);
+  const answer=answers.get(field.id),source=safeEvidence.find(item=>item.id===answer?.evidenceId);
   let value=clip(answer?.value,2000);const quote=clip(answer?.quote,400);
   if(field.class==='choice'&&value)value=optionValue(field,value);
   // A private value counts only when its quote is really in the named evidence and contains the value.

@@ -98,7 +98,7 @@ test('no slots, changed slot, uncertain availability and handoffs never produce 
  assert.deepEqual([changed.status,changed.alternatives,changed.proposal],['needs_owner_choice',['19:00','20:15'],null]);assert.match(diningReply(changed),/doesn’t have 19:30\. It shows 19:00, 20:15\. Which one\?/);
  // The site answers "available" with a different time: treated as a changed slot, never silently accepted.
  const shifted=await check(venue({availability:{state:'available',slot:'19:45',terms}}));assert.deepEqual([shifted.status,shifted.alternatives],['needs_owner_choice',['19:45']]);
- const unsure=await check(venue({availability:{state:'uncertain'}}));assert.equal(unsure.status,'unknown');
+ const unsure=await check(venue({availability:{state:'uncertain'}}));assert.equal(unsure.status,'failed');assert.equal(unsure.handoffReason,'availability_unclear');
  for(const reason of ['login','captcha','payment','terms','unsupported'] as const){const b=await check(venue({availability:{state:'handoff',reason}}));assert.equal(b.status,'handoff');assert.match(diningReply(b),/Nothing is booked, you’ll need to finish it yourself\nhttps:\/\/blueheron\.example\/book$/);}
  const deposit=await check(venue({availability:{state:'available',slot:'19:30',terms:{deposit:'required',cancellation:'x'}}}));assert.deepEqual([deposit.status,deposit.handoffReason],['handoff','payment']);
  const unknownDeposit=await check(venue({availability:{state:'available',slot:'19:30',terms:{deposit:'unknown',cancellation:''}}}));assert.equal(unknownDeposit.status,'handoff');
@@ -135,7 +135,7 @@ test('an unverified confirmation is unknown, is never retried, and is resolved b
  for(const options of cases){
   const v=venue(options),done=await approveDining(await check(v),yes).run!(v.browser,()=>3000);
   assert.equal(done.status,'unknown',JSON.stringify(options));assert.equal(done.receipt,null);assert.equal(v.count('book'),1);
-  assert.match(diningReply(done),/I couldn’t confirm whether Blue Heron took the booking\. I haven’t retried/);assert.equal(/\bBooked\b/.test(diningReply(done)),false);
+  assert.match(diningReply(done),/I sent the booking to Blue Heron but couldn’t confirm it, so it may or may not be booked\. I haven’t retried/);assert.equal(/\bBooked\b/.test(diningReply(done)),false);
   assert.throws(()=>approveDining(done,yes),code('not_approvable'));
  }
  // The site timed out but did take the booking: read-back alone confirms it, with no second booking call.

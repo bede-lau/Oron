@@ -124,10 +124,14 @@ export function bookingRoute(venue:{officialSite:string|null;bookingLinks:string
 /* ---------- Availability, proposal, approval, booking ---------- */
 
 export type DiningTerms={deposit:'none'|'required'|'unknown';cancellation:string};
-export type Availability={state:'available';slot:string;terms:DiningTerms}|{state:'changed_slot';slots:string[];terms:DiningTerms}|{state:'no_slots'}|{state:'handoff';reason:'login'|'captcha'|'payment'|'terms'|'unsupported'}|{state:'uncertain'};
+/** What the venue page in the owner's paired browser was showing when it was read. Kept as exact evidence. */
+export type PageShown={url:string;branch:string;date:string;partySize:number|null;slots:string[];readAt:number};
+export type Availability={state:'available';slot:string;terms:DiningTerms;evidence?:PageShown}|{state:'changed_slot';slots:string[];terms:DiningTerms}|{state:'no_slots'}|{state:'handoff';reason:'login'|'captcha'|'payment'|'terms'|'unsupported'}|{state:'uncertain'}|{state:'needs_reading';shown?:PageShown};
 export type BookingResult={state:'confirmed';reference:string;slot:string;partySize:number}|{state:'handoff';reason:'login'|'captcha'|'payment'|'terms'|'unsupported'}|{state:'uncertain'}|{state:'rejected'};
 /** The authorized venue-site browser. Implemented by the Browser Companion; tests use a fixture. */
 export type DiningBrowser={
+ /** True when this browser can only read table times. Nothing can be booked through it. */
+ readOnly?:boolean;
  availability:(input:{url:string;date:string;time:string;partySize:number;timeZone:string})=>Promise<Availability>;
  book:(input:{url:string;date:string;slot:string;partySize:number;timeZone:string;guestName:string;idempotencyKey:string})=>Promise<BookingResult>;
  /** Read the venue's confirmation page back. Used to check a receipt and to resolve an uncertain result without booking again. */
@@ -136,7 +140,7 @@ export type DiningBrowser={
 export type DiningStatus='needs_details'|'needs_owner_choice'|'awaiting_approval'|'no_availability'|'handoff'|'booking'|'confirmed'|'unknown'|'declined'|'failed';
 export type DiningBooking={id:string;conversationId:string;revision:number;status:DiningStatus;request:DiningRequest;venueName:string;route:BookingRoute;
  proposal:{slot:string;partySize:number;date:string;timeZone:string;terms:DiningTerms;guestName:string;checkedAt:number}|null;
- alternatives:string[];handoffReason:string|null;receipt:{reference:string;slot:string;partySize:number;verifiedAt:number}|null;expiresAt:number};
+ alternatives:string[];handoffReason:string|null;evidence?:PageShown|null;receipt:{reference:string;slot:string;partySize:number;verifiedAt:number}|null;expiresAt:number};
 export class DiningError extends Error{readonly status:number;readonly code:string;constructor(status:number,code:string,message:string){super(message);this.status=status;this.code=code;this.name='DiningError';}}
 export const DINING_APPROVAL_TTL_MS=10*60_000;
 const HANDOFF_TEXT:Record<string,string>={login:'the site wants you signed in',captcha:'the site has a captcha',payment:'it needs a deposit or card',terms:'it needs you to accept the venue’s terms',unsupported:'I can’t drive this booking page',no_official_site:'I couldn’t find the venue’s own booking page',third_party_platform:'it books through a platform I’m not allowed to drive',partner_only_api:'that booking service is partner-only',unsafe_link:'the booking link didn’t look safe'};
@@ -150,10 +154,13 @@ export async function checkDining(input:{id:string;conversationId:string;request
  const found=await input.browser.availability({url:input.route.url,date,time,partySize,timeZone});
  if(found.state==='no_slots')return {...base,status:'no_availability'};
  if(found.state==='handoff')return {...base,status:'handoff',handoffReason:found.reason};
- if(found.state==='uncertain')return {...base,status:'unknown'};
+ if(found.state==='needs_reading')return {...base,status:'handoff',handoffReason:'needs_reading',evidence:found.shown??null};
+ if(found.state==='uncertain')return {...base,status:'failed',handoffReason:'availability_unclear'};
  if(found.state==='changed_slot'){const slots=found.slots.filter(validTime).slice(0,6);return slots.length?{...base,status:'needs_owner_choice',alternatives:slots}:{...base,status:'no_availability'};}
  // The site must offer exactly the requested time. Anything else is a changed slot, never silently accepted.
- if(!validTime(found.slot)||found.slot!==time)return validTime(found.slot)?{...base,status:'needs_owner_choice',alternatives:[found.slot]}:{...base,status:'unknown'};
+ if(!validTime(found.slot)||found.slot!==time)return validTime(found.slot)?{...base,status:'needs_owner_choice',alternatives:[found.slot]}:{...base,status:'failed',handoffReason:'availability_unclear'};
+ // A read-only browser proves what the page showed, nothing more: it is never approvable.
+ if(input.browser.readOnly)return {...base,status:'handoff',handoffReason:'read_only',evidence:found.evidence??null,proposal:{slot:found.slot,partySize,date,timeZone,terms:found.terms,guestName:'',checkedAt:input.now}};
  if(found.terms.deposit!=='none')return {...base,status:'handoff',handoffReason:'payment',proposal:{slot:found.slot,partySize,date,timeZone,terms:found.terms,guestName:clip(input.guestName,120),checkedAt:input.now}};
  return {...base,status:'awaiting_approval',proposal:{slot:found.slot,partySize,date,timeZone,terms:{deposit:'none',cancellation:clip(found.terms.cancellation,300)},guestName:clip(input.guestName,120),checkedAt:input.now}};
 }
@@ -206,6 +213,7 @@ export async function reconcileDining(booking:DiningBooking,browser:Pick<DiningB
 }
 
 const day=(date:string)=>{try{return new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(`${date}T12:00:00Z`));}catch{return date;}};
+const clock=(at:number,timeZone:string)=>{try{return new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone}).format(new Date(at));}catch{return new Date(at).toISOString().slice(11,16);}};
 /** Chat reply. "Booked" appears only with a verified receipt; availability is never worded as a booking. */
 export function diningReply(booking:DiningBooking):string{
  const where=booking.venueName||booking.request.venue||'the restaurant',link=booking.route.url?`\n${booking.route.url}`:'';
@@ -214,12 +222,18 @@ export function diningReply(booking:DiningBooking):string{
   case 'no_availability':return `${where} shows nothing for ${booking.request.partySize} on ${day(booking.request.date)} around ${booking.request.time}. Want another time or day?`;
   case 'needs_owner_choice':return `${where} doesn’t have ${booking.request.time}. It shows ${booking.alternatives.join(', ')}. Which one?`;
   case 'awaiting_approval':{const p=booking.proposal!;return `${where} has a table, not booked yet\n\n• ${day(p.date)}, ${p.slot} (${p.timeZone})\n• ${p.partySize} ${p.partySize===1?'person':'people'}${p.guestName?`\n• Under: ${p.guestName}`:''}\n• Deposit: none\n• Cancellation: ${p.terms.cancellation||'not stated on the site'}\n\nReply yes to book it, or no to drop it`;}
-  case 'handoff':return `I can’t book ${where} for you: ${HANDOFF_TEXT[booking.handoffReason??'unsupported']??HANDOFF_TEXT.unsupported}. Nothing is booked, you’ll need to finish it yourself${link}`;
+  case 'handoff':{
+   const people=`${booking.request.partySize} ${booking.request.partySize===1?'person':'people'}`,shown=booking.evidence;
+   if(booking.handoffReason==='read_only'&&booking.proposal&&shown)return `${where}${shown.branch?` (${shown.branch})`:''} shows ${booking.proposal.slot} for ${people} on ${day(booking.proposal.date)}, read from your browser at ${clock(shown.readAt,booking.proposal.timeZone)}. It isn’t booked: I can’t book this site for you yet, so finish it on the venue’s page${link}`;
+   if(booking.handoffReason==='needs_reading')return shown
+    ?`The page in your browser is showing ${shown.date?day(shown.date):'no date'} for ${shown.partySize??'an unknown number of'} people${shown.branch?` at ${shown.branch}`:''}, not ${day(booking.request.date)} for ${people}${booking.request.area?` at ${booking.request.area}`:''}. Change it there, press “Read table times” in the Oron companion, then reply check${link}`
+    :`I can read ${where}’s table times from your paired browser, but I can’t book it for you. Open the booking page there, pick ${day(booking.request.date)} and ${people}, press “Read table times” in the Oron companion, then reply check${link}`;
+   return `I can’t book ${where} for you: ${HANDOFF_TEXT[booking.handoffReason??'unsupported']??HANDOFF_TEXT.unsupported}. Nothing is booked, you’ll need to finish it yourself${link}`;}
   case 'booking':return `Sending the booking to ${where} now`;
   case 'confirmed':return `Booked: ${where}, ${day(booking.proposal!.date)} at ${booking.receipt!.slot} for ${booking.receipt!.partySize}`;
-  case 'unknown':return `I couldn’t confirm whether ${where} took the booking. I haven’t retried, so check with the venue before booking again${link}`;
+  case 'unknown':return `I sent the booking to ${where} but couldn’t confirm it, so it may or may not be booked. I haven’t retried. Check with the venue before booking again, or reply check and I’ll look again${link}`;
   case 'declined':return 'Dropped, nothing was booked';
-  default:return `${where} didn’t accept the booking. Nothing is booked`;
+  default:return booking.handoffReason==='availability_unclear'?`I couldn’t read ${where}’s table times clearly. I haven’t tried to book anything${link}`:`${where} didn’t accept the booking. Nothing is booked`;
  }
 }
 
@@ -236,4 +250,55 @@ export function officialSiteFrom(venueName:string,urls:string[]):{officialSite:s
  if(!own.length)return {officialSite:null,bookingLinks:[]};
  const site=own[0],booking=own.filter(url=>url.hostname===site.hostname&&/book|reserv|table/i.test(url.pathname));
  return {officialSite:site.origin,bookingLinks:booking.map(url=>`${url.origin}${url.pathname}`)};
+}
+
+/* ---------- Read-only availability from the owner's paired browser ---------- */
+
+export type AvailabilityEvidence={id:string;deviceId:string;url:string;origin:string;venue:string;branch:string;date:string;partySize:number|null;slots:string[];blocker:'login'|'captcha'|'payment'|null;readAt:number};
+export const AVAILABILITY_EVIDENCE_TTL_MS=10*60_000;
+const slotOf=(value:unknown)=>{
+ const match=/^\s*(\d{1,2})[:.](\d{2})\s*(am|pm)?\s*$/i.exec(typeof value==='string'?value:'');if(!match)return '';
+ let hour=Number(match[1]);const minute=Number(match[2]),half=match[3]?.toLowerCase();
+ if(half){if(hour<1||hour>12)return '';hour=hour%12+(half==='pm'?12:0);}
+ return hour>23||minute>59?'':`${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
+};
+/**
+ * Bounds and normalizes what the companion read from a venue page. It keeps only the page address without query
+ * or fragment, the branch, date and party size the page had selected, and the times it listed. Nothing is inferred:
+ * a date that is not YYYY-MM-DD or a party size that is not a whole number is stored as missing.
+ */
+export function normalizeAvailabilityPage(raw:unknown):Omit<AvailabilityEvidence,'id'|'deviceId'|'readAt'>|null{
+ const input=raw&&typeof raw==='object'?raw as Record<string,unknown>:null;if(!input||typeof input.url!=='string'||input.url.length>2048)return null;
+ let url:URL;try{url=new URL(input.url);}catch{return null;}
+ if(url.protocol!=='https:')return null;
+ url.hash='';url.search='';url.username='';url.password='';
+ const text=(value:unknown,max:number)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,max):'';
+ const date=text(input.date,10),party=typeof input.partySize==='string'&&/^\d{1,2}$/.test(input.partySize.trim())?Number(input.partySize.trim()):input.partySize;
+ const slots=[...new Set((Array.isArray(input.slots)?input.slots.slice(0,60):[]).map(slotOf).filter(Boolean))].sort();
+ return {url:url.toString(),origin:url.origin,venue:text(input.venue,160),branch:text(input.branch,120),date:validDate(date)?date:'',partySize:Number.isInteger(party)&&(party as number)>=1&&(party as number)<=MAX_PARTY?party as number:null,slots,blocker:input.blocker==='login'||input.blocker==='captcha'||input.blocker==='payment'?input.blocker:null};
+}
+const foldPlace=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+/**
+ * Turns the newest reading into an availability answer for exactly the requested branch, day, time and party.
+ * A reading from another site, an old reading, or one showing a different day, party or branch never counts.
+ */
+export function availabilityFromEvidence(evidence:AvailabilityEvidence|null,want:{url:string;date:string;time:string;partySize:number;area:string},now:number):Availability{
+ let origin='';try{origin=new URL(want.url).origin;}catch{return {state:'handoff',reason:'unsupported'};}
+ if(!evidence||evidence.origin!==origin||now-evidence.readAt>=AVAILABILITY_EVIDENCE_TTL_MS||evidence.readAt>now+60_000)return {state:'needs_reading'};
+ if(evidence.blocker)return {state:'handoff',reason:evidence.blocker};
+ const shown:PageShown={url:evidence.url,branch:evidence.branch,date:evidence.date,partySize:evidence.partySize,slots:evidence.slots,readAt:evidence.readAt};
+ // The page must state its own selected day and party size. Without both there is nothing exact to match.
+ if(!evidence.date||evidence.partySize===null)return {state:'handoff',reason:'unsupported'};
+ const area=foldPlace(want.area),branch=foldPlace(evidence.branch);
+ const branchOk=!branch||!area||` ${branch} `.includes(` ${area} `)||` ${area} `.includes(` ${branch} `);
+ if(evidence.date!==want.date||evidence.partySize!==want.partySize||!branchOk)return {state:'needs_reading',shown};
+ const terms:DiningTerms={deposit:'unknown',cancellation:''};
+ if(evidence.slots.includes(want.time))return {state:'available',slot:want.time,terms,evidence:shown};
+ return evidence.slots.length?{state:'changed_slot',slots:evidence.slots,terms}:{state:'no_slots'};
+}
+/** The browser used when only reading is supported. `book` cannot send anything and `readback` reads nothing. */
+export function readOnlyDiningBrowser(latest:(origin:string)=>Promise<AvailabilityEvidence|null>,area:string,now:()=>number):DiningBrowser{
+ return {readOnly:true,
+  availability:async input=>{let origin='';try{origin=new URL(input.url).origin;}catch{return {state:'handoff',reason:'unsupported'};}return availabilityFromEvidence(await latest(origin),{...input,area},now());},
+  book:async()=>({state:'handoff',reason:'unsupported'}),readback:async()=>null};
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {formHandoff,FormReviewError,createFormReview,decideFormReview,draftFormWithTwoRoles,editFormReview,formRequirement,formReviewText,interpretFormReply,invalidateFormReview,planFormFields,submissionPolicy,type FormControl,type FormEvidence} from '../lib/oron/form-terra.ts';
+import {formHandoff,formEvidenceForModel,FormReviewError,createFormReview,decideFormReview,draftFormWithTwoRoles,editFormReview,formRequirement,formReviewText,interpretFormReply,invalidateFormReview,planFormFields,submissionPolicy,type FormControl,type FormEvidence} from '../lib/oron/form-terra.ts';
 import type {Data} from '../lib/oron/store.ts';
 
 const controls:FormControl[]=[
@@ -225,4 +225,32 @@ test('handoff: an approved external form gives copy-ready reviewed values; the f
  for(const label of ['Card number','I agree to the terms and conditions'])assert.equal(handoff.manual.includes(label),true,label);
  assert.equal(formHandoff({...done,submission:'fixture_auto'}),null);
  assert.match(formReviewText(a),/fill a locked preview in your browser to check\. It can’t be sent from there, so you enter and send it yourself in a fresh tab\. Reply no/);
+});
+
+test('a credential in a connected GitHub or Drive document reaches neither model nor search; documents are cut to form-relevant passages',async()=>{
+ const KEY='sk-live-SYNTH0123456789abcdefSYNTH',PASSWORD='hunter2-synthetic-pw',PEM='-----BEGIN PRIVATE KEY-----\nMIISYNTHETICKEYMATERIAL0123456789\n-----END PRIVATE KEY-----';
+ const connected:FormEvidence[]=[
+  {id:'gh-1',kind:'source-document',revision:2,sourceId:'src-github',sourceRevision:5,title:'README.md',text:`Deploy notes.\nOPENAI_API_KEY=${KEY}\nAda works at Analytical Engines Ltd.\nThe build uses Node 24.\n${PEM}`},
+  {id:'drive-1',kind:'document',revision:4,sourceId:'src-drive',sourceRevision:1,title:'Wifi password',text:`${PASSWORD}`},
+  {id:'drive-2',kind:'document',revision:1,sourceId:'src-drive',sourceRevision:1,title:'Holiday packing list',text:'Sunscreen, hat, sandals.\nBook the ferry.'},
+  {id:'mem-1',kind:'memory',revision:3,text:`My full name is Ada ${PRIVATE_MARK}. My portal password is ${PASSWORD}.`}
+ ];
+ const queries:string[]=[];
+ const h=harness({private:input=>({answers:(input.fields as Data[]).filter(field=>field.fieldId==='f-company').map(()=>({fieldId:'f-company',value:'Analytical Engines Ltd',evidenceId:'gh-1',quote:'Ada works at Analytical Engines Ltd.'}))}),public:()=>({drafts:[],questions:[]})});
+ const draft=await draftFormWithTwoRoles({url:'https://lu.ma/event-abc',controls,evidence:connected,revision:1,call:h.call,publicSearchApproved:'https://lu.ma/event-abc',research:async query=>{queries.push(query);return {content:'',urls:[]};}});
+ const outbound=[...h.sent.map(item=>JSON.stringify(item.body)),...queries].join('\n');
+ for(const secret of [KEY,PASSWORD,'MIISYNTHETICKEYMATERIAL','BEGIN PRIVATE KEY'])assert.equal(outbound.includes(secret),false,secret);
+ assert.ok(h.sent.some(item=>item.role==='form_private_evidence'));assert.equal(queries.length,1);
+ const seen=(JSON.parse(String(h.sent.find(item=>item.role==='form_private_evidence')!.body.input)) as Data).evidence as {evidenceId:string;text:string}[];
+ assert.deepEqual(seen.map(item=>item.evidenceId),['gh-1','mem-1'],'a document with no form-relevant passage, or only a credential, is not sent');
+ assert.equal(seen[0].text,'Ada works at Analytical Engines Ltd.');
+ assert.equal(seen[1].text,`My full name is Ada ${PRIVATE_MARK}.`);
+ const company=draft.fields.find(field=>field.id==='f-company')!;
+ assert.equal(company.value,'Analytical Engines Ltd');assert.equal(company.evidence?.sourceId,'src-github');
+ // A model that somehow names a withheld passage cannot ground a value on it.
+ const leak=harness({private:()=>({answers:[{fieldId:'f-company',value:KEY,evidenceId:'gh-1',quote:`OPENAI_API_KEY=${KEY}`}]}),public:()=>({drafts:[],questions:[]})});
+ const refused=await draftFormWithTwoRoles({url:'https://lu.ma/event-abc',controls,evidence:connected,revision:1,call:leak.call});
+ assert.equal(refused.fields.find(field=>field.id==='f-company')!.value,'');
+ const many=formEvidenceForModel(Array.from({length:300},(_,index)=>({id:`d-${index}`,kind:'document' as const,revision:1,text:`Company name: Example ${index}. `.repeat(200)})),['Company']);
+ assert.ok(many.length<=24);assert.ok(many.every(item=>item.text.length<=800));
 });

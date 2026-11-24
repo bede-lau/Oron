@@ -42,7 +42,7 @@ export function browserApi(database:D1Database,siteOrigin:string,flow:FormFlowDe
   if(!fresh(newest.createdAt))throw new BrowserFormError(409,'That inspection is too old. Inspect the form again in your browser.','stale_inspection');
   return newest;
  }
- const loadEvidence=async(owner:string):Promise<FormEvidence[]>=>flow.evidence?flow.evidence(owner):(await facts(database,owner)).slice(0,40).map(fact=>({id:fact.id,kind:fact.kind==='composition-child'?'memory':fact.kind,revision:fact.revision,text:fact.content.slice(0,2000),title:fact.title,...(fact.sourceId?{sourceId:fact.sourceId,sourceRevision:fact.sourceRevision}:{})}));
+ const loadEvidence=async(owner:string):Promise<FormEvidence[]>=>flow.evidence?flow.evidence(owner):(await facts(database,owner)).slice(0,200).map(fact=>({id:fact.id,kind:fact.kind==='composition-child'?'memory':fact.kind,revision:fact.revision,text:fact.content.slice(0,20_000),title:fact.title,...(fact.sourceId?{sourceId:fact.sourceId,sourceRevision:fact.sourceRevision}:{})}));
  const research=flow.research===null?undefined:flow.research??(async(query:string)=>{const found=await (await import('./web-research')).researchWeb(query);return {content:found.content,urls:found.urls};});
  /** Draft with the two Terra roles for the exact inspected form, bound to the conversation that asked. */
  async function formDraft(owner:string,input:{inspectionId?:unknown;url?:unknown;conversationId?:unknown;/** Owner approval to search the public web for exactly this address. */publicSearch?:unknown},options:{protectedReview?:boolean}={}){

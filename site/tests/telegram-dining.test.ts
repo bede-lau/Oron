@@ -6,13 +6,13 @@ import {officialSiteFrom,type Availability,type BookingResult,type DiningBrowser
 const full:DiningRequest={intent:'reservation',venue:'Blue Heron',area:'Sheffield',partySize:4,date:'2026-12-04',time:'19:30',timeZone:'Europe/London',notes:''};
 const ASK='book a table for 4 at Blue Heron in Sheffield on 4 Dec at 7:30pm';
 const terms={deposit:'none' as const,cancellation:'Free up to 24 hours before'};
-function harness(options:{requests?:DiningRequest[];venue?:DiningVenue|null;availability?:Availability[];book?:BookingResult;driver?:boolean;slowBook?:boolean}={}){
- const sent:{chatId:string;text:string;id:number}[]=[],keys=new Map<string,string>(),queries:string[]=[],calls:string[]=[],interpreted:{text:string;previous?:DiningRequest}[]=[];
- const requests=[...(options.requests??[full])],availability=[...(options.availability??[])];let next=500;
+function harness(options:{requests?:DiningRequest[];venue?:DiningVenue|null;availability?:Availability[];book?:BookingResult;driver?:boolean;slowBook?:boolean;slowCheck?:boolean}={}){
+ const sent:{chatId:string;text:string;id:number}[]=[],keys=new Map<string,string>(),queries:string[]=[],calls:string[]=[],parties:number[]=[],interpreted:{text:string;previous?:DiningRequest}[]=[];
+ const requests=[...(options.requests??[full])],availability=[...(options.availability??[])];let next=500,booked:{slot:string;partySize:number}|null=null;
  const browser:DiningBrowser={
-  availability:async input=>{calls.push(`availability:${input.partySize}@${input.time}`);return availability.shift()??{state:'available',slot:input.time,terms};},
-  book:async input=>{calls.push(`book:${input.idempotencyKey}`);if(options.slowBook)await new Promise(resolve=>setTimeout(resolve,10));return options.book??{state:'confirmed',reference:'BH-1',slot:input.slot,partySize:input.partySize};},
-  readback:async()=>{calls.push('readback');return {reference:'BH-1',slot:'19:30',partySize:4};}
+  availability:async input=>{calls.push(`availability:${input.partySize}@${input.time}`);if(options.slowCheck)await new Promise(resolve=>setTimeout(resolve,10));return availability.shift()??{state:'available',slot:input.time,terms};},
+  book:async input=>{calls.push(`book:${input.idempotencyKey}`);parties.push(input.partySize);booked={slot:input.slot,partySize:input.partySize};if(options.slowBook)await new Promise(resolve=>setTimeout(resolve,10));return options.book??{state:'confirmed',reference:'BH-1',slot:input.slot,partySize:input.partySize};},
+  readback:async()=>{calls.push('readback');return booked?{reference:'BH-1',...booked}:null;}
  };
  const deps:TelegramDiningDeps={
   send:async(chatId,text)=>{const id=next++;sent.push({chatId,text,id});return {message_id:id};},
@@ -26,7 +26,7 @@ function harness(options:{requests?:DiningRequest[];venue?:DiningVenue|null;avai
  const last=()=>sent.at(-1)!;
  const reply=(text:string,to=last().id,chat='100',user='200')=>replyTelegramDining(deps,'owner',chat,user,to,text);
  const start=(text=ASK)=>startTelegramDining(deps,'owner','100','200',text);
- return {deps,sent,keys,queries,calls,interpreted,last,reply,start,count:(prefix:string)=>calls.filter(call=>call.startsWith(prefix)).length};
+ return {deps,sent,keys,queries,calls,parties,booked:()=>sent.filter(message=>message.text.startsWith('Booked:')),interpreted,last,reply,start,count:(prefix:string)=>calls.filter(call=>call.startsWith(prefix)).length};
 }
 
 test('calendar-only dinners and unrelated messages are left to normal handling, without a model call',async()=>{
@@ -56,16 +56,18 @@ test('no duplicate: a replayed or concurrent yes sends one booking',async()=>{
  await h.reply('yes',proposal);
  assert.equal(h.count('book'),1);
  assert.equal(h.sent.filter(message=>message.text.startsWith('Booked:')).length,1);
- assert.equal(h.sent.filter(message=>message.text==='That booking was already sent, so I won’t send it twice').length,3);
- await h.reply('make it 6 people',proposal);assert.equal(h.last().text,'That booking was already sent. I can’t change it from here');assert.equal(h.count('availability'),1);
+ assert.equal(h.sent.filter(message=>/already sent, so I won’t send it twice|won’t send it twice\. I’ll tell you|^That’s already booked: Blue Heron/.test(message.text)).length,3);
+ await h.reply('make it 6 people',proposal);assert.equal(h.last().text,'That’s already booked: Blue Heron, Fri, 4 Dec 2026 at 19:30 for 4');assert.equal(h.count('availability'),1);
 });
 
 test('uncertain result: not retried, not reported as booked, and a later yes does not resend',async()=>{
  const h=harness({book:{state:'uncertain'}});h.deps.browserFor=()=>({availability:async input=>({state:'available',slot:input.time,terms}),book:async()=>{h.calls.push('book');return {state:'uncertain'};},readback:async()=>{h.calls.push('readback');return null;}});
  await h.start();const proposal=h.last().id;await h.reply('yes',proposal);
- assert.match(h.last().text,/^I couldn’t confirm whether Blue Heron took the booking\. I haven’t retried/);
+ assert.match(h.last().text,/^I sent the booking to Blue Heron but couldn’t confirm it, so it may or may not be booked\. I haven’t retried/);
+ assert.doesNotMatch(h.last().text,/nothing (?:is|was) booked|haven’t booked/i);
  await h.reply('yes',proposal);
- assert.deepEqual(h.calls,['book','readback']);assert.equal(h.sent.some(message=>message.text.startsWith('Booked')),false);
+ assert.match(h.last().text,/^I sent the booking to Blue Heron but couldn’t confirm it/);
+ assert.deepEqual(h.calls,['book','readback','readback'],'a later reply only reads the venue page back');assert.equal(h.sent.some(message=>message.text.startsWith('Booked')),false);
 });
 
 test('changed slot and no slots ask the owner; a guest edit re-checks availability and needs a fresh yes',async()=>{
@@ -77,10 +79,10 @@ test('changed slot and no slots ask the owner; a guest edit re-checks availabili
  const first=h.last().id;
  await h.reply('actually 6 of us',first);assert.match(h.last().text,/• 6 people/);
  assert.deepEqual(h.calls,['availability:4@19:30','availability:4@20:15','availability:6@20:15']);
- await h.reply('yes');assert.match(h.last().text,/^Booked|^I couldn’t confirm/);assert.equal(h.count('book'),1);
+ await h.reply('yes');assert.equal(h.last().text,'Booked: Blue Heron, Fri, 4 Dec 2026 at 20:15 for 6');assert.equal(h.count('book'),1);
  const none=harness({availability:[{state:'no_slots'}]});await none.start();
  assert.match(none.last().text,/shows nothing for 4 on Fri, 4 Dec 2026 around 19:30\. Want another time or day\?/);
- await none.reply('no');assert.equal(none.last().text,'Dropped, nothing was booked');assert.equal(none.count('book'),0);
+ await none.reply('no');assert.equal(none.last().text,'Dropped. I hadn’t booked anything');assert.equal(none.count('book'),0);
 });
 
 test('a venue the owner did not write is searched only after they approve the exact text',async()=>{
@@ -89,8 +91,9 @@ test('a venue the owner did not write is searched only after they approve the ex
  assert.equal(h.last().text,'Search the web for “The Blue Heron Kitchen”?');assert.equal(h.queries.length,0);
  const consent=h.last().id;
  await h.reply('no',consent);assert.equal(h.last().text,'Ok, I won’t search for that. What’s the restaurant’s exact name?');assert.equal(h.queries.length,0);
- await h.reply('yes',consent);
- assert.deepEqual(h.queries,['The Blue Heron Kitchen restaurant official website reservations']);
+ await h.reply('yes',consent);assert.match(h.last().text,/older version/);assert.equal(h.queries.length,0,'a yes on the withdrawn consent searches nothing');
+ const agreed=harness({requests:[guessed]});await agreed.start('book a table for 4 at that heron place on 4 Dec at 7:30pm');await agreed.reply('yes');
+ assert.deepEqual(agreed.queries,['The Blue Heron Kitchen restaurant official website reservations']);
  const odd=harness({requests:[{...full,venue:'x@y.example',area:''}]});await odd.start();
  assert.equal(odd.last().text,'What’s the restaurant’s exact name?');assert.equal(odd.queries.length,0);
 });
@@ -103,7 +106,7 @@ test('handoffs: platform, no official site, and no driver give the link and say 
  assert.equal(missing.last().text,'I can’t book Blue Heron for you: I couldn’t find the venue’s own booking page. Nothing is booked, you’ll need to finish it yourself');
  const noDriver=harness({driver:false});await noDriver.start();
  assert.equal(noDriver.last().text,'I can’t book Blue Heron for you: I can’t drive this booking page. Nothing is booked, you’ll need to finish it yourself\nhttps://blueheron.example/book');
- for(const h of [platform,missing,noDriver]){assert.equal(h.keys.size,0);assert.equal(await h.reply('yes'),false);}
+ for(const h of [platform,missing,noDriver]){assert.equal([...h.keys.keys()].filter(key=>!key.startsWith('dining-workflow:')).length,0);assert.equal(await h.reply('yes'),false);}
 });
 
 test('steps are bound to chat and user; an unrelated reply target is ignored',async()=>{
@@ -122,4 +125,52 @@ test('the official site is chosen by positive match only',()=>{
  assert.deepEqual(officialSiteFrom('Blue Heron',['https://www.opentable.co.uk/r/blue-heron','https://evil.example/blueheron']),{officialSite:null,bookingLinks:[]});
  assert.deepEqual(officialSiteFrom('Nok',['https://nok.example']),{officialSite:null,bookingLinks:[]});
  assert.deepEqual(officialSiteFrom('Café Zoë',['https://cafezoe.example/reservations']),{officialSite:'https://cafezoe.example',bookingLinks:['https://cafezoe.example/reservations']});
+});
+
+const six={...full,partySize:6};
+test('an edit supersedes the old proposal: a yes on the old message books nothing',async()=>{
+ const h=harness({requests:[full,six]});await h.start();const old=h.last().id;
+ await h.reply('actually 6 of us',old);const current=h.last().id;assert.match(h.last().text,/• 6 people/);
+ await h.reply('yes',old);
+ assert.equal(h.last().text,'That message is for an older version of this booking, so I haven’t acted on it. Reply to the latest one');assert.equal(h.count('book'),0);
+ await h.reply('make it 8',old);assert.match(h.last().text,/older version/);assert.equal(h.interpreted.length,2,'an edit against an old message is not even read');
+ await h.reply('yes',current);assert.equal(h.last().text,'Booked: Blue Heron, Fri, 4 Dec 2026 at 19:30 for 6');assert.deepEqual(h.parties,[6]);
+ assert.equal([...h.keys.keys()].filter(key=>key.startsWith('dining-workflow:')).length,1,'one durable record per workflow');
+});
+
+test('races: old yes vs edit, and old yes vs new yes, send at most one booking for the revision that won',async()=>{
+ for(const order of ['yes-first','edit-first'] as const){
+  const h=harness({requests:[full,six],slowBook:true,slowCheck:true});await h.start();const old=h.last().id;
+  await Promise.all(order==='yes-first'?[h.reply('yes',old),h.reply('actually 6 of us',old)]:[h.reply('actually 6 of us',old),h.reply('yes',old)]);
+  assert.ok(h.count('book')<=1,order);
+  if(h.count('book')===1){
+   assert.deepEqual(h.parties,[4],order);assert.equal(h.booked().length,1,order);
+   assert.equal(h.sent.some(message=>/• 6 people/.test(message.text)),false,'the losing edit published no proposal');
+  }else{
+   assert.equal(h.booked().length,0,order);assert.match(h.last().text,/• 6 people|Reply to the latest|still working/);
+  }
+  // Whatever happened, the old message can never book the old party size now.
+  await h.reply('yes',old);assert.ok(h.parties.every(size=>size===h.parties[0]),order);assert.ok(h.count('book')<=1,order);
+ }
+ const h=harness({requests:[full,six],slowBook:true});await h.start();const old=h.last().id;
+ await h.reply('actually 6 of us',old);const current=h.last().id;
+ await Promise.all([h.reply('yes',old),h.reply('yes',current),h.reply('yes',old),h.reply('yes',current)]);
+ assert.deepEqual(h.parties,[6]);assert.equal(h.booked().length,1);
+ const edit=harness({requests:[full,six,{...full,partySize:8}],slowCheck:true});await edit.start();const first=edit.last().id;
+ await Promise.all([edit.reply('6 of us',first),edit.reply('8 of us',first)]);
+ assert.equal(edit.sent.filter(message=>/not booked yet/.test(message.text)).length,2,'one edit wins and publishes; the other publishes no proposal');
+ assert.equal(edit.sent.filter(message=>message.text==='That changed while I was working on it. Reply to the latest message').length,1);
+});
+
+test('a failure after the claim is reported as unconfirmed, never as not booked, and is resolved by read-back only',async()=>{
+ const h=harness();await h.start();const proposal=h.last().id;
+ const real=h.deps.browserFor;let fail=true;
+ h.deps.browserFor=(route,request)=>{if(fail)throw new Error('companion went away');return real(route,request);};
+ await h.reply('yes',proposal);
+ assert.match(h.last().text,/^I sent the booking to Blue Heron but couldn’t confirm it, so it may or may not be booked/);
+ assert.equal(h.sent.some(message=>/haven’t booked|nothing (?:is|was) booked/i.test(message.text)),false);
+ fail=false;
+ await h.reply('yes',proposal);await h.reply('check',proposal);
+ assert.equal(h.count('book'),0,'never re-sent');assert.equal(h.count('readback'),2);
+ assert.match(h.last().text,/couldn’t confirm it/);
 });
