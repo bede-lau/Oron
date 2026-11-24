@@ -27,6 +27,7 @@ const statusLabel: Record<Status, string> = {
 };
 const statusIcon = { ready: CircleDashed, saving: LoaderCircle, saved: Check, existing: Copy, failed: CircleAlert };
 const pending = (row: Row) => row.status === "ready" || row.status === "failed";
+const textLimit = 20000;
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOpen }: {
@@ -52,6 +53,7 @@ export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOp
   const busy = disabled || action !== null || lookupId !== "";
   const selected = rows.filter(row => row.selected && pending(row));
   const selectable = rows.filter(pending);
+  const over = text.length - textLimit;
 
   useEffect(() => { if (open) textRef.current?.focus(); }, [open]);
   useEffect(() => () => abort.current?.abort(), []);
@@ -65,7 +67,7 @@ export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOp
 
   async function preview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || operation.current || !text.trim()) return;
+    if (busy || operation.current || !text.trim() || over > 0) return;
     operation.current = true;
     setAction("preview");
     setError("");
@@ -155,10 +157,11 @@ export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOp
     <form className="vault-import-controls" onSubmit={preview}>
       <Field>
         <FieldLabel htmlFor="paper-batch-links">arXiv links from bookmarks or notes</FieldLabel>
-        <Textarea id="paper-batch-links" ref={textRef} rows={4} maxLength={20000} disabled={busy} placeholder={"https://arxiv.org/abs/…\nhttps://arxiv.org/pdf/…"} value={text} onChange={event => { setText(event.target.value); setError(""); }} />
-        <p className="field-hint">Up to 25 papers at a time. Nothing is saved until you choose.</p>
+        <Textarea id="paper-batch-links" ref={textRef} rows={4} disabled={busy} aria-invalid={over > 0 || undefined} aria-describedby="paper-batch-hint" placeholder={"https://arxiv.org/abs/…\nhttps://arxiv.org/pdf/…"} value={text} onChange={event => { setText(event.target.value); setError(""); }} />
+        <p id="paper-batch-hint" className="field-hint">Up to 25 papers and 20,000 characters at a time. Nothing is saved until you choose.</p>
       </Field>
-      <div className="button-row"><Button type="submit" variant="outline" className="secondary-button" disabled={busy || !text.trim()}>{action === "preview" ? "Reading…" : rows.length ? "Add to list" : "Preview papers"}</Button></div>
+      {over > 0 && <Alert variant="error" role="alert"><AlertDescription>This text is {count(over, "character")} over the 20,000 limit. Nothing was cut. Remove some lines to preview, then paste the rest afterwards.</AlertDescription></Alert>}
+      <div className="button-row"><Button type="submit" variant="outline" className="secondary-button" disabled={busy || !text.trim() || over > 0}>{action === "preview" ? "Reading…" : rows.length ? "Add to list" : "Preview papers"}</Button></div>
     </form>
     {error && <Alert variant="error" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
     {issues && (issues.invalid.length > 0 || issues.overLimit > 0 || issues.ignoredLines > 0) && <Alert variant="warning" role="status"><AlertDescription>
