@@ -4,7 +4,7 @@ import { executeProviderAction, reconcileProviderAction } from "../lib/oron/acti
 import { actionHash, normalizeAction } from "../lib/oron/actions-store.ts";
 import { parseBookingRequest } from "../lib/oron/calendar-booking.ts";
 import { emptyEventState, eventFieldsFromArgs, eventFieldsFromText, eventStateDraft, mergeEventState, readPendingEvent } from "../lib/oron/calendar-event-state.ts";
-import { draftLocation, isNoLocationWord, ownerLocation } from "../lib/oron/calendar-location.ts";
+import { draftLocation, isNoLocationWord, NO_LOCATION_PHRASE, ownerLocation } from "../lib/oron/calendar-location.ts";
 import { prepareCalendarUpdate } from "../lib/oron/calendar-update.ts";
 import { availabilityFromEvidence, normalizeAvailabilityPage, readOnlyDiningBrowser, checkDining, diningReply, type AvailabilityEvidence } from "../lib/oron/dining.ts";
 import { normalizeSnapshot, schemaHash } from "../browser-companion/protocol.mjs";
@@ -134,7 +134,10 @@ test("a time-only edit keeps an existing location exactly, even one that reads l
 });
 
 test("leaving or keeping the location is not a removal; quoted titles are not venues", async () => {
-  for (const text of ["move it to 4pm and leave the location unchanged", "leave the location as it is", "keep the location", "don't remove the location", "do not clear the venue", "move it to 4pm and keep the venue rather than leave the venue unset", "don't leave the location blank"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, undefined, text);
+  for (const text of ["move it to 4pm and leave the location unchanged", "leave the location as it is", "keep the location", "don't remove the location", "do not clear the venue"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, undefined, text);
+  // The reschedule rule reads the same phrase: a negated or contrasted "leave ... unset" keeps the venue.
+  for (const text of ["move it to 4pm and keep the venue rather than leave the venue unset", "don't leave the location blank", "move it to 4pm, do not leave the venue empty"]) assert.equal(NO_LOCATION_PHRASE.test(text), false, text);
+  assert.equal(NO_LOCATION_PHRASE.test("move it to 4pm and leave the venue unset"), true);
   for (const text of ["leave the location blank", "leave location empty", "leave the venue out", "move it to 4pm and leave the location unset"]) assert.equal(eventFieldsFromText(text, emptyEventState("Europe/London"), NOW).noLocation, true, text);
   // An event titled "Blank" with location blank has no location.
   assert.deepEqual(ownerLocation("blank", "add an event called “Blank” tomorrow 3pm, location: blank"), { location: null, none: true, literal: false });
