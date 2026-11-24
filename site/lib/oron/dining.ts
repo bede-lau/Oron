@@ -309,6 +309,12 @@ export function normalizeAvailabilityPage(raw:unknown):Omit<AvailabilityEvidence
 }
 export const SEVENROOMS_ORIGIN='https://www.sevenrooms.com';
 const isSevenRoomsVenuePage=(url:URL)=>url.origin===SEVENROOMS_ORIGIN&&/^\/explore\/[a-z0-9_-]+\/reservations\//i.test(url.pathname);
+/** True when the provider page's own name is exactly the venue, or the venue with the requested branch, in either order. */
+export function providerPageNames(page:{venue:string;branch:string},venue:string,area:string):boolean{
+ const words=(value:string)=>foldPlace(value).split(' ').filter(Boolean).sort().join(' '),wanted=words(`${venue} ${area}`);
+ if(!foldPlace(venue))return false;
+ return [page.venue,page.branch].some(name=>!!foldPlace(name)&&words(name)===wanted);
+}
 const foldPlace=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f'’]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 /**
  * Turns the newest reading into an availability answer for exactly the requested branch, day, time and party.
@@ -318,8 +324,9 @@ export function availabilityFromEvidence(evidence:AvailabilityEvidence|null,want
  let origin='';try{origin=new URL(want.url).origin;}catch{return {state:'handoff',reason:'unsupported'};}
  // A provider page is on another origin, so it counts only when the page itself names the venue asked for
  // (and the branch, when one was asked for). Another venue's or branch's provider page never matches.
- const venueWords=foldPlace(want.venue??'').split(' ').filter(Boolean),pageName=` ${foldPlace(`${evidence?.venue??''} ${evidence?.branch??''}`)} `;
- const providerPage=!!evidence&&evidence.provider==='sevenrooms'&&evidence.origin===SEVENROOMS_ORIGIN&&venueWords.length>0&&venueWords.every(word=>pageName.includes(` ${word} `))&&(!foldPlace(want.area)||pageName.includes(` ${foldPlace(want.area)} `));
+ // The page's name must be the venue itself (with the branch when one was asked for), not merely contain its words:
+ // "Blue Heron Café" is not "Blue Heron".
+ const providerPage=!!evidence&&evidence.provider==='sevenrooms'&&evidence.origin===SEVENROOMS_ORIGIN&&providerPageNames(evidence,want.venue??'',want.area);
  if(!evidence||(evidence.origin!==origin&&!providerPage)||now-evidence.readAt>=AVAILABILITY_EVIDENCE_TTL_MS||evidence.readAt>now+60_000)return {state:'needs_reading'};
  if(evidence.blocker)return {state:'handoff',reason:evidence.blocker};
  const shown:PageShown={url:evidence.url,branch:evidence.branch,date:evidence.date,partySize:evidence.partySize,slots:evidence.slots,readAt:evidence.readAt};
@@ -341,16 +348,18 @@ export function availabilityFromEvidence(evidence:AvailabilityEvidence|null,want
  return evidence.soldOut?{state:'no_slots'}:{state:'needs_reading',shown:{...shown,unverified:'times'}};
 }
 /** The browser used when only reading is supported. `book` cannot send anything and `readback` reads nothing. */
-export function readOnlyDiningBrowser(latest:(origin:string)=>Promise<AvailabilityEvidence|null>,area:string,now:()=>number,venue=''):DiningBrowser{
+export function readOnlyDiningBrowser(latest:(origin:string,accept?:(reading:AvailabilityEvidence)=>boolean)=>Promise<AvailabilityEvidence|null>,area:string,now:()=>number,venue=''):DiningBrowser{
  return {readOnly:true,
   availability:async input=>{let origin='';try{origin=new URL(input.url).origin;}catch{return {state:'handoff',reason:'unsupported'};}
    // The venue's own page first. When it has no usable reading (many venues only embed the provider's widget),
    // a reading of the provider's own page for this venue is used instead.
    const own=availabilityFromEvidence(await latest(origin),{...input,area,venue},now());
    if(!venue||origin===SEVENROOMS_ORIGIN||(own.state!=='needs_reading'&&!(own.state==='handoff'&&own.reason==='unsupported')))return own;
-   const provider=await latest(SEVENROOMS_ORIGIN);
+   // Only a provider reading of this venue is looked at, so reading another restaurant there does not hide it.
+   const provider=await latest(SEVENROOMS_ORIGIN,reading=>reading.provider==='sevenrooms'&&providerPageNames(reading,venue,area));
    if(!provider?.provider)return own;
    const viaProvider=availabilityFromEvidence(provider,{...input,area,venue},now());
-   return viaProvider.state==='needs_reading'&&!viaProvider.shown?own:viaProvider;},
+   // A provider reading that could not be matched or dated keeps the "read it again" prompt rather than ending the check.
+   return (viaProvider.state==='needs_reading'&&!viaProvider.shown)||(viaProvider.state==='handoff'&&viaProvider.reason==='unsupported')?own:viaProvider;},
   book:async()=>({state:'handoff',reason:'unsupported'}),readback:async()=>null};
 }

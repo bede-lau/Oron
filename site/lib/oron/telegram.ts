@@ -262,7 +262,7 @@ async function telegramDiningDeps(token:string,owner:string,first?:{text:string;
   browserFor:async(_route:import('./dining').BookingRoute,request:import('./dining').DiningRequest)=>{
    const {browserForms}=await import('./browser-forms'),forms=browserForms(db(),{siteOrigin:runtime().SITE_ORIGIN?.trim()||'https://oron.invalid'});
    if(!await forms.hasPairedDevice(owner))return null;
-   return dining.readOnlyDiningBrowser(async origin=>(await forms.availabilityReadings(owner,origin))[0]??null,request.area,Date.now,request.venue);
+   return dining.readOnlyDiningBrowser(async(origin,accept)=>(await forms.availabilityReadings(owner,origin)).find(reading=>!accept||accept(reading))??null,request.area,Date.now,request.venue);
   },guestName:async()=>''};
 }
 async function reviewPendingAction(owner:string,token:string,chatId:string,userId:string,text:string){
