@@ -27,7 +27,7 @@ const RECENCY='newer_than:120d';
 
 export type OutsideEvent={name:string;terms:string[];quoted:boolean};
 export type EmailEvidence={messageId:string;url:string;subject:string;from:string;title:string;date:string;start:number|null;end:number|null;allDay:boolean;timeZone:string;location:string|null;uid:string|null;hasIcs:boolean;attachmentsRead:number};
-export type EvidenceSearch={status:'searched'|'skipped'|'unavailable';messages:EmailEvidence[];detail:string;query?:string;conflicts:number;cancelled:number;guard?:GoogleConnectionGuard};
+export type EvidenceSearch={status:'searched'|'skipped'|'unavailable';messages:EmailEvidence[];pending:EvidenceRef[];detail:string;query?:string;conflicts:number;cancelled:number;guard?:GoogleConnectionGuard};
 export type ExistingInvite={id:string;calendarId:string;title:string;start:number;end:number;allDay:boolean;location:string;url:string;iCalUID:string|null;eventType:string;level:'identity'|'exact'|'similar'};
 export type InviteLookup={status:'match';event:ExistingInvite;events:ExistingInvite[]}|{status:'none';events:ExistingInvite[]}|{status:'ambiguous';events:ExistingInvite[]}|{status:'unavailable';reason:string;events:ExistingInvite[]};
 import type {EventIdentity,EvidenceRef} from './action-types';
@@ -41,6 +41,9 @@ const QUOTED=/[“"]([^“”"]{1,200})[”"]/;
 const FILLER=new Set(['the','a','an','for','of','to','and','my','on','at','in','event','this','that','it','i','just','think','got','me','us','can','you','add','put','calendar','pls','please','sunday','monday','tuesday','wednesday','thursday','friday','saturday','sun','mon','tue','tues','wed','thu','thur','thurs','fri','sat','tomorrow','today','tonight','next','week','accepted','invited','invite','invitation','registered','confirmed','ticket','tickets','into','am','pm']);
 const EXPANSIONS:Record<string,string[]>={hack:['hack','hackathon'],hackathon:['hackathon','hack'],conf:['conf','conference'],conference:['conference','conf'],devday:['devday','"dev day"'],meetup:['meetup','"meet up"']};
 const ACCEPT_WORDS=/\b(?:accepted|acceptance|you'?re\s+in|you\s+are\s+in|congrat(?:s|ulations)|confirmed|confirmation|registration|registered|ticket|tickets|invitation|invited|rsvp|see\s+you|your\s+spot|your\s+place|order\s+confirmed|booking\s+confirmed)\b/i;
+const CONFIRMED_REGISTRATION=/\b(?:you(?:'re|\s+are)\s+(?:confirmed|in(?=[ \t]*[.!:,—–-]|\s*$))|you(?:'ve|\s+have)\s+been\s+accepted|registration\s+(?:is|has\s+been)\s+(?:approved|confirmed)|registration\s+(?:approved|confirmed)\s+for|your\s+registration\s+confirmed|accepted\s+to)\b/i;
+const UNCONFIRMED_REGISTRATION=/\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:confirmed|approved|accepted)|hasn'?t\s+been\s+(?:confirmed|approved|accepted)|(?:you(?:'re|\s+are)|you(?:'ve|\s+have)\s+been)\s+(?:on\s+(?:the|a|our)\s+wait[- ]?list|wait[- ]?listed))\b/i;
+const PENDING_REGISTRATION=/\b(?:applied\s+to\s+attend|application\s+(?:received|submitted|pending)|receipt\s+of\s+your\s+application|pending\s+(?:approval|confirmation|acceptance)|we(?:'ll|\s+will)\s+contact\s+you.{0,100}\bconfirm|awaiting\s+confirmation|wait[- ]?list(?:ed)?)\b/i;
 const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
 const WEEKDAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
 
@@ -240,7 +243,20 @@ export function parseEventText(subject:string,content:string,anchor:{date:string
  return {title,date,start:range?.start??null,end:range?.end??null,zone:range?.zone??null,location:location?clean(stripUrls(location),300)||null:null};
 }
 
-export type EmailEvidenceRead={evidence:EmailEvidence|null;reason:'ok'|'none'|'cancelled'|'conflict'|'irrelevant'};
+function registrationText(subject:string,body:string){
+ const currentBody=body.split(/(?:^|\r?\n)[ \t]*(?:>|On [^\r\n]{1,400} wrote:|[- ]{2,}Original Message[- ]{2,})/i,1)[0];
+ return `${subject}\n${currentBody}`.replace(/’/g,"'");
+}
+
+/** An application acknowledgement can contain dates or an ICS without establishing attendance. */
+export function hasPendingRegistration(subject:string,body:string):boolean{
+ const text=registrationText(subject,body);
+ return UNCONFIRMED_REGISTRATION.test(text)||(PENDING_REGISTRATION.test(text)&&!CONFIRMED_REGISTRATION.test(text));
+}
+
+export type EmailEvidenceRead=
+ |{evidence:EmailEvidence|null;reason:'ok'|'none'|'cancelled'|'conflict'|'irrelevant'}
+ |{evidence:null;reason:'pending';event:{title:string;uid:string|null}};
 /** Requested-name relevance: every owner term (or alias) appears in the message, at least one in its title/subject. */
 export function evidenceMatchesRequest(evidence:Pick<EmailEvidence,'title'|'subject'>,body:string,event:OutsideEvent):boolean{
  const head=`${evidence.title}\n${evidence.subject}`;
@@ -267,6 +283,13 @@ export function readEmailEvidence(document:SourceDocument,anchor:{date:string|nu
  const allIcs=parts.flatMap(part=>parseIcsEvents(part,anchor.timeZone)).filter(event=>event.start!==null&&(!anchor.date||event.date===anchor.date));
  const relevant=(evidence:EmailEvidence)=>!request||evidenceMatchesRequest(evidence,content,request);
  if(allIcs.some(event=>event.cancelled))return {evidence:null,reason:'cancelled'};
+ if(hasPendingRegistration(subject,content)){
+  const matchingIcs=allIcs.filter(event=>event.title&&(!request||evidenceMatchesRequest({title:event.title,subject},content,request)));
+  const invite=matchingIcs.length===1?matchingIcs[0]:null;
+  const title=invite?.title||cleanSubjectTitle(subject.replace(/^(?:re:\s*)*(?:application\s+(?:received|submitted|pending)|wait[- ]?list(?:ed)?)\s*(?:[:–—-]|\bfor\b)\s*/i,''));
+  if(request&&!evidenceMatchesRequest({title,subject},content,request))return {evidence:null,reason:'irrelevant'};
+  return {evidence:null,reason:'pending',event:{title,uid:invite?.uid??null}};
+ }
  if(allIcs.length){
   // Several different VEVENTs on the anchored day are contradictory evidence, never a silent first pick.
   const distinct=allIcs.filter((event,index,all)=>all.findIndex(other=>(other.uid&&other.uid===event.uid)||(titleKey(other.title||'')===titleKey(event.title||'')&&other.start===event.start&&other.end===event.end))===index);
@@ -307,7 +330,7 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
  const started=now();
  const current=await settings(owner).catch(()=>null);
  const scopes=Array.isArray(current?.googleScopes)?current!.googleScopes as unknown[]:[];
- const none=(status:'skipped'|'unavailable',detail:string):EvidenceSearch=>({status,messages:[],detail,conflicts:0,cancelled:0});
+ const none=(status:'skipped'|'unavailable',detail:string):EvidenceSearch=>({status,messages:[],pending:[],detail,conflicts:0,cancelled:0});
  if(!options.token&&(!current?.googleAccessToken||!scopes.includes(GMAIL_READ_SCOPE)))return none('skipped','Gmail is not connected with read access, so no email evidence was checked.');
  assertOperation('gmail.read',{kind:'read',provider:'gmail'});
  const queries=evidenceQueries(event);
@@ -326,6 +349,8 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
  const client=(options.createClient??((accessToken:string,ms:number)=>new GoogleClient(accessToken,{maxContentChars:24_000,timeoutMs:ms})))(token,timeoutMs);
  const messages:EmailEvidence[]=[];
  const seen=new Set<string>();
+ const pendingObservations=new Map<string,{ref:EvidenceRef;threadId:string|null;at:number;event:Pick<EmailEvidence,'title'|'uid'>}>();
+ const confirmedByThread=new Map<string,Array<{at:number;event:EmailEvidence}>>();
  let usedQuery:string|undefined,conflicts=0,cancelled=0;
  const cancelledUids=new Set<string>();
  for(const query of queries){
@@ -340,9 +365,16 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
   usedQuery=query;
   for(const document of documents.slice(0,MAX_MESSAGES)){
    const read=readEmailEvidence(document,{date:anchor.date,timeZone:anchor.timeZone,now:now()},event);
+   const metadata=isRecord(document.metadata)?document.metadata as Data:{};
+   const threadId=typeof metadata.threadId==='string'&&metadata.threadId?metadata.threadId:null;
+   const at=Date.parse(document.updatedAt??'');
+   if(read.reason==='pending'){
+    const id=typeof metadata.messageId==='string'?metadata.messageId:document.id.replace(/^gmail:/,'');
+    pendingObservations.set(id,{ref:{kind:'gmail',id,url:`https://mail.google.com/mail/u/0/#all/${encodeURIComponent(id)}`,title:clean(document.title,200)||'Registration email'},threadId,at,event:read.event});
+    continue;
+   }
    if(read.reason==='cancelled'){
     cancelled++;
-    const metadata=isRecord(document.metadata)?document.metadata as Data:{};
     const parts=Array.isArray(metadata.calendarParts)?metadata.calendarParts.filter((part):part is string=>typeof part==='string'):[];
     for(const part of parts)for(const item of parseIcsEvents(part,anchor.timeZone))if(item.uid)cancelledUids.add(item.uid);
     continue;
@@ -350,6 +382,11 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
    if(read.reason==='conflict'){conflicts++;continue;}
    if(!read.evidence)continue;
    const evidence=read.evidence;
+   if(threadId&&Number.isFinite(at)&&CONFIRMED_REGISTRATION.test(registrationText(evidence.subject,document.content??''))){
+    const confirmations=confirmedByThread.get(threadId)??[];
+    confirmations.push({at,event:evidence});
+    confirmedByThread.set(threadId,confirmations);
+   }
    const key=evidence.uid?`uid:${evidence.uid}`:`${titleKey(evidence.title)}|${evidence.date}|${evidence.start??''}|${evidence.end??''}`;
    if(seen.has(key))continue;
    seen.add(key);messages.push(evidence);
@@ -358,10 +395,14 @@ export async function searchEventEvidence(owner:string,event:OutsideEvent,anchor
  }
  const live=messages.filter(item=>!item.uid||!cancelledUids.has(item.uid));
  if(live.length<messages.length)cancelled+=messages.length-live.length;
+ const pending=[...pendingObservations.values()].filter(item=>{
+  if(!item.threadId)return true;
+  return !confirmedByThread.get(item.threadId)?.some(({at,event})=>at>item.at&&(!event.uid||!item.event.uid||event.uid===item.event.uid)&&titlesAgree(event.title,item.event.title));
+ }).map(item=>item.ref);
  const afterRead=current?await settings(owner).catch(()=>null):null;
  if(current&&(!afterRead||connectionIdentity(current)!==connectionIdentity(afterRead)))return none('unavailable','The Google connection changed during the Gmail check, so the acceptance email could not be confirmed.');
  if(guard)options.onConnectionGuard?.(guard);
- return {status:'searched',messages:live,detail:live.length?`Checked the connected Gmail account for the acceptance email (${live.length} match${live.length===1?'':'es'}).`:conflicts?'The matching email carries contradictory event details, so Oron did not draft from it.':cancelled?'The only matching email is a cancellation.':'No matching acceptance email was found in the connected Gmail account.',query:usedQuery,conflicts,cancelled,guard};
+ return {status:'searched',messages:live,pending,detail:live.length?`Checked the connected Gmail account for the acceptance email (${live.length} match${live.length===1?'':'es'}).`:conflicts?'The matching email carries contradictory event details, so Oron did not draft from it.':cancelled?'The only matching email is a cancellation.':'No matching acceptance email was found in the connected Gmail account.',query:usedQuery,conflicts,cancelled,guard};
 }
 
 // ------------------------------------------------------ Calendar duplicate read
@@ -516,6 +557,7 @@ export type PreflightDraft={title:string;start:number;end:number;timeZone:string
 export type PreflightResult=
  |{kind:'existing';event:ExistingInvite;evidence:EmailEvidence|null;refs:EvidenceRef[];guard?:GoogleConnectionGuard}
  |{kind:'evidence';evidence:EmailEvidence;draft:PreflightDraft;refs:EvidenceRef[];overrides:string[];guard?:GoogleConnectionGuard}
+ |{kind:'pending_registration';question:string;refs:EvidenceRef[];guard?:GoogleConnectionGuard}
  |{kind:'ambiguous';question:string;known:{title:string|null;location:string|null;date:string|null};refs:EvidenceRef[];guard?:GoogleConnectionGuard}
  |{kind:'unavailable';detail:string;known:{title:string|null;location:string|null;date:string|null};refs:EvidenceRef[];guard?:GoogleConnectionGuard}
  |{kind:'none';detail:string;guard?:GoogleConnectionGuard};
@@ -540,11 +582,12 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
  const gmail=await searchEventEvidence(owner,event,{date:input.anchorDate,timeZone},gmailOptions);
  const knownNow={title:input.user.title,location:input.user.location,date:input.anchorDate};
  if(guardConflict)return {kind:'unavailable',detail:'The Google connection changed while Oron was checking the email',known:knownNow,refs:[]};
+ const pendingRegistration=():PreflightResult=>({kind:'pending_registration',question:'The matching Gmail message says your registration is still pending. Ask me to check again after you receive a confirmation email.',refs:gmail.pending.slice(0,3),guard});
  // Distinct confirmation candidates. Contradictory (conflicts) or several distinct emails are "unresolved": they are
  // never silently treated as approval to create, but the live Calendar is still read first so a unique matching
  // invitation can settle the question without asking the owner.
- const candidates=gmail.status==='searched'?gmail.messages.filter((item,index,all)=>all.findIndex(other=>titleKey(other.title)===titleKey(item.title)&&other.start===item.start&&other.end===item.end)===index):[];
- const unresolvedEmails=gmail.status==='searched'&&(gmail.conflicts>0||candidates.length>1);
+ const candidates=gmail.status==='searched'&&!gmail.pending.length?gmail.messages.filter((item,index,all)=>all.findIndex(other=>titleKey(other.title)===titleKey(item.title)&&other.start===item.start&&other.end===item.end)===index):[];
+ const unresolvedEmails=gmail.status==='searched'&&!gmail.pending.length&&(gmail.conflicts>0||candidates.length>1);
  const evidence:EmailEvidence|null=!unresolvedEmails&&candidates.length===1?candidates[0]:null;
  const emailQuestion=()=>gmail.conflicts>0&&candidates.length<=1
   ?`The email I found for ${event.name} gives conflicting event details, so I can’t draft from it. What are the exact date, start and end times?`
@@ -563,6 +606,7 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
  const known={title,location,date};
  const refs=evidence?[gmailRef(evidence)]:candidates.slice(0,3).map(gmailRef);
  if(!windowDates.length){
+  if(gmail.pending.length)return pendingRegistration();
   if(unresolvedEmails)return {kind:'ambiguous',question:emailQuestion(),known,refs,guard};
   if(gmail.status==='unavailable')return {kind:'unavailable',detail:gmail.detail,known,refs};
   return {kind:'none',detail:gmail.detail};
@@ -591,6 +635,7 @@ export async function runCalendarEvidencePreflight(input:PreflightInput):Promise
  }
  if(!date)return {kind:'none',detail:gmail.detail,guard};
  if(lookup.status==='match')return {kind:'existing',event:lookup.event,evidence,refs:[calendarRef(lookup.event),...refs],guard};
+ if(gmail.pending.length)return pendingRegistration();
  if(lookup.status==='ambiguous'){
   const listed=lookup.events.slice(0,3).map(item=>`${item.title||'(untitled)'} (${formatInterval(item.start,item.end,timeZone,item.allDay)})`);
   const wanted=slot?` for ${formatInterval(slot.start,slot.end,timeZone,allDay)}`:'';

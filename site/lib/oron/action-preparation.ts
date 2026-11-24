@@ -189,10 +189,6 @@ export function parseExplicitCalendarDate(message:string,now:string):string|null
  }
  return null;
 }
-export function actionCapabilityDetails(capabilities:ActionCapabilities,kind?:ActionKind):{kind:'email'|'calendar'|'task'|'notion';available:boolean;reason?:string}[]{
- const kinds:('email'|'calendar'|'task'|'notion')[]=kind?[kind]:['email','calendar','task','notion'];
- return kinds.map(name=>({kind:name,available:capabilities[name].available,...(capabilities[name].reason?{reason:capabilities[name].reason}:{})}));
-}
 
 const capSchema={type:'object',additionalProperties:false,required:['kind'],properties:{kind:{type:'string',enum:['email','calendar','task','notion']}}};
 const statusSchema={type:'object',additionalProperties:false,required:['limit'],properties:{limit:{type:'integer',minimum:1,maximum:10}}};
