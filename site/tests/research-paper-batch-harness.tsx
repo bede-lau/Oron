@@ -14,6 +14,6 @@ window.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
  return new Response(JSON.stringify(testWindow.__previews.shift()),{headers:{"content-type":"application/json"}});
 }) as typeof fetch;
 createRoot(document.getElementById("root")!).render(createElement(ResearchPaperBatch,{
- open:true,disabled:false,pages:[],onOpen:()=>{},
+ open:true,disabled:false,onOpen:async()=>{},
  onSave:async draft=>{testWindow.__calls.push({path:"save",body:draft});return {status:"created" as const,id:`note-${draft.url}`};},
 }));

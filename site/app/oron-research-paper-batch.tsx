@@ -30,12 +30,11 @@ const pending = (row: Row) => row.status === "ready" || row.status === "failed";
 const textLimit = 20000;
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
-export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOpen }: {
+export default function ResearchPaperBatch({ open, disabled, onSave, onOpen }: {
   open: boolean;
   disabled: boolean;
-  pages: { id: string }[];
   onSave: (draft: PaperDraft) => Promise<PaperSaveResult | undefined>;
-  onOpen: (id: string) => void;
+  onOpen: (id: string) => Promise<void>;
 }) {
   const [text, setText] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
@@ -44,6 +43,7 @@ export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOp
   const [lookupId, setLookupId] = useState("");
   const [error, setError] = useState("");
   const [summary, setSummary] = useState("");
+  const [openFailure, setOpenFailure] = useState({ id: "", message: "" });
   const operation = useRef(false);
   const abort = useRef<AbortController | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -114,6 +114,12 @@ export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOp
       abort.current = null;
       operation.current = false;
     }
+  }
+
+  async function openNote(row: Row) {
+    setOpenFailure({ id: "", message: "" });
+    try { await onOpen(row.noteId); }
+    catch (failure) { setOpenFailure({ id: row.id, message: `${failure instanceof Error ? failure.message : "Could not open this note."} Your list is unchanged; try again.` }); }
   }
 
   async function saveSelected() {
@@ -207,9 +213,10 @@ export default function ResearchPaperBatch({ open, disabled, pages, onSave, onOp
             <Textarea id={`paper-batch-notes-${row.id}`} rows={2} readOnly value={row.notes} />
           </Field>}
           {row.message && <p className="paper-batch-message" role={row.status === "failed" ? "alert" : "status"}>{row.message}</p>}
+          {openFailure.id === row.id && <p className="paper-batch-message" role="alert">{openFailure.message}</p>}
           <div className="button-row">
             {editable && <Button type="button" variant="ghost" className="quiet-button" disabled={busy} onClick={() => void lookUp(row)}>{lookupId === row.id ? "Loading…" : "Look up title"}</Button>}
-            {row.noteId && pages.some(page => page.id === row.noteId) && <Button type="button" variant="ghost" className="quiet-button" disabled={busy} onClick={() => onOpen(row.noteId)}>Open note</Button>}
+            {row.noteId && <Button type="button" variant="ghost" className="quiet-button" disabled={busy} onClick={() => void openNote(row)}>Open note</Button>}
             <Button type="button" variant="ghost" className="quiet-button" disabled={busy} aria-label={`Remove ${label} from the list`} onClick={() => setRows(current => current.filter(item => item.id !== row.id))}>Remove</Button>
           </div>
         </li>;

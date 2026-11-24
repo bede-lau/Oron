@@ -21,7 +21,7 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
   disabled: boolean;
   pages: WikiNote[];
   onSave: (draft: PaperDraft) => Promise<PaperSaveResult | undefined>;
-  onOpen: (id: string) => void;
+  onOpen: (id: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
@@ -30,6 +30,7 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
   const [pending, setPending] = useState<"lookup" | "save" | null>(null);
   const [error, setError] = useState("");
   const [existingId, setExistingId] = useState("");
+  const [openError, setOpenError] = useState("");
   const operation = useRef(false);
   const lookup = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -98,7 +99,7 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
       const result = await onSave(draft);
       if (!result) return;
       if (result.status === "existing") {
-        setExistingId(result.id);
+        setExistingId(result.id); setOpenError("");
       } else {
         setDraft(emptyDraft);
         setPaper(null);
@@ -145,11 +146,12 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
         {error && <Alert variant="error" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
         {existingId && <Alert variant="info" role="status"><AlertDescription>
           This paper is already in your wiki. Your draft is still here.
-          {pages.some(page => page.id === existingId) && <Button type="button" variant="ghost" className="quiet-button" disabled={busy} onClick={() => onOpen(existingId)}>Open existing note</Button>}
+          <Button type="button" variant="ghost" className="quiet-button" disabled={busy} onClick={() => { setOpenError(""); onOpen(existingId).catch((failure: unknown) => setOpenError(`${failure instanceof Error ? failure.message : "Could not open this note."} Your draft is still here; try again.`)); }}>Open existing note</Button>
         </AlertDescription></Alert>}
+        {existingId && openError && <Alert variant="error" role="alert"><AlertDescription>{openError}</AlertDescription></Alert>}
         <div className="button-row"><Button type="submit" variant="default" className="primary-button" disabled={busy || !draft.url.trim()}>{pending === "save" ? "Saving…" : "Save reviewed note"}</Button></div>
       </form>}
-      <ResearchPaperBatch open={batchOpen} disabled={busy} pages={pages} onSave={onSave} onOpen={onOpen} />
+      <ResearchPaperBatch open={batchOpen} disabled={busy} onSave={onSave} onOpen={onOpen} />
     </div>
   </Card>;
 }

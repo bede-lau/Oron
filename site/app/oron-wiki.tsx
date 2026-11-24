@@ -75,6 +75,7 @@ type BusyAction =
   | "export-folder"
   | "download"
   | "load"
+  | "open"
   | null;
 
 type ConflictResolution = {
@@ -137,6 +138,9 @@ export default function Wiki({
   const wikiRowRefs = useRef(new Map<string, HTMLButtonElement>());
   const editorReturnFocusId = useRef<string | null>(null);
   const [selected, setSelected] = useState<Page | null>(null);
+  // Saved copy of a note opened by id because it is older than the listed notes.
+  const [openedPage, setOpenedPage] = useState<Page | null>(null);
+  const openedPageId = useRef<string | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const importReturnFocusRef = useRef<"button" | "picker" | null>(null);
@@ -158,7 +162,7 @@ export default function Wiki({
   };
 
   const selectedPage = selected
-    ? pages.find((page) => page.id === selected.id)
+    ? pages.find((page) => page.id === selected.id) ?? (openedPage?.id === selected.id ? openedPage : undefined)
     : null;
   const editorDirty = Boolean(
     selected &&
@@ -203,7 +207,7 @@ export default function Wiki({
       if (sequence !== pageLoadSequence.current) return false;
       const nextPages = data.pages || [];
       setPages(nextPages);
-      setSelected((current) => current && !nextPages.some((page) => page.id === current.id) ? null : current);
+      setSelected((current) => current && !nextPages.some((page) => page.id === current.id) && openedPageId.current !== current.id ? null : current);
       await loadVaultConflicts(sequence);
       if (sequence !== pageLoadSequence.current) return false;
       return true;
@@ -444,7 +448,7 @@ export default function Wiki({
             if (sequence !== pageLoadSequence.current) return;
             const nextPages = refreshed.pages || [];
             setPages(nextPages);
-            setSelected((current) => current && !nextPages.some((page) => page.id === current.id) ? null : current);
+            setSelected((current) => current && !nextPages.some((page) => page.id === current.id) && openedPageId.current !== current.id ? null : current);
             const nextPage = nextPages.length ? nextPages[Math.min(Math.max(originalIndex, 0), nextPages.length - 1)] : undefined;
             editorReturnFocusId.current = nextPage?.id || null;
             await loadVaultConflicts(sequence);
@@ -592,6 +596,26 @@ export default function Wiki({
     setSelected(page);
   }
 
+  /** Opens a note in the editor by id; a note older than the listed notes is read on its own. Throws a message the caller can show next to a retry. */
+  async function openPage(id: string) {
+    const listed = pages.find((page) => page.id === id);
+    if (listed) return selectPage(listed);
+    if (wikiBusy || selected?.id === id) return;
+    if (editorDirty && !(await confirm("Discard your unsaved changes and open another note?"))) return;
+    const sequence = pageLoadSequence.current;
+    setBusyAction("open");
+    try {
+      const { page } = await request<{ page: Page }>(`/api/wiki/page/${encodeURIComponent(id)}`);
+      if (sequence !== pageLoadSequence.current) return;
+      openedPageId.current = page.id;
+      setOpenedPage(page);
+      editorReturnFocusId.current = null;
+      setSelected(page);
+    } finally {
+      if (sequence === pageLoadSequence.current) setBusyAction(null);
+    }
+  }
+
   async function closeEditor() {
     if (wikiBusy) return;
     if (editorDirty && !(await confirm("Discard your unsaved changes?"))) return;
@@ -671,10 +695,7 @@ export default function Wiki({
         disabled={wikiBusy}
         pages={pages}
         onSave={savePaper}
-        onOpen={(id) => {
-          const page = pages.find((candidate) => candidate.id === id);
-          if (page) void selectPage(page);
-        }}
+        onOpen={openPage}
       />
 
       <Card render={<section />} className="vault-import-card" aria-labelledby="vault-import-title">

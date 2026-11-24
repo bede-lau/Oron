@@ -23,7 +23,7 @@ registerHooks({
     return next(url, context);
   },
 });
-const { GET, POST } = await import('../app/api/[...path]/route.ts');
+const { DELETE, GET, POST } = await import('../app/api/[...path]/route.ts');
 const { lookupResearchPaper, previewResearchPapers, researchPaperReference, saveResearchPaper } = await import('../lib/oron/research-paper.ts');
 
 function fixture(t: TestContext) {
@@ -265,6 +265,48 @@ test('rejects text over the character limit whole, so a cut five-digit id is nev
   assert.deepEqual((await atLimit.json() as { entries: { id: string }[] }).entries.map(entry => entry.id), ['2401.12345']);
   assert.equal((await http('POST', '/papers/preview', { text: `#${exact}` })).status, 400);
   assert.equal(researchPaperReference(`#${exact}`.slice(0, 20000).split('\n')[1]).id, '2401.1234', 'the truncated text would have named a different valid paper');
+});
+
+test('reads one existing paper note by id when over 100 newer notes hide it from the list, and denies other owners, missing and forgotten notes', async t => {
+  const { sqlite } = fixture(t);
+  const saved = await (await http('POST', '/papers', { url: abs, title: 'Old paper', notes: 'Kept notes' })).json() as { id: string };
+  const insert = sqlite.prepare('INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)');
+  const later = Date.now() + 1000;
+  for (let n = 0; n < 120; n += 1) insert.run(`newer-${n}`, 'owner', 'wiki-page', JSON.stringify({ title: `Newer ${n}`, content: 'Synthetic', sourceIds: [], links: [], reviewed: true, version: 1 }), later + n, later + n);
+  insert.run('other-note', 'other', 'wiki-page', JSON.stringify({ title: 'Other owner note', content: 'Private', sourceIds: [], links: [], reviewed: true, version: 1 }), later, later);
+  insert.run(saved.id.replace('arxiv-', 'arxiv-other-'), 'other', 'wiki-page', JSON.stringify({ title: 'Other owner paper', content: 'Private', sourceIds: [], links: [], reviewed: true, version: 1 }), later, later);
+
+  const listed = (await (await http('GET', '')).json() as { pages: { id: string }[] }).pages;
+  assert.equal(listed.length, 100, 'the list page size is unchanged');
+  assert.equal(listed.some(page => page.id === saved.id), false, 'the paper is older than the listed notes');
+  assert.equal((await (await http('POST', '/papers/preview', { text: abs })).json() as { entries: { existingId: string }[] }).entries[0].existingId, saved.id);
+  const again = await (await http('POST', '/papers', { url: abs, title: 'Second try' })).json() as { status: string; id: string };
+  assert.deepEqual([again.status, again.id], ['existing', saved.id]);
+
+  const read = await http('GET', `/page/${saved.id}`);
+  assert.equal(read.status, 200);
+  const { page } = await read.json() as { page: Record<string, unknown> };
+  assert.deepEqual([page.id, page.title, page.reviewed, page.version, page.paperId], [saved.id, 'Old paper', true, 1, '2410.12345']);
+  assert.match(String(page.content), /Kept notes/);
+
+  login.userId = null;
+  assert.equal((await http('GET', `/page/${saved.id}`)).status, 401);
+  login.userId = 'owner';
+  for (const id of ['other-note', saved.id.replace('arxiv-', 'arxiv-other-'), 'missing-note', encodeURIComponent('../other-note')]) {
+    const denied = await http('GET', `/page/${id}`);
+    assert.equal(denied.status, 404, id);
+    assert.doesNotMatch(await denied.text(), /Other owner|Private/);
+  }
+  assert.equal((await http('GET', `/page/${saved.id}/extra`)).status, 200, 'a longer path is the ordinary list, not a note read');
+  assert.equal(((await (await http('GET', `/page/${saved.id}/extra`)).json()) as { page?: unknown }).page, undefined);
+
+  // A forget in progress (fence written, row not yet removed) already hides the note; a finished forget removes it.
+  sqlite.prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES ('fence','owner','forget-tombstone',?,?,?)").run(JSON.stringify({ operationId: 'op', targetKind: 'wiki-page', targetId: 'newer-5' }), later, later);
+  assert.equal((await http('GET', '/page/newer-5')).status, 404);
+  assert.equal((await http('GET', '/page/newer-6')).status, 200);
+  assert.equal((await DELETE(new Request(`https://oron.test/api/wiki/${saved.id}`, { method: 'DELETE', headers: { Origin: 'https://oron.test' } }))).status, 200);
+  assert.equal((await http('GET', `/page/${saved.id}`)).status, 404);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE owner='other'").get()?.n, 2);
 });
 
 test('bounds a pasted list and reports what was left out', async t => {
