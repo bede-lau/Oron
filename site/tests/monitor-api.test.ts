@@ -117,7 +117,10 @@ test('Check now sends an explicitly requested current search-cited digest to Tel
 
   const articleUrl = 'https://news.example.org/student-startup-launch';
   const articleTitle = 'Student startup launches a new app';
-  const claim = 'Student startup launches a new app. Published 29 October 2026.';
+  const published = new Date(createdAt + 2 * 24 * 60 * 60_000);
+  const publishedIso = published.toISOString().slice(0,10);
+  const evidenceText = 'Published ' + new Intl.DateTimeFormat('en-GB', {day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(published) + '.';
+  const claim = articleTitle + '. ' + evidenceText;
   const payloads: Data[] = [];
   const requests: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -129,7 +132,7 @@ test('Check now sends an explicitly requested current search-cited digest to Tel
       const fact = (value: unknown, evidenceText: string) => ({ value, evidenceText });
       const item = {
         sourceUrl: articleUrl, title: articleTitle, summary: claim,
-        publishedAt: fact('2026-10-29', 'Published 29 October 2026.'), updatedAt: null, eventDate: null,
+        publishedAt: fact(publishedIso, evidenceText), updatedAt: null, eventDate: null,
         location: null, price: null, availability: null, variant: null, unknowns: [], conflictingFacts: false,
       };
       return Response.json({ status: 'completed', model: 'gpt-6-luna', usage: { input_tokens: 200, output_tokens: 100 }, output: [
@@ -208,6 +211,7 @@ test('MCP watch check records an isolated tick receipt and status exposes counts
 });
 
 test('MCP goal check is service-gated, runs only due goals, and exposes a sanitized receipt', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-16T04:00:00Z'));
   const { sqlite, insert } = fixture(t);
   const { POST: mcpPost } = await import('../app/mcp/route.ts');
   const call = (name: string, extraHeaders: Record<string,string> = {}) => mcpPost(new Request('https://oron.test/mcp', {
@@ -280,4 +284,29 @@ test('broad MCP and HTTP service ticks retain their distinct server route labels
  const finalGoals=await (await apiGet(new Request('https://oron.test/api/goals'))).json() as Data;
  const httpCheckin=((finalGoals.goals as Data[]).find(item=>item.id===httpGoal.id)?.lastCheckin) as Data;
  assert.equal(httpCheckin.sourcePath,'/api/service/tick');assert.notEqual(httpCheckin.sourcePath,'/mcp/tools/call#oron_run_updates');
+});
+
+test('moving the next automatic check changes only that watch’s due time without running it', async t => {
+  const { insert, sqlite } = fixture(t);
+  const stored = { ...topicWatch('edited-watch', 'source'), observedHash:'baseline', lastCheckedAt:Date.now()-1_000 };
+  insert('edited-watch', 'watch', stored);
+  insert('paused-watch', 'watch', { ...stored, status:'stopped' });
+  insert('foreign-watch', 'watch', stored, 'other-owner');
+  insert('unrelated-followup', 'followup', { kind:'followup', status:'active', dueAt:stored.dueAt });
+  let calls = 0;
+  globalThis.fetch = (async () => { calls++; throw new Error('Automatic check edits must never use a provider'); }) as typeof fetch;
+  const dueAt = Date.now()+5*60_000;
+  const body = { dueAt, expectedDueAt:stored.dueAt };
+  assert.equal((await post('followups/edited-watch/schedule',body,{origin:'https://outside.test'})).status,403);
+  assert.equal((await post('followups/foreign-watch/schedule',body)).status,404);
+  assert.equal((await post('followups/unrelated-followup/schedule',body)).status,404);
+  assert.equal((await post('followups/paused-watch/schedule',body)).status,409);
+  assert.equal((await post('followups/edited-watch/schedule',{...body,dueAt:Date.now()-1})).status,400);
+  const changed = await post('followups/edited-watch/schedule',body);
+  assert.equal(changed.status,200);
+  assert.equal((await changed.json() as Data).dueAt,dueAt);
+  const row=sqlite.prepare('SELECT data FROM records WHERE id=?').get('edited-watch');
+  assert.deepEqual(JSON.parse(String(row?.data)),{...stored,dueAt});
+  assert.equal((await post('followups/edited-watch/schedule',{...body,dueAt:dueAt+60_000})).status,409);
+  assert.equal(calls,0);
 });

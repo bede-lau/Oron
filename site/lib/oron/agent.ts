@@ -18,7 +18,7 @@ import {loadSourceDocuments,loadNamedSourceDocuments,loadWikiSourceDocuments} fr
 import {codegraphQuestion,requestCodegraph} from './codegraph';
 import {selectWikiEvidence} from './wiki-evidence';
 import {redactContextRecord,redactCredentials,redactModelContext,redactTurnContent,redactWithContext} from './credential-guard';
-import {searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection,type GmailHistorySearch} from './gmail-history';
+import {readGmailBrief,searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection,type GmailHistorySearch} from './gmail-history';
 import {ORON_PERSONA,ORON_PUNCTUATION_GUIDE} from './persona';
 import {asModelContent,loadModelAttachment,type ModelAttachment} from './attachments';
 import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
@@ -45,11 +45,12 @@ import {isHighConfidenceSourceRead} from './source-read-intent';
 import {assertOperation,operationFor,sourceProviderFor} from './integration-operations';
 import {readCalendarAgenda} from './calendar-agenda';
 import {formatCalendarAgendaReply} from './calendar-agenda-reply';
+import {currentClassReply,isCurrentClassQuestion} from './calendar-class';
 import {decideCalendarTurn,fetchExactCalendarEvent,isCalendarReadQuestion,mayBeCalendarTaskTurn,parseCalendarTask,runCalendarTask} from './calendar-task';
 import {describeBookingConflict,describeBookingDraft,describeBookingUnavailable,hasBookingFollowUp,looksLikeBookingRequest,parseBookingRequest,priorPendingBooking,isoWithOffset,type BookingSlot,type PendingBooking,type BookingPlan} from './calendar-booking';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 import type {GoogleConnectionGuard} from './conversations';
-import {actionIntentFor,findActionContinuation,isActionCancellation,isActionDetailAnswer,isActionStatusQuestion,isPendingActionResearchFollowup,isFreshCalendarScheduleRequest,isPausedReadDetour,type ActionIntent} from './action-continuation';
+import {actionIntentFor,findActionContinuation,isActionCancellation,isActionCheckFollowup,isActionDetailAnswer,isActionStatusQuestion,isPendingActionResearchFollowup,isFreshCalendarScheduleRequest,isPausedReadDetour,type ActionIntent} from './action-continuation';
 import {directSourceRequest,buildDirectSourceReply} from './direct-source-reply';
 import {directSourceTitleKey,resolveDirectSourceEvidence} from './direct-source-identity';
 import {searchLiveDrive,assertLiveDriveConnection,liveDriveConnectionGuard,type LiveDriveResult} from './live-drive';
@@ -77,7 +78,14 @@ import {resumeNotionPageQuestion} from './notion-page-reference';
 import type {BookingDraft} from './calendar-booking';
 import {independentPublicSearchCandidate,independentPublicSearchQuery,withoutIanaTimeZones} from './independent-public-search';
 import {createGoal} from './accountability';
+import {commitmentFromTurn} from './commitment-conversation';
+import {getPendingDecisions,saveCommitment} from './followups';
+import {briefCommitmentItems,briefOverviewRequest} from './brief-overview';
+import {appStoreComparisonLinks,compareAppStorePrices} from './app-store-comparison';
+import {calAvailabilityRequest,readCalAvailability} from './cal-availability';
+import {budgetCheck} from './budget-check';
 import {accountabilityGoalInput,accountabilitySetupFromTurn} from './accountability-conversation';
+import {socialLinkTurn,summarizeSocialLink} from './social-link';
 const replySchema={type:'object',additionalProperties:false,required:['summary','sections','sources','followUp','calendarLocationCandidate'],properties:{summary:{type:'string',minLength:1,maxLength:replyLimits.summary},sections:{type:'array',maxItems:replyLimits.sections,items:{type:'object',additionalProperties:false,required:['title','items'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sectionTitle},items:{type:'array',maxItems:replyLimits.itemsPerSection,items:{type:'string',minLength:1,maxLength:replyLimits.item}}}}},sources:{type:'array',maxItems:replyLimits.sources,items:{type:'object',additionalProperties:false,required:['title','url'],properties:{title:{type:'string',minLength:1,maxLength:replyLimits.sourceTitle},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}},followUp:{type:['string','null'],maxLength:replyLimits.followUp},calendarLocationCandidate:{type:['object','null'],additionalProperties:false,required:['name','address','url'],properties:{name:{type:'string',minLength:1,maxLength:200},address:{type:'string',minLength:1,maxLength:300},url:{type:'string',minLength:1,maxLength:replyLimits.url}}}}};
 function venueChoiceClue(value:string):string|null{
  const normalized=value.trim().normalize('NFKC').replace(/[’‘]/g,"'").toLocaleLowerCase().replace(/\b(?:the|branch|campus|location|venue|option|one|please|use|choose|pick|i|mean|meant)\b/g,' ').replace(/\s+/g,' ').trim().replace(/^(?:in|at)\s+/,'');
@@ -100,6 +108,9 @@ export function selectRoute(text:string,web:boolean,escalate=false,multiStep=fal
  const env=runtime() as Data;
  let outputUsdPerMillion:Record<string,number>|undefined;try{outputUsdPerMillion=env.OPENAI_OUTPUT_RATES_JSON?JSON.parse(env.OPENAI_OUTPUT_RATES_JSON):undefined;}catch{throw new HttpError(503,'Configured model output rates are invalid.');}
  return planRoute(text,web,{multiStep,calculation,fast:env.OPENAI_MODEL_FAST,standard:env.OPENAI_MODEL_DEFAULT,reasoning:env.OPENAI_MODEL_REASONING,reasoningEnabled:env.OPENAI_REASONING_ENABLED==='true',maxCostUsd:env.OPENAI_MAX_OUTPUT_COST_USD?Number(env.OPENAI_MAX_OUTPUT_COST_USD):undefined,outputUsdPerMillion},escalate);
+}
+function shieldCalculation<T extends {privateCalculation?:boolean;content:unknown}>(turn:T):T{
+ return turn.privateCalculation?{...turn,content:'[Private budget calculation]'}:turn;
 }
 function allowedTurnRole(role:string){return role==='user'||role==='assistant';}
 function notionSectionTextMatches(content:string,title:string):boolean{
@@ -187,20 +198,41 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // The model receives bounded conversation state and must select one capability;
  // all connector policy, validation, and approval gates remain in the executor.
  let earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,null,100));
- let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant');
+ let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant').map(shieldCalculation);
  const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
  priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
+ let ownerTimeZone='Europe/London';
  // F02 setup is deterministic and proposal-only: only exact owner turns can advance
  // the current thread's code-owned draft, and only its explicit confirmation creates a goal.
  if(!options.generatedPrompt&&sourceIds===undefined&&!attachments.length){
   const previousAssistant=priorTurns.at(-1)?.role==='assistant'?priorTurns.at(-1) as Data:null;
   const prefs=await settings(owner);
-  const transition=accountabilitySetupFromTurn(message,previousAssistant,{timeZone:typeof prefs.timeZone==='string'?prefs.timeZone:undefined,telegramReady:!!prefs.telegramChatId&&!!prefs.telegramUserId});
+  const telegramReady=!!prefs.telegramChatId&&!!prefs.telegramUserId;
+  const timeZone=validTimeZone(prefs.timeZone)?prefs.timeZone:undefined;
+  if(timeZone)ownerTimeZone=timeZone;
+  const budget=budgetCheck(message,Date.now(),ownerTimeZone);
+  if(budget){
+   return saveDeterministicAnswer({reply:budget.reply,completion:{status:budget.ready?'evidence_ready':'needs_input',checks:[{id:'budget_figures',status:budget.ready?'satisfied':'missing',detail:budget.ready?'Calculated from explicitly provided figures.':'The budget figures need clarification.'}],limitations:[]},details:{privateCalculation:true},reason:'budget_check',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  }
+  const commitment=commitmentFromTurn(message,previousAssistant?.commitmentProposal,{timeZone,telegramReady});
+  if(commitment){
+   let summary:string;
+   const details:Data={};
+   if(commitment.kind==='confirm'){
+    const saved=await saveCommitment(owner,commitment.draft,conversation.id,options.turn);
+    details.commitmentId=saved.id;
+    summary=`Commitment saved: ${saved.title}.${saved.dueAt?(telegramReady?' The one-off reminder is scheduled for paired Telegram.':' Pair Telegram in Settings to receive the reminder.'):' No reminder was scheduled.'}`;
+   }else{
+    summary=commitment.summary;
+    if(commitment.draft)details.commitmentProposal=commitment.draft;
+   }
+   return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:commitment.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},details,reason:'commitment_capture',sourceRevisions:[],anchor:false});
+  }
+  const transition=accountabilitySetupFromTurn(message,previousAssistant,{timeZone,telegramReady});
   if(transition){
    let summary=transition.kind==='confirm'?'':transition.summary,setup=transition.draft;
    if(transition.kind==='confirm'){
     try{
-     const telegramReady=!!prefs.telegramChatId&&!!prefs.telegramUserId;
      const goal=await createGoal(owner,accountabilityGoalInput(transition.draft),Date.now(),transition.draft.proposalId,options.turn);
      const scheduleText=goal.schedule.type==='weekly'?`weekly on ${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][goal.schedule.weekday]}`:'daily';
      summary=`Goal saved and check-in schedule created${telegramReady?' for your paired Telegram chat':'; Telegram delivery is pending setup in Settings'}.\n\nGoal: ${goal.title}\nNext step: ${goal.nextStep}\nTime: ${scheduleText} at ${goal.schedule.time} (${goal.timeZone})\nTone: ${goal.tone}`;
@@ -212,6 +244,19 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const completion={status:setup?'needs_input':'evidence_ready',checks:[],limitations:[]};
    const details:Data=setup?{accountabilitySetup:setup}:transition.kind==='confirm'?{accountabilityGoalSetup:{proposalId:transition.draft.proposalId,status:'created'}}:{};
    return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion,details,reason:'accountability_goal_conversation',sourceRevisions:[],anchor:false,conflict:'This conversation changed. Reload it before continuing.'});
+  }
+ }
+ if(!options.generatedPrompt&&options.allowAutoWeb!==false&&sourceIds===undefined&&!attachments.length){
+  const priceLinks=appStoreComparisonLinks(message);
+  if(priceLinks){
+   const comparison=await latency.measure('public_research',()=>compareAppStorePrices(priceLinks));
+   return saveDeterministicAnswer({reply:comparison.reply,completion:{status:comparison.status,checks:[{id:'app_store_prices',status:comparison.status==='evidence_ready'?'satisfied':'missing',detail:`Apple returned ${comparison.checked} of ${priceLinks.length} requested UK listings.`}],limitations:comparison.status==='incomplete'?['One or more prices were unavailable.']:[]},details:{appStoreComparison:{checked:comparison.checked,requested:priceLinks.length}},reason:'app_store_price_comparison',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  }
+  const appointment=calAvailabilityRequest(message,ownerTimeZone);
+  if(appointment){
+   const availability=await latency.measure('public_research',()=>readCalAvailability(appointment));
+   const verified=availability.status==='evidence_ready';
+   return await saveDeterministicAnswer({reply:availability.reply,completion:{status:availability.status,checks:[{id:'cal_com_availability',status:verified?'satisfied':'missing',detail:verified?'Cal.com returned availability for the requested local date.':availability.reply.summary}],limitations:verified?[]:[availability.reply.summary]},details:{},reason:'public_appointment_availability',sourceRevisions:[],anchor:false,timeoutMs:7500});
   }
  }
  // Watch proposals are code-owned metadata on the immediately preceding assistant
@@ -258,6 +303,17 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    return await saveWatchReply({summary:'I can currently watch supported page text for changes, but I cannot reliably monitor a price threshold yet.',sections:[],sources:[],followUp:null});
   }
  }
+ const pastedSocial=options.allowAutoWeb!==false&&!options.generatedPrompt&&sourceIds===undefined&&!attachments.length?socialLinkTurn(message):null;
+ if(pastedSocial){
+  reportStage(options.onStage,enteredStages,'public_research');
+  const social=await latency.measure('public_research',()=>summarizeSocialLink(pastedSocial));
+  return await saveDeterministicAnswer({
+   reply:social.reply,completion:{status:social.read?'evidence_ready':'incomplete',checks:[{id:'social_link',status:social.read?'satisfied':'missing',detail:social.read?'The pasted post supplied bounded public evidence.':'The pasted post could not be read.'}],limitations:social.limitations},
+   details:{unscopedContext:true},reason:'public_social_link',sourceRevisions:[],anchor:false,publicWeb:true,timeoutMs:74_000,
+   preserveSectionText:true,conflict:'This conversation changed while Oron was reading the post. Try again.',
+   modelAccounting:{stages:social.stages,costUsd:null},
+  });
+ }
  const lastTurn=priorTurns.at(-1);
  const resumedNotion=sourceIds===undefined&&!attachments.length&&lastTurn?.role==='assistant'?resumeNotionPageQuestion(message.trim(),(lastTurn as Data).notionDisambiguation):null;
  if(resumedNotion&&directSourceRequest(resumedNotion))message=resumedNotion;
@@ -292,7 +348,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   confirmsPublicLocationSearch(message)||declinesPublicLocationSearch(message)||plainLocationReply||asksToProceedWithPendingVenue
  );
  const privacyGatedLocationReply=(pendingLocationClarification&&plainLocationReply)||consentReply;
- const explicitVenueLookup=!!initialVenueAnchor&&(privacyGatedLocationReply||locationLookupRequested(message,initialVenueAnchor.state,undefined)||pendingVenueContinuation||venueCandidateAnswer||singleCandidateConfirmation||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
+ // A generic check of an existing draft belongs to its saved action unless
+ // that action has a specific venue lookup already waiting for an answer.
+ const explicitVenueLookup=!!initialVenueAnchor&&(!isActionCheckFollowup(message)||!!initialVenueAnchor.state)&&(privacyGatedLocationReply||locationLookupRequested(message,initialVenueAnchor.state,undefined)||pendingVenueContinuation||venueCandidateAnswer||singleCandidateConfirmation||/^description\b[\s\S]{0,50}\blocation\s+at\b/i.test(message));
  const restrictedVenueLookup=privacyGatedLocationReply||explicitVenueLookup&&(options.allowAutoWeb===false||sourceIds!==undefined);
  const routeInput={message,priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null};
  // A pending public-location consent is an information boundary. Independent
@@ -338,7 +396,71 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // is unreachable, times out, or labels the turn with an unrelated tool.
  const agendaPriorTurns=()=>priorTurns.map(turn=>({role:turn.role,calendarAgenda:(turn as Data).calendarAgenda}));
  // Configured calendars (id + display name) let "my Work calendar" resolve to exactly one calendar or ask, never widen.
- const agendaCalendars=async()=>(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source)).map(source=>({id:typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary',name:String(source.title??'')}));
+ const eligibleCalendarSources=async()=>(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
+ const selectedCalendarId=(source:Data)=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary';
+ const agendaCalendars=async()=>(await eligibleCalendarSources()).map(source=>({id:selectedCalendarId(source),name:String(source.title??'')}));
+ if(sourceIds===undefined&&!attachments.length&&!options.generatedPrompt&&isCurrentClassQuestion(message)){
+  operationFor('calendar.agenda.read');
+  pausedEventMarker=eventChain?{v:1,eventTurnId:eventChain.turnId??null}:initialVenueAnchor?.state?{v:1,eventTurnId:initialVenueAnchor.turnId??null}:null;
+  const now=Date.now(),date=localDateTime(now,ownerTimeZone).date;
+  reportStage(options.onStage,enteredStages,'gather_context');
+  const calendarSources=await eligibleCalendarSources();
+  let guard:GoogleConnectionGuard|undefined;
+  const read=await latency.measure('document_retrieval',()=>readCalendarAgenda(owner,['primary',...calendarSources.map(selectedCalendarId)],date,ownerTimeZone,{onConnectionGuard:value=>{guard=value;}}));
+  const complete=read.status==='complete';
+  const sourceRevisions=complete?calendarSources.map(source=>({id:source.id,revision:source.revision||source.syncedAt||source.updatedAt})):[];
+  const reply=currentClassReply(read,now,date,ownerTimeZone,replyLimits.sources);
+  const completion={status:complete?'evidence_ready':'incomplete',checks:[{id:'calendar_events_read',status:complete?'satisfied':'missing',detail:complete?'Read the requested local day from Google Calendar.':read.reason}],limitations:complete?[]:[read.reason]};
+  return saveDeterministicAnswer({reply,completion,details:{},reason:'calendar_current_class',sourceRevisions,anchor:false,guard,timeoutMs:20_000,preserveSectionText:true});
+ }
+ const briefNow=Date.now();
+ const brief=sourceIds===undefined&&!attachments.length&&!options.generatedPrompt?briefOverviewRequest(message,briefNow,ownerTimeZone):null;
+ if(brief){
+  const briefDate=brief.date;
+  reportStage(options.onStage,enteredStages,'gather_context');
+  const [calendars,pending]=await Promise.all([agendaCalendars(),getPendingDecisions(owner)]);
+  let connectionGuard:GoogleConnectionGuard|undefined;
+  const [read,gmail]=await Promise.all([
+   latency.measure('document_retrieval',()=>readCalendarAgenda(owner,['primary',...calendars.map(calendar=>calendar.id)],briefDate,ownerTimeZone,{onConnectionGuard:value=>{connectionGuard=value;}})),
+   brief.includeGmail?latency.measure('gmail_retrieval',async()=>readGmailBrief(owner,await list(owner,'source',200))):null,
+  ]);
+  const today=localDateTime(briefNow,ownerTimeZone).date,label=calendarDayLabel(briefDate,today);
+  const calendarAvailable=read.status==='complete';
+  const actions=briefCommitmentItems(pending,briefDate);
+  const shown=calendarAvailable?read.events.slice(0,8):[];
+  const calendarRows=shown.length?formatCalendarAgendaReply({events:shown,date:briefDate,label,timeZone:ownerTimeZone,message,today,clockLabel,dayLabel:calendarDayLabel}).sections.flatMap(section=>section.items):[];
+  const notes=calendarAvailable?read.events.length>shown.length?[`${read.events.length-shown.length} more events in Google Calendar`]:[]:[/reconnect|revoked|expired|denied/i.test(read.reason)?'Reconnect Google Calendar in Settings to check your schedule.':read.reason==='Google Calendar is not connected'?'Google Calendar isn’t connected.':'Google Calendar is temporarily unavailable.'];
+  const sections:AssistantReply['sections']=[
+   {title:'Calendar',items:calendarAvailable?(calendarRows.length?[...calendarRows,...notes]:[shown.length?'Open Google Calendar to see the full agenda.':'No events found.']):notes},
+   {title:'Open commitments',items:actions.length?actions:['No open commitments due by this date.']},
+  ];
+  const sources=calendarAvailable?[{title:`Google Calendar · ${label}`,url:`https://calendar.google.com/calendar/u/0/r/day/${briefDate.replace(/-/g,'/')}`}]:[];
+  const checks=[{id:'calendar_events_read',status:calendarAvailable?'satisfied':'missing',detail:calendarAvailable?'Calendar returned a complete read.':read.reason},{id:'open_commitments_read',status:'satisfied',detail:'Read confirmed open commitments.'}];
+  const limitations=calendarAvailable?[]:['Calendar is unavailable.'];
+  const sourceRevisions:{id:string;revision:unknown}[]=[];
+  if(gmail){
+   if(gmail.status==='read'&&sameGuard(connectionGuard,gmail.guard)){
+    connectionGuard=gmail.guard;
+    sourceRevisions.push(gmail.source);
+    // Reserve a link for the filtered inbox and keep any Calendar citation.
+    const included=gmail.messages.slice(0,Math.max(0,replyLimits.sources-sources.length-1));
+    const items=included.map(item=>item.subject);
+    if(gmail.partial||included.length<gmail.messages.length)items.push('Open Gmail for more results or changes since this check.');
+    if(!items.length)items.push('No important unread messages in the inbox.');
+    sections.push({title:'Important unread Gmail · current inbox',items});
+    sources.push(...included.map(item=>({title:item.subject,url:`https://mail.google.com/mail/u/0/#all/${encodeURIComponent(item.id)}`})));
+    sources.push({title:'Open filtered Gmail inbox',url:'https://mail.google.com/mail/u/0/#search/in%3Ainbox+is%3Aimportant+is%3Aunread'});
+    checks.push({id:'gmail_inbox_read',status:'satisfied',detail:'Read a bounded page of Gmail subject metadata.'});
+   }else{
+    const issue=gmail.status==='unavailable'?gmail.reason:'The Gmail connection changed. Ask again to use the current account.';
+    sections.push({title:'Important unread Gmail · current inbox',items:[issue]});
+    checks.push({id:'gmail_inbox_read',status:'missing',detail:issue});
+    limitations.push(issue);
+   }
+  }
+  const reply=normalizeAssistantReply({summary:`Here’s your brief for ${briefDate} (${ownerTimeZone}).`,sections,sources,followUp:null});
+  return await saveDeterministicAnswer({reply,completion:{status:limitations.length?'incomplete':'evidence_ready',checks,limitations},details:{briefOverview:{date:briefDate,timeZone:ownerTimeZone}},reason:'chief_of_staff_brief',sourceRevisions,anchor:false,guard:connectionGuard,timeoutMs:20_000});
+ }
  // A short follow-up to the newest saved agenda answer is the same deterministic read (never a source read).
  const deterministicCalendarRead=sourceIds===undefined&&attachments.length===0&&(isHighConfidenceCalendarRead(message)||(isCalendarAgendaFollowUp(message,agendaPriorTurns())&&!isHighConfidenceSourceRead(message)));
  // Typed read-only agenda answer. Hoisted so a high-confidence owner agenda request is admitted BEFORE the router,
@@ -354,8 +476,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
 
   if(calendarAgenda){
    reportStage(options.onStage,enteredStages,'gather_context');
-   const calendarSources=(await list(owner,'source',200)).filter(source=>source.provider==='calendar'&&isSourceEligible(source));
-   const calendarIds=calendarAgenda.calendarIds?.length?[...calendarAgenda.calendarIds]:['primary',...calendarSources.map(source=>typeof source.selection?.calendarId==='string'?source.selection.calendarId as string:'primary')];
+   const calendarSources=await eligibleCalendarSources();
+   const calendarIds=calendarAgenda.calendarIds?.length?[...calendarAgenda.calendarIds]:['primary',...calendarSources.map(selectedCalendarId)];
    let connectionGuard:GoogleConnectionGuard|undefined;
    const read=await latency.measure('document_retrieval',()=>readCalendarAgenda(owner,calendarIds,calendarAgenda.date,calendarAgenda.timeZone,{onConnectionGuard:guard=>{connectionGuard=guard;},...(calendarAgenda.endDate?{endDate:calendarAgenda.endDate}:{})}));
    const label=calendarAgenda.label;
@@ -812,7 +934,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   earlyThread=await latency.measure('workspace_read',()=>chats.messages(owner,conversation.id,earlyThread!.olderCursor,100));
   if(!earlyThread)break;
   const olderTurns=(earlyThread.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant'),olderFenced=await chats.fencedMessageIds(owner,olderTurns.map(turn=>turn.id),100);
-  priorTurns=[...olderTurns.filter(turn=>!olderFenced.has(turn.id)),...priorTurns];
+  priorTurns=[...olderTurns.filter(turn=>!olderFenced.has(turn.id)).map(shieldCalculation),...priorTurns];
   continuation=resolveContinuation(priorTurns);
  }
  // Typed calendar task boundary: a bounded current-calendar read, exact event
@@ -1388,11 +1510,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const recallQuery=contextOnly?message:requestText;
  const providerSelected=(provider:string)=>sourceIds!==undefined||(contextOnly?provider==='memory'||provider==='wiki':typedProviders===null||typedProviders.has(provider));
  reportStage(options.onStage,enteredStages,'gather_context');
- const [rawMemories,metadataSources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([recallPersonal&&!directRequest&&providerSelected('memory')?list(owner,'memory',200):Promise.resolve([]),recallPersonal?loadChatSources(owner).then(rows=>rows.filter(source=>!vaultOnly||source.provider!=='note'||source.origin==='vault')):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),recallPersonal&&providerSelected('wiki')?list(owner,'wiki-page',50):Promise.resolve([]),recallPersonal&&providerSelected('memory')&&recallQuery.trim()?chats.search(owner,recallQuery.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true}):Promise.resolve({matches:[]})]));
+ const [rawMemories,metadataSources,thread,allWiki,prior]=await latency.measure('workspace_read',()=>Promise.all([recallPersonal&&!directRequest&&providerSelected('memory')?list(owner,'memory',200):Promise.resolve([]),recallPersonal?loadChatSources(owner).then(rows=>rows.filter(source=>!vaultOnly||source.provider!=='note'||source.origin==='vault')):Promise.resolve([]),chats.messages(owner,conversation.id,null,16),recallPersonal&&providerSelected('wiki')?list(owner,'wiki-page',50):Promise.resolve([]),recallPersonal&&providerSelected('memory')&&recallQuery.trim()?chats.search(owner,recallQuery.slice(0,500),{selectedSourceIds:sourceIds,excludeConversationId:conversation.id,limit:8,adjacent:true,excludePrivateCalculations:true}):Promise.resolve({matches:[]})]));
  // Same-chat recall: once the recent window is full, older turns of this conversation are found by the same
  // bounded lexical search as prior chats (at most 4) and pass the same scope and history validity checks below.
  const recentIds=(thread?.messages||[]).map(m=>m.id);
- const olderSameChat=recallPersonal&&providerSelected('memory')&&recallQuery.trim()&&recentIds.length>=16?await latency.measure('workspace_read',()=>chats.search(owner,recallQuery.slice(0,500),{selectedSourceIds:sourceIds,onlyConversationId:conversation.id,excludeMessageIds:recentIds,limit:4,adjacent:true})):{matches:[]};
+ const olderSameChat=recallPersonal&&providerSelected('memory')&&recallQuery.trim()&&recentIds.length>=16?await latency.measure('workspace_read',()=>chats.search(owner,recallQuery.slice(0,500),{selectedSourceIds:sourceIds,onlyConversationId:conversation.id,excludeMessageIds:recentIds,limit:4,adjacent:true,excludePrivateCalculations:true})):{matches:[]};
  const priorMatches=[...prior.matches,...olderSameChat.matches];
  // Local source metadata (revision, access) validates memory and wiki provenance for every authorized source;
  // only the selected providers' sources are retrieval candidates for content.
@@ -1417,7 +1539,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const allMemories=await filterEligibleAutoMemories(owner,memoryCandidates);
  // Turns older than the verbatim window arrive as a validated digest (B1), never as raw history.
  const threadDigest=thread?.olderCursor?await latency.measure('continuation',()=>continuationForTurn(owner,conversation.id)):null;
- const rawHistory=[...(thread?.messages||[]),...priorMatches.flatMap(x=>x.adjacent?[x.message,x.adjacent.message]:[x.message])];
+ const rawHistory=[...(thread?.messages||[]).filter(turn=>!turn.privateCalculation),...priorMatches.flatMap(x=>x.adjacent?[x.message,x.adjacent.message]:[x.message])];
  // History validity is independent of query ranking (and of retrieveKnowledge): the exact
  // memories referenced by candidate turns are loaded, scoped and validated on their own
  // (eligibility + exact evidence/access). Their original revisions and evidence snapshots

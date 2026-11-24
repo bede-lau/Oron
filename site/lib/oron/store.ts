@@ -7,7 +7,7 @@ export type OronEnv = Cloudflare.Env & {
   OPENAI_MODEL_DEFAULT?:string;PUBLIC_RESEARCH_MODEL?:string;OPENAI_MODEL_REASONING?:string;OPENAI_REASONING_ENABLED?:string;SITE_OWNER_PRIVATE?:string;
   OPENAI_CHAT_SERVICE_TIER?:string;OPENAI_MAX_OUTPUT_COST_USD?:string;OPENAI_TRANSCRIBE_MODEL?:string;
   GENERATION_FALLBACK_USE_PRIMARY_KEY?:string;GENERATION_FALLBACK_API_KEY?:string;GENERATION_FALLBACK_BASE_URL?:string;GENERATION_FALLBACK_MODEL?:string;GENERATION_FALLBACK_USD_PER_MILLION_OUTPUT?:string;
-  MODEL_FIRST_ROUTER?:string;
+  MODEL_FIRST_ROUTER?:string;GROUP_COORDINATION_PREVIEW?:string;
   TELEGRAM_BOT_TOKEN?:string;SERVICE_TICKS_ENABLED?:string;SCHEDULER_SECRET?:string;D1_QUERY_DIAGNOSTIC?:string;D1_QUERY_DIAGNOSTIC_UNTIL?:string;
   GOOGLE_CLIENT_ID?:string;GOOGLE_CLIENT_SECRET?:string;
 };
@@ -18,6 +18,10 @@ export function db(){if(!env.DB)throw new Error('Storage is not ready.');return 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Data=Record<string,any>;
 export type RecordItem=Data & {id:string;createdAt:number;updatedAt:number};
+export class RecordNotSavedError extends Error {
+ readonly code='record_not_saved';
+ constructor(){super('Oron couldn’t save this item. Refresh and try again.');this.name='RecordNotSavedError';}
+}
 export async function list(owner:string,kind:string,limit=100):Promise<RecordItem[]>{
  const internalSourceFilter=kind==='source'?" AND COALESCE(json_extract(data,'$.internalOnly'),0)<>1":'';
  const r=await db().prepare(`SELECT * FROM records WHERE owner=? AND kind=?${internalSourceFilter} ORDER BY updated_at DESC LIMIT ?`).bind(owner,kind,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
@@ -38,7 +42,10 @@ export async function get(owner:string,kind:string,id:string):Promise<RecordItem
 }
 export async function put(owner:string,kind:string,data:Data,id=crypto.randomUUID()):Promise<RecordItem>{
  const now=Date.now();const clean={...data};delete clean.id;delete clean.createdAt;delete clean.updatedAt;
- await db().prepare('INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind').bind(id,owner,kind,JSON.stringify(clean),now,now).run();
+ const result=await db().prepare('INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind').bind(id,owner,kind,JSON.stringify(clean),now,now).run();
+ // A collision outside this owner and kind is safely refused by SQL. Surface
+ // the absence of a write without revealing the owner or kind of the other row.
+ if(result.meta?.changes===0)throw new RecordNotSavedError();
  return {...clean,id,createdAt:now,updatedAt:now};
 }
 export async function remove(owner:string,kind:string,id:string){await db().prepare('DELETE FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).run();}

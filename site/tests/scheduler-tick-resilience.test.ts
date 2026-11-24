@@ -22,6 +22,7 @@ function fixture(t:{after:(fn:()=>void)=>void}){
 const {POST:ROUTE_POST}=await import('../app/api/[...path]/route.ts');
 const service=await import('./fixtures/scheduler-service/index.mjs');
 const {createGoal}=await import('../lib/oron/accountability.ts');
+const {createFollowup}=await import('../lib/oron/followups.ts');
 const {saveSettings}=await import('../lib/oron/store.ts');
 const SECRET='s'.repeat(40);
 const T0=Date.parse('2026-03-01T12:00:00Z');
@@ -31,26 +32,26 @@ async function signedTick(){
  return {status:response.status,headers:response.headers,body:await response.json() as Record<string,unknown>};
 }
 
-test('a record the delivery segment cannot read does not turn the whole scheduler tick into a 500 or stop due goal check-ins',async t=>{
+test('an unreadable follow-up cannot block other reminders or due goal check-ins',async t=>{
  const {sqlite,telegram,errors}=fixture(t);
  await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});
  await createGoal('owner',{title:'Read',nextStep:'Five pages',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
  const realNow=Date.now;Date.now=()=>Date.parse('2026-03-02T09:00:30Z');t.after(()=>{Date.now=realNow;});
  const healthy=await signedTick();
  assert.equal(healthy.status,200);assert.equal(healthy.body.ok,true);assert.equal(telegram.length,1,'the due goal check-in is delivered by a healthy full tick');
- // One unreadable follow-up row: list() parses record data, so the delivery segment throws before the jobs segment runs.
+ // Admit only readable, due follow-ups before evaluating their schedule fields.
  sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('bad-followup','owner','followup','{not json',1,1);
  await createGoal('owner',{title:'Write',nextStep:'One paragraph',tone:'direct',schedule:{type:'daily',time:'09:00'}},T0);
  Date.now=()=>Date.parse('2026-03-02T09:01:30Z');
+ await createFollowup('owner',{title:'Valid reminder',dueAt:Date.now()-1000});
  const degraded=await signedTick();
  assert.equal(degraded.status,200,`the tick must report the failing segment instead of failing the request: ${JSON.stringify(degraded.body)} ${JSON.stringify(errors)}`);
  assert.equal(degraded.body.ok,true);assert.equal(degraded.body.duplicate,false);
- assert.equal(telegram.length,2,'the jobs segment still runs after the delivery segment fails');
- const receipt=sqlite.prepare("SELECT value FROM keys WHERE key='last-service-tick-error:owner'").get() as {value:string}|undefined;
- assert.ok(receipt,'the failing segment is recorded for the owner');
- const parsed=JSON.parse(receipt!.value) as Record<string,unknown>;
- assert.equal(parsed.segment,'delivery');assert.equal(parsed.name,'SyntaxError');
- assert.doesNotMatch(receipt!.value,/not json|owner/,'the receipt carries no record content or identifiers');
+ assert.equal(telegram.length,3,'the new goal and valid reminder both arrive');
+ assert.ok(telegram.some(message=>message.includes('Valid reminder')));
+ assert.ok(telegram.some(message=>message.includes('One paragraph')));
+ const receipt=sqlite.prepare("SELECT value FROM keys WHERE key='last-service-tick-error:owner'").get();
+ assert.equal(receipt,undefined,'an invalid unrelated row does not degrade the tick');
  const goalTick=await ROUTE_POST(new Request('http://localhost/api/service/goals',{method:'POST'}));
  assert.equal(goalTick.status,200,'the narrow goal tick never read follow-ups');
 });

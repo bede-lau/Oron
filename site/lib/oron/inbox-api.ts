@@ -92,6 +92,26 @@ export async function inboxServiceRequest(owner: string, request: Request, opera
   }
   const account = (await inbox.config(owner)).accounts.whatsapp;
   if (!account || typeof body.generation !== 'string' || account.generation !== body.generation || (operation !== 'ack' && account.id !== body.accountId)) throw new HttpError(403, 'This WhatsApp bridge is no longer connected. Reconnect it in Oron.');
+  if (operation === 'class-window') {
+    const {readCalendarAgenda} = await import('./calendar-agenda');
+    const {isTeachingEvent} = await import('./calendar-class');
+    const {localDateTime,validTimeZone,addLocalDays} = await import('./schedule-time');
+    const {list} = await import('./store');
+    const {isSourceEligible} = await import('./knowledge');
+    const prefs = await settings(owner);
+    const timeZone = validTimeZone(prefs.timeZone) ? String(prefs.timeZone) : 'Europe/London';
+    const now = Date.now(), date = localDateTime(now,timeZone).date;
+    const calendars = (await list(owner,'source',200)).filter(source => source.provider === 'calendar' && isSourceEligible(source))
+      .map(source => typeof source.selection?.calendarId === 'string' ? source.selection.calendarId : 'primary');
+    const read = await readCalendarAgenda(owner,['primary',...calendars],date,timeZone,{endDate:addLocalDays(date,1)});
+    // Retain the bridge fence across provider I/O. A disconnected listener loses access.
+    const current = (await inbox.config(owner)).accounts.whatsapp;
+    if (!current || current.generation !== account.generation) throw new HttpError(403,'The WhatsApp bridge was disconnected.');
+    if (read.status !== 'complete') return {status:'unavailable',reason:read.reason,checkedAt:now,classes:[]};
+    return {status:'complete',checkedAt:now,validUntil:now+60_000,timeZone,calendars:read.calendars,
+      classes:read.events.filter(event => !event.allDay && event.start !== null && event.end !== null && isTeachingEvent(event.title))
+        .map(event => ({id:event.calendarId+'/'+event.id,start:event.start,end:event.end}))};
+  }
   if (operation === 'events') {
     const advisoryApi = await import('./inbox-advisory');
     // Persist the relevant live event before acknowledging the bridge. This path is

@@ -12,9 +12,8 @@ export async function ownerForUser(user: ChatGPTUser){
  if(owner!==user.userId)throw new HttpError(403,'This assistant belongs to another account.');
  return owner;
 }
-export async function ownerUser(request:Request, allowMultipart=false){
+export async function authenticatedRequest(request:Request, allowMultipart=false){
  const user=await getChatGPTUser();if(!user)throw new HttpError(401,'Sign in to Oron to continue.');
- await ownerForUser(user);
  if(!['GET','HEAD','OPTIONS'].includes(request.method)){
   const origin=request.headers.get('origin');const expected=new URL(request.url).origin;
   if(origin&&origin!==expected&&origin!==runtime().SITE_ORIGIN)throw new HttpError(403,'Open Oron and try again.');
@@ -22,6 +21,12 @@ export async function ownerUser(request:Request, allowMultipart=false){
   const contentType=request.headers.get('content-type')||'';
   if(!contentType.includes('application/json')&&!(allowMultipart&&contentType.includes('multipart/form-data'))&&request.method!=='DELETE')throw new HttpError(415,'Use a JSON request.');
  }
+ return user;
+}
+export async function ownerUser(request:Request, allowMultipart=false){
+ const user=await authenticatedRequest(request,allowMultipart);
+ // A rejected HTTP request must not perform the first-owner transition.
+ await ownerForUser(user);
  return user;
 }
 export async function jsonBody(request:Request){

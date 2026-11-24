@@ -1,0 +1,148 @@
+import { addLocalDays, localDateTime, validClockTime, validTimeZone, zonedTimeToUtc } from './schedule-time';
+
+export type CommitmentProposal = {
+  id: string;
+  title: string;
+  person: string | null;
+  deadline: string | null;
+  timeZone: string;
+  reminder: { date: string; time: string; at: number } | null;
+  pendingReminderDate?: string;
+  expiresAt: number;
+};
+
+const CAPTURE = /^(?:please\s+)?(?:capture|track|save|log|record) (?:a |an |this |my )?(?:unfinished )?commitment\s*[:–-]\s*/i;
+const CONFIRM = /^confirm commitment[.!]?$/i;
+const CANCEL = /^cancel commitment[.!]?$/i;
+const DAY = /^(?:today|tomorrow|\d{4}-\d{2}-\d{2})$/i;
+const DEADLINE = /\s+(?:by|due(?: on)?)\s+([^.!?\n]+)[.!?]?$/i;
+const PERSON = /(?:[.!?;]\s*|\n)person:\s*([^.!?;\n]+)[.!?]?$/i;
+const REMINDER = /(?:[.!?;]\s*|\n)remind me\s+([^.!?;\n]+)[.!?]?$/i;
+const SPOKEN_REMINDER = /^(?:please\s+)?remind me to\s+([^\n]+?)\s+((?:today|tomorrow|\d{4}-\d{2}-\d{2})(?:\s+at\s+[^\n]+)?)$/i;
+const REMINDER_DAY_AND_TIME = /^(today|tomorrow|\d{4}-\d{2}-\d{2})(?:\s+at\s+(.+))?$/i;
+const RECURRING = /\b(?:every|each)\s+(?:\d+\s+)?(?:days?|weeks?|months?|years?|hours?|minutes?|weekdays?|weekends?|mornings?|evenings?|afternoons?|nights?|sundays?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?)\b|\b(?:daily|weekly|monthly|annually|hourly)(?:\s*$|\s+(?:starting|from|until|through|at|by)\b)/i;
+const PERSON_IN_TASK = /\b(?:to|with)\s+(\p{Lu}[\p{L}'’\-]*(?:\s+\p{Lu}[\p{L}'’\-]*){0,2})$|^(?:ask|call|contact|email|message|tell|text)\s+(\p{Lu}[\p{L}'’\-]*(?:\s+\p{Lu}[\p{L}'’\-]*){0,2})(?=\s+(?:about|for|to)\b|$)/u;
+const FORMAT = 'Try “Capture a commitment: Send the slides to Maya by tomorrow. Person: Maya. Remind me today at 18:30.” Dates can be today, tomorrow or YYYY-MM-DD.';
+
+type Transition =
+  | { kind: 'reply'; summary: string; draft?: CommitmentProposal }
+  | { kind: 'confirm'; draft: CommitmentProposal };
+
+function resolveDate(text: string, today: string): string | null {
+  const value = text.trim().toLowerCase();
+  if (!DAY.test(value)) return null;
+  if (value === 'today') return today;
+  if (value === 'tomorrow') return addLocalDays(today, 1);
+  const parsed = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value ? value : null;
+}
+
+export function reviewCommitment(draft: CommitmentProposal, telegramReady: boolean): string {
+  if (draft.pendingReminderDate) {
+    return `What time should I remind you on ${draft.pendingReminderDate} (${draft.timeZone}) to ${draft.title}? Try “17:30” or “5:30 pm”. Nothing has been saved.`;
+  }
+  const items = [
+    'Here’s the commitment to review.',
+    `Task: ${draft.title}`,
+    `Person: ${draft.person ?? 'Not specified'}`,
+    `Deadline: ${draft.deadline ? `${draft.deadline} (${draft.timeZone})` : 'Not specified'}`,
+    draft.reminder
+      ? `Reminder: ${draft.reminder.date} at ${draft.reminder.time} (${draft.timeZone})${telegramReady ? ' · paired Telegram' : ' · Telegram isn’t paired yet'}`
+      : 'Reminder: None',
+    'Nothing has been saved. Reply “confirm commitment” to save, “cancel commitment” to discard, or send a revised capture request.',
+  ];
+  return items.join('\n\n');
+}
+
+function setReminder(draft: CommitmentProposal, date: string, time: string, now: number): CommitmentProposal | string {
+  const at = zonedTimeToUtc(date, time, draft.timeZone);
+  const matches = (timestamp: number) => {
+    const local = localDateTime(timestamp, draft.timeZone);
+    return local.date === date && local.time === time;
+  };
+  if (!matches(at) || [-120, -60, -30, 30, 60, 120].some(minutes => matches(at + minutes * 60_000))) {
+    return 'That clock time is affected by a time change. Choose another reminder time.';
+  }
+  if (at <= now) return 'That reminder time has passed. Choose a future reminder time.';
+  return { ...draft, reminder: { date, time, at }, pendingReminderDate: undefined };
+}
+
+function reminderClock(text: string): string | null {
+  if (validClockTime(text)) return text;
+  const match = /^(?:at\s+)?(0?[1-9]|1[0-2])(?::([0-5]\d))?\s*(am|pm)$/i.exec(text);
+  if (!match) return null;
+  const hour = Number(match[1]) % 12 + (match[3].toLowerCase() === 'pm' ? 12 : 0);
+  return `${String(hour).padStart(2, '0')}:${match[2] ?? '00'}`;
+}
+
+function parseCommitment(raw: string, defaultZone: string, now: number, naturalReminder?: string): CommitmentProposal | string {
+  let text = raw.replace(CAPTURE, '').trim();
+  if (!text || text.length > 650) return FORMAT;
+  const reminderMatch = REMINDER.exec(text);
+  if (reminderMatch) text = text.slice(0, reminderMatch.index).trim();
+  const personMatch = PERSON.exec(text);
+  if (personMatch) text = text.slice(0, personMatch.index).trim();
+  const deadlineMatch = DEADLINE.exec(text);
+  let timeZone = defaultZone;
+  const reminderText = (naturalReminder ?? reminderMatch?.[1])?.trim();
+  const explicitZone = reminderText?.match(/\s+(UTC|[A-Za-z_]+(?:\/[A-Za-z_+-]+)+)$/)?.[1];
+  if (explicitZone) {
+    if (!validTimeZone(explicitZone)) return 'I couldn’t recognize that time zone. Use a name like Europe/London.';
+    timeZone = explicitZone;
+  }
+  const today = localDateTime(now, timeZone).date;
+  const deadline = deadlineMatch ? resolveDate(deadlineMatch[1], today) : null;
+  if (deadlineMatch && !deadline) return 'Which day is the deadline? Use today, tomorrow or YYYY-MM-DD in your capture request.';
+  if (deadline && deadline < today) return 'That deadline is already past. Use today or a future date in your capture request.';
+  const title = (deadlineMatch ? text.slice(0, deadlineMatch.index) : text).trim().replace(/[.!?;]+$/, '');
+  const named = PERSON_IN_TASK.exec(title.replace(/^\w+/, word => word.toLowerCase()));
+  const person = personMatch?.[1]?.trim() || named?.[1] || named?.[2] || null;
+  if (!title || title.length > 240 || (person && person.length > 100)) return FORMAT;
+  const draft: CommitmentProposal = { id: crypto.randomUUID(), title, person, deadline, timeZone, reminder: null, expiresAt: now + 15 * 60_000 };
+  if (reminderText) {
+    const value = explicitZone ? reminderText.slice(0, -explicitZone.length).trimEnd() : reminderText;
+    const match = REMINDER_DAY_AND_TIME.exec(value);
+    const date = match && resolveDate(match[1], today);
+    const time = naturalReminder ? reminderClock(match?.[2] ?? '') : match?.[2];
+    if (!date || (!naturalReminder && !validClockTime(time))) return 'When should I remind you? Include the day and a time like 18:30 in your capture request.';
+    if (date < today) return 'That reminder date has passed. Choose today or a future date.';
+    if (!validClockTime(time)) return { ...draft, pendingReminderDate: date };
+    return setReminder(draft, date, time, now);
+  } else if (/\bremind me\b/i.test(text)) {
+    return FORMAT;
+  }
+  return draft;
+}
+
+export function commitmentFromTurn(
+  message: string,
+  prior: CommitmentProposal | undefined,
+  options: { timeZone?: string; telegramReady: boolean; now?: number },
+): Transition | null {
+  const text = message.trim();
+  const now = options.now ?? Date.now();
+  const draft = prior && prior.expiresAt > now ? prior : undefined;
+  if (CONFIRM.test(text) || CANCEL.test(text)) {
+    if (!draft) return { kind: 'reply', summary: 'There’s no current commitment proposal in this chat. Start with “Capture a commitment: …”' };
+    if (CANCEL.test(text)) return { kind: 'reply', summary: 'Commitment proposal discarded. Nothing was saved.' };
+    if (draft.pendingReminderDate) return { kind: 'reply', summary: reviewCommitment(draft, options.telegramReady), draft };
+    if (draft.deadline && draft.deadline < localDateTime(now, draft.timeZone).date) return { kind: 'reply', summary: 'The deadline has passed. Send a revised capture request to update it.' };
+    if (draft.reminder && draft.reminder.at <= now) return { kind: 'reply', summary: 'The reminder time has passed. Send a revised capture request with a future time.' };
+    return { kind: 'confirm', draft };
+  }
+  const natural = SPOKEN_REMINDER.exec(text.replace(/[.!?]$/, '').trimEnd());
+  if (CAPTURE.test(text) || (natural && !RECURRING.test(natural[1]) && !/\b(?:by|due|on|at|and|or)\s*$/i.test(natural[1]) && !RECURRING.test(natural[2]))) {
+    const parsed = parseCommitment(natural?.[1] ?? text, validTimeZone(options.timeZone) ? options.timeZone : 'Europe/London', now, natural?.[2]);
+    return typeof parsed === 'string' ? { kind: 'reply', summary: parsed } : { kind: 'reply', summary: reviewCommitment(parsed, options.telegramReady), draft: parsed };
+  }
+  if (draft?.pendingReminderDate && /^(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?[.!]?$/i.test(text)) {
+    const time = reminderClock(text.replace(/^at\s+/i, '').replace(/[.!]$/, '').trim());
+    if (!time) return { kind: 'reply', summary: reviewCommitment(draft, options.telegramReady), draft };
+    const next = setReminder(draft, draft.pendingReminderDate, time, now);
+    return typeof next === 'string' ? { kind: 'reply', summary: next, draft } : { kind: 'reply', summary: reviewCommitment(next, options.telegramReady), draft: next };
+  }
+  if (draft && /^(?:yes|ok|okay|sure|save it|confirm)[.!]?$/i.test(text)) {
+    return { kind: 'reply', summary: reviewCommitment(draft, options.telegramReady), draft };
+  }
+  return null;
+}

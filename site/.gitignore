@@ -46,3 +46,4 @@ next-env.d.ts
 /work/
 .dev.vars*
 *.tsbuildinfo
+/scripts/personal-inbox-bridge/node_modules

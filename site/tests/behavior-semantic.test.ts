@@ -338,10 +338,12 @@ test('review 8: disable then re-enable during a pending call revokes the in-flig
   const { turn, proposals } = fixture(t);
   turn('a', 'chat-a', 'Use UK spelling.', 10);
   let release!: () => void;
+  let signalStarted!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  const slow = async () => { await gate; return { status: 'ok' as const, output: britishVerdict(['c1', 'c2']) }; };
+  const started = new Promise<void>(resolve => { signalStarted = resolve; });
+  const slow = async () => { signalStarted(); await gate; return { status: 'ok' as const, output: britishVerdict(['c1', 'c2']) }; };
   const pending = observeAndProposeBehavior('owner', turn('b', 'chat-b', 'Always use British spelling.', 20), { classifier: slow });
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await Promise.race([started, pending.then(() => { throw new Error('Classifier did not start'); })]);
   await setMemoryLearning('owner', false); await setMemoryLearning('owner', true);
   release();
   assert.equal(await pending, null);

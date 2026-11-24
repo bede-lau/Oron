@@ -17,7 +17,7 @@ export type Conversation = { id: string; title: string; preview: string; message
 export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string};
 export type NotionConnectionGuard = {field:'notionToken';value:string};
 export type ConnectionCredentialGuard = GoogleConnectionGuard|NotionConnectionGuard;
-export type Message = { attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[];researchResourceUrls?:string[];taskCaptureId?:string;completion?:{checks?:{id:string;status:string}[]}; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
+export type Message = { privateCalculation?: boolean; attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[];researchResourceUrls?:string[];taskCaptureId?:string;completion?:{checks?:{id:string;status:string}[]}; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 type Cursor = { time: number; id: string };
 const decode = <T>(row: Row): T => ({ ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at });
@@ -184,7 +184,7 @@ export function conversationStore(database: D1Database) {
     const now = Date.now();
     const userId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
-    const preview = typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
+    const preview = details.privateCalculation===true ? "Private budget calculation" : typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
     const sourceRevisions = JSON.stringify(details.sourceRevisions || []);
     const memoryIds = JSON.stringify(details.memoryIds || []), wikiIds = JSON.stringify(details.wikiIds || []);
     const memoryRevisions=JSON.stringify(details.memoryRevisions||[]),autoMemoryGuards=JSON.stringify(details.autoMemoryGuards||[]);
@@ -241,8 +241,8 @@ export function conversationStore(database: D1Database) {
       ...claim,
       database.prepare(`UPDATE records SET data=json_set(data,'$.title',CASE WHEN json_extract(data,'$.title')='New chat' THEN ? ELSE json_extract(data,'$.title') END,
         '$.preview',?,'$.messageCount',COALESCE(json_extract(data,'$.messageCount'),0)+2),updated_at=MAX(updated_at+2,?) WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
-        .bind(conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings,...claimBindings),
-      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id, generatedPrompt:details.generatedPrompt===true,memoryPendingDelivery:details.deferMemoryJob===true }, 1),
+        .bind(details.privateCalculation===true?"Budget check":conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings,...claimBindings),
+      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id,...(details.privateCalculation===true?{privateCalculation:true}:{}), generatedPrompt:details.generatedPrompt===true,memoryPendingDelivery:details.deferMemoryJob===true }, 1),
       insert(assistantId, { ...safeDetails, sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0, role: "assistant", content: reply, conversationId: id }, 0),
       // The turn receipt commits in the same transaction as the message pair, so
       // a saved answer and its terminal request status can never diverge.
@@ -254,7 +254,7 @@ export function conversationStore(database: D1Database) {
       ...(commit?[database.prepare(`DELETE FROM records WHERE owner=? AND kind='workflow-commit' AND id=? AND json_extract(data,'$.nonce')=?`).bind(owner,commitId,nonce)]:[]),
     ]);
     if (!results[claim.length].meta.changes) return null; // Deletion during a model call cannot recreate a chat.
-    if(details.generatedPrompt!==true&&details.deferMemoryJob!==true&&!prompt.startsWith('/'))try{const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');if(await enqueueMemoryAnchor(owner,'message',userId)){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}}catch{/* Backfill retries if queueing is unavailable. */}
+    if(details.privateCalculation!==true&&details.generatedPrompt!==true&&details.deferMemoryJob!==true&&!prompt.startsWith('/'))try{const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');if(await enqueueMemoryAnchor(owner,'message',userId)){const work=refreshAutoMemory(owner,{limit:1,budgetMs:15000}).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}}}catch{/* Backfill retries if queueing is unavailable. */}
     const [conversation, saved] = await Promise.all([
       get(owner, id),
       database.prepare("SELECT created_at FROM records WHERE owner=? AND kind='message' AND id=?").bind(owner, assistantId).first<{ created_at: number }>(),
@@ -325,7 +325,7 @@ export function conversationStore(database: D1Database) {
     return found?{conversationId:message.conversationId,attachment:found}:null;
   }
   /** Searches the full persisted message bodies, including old cursor pages. */
-  async function search(owner: string, query: string, options: { selectedSourceIds?: string[]; excludeConversationId?: string; onlyConversationId?: string; excludeMessageIds?: string[]; limit?: number; adjacent?: boolean } = {}) {
+  async function search(owner: string, query: string, options: { selectedSourceIds?: string[]; excludeConversationId?: string; onlyConversationId?: string; excludeMessageIds?: string[]; limit?: number; adjacent?: boolean; excludePrivateCalculations?: boolean } = {}) {
     if (typeof query !== "string" || !query.trim() || query.length > 500) throw new TypeError("Search must contain 1 to 500 characters.");
     await ensureLegacy(owner);
     const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0, 12);
@@ -335,6 +335,7 @@ export function conversationStore(database: D1Database) {
         (SELECT 1 FROM json_each(m.data,'$.sourceIds') ref WHERE ref.value NOT IN (SELECT value FROM json_each(?)))`;
     const rows = (await database.prepare(`SELECT m.* FROM records m
       WHERE m.owner=? AND m.kind='message'
+      ${options.excludePrivateCalculations ? "AND COALESCE(json_extract(m.data,'$.privateCalculation'),0)<>1" : ""}
       AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=m.data ->> '$.conversationId')
       AND (${terms.map(() => "instr(lower(json_extract(m.data,'$.content')),?)>0").join(" OR ")})
       ${options.excludeConversationId ? "AND m.data ->> '$.conversationId'<>?" : ""}
@@ -361,7 +362,7 @@ export function conversationStore(database: D1Database) {
         .bind(owner, anchor.conversationId, anchor.createdAt, anchor.createdAt, anchor.id).first<Row>();
       if (!row) return null;
       const message = decode<Message>(row);
-      if (message.role !== (before ? "user" : "assistant")) return null;
+      if (message.role !== (before ? "user" : "assistant") || options.excludePrivateCalculations && message.privateCalculation) return null;
       if (strict) {
         const allowed = await database.prepare(`SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message' AND m.id=? ${strictSearchClause}`).bind(owner, message.id, JSON.stringify(options.selectedSourceIds)).first();
         if (!allowed) return null;
