@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { env } from 'cloudflare:workers';
-import { readStepSnapshot, HEALTHKIT_FORMAT } from '../lib/oron/healthkit-snapshot.ts';
+import { readStepSnapshot, weeklyStepsReport, HEALTHKIT_FORMAT } from '../lib/oron/healthkit-snapshot.ts';
 import { readHealthImport, updateHealthImport } from '../lib/oron/healthkit-import.ts';
 
 const at = Date.parse('2026-11-25T00:15:00Z');
@@ -59,4 +59,15 @@ test('reviewed import, duplicate retry, stale approval, owner isolation, encrypt
   assert.equal(JSON.parse(String(sqlite.prepare("SELECT value FROM keys WHERE key='healthkit-reviewed-steps:owner'").get()?.value)).sealed, null);
   await assert.rejects(updateHealthImport('owner', {...save, revision: again.revision}, at), /changed/i);
   await assert.rejects(updateHealthImport('owner', {...save, revision: disconnected.revision}, at), /enable/i);
+});
+
+test('the optional weekly step report describes visible dates and preserves zero and missing days', () => {
+  const weekly = (steps: (number | null)[]) => readStepSnapshot({
+    ...input, days: steps.map((steps, i) => ({date: '2026-11-' + (17 + i), steps})),
+  }, at);
+  assert.equal(weeklyStepsReport(readStepSnapshot(input, at)), null);
+  assert.match(weeklyStepsReport(weekly(Array(7).fill(null)))!, /No step totals/);
+  assert.match(weeklyStepsReport(weekly([null, null, 0, null, null, null, null]))!, /1 of 7 days.*too little/);
+  assert.match(weeklyStepsReport(weekly([0, 0, null, null, null, null, null]))!, /2 of 7 days.*0 steps/);
+  assert.match(weeklyStepsReport(weekly([null, 3000, 0, null, 3000, 42, null]))!, /4 of 7 days.*0 to 3,000 steps.*2026-11-18, 2026-11-21/);
 });

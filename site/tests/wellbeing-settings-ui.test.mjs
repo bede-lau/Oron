@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createRequire} from 'node:module';
+import {join} from 'node:path';
+import {createServer} from 'vite';
+import react from '@vitejs/plugin-react';
+
+const require = createRequire(import.meta.url);
+let playwright;
+try { playwright = require('playwright'); }
+catch { playwright = require(join(process.env.HOME, '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')); }
+
+test('private Settings reviews local steps and preserves a chosen question through journal edit and export', async t => {
+  const server = await createServer({configFile:false, root:process.cwd(), plugins:[react()], resolve:{alias:{'@':process.cwd()}}, server:{host:'127.0.0.1', port:0}});
+  await server.listen();
+  t.after(() => server.close());
+  const browser = await playwright.chromium.launch({headless:true});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const today = '2026-03-08';
+  const journal = {today, entries:[], overview:null, preferences:{enabled:true, overview:false}};
+  const health = {enabled:true, revision:'v1', snapshot:null};
+  let healthWrites = 0;
+  await page.route('**/api/journal**', async route => {
+    const request = route.request();
+    if (request.method() !== 'GET') journal.entries = [{...request.postDataJSON(), id:'entry', revision:'v1'}];
+    await route.fulfill({json:journal});
+  });
+  await page.route('**/api/healthkit', async route => {
+    const request = route.request();
+    if (request.method() === 'POST') { healthWrites++; health.snapshot = request.postDataJSON().snapshot; }
+    await route.fulfill({json:health});
+  });
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/tests/wellbeing-settings-harness.html');
+  const prompt = page.getByLabel('Reflection question (optional)');
+  await prompt.fill('What did I enjoy about studying?');
+  await page.getByLabel('Reflection', {exact:true}).fill('Working together.');
+  await page.getByRole('button',{name:'Save entry'}).click();
+  const saved = page.getByRole('region',{name:'Saved journal entries'});
+  await saved.getByText('What did I enjoy about studying?').waitFor();
+  await saved.getByRole('button',{name:/Edit/}).click();
+  assert.equal(await prompt.inputValue(),'What did I enjoy about studying?');
+  const downloadEvent = page.waitForEvent('download');
+  await saved.getByRole('button',{name:'Export entries as JSON'}).click();
+  const file = await downloadEvent;
+  const stream = await file.createReadStream();
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  assert.equal(JSON.parse(Buffer.concat(chunks).toString())[0].prompt,'What did I enjoy about studying?');
+  const snapshot = {format:'oron.apple-health.steps.v1',generatedAt:today+'T12:00:00Z',timeZone:'UTC',
+    days:[0,null,6000,null,6000,22,null].map((steps,index)=>({date:'2026-03-0'+(index+1),steps}))};
+  await page.getByLabel('Choose your reviewed Oron Health JSON file').setInputFiles({
+    name:'review.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(snapshot)),
+  });
+  const review = page.getByRole('region',{name:'Review step totals'});
+  await review.getByText('Weekly step overview').click();
+  await review.getByText(/4 of 7 days.*0 to 6,000 steps.*2026-03-03, 2026-03-05/).waitFor();
+  assert.equal(healthWrites,0);
+  await review.getByRole('button',{name:'Save these totals in Oron'}).click();
+  await page.getByRole('region',{name:'Saved step totals'}).waitFor();
+  assert.equal(healthWrites,1);
+  assert.deepEqual(errors,[]);
+});
