@@ -364,4 +364,10 @@ test('a pasted link is still read after a store reached its discovery cap, and a
  assert.equal(view.offers.length,14);
  view=await store.addLink('owner-c',{id:view.id,url:`https://${host}/hidden-mug`});
  assert.equal((await store.deviceNext('owner-c','device-c',{})).task,null,'nothing is queued for a browser that cannot be given access');
+ assert.equal(view.ranking.cheapestId,null,'an unread listing means no verified cheapest');
+ // A pasted link on a store the companion knows is that store, so its blocked page goes to the browser.
+ const amazon=shoppingStore(database as unknown as D1Database,{read:async(url:string)=>captureFromHtml(url,'',202),publicSearch:null,merchants:[]});
+ view=await amazon.addLink('owner-c',{id:view.id,url:'https://www.amazon.co.uk/dp/B01GV855NG'});
+ assert.ok(view.merchants.some(item=>item.id==='amazon-uk'));
+ assert.equal((await amazon.deviceNext('owner-c','device-c',{})).task?.kind,'read');
 });

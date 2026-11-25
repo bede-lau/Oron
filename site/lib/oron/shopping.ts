@@ -70,6 +70,8 @@ export function publicStoreHost(host:string):boolean{
  return !/(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|home|corp|test|example|invalid|onion|arpa|home\.arpa)$/.test(name);
 }
 /** The same store with or without a leading www. Used only to accept a redirect the store itself made, never to guess an address. */
+/** The built-in store that owns this host, if any. */
+export const knownMerchantForHost=(host:string):ShopMerchant|null=>{const store=KNOWN_STORES.find(item=>item.host===host.toLowerCase());return store?knownMerchant(store.id):null;};
 export const sameStoreHost=(a:string,b:string)=>a.toLowerCase().replace(/^www\./,'')===b.toLowerCase().replace(/^www\./,'');
 export function genericMerchant(host:string):ShopMerchant{return {id:`store:${host}`,name:host.replace(/^www\./,''),host,origin:`https://${host}`,profile:null,searchUrl:'',limitation:GENERIC_LIMITATION,cartUrl:'',canAddToCart:false};}
 

@@ -2,7 +2,7 @@
 // One record per session, changed only by compare-and-swap. Oron reads; the owner approves the one cart change;
 // payment, sign-in and merchant challenges are always the owner's.
 import {SHOP_LIMITS,type ShopCapture,type ShopOption} from '../../browser-companion/shopping.mjs';
-import {assessOffer,genericMerchant,publicStoreHost,sameStoreHost,canonicalProductUrl,isProductUrl,captureFromHtml,formatMoney,interpretCapture,applyIntent,parseShoppingRequest,rankOffers,tokens,type Money,type Offer,type OfferVariant,type Ranking,type ShopMerchant,type ShopRequest,type Verdict} from './shopping';
+import {assessOffer,genericMerchant,knownMerchantForHost,publicStoreHost,sameStoreHost,canonicalProductUrl,isProductUrl,captureFromHtml,formatMoney,interpretCapture,applyIntent,parseShoppingRequest,rankOffers,tokens,type Money,type Offer,type OfferVariant,type Ranking,type ShopMerchant,type ShopRequest,type Verdict} from './shopping';
 
 export class ShoppingError extends Error{readonly status:number;readonly code:string;constructor(status:number,message:string,code='shopping_error'){super(message);this.status=status;this.code=code;}}
 export type ShopCandidate={id:string;merchantId:string;url:string;title:string;source:'merchant_search'|'public_search'|'owner_link'|'owner_opened';state:'pending'|'read'|'failed'|'blocked'|'needs_browser';note:string;attempts:number};
@@ -115,6 +115,8 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   const gaps=session.merchants.flatMap(merchant=>merchant.state==='needs_browser'?[`${merchant.name} is waiting for your paired browser`]:merchant.state==='blocked'?[`${merchant.name} asked for a sign-in or verification`]:merchant.state==='read'?[]:[`nothing on ${merchant.name} could be read`]);
   const failed=session.candidates.filter(candidate=>candidate.state==='failed'&&candidate.attempts>0&&!/not a (?:readable )?product page/.test(candidate.note)).length;
   if(failed)gaps.push(`${failed} listing(s) could not be opened`);
+  const unread=session.candidates.filter(candidate=>(candidate.state==='needs_browser'||candidate.state==='blocked')&&session.merchants.some(merchant=>merchant.id===candidate.merchantId&&merchant.state==='read')).length;
+  if(unread)gaps.push(`${unread} listing(s) were found but not read`);
   session.ranking=rankOffers(session.offers,session.request,gaps);
   if(session.status!=='closed')session.status=waiting&&!session.checkout?'needs_browser':session.offers.length?'ready':waiting?'needs_browser':'empty';
  };
@@ -210,7 +212,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
     // A product link on another public store joins the comparison as a generic store, read at the address given.
     if(!publicStoreHost(host))fail(400,'That address is not a public store page I can read.','invalid_url');
     if(session.request.merchants.length>=6)fail(400,'This search already has as many stores as I can compare. Start a new search for that link.','too_many_stores');
-    merchant=genericMerchant(host);session.request.merchants=[...session.request.merchants,merchant];
+    merchant=knownMerchantForHost(host)??genericMerchant(host);session.request.merchants=[...session.request.merchants,merchant];
     session.merchants=[...session.merchants,{id:merchant.id,name:merchant.name,host:merchant.host,limitation:merchant.limitation,discovery:'Added from a link you pasted.',state:'empty'}];
    }
    {const parsed=new URL(String(input.url));if(parsed.username||parsed.password||(!merchant.profile&&(parsed.protocol!=='https:'||parsed.port)))fail(400,'That address is not a public store page I can read.','invalid_url');}
