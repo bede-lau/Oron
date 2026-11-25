@@ -51,8 +51,8 @@ export function parseMoney(text:unknown,fallbackCurrency=''):Money|null{
 
 // ---------- request parsing ----------
 const KNOWN_STORES:{id:string;name:string;host:string;aliases:RegExp;search:string;limitation:string}[]=[
- {id:'amazon-uk',name:'Amazon UK',host:'www.amazon.co.uk',aliases:/\bamazon(?:\.co\.uk| uk)?\b/i,search:'',limitation:'Amazon refuses plain server reads, so its pages are read in your paired browser. Prices are for a signed-out or your own session and exclude Prime-only terms.'},
- {id:'temu',name:'Temu',host:'www.temu.com',aliases:/\btemu(?:\.com| uk)?\b/i,search:'',limitation:'Temu search needs a sign-in, which Oron never does. Items are found through public web search, then read from the item page; the price is confirmed only from a page your own browser shows.'},
+ {id:'amazon-uk',name:'Amazon UK',host:'www.amazon.co.uk',aliases:/\bamazon(?:\.co\.uk| uk)?\b/i,search:'',limitation:'Amazon refuses plain server reads, so its pages are read in your paired browser. Prices are for a signed-out or your own session and exclude Prime-only terms. After your approval Oron can add one item to the basket there.'},
+ {id:'temu',name:'Temu',host:'www.temu.com',aliases:/\btemu(?:\.com| uk)?\b/i,search:'',limitation:'Temu search needs a sign-in, which Oron never does. Items are found through public web search, then read from the item page; the price is confirmed only from a page your own browser shows. Adding to basket is left to you.'},
  {id:'dunelm',name:'Dunelm',host:'www.dunelm.com',aliases:/\bdunelm\b/i,search:'https://www.dunelm.com/search?q={query}',limitation:'Read from Dunelm’s public pages. Adding to basket is left to you.'},
  {id:'ikea-uk',name:'IKEA UK',host:'www.ikea.com',aliases:/\bikea\b/i,search:'https://www.ikea.com/gb/en/search/?q={query}',limitation:'Generic store path: public pages only, and adding to basket is left to you.'},
 ];

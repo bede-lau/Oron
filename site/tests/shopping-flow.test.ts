@@ -270,3 +270,9 @@ test('a plain server read follows the store\'s own bare-to-www redirect and noth
   calls.length=0;await networkRead('http://kilnandloom.boutique/x',merchant);await networkRead('https://kilnandloom.boutique:8443/x',merchant);assert.deepEqual(calls,[]);
  }finally{globalThis.fetch=real;}
 });
+
+test('only Amazon UK takes an approved basket add; every other real store is handed to the owner',()=>{
+ const stores=[...parseShoppingRequest('find cheap cotton bath towels on Amazon, Temu, Dunelm and IKEA')!.merchants,...parseShoppingRequest('find cheap cotton bath towels on kilnandloom.boutique')!.merchants];
+ assert.deepEqual(stores.map(item=>[item.id,item.canAddToCart]),[['amazon-uk',true],['temu',false],['dunelm',false],['ikea-uk',false],['store:kilnandloom.boutique',false]]);
+ for(const store of stores.slice(1))assert.match(store.limitation,/adding to basket (?:is left )?to you/i,store.id);
+});

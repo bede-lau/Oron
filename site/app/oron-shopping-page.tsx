@@ -59,7 +59,7 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
   const start = (event: FormEvent) => { event.preventDefault(); if (!message.trim()) return; void run("start", async () => { show(await post<ShopSessionView>("start", { message, assume: true })); setShowAll(false); }); };
   const open = (id: string) => void run(`open:${id}`, async () => show(await request<ShopSessionView>(`/api/shopping/session?id=${encodeURIComponent(id)}`)));
   const choose = (offer: Offer) => view && void run(`select:${offer.id}`, async () => show(await post<ShopSessionView>("select", { id: view.id, revision: view.revision, offerId: offer.id })));
-  const approve = () => view?.checkout?.review && void run("approve", async () => { show(await post<ShopSessionView>("approve", { id: view.id, revision: view.revision, price: view.checkout!.review!.price.amount })); onNotice("Approved. Your paired browser will add it and read the basket back"); });
+  const approve = () => view?.checkout?.review && void run("approve", async () => { show(await post<ShopSessionView>("approve", { id: view.id, revision: view.revision, price: view.checkout!.review!.price.amount })); onNotice(view.offers.find((offer) => offer.id === view.checkout!.offerId)?.addsToBasket ? "Approved. Your paired browser will add it and read the basket back" : "Approved. Add it to the basket on the store yourself"); });
   const cancel = () => view && void run("cancel", async () => show(await post<ShopSessionView>("cancel", { id: view.id })));
   const addLink = (event: FormEvent) => { event.preventDefault(); if (!view || !link.trim()) return; void run("link", async () => { show(await post<ShopSessionView>("link", { id: view.id, url: link.trim() })); setLink(""); }); };
 
@@ -120,15 +120,15 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
             <p>Rechecked {formatTime(checkout.review.checkedAt)}: <strong>{money(checkout.review.price)}</strong>, {checkout.review.availability === "in_stock" ? "in stock" : "stock not confirmed"}.</p>
             {checkout.changes.length > 0 && <ul className="shopping-caveats">{checkout.changes.map((item) => <li key={item}>{item}</li>)}</ul>}
             <div className="shopping-actions">
-              <Button variant="default" className="primary-button" data-testid="shopping-approve" disabled={!!busy} onClick={approve}>{busy === "approve" ? <Spinner /> : <Check size={16} aria-hidden="true" />} Add to basket at {money(checkout.review.price)}</Button>
+              <Button variant="default" className="primary-button" data-testid="shopping-approve" disabled={!!busy} onClick={approve}>{busy === "approve" ? <Spinner /> : <Check size={16} aria-hidden="true" />} {chosen?.addsToBasket ? "Add to basket" : "Approve"} at {money(checkout.review.price)}</Button>
               <Button variant="outline" className="secondary-button" disabled={!!busy} onClick={cancel}><X size={16} aria-hidden="true" /> Cancel</Button>
             </div>
-            <p className="shopping-muted">Oron adds one to the basket and reads the basket back. It never signs in, pays or places an order.</p>
+            <p className="shopping-muted">{chosen?.addsToBasket ? "Oron adds one to the basket and reads the basket back." : `Oron does not add to the basket on ${chosen?.merchantName ?? "this store"}. After you approve, open the product page and add it yourself.`} It never signs in, pays or places an order.</p>
           </>}
           {WAITING.includes(checkout.state) && <p><Spinner /> Waiting for your paired browser</p>}
           {checkout.note && <p data-testid="shopping-note">{checkout.note}</p>}
           {checkout.unknowns.length > 0 && <ul className="shopping-caveats">{checkout.unknowns.map((item) => <li key={item}>{item}</li>)}</ul>}
-          {checkout.handoffUrl && checkout.state !== "ordered_test" && <a className="shopping-handoff" href={checkout.handoffUrl} target="_blank" rel="noreferrer">Open the basket to check out and pay yourself <ExternalLink size={14} aria-hidden="true" /></a>}
+          {checkout.handoffUrl && checkout.state !== "ordered_test" && <a className="shopping-handoff" href={checkout.handoffUrl} target="_blank" rel="noreferrer">{checkout.state === "manual_cart" || !chosen?.addsToBasket ? "Open the product page to add it to your basket and pay yourself" : "Open the basket to check out and pay yourself"} <ExternalLink size={14} aria-hidden="true" /></a>}
           {checkout.order && <p data-testid="shopping-order">Receipt {checkout.order.id}: {checkout.order.total}, {checkout.order.status}. No payment was taken.</p>}
           {!["awaiting_approval", "in_cart", "ordered_test"].includes(checkout.state) && !WAITING.includes(checkout.state) && <div className="shopping-actions"><Button variant="outline" className="secondary-button" disabled={!!busy} onClick={cancel}>Dismiss</Button></div>}
         </div>}
