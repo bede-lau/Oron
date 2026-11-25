@@ -989,3 +989,65 @@ test('contact creation requires its own scope, reviewed destination and revision
  assert.equal((await firstSend).status,'succeeded');
  assert.equal((await actions.execute('owner',two.id,two.revision)).status,'succeeded');assert.equal(creates,3);
 });
+
+for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']]){
+ test('real synthetic '+extension+' upload is read, corrected, drafted and revoked before Calendar approval',{
+  skip:process.env.ORON_QUALIFY_SYNTHETIC_MEDIA!=='1',
+ },async t=>{
+  const {readFile}=await import('node:fs/promises');
+  const {saveChatAttachments}=await import('../lib/oron/attachments.ts');
+  const {conversationStore}=await import('../lib/oron/conversations.ts');
+  const {db}=await import('../lib/oron/store.ts');
+  const name='materials-seminar.'+extension;
+  const bytes=await readFile(new URL('./fixtures/student-capture/'+name,import.meta.url));
+  const liveFetch=globalThis.fetch, f=fixture(t);
+  await f.connect();
+  const localFetch=globalThis.fetch, credential=process.env.OPENAI_API_KEY;
+  assert.ok(credential,'Set OPENAI_API_KEY to run the explicitly enabled synthetic-media qualification.');
+  const bucket=new Map<string,Uint8Array>();
+  environment.BUCKET={
+   put:async(key:string,data:Uint8Array)=>{bucket.set(key,data);},
+   get:async(key:string)=>bucket.has(key)?{arrayBuffer:async()=>Uint8Array.from(bucket.get(key)!).buffer}:null,
+   list:async({prefix}:{prefix:string})=>({objects:[...bucket.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key})),truncated:false}),
+   delete:async(keys:string[])=>{for(const key of keys)bucket.delete(key);},
+  };
+  let realRequests=0;
+  globalThis.fetch=async(input,init)=>{
+   if(String(input)!=='https://api.openai.com/v1/responses')return localFetch(input,init);
+   const body=JSON.parse(String(init?.body));
+   assert.equal(body.model,'gpt-6.1-terra');
+   assert.equal(body.store,false);
+   assert.equal(body.text?.format?.name,'oron_attachment_event');
+   const media=body.input[0].content.find((c:Data)=>c.type==='input_file'||c.type==='input_image');
+   assert.equal(media.file_data??media.image_url,'data:'+mime+';base64,'+bytes.toString('base64'));
+   realRequests++;
+   const headers=new Headers(init?.headers);headers.set('Authorization','Bearer '+credential);
+   return liveFetch(input,{...init,headers,redirect:'error'});
+  };
+  const chats=conversationStore(db()), chat=await chats.create('owner');
+  const [file]=await saveChatAttachments('owner',chat.id,[new File([bytes],name,{type:mime})]);
+  const first=await ask('owner','Add this seminar to my calendar',false,undefined,chat.id,{},[file]);
+  assert.match(JSON.stringify(first.reply),/North Lab/i);
+  assert.equal(first.reply.sources[0].url,file.url);
+  const revised=await ask('owner','Calendar detail: the venue has moved to East Lab; keep the title, date, time and timezone.',false,undefined,chat.id);
+  assert.match(JSON.stringify(revised.reply),/East Lab/i);
+  assert.equal(f.actionCount(),0);
+  const prepared=await ask('owner','Prepare calendar draft',false,undefined,chat.id);
+  assert.equal(prepared.actionIds.length,1);
+  const actions=ownerActions();
+  const draft=await actions.get('owner',prepared.actionIds[0]), payload=draft.payload as CalendarAction;
+  assert.equal(payload.title.toLowerCase(),'materials seminar');
+  assert.equal(Date.parse(payload.start),Date.parse('2026-11-27T09:00:00Z'));
+  assert.equal(Date.parse(payload.end),Date.parse('2026-11-27T10:00:00Z'));
+  assert.equal(payload.timeZone,'Europe/London');
+  assert.equal(payload.location.toLowerCase(),'east lab');
+  assert.equal(draft.evidenceRefs?.[0].url,file.url);
+  const inspected=await actions.inspect('owner',draft.id,draft.revision);
+  assert.equal(await chats.remove('owner',chat.id),true);
+  assert.equal(bucket.size,0);
+  await assert.rejects(actions.approve('owner',draft.id,inspected.revision));
+  assert.equal(f.inserted.length,0);
+  assert.equal(realRequests,2);
+  t.diagnostic('Real '+extension+' extraction and correction: '+payload.title+' · '+payload.start+' to '+payload.end+' · '+payload.timeZone+' · '+payload.location);
+ });
+}
