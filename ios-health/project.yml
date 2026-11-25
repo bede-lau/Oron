@@ -38,6 +38,16 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.oron.healthpilot.tests
+  OronHealthUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: OronHealth
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.oron.healthpilot.uitests
 schemes:
   OronHealth:
     build:
@@ -46,4 +56,5 @@ schemes:
     test:
       targets:
         - OronHealthTests
+        - OronHealthUITests
 

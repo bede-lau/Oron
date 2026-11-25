@@ -33,4 +33,6 @@ jobs:
           simulator=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; runtimes=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime,devices in runtimes.items() if runtime.endswith(".iOS-"+sys.argv[1].replace(".", "-")) for d in devices if d["name"].startswith("iPhone")))' "$sdk")
           xcodebuild -version
           xcodebuild -project OronHealth.xcodeproj -scheme OronHealth -configuration Debug -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO test
+      - name: Compile for physical iPhones without signing
+        run: xcodebuild -project OronHealth.xcodeproj -scheme OronHealth -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 
