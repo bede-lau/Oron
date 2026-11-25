@@ -1,3 +1,5 @@
+import {vortexId,readVortex} from './vortex-events';
+import {isWordPressFeedId,readWordPressPosts} from './wordpress-posts';
 import { db, get, runtime, type RecordItem } from './store';
 import { HttpError } from './auth';
 import { turnFenceGuard, type TurnFence } from './turn-guard';
@@ -11,6 +13,9 @@ import type { SearchWatchClaim } from './search-watch-extraction';
 import { searchStructuredWeb, type StructuredSearchCandidate, type StructuredWebSearchResult } from './structured-web-search';
 import { buildSearchWatchSnapshot, canonicalPublicSearchUrl, qualifySearchWatchItem, type SearchWatchSnapshot } from './public-search-watch';
 import { planWebRetrieval } from './retrieval-strategy';
+import {isSecId,readFilings} from './sec-filings';
+import {ecbNewsId, isFxId, fxSnapshot} from './ecb-market';
+import { isSportsFeedId, readSportsTeam } from './openliga-watch';
 import { isYouTubeFeedId, readYouTubeUploads } from './youtube-uploads';
 import { PUBLISHER_FEEDS, isPublisherFeedId, publisherFeedUrl, readPublisherFeed, type PublisherFeedId } from './publisher-feed';
 import { readMastodonAccount, MastodonWatchError } from './mastodon-watch';
@@ -113,7 +118,7 @@ export function monitorProviderKey(provider: string, url: string): 'apple' | 'go
   return 'gov';
 }
 
-async function readMonitorSource(owner: string, provider: string, url: string, topic?: string, feedId?: PublisherFeedId, watchStartedAt=Date.now()-60_000, identity?: string) {
+async function readMonitorSource(owner: string, provider: string, url: string, topic?: string, feedId?: PublisherFeedId, watchStartedAt=Date.now()-60_000, identity?: string, wordPressSiteId?: number) {
   const key = monitorProviderKey(provider, url); const lockKey = `provider:${key}`;
   const lease = await claimMonitorFetch(lockKey, Date.now(), provider === 'web-search-watch' ? 240_000 : 60_000);
   if (!lease) throw new HttpError(429, 'The source is busy. Please retry shortly.');
@@ -187,11 +192,31 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
       return { title:`Public search: ${topic.slice(0,120)}`, url:'https://api.openai.com/v1/responses', content, checkedAt:snapshot.checkedAt, coverage:[snapshot.coverage,result.limitation].filter(Boolean).join(' '), receipts:[first.receipt,...(result===first?[]:[result.receipt])], partialReason:providerLimitation||evidenceLimitation||null };
     }
     if (provider === 'publisher-feed') {
+      if (feedId===vortexId) {
+        const value=await readVortex();
+        return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage};
+      }
+      if (isWordPressFeedId(feedId)) {
+        const value = await readWordPressPosts(feedId, fetch, wordPressSiteId);
+        return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage,wordPressSiteId:value.siteId};
+      }
+      if (isSecId(feedId)) {
+        const value=await readFilings(feedId,runtime().SEC_CONTACT_EMAIL);
+        return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage};
+      }
+      if (isFxId(feedId)) {
+        const value=await fxSnapshot(feedId);
+        return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage};
+      }
+      if (isSportsFeedId(feedId)) {
+        const value = await readSportsTeam(feedId);
+        return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage};
+      }
       if (isYouTubeFeedId(feedId)) {
         const value = await readYouTubeUploads(feedId, runtime().YOUTUBE_DATA_API_KEY);
         return {title:value.feedTitle, url:value.feedUrl, content:JSON.stringify(value), checkedAt:value.checkedAt, coverage:value.coverage};
       }
-      if (feedId !== 'techcrunch') throw new TypeError('Choose a supported publisher feed.');
+      if (feedId !== 'techcrunch' && feedId !== ecbNewsId) throw new TypeError('Choose a supported publisher feed.');
       const value=await readPublisherFeed(feedId);
       return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:`${value.coverage} ${PUBLISHER_FEEDS[feedId].attribution}`};
     }
@@ -226,7 +251,7 @@ export async function confirmPublicWatch(owner: string, conversationId: string, 
   const observedHash = await digest(snapshot.content);
   // YouTube responses stay in the active read. Persist only the configured URL and an opaque watch baseline.
   const savedContent = proposal.condition === 'publisher_feed' && isYouTubeFeedId(proposal.feedId) ? '' : snapshot.content;
-  const source = { provider, title:snapshot.title, url:snapshot.url, content:savedContent, status:'ready', accessStatus:'available', revision:1, syncedAt:snapshot.checkedAt, syncMode:'watch-only', coverage:snapshot.coverage, receipts:snapshot.receipts || [], partialReason:snapshot.partialReason || null, ...(proposal.condition === 'gov_news' ? {topic:proposal.topic} : {}), ...(proposal.condition === 'topic_watch' ? {query:proposal.query} : {}), ...(proposal.condition === 'publisher_feed' ? {feedId:proposal.feedId,query:proposal.query} : {}), ...(proposal.condition === 'mastodon_account' || proposal.condition === 'bluesky_account' ? {username:proposal.username} : {}), ...(proposal.condition === 'bluesky_account' ? {did:(snapshot as typeof snapshot & {did?:string}).did} : {}) };
+  const source = { ...('wordPressSiteId' in snapshot ? {wordPressSiteId:snapshot.wordPressSiteId} : {}), provider, title:snapshot.title, url:snapshot.url, content:savedContent, status:'ready', accessStatus:'available', revision:1, syncedAt:snapshot.checkedAt, syncMode:'watch-only', coverage:snapshot.coverage, receipts:snapshot.receipts || [], partialReason:snapshot.partialReason || null, ...(proposal.condition === 'gov_news' ? {topic:proposal.topic} : {}), ...(proposal.condition === 'topic_watch' ? {query:proposal.query} : {}), ...(proposal.condition === 'publisher_feed' ? {feedId:proposal.feedId,query:proposal.query} : {}), ...(proposal.condition === 'mastodon_account' || proposal.condition === 'bluesky_account' ? {username:proposal.username} : {}), ...(proposal.condition === 'bluesky_account' ? {did:(snapshot as typeof snapshot & {did?:string}).did} : {}) };
   const baseline = proposal.condition === 'apple_price' ? { thresholdPence:proposal.thresholdPence, priceMatched:JSON.parse(snapshot.content).pricePence < proposal.thresholdPence, lastPricePence:JSON.parse(snapshot.content).pricePence } : proposal.condition === 'gov_news' ? { seenNewsIds:JSON.parse(snapshot.content).map((item:{id:string})=>item.id) } : proposal.condition === 'topic_watch' ? { searchSnapshot:JSON.parse(snapshot.content), searchItemHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]), query:proposal.query, baselinePending:true } : proposal.condition==='publisher_feed'?{feedId:proposal.feedId,publisherItemIds:JSON.parse(snapshot.content).items.map((item:{id:string})=>item.id),query:proposal.query}:proposal.condition==='mastodon_account'?{mastodonStatusHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]),username:proposal.username}:proposal.condition==='bluesky_account'?{blueskyPostHashes:JSON.parse(snapshot.content).items.map((item:{id:string;contentHash:string})=>[item.id,item.contentHash]),username:proposal.username,did:(snapshot as typeof snapshot & {did?:string}).did}:{};
   const watch = { title:source.title.slice(0,240), detail:source.coverage, kind:'watch', condition:proposal.condition, sourceUrl:snapshot.url, sourceId, observedHash, intervalMinutes:proposal.intervalMinutes, lastCheckedAt:deferredSearch?null:snapshot.checkedAt, dueAt:deferredSearch?now:now+proposal.intervalMinutes*60_000, status:'active', createdBy:'owner', monitorState:deferredSearch?'baseline_pending':'watching', ...baseline };
   const fence = turnFenceGuard(owner, turn);
@@ -246,7 +271,7 @@ export async function refreshPublicWatchSource(owner: string, source: RecordItem
   const prior = storedData(source);
   const raw = await db().prepare("SELECT data FROM records WHERE owner=? AND kind='source' AND id=?").bind(owner, source.id).first<{data:string}>();
   if (!raw || JSON.stringify(JSON.parse(raw.data)) !== JSON.stringify(prior)) throw new HttpError(409, 'The watched source changed before refresh.');
-  const snapshot = await readMonitorSource(owner, source.provider, source.url, source.topic || source.query || source.username,source.provider==='publisher-feed'?source.feedId as PublisherFeedId:undefined,watchStartedAt,source.provider==='bluesky-account'&&typeof source.did==='string'?source.did:undefined);
+  const snapshot = await readMonitorSource(owner, source.provider, source.url, source.topic || source.query || source.username,source.provider==='publisher-feed'?source.feedId as PublisherFeedId:undefined,watchStartedAt,source.provider==='bluesky-account'&&typeof source.did==='string'?source.did:undefined,source.wordPressSiteId);
   if(source.provider==='mastodon-account'){
     let previous:unknown,current:unknown;
     try{previous=JSON.parse(String(source.content||'')).items;current=JSON.parse(snapshot.content).items;}catch{throw new HttpError(503,'Mastodon returned an invalid snapshot. The previous baseline was kept.');}

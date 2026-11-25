@@ -92,3 +92,16 @@ test('a deadline does not become an automatic one-off schedule or skip review an
  assert.equal(accountabilitySetupFromTurn('confirm goal',{accountabilitySetup:review?.draft??null})?.kind,'confirm');
 });
 
+
+test('free-form personal goals require an explicit check-in request, one clear recurring time and reviewable tone',()=>{
+ const initial=accountabilitySetupFromTurn('Can you help me stay consistent with my workouts? Check in every day at 7pm. Be more direct.',null,{timeZone:'Europe/London'});
+ assert.equal(initial?.draft?.goal,'my workouts');assert.equal(initial?.draft?.tone,'direct');assert.deepEqual(initial?.draft?.cadence,{type:'daily',time:'19:00'});
+ const ready=accountabilitySetupFromTurn('Lay out my trainers',{accountabilitySetup:initial?.draft});
+ assert.equal(ready?.draft?.waitingFor,'confirmation');
+ const edited=accountabilitySetupFromTurn('Please be gentler',{accountabilitySetup:ready?.draft});
+ assert.equal(edited?.draft?.tone,'gentle');assert.equal(edited?.kind,'reply');
+ assert.equal(accountabilitySetupFromTurn('I want to get back into running.',null),null);
+ assert.equal(accountabilitySetupFromTurn('Explain “can you help me stay consistent with my workouts”',null),null);
+ const unclear=accountabilitySetupFromTurn('Hold me accountable for revision. Check in every Tuesday at 6pm or Thursday at 8pm.',null);
+ assert.equal(unclear?.draft?.cadence,null);
+});

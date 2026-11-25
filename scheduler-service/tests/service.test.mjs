@@ -147,3 +147,30 @@ test('shutdown drains an active wake and concurrent callers share its receipt', 
  const persisted = JSON.parse(await readFile(config.stateFile, 'utf8'));
  assert.equal(persisted.ticks, 1);
 });
+
+test('scheduler signs explicitly configured public identifiers and excludes unrelated deployment variables',()=>{
+ const serviceId='01234567-89ab-cdef-0123-456789abcdef';
+ const base={ENABLED:'true',ORON_SITE_URL:'https://example.test',ORON_SCHEDULER_SECRET:SECRET,ORON_SITE_ACCESS_TOKEN:'private-test-token',RAILWAY_SERVICE_ID:serviceId,RAILWAY_PROJECT_NAME:'private-name'};
+ const normal=readConfig({...base,ORON_AUTOMATION_ID:'evening-study'});
+ assert.deepEqual(normal.problems,[]);assert.deepEqual(normal.caller,{automationId:'evening-study',serviceId});
+ const headers=tickHeaders(SECRET,Date.now(),normal.caller),raw=headers['x-oron-scheduler-caller'];
+ const expected=createHmac('sha256',SECRET).update('v2.'+headers['x-oron-timestamp']+'.'+headers['x-oron-nonce']+'.'+TICK_PATH+'.'+raw).digest('hex');
+ assert.equal(headers.authorization,'Oron-HMAC-v2 '+expected);assert.deepEqual(JSON.parse(raw),normal.caller);
+ assert.doesNotMatch(raw,/private|token|secret/i);
+ assert.deepEqual(readConfig(base).caller,{serviceId});
+ assert.equal(readConfig({...base,RAILWAY_SERVICE_ID:''}).caller,undefined);
+ assert.deepEqual(readConfig({...base,ORON_AUTOMATION_ID:'arbitrary sensitive content'}).problems,['ORON_AUTOMATION_ID has an invalid identifier format']);
+ assert.deepEqual(readConfig({...base,RAILWAY_REPLICA_ID:'unverified-name'}).problems,['RAILWAY_REPLICA_ID has an invalid identifier format']);
+});
+
+test('the new sender can keep using the old Site protocol during rollout and never retries a rejected declaration as unsigned metadata',async t=>{
+ const legacy=await fixtureSite();t.after(()=>legacy.close());
+ const env={ENABLED:'true',ORON_SITE_URL:legacy.url,ORON_ALLOW_HTTP_FIXTURE:'true',ORON_SCHEDULER_SECRET:SECRET,ORON_AUTOMATION_ID:'study'};
+ assert.equal((await sendTick(readConfig(env))).status,401);
+ assert.equal(legacy.seen.length,1);
+ const compatible=readConfig({...env,ORON_SCHEDULER_PROTOCOL:'legacy'});
+ assert.deepEqual(compatible.problems,[]);assert.equal(compatible.caller,undefined);
+ assert.equal((await sendTick(compatible)).status,200);
+ assert.equal(legacy.seen.length,2);
+ assert.deepEqual(readConfig({...env,ORON_AUTOMATION_ID:SECRET}).problems,['ORON_AUTOMATION_ID has an invalid identifier format']);
+});

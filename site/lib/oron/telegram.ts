@@ -44,7 +44,7 @@ function safeNetworkFailure(error:unknown){
  return 'Telegram could not be reached.'+(detail?' '+detail:'')+(metadata?' ['+metadata+']':'');
 }
 const isDelivery=(method:string)=>method==='sendMessage'||method==='sendPhoto';
-async function call(token:string,method:string,payload:Data={}){
+async function call(token:string,method:string,payload:Data={},checkedStudentSend=false){
  let response:Response;
  try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'manual',signal:AbortSignal.timeout(15000)});}catch(error){if(isDelivery(method))throw new TelegramDeliveryError(true);throw new HttpError(502,safeNetworkFailure(error));}
  // Never follow a credential-bearing URL. A redirect cannot confirm whether a send completed.
@@ -52,13 +52,18 @@ async function call(token:string,method:string,payload:Data={}){
  let data:Data;try{data=await response.json() as Data;}catch{if(isDelivery(method))throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
  if(isDelivery(method)){
   if(response.ok&&data&&typeof data==='object'&&data.ok===true)return data.result;
+  if(checkedStudentSend){
+   const rejected=data?.ok===false && data.error_code===response.status && [400,401,403,404,409,429].includes(response.status);
+   throw new TelegramDeliveryError(!rejected);
+  }
   // Only Telegram's own explicit refusal is definite: a JSON object with ok:false and no 5xx in the HTTP status or
   // error_code. Anything else that parses ({}, a result without ok, a 5xx inside or outside the body) may have been sent.
   const body=data&&typeof data==='object'&&!Array.isArray(data)?data:null,code=body?.error_code;
   const refused=!!body&&body.ok===false&&response.status<500&&(code===undefined||Number.isInteger(code)&&(code as number)>=400&&(code as number)<500);
   throw new TelegramDeliveryError(!refused);
  }
- if(!response.ok||!data.ok){const status=Number.isInteger(data.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}return data.result;
+ if(!response.ok||!data?.ok){const status=Number.isInteger(data?.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}
+ return data.result;
 }
 async function resolveToken(owner:string,currentSettings?:Data){
  const s=currentSettings??await settings(owner);
@@ -68,6 +73,20 @@ async function resolveToken(owner:string,currentSettings?:Data){
 }
 /** Owner-only transport shared by personal inbox review and Business Bot delivery. */
 export async function telegramApi(owner:string,method:string,payload:Data={}){return call(await resolveToken(owner),method,payload);}
+/** Student delivery uses one checked bot credential and never reads the owner's destination for a send. */
+export async function studentBotTransport(owner:string){
+ const cfg=await settings(owner),url=configuredWebhookUrl();
+ if(!url || !webhookRelayAvailable() || cfg.telegramTransport!=='webhook' || cfg.telegramWebhookUrl!==url)return null;
+ const token=await resolveToken(owner,cfg).catch(()=>null);
+ if(!token || !/^\d{5,15}:[A-Za-z0-9_-]{20,100}$/.test(token))return null;
+ const botId=token.split(':',1)[0];
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
+ const tag=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+ return {botId,tag,url,storedToken:typeof cfg.telegramToken==='string'?cfg.telegramToken:null,
+  getIdentity:()=>call(token,'getMe') as Promise<Data>,
+  getWebhook:()=>call(token,'getWebhookInfo') as Promise<Data>,
+  send:(chatId:string,text:string)=>call(token,'sendMessage',{chat_id:chatId,text},true) as Promise<Data>};
+}
 /** Bounded image download. Neither the token nor the media URL leaves this module. */
 export async function telegramFile(owner:string,path:string,limit:number){
  if(!/^[A-Za-z0-9_/.-]+$/.test(path)||path.includes('..'))throw new HttpError(400,'Invalid Telegram image path.');
@@ -211,6 +230,7 @@ export function renderTelegramCalendarReview(payload:Extract<ActionPayload,{kind
 function calendarColorLine(payload:Extract<ActionPayload,{kind:'calendar'}>){const label=calendarColorLabel(payload.colorId);return `${label?`\nColour: ${label}`:''}${payload.meet?'\nGoogle Meet link: will be added':''}`;}
 const calendarTitleLine=(title:string)=>title?`“${title}”`:'(No title)';
 function renderActionPayload(payload:ActionPayload){
+ if(payload.kind==='contact')return `Contact name: ${payload.name}\nEmail: ${payload.email}`;
  if(payload.kind==='gmail-label')return `Label name: ${payload.name}`;
  if(payload.kind==='email')return `To: ${payload.to}\nSubject: ${payload.subject}\n\nMessage:\n${payload.body}`;
  if(payload.kind==='calendar')return `${calendarTitleLine(payload.title)}\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.description?`\nNote: ${payload.description}`:''}`;
@@ -218,7 +238,7 @@ function renderActionPayload(payload:ActionPayload){
  if(payload.kind==='task')return `Task: ${payload.title}\nGoogle Tasks list ID: ${payload.taskListId}\nDue: ${payload.due||'No due date'}${payload.notes?`\n\nNotes:\n${payload.notes}`:''}`;
  return `Notion page ID: ${payload.pageId}\n\nText to append:\n${payload.text}`;
 }
-function actionKindLabel(payload:ActionPayload){return payload.kind==='gmail-label'?'Gmail label':payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='calendar-update'?'Calendar event update':payload.kind==='task'?'Google Task':'Notion update';}
+function actionKindLabel(payload:ActionPayload){return payload.kind==='contact'?'Google contact':payload.kind==='gmail-label'?'Gmail label':payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='calendar-update'?'Calendar event update':payload.kind==='task'?'Google Task':'Notion update';}
 function actionTargetLine(target:TelegramActionTarget){
  return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}${target.id!==target.title?`\nID: ${target.id}`:''}`;
 }
@@ -304,7 +324,7 @@ async function reviewPendingAction(owner:string,token:string,chatId:string,userI
  }
  await sendActionReview(owner,chosen[0].id,chatId,userId,token);
 }
-function actionTitle(payload:ActionPayload){return (payload.kind==='gmail-label'?payload.name:payload.kind==='email'?payload.subject:payload.kind==='notion'?payload.text:payload.title).replace(/\s+/g,' ').trim().slice(0,80)||'(untitled)';}
+function actionTitle(payload:ActionPayload){return (payload.kind==='contact'||payload.kind==='gmail-label'?payload.name:payload.kind==='email'?payload.subject:payload.kind==='notion'?payload.text:payload.title).replace(/\s+/g,' ').trim().slice(0,80)||'(untitled)';}
 function privateCallbackUpdate(update:Data){
  const query=update.callback_query;
  if(!query||typeof query.id!=='string'||!Number.isSafeInteger(query.from?.id)||query.from?.is_bot||!Number.isSafeInteger(query.message?.message_id)||!Number.isSafeInteger(query.message?.chat?.id)||query.message?.chat?.type!=='private'||typeof query.data!=='string')return null;
@@ -469,8 +489,15 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   }else if(message.text.startsWith('/start ')){
    const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;
   if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
-    const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind('telegram-link',raw).run();
-    if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
+    const {noStudentChatSql}=await import('./student-telegram');
+    const chat=String(message.chat.id),user=String(message.from.id),at=Date.now();
+    const assigned=db().prepare(`INSERT INTO keys(key,value,updated_at)
+     SELECT ?,json_set(COALESCE((SELECT value FROM keys WHERE key=?),'{}'),'$.telegramChatId',?,'$.telegramUserId',?),?
+     WHERE (SELECT value FROM keys WHERE key='telegram-link')=? AND ${noStudentChatSql}
+     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+     .bind('settings:'+owner,'settings:'+owner,chat,user,at,raw,chat);
+    const [assignment]=await db().batch([assigned,db().prepare("DELETE FROM keys WHERE key='telegram-link' AND value=? AND (SELECT json_extract(value,'$.telegramChatId') FROM keys WHERE key=?)=?").bind(raw,'settings:'+owner,chat)]);
+    if(assignment.meta.changes){if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    const goalReplyId=Number(message.reply_to_message?.message_id);
@@ -640,6 +667,7 @@ export async function webhookRequest(request:Request,ctx:{waitUntil(p:Promise<un
  try{
   const update=await jsonBody(request);
   if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
+  if(await (await import('./student-telegram')).studentTelegramUpdate(update))return Response.json({ok:true});
   // Telegram retries only non-2xx responses. Process this update before acknowledging it;
   // the durable insert and claim make a repeated delivery harmless.
   const processing=handleUpdate(update,{waitUntil:(promise)=>ctx.waitUntil(promise)});

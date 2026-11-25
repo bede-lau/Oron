@@ -122,3 +122,79 @@ test('a natural Telegram voice reminder reaches review and only an exact typed r
  assert.equal(modelCalls(),0);
  assert.equal(sqlite.prepare('select count(*) as n from telegram_updates').get()!.n,5);
 });
+
+test('transcription uploads retain the accepted container extension, bytes and media type',async t=>{
+ const {openaiTranscriptionAdapter}=await import('../lib/oron/voice-input.ts');
+ const original=globalThis.fetch;
+ t.after(()=>{globalThis.fetch=original;});
+ const cases=[
+  ['audio/ogg; codecs=opus','ogg'],['audio/opus','ogg'],['audio/mpeg','mp3'],['audio/mp4','mp4'],
+  ['AUDIO/X-M4A','m4a'],['audio/m4a','m4a'],['audio/wav','wav'],['audio/webm','webm'],
+ ];
+ const audio=new Uint8Array([19,31,47]);
+ for(const [mime,extension] of cases){
+  globalThis.fetch=async(url,init)=>{
+   assert.equal(String(url),'https://api.openai.com/v1/audio/transcriptions');
+   const file=(init?.body as FormData).get('file') as File;
+   assert.equal(file.name,'voice.'+extension);
+   assert.equal(file.type,mime.split(';')[0].toLowerCase());
+   assert.deepEqual(new Uint8Array(await file.arrayBuffer()),audio);
+   return Response.json({text:'Synthetic transcript'});
+  };
+  const result=await openaiTranscriptionAdapter().transcribe(audio,mime,new AbortController().signal);
+  assert.equal(result.text,'Synthetic transcript');
+ }
+});
+
+for(const extension of ['m4a','ogg']){
+ test('synthetic Telegram '+extension+' reaches real transcription, correction, exact confirmation and stop',{
+ skip:process.env.ORON_QUALIFY_SYNTHETIC_MEDIA!=='1',
+},async t=>{
+ const {readFile}=await import('node:fs/promises');
+ const {listFollowups,stopFollowup}=await import('../lib/oron/followups.ts');
+ const {listVoiceTranscripts}=await import('../lib/oron/voice-input.ts');
+ const audio=await readFile(new URL('./fixtures/student-capture/reminder.'+extension,import.meta.url));
+ const liveFetch=globalThis.fetch;
+ const {sent}=fixture(t);
+ const localFetch=globalThis.fetch;
+ const credential=process.env.OPENAI_API_KEY;
+ assert.ok(credential,'Set OPENAI_API_KEY to run the explicitly enabled synthetic-media qualification.');
+ let transcriptions=0;
+ globalThis.fetch=async(input,init)=>{
+  const url=String(input);
+  if(url.startsWith('https://api.telegram.org/file/'))return new Response(audio);
+  if(url==='https://api.openai.com/v1/audio/transcriptions'){
+   const upload=(init?.body as FormData).get('file') as File;
+   assert.equal(upload.name,'voice.'+extension);
+   assert.deepEqual(Buffer.from(await upload.arrayBuffer()),audio);
+   transcriptions++;
+   const headers=new Headers(init?.headers);headers.set('Authorization','Bearer '+credential);
+   return liveFetch(url,{...init,headers,redirect:'error'});
+  }
+  return localFetch(input,init);
+ };
+ const now=Date.now;Date.now=()=>Date.parse('2026-11-25T12:00:00Z');t.after(()=>{Date.now=now;});
+ await keySet('owner','owner');
+ await saveSettings('owner',{telegramChatId:'1',telegramUserId:'7',timeZone:'Europe/London'});
+ const send=(id:number,body:Data)=>handleUpdate({update_id:id,message:{message_id:id,from:{id:7,is_bot:false},chat:{id:1,type:'private'},...body}});
+ const voice={file_id:'synthetic-reminder',file_unique_id:'synthetic-reminder-1',duration:4,...(extension==='ogg'?{}:{mime_type:'audio/x-m4a'}),file_size:audio.length};
+ await send(101,{voice});
+ const [received]=await listVoiceTranscripts('owner');
+ assert.equal(received.status,'transcribed');
+ assert.match(received.text,/group project tomorrow/i);
+ assert.match(sent.at(-1)!,/2026-11-26/);
+ await send(101,{voice});
+ assert.equal(transcriptions,1);
+ await send(102,{text:'Capture a commitment: Ask Maya about the group project. Person: Maya. Remind me tomorrow at 17:30.'});
+ assert.match(sent.at(-1)!,/Person: Maya/);
+ assert.match(sent.at(-1)!,/2026-11-26 at 17:30/);
+ assert.equal((await listFollowups('owner')).length,0);
+ await send(103,{text:'confirm commitment'});
+ const [saved]=await listFollowups('owner');
+ assert.equal(saved.commitment.person,'Maya');
+ assert.equal(saved.dueAt,Date.parse('2026-11-26T17:30:00Z'));
+ await stopFollowup('owner',saved.id);
+ assert.equal((await listFollowups('owner'))[0].status,'stopped');
+ t.diagnostic('Real synthetic '+extension+' transcript: '+received.text);
+});
+}

@@ -1,3 +1,4 @@
+import type {ContactCreateAction} from './contact-create';
 export type EmailAction={kind:'email';to:string;subject:string;body:string};
 /** A booking drafted from a checked free interval: its current interval is re-read right before the write. */
 export type AvailabilityCheck={calendars:string[];start:number;end:number;checkedAt:number};
@@ -14,12 +15,12 @@ export type CalendarUpdateAction={kind:'calendar-update';calendarId:string;event
 export type TaskAction={kind:'task';taskListId:string;title:string;notes:string;due:string|null};
 export type NotionAction={kind:'notion';pageId:string;text:string};
 export type GmailLabelAction={kind:'gmail-label';name:string};
-export type ActionPayload=GmailLabelAction|EmailAction|CalendarAction|CalendarUpdateAction|TaskAction|NotionAction;
-export type ActionProviderReceipt={provider:'gmail'|'calendar'|'tasks'|'notion';externalId:string;url:string;verified:boolean;detail:string};
+export type ActionPayload=ContactCreateAction|GmailLabelAction|EmailAction|CalendarAction|CalendarUpdateAction|TaskAction|NotionAction;
+export type ActionProviderReceipt={provider:'contacts'|'gmail'|'calendar'|'tasks'|'notion';externalId:string;url:string;verified:boolean;detail:string};
 export type ActionReconcileOptions={receipt?:ActionProviderReceipt;notBefore?:number;manual?:boolean};
 /** Owner-scoped canonical event identity. `key` is the payload tuple (one key for evidence, ordinary and legacy creates of the same event); `uid` is lookup evidence only; `separateFrom` lists calendar event ids the owner explicitly reviewed as different events. */
 export type EventIdentity={key:string;source:'ics-uid'|'title-interval'|'payload';uid?:string;calendars:string[];separateFrom?:string[]};
 export type EvidenceRef={kind:'gmail'|'calendar'|'attachment'|'public-page'|'saved-source';id:string;url:string;title:string};
 export type ActionRecord={executionStartedAt?:number;availabilityCheck?:AvailabilityCheck;eventIdentity?:EventIdentity;evidenceRefs?:EvidenceRef[];duplicateOf?:{id:string;url:string;title:string};unresolvedMatches?:{id:string;url:string;title:string}[];target?:{id:string;title:string;url:string;type:'page'|'account'};id:string;revision:number;payload:ActionPayload;status:'draft'|'approved'|'executing'|'succeeded'|'failed'|'unknown'|'cancelled';createdAt:number;updatedAt:number;approval?:{id:string;hash:string;expiresAt:number;connectionHash:string;accountId?:string;target?:{id:string;title:string;url:string;type:'page'|'account'}};receipt?:ActionProviderReceipt;error?:string;executionId?:string;conversationId?:string;sourceRevisions?:{id:string;revision:number;fence?:'access'}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[]};
 /** Calendar updates use the same Google Calendar permission as calendar creation. */
-export type ActionCapabilities=Record<'email'|'calendar'|'task'|'notion',{available:boolean;reason?:string}> & {'gmail-label'?:{available:boolean;reason?:string}};
+export type ActionCapabilities=Record<'email'|'calendar'|'task'|'notion',{available:boolean;reason?:string}> & {contact?:{available:boolean;reason?:string};'gmail-label'?:{available:boolean;reason?:string}};

@@ -1,5 +1,10 @@
+import {vortexId,vortexFeed,readVortex} from './vortex-events';
+import { isWordPressFeedId, wordPressHome, readWordPressPosts, type WordPressFeedId } from './wordpress-posts';
+import {isSecId, filingUrl, type SecFeedId} from './sec-filings';
+import { ecbNewsId, isFxId, fxSourceUrl, fxTerms, type FxFeedId } from './ecb-market';
+import { isSportsFeedId, sportsFeedUrl, type SportsFeedId } from './openliga-watch';
 import { isYouTubeFeedId, youtubeChannelUrl, type YouTubeFeedId } from './youtube-uploads';
-export type PublisherFeedId = 'techcrunch' | YouTubeFeedId;
+export type PublisherFeedId = 'techcrunch' | typeof ecbNewsId | FxFeedId | SecFeedId | YouTubeFeedId | SportsFeedId | WordPressFeedId | typeof vortexId;
 export type PublisherFeedItem = {
   id: string;
   title: string;
@@ -7,6 +12,8 @@ export type PublisherFeedItem = {
   summary: string;
   publishedAt: string | null;
   updatedAt: string | null;
+  eventDate?: string;
+  location?: string;
   publisher: string;
 };
 export type PublisherFeedSnapshot = {
@@ -26,7 +33,12 @@ type PublisherFeedMetadata = {
   coverage: string;
 };
 
-export const PUBLISHER_FEEDS: Readonly<Record<'techcrunch', PublisherFeedMetadata>> = Object.freeze({
+export const PUBLISHER_FEEDS: Readonly<Record<'techcrunch' | typeof ecbNewsId, PublisherFeedMetadata>> = Object.freeze({
+  [ecbNewsId]: Object.freeze({
+    publisher: 'European Central Bank', feedTitle: 'ECB news', feedUrl: 'https://www.ecb.europa.eu/rss/press.html',
+    coverage: 'Latest European Central Bank press releases, speeches and interviews. Links open the original ECB publications.',
+    attribution: 'Source: European Central Bank.',
+  }),
   techcrunch: Object.freeze({
     publisher: 'TechCrunch',
     feedTitle: 'TechCrunch',
@@ -37,11 +49,15 @@ export const PUBLISHER_FEEDS: Readonly<Record<'techcrunch', PublisherFeedMetadat
 });
 
 export function isPublisherFeedId(input: unknown): input is PublisherFeedId {
-  return input === 'techcrunch' || isYouTubeFeedId(input);
+  return input===vortexId || isWordPressFeedId(input) || isSecId(input) || input === ecbNewsId || isFxId(input) || input === 'techcrunch' || isYouTubeFeedId(input) || isSportsFeedId(input);
 }
 
 export function publisherFeedUrl(id: PublisherFeedId) {
-  return id === 'techcrunch' ? PUBLISHER_FEEDS.techcrunch.feedUrl : youtubeChannelUrl(id);
+  if (id===vortexId) return vortexFeed;
+  if (isWordPressFeedId(id)) return wordPressHome(id);
+  if (isSecId(id)) return filingUrl(id);
+  if (isFxId(id)) return fxSourceUrl(fxTerms(id).currency);
+  return id === 'techcrunch' || id === ecbNewsId ? PUBLISHER_FEEDS[id].feedUrl : isSportsFeedId(id) ? sportsFeedUrl(id) : youtubeChannelUrl(id);
 }
 
 const MAX_FEED_BYTES = 300_000;
@@ -345,8 +361,10 @@ async function boundedText(response: Response, limit: number): Promise<string> {
 }
 
 export async function readPublisherFeed(feedId: PublisherFeedId, fetcher: typeof fetch = fetch): Promise<PublisherFeedSnapshot> {
-  if (!Object.hasOwn(PUBLISHER_FEEDS, feedId)) throw new TypeError('Choose a supported publisher feed.');
-  const metadata = PUBLISHER_FEEDS.techcrunch;
+  if (feedId===vortexId) return readVortex(fetcher);
+  if (isWordPressFeedId(feedId)) return readWordPressPosts(feedId, fetcher);
+  if (feedId !== 'techcrunch' && feedId !== ecbNewsId) throw new TypeError('Choose a supported publisher feed.');
+  const metadata = PUBLISHER_FEEDS[feedId];
   const response = await fetcher(metadata.feedUrl, {
     method: 'GET',
     redirect: 'manual',

@@ -1,0 +1,58 @@
+import { db, keyGet, runtime } from './store';
+
+type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS';
+function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):string[]{
+ const raw=(runtime() as Partial<Record<StudentBinding,string>>)[binding];
+ if(!raw || raw.length>12000)return [];
+ try{
+  const ids:unknown=JSON.parse(raw);
+  return Array.isArray(ids) && ids.length<=64 && ids.every(id=>typeof id==='string' && /^[a-zA-Z0-9_:.-]{1,160}$/.test(id))?[...new Set(ids)]:[];
+ }catch{return [];}
+}
+export const studentEnrolled=(actor:string)=>participants().includes(actor);
+export const studentStudyEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_STUDY_GOAL_PARTICIPANTS').includes(actor);
+export const studentDeliveryActors=()=>participants('STUDENT_TELEGRAM_PARTICIPANTS').filter(studentStudyEnabled);
+export const studentTelegramEnabled=(actor:string)=>studentDeliveryActors().includes(actor);
+export async function studentWorkspaceScope(owner:string,actor:string){
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,actor])));
+ return 'student-journal:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+}
+const accessKey=(scope:string)=>'student-workspace-access:'+scope;
+const activeGrant=(value:string|null)=>value===null || /^active:[a-f0-9-]{36}$/.test(value);
+export type StudentGrant={actor:string;owner:string;scope:string;generation:string|null};
+export async function studentWorkspace(actor:string):Promise<{mode:'ordinary'|'unavailable'}|{mode:'student';grant:StudentGrant}>{
+ if(!studentEnrolled(actor))return {mode:'ordinary'};
+ const owner=await keyGet('owner');
+ if(owner===actor)return {mode:'ordinary'};
+ if(!owner)return {mode:'unavailable'};
+ const scope=await studentWorkspaceScope(owner,actor),generation=await keyGet(accessKey(scope));
+ if(scope===owner || !activeGrant(generation))return {mode:'unavailable'};
+ return {mode:'student',grant:{scope,generation,owner,actor}};
+}
+export function studentMutationGuard(grant?:StudentGrant){
+ if(!grant)return {sql:'',bindings:[]};
+ if(!studentEnrolled(grant.actor))return {sql:' AND 0',bindings:[]};
+ return {sql:" AND (SELECT value FROM keys WHERE key='owner')=? AND (SELECT value FROM keys WHERE key=?) IS ?",bindings:[grant.owner,accessKey(grant.scope),grant.generation]};
+}
+export async function studentGrantCurrent(grant:StudentGrant){
+ const current=await studentWorkspace(grant.actor);
+ return current.mode==='student' && current.grant.scope===grant.scope && current.grant.generation===grant.generation;
+}
+export async function studentAccessList(owner:string){
+ return Promise.all(participants().filter(id=>id!==owner).map(async actor=>{
+  const value=await keyGet(accessKey(await studentWorkspaceScope(owner,actor)));
+  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor)};
+ }));
+}
+export async function updateStudentAccess(owner:string,actor:string,active:boolean,generation:string|null){
+ if(!studentEnrolled(actor)||actor===owner)return false;
+ const key=accessKey(await studentWorkspaceScope(owner,actor)),value=(active?'active:':'revoked:')+crypto.randomUUID();
+ const write=db().prepare("INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key='owner')=? AND (SELECT value FROM keys WHERE key=?) IS ? ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
+  .bind(key,value,Date.now(),owner,key,generation);
+ if(active)return Number((await write.run()).meta.changes)===1;
+ const scope=key.slice('student-workspace-access:'.length);
+ const forget=db().prepare('DELETE FROM keys WHERE key IN (?,?) AND (SELECT value FROM keys WHERE key=?)=?')
+  .bind('student-telegram-binding:'+scope,'student-goal-chat:'+scope,key,value);
+ const [result]=await db().batch([write,forget]);
+ return Number(result.meta.changes)===1;
+}

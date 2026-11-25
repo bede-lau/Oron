@@ -1,7 +1,8 @@
+import {schedulerCaller} from './scheduler-ingress';
 import {db, get, keyGet, keySet, list, put, settings, type Data, type RecordItem} from './store';
 import {HttpError} from './auth';
 import {GOAL_RUN_SOURCE_PATHS, JOB_KIND, JOB_LIMITS, GoalCheckinAttributionError, listJobRuns, nextOccurrence, persistGoalCheckinClaim, validateJobInput, type GoalRunAttribution, type GoalRunSourcePath, type JobSchedule} from './jobs';
-import {explicitCadence, explicitTimeZone} from './accountability-conversation';
+import {explicitCadence, explicitTimeZone, requestedTone} from './accountability-conversation';
 import {turnFenceGuard,type TurnFence} from './turn-guard';
 
 /** Owner-authored goals are separate from learned memories and external actions. */
@@ -27,7 +28,7 @@ async function updateCheckinRun(owner:string,attribution:GoalRunAttribution,patc
  await put(owner,CHECKIN_RUN_KIND,{...body(row),...patch},attribution.runId);
 }
 
-function fields(input:Data,zone:string){
+export function validateGoalFields(input:Data,zone:string){
  const title=clean(input.title,'a goal',120), nextStep=clean(input.nextStep,'a next step',500), selectedTone=tone(input.tone);
  const job=validateJobInput({title,schedule:input.schedule,timeZone:input.timeZone||zone,action:{type:'reminder',text:nextStep},respectQuietHours:true,missedPolicy:'catch_up_once',source:'web'},zone);
  if(job.schedule.type==='once')throw new HttpError(400,'Choose a daily or weekly check-in.');
@@ -40,7 +41,7 @@ export async function listGoals(owner:string){
   const job=await get(owner,JOB_KIND,goal.jobId),latest=(await listJobRuns(owner,goal.jobId))[0];
   const rows=await db().prepare(`SELECT id,data,created_at FROM records WHERE owner=? AND kind='${CHECKIN_RUN_KIND}' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC LIMIT 10`).bind(owner,goal.id).all<{id:string;data:string;created_at:number}>();
   const recentCheckins=(rows.results||[]).map(row=>{
-   try{const receipt=JSON.parse(row.data) as Data;const sourcePath=knownGoalRunSourcePath(receipt.sourcePath)?receipt.sourcePath:null;const evidence=receipt.schedulerCredential as Data|undefined;const schedulerCredential=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress&&evidence?.credentialLabel==='Oron wake-up scheduler credential'&&typeof evidence.requestNonce==='string'&&/^[a-f0-9]{16,64}$/.test(evidence.requestNonce)&&Number.isSafeInteger(evidence.signedTimestamp)?{credentialLabel:evidence.credentialLabel}:undefined;return {runId:row.id,sourcePath,...(schedulerCredential?{schedulerCredential}:{}),status:checkinRunStatus(receipt.status),startedAt:checkinTimestamp(receipt.startedAt)??checkinTimestamp(row.created_at),completedAt:checkinTimestamp(receipt.completedAt)};}
+   try{const receipt=JSON.parse(row.data) as Data;const sourcePath=knownGoalRunSourcePath(receipt.sourcePath)?receipt.sourcePath:null;const evidence=receipt.schedulerCredential as Data|undefined;const caller=schedulerCaller(evidence?.caller);const schedulerCredential=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress&&evidence?.credentialLabel==='Oron wake-up scheduler credential'&&typeof evidence.requestNonce==='string'&&/^[a-f0-9]{16,64}$/.test(evidence.requestNonce)&&Number.isSafeInteger(evidence.signedTimestamp)?{credentialLabel:evidence.credentialLabel,...(caller?{caller}:{})}:undefined;return {runId:row.id,sourcePath,...(schedulerCredential?{schedulerCredential}:{}),status:checkinRunStatus(receipt.status),startedAt:checkinTimestamp(receipt.startedAt)??checkinTimestamp(row.created_at),completedAt:checkinTimestamp(receipt.completedAt)};}
    catch{return {runId:row.id,sourcePath:null,status:'unknown',startedAt:checkinTimestamp(row.created_at),completedAt:null};}
   });
   const lastCheckin=recentCheckins[0]??null;
@@ -63,7 +64,7 @@ export async function createGoal(owner:string,input:Data,now=Date.now(),proposal
    throw new HttpError(409,'This goal proposal is already being processed or is no longer available.');
   }
  }
- const prefs=await settings(owner), parsed=fields(input,typeof prefs.timeZone==='string'?prefs.timeZone:'Europe/London');
+ const prefs=await settings(owner), parsed=validateGoalFields(input,typeof prefs.timeZone==='string'?prefs.timeZone:'Europe/London');
  const active=(await list(owner,JOB_KIND,200)).filter(j=>j.status==='active'||j.status==='paused');
  if(active.length>=JOB_LIMITS.maxActiveJobs)throw new HttpError(409,'Too many scheduled jobs. Cancel one first.');
  const nextRunAt=nextOccurrence(parsed.schedule,parsed.timeZone,now);if(nextRunAt===null)throw new HttpError(400,'Choose a future check-in.');
@@ -87,13 +88,13 @@ export async function createGoal(owner:string,input:Data,now=Date.now(),proposal
 const latestCheckinId = `SELECT id FROM records WHERE owner=? AND kind='goal-checkin-run' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC LIMIT 1`;
 
 /** Version checks fence concurrent edits and ensure the associated job moves with the goal. */
-export async function changeGoal(owner:string,id:string,input:Data,now=Date.now(),respondingToCheckin=false,webRunId?:string|null){
+export async function changeGoal(owner:string,id:string,input:Data,now=Date.now(),respondingToCheckin=false,webRunId?:string|null,turn?:TurnFence){
  const goal=await getGoal(owner,id);if(!goal)throw new HttpError(404,'Goal not found.');
  if(typeof input.version!=='string'||input.version!==goal.version)throw new HttpError(409,'This goal changed. Refresh and try again.');
  const job=await get(owner,JOB_KIND,goal.jobId);if(!job||job.action?.type!=='accountability'||job.action.goalId!==id)throw new HttpError(409,'The check-in schedule needs attention.');
  const op=input.operation,version=crypto.randomUUID();let next:Data={...body(goal),version}, nextJob:Data={...body(job)};
  if(op==='edit'){
-  const parsed=fields({...goal,...input},goal.timeZone);next={...next,...parsed};
+  const parsed=validateGoalFields({...goal,...input},goal.timeZone);next={...next,...parsed};
   nextJob={...nextJob,title:parsed.title,schedule:parsed.schedule,timeZone:parsed.timeZone,nextRunAt:goal.status==='active'?nextOccurrence(parsed.schedule,parsed.timeZone,now):null};
  }else if(op==='pause'||op==='stop'){
   next={...next,status:'paused'};nextJob={...nextJob,status:'paused',nextRunAt:null};
@@ -109,8 +110,9 @@ export async function changeGoal(owner:string,id:string,input:Data,now=Date.now(
  }else throw new HttpError(400,'Choose a goal update.');
  const webGuard=webRunId===undefined?'':` AND (${latestCheckinId}) IS ?`;
  const webBindings=webRunId===undefined?[]:[owner,id,webRunId];
+ const turnGuard=turnFenceGuard(owner,turn);
  const result=await db().batch([
-  db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.version')=? AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='job' AND id=? AND data=?)${webGuard}`).bind(JSON.stringify(next),now,owner,id,goal.version,owner,goal.jobId,JSON.stringify(body(job)),...webBindings),
+  db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.version')=? AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='job' AND id=? AND data=?)${webGuard}${turnGuard.sql}`).bind(JSON.stringify(next),now,owner,id,goal.version,owner,goal.jobId,JSON.stringify(body(job)),...webBindings,...turnGuard.bindings),
   db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='job' AND id=? AND data=? AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.version')=?)").bind(JSON.stringify(nextJob),now,owner,goal.jobId,JSON.stringify(body(job)),owner,id,version),
  ]);
  if(!result[0].meta.changes||!result[1].meta.changes)throw new HttpError(409,'This goal changed. Refresh and try again.');
@@ -137,7 +139,7 @@ export async function deleteGoal(owner:string,id:string,version:string){
 
 function formatCheckin(goal:Goal){
  const prefix=goal.tone==='gentle'?'Checking in, no pressure if plans changed. How did it go?':'Check-in time. How did it go?';
- return `${prefix}\n\n${goal.title}\nNext step: ${goal.nextStep}\n\nReply to this message with done, later or skip, or tell me what got in the way. Pause or stop ends future check-ins; resume anytime in Goals`;
+ return `${prefix}\n\n${goal.title}\nNext step: ${goal.nextStep}\n\nShare a win, ask for a smaller step, or tell me what got in the way. Reply done, later or skip. Leaving this unanswered keeps your plan. Reply stop to end check-ins`;
 }
 export async function checkinText(owner:string,goalId:string,jobId:string){
  const goal=await getGoal(owner,goalId),job=await get(owner,JOB_KIND,jobId);
@@ -232,6 +234,8 @@ export type CheckinReply=
  |{kind:'safety'}
  |{kind:'done'|'defer'|'skip'|'pause'|'stop'}
  |{kind:'partial'}
+ |{kind:'victory'}
+ |{kind:'missed-session'|'small-step';area:'study'|'workout'|null}
  |{kind:'struggling'}
  |{kind:'next-step';nextStep:string}
  |{kind:'cadence';schedule:JobSchedule;timeZone:string|null}
@@ -252,12 +256,26 @@ export function classifyCheckinReply(text:string):CheckinReply{
  if(/^(?:done|finished|completed)[.!\s]*$/i.test(t))return {kind:'done'};
  if(/^(?:later|defer|not yet)[.!\s]*$/i.test(t))return {kind:'defer'};
  if(/^(?:skip|skip this)[.!\s]*$/i.test(t))return {kind:'skip'};
- if(/^stop[.!\s]*$/i.test(t))return {kind:'stop'};
+ if(/^(?:stop|(?:please )?(?:stop (?:these |my |the )?(?:check-ins|reminders)|stop checking in|don[’']t check in anymore))[.!\s]*$/i.test(t))return {kind:'stop'};
  if(/^pause[.!\s]*$/i.test(t))return {kind:'pause'};
  // Revisions apply only when the whole reply is an explicit command or a standalone answer. Negations, questions,
  // quoted or trailing mentions and mixed intent never match these anchored forms, so they stay on the general route.
  const step=/^(?:(?:new|change|update|make|set)(?:\s+(?:the|my))?\s+)?next step\s*(?::|\s+is\b|\s+to\b|\s+should be\b)\s*:?\s*(.+)$/i.exec(t);
  if(step){const nextStep=step[1].trim();if(nextStep&&nextStep.length<=500&&!/\?$/.test(nextStep)&&!CRISIS_HINT.test(nextStep))return {kind:'next-step',nextStep};return {kind:'unknown'};}
+ const everyday=/^(?:(?:please )?(?:check in(?: on me)?|move (?:my |the )?check-ins to|change (?:my |the )?check-ins to)\s+)?((?:(?:every|each) (?:day|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)|on (?:Sundays|Mondays|Tuesdays|Wednesdays|Thursdays|Fridays|Saturdays)) at \d{1,2}(?::\d\d)?\s*(?:am|pm)?(?:\s+(?:in\s+)?[A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)?)[.!]?$/i.exec(t);
+ if(everyday){
+   const schedule=explicitCadence(everyday[1]);
+   if(!schedule)return {kind:'unknown'};
+   const timeZone=explicitTimeZone(everyday[1]);
+   if(everyday[1].includes('/')&&!timeZone)return {kind:'unknown'};
+   return {kind:'cadence',schedule: schedule.type==='weekly'?{type:'weekly',weekday:schedule.weekday!,time:schedule.time}:{type:'daily',time:schedule.time},timeZone};
+ }
+ const plainTone=requestedTone(t);
+ if(plainTone)return {kind:'tone',tone:plainTone};
+ const missed=/^I (?:missed|skipped|didn[’']t (?:make it to|manage|get to)) (?:my |the )?(study session|revision session|workout|run|gym session)(?: (?:today|yesterday|this week))?[.!]*$/i.exec(t);
+ if(missed)return {kind:'missed-session',area:/study|revision/i.test(missed[1])?'study':'workout'};
+ if(/^(?:can you (?:suggest|give me)|what(?:[’']s| is)|help me (?:choose|find)) (?:a|one) (?:small|smaller|tiny) (?:next )?step(?: for (?:studying|my workout))?[?!\.]*$/i.test(t))return {kind:'small-step',area:/studying/i.test(t)?'study':/workout/i.test(t)?'workout':null};
+ if(/^(?:I (?:finished|completed) (?:my (?:first )?(?:workout|run|study session|practice set|5k)|the practice questions)|I (?:passed my exam|went for my run|did it)|I finally (?:went to the gym|submitted my assignment))[.!]*$/i.test(t))return {kind:'victory'};
  const cadenceCommand=/^(?:please\s+)?(?:(?:change|switch|move|set|make|update)(?:\s+(?:it|them|my|the))?(?:\s+(?:check-?ins?|schedule|cadence|time|reminders?))?\s+to\s+)?((?:daily(?:\s+at)?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|weekly(?:\s+on)?\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s+(?:in\s+|time\s+zone\s*[:=]?\s*)?[A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)?)\s*(?:please)?\s*[.!]?$/i.exec(t);
  if(cadenceCommand){
   const cadence=explicitCadence(cadenceCommand[1]);
@@ -291,7 +309,7 @@ export async function answerGoalCheckin(owner:string,replyTo:number,chatId:strin
 
 /** On the web the signed-in owner responds to the displayed goal/receipt pair.
  * A null run represents the web check-in shown before its first delivery. */
-export async function answerWebGoalCheckin(owner:string,id:string,input:Data){
+export async function answerWebGoalCheckin(owner:string,id:string,input:Data,turn?:TurnFence,onRevision?:(version:string)=>Promise<void>){
  const text=clean(input.text,'a check-in reply',500);
  const goal=await getGoal(owner,id);
  if(!goal)throw new HttpError(404,'Goal not found.');
@@ -301,11 +319,21 @@ export async function answerWebGoalCheckin(owner:string,id:string,input:Data){
  if((latest?.id??null)!==input.runId)throw new HttpError(409,'A newer check-in is available. Refresh before replying.');
  const reply=classifyCheckinReply(text);
  if(reply.kind==='unknown')return {answer:'Your goal is still open. Tell me how it went, or type “next step:” followed by a change'};
- return {answer:await applyCheckinReply(owner,{id,version:goal.version},reply,undefined,input.runId)};
+ return {answer:await applyCheckinReply(owner,{id,version:goal.version},reply,onRevision,input.runId,turn)};
 }
 
-async function applyCheckinReply(owner:string,binding:{id:string;version:string},reply:Exclude<CheckinReply,{kind:'unknown'}>,rebind?:(version:string)=>Promise<void>,webRunId?:string|null){
+async function applyCheckinReply(owner:string,binding:{id:string;version:string},reply:Exclude<CheckinReply,{kind:'unknown'}>,rebind?:(version:string)=>Promise<void>,webRunId?:string|null,turn?:TurnFence){
  if(reply.kind==='safety')return SAFETY_REPLY;
+ if(reply.kind==='victory'||reply.kind==='missed-session'||reply.kind==='small-step'){
+  const goal=await getGoal(owner,binding.id);
+  if(!goal || goal.status!=='active' || goal.version!==binding.version)return 'This goal changed. Open it again for a current check-in.';
+  if(reply.kind==='victory')return goal.tone==='gentle'?'That is worth celebrating. What helped today? Your next check-in stays scheduled.':'Nice work. What helped you follow through? The next check-in stays scheduled.';
+  const context=goal.title+' '+goal.nextStep;
+  const area=reply.area??(/\b(?:run|running|workout|gym|training)\b/i.test(context)?'workout':/\b(?:study|studying|revision|revise|exam|assignment)\b/i.test(context)?'study':null);
+  const suggestion=area==='workout'?'Put your kit by the door':area==='study'?'Open your notes and choose one question':'Set aside two minutes for the first part of your next step';
+  const lead=reply.kind==='missed-session'?(goal.tone==='gentle'?'Plans change. You can start again when you are ready. ':'You can restart with one manageable action. '):'';
+  return lead+'One small next step: '+suggestion+'. If it fits, reply “next step: '+suggestion+'”. Your current plan is still in place.';
+ }
  if(reply.kind==='partial')return 'Progress counts, and nothing is recorded yet. Reply done to mark it, later to pick it up next time, or send next step: followed by a smaller step';
  if(reply.kind==='struggling')return 'That is ok, a missed step is not a failure. Want a smaller next step? Reply next step: followed by it, or later and we pick it up next time';
  const changed='That check-in changed. Open your goal in Morning brief';
@@ -315,15 +343,46 @@ async function applyCheckinReply(owner:string,binding:{id:string;version:string}
  if(reply.kind==='next-step'||reply.kind==='cadence'||reply.kind==='tone'){
   const input:Data=reply.kind==='next-step'?{nextStep:reply.nextStep}:reply.kind==='tone'?{tone:reply.tone}:{schedule:reply.schedule,...(reply.timeZone?{timeZone:reply.timeZone}:{})};
   let updated:Goal;
-  try{updated=await changeGoal(owner,binding.id,{operation:'edit',version:binding.version,...input},Date.now(),false,webRunId);}
+  try{updated=await changeGoal(owner,binding.id,{operation:'edit',version:binding.version,...input},Date.now(),false,webRunId,turn);}
   catch(error){if(webRunId!==undefined)throw error;if(error instanceof HttpError&&[400,404,409].includes(error.status))return error.status===400?error.message.replace(/\.$/,''):changed;throw error;}
   await rebind?.(updated.version);
   return reply.kind==='next-step'?`Updated. Next step: ${updated.nextStep}`:reply.kind==='tone'?`Tone set to ${updated.tone}`:`Check-ins now ${describeSchedule(updated.schedule,updated.timeZone)}${updated.status==='active'?'':'. Resume them in Goals when you are ready'}`;
  }
  const operation=reply.kind;
  let updated:Goal;
- try{updated=await changeGoal(owner,binding.id,{operation,version:binding.version},Date.now(),true,webRunId);}
+ try{updated=await changeGoal(owner,binding.id,{operation,version:binding.version},Date.now(),true,webRunId,turn);}
  catch(error){if(webRunId!==undefined)throw error;if(error instanceof HttpError&&[404,409].includes(error.status))return changed;throw error;}
  await rebind?.(updated.version);
  return operation==='done'?'Marked done, and check-ins are paused':operation==='stop'?'Future check-ins stopped. You can resume them in Goals.':operation==='pause'?'Check-ins paused. You can resume them in Goals.':operation==='defer'?'No worries, we can pick it up next time':'Skipped this check-in';
+}
+
+export type ChatGoalBinding={id:string;version:string;runId:string|null;expires:number};
+export function chatGoalBinding(goal:Goal,runId:string|null):ChatGoalBinding{
+ return {id:goal.id,version:goal.version,runId,expires:Date.now()+30*60_000};
+}
+
+export async function goalConversationTurn(owner:string,text:string,binding:ChatGoalBinding|undefined,turn?:TurnFence){
+ const open=/^(?:please )?(?:open|check in on|check in with|review) my goal (.{1,124})$/i.exec(text.trim());
+ if(open){
+  const title=open[1].trim().replace(/[.!?]$/,'').replace(/^["“]|["”]$/g,'').trim();
+  const rows=await db().prepare("SELECT id FROM records WHERE owner=? AND kind='accountability-goal' AND json_extract(data,'$.status')='active' AND lower(json_extract(data,'$.title'))=lower(?) LIMIT 2").bind(owner,title).all<{id:string}>();
+  if(rows.results.length!==1)return {summary:'I could not identify one active goal with that title. Open the intended goal in Goals.',binding:null};
+  const goal=await getGoal(owner,rows.results[0]!.id);
+  if(!goal || goal.status!=='active')return {summary:'This goal changed. Open the intended goal in Goals.',binding:null};
+  const receipt=await db().prepare(latestCheckinId).bind(owner,goal.id).first<{id:string}>();
+  return {summary:'Checking in on '+goal.title+'. Next step: '+goal.nextStep+'. How did it go?',binding:chatGoalBinding(goal,receipt?.id??null)};
+ }
+ if(!binding)return null;
+ const reply=classifyCheckinReply(text);
+ if(reply.kind==='unknown')return null;
+ if(binding.expires<=Date.now())return {summary:'This check-in expired. Open your goal again before replying.',binding:null};
+ try{
+  let version=binding.version;
+  const response=await answerWebGoalCheckin(owner,binding.id,{text,version,runId:binding.runId},turn,async value=>{version=value;});
+  const closed=['stop','pause','done'].includes(reply.kind);
+  return {summary:response.answer,binding:closed?null:{...binding,version,expires:Date.now()+30*60_000}};
+ }catch(error){
+  if(error instanceof HttpError && [404,409].includes(error.status))return {summary:'This goal or its latest check-in changed. Open the goal again before replying.',binding:null};
+  throw error;
+ }
 }

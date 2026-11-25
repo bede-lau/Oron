@@ -1089,6 +1089,49 @@ test('an App Store comparison ranks only verified GBP offers and keeps failures 
  assert.equal(calls.length,3);
 });
 
+test('a lost journal save response can be retried concurrently without duplicating or restoring private notes',async t=>{
+ const {sqlite}=fixture(t);
+ const previous=environment.TOKEN_ENCRYPTION_KEY;
+ environment.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,7).toString('base64');
+ t.after(()=>{environment.TOKEN_ENCRYPTION_KEY=previous;});
+ const {saveJournalPreferences,writeJournalEntry,readJournal,removeJournalEntry}=await import('../lib/oron/wellbeing-journal.ts');
+ const entry={date:'2026-03-02',mood:null,note:'Synthetic retry check',requestId:crypto.randomUUID()};
+ for (const owner of ['student-a','student-b']) await saveJournalPreferences(owner,{enabled:true,overview:false});
+ const [first,retry]=await Promise.all([1,2].map(()=>writeJournalEntry('student-a',entry,null,T0)));
+ assert.deepEqual(retry,first);
+ assert.equal((await readJournal('student-a',T0)).entries.length,1);
+ const independent=await writeJournalEntry('student-b',entry,null,T0);
+ assert.notEqual(independent.id,first.id);
+ await assert.rejects(writeJournalEntry('student-a',{...entry,note:'Changed after retry'},null,T0),/check your saved/i);
+ await removeJournalEntry('student-a',first);
+ await assert.rejects(writeJournalEntry('student-a',entry,null,T0),/check your saved/i);
+ assert.deepEqual((await readJournal('student-a',T0)).entries,[]);
+ assert.equal(sqlite.prepare("SELECT value FROM keys WHERE key=?").get('journal-save-receipt:student-a:'+entry.requestId)?.value,first.id);
+});
+
+test('optional journal prompts survive an older editor and are private, editable, and removable',async t=>{
+ const {sqlite}=fixture(t);
+ const previous=environment.TOKEN_ENCRYPTION_KEY;
+ environment.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,2).toString('base64');
+ t.after(()=>{environment.TOKEN_ENCRYPTION_KEY=previous;});
+ const {saveJournalPreferences,writeJournalEntry,readJournal}=await import('../lib/oron/wellbeing-journal.ts');
+ const entry={date:'2026-03-02',mood:null,note:'Library time helped.'};
+ await saveJournalPreferences('owner',{enabled:true,overview:true});
+ const question='What helped with revision?';
+ const created=await writeJournalEntry('owner',{...entry,prompt:question},null,T0);
+ assert.equal(created.prompt,question);
+ assert.ok(!String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(created.id)?.data).includes(question));
+ assert.deepEqual((await readJournal('second',T0)).entries,[]);
+ const edited=await writeJournalEntry('owner',{...entry,note:'A study break.'},created,T0);
+ assert.equal(edited.prompt,question);
+ assert.equal((await readJournal('owner',T0)).entries[0].prompt,question);
+ await assert.rejects(writeJournalEntry('owner',{...entry,prompt:'X'.repeat(201)},edited,T0),/200 characters/);
+ const cleared=await writeJournalEntry('owner',{...entry,prompt:''},edited,T0);
+ assert.equal(cleared.prompt,undefined);
+ await assert.rejects(writeJournalEntry('owner',{...entry,prompt:'Stale question'},edited,T0),/changed/i);
+ assert.equal((await readJournal('owner',T0)).entries[0].prompt,undefined);
+});
+
 test('private journal requires opt-in and protects entry contents, revisions, and separate overview consent',async t=>{
  const {sqlite}=fixture(t);
  const previousKey=environment.TOKEN_ENCRYPTION_KEY;
@@ -1609,4 +1652,215 @@ test('life-admin conversation prepares four editable emails, confirms personal f
     }
   }
   assert.deepEqual(sent,['returns@example.test']);assert.deepEqual(telegram,[]);
+});
+
+test('public student travel and grocery chat binds predictions to the station, prices to the GB barcode, and rail handoff to the supplied journey',async t=>{
+  const network=globalThis.fetch;
+  fixture(t);
+  const live=process.env.ORON_STUDENT_PUBLIC_READS==='true';
+  const now=Date.now();
+  const callLog:string[]=[];
+  const tubeId='940GZZLUWLO';
+  const marker='20718121';
+  const price={id:367759,product_code:marker,product:{code:marker,product_name:'Milk',quantity:'2 L'},price:1.69,currency:'GBP',date:new Date(now-86_400_000).toISOString().slice(0,10),proof_id:147209,location:{osm_name:'Lidl',osm_address_city:'Tettenhall Wood',osm_address_country_code:'GB'}};
+  const arrival={id:'a',naptanId:tubeId,modeName:'tube',lineName:'Jubilee',destinationName:'Stratford Underground Station',stationName:'Waterloo Underground Station',platformName:'Eastbound',timestamp:new Date(now).toISOString(),expectedArrival:new Date(now+600_000).toISOString()};
+  globalThis.fetch=(async(url,init)=>{
+    assert.ok(!init?.method || init.method==='GET');
+    const u=new URL(String(url));callLog.push(u.href);
+    assert.ok(['api.tfl.gov.uk','prices.openfoodfacts.org'].includes(u.hostname));
+    if(live)return network(url,init);
+    if(u.pathname==='/StopPoint/Search/Waterloo')return Response.json({matches:[{id:'HUBWAT',name:'Waterloo',modes:['tube']}]});
+    if(u.pathname==='/StopPoint/HUBWAT')return Response.json({id:'HUBWAT',children:[{id:tubeId,modes:['tube']}]});
+    if(u.pathname==='/StopPoint/'+tubeId+'/Arrivals')return Response.json([arrival,{...arrival,naptanId:'other',lineName:'Wrong station'},{...arrival,timestamp:new Date(now-60*60_000).toISOString(),lineName:'Old prediction'}]);
+    if(u.pathname==='/api/v1/prices'){
+      assert.equal(u.searchParams.get('product_code'),marker);
+      assert.equal(u.searchParams.get('location__osm_address_country_code'),'GB');
+      return Response.json({items:[price,{...price,price:500,location:{...price.location,osm_address_country_code:'US'}},{...price,price:700,product_code:'incorrect'},{...price,price:900,date:new Date(now+86_400_000).toISOString().slice(0,10)}]});
+    }
+    throw new Error('Unexpected provider path');
+  }) as typeof fetch;
+  const chats=conversationStore(db());
+  const chat=await chats.create('owner');
+  const askChat=(message:string)=>ask('owner',message,false,undefined,chat.id,{deferMemoryJob:true});
+  const home=await askChat('Find a train home');
+  assert.match(home.reply.summary,/Which stations/);
+  const journey=await askChat('London Euston to Manchester Piccadilly tomorrow at 09:00');
+  assert.equal(journey.reply.sources[0].url,'https://www.nationalrail.co.uk/journey-planner/');
+  assert.match(JSON.stringify(journey.reply.sections),/London Euston to Manchester Piccadilly/);
+  assert.equal(callLog.length,0);
+  const askStation=await askChat('Next Tube trains');assert.match(askStation.reply.summary,/Station:/);
+  const arrivals=await askChat('Station: Waterloo');
+  assert.equal(arrivals.completion.status,'evidence_ready',arrivals.reply.summary);
+  assert.equal(arrivals.reply.sources[0].url,'https://api.tfl.gov.uk/StopPoint/'+tubeId+'/Arrivals');
+  assert.doesNotMatch(JSON.stringify(arrivals.reply),/Old prediction|Wrong station/);
+  const prompt=await askChat('Compare UK grocery prices for milk');
+  assert.match(prompt.reply.summary,/barcode/);
+  const observed=await askChat(marker);
+  assert.equal(observed.completion.status,'evidence_ready',observed.reply.summary);
+  assert.match(observed.reply.sources[0].url,/^https:\/\/prices\.openfoodfacts\.org\/api\/v1\/prices\/\d+$/);
+  assert.match(JSON.stringify(observed.reply.sections),/checkout total.*unverified/);
+  if(!live)assert.doesNotMatch(JSON.stringify(observed.reply),/500\.00|700\.00|900\.00/);
+  if(live){
+    const evidence=await (await network(observed.reply.sources[0].url)).json() as Data;
+    assert.equal(evidence.product_code,marker);assert.equal(evidence.location.osm_address_country_code,'GB');
+    assert.ok(JSON.stringify(observed.reply.sections).includes('£'+Number(evidence.price).toFixed(2)));
+    const reread=await (await network(arrivals.reply.sources[0].url)).json() as Data[];
+    assert.ok(reread.some(r=>r.naptanId===tubeId&&r.modeName==='tube'&&JSON.stringify(arrivals.reply.sections).includes(r.lineName)));
+    t.diagnostic('Independent source reads matched TfL '+tubeId+' and GB Open Prices observation '+evidence.id+' ('+evidence.date+').');
+  }
+});
+
+test('travel chat reviews a no-payment Duffel hold, blocks duplicate and changed bookings and reconciles an uncertain order',async t=>{
+  const {sqlite}=fixture(t);
+  const keyBefore=environment.DUFFEL_TEST_TOKEN;
+  t.after(()=>{if(keyBefore===undefined)delete environment.DUFFEL_TEST_TOKEN;else environment.DUFFEL_TEST_TOKEN=keyBefore;});
+  const tomorrow=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+  const expires=new Date(Date.now()+3600000).toISOString(),due=new Date(Date.now()+2*86400000).toISOString();
+  const base=process.env.ORON_DUFFEL_SDK_FIXTURE
+    ?JSON.parse(await (await import('node:fs/promises')).readFile(process.env.ORON_DUFFEL_SDK_FIXTURE,'utf8')):{offer:{},order:{}};
+  const carrier={name:'Duffel Airways',iata_code:'ZZ'};
+  const airport=(iata_code:string)=>({iata_code});
+  function offerFor(date:string){
+    const segment={...base.offer.slices?.[0]?.segments?.[0],origin:airport('JFK'),destination:airport('EWR'),operating_carrier:carrier,operating_carrier_flight_number:'41',departing_at:date+'T11:00:00',arriving_at:date+'T12:00:00'};
+    return {...base.offer,id:'off_'+date.replaceAll('-',''),live_mode:false,owner:carrier,slices:[{...base.offer.slices?.[0],origin:segment.origin,destination:segment.destination,segments:[segment]}],
+      passengers:[{id:'pas_synthetic',type:'adult'}],total_amount:'74.00',total_currency:'USD',expires_at:expires,partial:false,passenger_identity_documents_required:false,
+      payment_requirements:{requires_instant_payment:false,payment_required_by:due,price_guarantee_expires_at:null}};
+  }
+  let current=offerFor(tomorrow),order:Data|undefined,posts=0,reads=0,changed=false,lost=false,badRead=false,documentsRequired=false;
+  globalThis.fetch=(async(url,init)=>{
+    const u=new URL(String(url));assert.equal(u.origin,'https://api.duffel.com');assert.equal(new Headers(init?.headers).get('Duffel-Version'),'v2');
+    assert.match(new Headers(init?.headers).get('Authorization')??'',/^Bearer duffel_test_/);
+    const method=init?.method??'GET',payload=init?.body?JSON.parse(String(init.body)).data:null;
+    if(u.pathname==='/air/offer_requests'){
+      assert.deepEqual(payload.passengers,[{type:'adult'}]);current=offerFor(payload.slices[0].departure_date);
+      return Response.json({data:{offers:[{...current,live_mode:true},{...current,total_currency:'UKP',payment_requirements:{requires_instant_payment:true}},current]}});
+    }
+    if(u.pathname==='/air/offers/'+current.id)return Response.json({data:{...current,passenger_identity_documents_required:documentsRequired,total_amount:changed?'90.00':'74.00'}});
+    if(u.pathname==='/air/orders' && method==='POST'){
+      posts++;assert.equal(payload.type,'hold');assert.equal(payload.payments,undefined);assert.deepEqual(payload.selected_offers,[current.id]);
+      assert.equal(payload.passengers[0].email,'oron-flight@example.invalid');
+      order={...base.order,...current,id:'ord_sandbox',offer_id:current.id,type:'hold',cancelled_at:null,cancellation:null,passengers:payload.passengers,metadata:payload.metadata,booking_reference:'TST123',payment_status:{awaiting_payment:true,paid_at:null,payment_required_by:due}};
+      if(lost)throw Error('Disconnected after provider stored the hold');
+      return Response.json({data:order},{status:201});
+    }
+    if(u.pathname==='/air/orders'){assert.equal(u.searchParams.get('offer_id'),current.id);return Response.json({data:order?[order]:[]});}
+    if(u.pathname==='/air/orders/ord_sandbox'){reads++;return Response.json({data:badRead?{...order,live_mode:true}:order});}
+    throw Error('Unexpected '+method+' '+u.pathname);
+  }) as typeof fetch;
+  const chats=conversationStore(db()),chat=await chats.create('owner');
+  const talk=async(message:string)=>(await ask('owner',message,false,undefined,chat.id,{deferMemoryJob:true})).reply;
+  const search=(date:string)=>'Find a test flight from JFK to EWR on '+date;
+  const code=(reply:Data)=>{const m=JSON.stringify(reply).match(/Confirm test flight ([\da-f]{16}-[\da-f]{12})/);assert.ok(m,reply.summary);return m[1];};
+  environment.DUFFEL_TEST_TOKEN='duffel_live_forbidden';assert.match((await talk(search(tomorrow))).summary,/needs a testing access token/);
+  environment.DUFFEL_TEST_TOKEN='duffel_test_synthetic';
+  const first=await talk(search(tomorrow)),one=code(first);assert.match(JSON.stringify(first),/USD 74.00/);assert.match(JSON.stringify(first),/Oron Sample/);assert.equal(posts,0);
+  const {flightHoldTurn}=await import('../lib/oron/flight-hold.ts');
+  assert.match((await flightHoldTurn('foreign','Confirm test flight '+one))!.summary,/unavailable/);
+  changed=true;assert.match((await talk('Confirm test flight '+one)).summary,/changed or expired/);assert.equal(posts,0);changed=false;
+  const passport=code(await talk(search(tomorrow)));documentsRequired=true;
+  assert.match((await talk('Confirm test flight '+passport)).summary,/changed or expired/);assert.equal(posts,0);documentsRequired=false;
+  const two=code(await talk(search(tomorrow)));assert.notEqual(two,one);
+  assert.match((await talk('Confirm test flight '+one)).summary,/review changed/);
+  await talk('Decline test flight '+two);assert.match((await talk('Confirm test flight '+two)).summary,/closed/);assert.equal(posts,0);
+  const three=code(await talk(search(tomorrow)));
+  const result=await talk('Confirm test flight '+three);assert.match(result.summary,/confirmed.*TST123/);assert.equal(posts,1);assert.equal(reads,1);
+  assert.match((await talk('Confirm test flight '+three)).summary,/TST123/);assert.equal(posts,1);assert.equal(reads,2);
+  environment.DUFFEL_TEST_TOKEN='duffel_test_different_account';
+  const switched=await talk(search(tomorrow));
+  assert.match(switched.summary,/different sandbox connection/);assert.doesNotMatch(JSON.stringify(switched),/TST123|Oron Sample/);
+  assert.match((await talk('Check test flight '+three)).summary,/review changed/);assert.equal(reads,2);
+  environment.DUFFEL_TEST_TOKEN='duffel_test_synthetic';
+  badRead=true;assert.match((await talk('Check test flight '+three)).summary,/unverified/);badRead=false;
+  // Older held rows recorded the offer and reference only; rediscover without posting another order.
+  sqlite.prepare("UPDATE keys SET value=json_remove(value,'$.orderId') WHERE key=?").run('duffel-hold:owner:'+three.split('-')[0]);
+  assert.match((await talk('Check test flight '+three)).summary,/confirmed.*TST123/);assert.equal(posts,1);
+  assert.ok(order);
+  order.cancelled_at=new Date(Date.now()-1000).toISOString();
+  assert.match((await talk('Check test flight '+three)).summary,/TST123.*cancelled/);
+  assert.doesNotMatch((await talk('Confirm test flight '+three)).summary,/confirmed/);
+  assert.equal(posts,1);
+  const later=new Date(Date.now()+8*86400000).toISOString().slice(0,10),four=code(await talk(search(later)));
+  lost=true;await Promise.all([flightHoldTurn('owner','Confirm test flight '+four),flightHoldTurn('owner','Confirm test flight '+four)]);
+  assert.equal(posts,2);
+  environment.DUFFEL_TEST_TOKEN='duffel_test_different_account';assert.match((await talk(search(later))).summary,/different sandbox connection/);
+  environment.DUFFEL_TEST_TOKEN='duffel_test_synthetic';badRead=true;
+  assert.match((await talk('Check test flight '+four)).summary,/unverified/);
+  badRead=false;assert.match((await talk('Check test flight '+four)).summary,/confirmed.*TST123/);assert.equal(posts,2);
+  assert.ok(order);order.payment_status.paid_at=new Date().toISOString();
+  assert.match((await talk('Check test flight '+four)).summary,/unverified/);
+  order.payment_status.paid_at=null;order.payment_status.payment_required_by=new Date(Date.now()-1000).toISOString();
+  assert.match((await talk('Check test flight '+four)).summary,/payment deadline has passed/);assert.equal(posts,2);
+  if(process.env.ORON_DUFFEL_SDK_FIXTURE)t.diagnostic('Ran with pinned Duffel JavaScript SDK offer and on-hold order fixtures, adapted to a future ZZ sandbox itinerary.');
+});
+
+test('Swiss timetable chat verifies the exact station pair and dates against the public source',async t=>{
+  const network=globalThis.fetch;fixture(t);
+  const live=process.env.ORON_STUDENT_PUBLIC_READS==='true',day=new Date(Date.now()+2*86400000).toISOString().slice(0,10);
+  const chat=await conversationStore(db()).create('owner'),prompt='Find a Swiss train from Bern to Basel SBB on '+day+' after 12:00';
+  let bad=false;
+  globalThis.fetch=(async(url,init)=>{
+    const u=new URL(String(url));assert.equal(u.origin,'https://transport.opendata.ch');assert.equal(u.searchParams.get('from'),'Bern');assert.equal(u.searchParams.get('to'),'Basel SBB');assert.equal(u.searchParams.get('date'),day);
+    if(live)return network(url,init);
+    const good={from:{station:{name:'Bern'},departure:day+'T12:32:00+0100'},to:{station:{name:'Basel SBB'},arrival:day+'T13:34:00+0100'},products:['IC 6'],transfers:0,sections:[{journey:{name:'IC 6'}}]};
+    return Response.json({connections:[{...good,cancelled:true},{...good,to:{...good.to,station:{name:'Basel Bad Bf'}}},...(bad?[]:[good])]});
+  }) as typeof fetch;
+  const result=await ask('owner',prompt,false,undefined,chat.id,{deferMemoryJob:true});
+  assert.match(result.reply.summary,/Swiss rail connections/);assert.match(JSON.stringify(result.reply.sections),/Bern.+Basel SBB/);assert.doesNotMatch(JSON.stringify(result.reply.sections),/Bad Bf/);
+  if(live){
+    const independent=await (await network(result.reply.sources[0]!.url)).json() as Data;
+    assert.ok(independent.connections.some((entry:Data)=>result.reply.sections.some(s=>s.items.some(row=>row.includes(entry.from.departure.slice(0,16).replace('T',' ')) && row.includes(entry.to.arrival.slice(0,16).replace('T',' '))))));
+    t.diagnostic('Independent Swiss source returned '+result.reply.sections[0]!.items[0]);
+  }else{bad=true;const empty=await ask('owner',prompt,false,undefined,chat.id,{deferMemoryJob:true});assert.match(empty.reply.summary,/no verified connection/);}
+});
+
+test('a student sets a workout goal in ordinary chat, celebrates a win, chooses a smaller step and changes the scheduled tone and cadence',async t=>{
+ const {telegram}=fixture(t);await saveSettings('owner',{timeZone:'Europe/London',telegramChatId:'1',telegramUserId:'1'});
+ const chats=conversationStore(db()),room=await chats.create('owner');
+ const talk=async(text:string)=>(await ask('owner',text,false,undefined,room.id,{deferMemoryJob:true})).reply.summary;
+ const setup=await talk('I want to get back into running. Could you check in every Tuesday at 6pm? Keep it gentle.');
+ assert.match(setup,/small next step/i);
+ const preview=await talk('Lay out my trainers');
+ assert.match(preview,/get back into running/);assert.match(preview,/Weekly on Tuesday at 18:00/);assert.match(preview,/Tone: gentle/);
+ assert.equal((await listGoals('owner')).length,0);
+ assert.match(await talk('confirm goal'),/Goal saved/);
+ const created=(await listGoals('owner'))[0]!;
+ assert.match(await talk('I missed my workout today'),/Put your kit by the door/);
+ assert.match(await talk('I finished my first 5k!'),/worth celebrating/);
+ assert.equal((await listGoals('owner'))[0]!.version,created.version);
+ assert.match(await talk('What is a smaller next step?'),/Put your kit by the door/);
+ assert.match(await talk('next step: Put your kit by the door'),/Updated/);
+ assert.match(await talk('Please be more direct'),/Tone set to direct/);
+ assert.match(await talk('Check in on Fridays at 7pm'),/weekly on Friday at 19:00/);
+ let goal=(await listGoals('owner'))[0]!;
+ assert.equal(goal.tone,'direct');assert.equal(goal.nextStep,'Put your kit by the door');assert.equal(goal.lastResponse,null);assert.equal(telegram.length,0);
+ const other=await chats.create('owner'),reopen=(text:string)=>ask('owner',text,false,undefined,other.id,{deferMemoryJob:true});
+ assert.match((await reopen('Check in on my goal “get back into running”')).reply.summary,/put your kit/i);
+ assert.match(await talk('please stop checking in'),/stopped/);
+ assert.match((await reopen('please be gentle')).reply.summary,/changed/);
+ goal=(await listGoals('owner'))[0]!;assert.equal(goal.status,'paused');assert.equal(goal.nextCheckAt,null);assert.equal(goal.tone,'direct');
+ assert.equal((await serviceGoalTick('owner',Date.now()+8*86400000)).result?.sent,0);assert.equal(telegram.length,0);
+});
+
+test('signed-in study check-ins and Telegram workout replies respect a victory, a missed session and silence',async t=>{
+ const {telegram}=fixture(t);await keySet('owner','owner');await saveSettings('owner',{timeZone:'Europe/London',telegramChatId:'1',telegramUserId:'1'});
+ const previous=(globalThis as Data).__oronJobsUser;(globalThis as Data).__oronJobsUser={userId:'owner'};
+ t.after(()=>{(globalThis as Data).__oronJobsUser=previous;});
+ const study=await createGoal('owner',{title:'Study for maths',nextStep:'Practise 20 problems',tone:'gentle',schedule:{type:'weekly',time:'11:00',weekday:6}},T0);
+ const gym=await createGoal('owner',{title:'Workout',nextStep:'Go for a run',tone:'direct',schedule:{type:'daily',time:'09:00'}},T0);
+ const web=async(text:string)=>{const r=await ROUTE_POST(new Request('http://localhost/api/goals/'+study.id,{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({operation:'reply',version:study.version,runId:null,text})}));assert.equal(r.status,200);return (await r.json() as Data).answer;};
+ assert.match(await web('I missed my study session yesterday'),/Open your notes and choose one question/);
+ assert.match(await web('I passed my exam!'),/worth celebrating/);
+ const at=Date.parse('2026-03-02T09:00:01Z');
+ assert.equal((await serviceGoalTick('owner',at)).result?.sent,1);assert.equal(telegram.length,1);
+ assert.equal((await serviceGoalTick('owner',at+60000)).result?.sent,0);assert.equal(telegram.length,1);
+ const goalBeforeReply=(await listGoals('owner')).find(g=>g.id===gym.id)!;assert.equal(goalBeforeReply.lastResponse,null);assert.equal(goalBeforeReply.version,gym.version);
+ let update=75000;
+ const clock=Date.now;Date.now=()=>at+120000;t.after(()=>{Date.now=clock;});
+ const send=async(text:string)=>{await handleUpdate({update_id:++update,message:{message_id:update,date:Math.floor(Date.now()/1000),from:{id:1,is_bot:false},chat:{id:1,type:'private'},text,reply_to_message:{message_id:1}}});return telegram.at(-1);};
+ assert.match((await send('I missed my workout'))!,/restart with one manageable action/);
+ assert.match((await send('I finished my workout!'))!,/Nice work/);
+ assert.equal((await listGoals('owner')).find(g=>g.id===gym.id)!.version,gym.version);
+ assert.match((await send('stop these reminders'))!,/stopped/);
+ assert.equal((await listGoals('owner')).find(g=>g.id===study.id)!.version,study.version);
+ assert.equal((await serviceGoalTick('owner',at+86400000)).result?.sent,0);
 });

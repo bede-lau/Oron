@@ -1,6 +1,7 @@
 import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
 import {assertOperation, operationForAction} from './integration-operations';
 
+import {createReviewedContact,verifyContactCreation,inspectContactsAccount} from './contact-create';
 const TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 1_048_576;
 const NOTION_VERSION = "2026-03-11";
@@ -16,12 +17,12 @@ export class ActionProviderError extends Error {
   }
 }
 
-type Provider = "gmail" | "calendar" | "tasks" | "notion";
+type Provider = "contacts" | "gmail" | "calendar" | "tasks" | "notion";
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 
 function safeUrl(url: URL, provider: Provider): void {
-  const hosts = provider === "notion" ? ["api.notion.com"] : provider === "gmail" ? ["gmail.googleapis.com"] : provider === "tasks" ? ["tasks.googleapis.com"] : ["www.googleapis.com"];
+  const hosts = provider === "contacts" ? ["people.googleapis.com"] : provider === "notion" ? ["api.notion.com"] : provider === "gmail" ? ["gmail.googleapis.com"] : provider === "tasks" ? ["tasks.googleapis.com"] : ["www.googleapis.com"];
   if (url.protocol !== "https:" || !hosts.includes(url.hostname) || url.port || url.username || url.password) throw new ActionProviderError(0, "failed", "Provider request target is invalid.");
 }
 
@@ -406,18 +407,21 @@ async function createGmailLabel(name:string,token:string):Promise<ActionProvider
  try{return await verifyGmailLabel(created.id,name,token)??unverified;}catch{return unverified;}
 }
 
+export const inspectContactTarget=(token:string)=>inspectContactsAccount(url=>request('contacts',url,token));
+
 function tokenFor(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }): { provider: Provider; token: string } {
-  const provider: Provider = (action.kind === "email" || action.kind === "gmail-label") ? "gmail" : action.kind === "task" ? "tasks" : action.kind === "calendar-update" ? "calendar" : action.kind;
+  const provider: Provider = action.kind === "contact" ? "contacts" : (action.kind === "email" || action.kind === "gmail-label") ? "gmail" : action.kind === "task" ? "tasks" : action.kind === "calendar-update" ? "calendar" : action.kind;
   const token = provider === "notion" ? credentials.notionToken : credentials.googleAccessToken;
   if (!token) throw new ActionProviderError(401, "failed", `Connect ${provider === "notion" ? "Notion" : "Google"} before running this action.`);
   return { provider, token };
 }
 
-export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string): Promise<ActionProviderReceipt> {
+export async function executeProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string; beforeContactCreate?:()=>Promise<void> }, executionId: string): Promise<ActionProviderReceipt> {
   // Every provider write runs under its registered owner-review operation; an unregistered kind cannot execute.
   assertOperation(operationForAction(action.kind).id, { kind: 'write', approval: 'owner_review', executor: 'action.provider' });
   const { token } = tokenFor(action, credentials);
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
+  if (action.kind === "contact") return createReviewedContact(action,executionId,async(url,init,mutation)=>{if(mutation)await credentials.beforeContactCreate?.();return request("contacts",url,token,init,mutation);});
   if (action.kind === "gmail-label") return createGmailLabel(action.name,token);
   if (action.kind === "email") return gmail(action, token, executionId);
   if (action.kind === "calendar") return calendar(action, token, executionId);
@@ -430,6 +434,10 @@ export type ReconcileProviderOptions = { receipt?: ActionProviderReceipt; notBef
 export async function reconcileProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string, options: ReconcileProviderOptions = {}): Promise<ActionProviderReceipt | null> {
   const { token } = tokenFor(action, credentials);
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
+  if(action.kind==="contact"){
+    if(options.manual || (options.receipt && options.receipt.provider!=="contacts"))return null;
+    return verifyContactCreation(action,executionId,url=>request("contacts",url,token),options.receipt?.externalId);
+  }
   if(action.kind==="gmail-label"){
     if(options.manual||options.receipt?.provider!=="gmail")return null;
     return verifyGmailLabel(options.receipt.externalId,action.name,token);

@@ -1,3 +1,5 @@
+import {contactsWriteScope} from './contact-create';
+import {inspectContactTarget} from './action-providers';
 import {db,settings,unseal} from './store';
 import {googleToken} from './google';
 import {actionsStore,actionHash,ActionError,type ActionConnection} from './actions-store';
@@ -12,20 +14,21 @@ const labelScope='https://www.googleapis.com/auth/gmail.labels';
 const sendScope='https://www.googleapis.com/auth/gmail.send',calendarScope='https://www.googleapis.com/auth/calendar.events',tasksScope='https://www.googleapis.com/auth/tasks';
 export async function actionCapabilities(owner:string):Promise<ActionCapabilities>{
  const s=await settings(owner),scopes=Array.isArray(s.googleScopes)?s.googleScopes:[];
- let liveGoogleToken='';if(s.googleAccessToken&&[sendScope,calendarScope,tasksScope,labelScope].some(scope=>scopes.includes(scope))){try{liveGoogleToken=await googleToken(owner);}catch{/* The provider capabilities below are unavailable while the token is unusable. */}}
+ let liveGoogleToken='';if(s.googleAccessToken&&[sendScope,calendarScope,tasksScope,labelScope,contactsWriteScope].some(scope=>scopes.includes(scope))){try{liveGoogleToken=await googleToken(owner);}catch{/* The provider capabilities below are unavailable while the token is unusable. */}}
  const probe=async(scope:string,url:string)=>{
   if(!liveGoogleToken||!scopes.includes(scope))return false;
   try{const response=await fetch(url,{headers:{Authorization:`Bearer ${liveGoogleToken}`},redirect:'manual',signal:AbortSignal.timeout(5000)});return response.ok;}catch{return false;}
  };
- const [email,calendar,task,gmailLabel]=await Promise.all([
+ const [email,calendar,task,gmailLabel,contact]=await Promise.all([
   probe(sendScope,'https://gmail.googleapis.com/gmail/v1/users/me/profile'),
   probe(calendarScope,'https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1'),
   probe(tasksScope,'https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=1'),
   probe(labelScope,'https://gmail.googleapis.com/gmail/v1/users/me/labels?fields=labels(id)'),
+  probe(contactsWriteScope,'https://people.googleapis.com/v1/people/me?personFields=metadata'),
  ]);
  let notion=false;if(s.notionToken){try{const token=await unseal(s.notionToken,owner),response=await fetch('https://api.notion.com/v1/users/me',{headers:{Authorization:`Bearer ${token}`,'Notion-Version':'2026-03-11'},redirect:'manual',signal:AbortSignal.timeout(5000)});notion=response.ok;}catch{notion=false;}}
  const unavailable=(available:boolean,scope:string,verb:string)=>available?{}:{reason:!s.googleAccessToken?'Connect Google in Settings.':!scopes.includes(scope)?`Enable Google ${verb} permission before approving this action.`:'Google access could not be verified. Reconnect Google and try again.'};
- return {'gmail-label':{available:gmailLabel,...unavailable(gmailLabel,labelScope,'label management')},email:{available:email,...unavailable(email,sendScope,'email sending')},calendar:{available:calendar,...unavailable(calendar,calendarScope,'calendar editing')},task:{available:task,...unavailable(task,tasksScope,'Tasks')},notion:{available:notion,...(!notion?{reason:s.notionToken?'The Notion connection could not be verified. Reconnect Notion and try again.':'Connect Notion in Settings and share the target page with the integration.'}:{})}};
+ return {contact:{available:contact,...unavailable(contact,contactsWriteScope,'contact creation')},'gmail-label':{available:gmailLabel,...unavailable(gmailLabel,labelScope,'label management')},email:{available:email,...unavailable(email,sendScope,'email sending')},calendar:{available:calendar,...unavailable(calendar,calendarScope,'calendar editing')},task:{available:task,...unavailable(task,tasksScope,'Tasks')},notion:{available:notion,...(!notion?{reason:s.notionToken?'The Notion connection could not be verified. Reconnect Notion and try again.':'Connect Notion in Settings and share the target page with the integration.'}:{})}};
 }
 async function connection(owner:string,payload:ActionPayload):Promise<ActionConnection>{
  let s=await settings(owner);
@@ -33,9 +36,15 @@ async function connection(owner:string,payload:ActionPayload):Promise<ActionConn
   if(!s.notionToken)throw new ActionError(409,'Connect Notion and share the target page first.');
   return {target:await inspectNotionActionTarget(payload.pageId,await unseal(s.notionToken,owner)),fingerprint:await actionHash(s.notionToken),guards:[{path:'$.notionToken',value:s.notionToken}]};
  }
- const required=payload.kind==='gmail-label'?labelScope:payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'?calendarScope:tasksScope;
+ const required=payload.kind==='contact'?contactsWriteScope:payload.kind==='gmail-label'?labelScope:payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'?calendarScope:tasksScope;
  if(!s.googleAccessToken||!Array.isArray(s.googleScopes)||!s.googleScopes.includes(required))throw new ActionError(409,'Enable Google action permissions from Action review before approving.');
+ const initialId=s.googleConnectionId;
  const token=await googleToken(owner);s=await settings(owner);
+ if(payload.kind==='contact'){
+  if(!initialId || s.googleConnectionId!==initialId || !s.googleScopes?.includes(contactsWriteScope))throw new ActionError(409,'Reconnect Google Contacts and inspect this address book again.');
+  const target=await inspectContactTarget(token);
+  return {target,accountId:target.id,fingerprint:await actionHash({identity:initialId,scopes:s.googleScopes}),guards:[{path:'$.googleConnectionId',value:initialId},{path:'$.googleScopes',value:JSON.stringify(s.googleScopes)}]};
+ }
  const profileResponse=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile',{headers:{Authorization:`Bearer ${token}`},redirect:'manual',signal:AbortSignal.timeout(10000)});
  if(!profileResponse.ok)throw new ActionError(409,'The connected Google account could not be verified. Reconnect Google.');
  const profile=await profileResponse.json() as {emailAddress?:unknown};
@@ -52,8 +61,14 @@ async function credentials(owner:string,payload:ActionPayload,approved:ActionCon
  const fingerprint=payload.kind==='notion'?await actionHash(s.notionToken):await actionHash({identity:s.googleConnectionId||s.googleRefreshToken||s.googleAccessToken,scopes:s.googleScopes});
  if(fingerprint!==approved.fingerprint)throw new ActionError(409,'The provider connection changed after approval.');
  const actualGoogleToken=googleAccessToken?await unseal(s.googleAccessToken,owner):undefined;
- if(actualGoogleToken){const r=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile',{headers:{Authorization:`Bearer ${actualGoogleToken}`},redirect:'manual',signal:AbortSignal.timeout(10000)});if(!r.ok)throw new ActionError(409,'The Google sending account could not be verified.');const profile=await r.json() as {emailAddress?:unknown},expectedAccount=payload.kind==='task'?approved.accountId:approved.target?.id;if(!expectedAccount||profile.emailAddress!==expectedAccount)throw new ActionError(409,'The Google account differs from the approved account.');}
- return {googleAccessToken:actualGoogleToken,notionToken:payload.kind==='notion'?await unseal(s.notionToken,owner):undefined};
+ if(actualGoogleToken && payload.kind==='contact'){
+  const target=await inspectContactTarget(actualGoogleToken);
+  if(!approved.accountId || target.id!==approved.accountId)throw new ActionError(409,'The Google address book differs from the approved account.');
+ }else if(actualGoogleToken){const r=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile',{headers:{Authorization:`Bearer ${actualGoogleToken}`},redirect:'manual',signal:AbortSignal.timeout(10000)});if(!r.ok)throw new ActionError(409,'The Google sending account could not be verified.');const profile=await r.json() as {emailAddress?:unknown},expectedAccount=payload.kind==='task'?approved.accountId:approved.target?.id;if(!expectedAccount||profile.emailAddress!==expectedAccount)throw new ActionError(409,'The Google account differs from the approved account.');}
+ return {googleAccessToken:actualGoogleToken,beforeContactCreate:payload.kind==='contact'?async()=>{
+  const latest=await settings(owner);
+  if(!latest.googleAccessToken || !latest.googleConnectionId || !latest.googleScopes?.includes(contactsWriteScope) || await actionHash({identity:latest.googleConnectionId,scopes:latest.googleScopes})!==approved.fingerprint)throw new ActionProviderError(409,'failed','The Google address book or permission changed during the duplicate check. Review again.');
+ }:undefined,notionToken:payload.kind==='notion'?await unseal(s.notionToken,owner):undefined};
 }
 
 /** Write-time guard for availability-backed bookings only: the current exact interval must still be free. */

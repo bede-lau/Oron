@@ -1,3 +1,4 @@
+import {studentMutationGuard,type StudentGrant} from './student-workspace';
 import { HttpError } from './auth';
 import { addLocalDays, localDateTime, validTimeZone } from './schedule-time';
 import { db, get, keyGet, keySet, seal, settings, unseal } from './store';
@@ -10,7 +11,7 @@ const encryptionScope = (owner: string) => `${owner}:wellbeing-journal`;
 const consentSql = "EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.enabled')=1)";
 
 type Preferences = { enabled: boolean; overview: boolean };
-type JournalInput = { date: string; mood: number | null; note: string };
+type JournalInput = { date: string; mood: number | null; note: string; prompt?: string };
 export type JournalEntry = JournalInput & { id: string; revision: string };
 type Target = { id: string; revision: string };
 
@@ -21,10 +22,14 @@ async function preferences(owner: string): Promise<Preferences> {
   return { enabled:value.enabled === true, overview:value.enabled === true && value.overview === true };
 }
 
-export async function saveJournalPreferences(owner: string, value: Partial<Preferences>) {
+export async function saveJournalPreferences(owner: string, value: Partial<Preferences>,grant?:StudentGrant) {
   if (typeof value?.enabled !== 'boolean' || typeof value?.overview !== 'boolean') throw new HttpError(400,'Choose your journal and overview preferences.');
   const next = { enabled:value.enabled, overview:value.enabled && value.overview };
-  await keySet(consentKey(owner), JSON.stringify(next));
+  if(grant){
+    const guard=studentMutationGuard(grant);
+    const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(consentKey(owner),JSON.stringify(next),Date.now(),...guard.bindings).run();
+    if(!result.meta.changes)throw new HttpError(409,'Workspace access changed.');
+  }else await keySet(consentKey(owner), JSON.stringify(next));
   return next;
 }
 
@@ -44,37 +49,72 @@ function validateEntry(value: Partial<JournalInput>, today: string): JournalInpu
   if (mood !== null && (typeof mood !== 'number' || !Number.isInteger(mood) || mood < 1 || mood > 5)) throw new HttpError(400,'Choose a rating from 1 to 5 or leave it blank.');
   const note = typeof value.note === 'string' ? value.note.trim() : '';
   if (typeof value.note !== 'string' || note.length > 2000 || (!note && mood === null)) throw new HttpError(400,'Add a note up to 2,000 characters or a rating.');
-  return {date,mood,note};
+  if (value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 200)) {
+    throw new HttpError(400,'Keep your reflection question within 200 characters.');
+  }
+  const prompt = value.prompt?.trim();
+  return {date,mood,note,...(prompt ? {prompt} : {})};
 }
 
 function targetIsValid(target: Target) {
   return typeof target.id === 'string' && ID.test(target.id) && typeof target.revision === 'string' && ID.test(target.revision);
 }
 
-export async function writeJournalEntry(owner: string, value: Partial<JournalInput>, target: Target | null, now = Date.now()): Promise<JournalEntry> {
+export async function writeJournalEntry(owner: string, value: Partial<JournalInput> & {requestId?:string}, target: Target | null, now = Date.now(),grant?:StudentGrant): Promise<JournalEntry> {
   if (!(await preferences(owner)).enabled) throw new HttpError(409,'Enable your private journal before adding or editing an entry.');
   if (target && !targetIsValid(target)) throw new HttpError(400,'Choose a valid journal entry and revision.');
   const entry = validateEntry(value, await journalDate(owner,now));
+  if (target && value.prompt === undefined) {
+    // Older clients edit the note and mood without sending a reflection question.
+    const prior = await get(owner,KIND,target.id);
+    if (prior?.revision !== target.revision) throw new HttpError(409,'This entry or your consent changed. Refresh and try again.');
+    const original = JSON.parse(await unseal(String(prior.payload),encryptionScope(owner))) as JournalInput;
+    if (original.prompt) entry.prompt = original.prompt;
+  }
   const revision = crypto.randomUUID();
   const id = target?.id ?? crypto.randomUUID();
   const data = JSON.stringify({revision,payload:await seal(JSON.stringify(entry),encryptionScope(owner))});
+  const guard=studentMutationGuard(grant);
   if (target) {
-    const result = await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND ${consentSql}`)
-      .bind(data,now,owner,KIND,id,target.revision,consentKey(owner)).run();
+    const result = await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=? AND ${consentSql}${guard.sql}`)
+      .bind(data,now,owner,KIND,id,target.revision,consentKey(owner),...guard.bindings).run();
     if (!result.meta.changes) throw new HttpError(409,'This entry or your consent changed. Refresh and try again.');
+  } else if (value.requestId !== undefined) {
+    if (typeof value.requestId !== 'string' || !ID.test(value.requestId)) throw new HttpError(400,'Reopen the journal to start a new entry.');
+    const key = `journal-save-receipt:${owner}:${value.requestId}`;
+    // A receipt contains only a random record ID. It prevents a late retry from recreating a removed entry.
+    const [, inserted] = await db().batch([
+      db().prepare(`INSERT OR IGNORE INTO keys(key,value,updated_at)
+        SELECT ?,?,? WHERE ${consentSql} AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?${guard.sql}`)
+        .bind(key,id,now,consentKey(owner),owner,KIND,LIMIT,...guard.bindings),
+      db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
+        SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM keys WHERE key=? AND value=?)${guard.sql}`)
+        .bind(id,owner,KIND,data,now,now,key,id,...guard.bindings),
+    ]);
+    if (!inserted.meta.changes) {
+      const savedId = await keyGet(key);
+      const saved = savedId ? await get(owner,KIND,savedId) : null;
+      if (saved && (await preferences(owner)).enabled) {
+        const stored = JSON.parse(await unseal(String(saved.payload),encryptionScope(owner))) as JournalInput;
+        if (stored.date===entry.date && stored.mood===entry.mood && stored.note===entry.note && stored.prompt===entry.prompt)
+          return {id:saved.id,revision:String(saved.revision),...stored};
+      }
+      throw new HttpError(409,'Check your saved entries before starting another. The entry, your permission or the journal limit may have changed.');
+    }
   } else {
     const result = await db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
-      SELECT ?,?,?,?,?,? WHERE ${consentSql} AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?`)
-      .bind(id,owner,KIND,data,now,now,consentKey(owner),owner,KIND,LIMIT).run();
+      SELECT ?,?,?,?,?,? WHERE ${consentSql} AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?)<?${guard.sql}`)
+      .bind(id,owner,KIND,data,now,now,consentKey(owner),owner,KIND,LIMIT,...guard.bindings).run();
     if (!result.meta.changes) throw new HttpError(409,'Your consent changed or the journal has reached 200 entries. Refresh to review.');
   }
   return { id, revision, ...entry };
 }
 
-export async function removeJournalEntry(owner: string, target: Target) {
+export async function removeJournalEntry(owner: string, target: Target,grant?:StudentGrant) {
+  const guard=studentMutationGuard(grant);
   if (!targetIsValid(target)) throw new HttpError(400,'Choose a valid journal entry and revision.');
-  const result=await db().prepare("DELETE FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=?")
-    .bind(owner,KIND,target.id,target.revision).run();
+  const result=await db().prepare(`DELETE FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.revision')=?${guard.sql}`)
+    .bind(owner,KIND,target.id,target.revision,...guard.bindings).run();
   if (!result.meta.changes && await get(owner,KIND,target.id)) throw new HttpError(409,'This entry changed. Refresh before removing it.');
 }
 
