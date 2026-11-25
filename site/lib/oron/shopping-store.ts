@@ -215,7 +215,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
     merchant=knownMerchantForHost(host)??genericMerchant(host);session.request.merchants=[...session.request.merchants,merchant];
     session.merchants=[...session.merchants,{id:merchant.id,name:merchant.name,host:merchant.host,limitation:merchant.limitation,discovery:'Added from a link you pasted.',state:'empty'}];
    }
-   {const parsed=new URL(String(input.url));if(parsed.username||parsed.password||(!merchant.id.startsWith('fixture:')&&(parsed.protocol!=='https:'||parsed.port)))fail(400,'That address is not a public store page I can read.','invalid_url');}
+   {const parsed=new URL(String(input.url));if(parsed.username||parsed.password||(parsed.origin!==merchant.origin&&(parsed.protocol!=='https:'||parsed.port)))fail(400,'That address is not a public store page I can read.','invalid_url');}
    const [candidate]=addCandidates(session,merchant,[{url:String(input.url),title:''}],'owner_link');
    const target=candidate??session.candidates.find(item=>item.url===canonicalProductUrl(merchant,String(input.url)))!;
    await readCandidate(owner,session,merchant,target);recompute(session);step(session,`Read the link you added on ${merchant.name}`);
