@@ -58,6 +58,13 @@ const sameMoney=(a:Money|null,b:Money|null)=>!!a&&!!b&&a.currency===b.currency&&
 const variantText=(variant:OfferVariant[])=>variant.map(item=>`${item.name}: ${item.value}`).join(', ');
 const titleMatches=(a:string,b:string)=>{const left=new Set(tokens(a)),right=tokens(b);if(!left.size||!right.length)return false;const shared=right.filter(word=>left.has(word)).length;return shared/Math.min(left.size,new Set(right).size)>=0.7;};
 
+/** Reads at most `limit` bytes of a response body, then stops the download. */
+async function boundedText(response:Response,limit:number):Promise<string>{
+ const reader=response.body?.getReader();if(!reader)return '';
+ const decoder=new TextDecoder();let text='',size=0;
+ for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;text+=decoder.decode(value,{stream:true});if(size>=limit){await reader.cancel().catch(()=>{});break;}}
+ return (text+decoder.decode()).slice(0,limit);
+}
 /** Plain server read of one merchant page: https only, same host only, honest user agent, no cookies. */
 export async function networkRead(url:string,merchant:ShopMerchant):Promise<ShopCapture>{
   let current=url;
@@ -67,7 +74,7 @@ export async function networkRead(url:string,merchant:ShopMerchant):Promise<Shop
    if(parsed.protocol!=='https:'||parsed.port||!sameStoreHost(parsed.host,merchant.host)||(!merchant.profile&&!publicStoreHost(parsed.host)))return {...captureFromHtml(current,'',200,Date.now()),blockers:[]};
    const response=await fetch(current,{redirect:'manual',signal:AbortSignal.timeout(12_000),headers:{'User-Agent':'OronShoppingReader/1.0 (personal shopping assistant; read-only)','Accept':'text/html,application/xhtml+xml','Accept-Language':'en-GB,en;q=0.8'}});
    if(response.status>=300&&response.status<400&&response.headers.get('location')){current=new URL(response.headers.get('location')!,current).href;await response.body?.cancel();continue;}
-   const html=(await response.text()).slice(0,2_500_000);
+   const html=await boundedText(response,2_500_000);
    const capture=captureFromHtml(current,html,response.status,Date.now());
    if(response.status===404||response.status===410)return {...capture,title:capture.title||'Not found',status:response.status};
    return capture;
@@ -120,7 +127,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   const scored=found.map(item=>{const url=canonicalProductUrl(merchant,item.url);let title=item.title;if(!title){try{title=decodeURIComponent(new URL(url).pathname.split('/').filter(part=>part.length>8).sort((a,b)=>b.length-a.length)[0]??'').replace(/[-_+]+/g,' ').replace(/\.html?$/,'').trim();}catch{title='';}}const words=new Set(tokens(title));return {url,title,score:session.request.want.product.filter(word=>words.has(word)).length*10+want.filter(word=>words.has(word)).length};})
    .filter(item=>item.url&&(source!=='merchant_search'||item.score>=10*Math.min(1,session.request.want.product.length)||!item.title));
   scored.sort((a,b)=>b.score-a.score);const added:ShopCandidate[]=[];
-  for(const item of scored){if(session.candidates.some(candidate=>candidate.url===item.url)||session.candidates.filter(candidate=>candidate.merchantId===merchant.id).length>=12)continue;const candidate:ShopCandidate={id:crypto.randomUUID(),merchantId:merchant.id,url:item.url,title:item.title.slice(0,240),source,state:'pending',note:'',attempts:0};session.candidates.push(candidate);added.push(candidate);}
+  for(const item of scored){if(session.candidates.some(candidate=>candidate.url===item.url)||(source!=='owner_link'&&session.candidates.filter(candidate=>candidate.merchantId===merchant.id).length>=12))continue;const candidate:ShopCandidate={id:crypto.randomUUID(),merchantId:merchant.id,url:item.url,title:item.title.slice(0,240),source,state:'pending',note:'',attempts:0};session.candidates.push(candidate);added.push(candidate);}
   return added;
  };
  const upsertOffer=(session:ShopSession,candidate:ShopCandidate,offer:Offer)=>{
@@ -128,6 +135,11 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   const existing=session.offers.find(item=>item.candidateId===candidate.id||item.offer.url===offer.url);
   const entry:ShopOffer={id:existing?.id??crypto.randomUUID(),candidateId:candidate.id,offer,verdict:assessOffer(offer,session.request)};
   session.offers=existing?session.offers.map(item=>item===existing?entry:item):[...session.offers,entry];return entry;
+ };
+ // The companion can only be given access to the stores it lists, so a generic store's page is never queued for it: the owner opens the page and asks for a reading.
+ const browserRead=(session:ShopSession,merchant:ShopMerchant,candidate:ShopCandidate)=>{
+  if(merchant.id.startsWith('store:')){candidate.note=`${candidate.note} Open it yourself and press "Read this shop page" in the Oron companion.`.trim();return;}
+  queue(session,{kind:'read',merchantId:merchant.id,url:candidate.url,candidateId:candidate.id});
  };
  /** Reads one candidate without a browser. A page that hides its price or refuses the read goes to the paired browser. */
  async function readCandidate(owner:string,session:ShopSession,merchant:ShopMerchant,candidate:ShopCandidate,depth=0){
@@ -146,9 +158,9 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   if(reading.kind==='product'&&reading.offer&&(reading.offer.price||reading.offer.priceNote)){upsertOffer(session,candidate,reading.offer);return;}
   if(reading.kind==='product'&&reading.offer){
    // The item exists but its page shows no price to a plain read. Keep it grounded as unpriced and ask for a browser reading.
-   upsertOffer(session,candidate,reading.offer);candidate.state='needs_browser';candidate.note='The item page is public but shows no price to a plain read. Open it in your paired browser for a price.';queue(session,{kind:'read',merchantId:merchant.id,url:candidate.url,candidateId:candidate.id});return;
+   upsertOffer(session,candidate,reading.offer);candidate.state='needs_browser';candidate.note='The item page is public but shows no price to a plain read. Open it in your paired browser for a price.';browserRead(session,merchant,candidate);return;
   }
-  if(reading.kind==='blocked'){candidate.state='needs_browser';candidate.note=reading.note;queue(session,{kind:'read',merchantId:merchant.id,url:candidate.url,candidateId:candidate.id});return;}
+  if(reading.kind==='blocked'){candidate.state='needs_browser';candidate.note=reading.note;browserRead(session,merchant,candidate);return;}
   candidate.state='failed';candidate.note=reading.note||'This page is not a product page.';
  }
  async function discover(owner:string,session:ShopSession,merchant:ShopMerchant){
@@ -332,6 +344,12 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    // A repeated report for a finished step changes nothing.
    if(task.state==='done'||task.state==='failed'||task.state==='blocked'){summary=task.note||'Already recorded.';return;}
    const merchant=merchantOf(session,task.merchantId);
+   if(!capture&&task.kind==='add_to_cart'&&task.state==='acting'&&input.phase!=='post'){
+    // The click was allowed and nothing was reported after it, so it may have landed. Never click again: read the basket instead.
+    task.state='failed';task.note='The add-to-basket step did not report back, so it was not repeated.';
+    if(session.checkout){session.checkout.state='adding';session.checkout.approval=null;}
+    queue(session,{kind:'cart',merchantId:merchant.id,url:merchant.cartUrl});step(session,task.note+' Reading the basket to see what is there.');summary=task.note;recompute(session);return;
+   }
    if(!capture){task.state=task.attempts>=MAX_ATTEMPTS||task.kind==='add_to_cart'?'failed':'queued';task.note=text(input.error,200)||'The page could not be read.';if(task.state==='failed'&&session.checkout&&task.kind!=='search'&&task.kind!=='read'){session.checkout.state='failed';session.checkout.note=`${task.note} Nothing was confirmed in the basket.`;}summary=task.note;recompute(session);return;}
    const reading=interpretCapture(capture,merchant,'companion',clock());
    const blocked=()=>{task.state='blocked';task.note=reading.note;summary=reading.note;};
@@ -399,6 +417,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    else if(!expected.price)unknowns.push('there is no approved price to compare with');
    else if(basketApproval&&basketApproval.expiresAt>=clock()&&sameMoney(basketApproval.price,line.price)){/* The owner approved exactly this basket price. */}
    else if(basketApproval&&sameMoney(basketApproval.price,line.price))problems.push('your approval of the basket price expired before the basket was read again');
+   else if(basketApproval)problems.push(`the basket price is now ${formatMoney(line.price)}, not the ${formatMoney(basketApproval.price)} you approved`);
    else if(!sameMoney(expected.price,line.price))problems.push(`the basket price is ${formatMoney(line.price)}, not ${formatMoney(expected.price)}`);
    if(line.quantity===null)unknowns.push('the basket does not show the quantity');
    else if(line.quantity!==1)problems.push(`the basket has ${line.quantity} of them, not 1`);

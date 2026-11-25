@@ -345,13 +345,23 @@ test('an approved basket price is used once: a stale approval, a further change 
  view=await world.store.get('owner-1',view.id);
  assert.equal(checkoutOf(view).state,'cart_mismatch');assert.ok(!checkoutOf(view).priceReview);assert.match(checkoutOf(view).note,/expired/);
  // The basket changes again between approval and the re-read.
- for(const change of ['price','quantity'] as const){
+ for(const change of ['price','original','quantity'] as const){
   world=shoppingWorld();view=await toPriceReview(world);
   view=await world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision,price:11.4});
-  await world.editCart('owner-1','standard',(line:{price:number;quantity:number})=>change==='price'?{...line,price:12}:{...line,quantity:2});
+  await world.editCart('owner-1','standard',(line:{price:number;quantity:number})=>change==='price'?{...line,price:12}:change==='original'?{...line,price:9.5}:{...line,quantity:2});
   await world.companion('owner-1').run();
   view=await world.store.get('owner-1',view.id);
   assert.equal(checkoutOf(view).state,'cart_mismatch',change);assert.ok(!checkoutOf(view).priceReview,`${change}: not offered again`);
   assert.equal((await world.stateOf('owner-1','standard')).cart.length,1);
  }
+});
+
+test('a pasted link is still read after a store reached its discovery cap, and a generic store is never queued for the browser',async()=>{
+ const {database}=memoryD1();const host='kilnandloom.boutique';
+ const store=shoppingStore(database as unknown as D1Database,{read:async(url:string)=>url.endsWith('/hidden-mug')?captureFromHtml(url,'<html><head><title>Sign in</title></head><body><form><input type="password"></form></body></html>',200):captureFromHtml(url,MUG_PAGE(url),200),publicSearch:null,merchants:[]});
+ let view=await store.start('owner-c',{message:`find a cheap ceramic coffee mug on ${host}`});
+ for(let index=0;index<14;index++)view=await store.addLink('owner-c',{id:view.id,url:`https://${host}/p/mug-${index}`});
+ assert.equal(view.offers.length,14);
+ view=await store.addLink('owner-c',{id:view.id,url:`https://${host}/hidden-mug`});
+ assert.equal((await store.deviceNext('owner-c','device-c',{})).task,null,'nothing is queued for a browser that cannot be given access');
 });
