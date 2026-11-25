@@ -451,7 +451,10 @@ const pageAddToCart = selectors => {
   return { clicked: false, reason: "No add-to-basket button was found." };
 };
 const shopReport = body => deviceFetch("/api/browser/device/shop-report", { method: "POST", body });
-const runShopping = async sessionId => {
+// Runs share one tab, so they take turns: a second run waits for the first to finish.
+let shopQueue = Promise.resolve();
+const runShopping = sessionId => { const run = shopQueue.then(() => runShoppingSteps(sessionId)); shopQueue = run.catch(() => {}); return run; };
+const runShoppingSteps = async sessionId => {
   const done = []; let needsAccess = "";
   for (let step = 0; step < 14; step++) {
     const { task } = await deviceFetch("/api/browser/device/shop-next", { method: "POST", body: sessionId ? { sessionId } : {} });
