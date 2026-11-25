@@ -43,3 +43,10 @@ Visual Telegram:
 - Edit: `source-read-intent.ts`: admission shape 1 allows up to three literal words before "email" ("my latest Acme invoice email"), `return` as a fetch verb; all captured literals are checked.
 - Edit: `tests/integration-lanes-activation.test.ts`: fast-path tests (admission grammar incl. arithmetic/multilingual/ambiguous, zero router calls + attempts 0, router kept when waiting on owner, greetings, persisted-question guard).
 - Edit: test list fix: "show my emails" is an admitted literal read.
+- Edit: `tests/calendar-booking-agent.test.ts`: regression, bare greeting during a pending booking is routed and the booking continues to a draft.
+- Edit: `agent.ts`: venue cards for places-to-eat web answers: page read runs beside synthesis, waits at most 400 ms after it, attaches `venueCards` or leaves text.
+- Edit: `telegram.ts`: `sendReply` sends one `sendPhoto` (caption+entities+URL buttons) for a single vetted card, one text fallback only on a 4xx rejection, never after an uncertain result; URL buttons on the last text part; delayed best-effort `sendChatAction` typing while a turn runs.
+- Edit: `agent.ts`: venue visuals now built after synthesis; only a single recommended venue gets one bounded read (max 1.5 s) of its own name-matched official page for photo/map; several venues get name links only.
+- Edit: new `tests/telegram-visual-replies.test.ts`: webhook->ask->sendReply->renderer with stubbed transport (photo card, duplicate, no/malformed/oversize photo, ambiguous branches, page failure, rejection fallback, uncertain no-retry, multi-venue entities, text-only, non-restaurant, greeting, caption bound).
+- Edit: `venue-cards.ts`: candidate names also include the capitalised lead of the summary (single-pick replies have no list).
+- Fix: map link uses `+` for spaces (safeVenueUrl rejects decoded spaces). `tests/telegram-visual-replies.test.ts` 28/28 pass.

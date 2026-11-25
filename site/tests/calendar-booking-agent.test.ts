@@ -152,6 +152,29 @@ test('every chat turn except a bare greeting or thanks is model-routed first, an
  assert.ok(JSON.stringify(f.routingRequests[2].input).includes('pendingBooking'),'the model sees the saved pending booking before it decides the next tool');
 });
 
+test('a bare greeting while a booking is waiting for details is not answered deterministically, and the booking continues',async t=>{
+ const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule a calendar event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const started=await ask('owner','I need you to schedule an event');
+ assert.equal(started.completion.status,'needs_input');assert.equal(started.reply.summary,'Which day and time?');
+ const routed=f.routingRequests.length;
+ f.enqueueModelDecision('reply_directly',{reply:'hey'});
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'hi',contextMode:'continue_event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const greeting=await ask('owner','hi',false,undefined,started.conversation.id);
+ assert.ok(f.routingRequests.length>routed,'the greeting went through the router with the pending booking in context');
+ assert.notEqual(greeting.route.reason,'deterministic_social_reply');
+ assert.equal(greeting.completion.status,'needs_input','the booking is still waiting for its details');
+ assert.equal(f.actionCount(),0);
+ f.modelDecisions.length=0;
+ f.enqueueModelDecision('prepare_calendar_booking',{request:'Friday 5:30pm, call it Standup',contextMode:'continue_event',title:'Standup',date:'2026-10-23',startTime:'17:30',endTime:null,durationMinutes:30,location:null,description:null,venueSearchQuery:null});
+ const continued=await ask('owner','Friday 5:30pm for 30 minutes, call it Standup',false,undefined,started.conversation.id);
+ assert.equal(continued.actionIds.length,1,JSON.stringify(continued.reply));
+ const action=await ownerActions().get('owner',continued.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');
+ if(action.payload.kind!=='calendar')throw new Error('Expected a calendar draft');
+ assert.equal(action.payload.title,'Standup');assert.equal(action.payload.start,'2026-10-23T16:30:00.000Z');
+});
+
 test('model-routed end-time follow-up keeps the title when the model returns only the new detail',async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
  f.insert('current','conversation',{title:'Dinner',preview:'',messageCount:0});

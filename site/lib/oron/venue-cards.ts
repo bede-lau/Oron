@@ -34,6 +34,10 @@ function candidateNames(reply:AssistantReply):string[]{
   const lead=item.split('\n')[0].replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/,'').split(/\s*(?::|\s[-–]\s|\(|,|\s\|\s)/)[0].trim();
   if(lead.length>=4&&lead.length<=VENUE_CARD_LIMITS.name&&!names.includes(lead))names.push(lead);
  }
+ // A single pick is usually named at the start of the summary ("Pergola Canary Wharf is a good cheap pick").
+ // A wrong guess here is harmless: a name gets a card only when a search result's own domain matches it.
+ const lead=reply.summary.match(/^(?:try\s+|go\s+(?:for|to)\s+|i(?:'|’)d\s+(?:go\s+(?:for|to)|pick|try)\s+)?((?:(?:\p{Lu}|\d)[\p{L}\p{N}'’&.-]*|&|and|of|the|de|la|le)(?:\s+(?:(?:\p{Lu}|\d)[\p{L}\p{N}'’&.-]*|&|and|of|the|de|la|le)){0,6})/u)?.[1].replace(/\s+(?:and|of|the|de|la|le|&)$/,'').trim();
+ if(lead&&lead.length>=4&&lead.length<=VENUE_CARD_LIMITS.name&&!names.includes(lead))names.push(lead);
  return names;
 }
 export function buildVenueCards(input:{reply:AssistantReply;urls:string[];places?:VenuePagePlace[]}):VenueCard[]{
@@ -53,7 +57,7 @@ export function buildVenueCards(input:{reply:AssistantReply;urls:string[];places
   const declared=places.filter(place=>{try{return new URL(place.url).hostname.replace(/^www\./,'')===host;}catch{return false;}}).filter(place=>{const other=squash(place.name);return other.length>=4&&(other.includes(key)||key.includes(other));});
   const addresses=new Set(declared.map(place=>squash(place.address)));
   const place=addresses.size===1?declared.find(item=>item.photo)??declared[0]:null;
-  const map=place?cleanVenueLink(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name}, ${place.address}`)}`):null;
+  const map=place?cleanVenueLink(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name}, ${place.address}`).replace(/%20/g,'+')}`):null;
   cards.push({name,website,...(map?{map}:{}),...(booking?{booking}:{}),...(place?.photo?{photo:place.photo}:{})});
  }
  return cards;
