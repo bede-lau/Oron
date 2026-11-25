@@ -16,6 +16,8 @@ test('shopping requests: no store named defaults to Amazon UK and Temu, ordinary
  const plain=parse('buy cheap cotton bath towels');
  assert.deepEqual(plain.merchants.map(item=>item.id),['amazon-uk','temu']);assert.equal(plain.storesDefaulted,true);
  assert.equal(parse('find the cheapest 100% cotton bath towels').want.pure,true);
+ // The three chat requests the first draft wrongly took over (CI run 45646036510).
+ for(const message of ['Compare Gmail for launch, Google Drive file "Launch Plan", and Notion page "Launch Brief" for date and budget.','Which garden tools should I buy?','Test only: prepare a calendar draft called Oron location smoke test for 24 November 2026 from 21:00 to 21:15 Europe/London at British Museum. No guests or notes. Do not create the event.','find the email from Amazon about my order','compare my notes on Temu and Amazon'])assert.equal(parseShoppingRequest(message),null,message);
  for(const message of ['buy milk tomorrow','how do I buy a house','find my notes about the towel meeting','what is the weather on the amazon river','should I buy bitcoin','find the email from Priya','remind me to buy towels','get me the calendar for next week','hello there'])assert.equal(parseShoppingRequest(message),null,message);
 });
 test('shopping requests: a descriptive non-towel request keeps its size, pack, colour and budget',()=>{
