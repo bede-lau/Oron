@@ -4,7 +4,7 @@ import {parseSpecialWatchRequest} from './special-watch-requests';
 import {selectMemoriesOnLexicalMiss} from './memory-select';
 import {list,get,runtime,db,settings,type Data} from './store';
 import {conversationStore} from './conversations';
-import {normalizeAssistantReply,ASSISTANT_REPLY_LIMITS as replyLimits,type AssistantReply} from './format';
+import {normalizeAssistantReply,normalizeModelReply,ASSISTANT_REPLY_LIMITS as replyLimits,type AssistantReply} from './format';
 import {withoutRenderedTerminalPeriod} from './final-text';
 import {HttpError} from './auth';
 import {buildKnowledgeContext,CHAT_CONTEXT_LIMITS,rankKnowledgeRecords,scopeKnowledgeContext,provenanceIds,isSourceEligible} from './knowledge';
@@ -219,7 +219,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   let result:Data;try{result=await response.json() as Data;}catch{throw new HttpError(502,'The model returned an unreadable CodeGraph answer.');}
   if(!response.ok||result.error||result.status==='incomplete')throw new HttpError(502,'The model could not answer the CodeGraph question.');
   const output=((result.output||[]) as Data[]).filter(item=>item.type==='message').flatMap(item=>item.content||[]).filter(item=>item.type==='output_text').map(item=>item.text).join('');
-  let reply:AssistantReply;try{reply=normalizeAssistantReply(output);}catch{throw new HttpError(502,'Oron could not format the CodeGraph answer.');}
+  let reply:AssistantReply;try{reply=normalizeModelReply(output);}catch{throw new HttpError(502,'Oron could not format the CodeGraph answer.');}
   reply.sources=[];
   return await saveDeterministicAnswer({reply,completion:{status:'evidence_ready',checks:[{id:'codegraph',status:'satisfied',detail:'A bounded local CodeGraph result was used.'}],limitations:[]},details:{unscopedContext:true},reason:'codegraph',sourceRevisions:[],anchor:false});
  }
@@ -604,7 +604,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(specialistCommand&&attachments.length===0&&!eventChain&&!options.generatedPrompt){
   const {runJoinedTask,TASK_LIMITS,ANALYST_PROFILES}=await import('./specialist-tasks');
   const requestText=specialistCommand[1].replace(/\s+/g,' ').trim().slice(0,TASK_LIMITS.maxRequestChars);
-  const ownerPrefs=await (await import('./store')).settings(owner);
+  const ownerPrefs=await turnSettings();
   const zone=(()=>{try{Intl.DateTimeFormat(undefined,{timeZone:String(ownerPrefs.timeZone||'')});return String(ownerPrefs.timeZone||'Europe/London');}catch{return 'Europe/London';}})();
   const agenda=parseCalendarAgendaRequest(requestText,{now:Date.now(),timeZone:zone});
   const specialists:Array<Record<string,unknown>>=[];
@@ -1838,7 +1838,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const output=(result.output||[]) as Data[];
  const text=output.filter(x=>x.type==='message').flatMap(x=>x.content||[]).filter(x=>x.type==='output_text').map(x=>x.text).join('');
  let reply:AssistantReply;
- try{reply=directReply?directReply.normalize(text):normalizeAssistantReply(text);}catch{await recordFailure('invalid_reply_schema');throw new HttpError(502,'Oron could not format that answer. Please try again.');}
+ try{reply=directReply?directReply.normalize(text):normalizeModelReply(text);delete reply.venueCards;}catch{await recordFailure('invalid_reply_schema');throw new HttpError(502,'Oron could not format that answer. Please try again.');}
  if(requestsUnavailableAction(message)&&/^(?:sent|submitted|registered|booked|purchased|paid|saved|deleted|archived|done)\b/i.test(reply.summary))reply={summary:'I can help draft it, but I can’t do that here just yet.',sections:[],sources:[],followUp:null};
  // Restrict citations to known source or search result URLs, never arbitrary model links.
  const dispatchedReference=JSON.parse(bounded.input[0].content);
@@ -1928,15 +1928,16 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  reply=withoutRenderedTerminalPeriod(reply);
  if(venueCardsWanted&&webEvidence&&!preparedAction&&!actionClarification){
   try{
-   const urls=[...new Set([...webEvidence.urls,...(webEvidence.searchSourceUrls??[])])];
-   let venueCards=buildVenueCards({reply,urls});
-   // One recommended venue: its own official page (a search result that matched its name, never a guessed URL) is read
-   // once for its declared branch address and photo. Bounded, anonymous and capped, so the answer is never held for long.
-   if(venueCards.length===1&&venueCards[0].website){
-    const site=venueCards[0].website;
+   const evidence={urls:webEvidence.urls,searchSourceUrls:webEvidence.searchSourceUrls,citations:webEvidence.citations};
+   const first=buildVenueCards({reply,message,evidence});
+   let venueCards=first.cards;
+   // A reply about one venue: that venue's own page from the search results (its branch page when the results have
+   // it, never a guessed URL) is read once for its declared address and photo. Bounded, anonymous and capped.
+   if(first.readUrl){
+    const site=first.readUrl;
     const read=import('./venue-public-page').then(pages=>pages.verifyVenuePublicPages({...webEvidence!,content:'',urls:[site],searchSourceUrls:[site]},message,{places:true})).then(result=>result.pages.flatMap(page=>page.places??[]),()=>[]);
     const places=await Promise.race([read,new Promise<[]>(resolve=>setTimeout(()=>resolve([]),VENUE_VISUAL_GRACE_MS))]);
-    if(places.length)venueCards=buildVenueCards({reply,urls,places});
+    if(places.length)venueCards=buildVenueCards({reply,message,evidence,places}).cards;
    }
    if(venueCards.length)reply=normalizeAssistantReply({...reply,venueCards});
   }catch{/* visuals are optional: the text reply stands */}

@@ -25,7 +25,7 @@ registerHooks({
  }
 });
 const {handleUpdate,sendReply,TelegramDeliveryError}=await import('../lib/oron/telegram.ts');
-const {renderTelegramVisual,TELEGRAM_CAPTION_UNITS}=await import('../lib/oron/format.ts');
+const {normalizeAssistantReply,normalizeModelReply,renderTelegramReply,renderTelegramVisual,TELEGRAM_CAPTION_UNITS}=await import('../lib/oron/format.ts');
 const {safeVenuePhoto,venuePagePlaces}=await import('../lib/oron/venue-public-page.ts');
 const {buildVenueCards,cleanVenueLink,isVenueDiscoveryRequest,wantsPlainReply}=await import('../lib/oron/venue-cards.ts');
 
@@ -38,7 +38,7 @@ const PHOTO='https://www.pergolacanarywharf.co.uk/images/terrace.jpg';
 const jsonLd=(image:unknown,extra:Data[]=[])=>`<html><head><title>Pergola Canary Wharf</title><script type="application/ld+json">${JSON.stringify([{'@context':'https://schema.org','@type':'Restaurant',name:'Pergola Canary Wharf',address:{'@type':'PostalAddress',streetAddress:'Crossrail Place',addressLocality:'London',postalCode:'E14 5AR'},...(image===undefined?{}:{image})},...extra])}</script></head><body><h1>Pergola Canary Wharf</h1></body></html>`;
 const oneVenue={summary:'Pergola Canary Wharf is a good cheap pick: street food stalls on a rooftop, mains around £10',sections:[],sources:[{title:'Pergola Canary Wharf',url:SITE}],followUp:null};
 
-type Options={page?:string|null;pageStatus?:number;synthesis?:Data;sources?:string[];router?:{name:string;arguments:Data};photo?:'ok'|'reject'|'server_error'|'network'|'unreadable';message?:'ok'|'reject'};
+type Options={searchDelayMs?:number;typingFails?:boolean;page?:string|null;pageStatus?:number;pages?:Record<string,string>;synthesis?:Data;sources?:string[];titles?:Record<string,string>;router?:{name:string;arguments:Data};photo?:'ok'|'reject'|'server_error'|'network'|'unreadable'|Response|(()=>Response);message?:'ok'|'reject'|(()=>Response)};
 function fixture(t:Context,options:Options={}){
  t.mock.timers.enable({apis:['Date'],now:NOW});
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
@@ -55,27 +55,35 @@ function fixture(t:Context,options:Options={}){
   const url=new URL(String(input));const body=typeof init?.body==='string'?JSON.parse(init.body) as Data:null;
   if(url.hostname==='api.telegram.org'){
    const method=url.pathname.split('/').pop()!;telegram.push({method,body:body!});
-   if(method==='sendChatAction')return Response.json({ok:true,result:true});
+   if(method==='sendChatAction'){if(options.typingFails)throw new TypeError('fetch failed');return Response.json({ok:true,result:true});}
    if(method==='sendPhoto'){
     const mode=options.photo??'ok';
+    if(typeof mode==='function')return mode();
+    if(mode instanceof Response)return mode.clone();
     if(mode==='network')throw new TypeError('fetch failed');
     if(mode==='unreadable')return new Response('<html>',{status:200});
     if(mode==='server_error')return Response.json({ok:false,error_code:502,description:'Bad Gateway'},{status:502});
     if(mode==='reject')return Response.json({ok:false,error_code:400,description:'Bad Request: wrong file identifier/HTTP URL specified'},{status:400});
     return Response.json({ok:true,result:{message_id:telegram.length}});
    }
+   if(method==='sendMessage'&&typeof options.message==='function')return options.message();
    if(method==='sendMessage')return options.message==='reject'?Response.json({ok:false,error_code:400,description:'Bad Request'},{status:400}):Response.json({ok:true,result:{message_id:telegram.length}});
    throw new Error('Unexpected Telegram method '+method);
   }
   if(url.hostname==='api.openai.com'){
    models++;
    if((body?.tools as Data[]|undefined)?.some(tool=>tool.type==='web_search')){
-    searches++;const sources=options.sources??[SITE,'https://www.tripadvisor.co.uk/Restaurant_Review-pergola'];
-    return Response.json({output:[{type:'web_search_call',action:{sources:sources.map(source=>({title:'Result',url:source}))}},{type:'message',content:[{type:'output_text',text:`Pergola Canary Wharf is an inexpensive street food venue at Crossrail Place, London E14 5AR. ${sources[0]}`,annotations:[{type:'url_citation',title:'Pergola Canary Wharf',url:sources[0],start_index:0,end_index:40}]}]}],usage:{input_tokens:20,output_tokens:20}});
+    searches++;if(options.searchDelayMs)await new Promise(resolve=>setTimeout(resolve,options.searchDelayMs));const sources=options.sources??[SITE,'https://www.tripadvisor.co.uk/Restaurant_Review-pergola'];
+    return Response.json({output:[{type:'web_search_call',action:{sources:sources.map(source=>({title:'Result',url:source}))}},{type:'message',content:[{type:'output_text',text:`Pergola Canary Wharf is an inexpensive street food venue at Crossrail Place, London E14 5AR. ${sources[0]}`,annotations:sources.map(source=>({type:'url_citation',title:options.titles?.[source]??(source===SITE?'Pergola Canary Wharf':'Result'),url:source,start_index:0,end_index:40}))}]}],usage:{input_tokens:20,output_tokens:20}});
    }
    if(body?.tool_choice==='required'&&Array.isArray(body.tools)){const call=options.router??{name:'search_public_web',arguments:{query:String(body.input).slice(0,200)}};return Response.json({output:[{type:'function_call',name:call.name,arguments:JSON.stringify(call.arguments)}],usage:{input_tokens:9,output_tokens:3}});}
    if((body?.tool_choice as Data|undefined)?.name==='classify_action_turn')return Response.json({output:[{type:'function_call',name:'classify_action_turn',arguments:JSON.stringify({intent:'none',kind:null})}]});
    return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(options.synthesis??oneVenue)}]}],usage:{input_tokens:31,output_tokens:11}});
+  }
+  if(options.pages&&Object.keys(options.pages).some(page=>new URL(page).hostname===url.hostname)){
+   pageRequests.push(url.href);assert.equal(init?.redirect,'manual');assert.equal(init?.credentials,'omit');
+   const html=options.pages[url.href];
+   return html===undefined?new Response('not found',{status:404,headers:{'content-type':'text/html'}}):new Response(html,{status:200,headers:{'content-type':'text/html; charset=utf-8'}});
   }
   if(url.hostname==='www.pergolacanarywharf.co.uk'){
    pageRequests.push(url.href);assert.equal(init?.redirect,'manual');assert.equal(init?.credentials,'omit');
@@ -91,11 +99,15 @@ function fixture(t:Context,options:Options={}){
  return {sqlite,telegram,sends,pageRequests,other,actionCount,status,stored,modelCalls:()=>models,searches:()=>searches};
 }
 const update=(update_id:number,text:string)=>({update_id,message:{message_id:update_id,text,date:Math.floor(NOW/1000),chat:{id:7001,type:'private'},from:{id:9001,is_bot:false}}});
+const links=(text:string,entities:Data[])=>entities.filter(entity=>entity.type==='text_link').map(entity=>[text.slice(entity.offset as number,(entity.offset as number)+(entity.length as number)),entity.url]);
 const buttons=(body:Data)=>(((body.reply_markup as Data|undefined)?.inline_keyboard as Data[][]|undefined)??[]).flat();
 /** Every entity lies inside the text, measured in UTF-16 units as Telegram counts them. */
 const assertEntityBounds=(text:string,entities:Data[])=>{for(const entity of entities){assert.ok(Number.isInteger(entity.offset)&&Number.isInteger(entity.length));assert.ok((entity.offset as number)>=0&&(entity.length as number)>0&&(entity.offset as number)+(entity.length as number)<=text.length,JSON.stringify(entity));}};
 
-test('restaurant discovery: one photo message with caption, official link, map and no reservation flow',async t=>{
+const place=(name:string,street:string,postcode:string,image?:unknown)=>({'@context':'https://schema.org','@type':'Restaurant',name,address:{'@type':'PostalAddress',streetAddress:street,addressLocality:'London',postalCode:postcode},...(image===undefined?{}:{image})});
+const ld=(...nodes:unknown[])=>`<html><head><script type="application/ld+json">${JSON.stringify(nodes)}</script></head><body></body></html>`;
+
+test('restaurant discovery: one photo message with caption, the name linked to the official site, a map button and no reservation flow',async t=>{
  const f=fixture(t);
  await handleUpdate(update(1,LIVE_INPUT));
  assert.equal(f.sends().length,1,'exactly one message');
@@ -107,12 +119,12 @@ test('restaurant discovery: one photo message with caption, official link, map a
  assert.match(caption,/^Pergola Canary Wharf is a good cheap pick/);assert.match(caption,/£10/,'facts are kept');
  assert.ok(caption.length<=TELEGRAM_CAPTION_UNITS);assert.doesNotMatch(caption,/[<>]|\p{Extended_Pictographic}/u);
  assertEntityBounds(caption,sent.body.caption_entities as Data[]);
- const links=buttons(sent.body);
- assert.deepEqual(links.map(button=>button.text),['Website','Map']);
- assert.equal(links[0].url,SITE);
- assert.match(String(links[1].url),/^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Pergola\+Canary\+Wharf/);
- assert.match(decodeURIComponent(String(links[1].url)).replace(/\+/g,' '),/Crossrail Place.*E14 5AR/);
- assert.equal(f.sends()[0].body.parse_mode,undefined,'entities only, never markup parsing');
+ assert.deepEqual(links(caption,sent.body.caption_entities as Data[]).filter(([label])=>label==='Pergola Canary Wharf'),[['Pergola Canary Wharf',SITE]],'the official link sits on the name');
+ const row=buttons(sent.body);
+ assert.deepEqual(row.map(button=>button.text),['Map']);
+ assert.match(String(row[0].url),/^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Pergola\+Canary\+Wharf/);
+ assert.match(decodeURIComponent(String(row[0].url)).replace(/\+/g,' '),/Crossrail Place.*E14 5AR/);
+ assert.equal(sent.body.parse_mode,undefined,'entities only, never markup parsing');
  assert.deepEqual(f.pageRequests,[SITE],'one bounded read of the venue’s own search-result page, nothing else');
  assert.deepEqual(f.other,[]);
  assert.equal(f.actionCount(),0,'an ordinary recommendation never prepares a booking or approval');
@@ -127,12 +139,13 @@ test('duplicate webhook update is not answered or sent twice',async t=>{
  assert.equal(f.sends().length,1);assert.equal(f.searches(),1);
 });
 
-test('no photo on the venue page: one readable text message with link buttons',async t=>{
+test('no photo on the venue page: one readable text message with the name linked and a map button',async t=>{
  const f=fixture(t,{page:jsonLd(undefined)});
  await handleUpdate(update(3,LIVE_INPUT));
  assert.equal(f.sends().length,1);const sent=f.sends()[0];
  assert.equal(sent.method,'sendMessage');assert.match(String(sent.body.text),/^Pergola Canary Wharf is a good cheap pick/);
- assert.deepEqual(buttons(sent.body).map(button=>button.text),['Website','Map']);
+ assert.deepEqual(buttons(sent.body).map(button=>button.text),['Map']);
+ assert.deepEqual(links(String(sent.body.text),sent.body.entities as Data[])[0],['Pergola Canary Wharf',SITE]);
  assert.deepEqual(sent.body.link_preview_options,{is_disabled:true});
 });
 
@@ -153,44 +166,141 @@ for(const [label,page] of [
   await handleUpdate(update(4,LIVE_INPUT));
   assert.equal(f.sends().length,1);assert.equal(f.sends()[0].method,'sendMessage','no photo is sent');
   assert.match(String(f.sends()[0].body.text),/^Pergola Canary Wharf is a good cheap pick/);
-  assert.ok(buttons(f.sends()[0].body).every(button=>/^https:\/\//.test(String(button.url))));
+  assert.ok(buttons(f.sends()[0].body).every(button=>/^https:\/\/www\.google\.com\/maps\//.test(String(button.url))));
  });
 }
 
-test('two branches declared on the same page are ambiguous: no photo and no map, website link only',async t=>{
+test('two addresses declared for the venue on one page are ambiguous: no photo and no map, name link only',async t=>{
  const f=fixture(t,{page:jsonLd(PHOTO,[{'@type':'Restaurant',name:'Pergola Canary Wharf',address:{streetAddress:'1 Other Street',addressLocality:'London',postalCode:'W12 7RH'},image:'https://www.pergolacanarywharf.co.uk/images/other.jpg'}])});
  await handleUpdate(update(5,LIVE_INPUT));
  assert.equal(f.sends().length,1);assert.equal(f.sends()[0].method,'sendMessage');
- assert.deepEqual(buttons(f.sends()[0].body).map(button=>button.text),['Website']);
+ assert.equal(f.sends()[0].body.reply_markup,undefined);
+ assert.deepEqual(links(String(f.sends()[0].body.text),f.sends()[0].body.entities as Data[]),[['Pergola Canary Wharf',SITE]]);
 });
 
-test('the venue page is unavailable or fails: the answer still goes out as text',async t=>{
+test('the venue page is unavailable or fails: the answer still goes out as text with the name linked',async t=>{
  const options:Options={page:null};const f=fixture(t,options);
  await handleUpdate(update(6,LIVE_INPUT));
  options.page=undefined;options.pageStatus=500;
  await handleUpdate(update(60,LIVE_INPUT));
  assert.equal(f.sends().length,2);
- for(const sent of f.sends()){assert.equal(sent.method,'sendMessage');assert.deepEqual(buttons(sent.body).map(button=>button.text),['Website']);}
+ for(const sent of f.sends()){assert.equal(sent.method,'sendMessage');assert.equal(sent.body.reply_markup,undefined);assert.deepEqual(links(String(sent.body.text),sent.body.entities as Data[]),[['Pergola Canary Wharf',SITE]]);}
 });
 
-test('no venue-owned site among the results: plain text, no buttons, no page fetch',async t=>{
- const f=fixture(t,{sources:['https://www.tripadvisor.co.uk/Restaurant_Review-pergola','https://www.timeout.com/london/restaurants/cheap-eats-canary-wharf']});
+test('no venue-owned site among the results: plain text, no links, no buttons, no page fetch',async t=>{
+ const f=fixture(t,{sources:['https://www.tripadvisor.co.uk/Restaurant_Review-pergola','https://www.timeout.com/london/restaurants/cheap-eats-canary-wharf','https://canarywharf.com/eating-drinking/']});
  await handleUpdate(update(7,LIVE_INPUT));
  assert.equal(f.sends().length,1);assert.equal(f.sends()[0].method,'sendMessage');
  assert.equal(f.sends()[0].body.reply_markup,undefined);assert.deepEqual(f.pageRequests,[]);
+ assert.deepEqual(links(String(f.sends()[0].body.text),f.sends()[0].body.entities as Data[]),[],'the area the owner typed is not linked to the estate site, and a guide is not a venue');
 });
 
-test('Telegram explicitly rejects the photo: exactly one text fallback',async t=>{
- const f=fixture(t,{photo:'reject'});
+/* ---------- Chains: branch page vs home page vs other branches, names mid-sentence ---------- */
+const MARUGAME_HOME='https://www.marugame.co.uk/';
+const MARUGAME_CW='https://www.marugame.co.uk/restaurants/canary-wharf';
+const MARUGAME_OTHER='https://www.marugame.co.uk/restaurants/liverpool-street';
+const MARUGAME_PHOTO='https://www.marugame.co.uk/media/canary-wharf-front.jpg';
+const liveShape={summary:'For cheaper eats around Canary Wharf, Marugame Udon looks like the best bet: big bowls of udon from about £6 and quick counter service',sections:[],sources:[],followUp:null};
+const marugamePages={
+ [MARUGAME_HOME]:ld(place('Marugame Udon','1 Head Office Road','EC1A 1AA','https://www.marugame.co.uk/media/brand-hero.jpg')),
+ [MARUGAME_CW]:ld(place('Marugame Udon Canary Wharf','Unit 5, Cabot Place','E14 4QT',MARUGAME_PHOTO)),
+ [MARUGAME_OTHER]:ld(place('Marugame Udon Liverpool Street','114 Middlesex Street','E1 7HY','https://www.marugame.co.uk/media/liverpool-street.jpg')),
+};
+const marugameTitles={[MARUGAME_HOME]:'Marugame Udon | Japanese udon and tempura',[MARUGAME_CW]:'Marugame Udon Canary Wharf | Restaurants',[MARUGAME_OTHER]:'Marugame Udon Liverpool Street | Restaurants'};
+
+test('chain, name mid-sentence: the evidence branch page is linked, read and used for photo and map; home and other branches are not',async t=>{
+ const f=fixture(t,{synthesis:liveShape,sources:[MARUGAME_OTHER,MARUGAME_HOME,MARUGAME_CW+'?utm_source=google','https://www.timeout.com/london/restaurants/cheap-eats'],titles:{...marugameTitles,[MARUGAME_CW+'?utm_source=google']:marugameTitles[MARUGAME_CW]},pages:marugamePages});
+ await handleUpdate(update(20,LIVE_INPUT));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendPhoto');assert.equal(sent.body.photo,MARUGAME_PHOTO);
+ const caption=String(sent.body.caption);assert.equal(caption,liveShape.summary,'the reply text is unchanged');
+ assertEntityBounds(caption,sent.body.caption_entities as Data[]);
+ assert.deepEqual(links(caption,sent.body.caption_entities as Data[]),[['Marugame Udon',MARUGAME_CW]],'the name is linked where it stands, to the branch page, without tracking');
+ assert.deepEqual(buttons(sent.body).map(button=>button.text),['Map'],'a branch page is never labelled Book');
+ assert.match(decodeURIComponent(String(buttons(sent.body)[0].url)).replace(/\+/g,' '),/Marugame Udon Canary Wharf, Unit 5, Cabot Place, London, E14 4QT/);
+ assert.deepEqual(f.pageRequests,[MARUGAME_CW],'only the recommended branch page is read');
+});
+
+test('chain with only the home page and another branch in the results: home link, no page read, no photo or map',async t=>{
+ const f=fixture(t,{synthesis:liveShape,sources:[MARUGAME_OTHER,MARUGAME_HOME],titles:marugameTitles,pages:marugamePages});
+ await handleUpdate(update(21,LIVE_INPUT));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendMessage');assert.equal(sent.body.reply_markup,undefined);
+ assert.deepEqual(links(String(sent.body.text),sent.body.entities as Data[]),[['Marugame Udon',MARUGAME_HOME]]);
+ assert.deepEqual(f.pageRequests,[],'neither the head-office home page nor the wrong branch is read for a photo');
+});
+
+test('chain with two matching branch pages is ambiguous: home link only',()=>{
+ const reply={...liveShape,summary:'Marugame Udon has two Canary Wharf sites, the Jubilee one is quieter'};
+ const built=buildVenueCards({reply,message:LIVE_INPUT,evidence:{urls:[MARUGAME_CW,'https://www.marugame.co.uk/restaurants/jubilee',MARUGAME_HOME],citations:[]}});
+ assert.deepEqual(built,{cards:[{name:'Marugame',website:MARUGAME_HOME}],readUrl:null});
+});
+
+test('"Try Dishoom" and other sentence shapes: the venue name is found without leading-capital assumptions',()=>{
+ const evidence={urls:['https://www.dishoom.com/canary-wharf/','https://www.dishoom.com/'],citations:[{title:'Dishoom Canary Wharf | Bombay comfort food',url:'https://www.dishoom.com/canary-wharf/'}]};
+ for(const summary of ['Try Dishoom Canary Wharf, the bacon naan is about £8','try Dishoom: bacon naan from about £8','If you want something cheap, I’d go for Dishoom','Best bet is probably Dishoom (the Canary Wharf one)']){
+  const {cards,readUrl}=buildVenueCards({reply:{summary,sections:[],sources:[],followUp:null},message:LIVE_INPUT,evidence});
+  assert.equal(cards.length,1,summary);assert.match(cards[0].name,/^Dishoom/);assert.ok(summary.includes(cards[0].name));
+  assert.equal(cards[0].website,'https://www.dishoom.com/canary-wharf/',summary);assert.equal(readUrl,'https://www.dishoom.com/canary-wharf/');
+  assert.equal(cards[0].booking,undefined,'a branch page is not a booking link');
+ }
+ // Lower-case mentions and words that merely contain the brand are not names.
+ for(const summary of ['The dishoom-style naan at the market is cheap','Dishoomish curries at a market stall'])assert.deepEqual(buildVenueCards({reply:{summary,sections:[],sources:[],followUp:null},message:LIVE_INPUT,evidence}).cards,[],summary);
+ // A real booking page is the only thing labelled Book.
+ const booked=buildVenueCards({reply:{summary:'Try Dishoom',sections:[],sources:[],followUp:null},message:LIVE_INPUT,evidence:{urls:['https://www.dishoom.com/canary-wharf/','https://www.dishoom.com/reservations/']}});
+ assert.equal(booked.cards[0].booking,'https://www.dishoom.com/reservations/');
+ assert.deepEqual(renderTelegramVisual({summary:'Try Dishoom',sections:[],sources:[],followUp:null,venueCards:booked.cards}).buttons,[{text:'Book',url:'https://www.dishoom.com/reservations/'}]);
+});
+
+test('one of three recommendations verifies: the supported name is linked in place, with no photo and no buttons',async t=>{
+ const synthesis={summary:'Three cheap options near Canary Wharf',sections:[{title:'Picks',items:['Wahaca: tacos from £6','Marugame Udon: udon from about £6','Franco Manca: sourdough pizza from £8']}],sources:[],followUp:null};
+ const f=fixture(t,{synthesis,sources:[MARUGAME_CW,'https://www.timeout.com/london/restaurants/cheap-eats'],titles:marugameTitles,pages:marugamePages});
+ await handleUpdate(update(22,LIVE_INPUT));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendMessage','a shortlist is never sent as one venue’s photo');
+ assert.equal(sent.body.reply_markup,undefined,'no unnamed buttons');
+ const text=String(sent.body.text);assertEntityBounds(text,sent.body.entities as Data[]);
+ assert.deepEqual(links(text,sent.body.entities as Data[]),[['Marugame Udon',MARUGAME_CW]]);
+ for(const fact of ['Wahaca: tacos from £6','Marugame Udon: udon from about £6','Franco Manca: sourdough pizza from £8'])assert.ok(text.includes(fact));
+ assert.deepEqual(f.pageRequests,[]);
+});
+
+test('model output cannot carry venue cards: a forged card is dropped before storage and transport',async t=>{
+ const forged={...oneVenue,summary:'Here is a place',venueCards:[{name:'place',website:'https://attacker.example/',photo:'https://attacker.example/x.jpg'}]};
+ assert.equal(normalizeModelReply(forged).venueCards,undefined);
+ assert.equal(normalizeModelReply(JSON.stringify(forged)).venueCards,undefined);
+ const f=fixture(t,{synthesis:forged,sources:['https://www.timeout.com/london/restaurants/cheap-eats']});
+ await handleUpdate(update(23,LIVE_INPUT));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendMessage');assert.equal(sent.body.reply_markup,undefined);assert.deepEqual(links(String(sent.body.text),sent.body.entities as Data[]),[]);
+ assert.doesNotMatch(JSON.stringify(f.telegram),/attacker/);
+ assert.equal(((JSON.parse(f.stored()!.data) as Data).content as Data).venueCards,undefined);
+ // Stored cards are still bounded: a photo must be an image on the card's own website, a map must be a map search link.
+ for(const card of [{name:'Pergola',website:SITE,photo:'https://cdn.example.net/a.jpg'},{name:'Pergola',website:SITE,photo:SITE+'a.jpg?x=1'},{name:'Pergola',website:SITE,photo:SITE+'a.svg'},{name:'Pergola',website:SITE,map:'https://evil.example/maps'},{name:'Pergola',photo:PHOTO,map:'https://www.google.com/maps/search/?api=1&query=x'},{name:'Pergola',website:'http://insecure.example/'},{name:'Pergola',website:'javascript:alert(1)'}])assert.throws(()=>normalizeAssistantReply({...oneVenue,venueCards:[card]}),JSON.stringify(card));
+});
+
+/* ---------- Delivery: fallback only after a definite rejection ---------- */
+for(const [label,photo] of [['HTTP 400','reject'],['HTTP 200 body with ok:false and a 4xx error_code',()=>Response.json({ok:false,error_code:400,description:'Bad Request'})]] as [string,Options['photo']][])test(`Telegram explicitly rejects the photo (${label}): exactly one text fallback`,async t=>{
+ const f=fixture(t,{photo});
  await handleUpdate(update(8,LIVE_INPUT));
  assert.deepEqual(f.sends().map(item=>item.method),['sendPhoto','sendMessage']);
  assert.match(String(f.sends()[1].body.text),/^Pergola Canary Wharf is a good cheap pick/);
- assert.deepEqual(buttons(f.sends()[1].body).map(button=>button.text),['Website','Map']);
+ assert.deepEqual(buttons(f.sends()[1].body).map(button=>button.text),['Map']);
  assert.equal(f.status(8),'done');
 });
 
-for(const photo of ['network','unreadable','server_error'] as const){
- test(`uncertain photo delivery (${photo}) is never retried or followed by a text send`,async t=>{
+const UNCERTAIN:[string,Options['photo']][]=[
+ ['network failure','network'],['unreadable body','unreadable'],['HTTP 502 with ok:false','server_error'],
+ ['HTTP 200 with {}',()=>Response.json({})],
+ ['HTTP 200 with a result but no ok',()=>Response.json({result:{message_id:5}})],
+ ['HTTP 400 with a 5xx error_code',()=>Response.json({ok:false,error_code:502,description:'Bad Gateway'},{status:400})],
+ ['HTTP 400 with valid JSON missing ok',()=>Response.json({error_code:400,description:'Bad Request'},{status:400})],
+ ['HTTP 500 with a 4xx error_code',()=>Response.json({ok:false,error_code:400},{status:500})],
+ ['HTTP 400 with a JSON array',()=>Response.json([],{status:400})],
+ ['HTTP 400 with JSON null',()=>Response.json(null,{status:400})],
+];
+for(const [label,photo] of UNCERTAIN){
+ test(`uncertain photo delivery (${label}) is never retried or followed by a text send`,async t=>{
   const f=fixture(t,{photo});
   await handleUpdate(update(9,LIVE_INPUT)).catch(()=>undefined);
   assert.deepEqual(f.sends().map(item=>item.method),['sendPhoto']);
@@ -201,6 +311,18 @@ for(const photo of ['network','unreadable','server_error'] as const){
  });
 }
 
+test('text delivery: only ok:false with a 4xx is a definite rejection; a parseable non-answer is uncertain',async t=>{
+ const options:Options={message:'reject'};const f=fixture(t,options);
+ const card={...oneVenue,venueCards:[{name:'Pergola Canary Wharf',website:SITE}]};
+ await assert.rejects(sendReply('owner',card),(error:unknown)=>error instanceof TelegramDeliveryError&&error.uncertain===false);
+ for(const response of [()=>Response.json({}),()=>Response.json({result:{message_id:1}}),()=>Response.json({ok:false,error_code:500},{status:400}),()=>Response.json({description:'Bad Request'},{status:400}),()=>Response.json({ok:false,error_code:429},{status:502})]){
+  options.message=response;
+  await assert.rejects(sendReply('owner',card),(error:unknown)=>error instanceof TelegramDeliveryError&&error.uncertain===true);
+ }
+ assert.equal(f.sends().length,6,'one request each, never a second attempt');
+});
+
+/* ---------- Layout and opt-outs ---------- */
 test('several venues: one text message, names linked by entity, no photo, UTF-16 offsets exact',async t=>{
  const synthesis={summary:'Three cheap spots 🍜 near the station',sections:[{title:'Picks',items:['Pergola Canary Wharf: rooftop street food, mains around £10','Café Ünïcode Wharf: flat whites and toasties','Noodle Bar: no site found']}],sources:[],followUp:null};
  const f=fixture(t,{synthesis,sources:[SITE,'https://cafeunicodewharf.co.uk/?utm_source=google&gclid=abc','https://www.tripadvisor.co.uk/x']});
@@ -209,26 +331,46 @@ test('several venues: one text message, names linked by entity, no photo, UTF-16
  assert.equal(sent.method,'sendMessage');assert.equal(sent.body.reply_markup,undefined);
  const text=String(sent.body.text),entities=sent.body.entities as Data[];
  assertEntityBounds(text,entities);
- const linked=entities.filter(entity=>entity.type==='text_link').map(entity=>[text.slice(entity.offset as number,(entity.offset as number)+(entity.length as number)),entity.url]);
- assert.deepEqual(linked,[['Pergola Canary Wharf',SITE],['Café Ünïcode Wharf','https://cafeunicodewharf.co.uk/']],'the emoji before the names does not shift offsets, and tracking parameters are dropped');
+ assert.deepEqual(links(text,entities),[['Pergola Canary Wharf',SITE],['Café Ünïcode Wharf','https://cafeunicodewharf.co.uk/']],'the emoji before the names does not shift offsets, and tracking parameters are dropped');
  assert.deepEqual(f.pageRequests,[],'no page is fetched when there is more than one venue');
 });
 
-test('owner asks for text only: no photo, no buttons, no links',async t=>{
- const f=fixture(t);
- await handleUpdate(update(11,'recommend one inexpensive restaurant in Canary Wharf, text only'));
- assert.equal(f.sends().length,1);assert.equal(f.sends()[0].method,'sendMessage');
- assert.equal(f.sends()[0].body.reply_markup,undefined);
- assert.equal((f.sends()[0].body.entities as Data[]).some(entity=>entity.type==='text_link'),false);
+for(const [label,message] of [['text only','recommend one inexpensive restaurant in Canary Wharf, text only'],['no links','recommend one inexpensive restaurant in Canary Wharf, no links please'],['without sources','recommend one inexpensive restaurant in Canary Wharf without sources or photos']]){
+ test(`owner opts out (${label}): no photo, no buttons, no name link and no Sources footer`,async t=>{
+  const f=fixture(t);
+  await handleUpdate(update(11,message));
+  assert.equal(f.sends().length,1);const sent=f.sends()[0];
+  assert.equal(sent.method,'sendMessage');assert.equal(sent.body.reply_markup,undefined);
+  assert.deepEqual(links(String(sent.body.text),sent.body.entities as Data[]),[]);
+  assert.doesNotMatch(String(sent.body.text),/Sources|https?:/);
+  assert.match(String(sent.body.text),/^Pergola Canary Wharf is a good cheap pick/);
+ });
+}
+
+test('owner asks for links on a non-venue answer: the Sources footer is still sent as linked labels',async t=>{
+ const f=fixture(t,{synthesis:{summary:'The Elizabeth line runs every 5 minutes from Canary Wharf',sections:[],sources:[{title:'Pergola Canary Wharf',url:SITE}],followUp:null}});
+ await handleUpdate(update(15,'how often does the Elizabeth line run from Canary Wharf, with links'));
+ const sent=f.sends()[0];
+ assert.match(String(sent.body.text),/\n\nSources\nPergola Canary Wharf$/);
+ assert.deepEqual(links(String(sent.body.text),sent.body.entities as Data[]),[['Pergola Canary Wharf',SITE]]);
 });
 
-test('non-restaurant public answer stays plain text with no source links by default',async t=>{
- const f=fixture(t,{synthesis:{summary:'The Elizabeth line runs every 5 minutes from Canary Wharf',sections:[{title:'Times',items:['First train: 05:30','Last train: 00:15']}],sources:[{title:'Pergola Canary Wharf',url:SITE}],followUp:null}});
- await handleUpdate(update(12,'how often does the Elizabeth line run from Canary Wharf'));
+test('non-restaurant structured answer over the transport: bold item titles, duplicate heading dropped, every fact kept, no links by default',async t=>{
+ const synthesis={summary:'Canary Wharf events this weekend',sections:[
+  {title:'Canary Wharf events this weekend',items:['Winter Lights preview\nSat 28 Nov, 17:00 to 22:00\nJubilee Park','Lunch market\nSun 29 Nov, 11:00 to 15:00\nMontgomery Square']},
+  {title:'Getting there',items:['Jubilee line: every 2 minutes','Elizabeth line: every 5 minutes']}],sources:[{title:'Pergola Canary Wharf',url:SITE}],followUp:null};
+ const f=fixture(t,{synthesis});
+ await handleUpdate(update(12,'what events are on at Canary Wharf this weekend'));
  assert.equal(f.sends().length,1);const sent=f.sends()[0];
  assert.equal(sent.method,'sendMessage');assert.equal(sent.body.reply_markup,undefined);
- assert.match(String(sent.body.text),/First train: 05:30/);assert.doesNotMatch(String(sent.body.text),/Sources|https?:/);
+ const text=String(sent.body.text),entities=sent.body.entities as Data[];
+ assert.equal(text,'Canary Wharf events this weekend\n\n• Winter Lights preview\n  Sat 28 Nov, 17:00 to 22:00\n  Jubilee Park\n• Lunch market\n  Sun 29 Nov, 11:00 to 15:00\n  Montgomery Square\n\nGetting there\n• Jubilee line: every 2 minutes\n• Elizabeth line: every 5 minutes');
+ assertEntityBounds(text,entities);
+ assert.deepEqual(entities.filter(entity=>entity.type==='bold').map(entity=>text.slice(entity.offset as number,(entity.offset as number)+(entity.length as number))),['Winter Lights preview','Lunch market','Getting there']);
+ assert.deepEqual(links(text,entities),[]);assert.doesNotMatch(text,/Sources|https?:/);
  assert.deepEqual(f.pageRequests,[]);
+ // The web rendering is unchanged: heading kept, no extra bold.
+ assert.deepEqual(renderTelegramReply(synthesis),{text,entities});
 });
 
 test('a bare greeting over the webhook: one short text, no model call, no typing indicator',async t=>{
@@ -238,33 +380,29 @@ test('a bare greeting over the webhook: one short text, no model call, no typing
  assert.equal(f.modelCalls(),0);
 });
 
-test('renderer: caption bound, long text keeps buttons without a photo, plain option, hostile names',()=>{
+test('renderer: caption bound, plain option, one linked venue only gets buttons and photo',()=>{
  const card={name:'Pergola Canary Wharf',website:SITE,map:'https://www.google.com/maps/search/?api=1&query=Pergola',booking:'https://www.pergolacanarywharf.co.uk/book',photo:PHOTO};
  const short=renderTelegramVisual({...oneVenue,venueCards:[card]});
- assert.equal(short.photo,PHOTO);assert.deepEqual(short.buttons.map(button=>button.text),['Website','Map','Book']);
- assert.deepEqual(renderTelegramVisual({...oneVenue,venueCards:[card]},{plain:true}),{...renderTelegramVisual(oneVenue),buttons:[],photo:null});
+ assert.equal(short.photo,PHOTO);assert.deepEqual(short.buttons.map(button=>button.text),['Map','Book']);
+ assert.deepEqual(links(short.text,short.entities as Data[]),[['Pergola Canary Wharf',SITE]]);
+ assert.deepEqual(renderTelegramVisual({...oneVenue,venueCards:[card]},{plain:true,includeSources:true}),{...renderTelegramReply(oneVenue),buttons:[],photo:null});
+ // A card whose name is not in the text describes nothing visible: no photo, no buttons.
+ const unnamed=renderTelegramVisual({...oneVenue,summary:'Three cheap options',venueCards:[card]});
+ assert.equal(unnamed.photo,null);assert.deepEqual(unnamed.buttons,[]);
  // 600 astral characters are 1,200 UTF-16 units: over the caption limit even though under 1,024 code points.
- const astral=renderTelegramVisual({...oneVenue,summary:'😀'.repeat(600),venueCards:[card]});
+ const astral=renderTelegramVisual({...oneVenue,summary:'Pergola Canary Wharf '+'😀'.repeat(600),venueCards:[card]});
  assert.ok(astral.text.length>TELEGRAM_CAPTION_UNITS);
- assert.throws(()=>renderTelegramVisual({...oneVenue,venueCards:[{...card,website:'javascript:alert(1)'}]}));
- assert.throws(()=>renderTelegramVisual({...oneVenue,venueCards:[{...card,photo:'http://insecure.example/a.jpg'}]}));
  assert.throws(()=>renderTelegramVisual({...oneVenue,venueCards:Array.from({length:6},()=>card)}));
 });
 
-test('a caption over 1,024 UTF-16 units is sent as text with buttons, not as a photo',async t=>{
+test('a caption over 1,024 UTF-16 units is sent as text with the map button, not as a photo',async t=>{
  const f=fixture(t,{synthesis:{...oneVenue,summary:'Pergola Canary Wharf is a good cheap pick. '+'Great food 😀 '.repeat(90)}});
  await handleUpdate(update(14,LIVE_INPUT));
  assert.equal(f.sends().length,1);assert.equal(f.sends()[0].method,'sendMessage');
- assert.deepEqual(buttons(f.sends()[0].body).map(button=>button.text),['Website','Map']);
+ assert.deepEqual(buttons(f.sends()[0].body).map(button=>button.text),['Map']);
 });
 
-test('sendReply: a rejected first text part is not converted or retried, and a later part failing is uncertain',async t=>{
- const f=fixture(t,{message:'reject'});
- await assert.rejects(sendReply('owner',{...oneVenue,venueCards:[{name:'Pergola Canary Wharf',website:SITE}]}),(error:unknown)=>error instanceof TelegramDeliveryError&&error.uncertain===false);
- assert.equal(f.sends().length,1);
-});
-
-test('helpers: photo vetting, link cleaning, discovery and text-only detection',()=>{
+test('helpers: photo vetting, link cleaning, discovery and opt-out detection',()=>{
  assert.equal(safeVenuePhoto(PHOTO,SITE),PHOTO);
  assert.equal(safeVenuePhoto('https://cdn.pergolacanarywharf.co.uk/a.webp',SITE),'https://cdn.pergolacanarywharf.co.uk/a.webp');
  for(const bad of ['https://evilpergolacanarywharf.co.uk/a.jpg','https://user:pw@www.pergolacanarywharf.co.uk/a.jpg','https://www.pergolacanarywharf.co.uk:8443/a.jpg','https://www.pergolacanarywharf.co.uk/a.svg','data:image/png;base64,AAAA','//www.pergolacanarywharf.co.uk/a.jpg',42,null,{url:PHOTO,encodingFormat:'image/svg+xml'}])assert.equal(safeVenuePhoto(bad,SITE),null,JSON.stringify(bad));
@@ -273,6 +411,16 @@ test('helpers: photo vetting, link cleaning, discovery and text-only detection',
  assert.equal(cleanVenueLink('http://example.co.uk/'),null);assert.equal(cleanVenueLink('https://10.0.0.1/'),null);
  assert.equal(isVenueDiscoveryRequest(LIVE_INPUT),true);assert.equal(isVenueDiscoveryRequest('how often does the Elizabeth line run'),false);
  assert.equal(wantsPlainReply('cheap ramen near me, no links'),true);assert.equal(wantsPlainReply(LIVE_INPUT),false);
- // A name that only resembles another venue's domain gets no link.
- assert.deepEqual(buildVenueCards({reply:{summary:'Try these',sections:[{title:'Picks',items:['Noodle Bar: cheap']}],sources:[],followUp:null},urls:[SITE]}),[]);
+ // A name with no matching result host gets no link.
+ assert.deepEqual(buildVenueCards({reply:{summary:'Try these',sections:[{title:'Picks',items:['Noodle Bar: cheap']}],sources:[],followUp:null},message:LIVE_INPUT,evidence:{urls:[SITE]}}).cards,[]);
 });
+
+for(const typingFails of [false,true]){
+ test(`slow work shows one typing action after the claim and before the answer${typingFails?', and a failed typing action changes nothing':''}`,async t=>{
+  const f=fixture(t,{searchDelayMs:1400,typingFails});
+  await handleUpdate(update(30,LIVE_INPUT));
+  assert.deepEqual(f.telegram.map(item=>item.method),['sendChatAction','sendPhoto'],'first feedback, then the single answer');
+  assert.deepEqual(f.telegram[0].body,{chat_id:'7001',action:'typing'});
+  assert.equal(f.status(30),'done');
+ });
+}

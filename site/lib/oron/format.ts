@@ -204,6 +204,16 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
   return reply;
 }
 
+/**
+ * A reply written by a model. Venue cards are a transport capability (a photo URL and link buttons sent to
+ * Telegram), so they are never accepted from model output: only `buildVenueCards` attaches them, from search evidence.
+ */
+export function normalizeModelReply(input: unknown): AssistantReply {
+  const reply = normalizeAssistantReply(input);
+  delete reply.venueCards;
+  return reply;
+}
+
 function cardUrl(value: unknown, label: string): string | undefined {
   if (value === undefined || value === null) return undefined;
   const url = safeHttpUrl(requireString(value, label));
@@ -223,6 +233,12 @@ function normalizeVenueCards(value: unknown): VenueCard[] {
     const website = cardUrl(card.website, `venueCards[${index}].website`), map = cardUrl(card.map, `venueCards[${index}].map`);
     const booking = cardUrl(card.booking, `venueCards[${index}].booking`), photo = cardUrl(card.photo, `venueCards[${index}].photo`);
     if (!website && !map && !booking) throw new TypeError(`venueCards[${index}] needs a website, map or booking link`);
+    if (photo) {
+      // Defence in depth for stored cards: a photo is only ever the venue's own site image, a plain https image file.
+      const image = new URL(photo), site = website ? new URL(website).hostname.replace(/^www\./, '') : '';
+      if (!site || (image.hostname !== site && !image.hostname.endsWith(`.${site}`)) || image.search || image.port || !/\.(?:jpe?g|png|webp)$/i.test(image.pathname)) throw new TypeError(`venueCards[${index}].photo must be an image on the venue website`);
+    }
+    if (map && !/^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=[^&#]+$/.test(map)) throw new TypeError(`venueCards[${index}].map must be a map search link`);
     return { name, ...(website ? { website } : {}), ...(map ? { map } : {}), ...(booking ? { booking } : {}), ...(photo ? { photo } : {}) };
   });
 }
@@ -234,20 +250,18 @@ function normalizeVenueCards(value: unknown): VenueCard[] {
  */
 export function renderTelegramVisual(input: unknown, options: { includeSources?: boolean; plain?: boolean } = {}): TelegramVisual {
   const reply = normalizeAssistantReply(input);
-  const base = renderNormalizedReply(reply, options.includeSources === true);
+  const sources = options.includeSources === true && !options.plain;
   const cards = options.plain ? [] : reply.venueCards ?? [];
-  if (!cards.length) return { ...base, buttons: [], photo: null };
-  if (cards.length === 1) {
-    const card = cards[0];
-    const buttons: TelegramButton[] = [];
-    if (card.website) buttons.push({ text: 'Website', url: card.website });
-    if (card.map) buttons.push({ text: 'Map', url: card.map });
-    if (card.booking && card.booking !== card.website) buttons.push({ text: 'Book', url: card.booking });
-    return { ...base, buttons, photo: card.photo ?? null };
-  }
+  if (!cards.length) return { ...renderNormalizedReply(reply, sources, true), buttons: [], photo: null };
+  // A venue already linked on its own name is not repeated in the Sources footer.
+  const body = renderNormalizedReply(reply, false, true).text;
+  const shown = new Set(cards.filter(card => card.website && body.toLocaleLowerCase().includes(card.name.toLocaleLowerCase())).map(card => card.website!));
+  const base = renderNormalizedReply(reply, sources, true, shown);
+  // Every supported name is linked where the reply says it. Offsets are UTF-16 units of the rendered text.
   const entities = [...base.entities];
   const lower = base.text.toLocaleLowerCase();
   const sameUnits = lower.length === base.text.length;
+  const linked = new Set<VenueCard>();
   for (const card of cards) {
     const url = card.website ?? card.booking ?? card.map;
     if (!url) continue;
@@ -258,28 +272,42 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
     }
     if (offset < 0) continue;
     const end = offset + card.name.length;
-    if (entities.some(entity => entity.offset < end && offset < entity.offset + entity.length)) continue;
+    // Bold may wrap a link; a second link or code may not.
+    if (entities.some(entity => entity.type !== 'bold' && entity.offset < end && offset < entity.offset + entity.length)) continue;
     entities.push({ type: 'text_link', offset, length: card.name.length, url });
+    linked.add(card);
   }
-  entities.sort((a, b) => a.offset - b.offset);
-  return { text: base.text, entities, buttons: [], photo: null };
+  entities.sort((a, b) => a.offset - b.offset || b.length - a.length);
+  // Buttons and a photo describe one place, so they are used only when the reply is about exactly that one place
+  // and its name is visibly linked: never for one verified entry of a longer shortlist.
+  const card = cards.length === 1 && linked.has(cards[0]) ? cards[0] : null;
+  const buttons: TelegramButton[] = [];
+  if (card?.map) buttons.push({ text: 'Map', url: card.map });
+  if (card?.booking && card.booking !== card.website) buttons.push({ text: 'Book', url: card.booking });
+  return { text: base.text, entities, buttons, photo: card?.photo ?? null };
 }
 
-type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }>; separatorBefore?: string };
+type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string; skip?: number }>; separatorBefore?: string };
 
 /** Render a normalized reply to plain text plus Telegram entities (UTF-16 offsets). */
-function renderNormalizedReply(reply: AssistantReply, includeSources: boolean): RenderedReply {
+function renderNormalizedReply(reply: AssistantReply, includeSources: boolean, compact = false, omitSources: ReadonlySet<string> = new Set()): RenderedReply {
   const bodyLines: Line[] = [{ text: reply.summary, marks: [] }];
   for (const section of reply.sections) {
-    bodyLines.push({ text: section.title, marks: [{ type: 'bold' }], separatorBefore: '\n\n' });
-    for (const item of section.items) {
-      item.split('\n').forEach((row, rowIndex) => {
-        bodyLines.push({ text: `${rowIndex === 0 ? '• ' : '  '}${row}`, marks: [], separatorBefore: '\n' });
+    // Telegram: a heading that only repeats the summary is dropped, and an item written as several rows (an event
+    // with its time and place) gets its first row, the title, in bold. No row or fact is removed.
+    const repeated = compact && sameReplyText(section.title, reply.summary);
+    if (!repeated) bodyLines.push({ text: section.title, marks: [{ type: 'bold' }], separatorBefore: '\n\n' });
+    section.items.forEach((item, itemIndex) => {
+      const rows = item.split('\n');
+      rows.forEach((row, rowIndex) => {
+        const title = compact && rowIndex === 0 && rows.length > 1;
+        bodyLines.push({ text: `${rowIndex === 0 ? '• ' : '  '}${row}`, marks: title ? [{ type: 'bold', skip: 2 }] : [], separatorBefore: repeated && itemIndex === 0 && rowIndex === 0 ? '\n\n' : '\n' });
       });
-    }
+    });
   }
-  const sourceLines: Line[] = includeSources && reply.sources.length
-    ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...reply.sources.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }], separatorBefore: '\n' }))]
+  const listed = includeSources ? reply.sources.filter(source => !omitSources.has(source.url)) : [];
+  const sourceLines: Line[] = listed.length
+    ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...listed.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }], separatorBefore: '\n' }))]
     : [];
   const body = renderLines(bodyLines);
   let text = body.text;
@@ -313,7 +341,7 @@ export function renderAssistantReply(input: unknown): RenderedReply {
 
 /** Telegram keeps citations compact by default and includes exact links on request. */
 export function renderTelegramReply(input: unknown, options: { includeSources?: boolean } = {}): RenderedReply {
-  return renderNormalizedReply(normalizeAssistantReply(input), options.includeSources === true);
+  return renderNormalizedReply(normalizeAssistantReply(input), options.includeSources === true, true);
 }
 
 function renderLines(lines: Line[]): { text: string; entities: TelegramEntity[] } {
@@ -325,7 +353,7 @@ function renderLines(lines: Line[]): { text: string; entities: TelegramEntity[] 
     const start = text.length + separator.length;
     text += separator + line.text;
     for (const mark of line.marks) {
-      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start, length: line.text.length });
+      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start + (mark.skip ?? 0), length: line.text.length - (mark.skip ?? 0) });
       else if (mark.url) entities.push({ type: 'text_link', offset: start, length: line.text.length, url: mark.url });
     }
   }
