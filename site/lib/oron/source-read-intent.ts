@@ -76,7 +76,9 @@ const ADMITTED=[
  new RegExp(`^${POLITE}${FETCH}\\s+my\\s+(?:(?:google\\s+)?drive\\s+(?:file|doc|document)|notion\\s+(?:page|note|doc|database))\\s+${LITERAL}${END}`,'i'),
 ];
 /** Words that may not appear in a literal name or topic: arithmetic, comparison, sequencing, correction and references to earlier turns. */
-const NOT_LITERAL=/^(?:and|or|then|also|plus|minus|times|per|each|every|all|both|with|without|to|by|into|if|but|so|because|how|what|which|when|where|who|why|total|totals|sum|sums|add|added|adding|subtract|subtracted|multiply|multiplied|divide|divided|average|mean|median|difference|compare|compared|comparison|versus|vs|convert|converted|percent|percentage|ratio|budget|spend|spent|spending|cost|costs|price|prices|amount|amounts|count|counts|number|numbers|quantity|quantities|calculate|calculated|calculation|increase|decrease|more|less|most|least|highest|lowest|biggest|smallest|cheapest|forget|ignore|scratch|actually|instead|undo|cancel|change|wrong|it|that|this|those|these|them|same|again|another|other|one|ones|first|second|third)$/i;
+const NOT_LITERAL=/^(?:and|or|then|also|plus|minus|times|per|each|every|all|both|with|without|to|by|into|if|but|so|because|how|what|which|when|where|who|why|total|totals|sum|sums|add|added|adding|subtract|subtracted|multiply|multiplied|divide|divided|average|mean|median|difference|compare|compared|comparison|versus|vs|convert|converted|percent|percentage|ratio|budget|spend|spent|spending|cost|costs|price|prices|amount|amounts|count|counts|number|numbers|quantity|quantities|calculate|calculated|calculation|increase|decrease|more|less|most|least|highest|lowest|biggest|smallest|cheapest|best|worst|top|max|min|maximum|minimum|longer|shorter|bigger|larger|smaller|higher|lower|cheaper|earlier|later|older|newer|fewer|greater|longest|shortest|forget|ignore|scratch|actually|instead|undo|cancel|change|wrong|it|that|this|those|these|them|same|again|another|other|one|ones|first|second|third)$/i;
+/** Any "-est" word may be a superlative ("longest layover"), which is a comparison across results, not a name. */
+const SUPERLATIVE=/[a-z]{2,}est$/i;
 export function routerFreeSourceRead(message:string,intent:SourceReadIntent|null):boolean{
  if(!intent)return false;
  const text=message.trim().replace(/\s+/g,' ');
@@ -85,7 +87,7 @@ export function routerFreeSourceRead(message:string,intent:SourceReadIntent|null
   const match=shape.exec(text);if(!match)continue;
   const literal=match.slice(1).filter(Boolean).join(' ');
   // Digits beside an operator, a currency or percent sign, or any excluded word make the literal an instruction, not a name.
-  return !/[%$#=+*/<>]|\d\s*[-x]\s*\d/.test(literal)&&!literal.split(' ').filter(Boolean).some(word=>NOT_LITERAL.test(word.replace(/[.']+$/,'')));
+  return !/[%$#=+*/<>]|\d\s*[-x]\s*\d/.test(literal)&&!literal.split(' ').filter(Boolean).some(word=>{const plain=word.replace(/[.']+$/,'');return NOT_LITERAL.test(plain)||SUPERLATIVE.test(plain);});
  }
  return false;
 }
