@@ -435,6 +435,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const reply=await appointmentTurn(owner,message);
    if (reply) return saveDeterministicAnswer({reply,completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'appointment_review',sourceRevisions:[],anchor:false});
   }
+  const hotelPrior=priorTurns.at(-1);
+  const hotel=await (await import('./hotel-availability')).hotelAvailability(message,hotelPrior?.role==='assistant'&&(hotelPrior as Data).hotelAvailabilityPending===true,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);});
+  if(hotel)return saveDeterministicAnswer({reply:hotel.reply,completion:{status:hotel.status,checks:[{id:'dated_hotel_availability',status:hotel.status==='evidence_ready'?'satisfied':'missing',detail:hotel.reply.summary}],limitations:hotel.status==='incomplete'?[hotel.reply.summary]:[]},details:hotel.pendingDemo?{hotelAvailabilityPending:true}:{},reason:'hotel_availability',sourceRevisions:[],anchor:false,preserveSectionText:true});
   const retailPrior=priorTurns.at(-1);
   const retailPending=retailPrior?.role==='assistant' && typeof (retailPrior as Data).retailVariantPending==='string' ? String((retailPrior as Data).retailVariantPending) : undefined;
   const retail=await (await import('./retail-variants')).retailVariants(message,retailPending,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);});

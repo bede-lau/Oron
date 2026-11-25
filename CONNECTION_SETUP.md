@@ -1,5 +1,11 @@
 # Connection setup runbook
 
+## Hotel availability
+
+“Check HotelDruid demo availability from 2027-06-03 to 2027-06-05 for 2 adults” checks one two-person demo room. Oron verifies the public form options and the response's arrival, departure, adult count and tariff. It reports the provider's total in EUR, any stated final charge or deposit, and the check time. The demonstration does not represent a real property's inventory. Opening the official form starts a separate provider session. [HotelDruid availability demo](https://www.hoteldruid.com/demo/dati/availability_tpl.php) · [HotelDruid booking engine](https://www.hoteldruid.com/en/booking_engine.html)
+
+For a real stay, “Check hotel availability at Premier Inn London King's Cross from 2027-06-03 to 2027-06-05 for 2 adults” carries the requested details into the reply and opens that property's official page. Manchester City (Piccadilly) also has a verified property link. The property must confirm availability, total price and terms. Booking.com's Demand sandbox requires a test API key and affiliate ID. Hotelbeds likewise requires developer credentials. [Booking.com sandbox](https://developers.booking.com/demand/docs/getting-started/sandbox) · [Hotelbeds access](https://developer.hotelbeds.com/documentation/getting-started/)
+
 ## UK basketball shopping
 
 “Find Nike basketball shoes in UK 9 under £80” checks the UK men's basketball-performance collection at SwiSh. Each result must have a UK shoe-size option, a GBP price and an available, non-backordered variant. Oron checks up to 64 products and excludes running shoes. It reads Shopify's public Storefront GraphQL API with GB market context. Shopify documents the Ajax API for Shopify-hosted themes. [Shopify Storefront API](https://shopify.dev/docs/api/storefront/2026-10) · [Ajax API scope](https://shopify.dev/docs/api/ajax)
