@@ -1,13 +1,13 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { BookOpenText, Layers2, MessageSquareText, SlidersHorizontal, SquarePen, Sunrise } from "lucide-react";
+import { BookOpenText, Layers2, ShoppingBag, MessageSquareText, SlidersHorizontal, SquarePen, Sunrise } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent } from "@/components/ui/empty";
 import { AlertDialog, AlertDialogPopup, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter } from "@/components/ui/alert-dialog";
 
-export type IllustrationPage = "chat" | "brief" | "drafts" | "memory" | "sources" | "settings";
-const pageIcons = { chat: MessageSquareText, brief: Sunrise, drafts: SquarePen, memory: BookOpenText, sources: Layers2, settings: SlidersHorizontal };
+export type IllustrationPage = "chat" | "brief" | "drafts" | "memory" | "sources" | "shopping" | "settings";
+const pageIcons = { chat: MessageSquareText, brief: Sunrise, drafts: SquarePen, memory: BookOpenText, sources: Layers2, shopping: ShoppingBag, settings: SlidersHorizontal };
 export function PageIllustration({ page, size = 56 }: { page: IllustrationPage; size?: number }) {
   const toneId = `page-tone-${useId().replaceAll(":", "")}`;
   const Icon = pageIcons[page];

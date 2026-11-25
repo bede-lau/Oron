@@ -42,6 +42,7 @@ import { cancelRemoteTurn, deliveredResultDecision, fetchPrivacyRevision, fetchT
 const Brief = lazy(() => import("./oron-brief-page"));
 const Memory = lazy(() => import("./oron-memory-page"));
 const Sources = lazy(() => import("./oron-sources-page"));
+const Shopping = lazy(() => import("./oron-shopping-page"));
 const Drafts = lazy(() => import("./oron-drafts-page"));
 const Settings = lazy(() => import("./oron-settings-page"));
 const Agents = lazy(() => import("./oron-agents-page"));
@@ -99,6 +100,7 @@ const nav: { id: Page; label: string; short: string; icon: typeof MessageCircle 
   { id: "drafts", label: "Drafts", short: "Drafts", icon: FilePenLine },
   { id: "memory", label: "Memory", short: "Memory", icon: BookOpen },
   { id: "sources", label: "Sources", short: "Sources", icon: Archive },
+  { id: "shopping", label: "Shopping", short: "Shop", icon: ShoppingBag },
   { id: "settings", label: "Settings", short: "Settings", icon: Settings2 },
 ];
 
@@ -525,6 +527,9 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
             onNotice={setNotice}
             onNavigate={navigate}
           />
+        </div>}
+        {visited.includes("shopping") && <div className="workspace-view" hidden={page !== "shopping"}>
+          <Shopping onError={setError} onNotice={setNotice} />
         </div>}
         {visited.includes("settings") && <div className="workspace-view" hidden={page !== "settings"}>
           <Settings
