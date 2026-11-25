@@ -86,7 +86,7 @@ export function parseSize(text:string):{a:number;b:number}|null{
 }
 export function parsePack(text:string):number|null{
  const words=Object.keys(NUMBER_WORDS).join('|');
- const match=text.match(new RegExp(`\\b(?:pack|set|bundle|box|bale) of (\\d{1,3}|${words})\\b|\\b(\\d{1,3}|${words})[- ]?(?:pack|pk|pcs?|pieces?|piece set|count)\\b|\\b(\\d{1,2})\\s?x\\s(?=[a-z])|\\bx\\s?(\\d{1,2})\\b(?!\\s?\\d)|\\b(\\d{1,2})[- ]piece\\b`,'i'));
+ const match=text.match(new RegExp(`\\b(?:pack|set|bundle|box|bale) of (\\d{1,3}|${words})\\b|\\b(\\d{1,3}|${words})[- ]?(?:pack|pk|pcs?|pieces?|piece set|count)\\b|\\b(\\d{1,2})\\s?x\\s(?=[a-z])|(?<!\\d\\s?)\\bx\\s?(\\d{1,2})\\b(?!\\s?(?:\\d|cm|mm|m\\b|in\\b|inch|x\\b|"))|\\b(\\d{1,2})[- ]piece\\b`,'i'));
  if(!match)return null;const raw=lower(match[1]||match[2]||match[3]||match[4]||match[5]),count=NUMBER_WORDS[raw]??Number(raw);
  return Number.isInteger(count)&&count>0&&count<=500?count:null;
 }

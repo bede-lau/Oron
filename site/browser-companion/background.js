@@ -394,7 +394,15 @@ chrome.tabs.onRemoved.addListener(tabId => {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const settle = async (tabId, timeout = 20_000) => {
   const until = Date.now() + timeout; await sleep(350);
-  while (Date.now() < until) { const tab = await chrome.tabs.get(tabId); if (tab.status === "complete") { await sleep(450); return tab; } await sleep(200); }
+  // A store can finish loading and then send the tab on to a sign-in or verification page, so the address has to
+  // hold still (loaded, same address, for about a second and a half) before the page is read.
+  let last = "", stableSince = 0;
+  while (Date.now() < until) {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.status !== "complete" || tab.url !== last) { last = tab.url; stableSince = Date.now(); }
+    else if (Date.now() - stableSince >= 1500) return tab;
+    await sleep(200);
+  }
   return chrome.tabs.get(tabId);
 };
 let shopTabId;

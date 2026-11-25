@@ -16,6 +16,8 @@ test('shopping requests: no store named defaults to Amazon UK and Temu, ordinary
  const plain=parse('buy cheap cotton bath towels');
  assert.deepEqual(plain.merchants.map(item=>item.id),['amazon-uk','temu']);assert.equal(plain.storesDefaulted,true);
  assert.equal(parse('find the cheapest 100% cotton bath towels').want.pure,true);
+ // A measurement is not a pack count (seen live on Amazon UK).
+ assert.equal(parsePack('Amazon Basics Bath Towels, 100% Cotton, 140 x 70 cm, Black, 2-Pack'),2);assert.equal(parsePack('Bath towel 70 x 140cm'),null);assert.equal(parsePack('Face cloths x 6'),6);
  // A store named after the exclusion leaves trailing space behind; the exclusion must still be read.
  {const named=parseShoppingRequest('a towel for the gym that dries quickly, no cotton on Dunelm',[],{assume:true});assert.deepEqual(named?.want.exclude,['cotton']);assert.deepEqual(named?.want.materials,[]);assert.deepEqual(named?.want.product,['towel']);}
  // The three chat requests the first draft wrongly took over (CI run 45646036510).

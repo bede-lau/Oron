@@ -86,7 +86,7 @@ export const captureShopPage = (profile, limits) => {
     const options = [];
     const labelFor = node => clean(node.labels?.[0]?.innerText || node.getAttribute("aria-label") || node.name || node.id).slice(0, 80);
     for (const select of document.querySelectorAll("select")) {
-      if (options.length >= limits.options || !visible(select) || select.disabled || /quantity|qty|country|currency|language|sort/i.test(`${select.name} ${select.id} ${labelFor(select)}`)) continue;
+      if (options.length >= limits.options || !visible(select) || select.disabled || /quantity|qty|country|currency|language|sort|search|department/i.test(`${select.name} ${select.id} ${labelFor(select)}`) || select.closest("header, nav, footer, [role='search'], [role='banner'], [role='navigation']")) continue;
       options.push({ name: labelFor(select) || "Option", kind: "select", control: select.name || select.id || "", values: [...select.options].filter(option => option.value !== "").slice(0, limits.optionValues).map(option => ({ label: clean(option.text).slice(0, 120), value: option.value, selected: option.selected, available: !option.disabled })) });
     }
     const radios = {};
