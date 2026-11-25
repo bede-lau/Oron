@@ -4,7 +4,16 @@ export type AssistantReply = {
   sources: Array<{ title: string; url: string }>;
   followUp: string | null;
   calendarLocationCandidate?: { name: string; address: string; url: string };
+  /** Verified venue links and photo, attached by code from retrieved evidence, never written by a model. */
+  venueCards?: VenueCard[];
 };
+
+export type VenueCard = { name: string; website?: string; map?: string; booking?: string; photo?: string };
+export const VENUE_CARD_LIMITS = { cards: 5, name: 120, url: 1024 } as const;
+/** Telegram caption limit, in UTF-16 code units. */
+export const TELEGRAM_CAPTION_UNITS = 1024;
+export type TelegramButton = { text: string; url: string };
+export type TelegramVisual = RenderedReply & { buttons: TelegramButton[]; photo: string | null };
 
 export type TelegramEntity = {
   type: 'bold' | 'text_link';
@@ -135,7 +144,7 @@ function safeHttpUrl(input: string): string {
 export function normalizeAssistantReply(input: unknown): AssistantReply {
   const value = parseInput(input);
   if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
-  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate'], 'reply');
+  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate', 'venueCards'], 'reply');
   const summary = boundedText(requireString(value.summary, 'summary'), MAX_SUMMARY, 'summary', true);
   if (!summary) throw new TypeError('summary must not be empty');
   if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
@@ -187,11 +196,73 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
       url: safeHttpUrl(requireString(value.calendarLocationCandidate.url, 'calendarLocationCandidate.url')),
     };
   }
-  const reply = { summary, sections, sources, followUp, ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}) };
+  const venueCards = normalizeVenueCards(value.venueCards);
+  const reply = { summary, sections, sources, followUp, ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}), ...(venueCards.length ? { venueCards } : {}) };
   if (estimateRenderedUnits(reply) > MAX_RENDERED_REPLY_UNITS) {
     throw new TypeError(`Assistant reply exceeds the ${MAX_RENDERED_REPLY_UNITS}-unit display limit`);
   }
   return reply;
+}
+
+function cardUrl(value: unknown, label: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const url = safeHttpUrl(requireString(value, label));
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || url.length > VENUE_CARD_LIMITS.url) throw new TypeError(`${label} must be a plain https URL`);
+  return url;
+}
+
+function normalizeVenueCards(value: unknown): VenueCard[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > VENUE_CARD_LIMITS.cards) throw new TypeError(`venueCards must be an array of at most ${VENUE_CARD_LIMITS.cards} entries`);
+  return value.map((card, index) => {
+    if (!isRecord(card)) throw new TypeError(`venueCards[${index}] must be an object`);
+    assertKeys(card, ['name', 'website', 'map', 'booking', 'photo'], `venueCards[${index}]`);
+    const name = boundedText(requireString(card.name, `venueCards[${index}].name`), VENUE_CARD_LIMITS.name, `venueCards[${index}].name`);
+    if (!name) throw new TypeError(`venueCards[${index}].name must not be empty`);
+    const website = cardUrl(card.website, `venueCards[${index}].website`), map = cardUrl(card.map, `venueCards[${index}].map`);
+    const booking = cardUrl(card.booking, `venueCards[${index}].booking`), photo = cardUrl(card.photo, `venueCards[${index}].photo`);
+    if (!website && !map && !booking) throw new TypeError(`venueCards[${index}] needs a website, map or booking link`);
+    return { name, ...(website ? { website } : {}), ...(map ? { map } : {}), ...(booking ? { booking } : {}), ...(photo ? { photo } : {}) };
+  });
+}
+
+/**
+ * Telegram rendering with verified venue links. One venue: its links become inline buttons and its photo, when
+ * there is one, may carry the reply as a caption. Several venues: each name in the text links to that venue, with
+ * no extra words. Text and entity offsets are UTF-16 code units, the same units Telegram counts.
+ */
+export function renderTelegramVisual(input: unknown, options: { includeSources?: boolean; plain?: boolean } = {}): TelegramVisual {
+  const reply = normalizeAssistantReply(input);
+  const base = renderNormalizedReply(reply, options.includeSources === true);
+  const cards = options.plain ? [] : reply.venueCards ?? [];
+  if (!cards.length) return { ...base, buttons: [], photo: null };
+  if (cards.length === 1) {
+    const card = cards[0];
+    const buttons: TelegramButton[] = [];
+    if (card.website) buttons.push({ text: 'Website', url: card.website });
+    if (card.map) buttons.push({ text: 'Map', url: card.map });
+    if (card.booking && card.booking !== card.website) buttons.push({ text: 'Book', url: card.booking });
+    return { ...base, buttons, photo: card.photo ?? null };
+  }
+  const entities = [...base.entities];
+  const lower = base.text.toLocaleLowerCase();
+  const sameUnits = lower.length === base.text.length;
+  for (const card of cards) {
+    const url = card.website ?? card.booking ?? card.map;
+    if (!url) continue;
+    let offset = base.text.indexOf(card.name);
+    if (offset < 0 && sameUnits) {
+      const name = card.name.toLocaleLowerCase();
+      if (name.length === card.name.length) offset = lower.indexOf(name);
+    }
+    if (offset < 0) continue;
+    const end = offset + card.name.length;
+    if (entities.some(entity => entity.offset < end && offset < entity.offset + entity.length)) continue;
+    entities.push({ type: 'text_link', offset, length: card.name.length, url });
+  }
+  entities.sort((a, b) => a.offset - b.offset);
+  return { text: base.text, entities, buttons: [], photo: null };
 }
 
 type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }>; separatorBefore?: string };
@@ -275,6 +346,7 @@ function estimateRenderedUnits(reply: AssistantReply): number {
     for (const source of reply.sources) units += 1 + source.title.length + source.url.length;
   }
   if (reply.followUp && !sameReplyText(reply.summary, reply.followUp)) units += 2 + reply.followUp.length;
+  for (const card of reply.venueCards ?? []) units += card.name.length;
   if (reply.calendarLocationCandidate) {
     units += reply.calendarLocationCandidate.name.length + reply.calendarLocationCandidate.address.length + reply.calendarLocationCandidate.url.length;
   }

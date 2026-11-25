@@ -116,16 +116,27 @@ function shieldCalculation<T extends {privateCalculation?:boolean;content:unknow
 /** Greetings and thanks only, as the whole message. "ok", "yes" and anything with a request stay with the router. */
 export function simpleSocialReply(message:string):string|null{
  const text=message.trim().toLocaleLowerCase().replace(/[.!\s]+$/,'');
- if(/^(?:hi|hello|hey|heya|hiya|yo|good (?:morning|afternoon|evening))(?: (?:oron|there))?$/.test(text))return text.startsWith('good ')?`${text.split(' ').slice(0,2).join(' ')}, what do you need`:'hey, what do you need';
+ const greeting=/^(hi|hello|hey|heya|hiya|yo|good (?:morning|afternoon|evening))(?: (?:oron|there))?$/.exec(text);
+ if(greeting)return greeting[1].startsWith('good ')?greeting[1].slice(5):greeting[1]==='hey'?'hi':'hey';
  if(/^(?:thanks|thank you|thx|ty|cheers|thanks a lot|thank you so much|thanks so much)(?: (?:oron|mate|man))?$/.test(text))return 'anytime';
  return null;
 }
+/** Text of a persisted turn: stored replies are structured ({summary, followUp}), sometimes as a JSON string. */
+function decodedReplyText(content:unknown):{summary:string;followUp:string}{
+ let value=content;
+ if(typeof value==='string'&&value.trim().startsWith('{')){try{value=JSON.parse(value) as unknown;}catch{/* plain text */}}
+ if(typeof value==='string')return {summary:value,followUp:''};
+ if(value&&typeof value==='object'&&!Array.isArray(value)){const data=value as Data;return {summary:typeof data.summary==='string'?data.summary:'',followUp:typeof data.followUp==='string'?data.followUp:''};}
+ return {summary:'',followUp:''};
+}
 /** The latest assistant turn asked the owner something or left an action waiting: the next message may answer it. */
-function awaitingOwnerInput(turns:Data[]):boolean{
+export function awaitingOwnerInput(turns:Data[]):boolean{
  const last=[...turns].reverse().find(turn=>turn.role==='assistant');
  if(!last)return false;
  const status=(last.completion as {status?:string}|undefined)?.status,intent=(last.actionIntent as {status?:string}|undefined)?.status;
- return status==='needs_input'||intent==='needs_input'||intent==='drafted'||(Array.isArray(last.actionIds)&&last.actionIds.length>0)||/\?\s*$/.test(String(last.content??''));
+ if(status==='needs_input'||status==='approval_required'||intent==='needs_input'||intent==='drafted'||(Array.isArray(last.actionIds)&&last.actionIds.length>0))return true;
+ const {summary,followUp}=decodedReplyText(last.content);
+ return !!followUp.trim()||summary.includes('?');
 }
 function allowedTurnRole(role:string){return role==='user'||role==='assistant';}
 function notionSectionTextMatches(content:string,title:string):boolean{
@@ -678,7 +689,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // skips it: the dispatch below is exactly what the override produces. Anything else keeps the router.
  const routerFreeRead=modelFirst&&!restrictedVenueLookup&&!options.generatedPrompt&&!eventChain&&!initialVenueAnchor&&!activeCalendarEvent&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[])&&routerFreeSourceRead(message,sourceRead);
  // A whole-message greeting or thanks with nothing pending needs no model: the router would only pick reply_directly.
- const quiet=modelFirst&&!restrictedVenueLookup&&!options.generatedPrompt&&sourceIds===undefined&&attachments.length===0&&!deterministicRead&&!eventChain&&!initialVenueAnchor&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[]);
+ const quiet=modelFirst&&!restrictedVenueLookup&&!options.generatedPrompt&&sourceIds===undefined&&attachments.length===0&&!deterministicRead&&!eventChain&&!activeCalendarEvent&&!initialVenueAnchor&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[]);
  const social=quiet?simpleSocialReply(message):null;
  if(social){
   console.info('oron.integration.router_bypass',JSON.stringify({operation:'chat.social_reply',pendingEvent:false}));
@@ -687,7 +698,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  if(routerFreeRead&&sourceRead){
   operationFor(sourceRead.operation);
   console.info('oron.integration.router_bypass',JSON.stringify({operation:sourceRead.operation,pendingEvent:false}));
-  dispatch={tool:'search_personal_sources',arguments:{query:message,providers:[sourceRead.provider]},model:'deterministic',usage:null};
+  dispatch={tool:'search_personal_sources',arguments:{query:message,providers:[sourceRead.provider]},model:'deterministic',usage:null,attempts:0};
  }else if(modelFirst&&!restrictedVenueLookup){
   try{dispatch=await latency.measure('intent_dispatch',()=>dispatchTurn(routeInput));}
   catch(error){

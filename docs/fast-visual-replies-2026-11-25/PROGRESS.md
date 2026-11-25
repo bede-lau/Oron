@@ -35,3 +35,11 @@ Visual Telegram:
 - Edit: `agent.ts`: `simpleSocialReply` fast path (whole-message greeting/thanks, nothing pending) saved as `deterministic_social_reply`; no router call.
 - Edit: `tests/calendar-booking-agent.test.ts`: model-routed social turn now uses non-greeting chat (bare thanks is deterministic).
 - Edit: `tests/integration-lanes-activation.test.ts`: bare thanks is deterministic with zero model calls; other chat still routed.
+- Edit: `venue-public-page.ts`: `safeVenuePhoto`, `venuePagePlaces` (JSON-LD place + own-host photo), opt-in `places` on `verifyVenuePublicPages`; default callers unchanged.
+- Edit: `format.ts`: optional strict `venueCards` on the reply, `renderTelegramVisual` (single venue: buttons + photo; several: names linked in place), caption limit constant.
+- Edit: new `venue-cards.ts`: `buildVenueCards` (official-site positive match, branch place for map/photo), `cleanVenueLink`, `isVenueDiscoveryRequest`, `wantsPlainReply`.
+- Edit: `source-read-intent.ts`: `routerFreeSourceRead` is now a positive admission grammar (three literal retrieval shapes, ASCII only, literal slot with excluded words); everything else keeps the router.
+- Edit: `agent.ts`: `awaitingOwnerInput` decodes persisted structured replies (summary/followUp), greeting replies are a plain short greeting, quiet path also requires no `activeCalendarEvent`, deterministic dispatch records `attempts:0`.
+- Edit: `source-read-intent.ts`: admission shape 1 allows up to three literal words before "email" ("my latest Acme invoice email"), `return` as a fetch verb; all captured literals are checked.
+- Edit: `tests/integration-lanes-activation.test.ts`: fast-path tests (admission grammar incl. arithmetic/multilingual/ambiguous, zero router calls + attempts 0, router kept when waiting on owner, greetings, persisted-question guard).
+- Edit: test list fix: "show my emails" is an admitted literal read.

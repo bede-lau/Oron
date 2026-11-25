@@ -54,17 +54,38 @@ export function isHighConfidenceSourceRead(message:string):SourceReadIntent|null
  return null;
 }
 
-const CALCULATION=/\b(?:how\s+(?:much|many)|total|sum|add(?:ed)?\s+up|average|mean|median|difference|compare|comparison|versus|vs\.?|convert|percent(?:age)?|ratio|budget|spen[dt]|cost|price|more\s+than|less\s+than|increase|decrease|calculate|count)\b|[%£$€]|\d\s*[-+*/x]\s*\d/i;
-const MULTI_INTENT=/\b(?:and\s+(?:then|also|after|remind|tell|let|add|set|make|put|check|find|search|show|look|get|pull|open|read|list|summari[sz]e|what|when|where|who|which|how)|then|also|as\s+well\s+as|after\s+that|plus|while\s+you)\b|[;?].*\S/i;
-const CORRECTION=/\b(?:forget|ignore|scratch|never\s*mind|nvm|actually|i\s+meant|i\s+mean|not\s+that|wrong|instead|correction|undo|cancel|change|that(?:'|’)?s\s+not|no,)\b|^no\b/i;
-const FOLLOW_UP=/\b(?:it|that|this|those|these|them|same|again|another|the\s+other|the\s+(?:first|second|third|last)\s+one)\b/i;
 /**
- * A source read the router cannot change: one read, no arithmetic, no second request, no correction and no
- * reference to an earlier turn. The router's label is always replaced for a typed source read, so its only
- * contribution is `needsCalculation`; anything that might need it, or might be ambiguous, keeps the router.
+ * Positive admission for skipping the router: the whole message must be one bounded literal retrieval in one of
+ * the shapes below, in plain ASCII, with a short literal name or topic and nothing after it. The router's label is
+ * always replaced for a typed source read, so its only contribution is `needsCalculation`; a message that could
+ * ask for arithmetic, a second step, a correction, an earlier turn, or that is written in another language or
+ * script, does not fit a shape and keeps the ordinary router path.
  */
+const POLITE="(?:(?:can|could|would)\\s+you\\s+)?(?:please\\s+)?";
+const FETCH="(?:return|show(?:\\s+me)?|get(?:\\s+me)?|find(?:\\s+me)?|open|read(?:\\s+me)?|pull\\s+up|bring\\s+up|look\\s+up|fetch|list|check)";
+const WORD="[A-Za-z0-9][A-Za-z0-9'_.-]*";
+const LITERAL=`(${WORD}(?:\\s+${WORD}){0,4})`;
+const RECENCY="(?:latest|last|newest|most\\s+recent|recent|unread)";
+const END="\\s*[.?!]?$";
+const ADMITTED=[
+ // "show me my latest emails", "check my inbox", "find my unread emails from Dana Lee", "get my latest email about the lease"
+ new RegExp(`^${POLITE}${FETCH}\\s+my\\s+(?:${RECENCY}\\s+)?(?:(${WORD}(?:\\s+${WORD}){0,2})\\s+)?(?:e-?mails?|inbox|gmail|messages?)(?:\\s+(?:from|about)\\s+(?:the\\s+)?${LITERAL})?${END}`,'i'),
+ // "open the Q3 Plan file in my Drive", "find Roadmap in my Notion", "look up tax notes in my vault"
+ new RegExp(`^${POLITE}${FETCH}\\s+(?:the\\s+|my\\s+)?${LITERAL}\\s+(?:in|from|on)\\s+my\\s+(?:gmail|inbox|(?:google\\s+)?drive|notion|vault|obsidian|second\\s+brain)${END}`,'i'),
+ // "open my Drive file Q3 Plan", "show my Notion page Roadmap"
+ new RegExp(`^${POLITE}${FETCH}\\s+my\\s+(?:(?:google\\s+)?drive\\s+(?:file|doc|document)|notion\\s+(?:page|note|doc|database))\\s+${LITERAL}${END}`,'i'),
+];
+/** Words that may not appear in a literal name or topic: arithmetic, comparison, sequencing, correction and references to earlier turns. */
+const NOT_LITERAL=/^(?:and|or|then|also|plus|minus|times|per|each|every|all|both|with|without|to|by|into|if|but|so|because|how|what|which|when|where|who|why|total|totals|sum|sums|add|added|adding|subtract|subtracted|multiply|multiplied|divide|divided|average|mean|median|difference|compare|compared|comparison|versus|vs|convert|converted|percent|percentage|ratio|budget|spend|spent|spending|cost|costs|price|prices|amount|amounts|count|counts|number|numbers|quantity|quantities|calculate|calculated|calculation|increase|decrease|more|less|most|least|highest|lowest|biggest|smallest|cheapest|forget|ignore|scratch|actually|instead|undo|cancel|change|wrong|it|that|this|those|these|them|same|again|another|other|one|ones|first|second|third)$/i;
 export function routerFreeSourceRead(message:string,intent:SourceReadIntent|null):boolean{
  if(!intent)return false;
- const text=message.trim();
- return text.length<=200&&!CALCULATION.test(text)&&!MULTI_INTENT.test(text)&&!CORRECTION.test(text)&&!FOLLOW_UP.test(text);
+ const text=message.trim().replace(/\s+/g,' ');
+ if(text.length>160||/[^\x20-\x7e]/.test(text))return false;
+ for(const shape of ADMITTED){
+  const match=shape.exec(text);if(!match)continue;
+  const literal=match.slice(1).filter(Boolean).join(' ');
+  // Digits beside an operator, a currency or percent sign, or any excluded word make the literal an instruction, not a name.
+  return !/[%$#=+*/<>]|\d\s*[-x]\s*\d/.test(literal)&&!literal.split(' ').filter(Boolean).some(word=>NOT_LITERAL.test(word.replace(/[.']+$/,'')));
+ }
+ return false;
 }

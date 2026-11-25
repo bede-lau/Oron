@@ -4,7 +4,9 @@ import {parse,type DefaultTreeAdapterTypes} from 'parse5';
 
 export const VENUE_PAGE_LIMITS=Object.freeze({pages:2,requests:4,redirects:2,pageBytes:1048576,totalBytes:1572864,requestMs:3000,totalMs:8000,contexts:12,contextChars:1400});
 export type VenuePageFact={url:string;provenance:'retrieved_public_page';context:string;name?:string;address?:string;grounding?:{kind:'heading_address_section';pageHeading:string;sectionHeading:string;sectionLevel:number;addressTag:string;addressText:string}};
-export type VenuePageAttempt={url:string;finalUrl?:string;provenance:'retrieved_public_page';status:string;requests:number;bytes:number;facts:VenuePageFact[]};
+/** A place the venue's own page describes in JSON-LD: name with its branch address, and that node's own photo when it passes `safeVenuePhoto`. */
+export type VenuePagePlace={url:string;name:string;address:string;photo?:string};
+export type VenuePageAttempt={url:string;finalUrl?:string;provenance:'retrieved_public_page';status:string;requests:number;bytes:number;facts:VenuePageFact[];places?:VenuePagePlace[]};
 export type VenueSourceVerification={status:'retrieved'|'verified'|'unverified'|'not_attempted';requests:number;bytes:number;blockedDiscoveryUrls:number;pages:VenuePageAttempt[];limits:typeof VENUE_PAGE_LIMITS;networkCost:'no_provider_fee_transport_unknown';networkBoundary:string};
 const normalize=(value:string)=>value.normalize('NFKC').replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim().toLocaleLowerCase();
 const plain=(value:string)=>value.replace(/<[^>]*>/g,' ').replace(/&#(x[\da-f]+|\d+);/gi,(_match,code:string)=>{const number=code[0].toLowerCase()==='x'?parseInt(code.slice(1),16):Number(code);return number>0&&number<=0x10ffff?String.fromCodePoint(number):' ';}).replace(/&(?:amp|quot|apos|nbsp|lt|gt);/gi,entity=>({'&amp;':'&','&quot;':'"','&apos;':"'",'&nbsp;':' ','&lt;':'<','&gt;':'>'}[entity.toLowerCase()]||' ')).replace(/\s+/g,' ').trim();
@@ -47,6 +49,52 @@ function headingScope(heading:HtmlElement){
  return scope;
 }
 
+const PHOTO_LIMITS=Object.freeze({urlChars:1024,side:10000,ratio:20,bytes:5*1024*1024});
+/**
+ * A photo URL is only ever handed to Telegram, never fetched here. It must be the page's own image: absolute https on
+ * the page's host or a subdomain of it, a plain .jpg/.jpeg/.png/.webp path with no query (no signed, resizing or
+ * tracking parameters), and within Telegram's photo limits wherever the page declares a size.
+ */
+export function safeVenuePhoto(image:unknown,pageUrl:string):string|null{
+ const first=Array.isArray(image)?image[0]:image;
+ const node=first&&typeof first==='object'?first as Record<string,unknown>:null;
+ const raw=node?string(node.contentUrl)||string(node.url):string(first);
+ if(!raw||raw.length>PHOTO_LIMITS.urlChars||!/^https:\/\//i.test(raw))return null;
+ const safe=safeVenueUrl(raw);if(!safe)return null;
+ let url:URL,page:URL;try{url=new URL(safe);page=new URL(pageUrl);}catch{return null;}
+ const base=page.hostname.replace(/^www\./,'');
+ if(url.hostname!==base&&!url.hostname.endsWith('.'+base))return null;
+ if(url.search||!/\.(?:jpe?g|png|webp)$/i.test(url.pathname))return null;
+ if(node){
+  const width=Number(node.width),height=Number(node.height);
+  if(node.width!==undefined&&node.height!==undefined&&(!(width>0)||!(height>0)||width+height>PHOTO_LIMITS.side||Math.max(width,height)/Math.min(width,height)>PHOTO_LIMITS.ratio))return null;
+  const size=string(node.contentSize).match(/^([\d.]+)\s*(b|kb|mb|gb)?$/i);
+  if(node.contentSize!==undefined&&(!size||Number(size[1])*({b:1,kb:1024,mb:1048576,gb:1073741824}[(size[2]||'b').toLowerCase()]||1)>PHOTO_LIMITS.bytes))return null;
+  const format=string(node.encodingFormat);if(format&&!/^image\/(?:jpeg|png|webp)$/i.test(format))return null;
+ }
+ return url.href;
+}
+/** Food and drink places a page declares in JSON-LD with a name and a postal address. Markup is data only: nothing here is rendered as text. */
+export function venuePagePlaces(html:string,url:string):VenuePagePlace[]{
+ const places:VenuePagePlace[]=[];let nodes=0;
+ const visit=(value:unknown,depth=0)=>{
+  if(depth>7||nodes++>200||!value||typeof value!=='object'||places.length>=8)return;
+  if(Array.isArray(value)){for(const child of value.slice(0,30))visit(child,depth+1);return;}
+  const node=value as Record<string,unknown>,types=Array.isArray(node['@type'])?node['@type']:[node['@type']];
+  if(types.some(type=>typeof type==='string'&&/^(?:Restaurant|FoodEstablishment|CafeOrCoffeeShop|BarOrPub|Bakery|Brewery|Winery|FastFoodRestaurant|IceCreamShop|LocalBusiness)$/.test(type))){
+   const name=plain(string(node.name));let address=string(node.address);
+   if(node.address&&typeof node.address==='object'&&!Array.isArray(node.address)){
+    const fields=node.address as Record<string,unknown>;
+    address=[...new Set(['streetAddress','addressLocality','postalCode'].map(key=>string(fields[key])).filter(Boolean))].join(', ');
+   }
+   address=plain(address);
+   if(name&&address&&name.length<=120&&address.length<=300&&!/[\r\n]/.test(name+address)){const photo=safeVenuePhoto(node.image,url);places.push({url,name,address,...(photo?{photo}:{})});}
+  }
+  for(const child of Object.values(node).slice(0,30))if(child&&typeof child==='object')visit(child,depth+1);
+ };
+ for(const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi))try{visit(JSON.parse(match[1]));}catch{}
+ return places;
+}
 export function venuePageFacts(html:string,url:string,query:string):VenuePageFact[]{
  const facts:VenuePageFact[]=[];
  const identity=identityWords(query);
@@ -121,7 +169,7 @@ async function within<T>(promise:Promise<T>,signal:AbortSignal):Promise<T>{
  const stopped=new Promise<never>((_resolve,reject)=>{abort=()=>reject(signal.reason);signal.addEventListener('abort',abort,{once:true});});
  try{return await Promise.race([promise,stopped]);}finally{signal.removeEventListener('abort',abort);}
 }
-export async function verifyVenuePublicPages(research:WebResearch,query:string):Promise<VenueSourceVerification>{
+export async function verifyVenuePublicPages(research:WebResearch,query:string,options:{places?:boolean}={}):Promise<VenueSourceVerification>{
  const discovery=discoveredPages(research);
  const trace:VenueSourceVerification={status:'not_attempted',requests:0,bytes:0,blockedDiscoveryUrls:discovery.blocked,pages:[],limits:VENUE_PAGE_LIMITS,networkCost:'no_provider_fee_transport_unknown',networkBoundary:'Anonymous HTTPS with lexical private-host/IP checks; platform DNS/egress enforcement is required, not DNS-pinned by this module'};
  const started=Date.now(),totalSignal=AbortSignal.timeout(VENUE_PAGE_LIMITS.totalMs);
@@ -161,7 +209,7 @@ export async function verifyVenuePublicPages(research:WebResearch,query:string):
     }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
     if(page.status==='byte_limit')break;
     const joined=new Uint8Array(page.bytes);let offset=0;for(const chunk of chunks){joined.set(chunk,offset);offset+=chunk.byteLength;}
-    const html=new TextDecoder().decode(joined);page.facts=venuePageFacts(html,safe,query);page.status=page.facts.length?'retrieved':'unsupported_or_empty';break;
+    const html=new TextDecoder().decode(joined);page.facts=venuePageFacts(html,safe,query);if(options.places){const places=venuePagePlaces(html,safe);if(places.length)page.places=places;}page.status=page.facts.length||page.places?.length?'retrieved':'unsupported_or_empty';break;
    }catch{page.status=signal.aborted?'timeout':'unavailable';break;}
    finally{if(response?.body&&!response.body.locked)await response.body.cancel().catch(()=>{});}
   }
