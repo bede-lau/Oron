@@ -5,7 +5,9 @@ const KIND = 'coordination-group';
 const INVITE_TTL = 48 * 60 * 60_000;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 type TimeWindow = { start: number; end: number };
-type Member = { actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
+type NoticeKind='proposed'|'time-changed'|'accepted'|'agreed'|'vote-withdrawn'|'withdrawn';
+type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string};
+type Member = { notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
 type Task = { id: string; title: string; assignee: string | null; status: 'open'|'done' };
 type Plan = TimeWindow & { id: string; title: string; proposer: string; acceptedBy: string[] };
 type Group = { title: string; revision: string; members: Member[]; tasks: Task[]; plan?: Plan };
@@ -13,7 +15,7 @@ type Row = { id: string; owner: string; data: string };
 type GroupPreview = { id: string; title: string; revision: string };
 export type GroupView =
   | (GroupPreview & { access: 'invited'; expiresAt?: number })
-  | (GroupPreview & { access: 'owner' | 'member'; members: Member[]; tasks: Task[]; overlap: TimeWindow[]; plan: (Plan & { agreed: boolean }) | null });
+  | (GroupPreview & { access: 'owner' | 'member'; members: Omit<Member,'notices'>[]; tasks: Task[]; overlap: TimeWindow[]; noticesEnabled:boolean; notices:(PlanNotice & {currentTime?:TimeWindow})[]; plan: (Plan & { agreed: boolean }) | null });
 
 export function groupPreviewEnabled() {
   return runtime().GROUP_COORDINATION_PREVIEW === 'true';
@@ -93,10 +95,13 @@ function planAction(group: Group, actor: string, body: Data, now: number) {
   if ('actor' in body || 'participant' in body || 'acceptedBy' in body) throw new HttpError(400, 'You can only respond for yourself.');
   const windows = groupOverlap(group.members, now);
   const current = visiblePlan(group, windows);
-  if (body.operation === 'propose-plan') {
-    if (current) throw new HttpError(409, 'Withdraw the current plan before proposing another.');
+  if (body.operation === 'propose-plan' || body.operation === 'reschedule-plan') {
+    const changing=body.operation==='reschedule-plan';
+    if(changing && (!current || current.id!==body.planId || current.proposer!==actor))throw new HttpError(409,'Only the proposer can change the current plan time.');
+    if(changing && current!.start===body.start && current!.end===body.end)return;
+    if (!changing && current) throw new HttpError(409, 'Withdraw the current plan before proposing another.');
     if (!availableForPlan(windows, body.start, body.end)) throw new HttpError(409, 'Choose a future time inside everyone’s shared availability.');
-    const name = title(body.title, 100);
+    const name = changing?current!.title:title(body.title, 100);
     if (Array.from(name).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
       throw new HttpError(400, 'Enter a single-line plan title without control characters.');
     }
@@ -104,17 +109,31 @@ function planAction(group: Group, actor: string, body: Data, now: number) {
       throw new HttpError(400, 'Choose calendar dates and times to the nearest second.');
     }
     group.plan = {id: crypto.randomUUID(), title: name, start: body.start, end: body.end, proposer: actor, acceptedBy: []};
-    return;
+    return changing?'time-changed' as const:'proposed' as const;
   }
   if (!current || current.id !== body.planId) throw new HttpError(409, 'This plan is no longer available. Refresh the board.');
   const plan = group.plan!;
   if (body.operation === 'withdraw-plan') {
     if (plan.proposer !== actor) throw new HttpError(403, 'Only the proposer can withdraw this plan.');
     delete group.plan;
+    return 'withdrawn' as const;
   } else if (body.operation === 'accept-plan') {
-    if (!plan.acceptedBy.includes(actor)) plan.acceptedBy.push(actor);
+    if(plan.acceptedBy.includes(actor))return;
+    plan.acceptedBy.push(actor);
+    return group.members.filter(m=>m.state==='joined').every(m=>plan.acceptedBy.includes(m.actor))?'agreed' as const:'accepted' as const;
   } else {
+    if(!plan.acceptedBy.includes(actor))return;
     plan.acceptedBy = plan.acceptedBy.filter(voter => voter !== actor);
+    return 'vote-withdrawn' as const;
+  }
+}
+
+// A member opts in to future board notices by creating an empty private list.
+function notifyMembers(group:Group,actor:string,kind:NoticeKind,now:number){
+  const notice={id:crypto.randomUUID(),kind,at:now,...(group.plan?{planId:group.plan.id}:{})};
+  for(const member of group.members){
+    if(member.actor===actor || member.state!=='joined' || !member.notices)continue;
+    member.notices=[notice,...member.notices].slice(0,12);
   }
 }
 
@@ -144,9 +163,15 @@ function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now
   if (state !== 'joined') throw unavailable();
   const own = actor === row.owner;
   const members = group.members.filter(item=>item.state==='joined'||own&&item.state==='invited'&&(item.expiresAt??0)>now);
-  const currentMembers = members.map(member => member.availability ? {...member, availability: member.availability.filter(window => window.end > now)} : member);
+  const currentMembers = members.map(member => ({
+    actor:member.actor,state:member.state,...(member.expiresAt!==undefined?{expiresAt:member.expiresAt}:{}),
+    ...(member.availability?{availability:member.availability.filter(window=>window.end>now)}:{}),
+  }));
+  const personal=members.find(member=>member.actor===actor)!;
   const overlap = groupOverlap(currentMembers, now);
-  return {...basic,access:own?'owner':'member',members:currentMembers,tasks:group.tasks,overlap,plan:visiblePlan(group,overlap)};
+  const plan=visiblePlan(group,overlap);
+  const notices=(personal.notices??[]).map(notice=>plan && notice.planId===plan.id ? {...notice,currentTime:{start:plan.start,end:plan.end}} : notice);
+  return {...basic,access:own?'owner':'member',members:currentMembers,tasks:group.tasks,overlap,noticesEnabled:!!personal.notices,notices,plan};
 }
 
 export async function createGroup(actor: string, body: Data, now = Date.now()) {
@@ -180,6 +205,8 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   const op=body?.operation;
   if (state==='invited' && op!=='join' && op!=='decline') throw unavailable();
   if (body?.revision!==group.revision) throw stale();
+  const previousPlan=group.plan && group.plan.start>now?group.plan:undefined;
+  let notice:NoticeKind|undefined;
   if (op==='invite'||op==='revoke') {
     if (!own) throw new HttpError(403,'Only the group owner can manage invitations.');
     const participant=body.participant;
@@ -208,8 +235,17 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     const member = group.members.find(member => member.actor === actor)!;
     if (op==='share-availability') shareWindow(member, body, now);
     else { delete member.availability; delete group.plan; }
-  } else if (['propose-plan','withdraw-plan','accept-plan','withdraw-plan-vote'].includes(op)) {
-    planAction(group, actor, body, now);
+  } else if (['propose-plan','reschedule-plan','withdraw-plan','accept-plan','withdraw-plan-vote'].includes(op)) {
+    notice=planAction(group, actor, body, now);
+  } else if (op==='set-plan-notices' || op==='clear-plan-notices') {
+    if('actor' in body || 'participant' in body)throw new HttpError(400,'You can only change your own notices.');
+    const member=group.members.find(member=>member.actor===actor)!;
+    if(op==='clear-plan-notices'){if(member.notices)member.notices=[];}
+    else {
+      if(typeof body.enabled!=='boolean')throw new HttpError(400,'Choose whether to receive board notices.');
+      if(body.enabled)member.notices??=[];
+      else delete member.notices;
+    }
   } else if (op === 'export-plan') {
     const current = visiblePlan(group, groupOverlap(group.members, now));
     if (!current?.agreed || current.id !== body.planId) throw new HttpError(409, 'Every joined member must accept this current plan before exporting.');
@@ -224,6 +260,8 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   } else {
     throw new HttpError(400,'Choose a supported group action.');
   }
+  if(!notice && previousPlan && !group.plan)notice='withdrawn';
+  if(notice)notifyMembers(group,actor,notice,now);
   group.revision=crypto.randomUUID();
   const result=await db().prepare('UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=?')
     .bind(JSON.stringify(group),now,row.owner,KIND,row.id,row.data).run();

@@ -42,6 +42,7 @@ test('students use independent Chromium sessions to propose, agree, download a p
   async function open(actor) {
     const context = await browser.newContext({acceptDownloads:true});
     const page = await context.newPage();
+    if(actor==='sam')await page.clock.install();
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/group-test', async route => {
       const html = `<!doctype html><html><head></head><body data-actor="${actor}"><div id="root"></div><script type="module" src="${entry}"></script></body></html>`;
@@ -63,7 +64,12 @@ test('students use independent Chromium sessions to propose, agree, download a p
   const refresh = page => click(page, 'Refresh group');
   await click(mira, 'Join group');
   await mira.getByText('Group availability', {exact:true}).waitFor();
+  const notices=page=>page.getByRole('region',{name:'My plan notices'});
+  await mira.getByLabel('Show plan updates on this board').click();
+  await notices(mira).getByText('No new plan notices.').waitFor();
   await refresh(sam);
+  await sam.getByLabel('Show plan updates on this board').click();
+  await notices(sam).getByText('No new plan notices.').waitFor();
   const day = new Date(Date.now()+2*86_400_000).toISOString().slice(0,10);
   const share = async page => {
     await page.getByLabel('Start (UTC)', {exact:true}).fill(day+'T16:00');
@@ -79,6 +85,17 @@ test('students use independent Chromium sessions to propose, agree, download a p
   await mira.getByLabel('Plan end (UTC)').fill(day+'T17:15');
   await click(mira, 'Propose a plan');
   await mira.getByText('0 of 2 members accepted.').waitFor();
+  await refresh(sam);
+  await notices(sam).getByText(/A member proposed a plan/).waitFor();
+  assert.match(await notices(sam).innerText(),/16:30/);
+  await mira.getByText('Change proposed time',{exact:true}).click();
+  await mira.getByLabel('New start (UTC)').fill(day+'T16:40');
+  await click(mira,'Propose changed time');
+  await mira.getByText(new RegExp('16:40 to .+17:15 UTC')).first().waitFor();
+  await sam.clock.fastForward(31000);
+  await notices(sam).getByText(/The proposer changed the time/).waitFor({timeout:5000});
+  assert.match(await notices(sam).innerText(),/16:40/);
+  assert.doesNotMatch(await notices(sam).innerText(),/16:30/);
   await click(mira, 'Accept this plan');
   await mira.getByText('1 of 2 members accepted.').waitFor();
   await refresh(sam);
@@ -90,16 +107,26 @@ test('students use independent Chromium sessions to propose, agree, download a p
   assert.equal(file.suggestedFilename(), 'oron-group-plan.ics');
   assert.match(await readFile(await file.path(), 'utf8'), /SUMMARY:Library redox practice/);
   await refresh(mira);
+  await notices(mira).getByText(/Everyone agreed to the plan/).waitFor();
   await click(mira, 'Withdraw my acceptance');
   await mira.getByText('1 of 2 members accepted.').waitFor();
   await click(sam, 'Download for my calendar');
   await sam.getByRole('alert').filter({hasText:'Refresh'}).waitFor();
   await refresh(sam);
   await sam.getByText('1 of 2 members accepted.').waitFor();
+  await notices(sam).getByText(/A member withdrew their acceptance/).waitFor();
   await sam.getByRole('button',{name:'Download for my calendar'}).waitFor({state:'detached'});
   await click(sam, 'Withdraw my availability');
   await sam.getByText('Share an overlapping time to propose a plan.').waitFor();
   await refresh(mira);
   await mira.getByText('Share an overlapping time to propose a plan.').waitFor();
+  await notices(mira).getByText('The proposed plan was withdrawn.').waitFor();
+  await click(mira,'Clear my notices');
+  await notices(mira).getByText('No new plan notices.').waitFor();
+  await refresh(sam);
+  await click(sam,'Revoke access for mira');
+  await mira.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await mira.getByRole('alert').filter({hasText:'no longer available'}).waitFor();
+  await notices(mira).waitFor({state:'detached'});
   assert.deepEqual(errors, []);
 });
