@@ -19,3 +19,9 @@ Run the disposable test with `node --experimental-transform-types --experimental
 "Read table times (read-only)" reads what a venue's own booking page is already showing: the selected branch, day and party size, and the times it lists as available. It clicks nothing, fills nothing and changes nothing on the page. Oron uses the reading only when the page address, day, party size and branch match your request exactly and the reading is under ten minutes old. If you asked for a branch, the page must name that branch itself (its selected branch or its address); otherwise the branch stays unverified. A page with no times Oron can read is not treated as full unless the page says so in words.
 
 Oron cannot book a table for you: no venue site has a verified booking driver. After the reading, finish the booking yourself on the venue's page.
+
+## Shopping (read, and one approved basket step)
+
+"Run Oron's shopping steps" works through the steps a shopping search in Oron is waiting on: open a store's search or product page in a background tab, read it, and report back. Access is asked for on your click and only for the stores Oron shops on (Amazon UK, Temu, Dunelm, IKEA). "Read this product page for Oron" reads the tab you opened yourself, which is the way to add a page from any other store or one behind a sign-in you completed.
+
+The only thing it ever changes on a store is one "add to basket" click, and only after you approved that exact item, option and price in Oron and the page was re-read and still matches. It then reads the basket back instead of clicking again. On a sign-in, verification or payment page it sends Oron only the page's origin, path and which kind of page it is: no text, fields, link parameters or options. From a basket it sends only the lines and total. It never signs in, pays, answers a verification page or places an order.
