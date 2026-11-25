@@ -28,7 +28,7 @@ async function updateCheckinRun(owner:string,attribution:GoalRunAttribution,patc
  await put(owner,CHECKIN_RUN_KIND,{...body(row),...patch},attribution.runId);
 }
 
-function fields(input:Data,zone:string){
+export function validateGoalFields(input:Data,zone:string){
  const title=clean(input.title,'a goal',120), nextStep=clean(input.nextStep,'a next step',500), selectedTone=tone(input.tone);
  const job=validateJobInput({title,schedule:input.schedule,timeZone:input.timeZone||zone,action:{type:'reminder',text:nextStep},respectQuietHours:true,missedPolicy:'catch_up_once',source:'web'},zone);
  if(job.schedule.type==='once')throw new HttpError(400,'Choose a daily or weekly check-in.');
@@ -64,7 +64,7 @@ export async function createGoal(owner:string,input:Data,now=Date.now(),proposal
    throw new HttpError(409,'This goal proposal is already being processed or is no longer available.');
   }
  }
- const prefs=await settings(owner), parsed=fields(input,typeof prefs.timeZone==='string'?prefs.timeZone:'Europe/London');
+ const prefs=await settings(owner), parsed=validateGoalFields(input,typeof prefs.timeZone==='string'?prefs.timeZone:'Europe/London');
  const active=(await list(owner,JOB_KIND,200)).filter(j=>j.status==='active'||j.status==='paused');
  if(active.length>=JOB_LIMITS.maxActiveJobs)throw new HttpError(409,'Too many scheduled jobs. Cancel one first.');
  const nextRunAt=nextOccurrence(parsed.schedule,parsed.timeZone,now);if(nextRunAt===null)throw new HttpError(400,'Choose a future check-in.');
@@ -94,7 +94,7 @@ export async function changeGoal(owner:string,id:string,input:Data,now=Date.now(
  const job=await get(owner,JOB_KIND,goal.jobId);if(!job||job.action?.type!=='accountability'||job.action.goalId!==id)throw new HttpError(409,'The check-in schedule needs attention.');
  const op=input.operation,version=crypto.randomUUID();let next:Data={...body(goal),version}, nextJob:Data={...body(job)};
  if(op==='edit'){
-  const parsed=fields({...goal,...input},goal.timeZone);next={...next,...parsed};
+  const parsed=validateGoalFields({...goal,...input},goal.timeZone);next={...next,...parsed};
   nextJob={...nextJob,title:parsed.title,schedule:parsed.schedule,timeZone:parsed.timeZone,nextRunAt:goal.status==='active'?nextOccurrence(parsed.schedule,parsed.timeZone,now):null};
  }else if(op==='pause'||op==='stop'){
   next={...next,status:'paused'};nextJob={...nextJob,status:'paused',nextRunAt:null};

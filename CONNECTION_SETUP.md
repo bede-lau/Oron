@@ -119,3 +119,10 @@ Pin the private Site owner first. To enroll consenting students, configure the s
 When an enrolled student opens Oron, their private journal opens with journal and overview consent initially off. Each student controls those preferences. Entries are encrypted in a namespace derived from the pinned owner and signed-in student. The pilot provides no personal email, bank, Telegram, health-account connections or owner settings. Group participation uses its own invitations and preferences.
 
 In owner Settings, use **Student workspace access** to revoke or restore a student. Revoke here before removing the deployment binding entry so old running instances also see the withdrawal. A revoked student cannot read or write through the journal service. Restoration returns their saved entries. Revocation retains the records and cannot erase information a participant already viewed or copied.
+
+
+### Optional private study goals
+
+Keep the journal roster as configured. For each student who also wants private study goals, include their exact account ID in a separate server binding, `STUDENT_STUDY_GOAL_PARTICIPANTS`, using the same JSON array format. Study goals require membership in both lists. Leaving the second binding absent preserves the journal-only experience. Owner Settings lists the features configured for each participant. To withdraw access across running instances, revoke the student's workspace in Settings before changing a binding.
+
+The student reviews their title, first step, check-in days, time, time zone and tone before saving. A due check-in appears when they open or refresh their workspace. Recording a late check-in advances to the next scheduled occurrence. Stopping a goal ends its check-ins. Removing a stopped goal clears its private content. These goals have no linked messaging destination or background delivery job.
