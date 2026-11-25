@@ -1,3 +1,4 @@
+import {contactInput} from './contact-create';
 import type {ActionPayload,ActionRecord,ActionProviderReceipt,ActionReconcileOptions,AvailabilityCheck,EventIdentity,EvidenceRef} from './action-types';
 import {forgottenContextGuard} from './private-context-guard.ts';
 import {sourceContextGuard} from './source-context-guard.ts';
@@ -45,6 +46,10 @@ function only(input:Record<string,unknown>,keys:string[]){if(Object.keys(input).
 export function normalizeAction(value:unknown):ActionPayload{
  if(!value||typeof value!=='object'||Array.isArray(value))throw new ActionError(400,'Choose an action.');
  const x=value as Record<string,unknown>;
+ if(x.kind==='contact'){
+  only(x,['kind','name','email']);
+  try{return contactInput(x.name,x.email);}catch(error){throw new ActionError(400,error instanceof Error?error.message:'Provide one name and email.');}
+ }
  if(x.kind==='gmail-label'){
   only(x,['kind','name']);const name=text(x.name,'a label name',225);
   if(/[\x00-\x1f\x7f]/.test(name))throw new ActionError(400,'Use a single-line Gmail label name.');
@@ -385,7 +390,20 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    }
    executionId='calendar-identity:'+identity.key;
   }
-  const claimed=await update(owner,old,{...JSON.parse(old.data),status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true);
+  // Google requests per address book run sequentially. Distinct drafts for the same identity
+  // stay fenced during uncertain execution and while Google's search index catches up.
+  const contactKeys=payload.kind==='contact'?{contactNameKey:payload.name.normalize('NFKC').toLowerCase(),contactEmailKey:payload.email.toLowerCase()} : undefined;
+  const contactGuard=contactKeys?{sql:` AND NOT EXISTS (SELECT 1 FROM records peer WHERE peer.owner=? AND peer.kind='action' AND peer.id<>? AND json_extract(peer.data,'$.payload.kind')='contact' AND json_extract(peer.data,'$.approval.accountId')=? AND (
+    (json_extract(peer.data,'$.status')='executing' AND json_extract(peer.data,'$.executionStartedAt')>?) OR
+    ((json_extract(peer.data,'$.status') IN ('unknown','executing') OR (json_extract(peer.data,'$.status')='succeeded' AND peer.updated_at>?)) AND
+      (json_extract(peer.data,'$.contactNameKey')=? OR json_extract(peer.data,'$.contactEmailKey')=?))))`,
+    bindings:[owner,id,connection.accountId??'',now()-120_000,now()-600_000,contactKeys.contactNameKey,contactKeys.contactEmailKey]}:undefined;
+  const claimed=await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),revision:a.revision+1},connection,true,true,undefined,contactGuard).catch(async error=>{
+   if(contactGuard && !await database.prepare('SELECT 1 AS available WHERE 1=1'+contactGuard.sql).bind(...contactGuard.bindings).first()){
+    throw new ActionError(409,'Another contact creation is in progress, or a matching name or email was already submitted. Check its status before trying again.');
+   }
+   throw error;
+  });
   // Commit the one-use authorization before sending. A crash leaves executing,
   // which is reconciliation-only; no route can silently send it a second time.
   let receipt:ActionProviderReceipt|undefined,error:string|undefined,status:ActionRecord['status']='unknown';

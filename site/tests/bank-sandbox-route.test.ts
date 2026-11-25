@@ -18,8 +18,12 @@ const { GET, POST } = await import('../app/api/[...path]/route.ts');
 
 test('bank connection is owner-bound, read only, labelled sandbox, and revocation fences an in-flight read', async t => {
   const store = new DatabaseSync(':memory:');
-  store.exec("CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); INSERT INTO keys VALUES('owner','fixture-owner',0)");
-  const database = { prepare: (sql: string) => ({bind: (...values: SQLInputValue[]) => ({
+  store.exec("CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); INSERT INTO keys VALUES('owner','fixture-owner',0)");
+  const database = { batch:async(statements:Array<{run:()=>Promise<unknown>}>)=>{
+    store.exec('BEGIN');
+    try{const results=[];for(const st of statements)results.push(await st.run());store.exec('COMMIT');return results;}
+    catch(reason){store.exec('ROLLBACK');throw reason;}
+  },prepare: (sql: string) => ({bind: (...values: SQLInputValue[]) => ({
     first: async () => store.prepare(sql).get(...values) ?? null,
     run: async () => ({meta:{changes:store.prepare(sql).run(...values).changes}}),
   })})};
@@ -29,6 +33,7 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
   let finish = false;
   let exchangeFailure: 'none' | 'rejected' | 'unknown' = 'none';
   let readError: string | null = null;
+  let statusAt:string|null=new Date().toISOString();
   let failRevoke = true;
   let hold = false;
   const readStarted = Promise.withResolvers<void>();
@@ -52,10 +57,19 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
         if(exchangeFailure==='rejected') return Response.json({error_code:'INVALID_PUBLIC_TOKEN'},{status:400});
         if(exchangeFailure==='unknown') throw Error('Ambiguous loss of response');
         return Response.json({access_token:'access-sandbox-fiction'});
+      case '/item/get':
+        assert.equal(body.access_token,'access-sandbox-fiction');
+        return Response.json({status:{transactions:{last_successful_update:statusAt}}});
       case '/transactions/get':
         if(readError) return Response.json({error_code:readError},{status:400});
         if (hold) { readStarted.resolve(); await continueRead.promise; }
         assert.equal(body.access_token,'access-sandbox-fiction');
+        if(Date.parse(body.end_date)-Date.parse(body.start_date)>80*86_400_000){
+          const accounts=[{name:'Test everyday',account_id:'private-id',balances:{current:100,iso_currency_code:'GBP'}}];
+          const rows=Array.from({length:104},(_,i)=>({account_id:'private-id',transaction_id:'private-transaction-'+i,merchant_name:i<3?'Fixture gym':null,merchant_entity_id:i<3?'private-merchant':null,name:i<3?'Gym charge':'Misc',
+            date:new Date(Date.parse(body.end_date)-[4,34,65][i%3]*86_400_000).toISOString().slice(0,10),amount:12,iso_currency_code:'GBP',pending:false,personal_finance_category:{primary:'PERSONAL_CARE'}}));
+          return Response.json({accounts,transactions:rows.slice(body.options.offset,body.options.offset+body.options.count),total_transactions:rows.length});
+        }
         return Response.json({accounts:[{name:'Test everyday',account_id:'private-id',balances:{current:0,iso_currency_code:'GBP'}}],transactions:[{name:'Test fare',date:body.end_date,amount:3.5,iso_currency_code:'GBP',pending:false}],total_transactions:1});
       case '/item/remove':
         if (failRevoke) return Response.json({}, {status:503});
@@ -89,6 +103,32 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
   assert.deepEqual(snapshot.accounts,[{name:'Test everyday',balanceKind:'Account balance',balance:0,currency:'GBP',asOf:null}]);
   assert.equal(snapshot.source,'Plaid Sandbox'); assert.equal(snapshot.transactions[0].amount,3.5);
   assert.doesNotMatch(JSON.stringify(store.prepare('SELECT value FROM keys').all()),/access-sandbox|Test everyday|Test fare|private-id|link-sandbox/);
+  assert.ok(!calls.includes('/item/get'),'the normal 30-day overview does not start recurring review');
+  assert.equal((await post('overview','http://localhost',{reviewRecurring:'yes'})).status,400);
+  const review=async()=>await (await post('overview','http://localhost',{reviewRecurring:true})).json() as BankOverview;
+  const extended=await review();
+  assert.equal(extended.pages,2);assert.equal(extended.complete,true);
+  assert.equal(extended.candidates.length,1);assert.equal(extended.candidates[0].merchant,'Fixture gym');
+  assert.equal(extended.candidates[0].evidence.length,3);
+  assert.doesNotMatch(JSON.stringify(extended),/private-transaction|private-merchant|private-id|access-sandbox/);
+  assert.equal(store.prepare('SELECT count(*) AS n FROM records').get()?.n,0);
+  const reminder={confirmed:true,dueAt:Date.now()+86_400_000,reviewToken:extended.candidates[0].reviewToken};
+  const confirm=(body:unknown)=>post('review-reminder','http://localhost',body);
+  assert.equal((await confirm({...reminder,confirmed:false})).status,400);
+  assert.equal((await confirm({...reminder,reviewToken:'wrong'})).status,409);
+  actor.set('oai-authenticated-user-id','other');assert.equal((await confirm(reminder)).status,403);actor.set('oai-authenticated-user-id','fixture-owner');
+  assert.deepEqual((await Promise.all([confirm(reminder),confirm(reminder)])).map(r=>r.status),[200,200]);
+  assert.equal(store.prepare('SELECT count(*) AS n FROM records').get()?.n,1);
+  const saved=store.prepare('SELECT data FROM records').get()?.data;
+  assert.match(String(saved),/Review a possible recurring expense/);assert.doesNotMatch(String(saved),/Fixture gym|private-id|GBP|Gym charge|private-transaction/);
+  assert.equal((await confirm({...reminder,dueAt:reminder.dueAt+1000})).status,409);
+  store.prepare("UPDATE records SET data=json_set(data,'$.status','dismissed') WHERE kind='followup'").run();
+  assert.equal((await confirm(reminder)).status,409);
+  store.prepare("DELETE FROM records WHERE kind='followup'").run();
+  assert.equal((await confirm(reminder)).status,409);
+  assert.equal(store.prepare('SELECT count(*) AS n FROM records').get()?.n,0);
+  statusAt=new Date(Date.now()-5*86_400_000).toISOString();assert.deepEqual((await review()).candidates,[]);
+  statusAt=null;assert.equal((await review()).freshness.state,'unknown');
   hold = true;
   const inflight=post('overview');
   await readStarted.promise;
@@ -99,6 +139,7 @@ test('bank connection is owner-bound, read only, labelled sandbox, and revocatio
   continueRead.resolve(); assert.equal((await inflight).status,409);
   assert.equal((await post('overview')).status,409);
   hold=false;
+  assert.equal((await confirm(reminder)).status,409);
   await post('start');
   exchangeFailure='rejected';
   assert.equal((await post('finish')).status,409);

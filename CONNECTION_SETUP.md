@@ -1,5 +1,11 @@
 # Connection setup runbook
 
+## Hotel availability
+
+“Check HotelDruid demo availability from 2027-06-03 to 2027-06-05 for 2 adults” checks one two-person demo room. Oron verifies the public form options and the response's arrival, departure, adult count and tariff. It reports the provider's total in EUR, any stated final charge or deposit, and the check time. The demonstration does not represent a real property's inventory. Opening the official form starts a separate provider session. [HotelDruid availability demo](https://www.hoteldruid.com/demo/dati/availability_tpl.php) · [HotelDruid booking engine](https://www.hoteldruid.com/en/booking_engine.html)
+
+For a real stay, “Check hotel availability at Premier Inn London King's Cross from 2027-06-03 to 2027-06-05 for 2 adults” carries the requested details into the reply and opens that property's official page. Manchester City (Piccadilly) also has a verified property link. The property must confirm availability, total price and terms. Booking.com's Demand sandbox requires a test API key and affiliate ID. Hotelbeds likewise requires developer credentials. [Booking.com sandbox](https://developers.booking.com/demand/docs/getting-started/sandbox) · [Hotelbeds access](https://developer.hotelbeds.com/documentation/getting-started/)
+
 ## UK basketball shopping
 
 “Find Nike basketball shoes in UK 9 under £80” checks the UK men's basketball-performance collection at SwiSh. Each result must have a UK shoe-size option, a GBP price and an available, non-backordered variant. Oron checks up to 64 products and excludes running shoes. It reads Shopify's public Storefront GraphQL API with GB market context. Shopify documents the Ajax API for Shopify-hosted themes. [Shopify Storefront API](https://shopify.dev/docs/api/storefront/2026-10) · [Ajax API scope](https://shopify.dev/docs/api/ajax)
@@ -99,5 +105,9 @@ Credential creation must be handed to the user under the browser's credential ru
 ## UK test bank
 
 The private Settings page shows **Test bank** when the server has `PLAID_SANDBOX_CLIENT_ID` and `PLAID_SANDBOX_SECRET`. Set both through the Site’s server secret settings. Existing encrypted storage uses `TOKEN_ENCRYPTION_KEY`. This integration calls only Plaid Sandbox and requests Transactions. Use a simulated UK institution and complete the account choice on the Plaid-hosted page. Return to Settings and select **Check connection**, then **Read test accounts**. Each read shows up to 100 transactions from the last 30 days, source, currency and balance freshness. The account data is displayed on demand. Disconnect revokes the sandbox Item and removes Oron’s local credential. If an exchange ended ambiguously, inspect the sandbox Item in the Plaid dashboard before establishing a new connection.
+
+Reading the account overview requests 30 days. “Review 90 days for repeating charges” requests up to five pages of 100 transactions and separately checks the last successful institution update. Missing pages, a changing total, duplicate rows, a missing update time, or an update older than 72 hours withhold recurring suggestions. A complete response describes the transactions the institution supplied for the window. The estimate needs three or more posted, similarly sized weekly or monthly outflows to the same merchant in one account and currency. It excludes transfers, card repayments, pending entries and identified refunds.
+
+Candidates display the dates and amounts used. A separately confirmed reminder uses the selected local time and saves the generic text “Review a possible recurring expense” in Agents. The account history stays in the transient review. Disconnecting the bank removes access to it. An owner can dismiss the generic reminder in Agents. [Plaid transaction states](https://plaid.com/docs/transactions/transactions-data/) · [Transactions API](https://plaid.com/docs/api/products/transactions/) · [Item update timestamps](https://plaid.com/docs/api/items/) · [Plaid's sample transaction integration](https://github.com/plaid/tutorial-resources/tree/main/transactions)
 
 The sandbox is free. UK production eligibility and pricing require separate verification with Plaid. [Sandbox](https://plaid.com/docs/sandbox/) · [Hosted Link](https://plaid.com/docs/link/hosted-link/) · [UK pricing](https://plaid.com/en-gb/pricing/)

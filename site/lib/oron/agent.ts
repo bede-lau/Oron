@@ -1,3 +1,4 @@
+import {contactCreateRequest,hasContactReadScope} from './contact-create';
 import {isWordPressFeedId,wordPressHome} from './wordpress-posts';
 import {callInterpretation,InterpretationModelError,TERRA_MODEL_ID} from './interpretation-model';
 import {parsePublicWatchRequest,confirmPublicWatch,type PublicWatchProposal} from './public-watch-store';
@@ -292,6 +293,15 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return saveUploadReply({summary:review.savedSource?'Check the event details from your selected source':review.webPage?'Check the event details from the linked page':'Check the event details from your upload',sections:[{title:event.title,items:[when,...(event.location?[event.location]:[]),'Primary calendar']}],sources,followUp:'Reply “Prepare calendar draft” or send a correction starting with “Calendar detail:”'},review);
  }
  if(!options.generatedPrompt&&sourceIds===undefined&&!attachments.length){
+  let newContact:ReturnType<typeof contactCreateRequest>;
+  try{newContact=contactCreateRequest(message);}catch(error){
+   return saveDeterministicAnswer({reply:{summary:error instanceof Error?error.message:'Provide a contact name and one email',sections:[],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'google_contact_clarification',sourceRevisions:[],anchor:false});
+  }
+  if(newContact){
+   const key=options.turn?await turnActionKey(options.turn):'contact:'+await actionHash({newContact,head:priorTurns.at(-1)?.id??null});
+   const action=await ownerActions().create(owner,newContact,{conversationId:conversation.id,idempotencyKey:key,turn:options.turn});
+   return saveDeterministicAnswer({reply:{summary:'Your Google contact is ready to review',sections:[{title:'Contact details',items:[newContact.name,newContact.email]}],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'google_contact_draft',actionIds:[action.id],sourceRevisions:[],anchor:false});
+  }
   const newLabel=/^(?:please\s+)?(?:create|make|add) (?:a |the |an? new )?gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!]?$/i.exec(message.trim());
   const labelSummary=/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim());
   if(newLabel){
@@ -332,13 +342,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     contactGuard=await verifyChosenContact(owner,activeDraft.selectedContact);
    }
    const pending=activeDraft?.matchingContacts;
-   if(activeDraft && (activeDraft.selectedContact && !contactGuard || pending && (pending.connectionId!==prefs.googleConnectionId || !prefs.googleScopes?.includes('https://www.googleapis.com/auth/contacts.readonly')))){
+   if(activeDraft && (activeDraft.selectedContact && !contactGuard || pending && (pending.connectionId!==prefs.googleConnectionId || !hasContactReadScope(prefs.googleScopes)))){
     const revised={...activeDraft,person:activeDraft.selectedContact?.typedPerson || activeDraft.person};
     delete revised.matchingContacts;
     delete revised.selectedContact;
     commitment={kind:'reply',draft:revised,summary:'I couldn’t verify that contact. Here’s the draft with the name you typed.\n\n'+reviewCommitment(revised,telegramReady)};
    }
-   if(commitment.kind==='reply' && commitment.draft?.person && commitment.draft.id!==previousAssistant?.commitmentProposal?.id && prefs.googleScopes?.includes('https://www.googleapis.com/auth/contacts.readonly')){
+   if(commitment.kind==='reply' && commitment.draft?.person && commitment.draft.id!==previousAssistant?.commitmentProposal?.id && hasContactReadScope(prefs.googleScopes)){
     const {lookupContacts}=await import('./contact-lookup');
     const result=await lookupContacts(owner,{term:commitment.draft.person,includeEmail:false});
     if(result.matches?.length && result.connectionId){
@@ -425,6 +435,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const reply=await appointmentTurn(owner,message);
    if (reply) return saveDeterministicAnswer({reply,completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'appointment_review',sourceRevisions:[],anchor:false});
   }
+  const hotelPrior=priorTurns.at(-1);
+  const hotel=await (await import('./hotel-availability')).hotelAvailability(message,hotelPrior?.role==='assistant'&&(hotelPrior as Data).hotelAvailabilityPending===true,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);});
+  if(hotel)return saveDeterministicAnswer({reply:hotel.reply,completion:{status:hotel.status,checks:[{id:'dated_hotel_availability',status:hotel.status==='evidence_ready'?'satisfied':'missing',detail:hotel.reply.summary}],limitations:hotel.status==='incomplete'?[hotel.reply.summary]:[]},details:hotel.pendingDemo?{hotelAvailabilityPending:true}:{},reason:'hotel_availability',sourceRevisions:[],anchor:false,preserveSectionText:true});
   const retailPrior=priorTurns.at(-1);
   const retailPending=retailPrior?.role==='assistant' && typeof (retailPrior as Data).retailVariantPending==='string' ? String((retailPrior as Data).retailVariantPending) : undefined;
   const retail=await (await import('./retail-variants')).retailVariants(message,retailPending,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);});

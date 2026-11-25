@@ -184,6 +184,7 @@ export function renderTelegramCalendarReview(payload:Extract<ActionPayload,{kind
 function calendarColorLine(payload:Extract<ActionPayload,{kind:'calendar'}>){const label=calendarColorLabel(payload.colorId);return `${label?`\nColour: ${label}`:''}${payload.meet?'\nGoogle Meet link: will be added':''}`;}
 const calendarTitleLine=(title:string)=>title?`“${title}”`:'(No title)';
 function renderActionPayload(payload:ActionPayload){
+ if(payload.kind==='contact')return `Contact name: ${payload.name}\nEmail: ${payload.email}`;
  if(payload.kind==='gmail-label')return `Label name: ${payload.name}`;
  if(payload.kind==='email')return `To: ${payload.to}\nSubject: ${payload.subject}\n\nMessage:\n${payload.body}`;
  if(payload.kind==='calendar')return `${calendarTitleLine(payload.title)}\n${calendarInterval(payload.start,payload.end,payload.timeZone,payload.allDay)}${payload.location?`\nAt ${payload.location}`:''}${calendarColorLine(payload)}${payload.description?`\nNote: ${payload.description}`:''}`;
@@ -191,7 +192,7 @@ function renderActionPayload(payload:ActionPayload){
  if(payload.kind==='task')return `Task: ${payload.title}\nGoogle Tasks list ID: ${payload.taskListId}\nDue: ${payload.due||'No due date'}${payload.notes?`\n\nNotes:\n${payload.notes}`:''}`;
  return `Notion page ID: ${payload.pageId}\n\nText to append:\n${payload.text}`;
 }
-function actionKindLabel(payload:ActionPayload){return payload.kind==='gmail-label'?'Gmail label':payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='calendar-update'?'Calendar event update':payload.kind==='task'?'Google Task':'Notion update';}
+function actionKindLabel(payload:ActionPayload){return payload.kind==='contact'?'Google contact':payload.kind==='gmail-label'?'Gmail label':payload.kind==='email'?'Email':payload.kind==='calendar'?'Calendar event':payload.kind==='calendar-update'?'Calendar event update':payload.kind==='task'?'Google Task':'Notion update';}
 function actionTargetLine(target:TelegramActionTarget){
  return `Verified ${target.type==='account'?'account':'destination'}: ${target.title}${target.id!==target.title?`\nID: ${target.id}`:''}`;
 }
@@ -277,7 +278,7 @@ async function reviewPendingAction(owner:string,token:string,chatId:string,userI
  }
  await sendActionReview(owner,chosen[0].id,chatId,userId,token);
 }
-function actionTitle(payload:ActionPayload){return (payload.kind==='gmail-label'?payload.name:payload.kind==='email'?payload.subject:payload.kind==='notion'?payload.text:payload.title).replace(/\s+/g,' ').trim().slice(0,80)||'(untitled)';}
+function actionTitle(payload:ActionPayload){return (payload.kind==='contact'||payload.kind==='gmail-label'?payload.name:payload.kind==='email'?payload.subject:payload.kind==='notion'?payload.text:payload.title).replace(/\s+/g,' ').trim().slice(0,80)||'(untitled)';}
 function privateCallbackUpdate(update:Data){
  const query=update.callback_query;
  if(!query||typeof query.id!=='string'||!Number.isSafeInteger(query.from?.id)||query.from?.is_bot||!Number.isSafeInteger(query.message?.message_id)||!Number.isSafeInteger(query.message?.chat?.id)||query.message?.chat?.type!=='private'||typeof query.data!=='string')return null;
