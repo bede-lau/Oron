@@ -349,3 +349,34 @@ test('a delivered-price watch needs explicit evidence for the delivered amount',
   assert.equal(qualifySearchWatchItem(offer('£74.99 delivered'),query,watchStartedAt,now).eligible,true);
   assert.equal(qualifySearchWatchItem(offer('£74.99 with free delivery'),query,watchStartedAt,now).eligible,true);
 });
+
+test('offers from the same page cannot borrow a different shoe size’s price, stock, or model number', () => {
+  const url = 'https://shop.example/trainers';
+  const query = 'Watch "Nike Air Max 90" UK size 8 under £80 and in stock';
+  const source = research([citation(url,'Nike Air Max 90 offers','Sizes listed separately.')]);
+  const offer = (variant: string, fields: Partial<SearchWatchClaim>) => extractedClaim(url,variant,{variant,variantExcerpt:variant,...fields});
+  const matching = offer('Nike Air Max 90 UK size 8',{priceAmount:null,priceExcerpt:null});
+  const other = offer('Nike Air Max 90 UK size 7',{});
+  const wrongModel = offer('Nike Air Max 900 UK size 8',{});
+  for (const claims of [[matching,other],[other,matching],[wrongModel]]) {
+    const result = buildSearchWatchSnapshot(source,query,claims).items[0];
+    assert.equal(qualifySearchWatchItem(result,query,watchStartedAt,now).eligible,false);
+  }
+  const ready = offer('Nike Air Max 90 UK size 8',{});
+  const soldOut = offer('Nike Air Max 90 UK size 7',{availability:'unavailable',availabilityExcerpt:'out of stock'});
+  for (const claims of [[ready,soldOut],[soldOut,ready]]) {
+    assert.equal(qualifySearchWatchItem(buildSearchWatchSnapshot(source,query,claims).items[0],query,watchStartedAt,now).eligible,true);
+  }
+});
+
+test('two different delivery totals for the same item cannot qualify under either ordering', () => {
+  const url = 'https://shop.example/offer';
+  const query = 'Watch Nike Air Max 90 under £80 delivered';
+  const store = research([citation(url,'Nike Air Max 90','Retailer quotes')]);
+  const prices = ['£74.99 plus £2 standard delivery','£74.99 plus £9 standard delivery'];
+  for (const order of [prices,prices.toReversed()]) {
+    const items = buildSearchWatchSnapshot(store,query,order.map(priceExcerpt=>extractedClaim(url,'Nike Air Max 90',{priceExcerpt}))).items;
+    assert.equal(items.length,1);
+    assert.equal(qualifySearchWatchItem(items[0],query,watchStartedAt,now).eligible,false);
+  }
+});

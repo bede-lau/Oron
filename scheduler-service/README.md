@@ -14,6 +14,16 @@ Optional: `ORON_TICK_INTERVAL_MS` (15 s to 1 h, default 60 s), `ORON_STATE_FILE`
 
 Authentication: each tick carries `x-oron-timestamp`, `x-oron-nonce` and `Authorization: Oron-HMAC <hex sha256(secret, "ts.nonce./api/scheduler/tick")>`. The Site verifies with a constant-time compare, rejects skew over five minutes and replays of a nonce, and claims the tick lock with one conditional write, so concurrent or duplicate ticks run the service once.
 
+### Check-in attribution and rollout
+
+Give each scheduled automation a stable public slug such as `ORON_AUTOMATION_ID=evening-study`. Use a different slug for another automation that shares the credential. Lowercase letters, digits and hyphens are accepted up to 50 characters, beginning with a letter. Railway supplies `RAILWAY_SERVICE_ID`, `RAILWAY_DEPLOYMENT_ID` and `RAILWAY_REPLICA_ID` for the running deployment. The sender includes the configured identifiers it actually has. The owner’s Goals history shows the declaration for that particular check-in. A credential holder can choose its declarations, so independent process attribution requires matching the IDs with Railway’s deployment records. [Railway variables reference](https://docs.railway.com/variables/reference)
+
+With any caller ID present, the sender sets `x-oron-scheduler-caller` to the serialized JSON object and uses `Oron-HMAC-v2`. Its signature covers the exact string `v2.<timestamp>.<nonce>.<path>.<caller JSON>`. The Site requires the metadata and v2 signature together and applies its existing nonce and duplicate tick checks. Ticks without caller fields use the legacy signature. Historical receipts retain the identity information observed at the time.
+
+1. Release the Site receiver first. It accepts both the existing production sender and the new signed declaration. The existing Railway deployment can continue sending its usual legacy ticks throughout this step.
+2. After the receiver upgrade, release the scheduler with `ORON_SCHEDULER_PROTOCOL=auto` (the default) and the desired public automation ID. Railway instance IDs alone produce an instance declaration with the automation unspecified.
+3. If the sender must move first, set `ORON_SCHEDULER_PROTOCOL=legacy` before starting it and leave it there until the new receiver is deployed. Before rolling an upgraded receiver back, first return the sender to `legacy`. An older receiver rejects v2. The sender does not retry the same tick using another signature scheme.
+
 Run: `npm start`. Deploy anywhere Node 20+ runs (one process, no dependencies); a `Dockerfile` is included. The service only calls out to the Site; it exposes no ingress other than the health endpoint.
 
 Rollback: stop the service. The Site behaves exactly as before (no scheduled wakeups).

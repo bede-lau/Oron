@@ -1,5 +1,8 @@
+import {isWordPressFeedId,wordPressHome} from './wordpress-posts';
 import {callInterpretation,InterpretationModelError,TERRA_MODEL_ID} from './interpretation-model';
 import {parsePublicWatchRequest,confirmPublicWatch,type PublicWatchProposal} from './public-watch-store';
+import {filingWatchRequest,readFilings} from './sec-filings';
+import {ecbNewsId,marketLabel,marketLookup,readFxRate} from './ecb-market';
 import {sportsWatchRequest, resolveSportsTeam, isSportsFeedId} from './openliga-watch';
 import {isYouTubeFeedId, youtubeChannelUrl} from './youtube-uploads';
 import {parseSpecialWatchRequest} from './special-watch-requests';
@@ -81,8 +84,8 @@ import {savedSourceCountRequest,savedSourceCountRows} from './saved-source-count
 import {resumeNotionPageQuestion} from './notion-page-reference';
 import type {BookingDraft} from './calendar-booking';
 import {independentPublicSearchCandidate,independentPublicSearchQuery,withoutIanaTimeZones} from './independent-public-search';
-import {createGoal} from './accountability';
-import {commitmentFromTurn} from './commitment-conversation';
+import {chatGoalBinding,createGoal,goalConversationTurn,type ChatGoalBinding} from './accountability';
+import {reviewCommitment,commitmentFromTurn} from './commitment-conversation';
 import {getPendingDecisions,saveCommitment} from './followups';
 import {briefCommitmentItems,briefOverviewRequest} from './brief-overview';
 import {appStoreComparisonLinks,compareAppStorePrices} from './app-store-comparison';
@@ -318,10 +321,32 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(budget){
    return saveDeterministicAnswer({reply:budget.reply,completion:{status:budget.ready?'evidence_ready':'needs_input',checks:[{id:'budget_figures',status:budget.ready?'satisfied':'missing',detail:budget.ready?'Calculated from explicitly provided figures.':'The budget figures need clarification.'}],limitations:[]},details:{privateCalculation:true},reason:'budget_check',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  const commitment=commitmentFromTurn(message,previousAssistant?.commitmentProposal,{timeZone,telegramReady});
+  let commitment=commitmentFromTurn(message,previousAssistant?.commitmentProposal,{timeZone,telegramReady});
   if(commitment){
    let summary:string;
+   let contactGuard:GoogleConnectionGuard|undefined;
    const details:Data={};
+   const activeDraft=commitment.draft;
+   if(activeDraft?.selectedContact){
+    const {verifyChosenContact}=await import('./contact-lookup');
+    contactGuard=await verifyChosenContact(owner,activeDraft.selectedContact);
+   }
+   const pending=activeDraft?.matchingContacts;
+   if(activeDraft && (activeDraft.selectedContact && !contactGuard || pending && (pending.connectionId!==prefs.googleConnectionId || !prefs.googleScopes?.includes('https://www.googleapis.com/auth/contacts.readonly')))){
+    const revised={...activeDraft,person:activeDraft.selectedContact?.typedPerson || activeDraft.person};
+    delete revised.matchingContacts;
+    delete revised.selectedContact;
+    commitment={kind:'reply',draft:revised,summary:'I couldn’t verify that contact. Here’s the draft with the name you typed.\n\n'+reviewCommitment(revised,telegramReady)};
+   }
+   if(commitment.kind==='reply' && commitment.draft?.person && commitment.draft.id!==previousAssistant?.commitmentProposal?.id && prefs.googleScopes?.includes('https://www.googleapis.com/auth/contacts.readonly')){
+    const {lookupContacts}=await import('./contact-lookup');
+    const result=await lookupContacts(owner,{term:commitment.draft.person,includeEmail:false});
+    if(result.matches?.length && result.connectionId){
+     contactGuard=result.guard;
+     commitment.draft.matchingContacts={connectionId:result.connectionId,choices:result.matches};
+     commitment.summary=reviewCommitment(commitment.draft,telegramReady);
+    }
+   }
    if(commitment.kind==='confirm'){
     const saved=await saveCommitment(owner,commitment.draft,conversation.id,options.turn);
     details.commitmentId=saved.id;
@@ -330,7 +355,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     summary=commitment.summary;
     if(commitment.draft)details.commitmentProposal=commitment.draft;
    }
-   return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:commitment.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},details,reason:'commitment_capture',sourceRevisions:[],anchor:false});
+   return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:commitment.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},details,reason:'commitment_capture',guard:contactGuard,sourceRevisions:[],anchor:false});
   }
   const {lifeAdminRequest,requestStatusKind}=await import('./life-admin');
   const adminStatus=requestStatusKind(message);
@@ -354,14 +379,20 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const reply:AssistantReply={summary:'Your '+admin.payload.subject.toLowerCase()+' is ready to edit in Drafts',sections:[{title:'Email draft',items:['To: '+admin.payload.to,'Subject: '+admin.payload.subject,admin.payload.body]}],sources:[{title:'Review email draft',url:runtime().SITE_ORIGIN?new URL(reviewPath,runtime().SITE_ORIGIN).href:reviewPath}],followUp:admin.followUp??null};
    return saveDeterministicAnswer({reply,completion:{status:'needs_input',checks:[],limitations:[]},details:{lifeAdminAction:{kind:admin.kind,id:action.id},commitmentProposal:admin.commitment},actionIds:[action.id],reason:'life_admin_draft',sourceRevisions:[],anchor:false});
   }
+  const goalUpdate=await goalConversationTurn(owner,message,previousAssistant?.goalCheckin,options.turn);
+  if(goalUpdate){
+   return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:goalUpdate.summary,sections:[],sources:[],followUp:null}),completion:{status:'evidence_ready',checks:[],limitations:[]},details:goalUpdate.binding?{goalCheckin:goalUpdate.binding}:{},reason:'goal_conversation_checkin',sourceRevisions:[],anchor:false});
+  }
   const transition=accountabilitySetupFromTurn(message,previousAssistant,{timeZone,telegramReady});
   if(transition){
    let summary=transition.kind==='confirm'?'':transition.summary,setup=transition.draft;
+   let goalCheckin:ChatGoalBinding|undefined;
    if(transition.kind==='confirm'){
     try{
      const goal=await createGoal(owner,accountabilityGoalInput(transition.draft),Date.now(),transition.draft.proposalId,options.turn);
+     goalCheckin=chatGoalBinding(goal,null);
      const scheduleText=goal.schedule.type==='weekly'?`weekly on ${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][goal.schedule.weekday]}`:'daily';
-     summary=`Goal saved and check-in schedule created${telegramReady?' for your paired Telegram chat':'; Telegram delivery is pending setup in Settings'}.\n\nGoal: ${goal.title}\nNext step: ${goal.nextStep}\nTime: ${scheduleText} at ${goal.schedule.time} (${goal.timeZone})\nTone: ${goal.tone}`;
+     summary=`Goal saved and check-in schedule created${telegramReady?' for your paired Telegram chat':'; Telegram delivery is pending setup in Settings'}.\n\nGoal: ${goal.title}\nNext step: ${goal.nextStep}\nTime: ${scheduleText} at ${goal.schedule.time} (${goal.timeZone})\nTone: ${goal.tone}\n\nYou can reply here now. To reopen this goal later, say “Check in on my goal ${goal.title}”.`;
      setup=null;
     }catch(error){
      summary=`I couldn’t save that goal. ${error instanceof Error?error.message:'Please try again.'} Nothing else was changed. Reply “confirm goal” to retry, or “cancel goal” to discard it.`;
@@ -369,6 +400,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    }
    const completion={status:setup?'needs_input':'evidence_ready',checks:[],limitations:[]};
    const details:Data=setup?{accountabilitySetup:setup}:transition.kind==='confirm'?{accountabilityGoalSetup:{proposalId:transition.draft.proposalId,status:'created'}}:{};
+   if(goalCheckin)details.goalCheckin=goalCheckin;
    return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion,details,reason:'accountability_goal_conversation',sourceRevisions:[],anchor:false,conflict:'This conversation changed. Reload it before continuing.'});
   }
  }
@@ -378,13 +410,33 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const comparison=await latency.measure('public_research',()=>compareAppStorePrices(priceLinks));
    return saveDeterministicAnswer({reply:comparison.reply,completion:{status:comparison.status,checks:[{id:'app_store_prices',status:comparison.status==='evidence_ready'?'satisfied':'missing',detail:`Apple returned ${comparison.checked} of ${priceLinks.length} requested UK listings.`}],limitations:comparison.status==='incomplete'?['One or more prices were unavailable.']:[]},details:{appStoreComparison:{checked:comparison.checked,requested:priceLinks.length}},reason:'app_store_price_comparison',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
+  if (/^(?:(?:find|search|book|reserve) (?:a )?(?:sandbox|test) flight|(?:confirm|decline|check) test flight)\b/i.test(message.trim())) {
+   const {flightHoldTurn}=await import('./flight-hold');
+   const reply=await flightHoldTurn(owner,message);
+   if(reply)return saveDeterministicAnswer({reply,completion:{status:reply.summary.startsWith('Duffel confirmed')?'evidence_ready':'needs_input',checks:[],limitations:[]},details:{},reason:'flight_sandbox_hold',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  }
+  if (/^(?:find|check|show) (?:a |the |next )?swiss (?:trains?|rail)\b/i.test(message.trim())) {
+   const {swissRailTurn}=await import('./swiss-rail');
+   const reply=await swissRailTurn(message);
+   if(reply)return saveDeterministicAnswer({reply,completion:{status:reply.sections.length?'evidence_ready':'needs_input',checks:[],limitations:[]},details:{},reason:'swiss_rail_timetable',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  }
   if (/^(?:please )?(?:book|reserve|schedule) (?:a |an )?(?:test |sandbox )?appointment\b/i.test(message.trim())) {
    const {appointmentTurn}=await import('./appointment-sandbox');
    const reply=await appointmentTurn(owner,message);
    if (reply) return saveDeterministicAnswer({reply,completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'appointment_review',sourceRevisions:[],anchor:false});
   }
+  const retailPrior=priorTurns.at(-1);
+  const retailPending=retailPrior?.role==='assistant' && typeof (retailPrior as Data).retailVariantPending==='string' ? String((retailPrior as Data).retailVariantPending) : undefined;
+  const retail=await (await import('./retail-variants')).retailVariants(message,retailPending,fetch,Date.now(),async()=>{const {reserveMonitorRead}=await import('./monitor-limits');return reserveMonitorRead('publisher',Date.now(),owner);});
+  if(retail) return saveDeterministicAnswer({reply:retail.reply,completion:{status:retail.status,checks:[{id:'exact_retail_variant',status:retail.status==='evidence_ready'?'satisfied':'missing',detail:retail.reply.summary}],limitations:retail.status==='incomplete'?[retail.reply.summary]:[]},details:retail.pending?{retailVariantPending:retail.pending}:{},reason:'retail_variant_lookup',sourceRevisions:[],anchor:false,preserveSectionText:true});
   const transportPrior=priorTurns.at(-1);
   const transportContext=transportPrior?.role==='assistant' ? (transportPrior as Data).ukTravelShopping : undefined;
+  const {contactLookupRequest,lookupContacts}=await import('./contact-lookup');
+  const contactRequest=contactLookupRequest(message);
+  if(contactRequest){
+   const found=await lookupContacts(owner,contactRequest);
+   return saveDeterministicAnswer({reply:found.reply,completion:{status:found.status,checks:found.guard?[{id:'google_contacts_read',status:'satisfied',detail:'Google Contacts returned the matches.'}]:[],limitations:[]},details:{},reason:'google_contact_lookup',guard:found.guard,sourceRevisions:[],anchor:false,preserveSectionText:true});
+  }
   const {ukTravelShopping}=await import('./uk-travel-shopping');
   const transportRead=await ukTravelShopping(message,transportContext?.expiresAt>Date.now()?transportContext.pending:undefined);
   if(transportRead){
@@ -405,6 +457,34 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const completion={status:'evidence_ready' as const,checks:[],limitations:[]};
    return await saveDeterministicAnswer({reply,completion,details:{...(proposal?{watchProposal:proposal}:{}),...(awaitingUrl?{watchAwaitingUrl:{request:message}}:{})},reason:'public_watch_setup',sourceRevisions:[],anchor:false});
   };
+  const newsQuery=message.trim().match(/^(?:show(?: me)?|check|get|what(?:'s| is)) (?:the )?(?:latest |recent )?((?:ECB|European Central Bank) (?:market |press )?(?:news|releases)|(?:Apple|Microsoft|AAPL|MSFT) (?:SEC |company )?filings)[?.!]?$/i)?.[1];
+  if(newsQuery) {
+   const id=filingWatchRequest(newsQuery)||ecbNewsId;
+   const {reserveMonitorRead}=await import('./monitor-limits');
+   try {
+    if(!await reserveMonitorRead('publisher',Date.now(),owner))throw new Error('The market source is busy. Please retry shortly.');
+    const snapshot=id===ecbNewsId?await (await import('./publisher-feed')).readPublisherFeed(id):await readFilings(id,runtime().SEC_CONTACT_EMAIL);
+    const recent=snapshot.items.filter(item=>item.publishedAt && Date.parse(item.publishedAt)<=snapshot.checkedAt).sort((a,b)=>String(b.publishedAt).localeCompare(String(a.publishedAt))).slice(0,5);
+    const summary=recent.length?'Latest entries from '+snapshot.feedTitle+', checked '+new Date(snapshot.checkedAt).toISOString().slice(0,10)+'.':'The source returned no dated entries.';
+    return await saveDeterministicAnswer({reply:{summary,sections:recent.length?[{title:'Published',items:recent.map(item=>item.publishedAt?.slice(0,10)+' · '+item.title.trim())}]:[],sources:recent.map(item=>({title:item.title.trim(),url:item.url})),followUp:null},completion:{status:recent.length?'evidence_ready':'partial',checks:[{id:'market_publications',status:recent.length?'satisfied':'missing',detail:snapshot.coverage}],limitations:[]},details:{},reason:'market_publications',sourceRevisions:[],anchor:false});
+   }catch(error){
+    const detail=error instanceof Error?error.message:'The requested publication feed is unavailable.';
+    return await saveDeterministicAnswer({reply:{summary:detail,sections:[],sources:[],followUp:null},completion:{status:'partial',checks:[{id:'market_publications',status:'missing',detail}],limitations:[detail]},details:{},reason:'market_publications',sourceRevisions:[],anchor:false});
+   }
+  }
+  const currency=marketLookup(message);
+  if(currency) {
+   const {reserveMonitorRead}=await import('./monitor-limits');
+   try{
+    if(!await reserveMonitorRead('publisher',Date.now(),owner))throw new Error('The source is busy. Please retry shortly.');
+    const rate=await readFxRate(currency);
+    const reply={summary:'EUR/'+currency+' was '+rate.value+' '+currency+' per euro on '+rate.asOf+'. '+rate.state,sections:[{title:'Source and timing',items:['European Central Bank daily reference rate. Market and transaction prices can differ.']}],sources:[{title:'ECB '+currency+' per euro reference rate',url:rate.source}],followUp:null};
+    return await saveDeterministicAnswer({reply,completion:{status:rate.stale?'partial':'evidence_ready',checks:[{id:'ecb_observation',status:rate.stale?'missing':'satisfied',detail:rate.state}],limitations:rate.stale?[rate.state]:[]},details:{},reason:'ecb_reference_rate',sourceRevisions:[],anchor:false});
+   }catch(error){
+    const detail=error instanceof Error?error.message:'The ECB reference series could not be checked.';
+    return await saveDeterministicAnswer({reply:{summary:detail,sections:[],sources:[],followUp:null},completion:{status:'partial',checks:[{id:'ecb_observation',status:'missing',detail}],limitations:[detail]},details:{},reason:'ecb_reference_rate',sourceRevisions:[],anchor:false});
+   }
+  }
   const lastWatchTurn=priorTurns.at(-1);
   const lastWatchProposal=lastWatchTurn?.role==='assistant'?(lastWatchTurn as Data).watchProposal as PublicWatchProposal|undefined:undefined;
   if(/^(?:please\s+)?confirm watch[.!]?$/i.test(message.trim())||(lastWatchProposal&&/^(?:yes|yes please|confirm)[.!]?$/i.test(message.trim()))){
@@ -416,7 +496,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     const detail=error instanceof Error?error.message:'The public page could not be checked.';
     return await saveWatchReply({summary:`I could not verify that watch was saved: ${detail}`,sections:[],sources:[],followUp:proposal.expiresAt>Date.now()?'Reply “confirm watch” to retry, or check your watch list.':'Please request the watch again.'},proposal.expiresAt>Date.now()?proposal:undefined);
    }
-   const summary=proposal.condition==='apple_price'?`App price watch saved. The current GB listing price is £${(watch.lastPricePence/100).toFixed(2)}. I will alert when it falls below £${(proposal.thresholdPence/100).toFixed(2)}. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='gov_news'?`GOV.UK news watch saved for “${proposal.topic}”. I will check the latest 20 feed entries every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='topic_watch'?`Public search watch saved for “${proposal.query}”. I will check every ${watch.intervalMinutes} minutes and send new or changed citation-linked matches. Prices and availability are search-summary claims, not direct page verification; social coverage includes publicly indexed results only. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='publisher_feed'&&isSportsFeedId(proposal.feedId)?`Sports watch saved for ${watch.title}. I’ll check OpenLigaDB every ${watch.intervalMinutes} minutes.`:proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId)?`YouTube upload watch saved for ${youtubeChannelUrl(proposal.feedId)}. I’ll check every ${watch.intervalMinutes} minutes for new public uploads.`:proposal.condition==='publisher_feed'?`TechCrunch feed watch saved${proposal.query?` for “${proposal.query}”`:''}. New feed items will be sent with their original titles, article links and TechCrunch attribution every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='mastodon_account'?`Mastodon watch saved for @${proposal.username}@mastodon.social. I will check up to 12 recent public statuses every ${watch.intervalMinutes} minutes; older or deleted statuses may be missed. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='bluesky_account'?`Bluesky watch saved for @${proposal.username}. I will check up to 20 recent public posts every ${watch.intervalMinutes} minutes, excluding replies and reposts. Older or deleted posts may be missed. Scheduled checks and Telegram delivery must be configured.`:`Watch saved for ${watch.sourceUrl}. I will check for page changes every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`;
+   const summary=proposal.condition==='apple_price'?`App price watch saved. The current GB listing price is £${(watch.lastPricePence/100).toFixed(2)}. I will alert when it falls below £${(proposal.thresholdPence/100).toFixed(2)}. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='gov_news'?`GOV.UK news watch saved for “${proposal.topic}”. I will check the latest 20 feed entries every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='topic_watch'?`Public search watch saved for “${proposal.query}”. I will check every ${watch.intervalMinutes} minutes and send new or changed citation-linked matches. Prices and availability are search-summary claims, not direct page verification; social coverage includes publicly indexed results only. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='publisher_feed'&&isWordPressFeedId(proposal.feedId)?`WordPress.com watch saved for ${wordPressHome(proposal.feedId)}${proposal.query?` with topic “${proposal.query}”`:''}. I’ll check every ${watch.intervalMinutes} minutes for newly published posts. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='publisher_feed'&&marketLabel(proposal.feedId)?`Market watch saved for ${marketLabel(proposal.feedId)}. I will check every ${watch.intervalMinutes} minutes.`:proposal.condition==='publisher_feed'&&isSportsFeedId(proposal.feedId)?`Sports watch saved for ${watch.title}. I’ll check OpenLigaDB every ${watch.intervalMinutes} minutes.`:proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId)?`YouTube upload watch saved for ${youtubeChannelUrl(proposal.feedId)}. I’ll check every ${watch.intervalMinutes} minutes for new public uploads.`:proposal.condition==='publisher_feed'?`TechCrunch feed watch saved${proposal.query?` for “${proposal.query}”`:''}. New feed items will be sent with their original titles, article links and TechCrunch attribution every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='mastodon_account'?`Mastodon watch saved for @${proposal.username}@mastodon.social. I will check up to 12 recent public statuses every ${watch.intervalMinutes} minutes; older or deleted statuses may be missed. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='bluesky_account'?`Bluesky watch saved for @${proposal.username}. I will check up to 20 recent public posts every ${watch.intervalMinutes} minutes, excluding replies and reposts. Older or deleted posts may be missed. Scheduled checks and Telegram delivery must be configured.`:`Watch saved for ${watch.sourceUrl}. I will check for page changes every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`;
    return await saveWatchReply({summary,sections:[],sources:[],followUp:null});
   }
   let special:ReturnType<typeof parseSpecialWatchRequest>=null;
@@ -434,7 +514,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   }catch(error){return await saveWatchReply({summary:error instanceof Error?error.message:'I could not prepare that watch.',sections:[],sources:[],followUp:null});}
   if(special){
    const proposal:PublicWatchProposal={...special,id:crypto.randomUUID(),expiresAt:Date.now()+30*60_000};
-   const summary=proposal.condition==='apple_price'?`I can monitor this GB App Store app and alert when its listing price is below £${(proposal.thresholdPence/100).toFixed(2)}, checking every ${proposal.intervalMinutes} minutes. Subscriptions and in-app purchases are excluded. ${proposal.url}`:proposal.condition==='gov_news'?`I can monitor GOV.UK news for the exact phrase “${proposal.topic}” within the latest 20 feed entries, checking every ${proposal.intervalMinutes} minutes. New matches will be sent to Telegram.`:proposal.condition==='publisher_feed'&&isSportsFeedId(proposal.feedId)?`I can check ${proposal.sportsTeam} for ${proposal.feedId.endsWith(':both')?'fixture changes and final scores':proposal.feedId.endsWith(':scores')?'final scores':'fixture changes'} every ${proposal.intervalMinutes} minutes using OpenLigaDB. Confirm to start this watch.`:proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId)?`I can check the latest 50 public uploads from ${youtubeChannelUrl(proposal.feedId)} every ${proposal.intervalMinutes} minutes. Confirm to start this watch.`:proposal.condition==='publisher_feed'?`I can monitor the fixed TechCrunch RSS feed${proposal.query?` for stories about “${proposal.query}”`:''} every ${proposal.intervalMinutes} minutes. Alerts will preserve publisher-provided titles and link to TechCrunch articles. Confirming starts the watch.`:proposal.condition==='mastodon_account'?`I can monitor the exact local Mastodon account @${proposal.username}@mastodon.social for public statuses only, checking every ${proposal.intervalMinutes} minutes. I’ll show up to 12 recent statuses; replies and boosts are excluded, and older or deleted statuses may be missed. Confirming starts the watch.`:proposal.condition==='bluesky_account'?`I can monitor the exact Bluesky account @${proposal.username} for public posts, checking every ${proposal.intervalMinutes} minutes. Replies and reposts are excluded; older or deleted posts may be missed. Confirming starts the watch.`:`I can search public web sources for “${proposal.query}” every ${proposal.intervalMinutes} minutes and send new or changed citation-linked results. Exact prices, availability and dates will be included only when a search-cited claim supports them; social search covers public indexed results only, not all posts. Confirming starts the watch.`;
+   const summary=proposal.condition==='apple_price'?`I can monitor this GB App Store app and alert when its listing price is below £${(proposal.thresholdPence/100).toFixed(2)}, checking every ${proposal.intervalMinutes} minutes. Subscriptions and in-app purchases are excluded. ${proposal.url}`:proposal.condition==='gov_news'?`I can monitor GOV.UK news for the exact phrase “${proposal.topic}” within the latest 20 feed entries, checking every ${proposal.intervalMinutes} minutes. New matches will be sent to Telegram.`:proposal.condition==='publisher_feed'&&isWordPressFeedId(proposal.feedId)?`I can check the latest 20 public posts at ${wordPressHome(proposal.feedId)} every ${proposal.intervalMinutes} minutes${proposal.query?`, matching “${proposal.query}” in the publisher’s title or excerpt`:''}. Confirm to record the current posts and receive new matches with their original links.`:proposal.condition==='publisher_feed'&&marketLabel(proposal.feedId)?`I can watch ${marketLabel(proposal.feedId)} every ${proposal.intervalMinutes} minutes. Confirm to record the starting point and receive later changes.`:proposal.condition==='publisher_feed'&&isSportsFeedId(proposal.feedId)?`I can check ${proposal.sportsTeam} for ${proposal.feedId.endsWith(':both')?'fixture changes and final scores':proposal.feedId.endsWith(':scores')?'final scores':'fixture changes'} every ${proposal.intervalMinutes} minutes using OpenLigaDB. Confirm to start this watch.`:proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId)?`I can check the latest 50 public uploads from ${youtubeChannelUrl(proposal.feedId)} every ${proposal.intervalMinutes} minutes. Confirm to start this watch.`:proposal.condition==='publisher_feed'?`I can monitor the fixed TechCrunch RSS feed${proposal.query?` for stories about “${proposal.query}”`:''} every ${proposal.intervalMinutes} minutes. Alerts will preserve publisher-provided titles and link to TechCrunch articles. Confirming starts the watch.`:proposal.condition==='mastodon_account'?`I can monitor the exact local Mastodon account @${proposal.username}@mastodon.social for public statuses only, checking every ${proposal.intervalMinutes} minutes. I’ll show up to 12 recent statuses; replies and boosts are excluded, and older or deleted statuses may be missed. Confirming starts the watch.`:proposal.condition==='bluesky_account'?`I can monitor the exact Bluesky account @${proposal.username} for public posts, checking every ${proposal.intervalMinutes} minutes. Replies and reposts are excluded; older or deleted posts may be missed. Confirming starts the watch.`:`I can search public web sources for “${proposal.query}” every ${proposal.intervalMinutes} minutes and send new or changed citation-linked results. Exact prices, availability and dates will be included only when a search-cited claim supports them; social search covers public indexed results only, not all posts. Confirming starts the watch.`;
    return await saveWatchReply({summary,sections:[],sources:[],followUp:'Reply “confirm watch” to start.'},proposal);
   }
   let watchRequest:ReturnType<typeof parsePublicWatchRequest>=null;

@@ -32,7 +32,7 @@ function tickErrorReceipt(segment:string,error:unknown,at:number){
 export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL_RUN_SOURCE_PATHS.internalServiceTick,verifiedSchedulerRequest?:VerifiedSchedulerRequest){
  const result:Record<string,unknown>={};
  const schedulerCredential=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress&&verifiedSchedulerRequest?.credentialLabel===SCHEDULER_CREDENTIAL_LABEL
-  ?{credentialLabel:SCHEDULER_CREDENTIAL_LABEL,requestNonce:verifiedSchedulerRequest.nonce,signedTimestamp:verifiedSchedulerRequest.timestamp}:undefined;
+  ?{credentialLabel:SCHEDULER_CREDENTIAL_LABEL,requestNonce:verifiedSchedulerRequest.nonce,signedTimestamp:verifiedSchedulerRequest.timestamp,...(verifiedSchedulerRequest.caller?{caller:verifiedSchedulerRequest.caller}:{})}:undefined;
  const startedAt=Date.now();const failure:{first:ReturnType<typeof tickErrorReceipt>|null}={first:null};
  // Every segment is fenced so one unreadable row or provider fault degrades its own receipt instead of failing the
  // whole tick with a 500, which would make the scheduler service back off and delay unrelated due work.

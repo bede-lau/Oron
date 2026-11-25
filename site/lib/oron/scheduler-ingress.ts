@@ -10,7 +10,15 @@ import {HttpError} from './auth';
 export const SCHEDULER_PATH='/api/scheduler/tick';
 /** Friendly identity for the credential holder; this is not proof of a process or task name. */
 export const SCHEDULER_CREDENTIAL_LABEL='Oron wake-up scheduler credential' as const;
-export type VerifiedSchedulerRequest={credentialLabel:typeof SCHEDULER_CREDENTIAL_LABEL;timestamp:number;nonce:string};
+export type SchedulerCaller={automationId?:string;serviceId?:string;deploymentId?:string;replicaId?:string};
+const railwayId=/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export function schedulerCaller(value:unknown):SchedulerCaller|undefined{
+ if(!value||typeof value!=='object'||Array.isArray(value))return undefined;
+ const fields=Object.entries(value);
+ if(!fields.length||fields.some(([key,entry])=>typeof entry!=='string'||(key==='automationId'?!/^[a-z][a-z0-9-]{0,49}$/.test(entry):!['serviceId','deploymentId','replicaId'].includes(key)||!railwayId.test(entry))))return undefined;
+ return Object.fromEntries(fields) as SchedulerCaller;
+}
+export type VerifiedSchedulerRequest={credentialLabel:typeof SCHEDULER_CREDENTIAL_LABEL;timestamp:number;nonce:string;caller?:SchedulerCaller};
 export const SCHEDULER_LIMITS={skewSeconds:300,nonceTtlSeconds:900,lockMs:90_000,minSecretChars:32} as const;
 const NONCE_PREFIX='scheduler:nonce:';
 const LOCK_KEY='scheduler:lock';
@@ -28,7 +36,10 @@ function constantTimeEqual(a:string,b:string){
 
 export function schedulerEnabled(){const secret=runtime().SCHEDULER_SECRET||'';return secret.length>=SCHEDULER_LIMITS.minSecretChars;}
 
-export async function signSchedulerRequest(secret:string,timestamp:string,nonce:string,path=SCHEDULER_PATH){return await hmacHex(secret,`${timestamp}.${nonce}.${path}`);}
+export async function signSchedulerRequest(secret:string,timestamp:string,nonce:string,path=SCHEDULER_PATH,caller?:string){
+ const prefix=timestamp+'.'+nonce+'.'+path;
+ return hmacHex(secret,caller?'v2.'+prefix+'.'+caller:prefix);
+}
 
 /** Throws 401/403 unless the request is a fresh, correctly signed scheduler tick. Records the nonce so a replay is refused. */
 export async function verifySchedulerRequest(headers:Headers,path=SCHEDULER_PATH,now=Date.now()){
@@ -36,9 +47,17 @@ export async function verifySchedulerRequest(headers:Headers,path=SCHEDULER_PATH
  if(secret.length<SCHEDULER_LIMITS.minSecretChars)throw new HttpError(403,'Scheduler ingress is not enabled on this Site.');
  const timestamp=headers.get('x-oron-timestamp')||'';const nonce=headers.get('x-oron-nonce')||'';
  const auth=headers.get('authorization')||'';
- const presented=auth.startsWith('Oron-HMAC ')?auth.slice('Oron-HMAC '.length).trim():'';
+ const rawCaller=headers.get('x-oron-scheduler-caller');
+ const scheme=rawCaller!==null?'Oron-HMAC-v2 ':'Oron-HMAC ';
+ const presented=auth.startsWith(scheme)?auth.slice(scheme.length).trim():'';
+ let caller:SchedulerCaller|undefined;
+ if(rawCaller!==null){
+  if(rawCaller.length>320)throw new HttpError(401,'Unauthorized');
+  try{caller=schedulerCaller(JSON.parse(rawCaller));}catch{/* invalid caller metadata */}
+  if(!caller||JSON.stringify(caller)!==rawCaller)throw new HttpError(401,'Unauthorized');
+ }
  if(!/^\d{9,11}$/.test(timestamp)||!/^[a-f0-9]{16,64}$/.test(nonce)||!/^[a-f0-9]{64}$/.test(presented))throw new HttpError(401,'Unauthorized');
- const expected=await signSchedulerRequest(secret,timestamp,nonce,path);
+ const expected=await signSchedulerRequest(secret,timestamp,nonce,path,rawCaller??undefined);
  if(!constantTimeEqual(expected,presented))throw new HttpError(401,'Unauthorized');
  const skew=Math.abs(Math.floor(now/1000)-Number(timestamp));
  if(skew>SCHEDULER_LIMITS.skewSeconds)throw new HttpError(401,'Unauthorized');
@@ -46,7 +65,7 @@ export async function verifySchedulerRequest(headers:Headers,path=SCHEDULER_PATH
  const claimed=await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(NONCE_PREFIX+nonce,String(now),now).run();
  if(!claimed.meta.changes)throw new HttpError(401,'Unauthorized');
  await pruneNonces(now);
- return {credentialLabel:SCHEDULER_CREDENTIAL_LABEL,timestamp:Number(timestamp),nonce};
+ return {credentialLabel:SCHEDULER_CREDENTIAL_LABEL,timestamp:Number(timestamp),nonce,...(caller?{caller}:{})};
 }
 
 const PRUNE_EVERY_MS=15*60_000,PRUNE_LEASE_MS=60_000;

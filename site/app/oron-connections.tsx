@@ -110,10 +110,10 @@ export function GoogleConnection({
     }
   }
 
-  async function connect() {
+  async function connect(purpose?: "contacts-read") {
     setConnecting(true);
     try {
-      const { url } = await postJson<{ url: string }>("/api/google/start", {});
+      const { url } = await postJson<{ url: string }>("/api/google/start", purpose ? {purpose} : {});
       window.location.assign(url);
     } catch (error) {
       setConnecting(false);
@@ -154,7 +154,7 @@ export function GoogleConnection({
             <Button variant="default" size="default"
               type="button"
               className={`google-connect-button${connecting ? " is-busy" : ""}`}
-              onClick={connect}
+              onClick={()=>void connect()}
               disabled={connecting}
             >
               {connecting ? <Spinner /> : <GoogleMark />}
@@ -164,6 +164,7 @@ export function GoogleConnection({
                   ? "Reconnect Google"
                   : "Connect Google"}
             </Button>
+            {settings.googleConnected && <Button type="button" variant="outline" disabled={connecting} onClick={()=>void connect("contacts-read")}>Authorize read-only contact search</Button>}
           </div>
           <Collapsible className="disclosure google-credential-disclosure">
             <CollapsibleTrigger render={<Button variant="ghost" />}>

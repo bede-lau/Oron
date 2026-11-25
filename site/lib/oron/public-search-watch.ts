@@ -135,7 +135,10 @@ function itemFromCitation(citation: WebCitation, query: string, retrievedAt: str
   const requestedFacets = requestedVariantFacets(query);
   const variantMatched = !!claim?.variant && requestedFacets.length > 0 && requestedFacets.every(facet => {
     const size = /^(?:(UK|US|EU) )?size (\d+(?:\.5)?)$/iu.exec(facet);
-    if (!size) return claim.variant!.toLowerCase().includes(facet.toLowerCase());
+    if (!size) {
+      const escaped = facet.replace(/[.*+?^$\x7b\x7d()|[\]\\]/gu, '\\$&');
+      return new RegExp('(?:^|[^\\p{L}\\p{N}])' + escaped + '(?=$|[^\\p{L}\\p{N}])','iu').test(claim.variant!);
+    }
     const count = size[2].replace('.', '\\.');
     const system = size[1];
     const pattern = system ? '\\b(?:' + system + '\\s+(?:size\\s*)?' + count + '(?![.\\d])|size\\s*' + count + '\\s+' + system + '\\b)'
@@ -198,6 +201,8 @@ export function buildSearchWatchSnapshot(research: WebResearch, query: string, e
   const claims=new Map<string,SearchWatchClaim[]>();
   for(const claim of extractedClaims){try{const url=canonicalPublicSearchUrl(claim.sourceUrl);const list=claims.get(url)||[];list.push(claim);claims.set(url,list);}catch{}}
   const itemsById = new Map<string, SearchWatchItem>();
+  const matchVariant = requestedVariantFacets(query).length > 0;
+  const compareDelivery = needsDeliveredPrice(query);
   for (const citation of research.citations) {
     let sourceUrl:string;try{sourceUrl=canonicalPublicSearchUrl(citation.url);}catch{continue;}
     const sourceClaims=claims.get(sourceUrl)||[];
@@ -206,12 +211,20 @@ export function buildSearchWatchSnapshot(research: WebResearch, query: string, e
       if(!item)continue;
       const prior=itemsById.get(item.id);
       if(!prior){itemsById.set(item.id,item);continue;}
+      // One retailer URL can list multiple sizes. Only join facts for the requested variant.
+      if (matchVariant && Boolean(prior.variant) !== Boolean(item.variant)) {
+        if (item.variant) itemsById.set(item.id,item);
+        continue;
+      }
+      const priorDelivery = compareDelivery && prior.price ? deliveredAmount(prior.price) : null;
+      const nextDelivery = compareDelivery && item.price ? deliveredAmount(item.price) : null;
+      const deliveryConflict = priorDelivery !== null && nextDelivery !== null && priorDelivery !== nextDelivery;
       const mergeFact=<T,>(left:SearchWatchFact<T>|null,right:SearchWatchFact<T>|null):SearchWatchFact<T>|null=>{
         if(!left)return right;if(!right)return left;
         return JSON.stringify(left.value)===JSON.stringify(right.value)?left:null;
       };
-      const conflict=prior.conflictingFacts||item.conflictingFacts||Boolean(prior.eventDate&&item.eventDate&&JSON.stringify(prior.eventDate.value)!==JSON.stringify(item.eventDate.value))||Boolean(prior.location&&item.location&&JSON.stringify(prior.location.value)!==JSON.stringify(item.location.value))||Boolean(prior.price&&item.price&&JSON.stringify(prior.price.value)!==JSON.stringify(item.price.value))||Boolean(prior.availability&&item.availability&&JSON.stringify(prior.availability.value)!==JSON.stringify(item.availability.value))||Boolean(prior.variant&&item.variant&&JSON.stringify(prior.variant.value)!==JSON.stringify(item.variant.value));
-      const mergedBase={...prior,summary:prior.summary||item.summary,eventDate:mergeFact(prior.eventDate,item.eventDate),location:mergeFact(prior.location,item.location),price:mergeFact(prior.price,item.price),availability:mergeFact(prior.availability,item.availability),variant:mergeFact(prior.variant,item.variant),conflictingFacts:conflict};
+      const conflict=deliveryConflict||prior.conflictingFacts||item.conflictingFacts||Boolean(prior.eventDate&&item.eventDate&&JSON.stringify(prior.eventDate.value)!==JSON.stringify(item.eventDate.value))||Boolean(prior.location&&item.location&&JSON.stringify(prior.location.value)!==JSON.stringify(item.location.value))||Boolean(prior.price&&item.price&&JSON.stringify(prior.price.value)!==JSON.stringify(item.price.value))||Boolean(prior.availability&&item.availability&&JSON.stringify(prior.availability.value)!==JSON.stringify(item.availability.value))||Boolean(prior.variant&&item.variant&&JSON.stringify(prior.variant.value)!==JSON.stringify(item.variant.value));
+      const mergedBase={...prior,summary:prior.summary||item.summary,eventDate:mergeFact(prior.eventDate,item.eventDate),location:mergeFact(prior.location,item.location),price:deliveryConflict ? null : priorDelivery === null && nextDelivery !== null ? item.price : mergeFact(prior.price,item.price),availability:mergeFact(prior.availability,item.availability),variant:mergeFact(prior.variant,item.variant),conflictingFacts:conflict};
       itemsById.set(item.id,{...mergedBase,contentHash:contentHash(mergedBase,query)});
     }
   }

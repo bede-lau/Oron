@@ -11,12 +11,30 @@ import {dirname} from 'node:path';
 export const TICK_PATH='/api/scheduler/tick';
 export const LIMITS={minIntervalMs:15_000,maxIntervalMs:3_600_000,requestTimeoutMs:120_000,maxBodyChars:4_000,backoffMaxMs:600_000};
 
-export function signTick(secret,{timestamp,nonce,path=TICK_PATH}){
- return createHmac('sha256',secret).update(`${timestamp}.${nonce}.${path}`).digest('hex');
+export function signTick(secret,{timestamp,nonce,path=TICK_PATH,caller}){
+ const prefix=timestamp+'.'+nonce+'.'+path;
+ return createHmac('sha256',secret).update(caller?'v2.'+prefix+'.'+caller:prefix).digest('hex');
 }
-export function tickHeaders(secret,now=Date.now()){
- const timestamp=String(Math.floor(now/1000));const nonce=randomBytes(16).toString('hex');
- return {'content-type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,authorization:`Oron-HMAC ${signTick(secret,{timestamp,nonce})}`};
+export function tickHeaders(secret,now=Date.now(),identity){
+ const timestamp=String(Math.floor(now/1000)),nonce=randomBytes(16).toString('hex');
+ const caller=identity?JSON.stringify(identity):undefined;
+ return {'content-type':'application/json','x-oron-timestamp':timestamp,'x-oron-nonce':nonce,
+  ...(caller?{'x-oron-scheduler-caller':caller}:{}),
+  authorization:(caller?'Oron-HMAC-v2 ':'Oron-HMAC ')+signTick(secret,{timestamp,nonce,caller})};
+}
+function configuredCaller(env,problems){
+ if(env.ORON_SCHEDULER_PROTOCOL==='legacy')return undefined;
+ if(env.ORON_SCHEDULER_PROTOCOL && env.ORON_SCHEDULER_PROTOCOL!=='auto'){problems.push('ORON_SCHEDULER_PROTOCOL must be auto or legacy');return undefined;}
+ const caller={};
+ const fields=[['automationId','ORON_AUTOMATION_ID',/^[a-z][a-z0-9-]{0,49}$/],
+  ...[['serviceId','RAILWAY_SERVICE_ID'],['deploymentId','RAILWAY_DEPLOYMENT_ID'],['replicaId','RAILWAY_REPLICA_ID']].map(([field,name])=>[field,name,/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i])];
+ for(const [field,name,pattern] of fields){
+  const value=env[name];
+  if(!value)continue;
+  if(typeof value!=='string'||!pattern.test(value)||value===env.ORON_SCHEDULER_SECRET||value===env.ORON_SITE_ACCESS_TOKEN){problems.push(name+' has an invalid identifier format');continue;}
+  caller[field]=value;
+ }
+ return Object.keys(caller).length?caller:undefined;
 }
 export function safeEqual(a,b){const x=Buffer.from(String(a));const y=Buffer.from(String(b));return x.length===y.length&&timingSafeEqual(x,y);}
 
@@ -31,7 +49,7 @@ export function readConfig(env=process.env){
  if(!/^https:\/\//.test(siteUrl)&&!(env.ORON_ALLOW_HTTP_FIXTURE==='true'&&/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(siteUrl)))problems.push('ORON_SITE_URL must be https (loopback http only with ORON_ALLOW_HTTP_FIXTURE=true for owned fixtures)');
  try{const target=new URL(siteUrl);if(target.username||target.password||target.search||target.hash||target.pathname!=='/')problems.push('ORON_SITE_URL must be an origin without credentials, path, query or fragment');}catch{problems.push('ORON_SITE_URL is invalid');}
  if(secret.length<32)problems.push('ORON_SCHEDULER_SECRET must be at least 32 characters');
- return {enabled,siteUrl,secret,siteAccessToken,interval,stateFile:String(env.ORON_STATE_FILE||'./state/scheduler-state.json'),port:Number(env.PORT)||8787,problems};
+ return {enabled,siteUrl,secret,siteAccessToken,caller:configuredCaller(env,problems),interval,stateFile:String(env.ORON_STATE_FILE||'./state/scheduler-state.json'),port:Number(env.PORT)||8787,problems};
 }
 
 export async function loadState(file){try{const parsed=JSON.parse(await readFile(file,'utf8'));return {ticks:Number(parsed.ticks)||0,lastTickAt:Number(parsed.lastTickAt)||null,lastStatus:String(parsed.lastStatus||'never'),failures:Number(parsed.failures)||0,startedRuns:Number(parsed.startedRuns)||0};}catch{return {ticks:0,lastTickAt:null,lastStatus:'never',failures:0,startedRuns:0};}}
@@ -46,7 +64,7 @@ export async function saveState(file,state){
 export async function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now()){
  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),LIMITS.requestTimeoutMs);
  try{
-  const response=await fetchImpl(config.siteUrl+TICK_PATH,{method:'POST',headers:{...tickHeaders(config.secret,now),...(config.siteAccessToken?{'OAI-Sites-Authorization':`Bearer ${config.siteAccessToken}`}:{})},body:'{}',redirect:'error',signal:controller.signal});
+  const response=await fetchImpl(config.siteUrl+TICK_PATH,{method:'POST',headers:{...tickHeaders(config.secret,now,config.caller),...(config.siteAccessToken?{'OAI-Sites-Authorization':`Bearer ${config.siteAccessToken}`}:{})},body:'{}',redirect:'error',signal:controller.signal});
   const reader=response.body?.getReader();let text='';let size=0;const decoder=new TextDecoder();
   try{while(reader){const part=await reader.read();if(part.done){text+=decoder.decode();break;}size+=part.value.byteLength;if(size>LIMITS.maxBodyChars)throw new Error('oversized');text+=decoder.decode(part.value,{stream:true});}}finally{await reader?.cancel().catch(()=>{});}
   let body=null;try{body=JSON.parse(text);}catch{body=null;}
