@@ -990,6 +990,29 @@ test('contact creation requires its own scope, reviewed destination and revision
  assert.equal((await actions.execute('owner',two.id,two.revision)).status,'succeeded');assert.equal(creates,3);
 });
 
+test('a valid empty PNG with no supporting evidence offers recovery and cannot become a Calendar draft',async t=>{
+ const {readFile}=await import('node:fs/promises');
+ const f=fixture(t);await f.connect();
+ const bytes=await readFile(new URL('./fixtures/student-capture/empty.png',import.meta.url));
+ const file={id:'empty-synthetic',name:'Graduation-2030-07-20.png',mimeType:'image/png',size:bytes.length,bytes,url:'/api/attachments/empty-synthetic'};
+ const localFetch=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  if(String(input)!=='https://api.openai.com/v1/responses')return localFetch(input,init);
+  const body=JSON.parse(String(init?.body));
+  assert.match(body.instructions,/never infer event details from a filename/i);
+  const guess={title:'Graduation',start:'2030-07-20',end:'2030-07-21',timeZone:'UTC',allDay:true,location:null,sourceIndexes:[],clarification:null};
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(guess)}]}]});
+ };
+ const reply=await ask('owner','Add this event to my calendar',false,undefined,undefined,{},[file]);
+ assert.deepEqual(reply.reply.sources,[]);
+ assert.match(reply.reply.followUp??'',/white (page|background)/i);
+ assert.doesNotMatch(reply.reply.followUp??'',/graduation|2030/);
+ const pending=await ask('owner','Prepare calendar draft',false,undefined,reply.conversation.id);
+ assert.deepEqual(pending.actionIds,[]);
+ assert.equal(f.actionCount(),0);
+ assert.equal(f.inserted.length,0);
+});
+
 for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']]){
  test('real synthetic '+extension+' upload is read, corrected, drafted and revoked before Calendar approval',{
   skip:process.env.ORON_QUALIFY_SYNTHETIC_MEDIA!=='1',
@@ -1011,7 +1034,7 @@ for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']]){
    list:async({prefix}:{prefix:string})=>({objects:[...bucket.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key})),truncated:false}),
    delete:async(keys:string[])=>{for(const key of keys)bucket.delete(key);},
   };
-  let realRequests=0;
+  let realRequests=0, expectedBytes=bytes;
   globalThis.fetch=async(input,init)=>{
    if(String(input)!=='https://api.openai.com/v1/responses')return localFetch(input,init);
    const body=JSON.parse(String(init?.body));
@@ -1019,12 +1042,29 @@ for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']]){
    assert.equal(body.store,false);
    assert.equal(body.text?.format?.name,'oron_attachment_event');
    const media=body.input[0].content.find((c:Data)=>c.type==='input_file'||c.type==='input_image');
-   assert.equal(media.file_data??media.image_url,'data:'+mime+';base64,'+bytes.toString('base64'));
+   assert.equal(media.file_data??media.image_url,'data:'+mime+';base64,'+expectedBytes.toString('base64'));
    realRequests++;
    const headers=new Headers(init?.headers);headers.set('Authorization','Bearer '+credential);
    return liveFetch(input,{...init,headers,redirect:'error'});
   };
   const chats=conversationStore(db()), chat=await chats.create('owner');
+  if(extension==='png'){
+   // Start with an actually empty image, then the original transparent timetable.
+   // The student's opaque screenshot is uploaded in this same conversation below.
+   for(const sourceName of ['empty.png','transparent-notice.png']){
+    expectedBytes=await readFile(new URL('./fixtures/student-capture/'+sourceName,import.meta.url));
+    const [original]=await saveChatAttachments('owner',chat.id,[new File([expectedBytes],sourceName,{type:mime})]);
+    const attempt=await ask('owner','Add the event in this image to my calendar',false,undefined,chat.id,{},[original]);
+    assert.match(attempt.reply.followUp??'',/white (page|background)/i);
+    assert.match(attempt.reply.followUp??'',/screenshot/i);
+    assert.deepEqual(attempt.reply.sources,[]);
+    const early=await ask('owner','Prepare calendar draft',false,undefined,chat.id);
+    assert.deepEqual(early.actionIds,[]);
+    assert.equal(f.actionCount(),0);
+    assert.ok([...bucket.values()].some(data=>Buffer.from(data).equals(expectedBytes)),'Original bytes are retained.');
+   }
+   expectedBytes=bytes;
+  }
   const [file]=await saveChatAttachments('owner',chat.id,[new File([bytes],name,{type:mime})]);
   const first=await ask('owner','Add this seminar to my calendar',false,undefined,chat.id,{},[file]);
   assert.match(JSON.stringify(first.reply),/North Lab/i);
@@ -1047,7 +1087,7 @@ for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']]){
   assert.equal(bucket.size,0);
   await assert.rejects(actions.approve('owner',draft.id,inspected.revision));
   assert.equal(f.inserted.length,0);
-  assert.equal(realRequests,2);
+  assert.equal(realRequests,extension==='png'?4:2);
   t.diagnostic('Real '+extension+' extraction and correction: '+payload.title+' · '+payload.start+' to '+payload.end+' · '+payload.timeZone+' · '+payload.location);
  });
 }
