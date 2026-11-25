@@ -179,13 +179,25 @@ async function handle(request:Request){
    throw new HttpError(404,'Not found.');
   }
   if(path[0]==='student-workspace'){
-   if(path[1]!=='journal')throw new HttpError(404,'Student workspace operation not found.');
+   if(path[1]!=='journal' && !(path[1]==='study-goals' && path.length===2))throw new HttpError(404,'Student workspace operation not found.');
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(actor.userId);
-   if(access.mode!=='student')throw new HttpError(404,'Student workspace unavailable.');
-   const result=await journalRoute(request,access.grant.scope,path.slice(2),access.grant);
-   if(!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student workspace unavailable.');
+   if(access.mode!=='student' || (path[1]==='study-goals'&&!studentStudyEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
+   let result:Response;
+   if(path[1]==='journal')result=await journalRoute(request,access.grant.scope,path.slice(2),access.grant);
+   else{
+    const goals=await import('@/lib/oron/student-study-goals');
+    if(method==='GET')result=json({goals:await goals.studentStudyGoals(access.grant)});
+    else if(method==='POST'){
+     const input=await jsonBody(request);
+     if(!input || typeof input.operation!=='string')throw new HttpError(400,'Choose a study goal action.');
+     if(input.operation==='review')result=json(await goals.reviewStudyGoal(access.grant,input));
+     else if(input.operation==='confirm')result=json(await goals.confirmStudyGoal(access.grant,input.token));
+     else result=json(await goals.changeStudyGoal(access.grant,input));
+    }else throw new HttpError(405,'Use the study goal controls.');
+   }
+   if(!await studentGrantCurrent(access.grant) || (path[1]==='study-goals'&&!studentStudyEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
    return result;
   }
   if(path[0]==='group-coordination'){

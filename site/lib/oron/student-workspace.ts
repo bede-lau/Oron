@@ -1,7 +1,8 @@
 import { db, keyGet, runtime } from './store';
 
-function participants():string[]{
- const raw=(runtime() as {STUDENT_JOURNAL_PARTICIPANTS?:string}).STUDENT_JOURNAL_PARTICIPANTS;
+type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS';
+function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):string[]{
+ const raw=(runtime() as Partial<Record<StudentBinding,string>>)[binding];
  if(!raw || raw.length>12000)return [];
  try{
   const ids:unknown=JSON.parse(raw);
@@ -9,6 +10,7 @@ function participants():string[]{
  }catch{return [];}
 }
 export const studentEnrolled=(actor:string)=>participants().includes(actor);
+export const studentStudyEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_STUDY_GOAL_PARTICIPANTS').includes(actor);
 async function namespace(owner:string,actor:string){
  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['student-journal-v1',owner,actor])));
  return 'student-journal:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
@@ -37,7 +39,7 @@ export async function studentGrantCurrent(grant:StudentGrant){
 export async function studentAccessList(owner:string){
  return Promise.all(participants().filter(id=>id!==owner).map(async actor=>{
   const value=await keyGet(accessKey(await namespace(owner,actor)));
-  return {actor,active:activeGrant(value),generation:value};
+  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor)};
  }));
 }
 export async function updateStudentAccess(owner:string,actor:string,active:boolean,generation:string|null){
