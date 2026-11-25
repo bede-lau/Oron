@@ -1,5 +1,5 @@
 import { db, get, list, put, remove, runtime, settings, type RecordItem } from './store';
-import { isQuietTime, quietHoursEnd, type QuietHours } from './schedule-time';
+import { deliverySchedule, isQuietTime, quietHoursEnd, type QuietHours } from './schedule-time';
 import { sendPlainText } from './telegram';
 import { refreshPublicWatchSource } from './public-watch-store';
 import { formatWatchAlert, updatedPageExcerpt, formatApplePriceAlert, formatGovNewsAlert, formatPublicSearchDigest, formatPublisherFeedAlert, formatMastodonDigest, formatBlueskyDigest } from './watch-alert';
@@ -7,7 +7,8 @@ import { changedSearchWatchItems, qualifySearchWatchItem, type SearchWatchItem, 
 import { claimMonitorFetch, releaseMonitorFetch } from './monitor-limits';
 import { HttpError } from './auth';
 import { isOverloadError } from './d1-errors';
-import { PUBLISHER_FEEDS, type PublisherFeedItem, type PublisherFeedSnapshot } from './publisher-feed';
+import { isYouTubeFeedId } from './youtube-uploads';
+import { isPublisherFeedId, type PublisherFeedItem, type PublisherFeedSnapshot } from './publisher-feed';
 import type { MastodonWatchItem } from './mastodon-watch';
 import type { BlueskyWatchItem } from './bluesky-watch';
 import { turnFenceGuard, type TurnFence } from './turn-guard';
@@ -129,10 +130,24 @@ async function setStatus(owner: string, id: string, status: FollowupStatus, extr
   return put(owner, kind, { ...item, status, ...extra }, id);
 }
 
-export async function snoozeFollowup(owner: string, id: string, until?: number) {
+export async function snoozeFollowup(owner: string, id: string, until?: number, expectedRevision?: number) {
   const snoozedUntil = until ?? Date.now() + 24 * 60 * 60_000;
   if (!validDue(snoozedUntil) || snoozedUntil <= Date.now()) throw new TypeError('Choose a future snooze time.');
-  return setStatus(owner, id, 'snoozed', { snoozedUntil, reminderSentAt: null });
+  const item = await findFollowup(owner, id);
+  if (!item || item.kind === 'watch') return item ? setStatus(owner, id, 'snoozed', { snoozedUntil, reminderSentAt: null }) : null;
+  if (!['active', 'snoozed'].includes(item.status)) throw new HttpError(409, 'This reminder is no longer active.');
+  const revision = item.reminderRevision ?? 0;
+  if (item.status === 'snoozed' && item.snoozedUntil === snoozedUntil) return item;
+  if (expectedRevision !== undefined && expectedRevision !== revision) throw new HttpError(409, 'This reminder changed. Refresh it before choosing another time.');
+  const result = await db().prepare(`UPDATE records
+    SET data=json_set(data,'$.status','snoozed','$.snoozedUntil',?,'$.reminderSentAt',null,'$.reminderRevision',?),updated_at=?
+    WHERE owner=? AND id=? AND kind='followup' AND json_extract(data,'$.status') IN ('active','snoozed')
+      AND COALESCE(json_extract(data,'$.reminderRevision'),0)=?
+      AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain'
+      AND NOT EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.status') IN ('sending','uncertain'))`)
+    .bind(snoozedUntil, revision + 1, Date.now(), owner, id, revision, reminderKey(item)).run();
+  if (!result.meta.changes) throw new HttpError(409, 'This reminder changed or its delivery is unresolved. Refresh to check it.');
+  return get(owner, 'followup', id);
 }
 
 export async function dismissFollowup(owner: string, id: string) { return setStatus(owner, id, 'dismissed', { dismissedAt: Date.now() }); }
@@ -155,7 +170,7 @@ export async function scheduleNextWatchCheck(owner: string, id: string, input: {
   const watch = validId(id) ? await get(owner, 'watch', id) : null;
   if (!watch) throw new HttpError(404, 'Watch not found.');
   if (watch.status !== 'active') throw new HttpError(409, 'Resume the watch before changing its next check.');
-  if (watch.dueAt !== input.expectedDueAt || !await saveWatchProgress(owner, watch, { dueAt })) {
+  if (watch.dueAt !== input.expectedDueAt || !await saveWatchProgress(owner, watch, watch.monitorState === 'quiet_hours_deferred' ? { dueAt, monitorState: 'watching' } : { dueAt })) {
     throw new HttpError(409, 'The watch changed. Refresh it and try again.');
   }
   return { dueAt };
@@ -199,8 +214,10 @@ export async function getPendingDecisions(owner: string) {
 }
 
 type DeliveryState = { status: 'sending' | 'sent' | 'uncertain' | 'failed'; startedAt: number; sentAt?: number };
-async function claimReminder(id: string, now: number): Promise<boolean> {
-  const key = `followup-delivery:${id}`;
+function reminderKey(item: RecordItem) {
+  return item.reminderRevision ? `followup-delivery:${item.id}:revision:${item.reminderRevision}` : `followup-delivery:${item.id}`;
+}
+async function claimReminder(key: string, now: number): Promise<boolean> {
   const current = await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{ value: string }>();
   if (!current) {
     const state: DeliveryState = { status: 'sending', startedAt: now };
@@ -227,8 +244,8 @@ async function markReminder(owner: string, item: RecordItem, state: 'sent' | 'un
   const patch = state === 'sent'
     ? { reminderSentAt: now, ...(!item.commitment ? { status: 'completed' } : {}) }
     : { deliveryState: 'uncertain' };
-  await db().prepare("UPDATE records SET data=json_patch(data,?),updated_at=? WHERE owner=? AND kind='followup' AND id=? AND json_extract(data,'$.status') IN ('active','snoozed')")
-    .bind(JSON.stringify(patch), now, owner, item.id).run();
+  await db().prepare("UPDATE records SET data=json_patch(data,?),updated_at=? WHERE owner=? AND kind='followup' AND id=? AND json_extract(data,'$.status') IN ('active','snoozed') AND COALESCE(json_extract(data,'$.reminderRevision'),0)=?")
+    .bind(JSON.stringify(patch), now, owner, item.id, item.reminderRevision ?? 0).run();
 }
 
 export async function deliverDueFollowups(owner: string, now = Date.now(), timeZone = 'Europe/London', quietHours: QuietHours = { start: '22:00', end: '07:00' }) {
@@ -246,8 +263,8 @@ export async function deliverDueFollowups(owner: string, now = Date.now(), timeZ
     if (!item || !['active','snoozed'].includes(item.status) || item.reminderSentAt || item.deliveryState === 'uncertain') continue;
     const dueAt = item.status === 'snoozed' ? item.snoozedUntil : item.dueAt;
     if (!validDue(dueAt) || dueAt > now) continue;
-    const key = `followup-delivery:${item.id}`;
-    if (!await claimReminder(item.id, now)) {
+    const key = reminderKey(item);
+    if (!await claimReminder(key, now)) {
       const state = await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{ value: string }>();
       let delivery: DeliveryState | null = null;
       try { delivery = state ? JSON.parse(state.value) as DeliveryState : null; } catch { /* Keep the reminder available for review. */ }
@@ -256,7 +273,7 @@ export async function deliverDueFollowups(owner: string, now = Date.now(), timeZ
       continue;
     }
     const current = await get(owner, 'followup', item.id);
-    if (!current || current.updatedAt !== item.updatedAt || current.status !== item.status || current.dueAt !== item.dueAt || current.snoozedUntil !== item.snoozedUntil || current.reminderSentAt || current.deliveryState === 'uncertain') {
+    if (!current || current.updatedAt !== item.updatedAt || current.status !== item.status || current.reminderRevision !== item.reminderRevision || current.dueAt !== item.dueAt || current.snoozedUntil !== item.snoozedUntil || current.reminderSentAt || current.deliveryState === 'uncertain') {
       await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'failed',startedAt:now} satisfies DeliveryState),now,key).run();
       continue;
     }
@@ -305,7 +322,10 @@ async function saveWatchProgress(owner: string, item: RecordItem, patch: Record<
 
 const WATCH_LEASE_MS = 4 * 60_000;
 const DEFAULT_WATCH_INTERVAL_MINUTES = 360;
-const PUBLIC_WATCH_QUIET_HOURS = { start:'22:00', end:'07:00' };
+type WatchRunOptions = {
+  sendDigest?: boolean;
+  automatic?: { quietUntil: number | null };
+};
 
 async function claimWatchNotification(key: string, now: number): Promise<'claimed' | 'busy' | 'sent' | 'uncertain'> {
   const current = await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{ value: string }>();
@@ -367,7 +387,7 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
     if (!validDue(dueAt) || dueAt > now) continue;
     if (isQuietTime(now, timeZone, quietHours)) {
       const deferredUntil = quietHoursEnd(now, timeZone, quietHours);
-      await saveWatchProgress(owner, item, { status: 'active', dueAt: deferredUntil, snoozedUntil: null });
+      await saveWatchProgress(owner, item, { status: 'active', dueAt: deferredUntil, snoozedUntil: null, monitorState: 'quiet_hours_deferred' });
       continue;
     }
     let source = typeof item.sourceId === 'string' ? await get(owner, 'source', item.sourceId) : null;
@@ -485,7 +505,7 @@ function searchPreview(items:SearchWatchItem[]) {
 }
 function publisherSnapshot(content:unknown):PublisherFeedSnapshot|null {
   if(typeof content!=='string'||content.length>300_000)return null;
-  try {const value=JSON.parse(content) as PublisherFeedSnapshot;if(value?.feedId!=='techcrunch'||!Array.isArray(value.items)||typeof value.checkedAt!=='number')return null;return value;}catch{return null;}
+  try {const value=JSON.parse(content) as PublisherFeedSnapshot;if(!isPublisherFeedId(value?.feedId)||!Array.isArray(value.items)||typeof value.checkedAt!=='number')return null;return value;}catch{return null;}
 }
 function publisherMatches(item:PublisherFeedItem,query:string|null):boolean {
   if(!query)return true;
@@ -496,34 +516,43 @@ async function deferWatchRetry(owner:string,item:RecordItem,now:number,reason:st
   const interval=Number.isInteger(item.intervalMinutes)&&item.intervalMinutes>=60&&item.intervalMinutes<=10080?item.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
   await saveWatchProgress(owner,item,{monitorState:state,lastCheckAttemptAt:now,lastCheckError:reason.slice(0,400),dueAt:now+Math.min(interval,60)*60_000});
 }
-async function runPublisherWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
-  if(item.kind!=='watch'||item.condition!=='publisher_feed'||item.status!=='active'||item.feedId!=='techcrunch'||typeof item.sourceId!=='string')return {checked:false,notified:false,reason:'This publisher feed watch is unavailable.'};
-  if(options.automatic&&isQuietTime(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS)){
-    await saveWatchProgress(owner,item,{dueAt:quietHoursEnd(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS),monitorState:'quiet_hours_deferred'});
+async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
+  if(item.kind!=='watch'||item.condition!=='publisher_feed'||item.status!=='active'||(item.feedId!==undefined&&!isPublisherFeedId(item.feedId))||typeof item.sourceId!=='string')return {checked:false,notified:false,reason:'This publisher feed watch is unavailable.'};
+  if(options.automatic?.quietUntil){
+    await saveWatchProgress(owner,item,{dueAt:options.automatic.quietUntil,monitorState:'quiet_hours_deferred'});
     return {checked:false,notified:false,reason:'New posts are held until quiet hours end.'};
   }
   const source=await get(owner,'source',item.sourceId);
-  if(!source||source.provider!=='publisher-feed'||source.feedId!=='techcrunch'||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The publisher feed source is no longer available.'});return {checked:false,notified:false,reason:'The publisher feed source is unavailable.'};}
+  // Early TechCrunch watches stored the feed ID only on the owned source.
+  const feedId=item.feedId??'techcrunch';
+  const youtube=isYouTubeFeedId(feedId);
+  const publisher=youtube?'YouTube':'TechCrunch';
+  if(!source||source.provider!=='publisher-feed'||source.feedId!==feedId||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The publisher feed source is no longer available.'});return {checked:false,notified:false,reason:'The publisher feed source is unavailable.'};}
   if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The publisher feed source is not ready.');return {checked:false,notified:false,reason:'The publisher feed source is not ready.'};}
   if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
   const lease=await claimMonitorFetch(item.id,now,60_000);if(!lease)return {checked:false,notified:false,reason:'This publisher feed is already checking.'};
   try {
     const latest=await get(owner,'watch',item.id);
     if(!latest||latest.status!=='active'||latest.condition!=='publisher_feed'||latest.sourceId!==source.id||latest.feedId!==item.feedId)return {checked:false,notified:false,reason:'The feed watch changed before its check began.'};
-    const refreshed=await refreshPublicWatchSource(owner,source);
-    const snapshot=publisherSnapshot(refreshed.content);if(!snapshot){await deferWatchRetry(owner,latest,now,'The publisher feed returned invalid data.');return {checked:false,notified:false,reason:'The publisher feed returned invalid data.'};}
+    let content: string | undefined;
+    const refreshed=await refreshPublicWatchSource(owner,source,undefined,value=>{ content=value; });
+    const snapshot=publisherSnapshot(content);if(!snapshot||snapshot.feedId!==feedId){await deferWatchRetry(owner,latest,now,'The publisher feed returned invalid data.');return {checked:false,notified:false,reason:'The publisher feed returned invalid data.'};}
     const query=typeof latest.query==='string'?latest.query:null;
     const matches=snapshot.items.filter(feedItem=>publisherMatches(feedItem,query));
     const started=Number(latest.createdAt||item.createdAt);
-    const recent=matches.filter(feedItem=>{const freshness=feedItem.publishedAt||feedItem.updatedAt;const published=freshness?Date.parse(freshness):NaN;return Number.isFinite(published)&&published>=started-24*60*60_000&&published<=now+24*60*60_000;});
+    const publicationFloor=youtube?Math.floor(started/1000)*1000:started-24*60*60_000;
+    const recent=matches.filter(feedItem=>{const freshness=feedItem.publishedAt||feedItem.updatedAt;const published=freshness?Date.parse(freshness):NaN;return Number.isFinite(published)&&published>=publicationFloor&&published<=(youtube?now:now+24*60*60_000);});
     const previous=new Set(Array.isArray(latest.publisherItemIds)?latest.publisherItemIds.filter((id:unknown):id is string=>typeof id==='string'):[]);
     const baselineIds=[...new Set([...previous,...snapshot.items.map(feedItem=>feedItem.id)])].slice(-500);
-    const fresh=recent.filter(feedItem=>!previous.has(feedItem.id));
+    // When the history window rotates, an old upload resurfacing from outside it
+    // must not be presented as newly published.
+    const oldestUnseen = youtube && previous.size >= 500 ? Math.floor(Number(latest.lastCheckedAt || started)/1000)*1000 : publicationFloor;
+    const fresh=recent.filter(feedItem=>!previous.has(feedItem.id) && (!youtube || Date.parse(feedItem.publishedAt || '') >= oldestUnseen));
     const interval=Number.isInteger(latest.intervalMinutes)&&latest.intervalMinutes>=60&&latest.intervalMinutes<=10080?latest.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
     const previewItems=options.sendDigest?recent:fresh;
     const preview=previewItems.slice(0,10).map(feedItem=>({title:feedItem.title,url:feedItem.url,summary:feedItem.summary,publishedAt:feedItem.publishedAt,eventDate:null,location:null,price:null,availability:null,evidenceLevel:'publisher_feed' as const}));
-    if(!options.automatic&&!options.sendDigest)return {checked:true,notified:false,reason:'Preview of new matching TechCrunch posts.',matchCount:previewItems.length,preview};
-    if(options.sendDigest&&!recent.length)return {checked:true,notified:false,reason:'No current TechCrunch feed items met this topic.',matchCount:0,preview:[]};
+    if(!options.automatic&&!options.sendDigest)return {checked:true,notified:false,reason:`Preview of new matching ${publisher} items.`,matchCount:previewItems.length,preview};
+    if(options.sendDigest&&!recent.length)return {checked:true,notified:false,reason:`No current ${publisher} feed items met this topic.`,matchCount:0,preview:[]};
     if(options.sendDigest||fresh.length) {
       const manual=options.sendDigest===true;
       const receiptKey=manual?`watch-manual:${item.id}:${now}:${await hashContent(recent.map(feedItem=>feedItem.id).sort().join('\n'))}`:`watch-delivery:${item.id}:${Number(latest.observationVersion||0)}:${await hashContent(fresh.map(feedItem=>feedItem.id).sort().join('\n'))}`;
@@ -535,7 +564,7 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:{sendDiges
       }
       if(!await saveWatchProgress(owner,latest,{monitorState:manual?'sending_manual':'sending'},refreshed))return {checked:false,notified:false,reason:'The feed watch changed during its check.'};
       try {
-        await sendPlainText(owner,formatPublisherFeedAlert({publisher:PUBLISHER_FEEDS.techcrunch.publisher,feedTitle:snapshot.feedTitle,feedUrl:snapshot.feedUrl,items:previewItems,checkedAt:snapshot.checkedAt,query,currentMatches:manual}));
+        await sendPlainText(owner,formatPublisherFeedAlert({publisher,feedTitle:snapshot.feedTitle,feedUrl:snapshot.feedUrl,items:previewItems,checkedAt:snapshot.checkedAt,query,currentMatches:manual}));
       } catch(error) {
         const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
         await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();
@@ -543,17 +572,17 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:{sendDiges
         return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:previewItems.length,preview};
       }
       const recorded=await recordAcceptedWatch(receiptKey,now,()=>saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,observationVersion:Number(latest.observationVersion||0)+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed));
-      return {checked:true,notified:true,reason:recorded?(manual?'Sent a requested TechCrunch feed digest.':'Sent new TechCrunch feed items.'):'Telegram accepted the feed digest. Watch bookkeeping will reconcile on the next check.',matchCount:previewItems.length,preview};
+      return {checked:true,notified:true,reason:recorded?(manual?`Sent a requested ${publisher} feed digest.`:`Sent new ${publisher} feed items.`):'Telegram accepted the feed digest. Watch bookkeeping will reconcile on the next check.',matchCount:previewItems.length,preview};
     }
     const saved=await saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,monitorState:snapshot.items.length?'watching':'partial',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:snapshot.items.length?null:'The feed returned an empty snapshot; prior item IDs were preserved.'},refreshed);
-    return {checked:saved,notified:false,reason:'No new TechCrunch feed items matched this watch.',matchCount:0,preview:[]};
-  } catch(error) {if(isOverloadError(error))throw error;await deferWatchRetry(owner,item,now,'The TechCrunch feed could not be refreshed.');return {checked:false,notified:false,reason:'The TechCrunch feed could not be refreshed.'};}
+    return {checked:saved,notified:false,reason:`No new ${publisher} feed items matched this watch.`,matchCount:0,preview:[]};
+  } catch(error) {if(isOverloadError(error))throw error;const reason=`The ${publisher} feed could not be refreshed.`;await deferWatchRetry(owner,item,now,reason);return {checked:false,notified:false,reason};}
   finally {await releaseMonitorFetch(item.id,lease);}
 }
-async function runMastodonWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
+async function runMastodonWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='mastodon_account'||item.status!=='active'||typeof item.sourceId!=='string'||typeof item.username!=='string')return {checked:false,notified:false,reason:'This active Mastodon account watch is unavailable.'};
-  if(options.automatic&&isQuietTime(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS)){
-    const dueAt=quietHoursEnd(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS);
+  if(options.automatic?.quietUntil){
+    const dueAt=options.automatic.quietUntil;
     const saved=await saveWatchProgress(owner,item,{monitorState:'quiet_hours_deferred',dueAt,lastCheckAttemptAt:now});
     return {checked:saved,notified:false,reason:'Automatic Mastodon checks are held until quiet hours end.'};
   }
@@ -608,10 +637,10 @@ async function runMastodonWatch(owner:string,item:RecordItem,options:{sendDigest
     return {checked:false,notified:false,reason};
   } finally {await releaseMonitorFetch(item.id,lease);}
 }
-async function runBlueskyWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
+async function runBlueskyWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='bluesky_account'||item.status!=='active'||typeof item.sourceId!=='string'||typeof item.username!=='string'||typeof item.did!=='string')return {checked:false,notified:false,reason:'This active Bluesky account watch is unavailable.'};
-  if(options.automatic&&isQuietTime(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS)){
-    const dueAt=quietHoursEnd(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS);
+  if(options.automatic?.quietUntil){
+    const dueAt=options.automatic.quietUntil;
     const saved=await saveWatchProgress(owner,item,{monitorState:'quiet_hours_deferred',dueAt,lastCheckAttemptAt:now});
     return {checked:saved,notified:false,reason:'Automatic Bluesky checks are held until quiet hours end.'};
   }
@@ -661,7 +690,7 @@ async function runBlueskyWatch(owner:string,item:RecordItem,options:{sendDigest?
   } finally {await releaseMonitorFetch(item.id,lease);}
 }
 
-async function runSearchWatch(owner:string,item:RecordItem,options:{sendDigest?:boolean;automatic?:boolean},now:number):Promise<PublicWatchRunResult> {
+async function runSearchWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='topic_watch'||item.status!=='active'||typeof item.sourceId!=='string')return {checked:false,notified:false,reason:'This active public search watch is unavailable.'};
   const originalQuery=typeof item.query==='string'?item.query:'';
   if(originalQuery.length<3||originalQuery.length>240)return {checked:false,notified:false,reason:'The saved search query is invalid.'};
@@ -722,9 +751,8 @@ async function runSearchWatch(owner:string,item:RecordItem,options:{sendDigest?:
       return {checked:true,notified:true,reason:recorded?'Sent a user-requested digest of current search-cited matches.':'Telegram accepted the digest. Watch bookkeeping will reconcile on the next check.',matchCount:current.length,preview};
     }
     if(!options.automatic)return {checked:true,notified:false,reason:limitation||'Preview of new or changed search results.',matchCount:changed.length,preview};
-    const isQuiet=isQuietTime(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS);
-    if(isQuiet&&changed.length) {
-      const dueAt=quietHoursEnd(now,'Europe/London',PUBLIC_WATCH_QUIET_HOURS);
+    if(options.automatic.quietUntil && changed.length) {
+      const dueAt=options.automatic.quietUntil;
       await saveWatchProgress(owner,latest,{lastCheckedAt:now,dueAt,monitorState:'quiet_hours_deferred'},refreshed);
       return {checked:true,notified:false,reason:'New matches are held until quiet hours end.',matchCount:changed.length,preview};
     }
@@ -782,12 +810,18 @@ export async function checkDuePublicWatches(owner:string,now=Date.now()):Promise
     if(!await saveWatchProgress(owner,item,{status:'active',snoozedUntil:null}))return {checked:0,notified:0};
     const resumed=await get(owner,'watch',item.id);if(!resumed)return {checked:0,notified:0};item=resumed;
   }
+  const { timeZone, quietHours } = deliverySchedule(await settings(owner));
   if(item.condition!=='topic_watch'&&item.condition!=='publisher_feed'&&item.condition!=='mastodon_account'&&item.condition!=='bluesky_account') {
     const conventional=await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='watch' AND COALESCE(json_extract(data,'$.condition'),'') NOT IN ('topic_watch','publisher_feed','mastodon_account','bluesky_account') AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${dueExpr}) IN ('integer','real') AND ${dueExpr}>0 AND ${dueExpr}<=? ORDER BY ${dueExpr},id LIMIT 2`).bind(owner,now).all<{id:string}>();
     const checked=conventional.results?.length||0;
-    const notified=checked?await checkDueWatches(owner,now,'Europe/London',{start:'22:00',end:'07:00'},2):0;
+    const notified=checked?await checkDueWatches(owner, now, timeZone, quietHours, 2):0;
     return {checked,notified};
   }
-  const result=item.condition==='publisher_feed'?await runPublisherWatch(owner,item,{automatic:true},now):item.condition==='mastodon_account'?await runMastodonWatch(owner,item,{automatic:true},now):item.condition==='bluesky_account'?await runBlueskyWatch(owner,item,{automatic:true},now):await runSearchWatch(owner,item,{automatic:true},now);
+  const quietUntil = isQuietTime(now, timeZone, quietHours) ? quietHoursEnd(now, timeZone, quietHours) : null;
+  const options = { automatic: { quietUntil } };
+  const run = item.condition === 'publisher_feed' ? runPublisherWatch
+    : item.condition === 'mastodon_account' ? runMastodonWatch
+    : item.condition === 'bluesky_account' ? runBlueskyWatch : runSearchWatch;
+  const result = await run(owner, item, options, now);
   return {checked:result.checked?1:0,notified:result.notified?1:0};
 }

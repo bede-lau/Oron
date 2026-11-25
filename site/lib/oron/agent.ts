@@ -1,5 +1,6 @@
 import {callInterpretation,InterpretationModelError,TERRA_MODEL_ID} from './interpretation-model';
 import {parsePublicWatchRequest,confirmPublicWatch,type PublicWatchProposal} from './public-watch-store';
+import {isYouTubeFeedId, youtubeChannelUrl} from './youtube-uploads';
 import {parseSpecialWatchRequest} from './special-watch-requests';
 import {selectMemoriesOnLexicalMiss} from './memory-select';
 import {list,get,runtime,db,settings,type Data} from './store';
@@ -22,6 +23,7 @@ import {redactContextRecord,redactCredentials,redactModelContext,redactTurnConte
 import {readGmailBrief,searchGmailHistory,gmailHistoryConnectionGuard,assertGmailHistoryConnection,type GmailHistorySearch} from './gmail-history';
 import {ORON_PERSONA,ORON_PUNCTUATION_GUIDE} from './persona';
 import {asModelContent,loadModelAttachment,type ModelAttachment} from './attachments';
+import {calendarPageRequest,readCalendarPage,readSelectedEventSource,extractAttachmentEvent,requestsAttachmentEvent,type AttachmentEventReview} from './attachment-calendar';
 import {MAX_CHAT_HISTORY_ATTACHMENTS,MAX_CHAT_HISTORY_ATTACHMENT_BYTES,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
 import type {OronAgentStage} from './agent-ui-contract';
 import {createLatencyTrace,synthesisReasoning,modelUsageCounters,addModelUsageCounters,modelCacheKey,directSourceServiceTier,modelServiceTierCounters} from './latency';
@@ -162,17 +164,19 @@ export async function ask(owner:string,message:string,web=false,sourceIds?:strin
 // Calendar collections are an access dependency (connected, not revoked/forgotten/expired), not a content snapshot:
 // a periodic collection re-sync between draft and approval must not invalidate the draft.
 const accessFenced=(refs:{id:string;revision:number}[])=>refs.map(ref=>({...ref,fence:'access' as const}));
-const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[];autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string;preserveSectionText?:boolean;publicWeb?:boolean;modelAccounting?:Data})=>{
+const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;status:string;detail:string}[];limitations:string[]}>(args:{reply:AssistantReply;completion:C;details:Data;reason:string;sourceRevisions:{id:string;revision:unknown}[];memoryRevisions?:{id:string;updatedAt:number}[];wikiRevisions?:{id:string;updatedAt:number}[];autoMemoryGuards?:unknown[];anchor?:boolean;contextMessageRefs?:{id:string;conversationId:string}[];guard?:GoogleConnectionGuard;actionIds?:string[];timeoutMs?:number;conflict?:string;preserveSectionText?:boolean;publicWeb?:boolean;modelAccounting?:Data;uploadIds?:string[]})=>{
+  const submittedUploads=(args.uploadIds?attachments:[]).map(({id,name,mimeType,size})=>({id,name,mimeType,size,url:`/api/attachments/${encodeURIComponent(id)}`}));
+  const uploadIds=args.uploadIds||submittedUploads.map(file=>file.id);
   const stages:ModelStageReceipt[]=args.modelAccounting?.stages||[];
   const usage=stages.some(stage=>stage.usage)?stages.reduce((total,stage)=>({input_tokens:total.input_tokens+Number(stage.usage?.input_tokens||0),output_tokens:total.output_tokens+Number(stage.usage?.output_tokens||0)}),{input_tokens:0,output_tokens:0}):null;
   const route={tier:'fast' as const,model:stages.at(-1)?.model||operationModel,web:args.publicWeb===true,reason:args.reason,maxOutputTokens:args.publicWeb?3400:0,maxToolCalls:args.publicWeb?3:0,timeoutMs:args.timeoutMs??0,estimatedMaxCostUsd:stages.length||args.publicWeb?null:0};
   const reply=args.preserveSectionText&&args.reply.sections.length?args.reply:withoutRenderedTerminalPeriod(args.reply),contextMessageRefs=args.contextMessageRefs||[],actionIds=args.actionIds||[],sourceIds=args.sourceRevisions.map(ref=>ref.id);
   const memoryRevisions=args.memoryRevisions||[],wikiRevisions=args.wikiRevisions||[],memoryIds=memoryRevisions.map(ref=>ref.id),wikiIds=wikiRevisions.map(ref=>ref.id);
   // Without a currently valid lineage there is no correction anchor at all (fail closed), never a lineage-free one.
-  const capture=args.anchor===false?null:await putUnderTurn(owner,'task-capture',{conversationId:conversation.id,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,wikiIds,attachmentIds:[],contextMessageRefs,unscopedContext:false,expiresAt:Date.now()+15*60*1000,selectedSourceIds:null},options.turn);
-  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...withPausedEvent({...args.details,actionIds}),...(args.modelAccounting?{usage,modelAccounting:args.modelAccounting,costUsd:args.modelAccounting.costUsd}:{}),actionIds,model:route.model,web:route.web,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,memoryRevisions,autoMemoryGuards:args.autoMemoryGuards||[],wikiIds,wikiRevisions,attachmentIds:[],contextMessageRefs,...(capture?{taskCaptureId:capture.id}:{}),completion:args.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},[],args.guard,options.turn));
+  const capture=args.anchor===false?null:await putUnderTurn(owner,'task-capture',{conversationId:conversation.id,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,wikiIds,attachmentIds:uploadIds,contextMessageRefs,unscopedContext:false,expiresAt:Date.now()+15*60*1000,selectedSourceIds:null},options.turn);
+  const saved=await latency.measure('append',()=>chats.append(owner,conversation.id,submittedMessage,reply,{...withPausedEvent({...args.details,actionIds}),...(args.modelAccounting?{usage,modelAccounting:args.modelAccounting,costUsd:args.modelAccounting.costUsd}:{}),actionIds,model:route.model,web:route.web,sourceIds,sourceRevisions:args.sourceRevisions,memoryIds,memoryRevisions,autoMemoryGuards:args.autoMemoryGuards||[],wikiIds,wikiRevisions,attachmentIds:uploadIds,contextMessageRefs,...(capture?{taskCaptureId:capture.id}:{}),completion:args.completion,generatedPrompt:options.generatedPrompt===true,deferMemoryJob:options.deferMemoryJob===true},submittedUploads,args.guard,options.turn));
   if(!saved)throw new HttpError(409,args.conflict||'The conversation or Google connection changed while Oron was checking the calendar. Ask again.');
-  if(capture)await runPostAnswer(recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds,memoryIds,wikiIds,taskCaptureId:capture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:args.sourceRevisions,result:'answered',completion:args.completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages],...(args.modelAccounting?{modelAccounting:args.modelAccounting}:{})},stages:[...enteredStages],usage,inputChars:message.length,attachmentBytes:0,attachmentIds:[],droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
+  if(capture)await runPostAnswer(recordAnswer(saved,{objective:message.slice(0,500),conversationId:conversation.id,sourceIds,memoryIds,wikiIds,taskCaptureId:capture.id,model:route.model,route,selectedSourceIds:null,sourceRevisions:args.sourceRevisions,result:'answered',completion:args.completion,exploration:null,observableResult:{messageId:saved.id,citationCount:reply.sources.length,stages:[...enteredStages],...(args.modelAccounting?{modelAccounting:args.modelAccounting}:{})},stages:[...enteredStages],usage,inputChars:message.length,attachmentBytes:0,attachmentIds:uploadIds,droppedContext:{},latencyMs:latency.snapshot().totalMs,phaseTimings:latency.snapshot().phaseTimings,costUsd:null,lesson:null}));
   completed=true;
   return {reply,...saved,actionIds,...(args.details.venueResearch?{venueResearch:args.details.venueResearch}:{}),model:route.model,route,completion:args.completion,performance:{...latency.snapshot(),...tokenCounters,...tierCounters,...routerDiagnostics,retrievalSkipped:true,inputChars:message.length,documentCount:0,documentChars:0}};
  };
@@ -202,6 +206,104 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  let priorTurns=(earlyThread?.messages||[]).filter(turn=>turn.role==='user'||turn.role==='assistant').map(shieldCalculation);
  const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
  priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
+
+ // The upload is persisted with the extraction review first. Subsequent drafts can
+ // then refer to the original message in the existing action lineage guard.
+ const reviewTurn=priorTurns.at(-1);
+ const previousUploadReview=reviewTurn?.role==='assistant'?(reviewTurn as Data).attachmentEventReview as AttachmentEventReview|undefined:undefined;
+ const newUploadEvent=attachments.length>0&&requestsAttachmentEvent(message);
+ const newPageUrl=!attachments.length&&sourceIds===undefined&&!options.generatedPrompt?calendarPageRequest(message):null;
+ const selectedEventId=!attachments.length&&sourceIds?.length===1&&requestsAttachmentEvent(message)?sourceIds[0]:null;
+ const prepareUpload=/^prepare calendar draft[.!]?$/i.test(message.trim());
+ const correction=/^calendar detail:\s*([\s\S]{1,1500})$/i.exec(message.trim())?.[1]?.trim();
+ const cancelUpload=/^cancel calendar draft[.!]?$/i.test(message.trim());
+ const continuingUpload=!attachments.length&&previousUploadReview&&(prepareUpload||correction||cancelUpload);
+ const matchingSourceScope=sourceIds===undefined||!!selectedEventId||sourceIds.length===1&&sourceIds[0]===previousUploadReview?.savedSource?.id;
+ if(matchingSourceScope&&!options.generatedPrompt&&(newUploadEvent||newPageUrl||selectedEventId||continuingUpload)){
+  const prior=continuingUpload?previousUploadReview:undefined;
+  const refs=new Map<string,{id:string;conversationId:string}>();
+  const fileMetadata=prior?prior.attachmentIds.map(id=>{
+   const original=priorTurns.find(turn=>turn.role==='user'&&turn.attachments?.some(file=>file.id===id));
+   const file=original?.attachments?.find(file=>file.id===id);
+   if(!original||!file)throw new HttpError(409,'The original upload is no longer available. Attach it again to review this event.');
+   refs.set(original.id,{id:original.id,conversationId:conversation.id});
+   return file;
+  }):attachments;
+  if(prior&&reviewTurn)refs.set(reviewTurn.id,{id:reviewTurn.id,conversationId:conversation.id});
+  const contextMessageRefs=[...refs.values()];
+  const uploadIds=fileMetadata.map(file=>file.id);
+  let extractionStage:ModelStageReceipt|undefined;
+  let sourceRevisions:{id:string;revision:number}[]=[];
+  const saveUploadReply=(reply:AssistantReply,review?:AttachmentEventReview,actionIds:string[]=[])=>saveDeterministicAnswer({
+   reply,details:{...(review?{attachmentEventReview:review}:{}),unscopedContext:!sourceRevisions.length},reason:'attachment_calendar_review',uploadIds,actionIds,contextMessageRefs,
+   sourceRevisions,anchor:false,preserveSectionText:true,...(extractionStage?{modelAccounting:{stages:[extractionStage],costUsd:null},timeoutMs:45000}:{}),completion:{status:actionIds.length||cancelUpload?'evidence_ready':'needs_input',checks:[],limitations:[]}
+  });
+  if(prior?.createdActionId){
+   if(prior.savedSource)sourceRevisions=[{id:prior.savedSource.id,revision:prior.savedSource.revision}];
+   const existing=await ownerActions().get(owner,prior.createdActionId);
+   if(!existing||existing.conversationId!==conversation.id)throw new HttpError(409,'This draft is no longer available.');
+   const sources=(existing.evidenceRefs||[]).filter(ref=>ref.kind==='attachment'||ref.kind==='public-page'||ref.kind==='saved-source').map(({title,url})=>({title,url}));
+   if(cancelUpload&&existing.status==='draft'){
+    const cancelled=await ownerActions().cancel(owner,existing.id,options.turn);
+    return saveUploadReply({...actionStatusReply(cancelled),sources},undefined,[cancelled.id]);
+   }
+   const reply=correction&&existing.status==='draft'?{summary:'Open this draft to edit its details before approval',sections:[],sources,followUp:null}:{...actionStatusReply(existing),sources};
+   return saveUploadReply(reply,prior,[existing.id]);
+  }
+  if(prior&&(prior.expiresAt<=Date.now()||cancelUpload))return saveUploadReply({summary:cancelUpload?'Calendar draft review cancelled':'This review expired. Attach the file again to start a new one',sections:[],sources:[],followUp:null});
+  let review=prior;
+  let page:Awaited<ReturnType<typeof readCalendarPage>>|undefined;
+  const pageUrl=prior?.webPage?.url||newPageUrl;
+  const selectedSourceId=prior?.savedSource?.id||selectedEventId;
+  if(selectedSourceId){
+   const current=await readSelectedEventSource(owner,selectedSourceId);
+   if(!current?.source||prior?.savedSource&&prior.savedSource.revision!==current.source.revision)return saveUploadReply({summary:'Select one current, complete document or attach the original file to review this event',sections:[],sources:[],followUp:null});
+   page=current;sourceRevisions=[{id:current.source.id,revision:current.source.revision}];
+  }
+  if(pageUrl){
+   if(options.allowAutoWeb===false)return saveUploadReply({summary:'Enable web access or attach the event details to review this page',sections:[],sources:[],followUp:null});
+   try{page=await readCalendarPage(pageUrl);}catch{return saveUploadReply({summary:'I couldn’t verify the event page. Try again or attach the invitation',sections:[],sources:[],followUp:null});}
+   if(prior?.webPage&&page.contentHash!==prior.webPage.contentHash&&!correction)return saveUploadReply({summary:'The event page changed after your review. Ask me to read the link again before preparing a draft',sections:[],sources:[{title:'Event page',url:pageUrl}],followUp:null});
+  }
+  if(newUploadEvent||newPageUrl||selectedEventId||correction){
+   const corrections=prior?[...prior.corrections,correction!]:[];
+   if(corrections.length>8)throw new HttpError(400,'Start a new review with the complete event details.');
+   const files=prior?await Promise.all(fileMetadata.map(file=>loadModelAttachment(owner,conversation.id,file))):attachments;
+   if(files.some(file=>!file))throw new HttpError(409,'An original file is no longer available. Attach it again to review this event.');
+   const extracted=await extractAttachmentEvent(prior?.request||message,corrections,files as ModelAttachment[],prior?.expiresAt||Date.now()+15*60_000,page);
+   operationModel=extracted.model;
+   extractionStage=extracted.stage;
+   review=extracted.review;
+  }
+  if(!review)throw new HttpError(409,'Start a new calendar review with the original file.');
+  const evidenceRefs:EvidenceRef[]=review.savedSource?[{kind:'saved-source',id:review.savedSource.id,title:review.savedSource.title,url:review.savedSource.url}]:review.webPage?[{kind:'public-page',id:review.webPage.contentHash,title:'Original event page',url:review.webPage.url}]:review.sourceIndexes.map(index=>fileMetadata[index]).filter(Boolean).map(file=>({kind:'attachment',id:file.id,title:file.name,url:`/api/attachments/${encodeURIComponent(file.id)}`}));
+  const sources=evidenceRefs.map(({title,url})=>({title,url}));
+  if(prior&&prepareUpload&&review.payload){
+   const action=await ownerActions().create(owner,review.payload,{conversationId:conversation.id,contextMessageRefs,sourceRevisions,evidenceRefs,turn:options.turn,idempotencyKey:options.turn?await turnActionKey(options.turn):'upload-review:'+await actionHash({files:uploadIds,payload:review.payload,reviewExpires:review.expiresAt})});
+   return saveUploadReply({summary:'Calendar draft ready. Review the details and approve it when you’re ready',sections:[],sources,followUp:null},{...review,createdActionId:action.id},[action.id]);
+  }
+  if(!review.payload)return saveUploadReply({summary:'I need one detail from you. Reply with “Calendar detail:” followed by your answer',sections:[],sources,followUp:review.question},review);
+  const event=review.payload;
+  const when=event.allDay?`${event.start} through ${new Date(Date.parse(event.end+'T00:00:00Z')-86400000).toISOString().slice(0,10)} (all day)`:formatInterval(Date.parse(event.start),Date.parse(event.end),event.timeZone)+' ('+event.timeZone+')';
+  return saveUploadReply({summary:review.savedSource?'Check the event details from your selected source':review.webPage?'Check the event details from the linked page':'Check the event details from your upload',sections:[{title:event.title,items:[when,...(event.location?[event.location]:[]),'Primary calendar']}],sources,followUp:'Reply “Prepare calendar draft” or send a correction starting with “Calendar detail:”'},review);
+ }
+ if(!options.generatedPrompt&&sourceIds===undefined&&!attachments.length){
+  const newLabel=/^(?:please\s+)?(?:create|make|add) (?:a |the |an? new )?gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!]?$/i.exec(message.trim());
+  const labelSummary=/^(?:please\s+)?(?:check|show|summarize|summarise)(?: my| the)? gmail label (?:called |named )?["“]([^"”\r\n]{1,225})["”][.!?]?$/i.exec(message.trim());
+  if(newLabel){
+   const name=newLabel[1].trim();
+   const key=options.turn?await turnActionKey(options.turn):'gmail-label:'+await actionHash({name,head:priorTurns.at(-1)?.id??null});
+   const action=await ownerActions().create(owner,{kind:'gmail-label',name},{conversationId:conversation.id,idempotencyKey:key,turn:options.turn});
+   return saveDeterministicAnswer({reply:{summary:'Your Gmail label is ready to review',sections:[{title:'Label name',items:[name]}],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'gmail_label_draft',actionIds:[action.id],sourceRevisions:[],anchor:false});
+  }
+  if(labelSummary){
+   const {readGmailLabelSummary}=await import('./gmail-history');
+   const result=await readGmailLabelSummary(owner,await list(owner,'source',200),labelSummary[1].trim());
+   const ok=result.status==='read';
+   const reply:AssistantReply={summary:ok?(result.label?`${result.label.name} has ${result.label.messages} messages, including ${result.label.unread} unread`:'I couldn’t find one Gmail label with that exact name'):result.reason,sections:[],sources:ok&&result.label?[{title:result.label.name,url:'https://mail.google.com/mail/u/0/#'+(result.label.name.toUpperCase()==='INBOX'?'inbox':'label/'+encodeURIComponent(result.label.name))}]:[],followUp:null};
+   return saveDeterministicAnswer({reply,completion:{status:ok?'evidence_ready':'incomplete',checks:[],limitations:ok?[]:[result.reason]},details:{},reason:'gmail_label_summary',guard:ok?result.guard:undefined,sourceRevisions:ok?[result.source]:[],anchor:false});
+  }
+ }
  let ownerTimeZone='Europe/London';
  // F02 setup is deterministic and proposal-only: only exact owner turns can advance
  // the current thread's code-owned draft, and only its explicit confirmation creates a goal.
@@ -228,6 +330,28 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     if(commitment.draft)details.commitmentProposal=commitment.draft;
    }
    return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary,sections:[],sources:[],followUp:null}),completion:{status:commitment.kind==='confirm'?'evidence_ready':'needs_input',checks:[],limitations:[]},details,reason:'commitment_capture',sourceRevisions:[],anchor:false});
+  }
+  const {lifeAdminRequest,requestStatusKind}=await import('./life-admin');
+  const adminStatus=requestStatusKind(message);
+  if(adminStatus){
+   const previous=[...priorTurns].reverse().find(turn=>turn.role==='assistant' && (turn as Data).lifeAdminAction && (adminStatus==='latest'||(turn as Data).lifeAdminAction.kind===adminStatus)) as Data|undefined;
+   if(previous){
+    const action=await ownerActions().get(owner,previous.lifeAdminAction.id);
+    if(action?.conversationId===conversation.id && action.payload.kind==='email'){
+     const sent=action.status==='succeeded' && action.receipt?.verified===true;
+     const summary=sent?'Gmail confirmed the request was sent. The provider’s decision is still unconfirmed':action.status==='unknown'||action.status==='executing'?'Gmail delivery is unconfirmed. Check the existing request in Drafts before taking further action':'The email request is '+action.status+'. The provider’s decision is unconfirmed';
+     return saveDeterministicAnswer({reply:{summary,sections:[],sources:[],followUp:null},completion:{status:'evidence_ready',checks:[],limitations:[]},details:{lifeAdminAction:previous.lifeAdminAction},reason:'life_admin_status',sourceRevisions:[],anchor:false});
+    }
+   }
+  }
+  const admin=lifeAdminRequest(message,previousAssistant?.lifeAdminPending,ownerTimeZone,telegramReady);
+  if(admin){
+   if(admin.type==='clarify')return saveDeterministicAnswer({reply:{summary:admin.prompt,sections:[],sources:[],followUp:null},completion:{status:'needs_input',checks:[],limitations:[]},details:{lifeAdminPending:admin.pending},reason:'life_admin_recipient',sourceRevisions:[],anchor:false});
+   const key=options.turn?await turnActionKey(options.turn):'life-admin:'+await actionHash([conversation.id,admin.payload,previousAssistant?.id??null]);
+   const action=await ownerActions().create(owner,admin.payload,{conversationId:conversation.id,idempotencyKey:key,turn:options.turn});
+   const reviewPath='/?action='+encodeURIComponent(action.id)+'#drafts';
+   const reply:AssistantReply={summary:'Your '+admin.payload.subject.toLowerCase()+' is ready to edit in Drafts',sections:[{title:'Email draft',items:['To: '+admin.payload.to,'Subject: '+admin.payload.subject,admin.payload.body]}],sources:[{title:'Review email draft',url:runtime().SITE_ORIGIN?new URL(reviewPath,runtime().SITE_ORIGIN).href:reviewPath}],followUp:admin.followUp??null};
+   return saveDeterministicAnswer({reply,completion:{status:'needs_input',checks:[],limitations:[]},details:{lifeAdminAction:{kind:admin.kind,id:action.id},commitmentProposal:admin.commitment},actionIds:[action.id],reason:'life_admin_draft',sourceRevisions:[],anchor:false});
   }
   const transition=accountabilitySetupFromTurn(message,previousAssistant,{timeZone,telegramReady});
   if(transition){
@@ -261,6 +385,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const comparison=await latency.measure('public_research',()=>compareAppStorePrices(priceLinks));
    return saveDeterministicAnswer({reply:comparison.reply,completion:{status:comparison.status,checks:[{id:'app_store_prices',status:comparison.status==='evidence_ready'?'satisfied':'missing',detail:`Apple returned ${comparison.checked} of ${priceLinks.length} requested UK listings.`}],limitations:comparison.status==='incomplete'?['One or more prices were unavailable.']:[]},details:{appStoreComparison:{checked:comparison.checked,requested:priceLinks.length}},reason:'app_store_price_comparison',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
+  if (/^(?:please )?(?:book|reserve|schedule) (?:a |an )?(?:test |sandbox )?appointment\b/i.test(message.trim())) {
+   const {appointmentTurn}=await import('./appointment-sandbox');
+   const reply=await appointmentTurn(owner,message);
+   if (reply) return saveDeterministicAnswer({reply,completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'appointment_review',sourceRevisions:[],anchor:false});
+  }
   const appointment=calAvailabilityRequest(message,ownerTimeZone);
   if(appointment){
    const availability=await latency.measure('public_research',()=>readCalAvailability(appointment));
@@ -286,14 +415,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
     const detail=error instanceof Error?error.message:'The public page could not be checked.';
     return await saveWatchReply({summary:`I could not verify that watch was saved: ${detail}`,sections:[],sources:[],followUp:proposal.expiresAt>Date.now()?'Reply “confirm watch” to retry, or check your watch list.':'Please request the watch again.'},proposal.expiresAt>Date.now()?proposal:undefined);
    }
-   const summary=proposal.condition==='apple_price'?`App price watch saved. The current GB listing price is £${(watch.lastPricePence/100).toFixed(2)}. I will alert when it falls below £${(proposal.thresholdPence/100).toFixed(2)}. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='gov_news'?`GOV.UK news watch saved for “${proposal.topic}”. I will check the latest 20 feed entries every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='topic_watch'?`Public search watch saved for “${proposal.query}”. I will check every ${watch.intervalMinutes} minutes and send new or changed citation-linked matches. Prices and availability are search-summary claims, not direct page verification; social coverage includes publicly indexed results only. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='publisher_feed'?`TechCrunch feed watch saved${proposal.query?` for “${proposal.query}”`:''}. New feed items will be sent with their original titles, article links and TechCrunch attribution every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='mastodon_account'?`Mastodon watch saved for @${proposal.username}@mastodon.social. I will check up to 12 recent public statuses every ${watch.intervalMinutes} minutes; older or deleted statuses may be missed. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='bluesky_account'?`Bluesky watch saved for @${proposal.username}. I will check up to 20 recent public posts every ${watch.intervalMinutes} minutes, excluding replies and reposts. Older or deleted posts may be missed. Scheduled checks and Telegram delivery must be configured.`:`Watch saved for ${watch.sourceUrl}. I will check for page changes every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`;
+   const summary=proposal.condition==='apple_price'?`App price watch saved. The current GB listing price is £${(watch.lastPricePence/100).toFixed(2)}. I will alert when it falls below £${(proposal.thresholdPence/100).toFixed(2)}. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='gov_news'?`GOV.UK news watch saved for “${proposal.topic}”. I will check the latest 20 feed entries every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='topic_watch'?`Public search watch saved for “${proposal.query}”. I will check every ${watch.intervalMinutes} minutes and send new or changed citation-linked matches. Prices and availability are search-summary claims, not direct page verification; social coverage includes publicly indexed results only. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId)?`YouTube upload watch saved for ${youtubeChannelUrl(proposal.feedId)}. I’ll check every ${watch.intervalMinutes} minutes for new public uploads.`:proposal.condition==='publisher_feed'?`TechCrunch feed watch saved${proposal.query?` for “${proposal.query}”`:''}. New feed items will be sent with their original titles, article links and TechCrunch attribution every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='mastodon_account'?`Mastodon watch saved for @${proposal.username}@mastodon.social. I will check up to 12 recent public statuses every ${watch.intervalMinutes} minutes; older or deleted statuses may be missed. Scheduled checks and Telegram delivery must be configured.`:proposal.condition==='bluesky_account'?`Bluesky watch saved for @${proposal.username}. I will check up to 20 recent public posts every ${watch.intervalMinutes} minutes, excluding replies and reposts. Older or deleted posts may be missed. Scheduled checks and Telegram delivery must be configured.`:`Watch saved for ${watch.sourceUrl}. I will check for page changes every ${watch.intervalMinutes} minutes. Scheduled checks and Telegram delivery must be configured.`;
    return await saveWatchReply({summary,sections:[],sources:[],followUp:null});
   }
   let special:ReturnType<typeof parseSpecialWatchRequest>=null;
   try{special=parseSpecialWatchRequest(message);}catch(error){return await saveWatchReply({summary:error instanceof Error?error.message:'I could not prepare that watch.',sections:[],sources:[],followUp:null});}
   if(special){
    const proposal:PublicWatchProposal={...special,id:crypto.randomUUID(),expiresAt:Date.now()+30*60_000};
-   const summary=proposal.condition==='apple_price'?`I can monitor this GB App Store app and alert when its listing price is below £${(proposal.thresholdPence/100).toFixed(2)}, checking every ${proposal.intervalMinutes} minutes. Subscriptions and in-app purchases are excluded. ${proposal.url}`:proposal.condition==='gov_news'?`I can monitor GOV.UK news for the exact phrase “${proposal.topic}” within the latest 20 feed entries, checking every ${proposal.intervalMinutes} minutes. New matches will be sent to Telegram.`:proposal.condition==='publisher_feed'?`I can monitor the fixed TechCrunch RSS feed${proposal.query?` for stories about “${proposal.query}”`:''} every ${proposal.intervalMinutes} minutes. Alerts will preserve publisher-provided titles and link to TechCrunch articles. Confirming starts the watch.`:proposal.condition==='mastodon_account'?`I can monitor the exact local Mastodon account @${proposal.username}@mastodon.social for public statuses only, checking every ${proposal.intervalMinutes} minutes. I’ll show up to 12 recent statuses; replies and boosts are excluded, and older or deleted statuses may be missed. Confirming starts the watch.`:proposal.condition==='bluesky_account'?`I can monitor the exact Bluesky account @${proposal.username} for public posts, checking every ${proposal.intervalMinutes} minutes. Replies and reposts are excluded; older or deleted posts may be missed. Confirming starts the watch.`:`I can search public web sources for “${proposal.query}” every ${proposal.intervalMinutes} minutes and send new or changed citation-linked results. Exact prices, availability and dates will be included only when a search-cited claim supports them; social search covers public indexed results only, not all posts. Confirming starts the watch.`;
+   const summary=proposal.condition==='apple_price'?`I can monitor this GB App Store app and alert when its listing price is below £${(proposal.thresholdPence/100).toFixed(2)}, checking every ${proposal.intervalMinutes} minutes. Subscriptions and in-app purchases are excluded. ${proposal.url}`:proposal.condition==='gov_news'?`I can monitor GOV.UK news for the exact phrase “${proposal.topic}” within the latest 20 feed entries, checking every ${proposal.intervalMinutes} minutes. New matches will be sent to Telegram.`:proposal.condition==='publisher_feed'&&isYouTubeFeedId(proposal.feedId)?`I can check the latest 50 public uploads from ${youtubeChannelUrl(proposal.feedId)} every ${proposal.intervalMinutes} minutes. Confirm to start this watch.`:proposal.condition==='publisher_feed'?`I can monitor the fixed TechCrunch RSS feed${proposal.query?` for stories about “${proposal.query}”`:''} every ${proposal.intervalMinutes} minutes. Alerts will preserve publisher-provided titles and link to TechCrunch articles. Confirming starts the watch.`:proposal.condition==='mastodon_account'?`I can monitor the exact local Mastodon account @${proposal.username}@mastodon.social for public statuses only, checking every ${proposal.intervalMinutes} minutes. I’ll show up to 12 recent statuses; replies and boosts are excluded, and older or deleted statuses may be missed. Confirming starts the watch.`:proposal.condition==='bluesky_account'?`I can monitor the exact Bluesky account @${proposal.username} for public posts, checking every ${proposal.intervalMinutes} minutes. Replies and reposts are excluded; older or deleted posts may be missed. Confirming starts the watch.`:`I can search public web sources for “${proposal.query}” every ${proposal.intervalMinutes} minutes and send new or changed citation-linked results. Exact prices, availability and dates will be included only when a search-cited claim supports them; social search covers public indexed results only, not all posts. Confirming starts the watch.`;
    return await saveWatchReply({summary,sections:[],sources:[],followUp:'Reply “confirm watch” to start.'},proposal);
   }
   let watchRequest:ReturnType<typeof parsePublicWatchRequest>=null;

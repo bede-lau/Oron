@@ -70,8 +70,18 @@ export function Goals({active,timeZone,onError,deliveryReady,triggerReady}:{acti
   setNotice(editing?"Goal updated.":"Goal saved.");reset();await refresh();
  }catch(error){if(mounted.current)onError(error instanceof Error?error.message:"Could not save that goal.");}finally{if(mounted.current)setBusy(false);}};
  const act=async(goal:Goal,operation:string)=>{if(busy)return;if(operation==="delete"&&!(await confirm("Delete this goal and its check-in history?")))return;setBusy(true);setNotice("");try{await request(`/api/goals/${encodeURIComponent(goal.id)}`,{method:"POST",body:JSON.stringify({operation,version:goal.version,...(operation==="check"?{requestId:crypto.randomUUID()}:{})})});if(!mounted.current)return;setNotice(operation==="done"?"Marked done. Check-ins paused.":operation==="pause"?"Check-ins paused.":operation==="resume"?"Check-ins resumed.":operation==="delete"?"Goal deleted.":operation==="check"?"Check-in sent to Telegram.":"The upcoming check-in was skipped.");await refresh();}catch(error){if(mounted.current){onError(error instanceof Error?error.message:"Could not update that goal.");await refresh();}}finally{if(mounted.current)setBusy(false);}};
+ const respond=async(event:FormEvent<HTMLFormElement>,goal:Goal)=>{
+  event.preventDefault();if(busy)return;
+  const form=event.currentTarget,text=String(new FormData(form).get("reply")||"").trim();if(!text)return;
+  setBusy(true);setNotice("");
+  try{
+   const result=await request<{answer:string}>(`/api/goals/${encodeURIComponent(goal.id)}`,{method:"POST",body:JSON.stringify({operation:"reply",version:goal.version,runId:goal.lastCheckin?.runId??null,text})});
+   if(mounted.current){form.reset();setNotice(result.answer);await refresh();}
+  }catch(error){if(mounted.current){onError(error instanceof Error?error.message:"Could not save that reply.");await refresh();}}
+  finally{if(mounted.current)setBusy(false);}
+ };
  return <Card render={<section aria-labelledby="goals-title" />} className="brief-schedule-card goal-panel">
-  <div className="brief-schedule-head"><div><h2 id="goals-title">Study goals and commitments</h2><p>Set up or edit a goal here. Pick a small next step and check-in time; reply to Telegram check-ins with done, later, skip, pause or stop.</p></div></div>
+  <div className="brief-schedule-head"><div><h2 id="goals-title">Study goals and commitments</h2><p>Set up or edit a goal here. Pick a small next step and check-in time; check in here or reply on Telegram.</p></div></div>
   <form onSubmit={save} className="goal-form">
    <div className="goal-field"><label htmlFor="goal-title">Goal</label><Input id="goal-title" value={title} maxLength={120} onChange={e=>setTitle(e.target.value)} required disabled={busy} /></div>
    <div className="goal-field"><label htmlFor="goal-step">Next step</label><Input id="goal-step" value={step} maxLength={500} onChange={e=>setStep(e.target.value)} required disabled={busy} /></div>
@@ -93,6 +103,12 @@ export function Goals({active,timeZone,onError,deliveryReady,triggerReady}:{acti
    {goal.lastCheckin?<p>Last check-in: {goalCheckinStatus(goal.lastCheckin.status)} · {goalCheckinSource(goal.lastCheckin.sourcePath,goal.lastCheckin.schedulerCredential?.credentialLabel)}</p>:goal.lastDelivery?<p>Last check-in source: Unknown (historical record).</p>:null}
    {!!goal.recentCheckins?.length&&<details className="goal-checkin-history"><summary>Recent check-in history ({goal.recentCheckins.length})</summary><ol>{goal.recentCheckins.map(checkin=>{const time=checkinTime(checkin.startedAt,goal.timeZone);return <li key={checkin.runId}>{time?<time dateTime={time.dateTime}>{time.label}</time>:"Time unknown"} · {goalCheckinStatus(checkin.status)} · {goalCheckinSource(checkin.sourcePath,checkin.schedulerCredential?.credentialLabel)}</li>;})}</ol></details>}
    {goal.lastResponse&&<p>Last update: {goal.lastResponse}</p>}
+   {goal.status==="active"&&<form key={goal.version+":"+(goal.lastCheckin?.runId??"web")} onSubmit={event=>void respond(event,goal)} className="goal-field">
+    <label htmlFor={`goal-reply-${goal.id}`}>How did it go?</label>
+    <Input id={`goal-reply-${goal.id}`} name="reply" required maxLength={500} disabled={busy} aria-describedby={`goal-reply-hint-${goal.id}`} />
+    <p id={`goal-reply-hint-${goal.id}`}>Try “partly done”, “later” or “next step: read one page”.</p>
+    <Button type="submit" variant="outline" disabled={busy}>Send check-in reply</Button>
+   </form>}
    <div className="goal-actions"><Button type="button" variant="outline" onClick={()=>edit(goal)} disabled={busy}>Edit</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"delete")} disabled={busy}>Delete</Button>
    {goal.status==="active"?<><Button type="button" variant="outline" onClick={()=>void act(goal,"check")} disabled={busy}>Send check-in now</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"done")} disabled={busy}>Mark done</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"defer")} disabled={busy}>Defer</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"skip")} disabled={busy}>Skip</Button><Button type="button" variant="outline" onClick={()=>void act(goal,"pause")} disabled={busy}>Stop future check-ins</Button><span>Stops the schedule without marking the goal complete; you can resume it later.</span></>:<Button type="button" variant="outline" onClick={()=>void act(goal,"resume")} disabled={busy}>Resume check-ins</Button>}
    </div></li>)}</ul>}

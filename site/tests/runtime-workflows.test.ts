@@ -718,3 +718,43 @@ test('an evening watch defers once to tomorrow morning and sends after quiet hou
     assert.equal(telegramCalls.filter(call=>call.method==='sendMessage').length,1);
   } finally { fake.close(); }
 });
+
+test('an unfinished commitment can receive a new reminder once after its first reminder was delivered', async t => {
+  const fake = await fixture();
+  const clock = Date.now();
+  const hours = { start: '00:00', end: '00:00' };
+  t.mock.method(Date, 'now', () => clock);
+  try {
+    const task = await put(owner, 'followup', {
+      kind: 'followup', status: 'active', title: 'Send the group slides',
+      dueAt: clock, commitment: { person: 'Maya', conversationId: 'project' },
+    });
+    assert.equal(await deliverDueFollowups(owner, clock, 'UTC', hours), 1);
+    const until = clock + 3600000;
+    assert.equal(await snoozeFollowup('other-owner', task.id, until), null);
+    await snoozeFollowup(owner, task.id, until);
+    await snoozeFollowup(owner, task.id, until);
+    assert.equal(await deliverDueFollowups(owner, until - 1, 'UTC', hours), 0);
+    assert.equal(await deliverDueFollowups(owner, until, 'UTC', hours), 1);
+    assert.equal(await deliverDueFollowups(owner, until + 1, 'UTC', hours), 0);
+    assert.equal((await get(owner, 'followup', task.id))?.commitment.person, 'Maya');
+  } finally { fake.close(); }
+});
+
+test('snooze fences competing revisions, terminal states and an unresolved Telegram send', async () => {
+  const fake = await fixture();
+  try {
+    const start = Date.now(), first = start + 60000, next = start + 120000;
+    const task = await createFollowup(owner, { title: 'Decide on the workshop', dueAt: start });
+    await snoozeFollowup(owner, task.id, first, 0);
+    await assert.rejects(() => snoozeFollowup(owner, task.id, next, 0), /reminder changed/i);
+    await keySet('followup-delivery:' + task.id + ':revision:1', JSON.stringify({status:'sending',startedAt:start}));
+    await assert.rejects(() => snoozeFollowup(owner, task.id, next, 1), /delivery is unresolved/i);
+    await keySet('followup-delivery:' + task.id + ':revision:1', JSON.stringify({status:'uncertain',startedAt:start}));
+    await assert.rejects(() => snoozeFollowup(owner, task.id, next, 1), /delivery is unresolved/i);
+    const stopped = await stopFollowup(owner,task.id);
+    assert.equal(stopped?.status, 'stopped');
+    await assert.rejects(() => snoozeFollowup(owner, task.id, next, 1), /no longer active/i);
+    assert.equal((await get(owner,'followup',task.id))?.snoozedUntil,first);
+  } finally { fake.close(); }
+});

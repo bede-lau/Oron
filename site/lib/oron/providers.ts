@@ -791,6 +791,18 @@ export class GoogleClient extends ReadOnlyProvider {
     await this.requestJson(new URL(endpoints[provider]),this.accessToken);
   }
 
+  async readGmailLabel(name:string){
+    const base="https://gmail.googleapis.com/gmail/v1/users/me/labels";
+    const labels=await this.listGmailLabels(true);
+    const named=labels.filter(label=>label.name.toLocaleLowerCase("en-US")===name.toLocaleLowerCase("en-US"));
+    if(named.length!==1)return {label:null};
+    const id=named[0].id;
+    if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(id))throw new ProviderApiError("Google","Gmail returned an invalid label.",502);
+    const label=await this.requestJson(new URL(base+"/"+encodeURIComponent(id)+"?fields=id,name,messagesTotal,messagesUnread"),this.accessToken);
+    if(label.id!==id||label.name!==named[0].name||!Number.isSafeInteger(label.messagesTotal)||!Number.isSafeInteger(label.messagesUnread)||label.messagesUnread<0||label.messagesTotal<label.messagesUnread)throw new ProviderApiError("Google","Gmail returned incomplete label counts.",502);
+    return {label:{name:String(label.name),messages:Number(label.messagesTotal),unread:Number(label.messagesUnread)}};
+  }
+
   async getGmailProfile(): Promise<{emailAddress:string;historyId:string}> {
     const result=await this.requestJson(new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"),this.accessToken);
     if(typeof result.historyId!=='string'||!/^\d{1,30}$/.test(result.historyId)||typeof result.emailAddress!=='string'||!result.emailAddress.includes('@'))throw new ProviderApiError('Google','Gmail returned an invalid mailbox profile.',502);
@@ -1164,8 +1176,9 @@ export class GoogleClient extends ReadOnlyProvider {
     return {rows, partial};
   }
 
-  async listGmailLabels(): Promise<{id: string; name: string}[]> {
+  async listGmailLabels(requireComplete=false): Promise<{id: string; name: string}[]> {
     const result = await this.requestJson(new URL("https://gmail.googleapis.com/gmail/v1/users/me/labels"), this.accessToken);
+    if(requireComplete&&!Array.isArray(result.labels))throw new ProviderApiError("Google","Gmail returned an incomplete label list.",502);
     return (Array.isArray(result.labels) ? result.labels : []).filter((label: Data) => typeof label.id === "string" && typeof label.name === "string").map((label: Data) => ({id:label.id,name:label.name}));
   }
 

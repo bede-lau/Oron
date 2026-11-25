@@ -189,6 +189,73 @@ function nextDaytime(now: number) {
   return daytime.getTime()>=now?daytime.getTime():daytime.getTime()+24*60*60_000;
 }
 
+test('confirmed YouTube channel baseline sends one public upload once and preserves it across outages, edits, and privacy filtering', {concurrency:false}, async t => {
+  const {fake, now} = await fixture(t);
+  let clock = nextDaytime(now);
+  t.mock.method(Date, 'now', () => clock);
+  fake.sqlite.prepare('DELETE FROM records WHERE owner=?').run(owner);
+  const {parseSpecialWatchRequest} = await import('../lib/oron/special-watch-requests.ts');
+  const {confirmPublicWatch} = await import('../lib/oron/public-watch-store.ts');
+  const {uploadFingerprint} = await import('../lib/oron/youtube-uploads.ts');
+  const channel = 'UC_x5XG1OV2P6uZZ5FSM9Ttw';
+  const url = 'https://www.youtube.com/channel/' + channel;
+  const parsed = parseSpecialWatchRequest('Watch ' + url + ' for new uploads hourly');
+  assert.ok(parsed?.condition === 'publisher_feed');
+  assert.equal(parsed.feedId, 'youtube:' + channel);
+  const proposal = {...parsed, id:crypto.randomUUID(), expiresAt:clock + 60_000};
+  const turn = {id:'upload-turn', conversationId:'upload-chat', fence:1};
+  const insert = (id:string, kind:string, value:unknown) => fake.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,owner,kind,JSON.stringify(value),clock,clock);
+  insert(turn.conversationId,'conversation',{status:'active'});
+  insert(turn.id,'agent-run',{...turn,status:'pending',leaseUntil:clock+60_000});
+  insert('upload-proposal','message',{role:'assistant',conversationId:turn.conversationId,watchProposal:proposal});
+  const previous = globalThis.fetch;
+  let failure = false;
+  const video = (id:string, title:string, privacyStatus='public') => ({
+    snippet:{channelId:channel,videoOwnerChannelId:channel,resourceId:{kind:'youtube#video',videoId:id}, title},
+    contentDetails:{videoId:id,videoPublishedAt:new Date(clock).toISOString()},status:{privacyStatus},
+  });
+  let uploads = [video('abcdefgh001','Existing upload')];
+  runtimeEnv.YOUTUBE_DATA_API_KEY = 'synthetic-api-fixture';
+  t.after(() => { delete runtimeEnv.YOUTUBE_DATA_API_KEY; });
+  globalThis.fetch = async (input, init) => {
+    const target = new URL(String(input));
+    if (target.hostname !== 'www.googleapis.com') return previous(input,init);
+    assert.equal(new Headers(init?.headers).get('X-Goog-Api-Key'),runtimeEnv.YOUTUBE_DATA_API_KEY);
+    assert.ok(!target.search.includes('key='));
+    if (failure) return new Response(null,{status:403});
+    if(target.pathname.endsWith('/channels')) {
+      assert.equal(target.searchParams.get('id'),channel);
+      return Response.json({items:[{id:channel,snippet:{title:'Fixture channel'},contentDetails:{relatedPlaylists:{uploads:'UU-fixture'}}}]});
+    }
+    assert.equal(target.pathname,'/youtube/v3/playlistItems');
+    assert.equal(target.searchParams.get('playlistId'),'UU-fixture');
+    return Response.json({items:uploads});
+  };
+  const saved = await confirmPublicWatch(owner,turn.conversationId,'upload-proposal',proposal,turn);
+  assert.deepEqual(saved.publisherItemIds,[await uploadFingerprint('abcdefgh001')]);
+  assert.equal((await get(owner,'source',saved.sourceId))!.content,'');
+  assert.equal(telegramMessages.length,0);
+  clock = saved.dueAt;
+  uploads = [video('abcdefgh002','One new upload'),video('abcdefgh003','Unlisted secret','unlisted'),...uploads];
+  const newUpload = await serviceWatchTick(owner,clock);
+  assert.deepEqual(newUpload.result,{checked:1,notified:1});
+  assert.equal(telegramMessages.length,1);
+  assert.match(telegramMessages[0],/One new upload/);
+  assert.match(telegramMessages[0],/youtube\.com\/watch\?v=abcdefgh002/);
+  assert.doesNotMatch(telegramMessages[0],/Existing upload|Unlisted secret|TechCrunch/);
+  const nextTime = async () => { clock = (await get(owner,'watch',saved.id))!.dueAt; };
+  await nextTime();
+  failure = true;
+  assert.equal((await serviceWatchTick(owner,clock)).result.notified,0);
+  assert.deepEqual((await get(owner,'watch',saved.id))!.publisherItemIds,await Promise.all(['abcdefgh001','abcdefgh002'].map(uploadFingerprint)));
+  assert.equal((await get(owner,'source',saved.sourceId))!.content,'');
+  await nextTime();
+  failure = false;
+  uploads[0].snippet.title='Renamed the same upload';
+  assert.deepEqual((await serviceWatchTick(owner,clock)).result,{checked:1,notified:0});
+  assert.equal(telegramMessages.length,1);
+});
+
 test('preview does not advance the baseline and automatic service checks send newly changed qualifying facts once', { concurrency: false }, async t => {
   const { fake, now } = await fixture(t);
   const daytime = nextDaytime(now);
@@ -319,4 +386,25 @@ test('an overnight search match remains available for the morning service tick',
   assert.match(telegramMessages[0]!,/New or changed search results/);
   assert.match(telegramMessages[0]!,/GBP 74\.99/);
   assert.match(telegramMessages[0]!,/https:\/\/shop1\.example\.com\/nike-air-max-90/);
+});
+
+test('a scheduled search follows the owner timezone and releases a deferred match when quiet hours change', async t => {
+  const { fake, now } = await fixture(t);
+  const { setBriefPreferences } = await import('../lib/oron/scheduling.ts');
+  const { localDateTime, zonedTimeToUtc } = await import('../lib/oron/schedule-time.ts');
+  const zone = 'America/New_York';
+  const tomorrow = localDateTime(now + 86400000, zone).date;
+  const clock = zonedTimeToUtc(tomorrow, '14:15', zone);
+  t.mock.method(Date, 'now', () => clock);
+  scheduleTarget(fake, clock);
+  await setBriefPreferences(owner, { timeZone: zone, quietHours: { start: '14:00', end: '15:30' } });
+  assert.deepEqual((await serviceWatchTick(owner, clock)).result, { checked: 1, notified: 0 });
+  const held = await get(owner, 'watch', 'watch-target');
+  assert.equal(held?.dueAt, zonedTimeToUtc(tomorrow, '15:30', zone));
+  assert.equal(held?.observationVersion, 0);
+  assert.equal(telegramMessages.length, 0);
+  await setBriefPreferences(owner, { quietHours: { start: '01:00', end: '06:00' } });
+  assert.deepEqual((await serviceWatchTick(owner, clock + 60000)).result, { checked: 1, notified: 1 });
+  assert.deepEqual((await serviceWatchTick(owner, clock + 120000)).result, { checked: 0, notified: 0 });
+  assert.equal(telegramMessages.length, 1);
 });

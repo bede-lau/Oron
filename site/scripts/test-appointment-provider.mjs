@@ -1,0 +1,62 @@
+/** Run the normal Oron appointment flow against a disposable, network-isolated Easy!Appointments install. */
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const root=fileURLToPath(new URL('../',import.meta.url));
+const name='oron-appointments-'+randomUUID();
+const database=name+'-db', application=name+'-app';
+const dbImage='mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b';
+const appImage='alextselegidis/easyappointments:1.6.1@sha256:6d3a927dc16db11827018bcbc708e6ee7d4be7f577e5d0967e90a1b08b71e2e0';
+const password=randomBytes(24).toString('hex');
+const created=[];
+function execute(program,args,{input,env,inherit=false}={}) {
+  return new Promise((resolve,reject)=>{
+    const child=spawn(program,args,{cwd:root,env:{...process.env,...env},stdio:inherit?'inherit':['pipe','pipe','pipe']});
+    const chunks=[], errors=[];
+    if(!inherit){child.stdout.on('data',c=>chunks.push(c));child.stderr.on('data',c=>errors.push(c));child.stdin.on('error',()=>{});child.stdin.end(input);}
+    child.on('error',reject);
+    child.on('close',code=>code===0 ? resolve(Buffer.concat(chunks)) : reject(new Error(program+' exited '+code+' '+Buffer.concat(errors).toString().slice(-600))));
+  });
+}
+const docker=(args,options)=>execute('docker',args,options);
+let server;
+try {
+  await docker(['network','create','--internal',name]);
+  created.push(['network','rm',name]);
+  await docker(['run','--rm','-d','--name',database,'--network',name,'--network-alias','mysql','-e','MYSQL_ROOT_PASSWORD','-e','MYSQL_DATABASE=easyappointments',dbImage],{env:{MYSQL_ROOT_PASSWORD:password}});
+  created.push(['stop',database]);
+  let ready=false;
+  for(let i=0;i<90;i++){
+    try { await docker(['exec',database,'sh','-c','MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot easyappointments -e "SELECT 1"']);ready=true;break; } catch { await wait(1000); }
+  }
+  if(!ready)throw new Error('The disposable database did not start.');
+  await docker(['run','--rm','-d','--name',application,'--network',name,'-e','BASE_URL=http://127.0.0.1','-e','DB_HOST=mysql','-e','DB_NAME=easyappointments','-e','DB_USERNAME=root','-e','DB_PASSWORD',appImage],{env:{DB_PASSWORD:password}});
+  created.push(['stop',application]);
+  await docker(['exec',application,'php','/var/www/html/index.php','console','install']);
+  // No Docker ports are published. Bridge only the fixed API on this disposable container.
+  server=createServer(async(req,res)=>{
+    try {
+      if(!req.url?.startsWith('/index.php/api/v1/') || !['GET','POST'].includes(req.method)) {res.writeHead(404).end();return;}
+      const body=[];for await(const chunk of req)body.push(chunk);
+      const args=['exec','-i',application,'curl','--max-time','10','-sS','-X',req.method,'-H','Content-Type: application/json','-H','Authorization: '+(req.headers.authorization??''),'-w','\n%{http_code}'];
+      if(body.length)args.push('--data-binary','@-');
+      const result=await docker([...args,'http://127.0.0.1'+req.url],{input:Buffer.concat(body)});
+      const separator=result.lastIndexOf(10);
+      res.writeHead(Number(result.subarray(separator+1).toString()),{'content-type':'application/json'}).end(result.subarray(0,separator));
+    } catch {res.writeHead(502).end();}
+  });
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  const origin='http://127.0.0.1:'+server.address().port;
+  for(const dropReply of [false,true]){
+    console.log(dropReply ? 'Testing recovery after a lost booking response' : 'Testing provider confirmation');
+    await execute(process.execPath,['--experimental-loader','./tests/node-loader.mjs','--test','--test-name-pattern=the appointment review binds','tests/jobs.test.ts'],{
+      inherit:true,env:{ORON_F05_OWNED_SANDBOX:'run-local-fixture',ORON_F05_FIXTURE_ORIGIN:origin,ORON_F05_DROP_WRITE_RESPONSE:String(dropReply)},
+    });
+  }
+} finally {
+  if(server)await new Promise(resolve=>server.close(resolve));
+  for(const args of created.reverse())await docker(args).catch(error=>console.error(error.message));
+}

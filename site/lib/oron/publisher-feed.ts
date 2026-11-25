@@ -1,4 +1,5 @@
-export type PublisherFeedId = 'techcrunch';
+import { isYouTubeFeedId, youtubeChannelUrl, type YouTubeFeedId } from './youtube-uploads';
+export type PublisherFeedId = 'techcrunch' | YouTubeFeedId;
 export type PublisherFeedItem = {
   id: string;
   title: string;
@@ -25,7 +26,7 @@ type PublisherFeedMetadata = {
   coverage: string;
 };
 
-export const PUBLISHER_FEEDS: Readonly<Record<PublisherFeedId, PublisherFeedMetadata>> = Object.freeze({
+export const PUBLISHER_FEEDS: Readonly<Record<'techcrunch', PublisherFeedMetadata>> = Object.freeze({
   techcrunch: Object.freeze({
     publisher: 'TechCrunch',
     feedTitle: 'TechCrunch',
@@ -34,6 +35,14 @@ export const PUBLISHER_FEEDS: Readonly<Record<PublisherFeedId, PublisherFeedMeta
     coverage: 'Latest items in the TechCrunch RSS feed only; not comprehensive web or social search.',
   }),
 });
+
+export function isPublisherFeedId(input: unknown): input is PublisherFeedId {
+  return input === 'techcrunch' || isYouTubeFeedId(input);
+}
+
+export function publisherFeedUrl(id: PublisherFeedId) {
+  return id === 'techcrunch' ? PUBLISHER_FEEDS.techcrunch.feedUrl : youtubeChannelUrl(id);
+}
 
 const MAX_FEED_BYTES = 300_000;
 const MAX_ITEMS = 50;
@@ -337,7 +346,7 @@ async function boundedText(response: Response, limit: number): Promise<string> {
 
 export async function readPublisherFeed(feedId: PublisherFeedId, fetcher: typeof fetch = fetch): Promise<PublisherFeedSnapshot> {
   if (!Object.hasOwn(PUBLISHER_FEEDS, feedId)) throw new TypeError('Choose a supported publisher feed.');
-  const metadata = PUBLISHER_FEEDS[feedId];
+  const metadata = PUBLISHER_FEEDS.techcrunch;
   const response = await fetcher(metadata.feedUrl, {
     method: 'GET',
     redirect: 'manual',

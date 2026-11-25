@@ -45,6 +45,11 @@ function only(input:Record<string,unknown>,keys:string[]){if(Object.keys(input).
 export function normalizeAction(value:unknown):ActionPayload{
  if(!value||typeof value!=='object'||Array.isArray(value))throw new ActionError(400,'Choose an action.');
  const x=value as Record<string,unknown>;
+ if(x.kind==='gmail-label'){
+  only(x,['kind','name']);const name=text(x.name,'a label name',225);
+  if(/[\x00-\x1f\x7f]/.test(name))throw new ActionError(400,'Use a single-line Gmail label name.');
+  return {kind:'gmail-label',name};
+ }
  if(x.kind==='email'){
   only(x,['kind','to','subject','body']);const to=text(x.to,'one recipient email address',254),subject=text(x.subject,'a subject',200),body=text(x.body,'an email body',20000);
   if(!/^[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$/.test(to)||/[\r\n]/.test(subject))throw new ActionError(400,'Use one plain email address and a single-line subject.');

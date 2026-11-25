@@ -391,8 +391,23 @@ export async function inspectNotionActionTarget(pageIdInput: string, token: stri
   return notionPage(pageId, token);
 }
 
+const gmailLabelsUrl="https://gmail.googleapis.com/gmail/v1/users/me/labels";
+async function verifyGmailLabel(id:string,name:string,token:string):Promise<ActionProviderReceipt|null>{
+ if(!/^[A-Za-z0-9_-]{1,200}$/.test(id))return null;
+ const label=await request("gmail",new URL(gmailLabelsUrl+"/"+encodeURIComponent(id)),token);
+ if(label.id!==id||label.type!=="user"||label.name!==name)return null;
+ return receipt("gmail",id,"https://mail.google.com/mail/u/0/#label/"+encodeURIComponent(name),"Label created and verified in Gmail.");
+}
+
+async function createGmailLabel(name:string,token:string):Promise<ActionProviderReceipt>{
+ const created=await request("gmail",new URL(gmailLabelsUrl),token,{method:"POST",body:JSON.stringify({name})},true);
+ if(typeof created.id!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(created.id))throw new ActionProviderError(502,"unknown","Gmail returned no verifiable label ID. Check the mailbox before retrying.");
+ const unverified=receipt("gmail",created.id,"https://mail.google.com/mail/u/0/#settings/labels","The new Gmail label could not be verified yet.",false);
+ try{return await verifyGmailLabel(created.id,name,token)??unverified;}catch{return unverified;}
+}
+
 function tokenFor(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }): { provider: Provider; token: string } {
-  const provider: Provider = action.kind === "email" ? "gmail" : action.kind === "task" ? "tasks" : action.kind === "calendar-update" ? "calendar" : action.kind;
+  const provider: Provider = (action.kind === "email" || action.kind === "gmail-label") ? "gmail" : action.kind === "task" ? "tasks" : action.kind === "calendar-update" ? "calendar" : action.kind;
   const token = provider === "notion" ? credentials.notionToken : credentials.googleAccessToken;
   if (!token) throw new ActionProviderError(401, "failed", `Connect ${provider === "notion" ? "Notion" : "Google"} before running this action.`);
   return { provider, token };
@@ -403,6 +418,7 @@ export async function executeProviderAction(action: ActionPayload, credentials: 
   assertOperation(operationForAction(action.kind).id, { kind: 'write', approval: 'owner_review', executor: 'action.provider' });
   const { token } = tokenFor(action, credentials);
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
+  if (action.kind === "gmail-label") return createGmailLabel(action.name,token);
   if (action.kind === "email") return gmail(action, token, executionId);
   if (action.kind === "calendar") return calendar(action, token, executionId);
   if (action.kind === "calendar-update") return calendarUpdate(action, token);
@@ -414,6 +430,10 @@ export type ReconcileProviderOptions = { receipt?: ActionProviderReceipt; notBef
 export async function reconcileProviderAction(action: ActionPayload, credentials: { googleAccessToken?: string; notionToken?: string }, executionId: string, options: ReconcileProviderOptions = {}): Promise<ActionProviderReceipt | null> {
   const { token } = tokenFor(action, credentials);
   if (!executionId || executionId.length > 200) throw new ActionProviderError(400, "failed", "The action execution ID is invalid.");
+  if(action.kind==="gmail-label"){
+    if(options.manual||options.receipt?.provider!=="gmail")return null;
+    return verifyGmailLabel(options.receipt.externalId,action.name,token);
+  }
   if (action.kind === "email") {
     const profile = await request("gmail", new URL("https://gmail.googleapis.com/gmail/v1/users/me/profile"), token);
     if (typeof profile.emailAddress !== "string") return null;

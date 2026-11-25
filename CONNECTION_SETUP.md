@@ -1,5 +1,11 @@
 # Connection setup runbook
 
+## Public YouTube upload watches
+
+Set the private Site environment variable `YOUTUBE_DATA_API_KEY` to a server-side Google API key restricted to YouTube Data API v3. The owner can then ask “Watch https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw for new uploads hourly” and confirm the channel. Each check resolves the channel’s uploads playlist and reads its latest 50 items. The confirmed first read establishes the baseline. Telegram alerts link to newly observed public videos. A missing key or a provider error prevents a verified read. The regular scheduler, paired delivery and quiet-hours settings apply. [YouTube channels](https://developers.google.com/youtube/v3/docs/channels/list) · [Playlist items](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list)
+
+The adapter uses the public YouTube Data API. YouTube’s robots policy disallows polling its common channel feed path. Google also documents a WebSub topic for applications that operate a public subscription callback. Instagram’s supported APIs require a professional-account integration. Oron’s existing Bluesky and Mastodon watch adapters use their respective public APIs for supported accounts. [YouTube robots policy](https://www.youtube.com/robots.txt) · [Google WebSub](https://developers.google.com/youtube/data/guides/push_notifications) · [Instagram Platform](https://developers.facebook.com/documentation/instagram-platform/overview) · [Bluesky author feed](https://docs.bsky.app/docs/api/app-bsky-feed-get-author-feed) · [Mastodon account statuses](https://docs.joinmastodon.org/methods/accounts/#statuses)
+
 ## Immediate Telegram delivery — 15 October 2026, build 38
 
 **Instant Telegram delivery is active and passed a closed-app native Telegram test.** The main Oron Site remains owner-private, environment 6. A separate explicitly approved public relay is live at [oron-telegram-relay](https://oron-telegram-relay-261015.bedelau59.chatgpt.site/). The main build 38 version `appgprj_6abb1e9652448191a536aaedd345ff00~appgver_75ede06aa9d4819197ce942c65160205`, source `5527c9bad6fe49dd125169a1b44d965d6e8ff267`, tree `4c0006ac8c8c90339c937cb561645650a69e9dc2`, was redeployed successfully as `appgdep_6ad1284ba3208191918b036c309da826` at 20:24:12.674 Europe/London. Relay project `appgprj_6ad12811be948191a3afef7946da384d`, version `appgprj_6ad12811be948191a3afef7946da384d~appgver_ccab02b78c1481919a01f05fe827ea63`, source `05e04daa33d20ae6a6e7a7902d5200df1ba00f74`, tree `e0f3a816b41ba6bef8d44b3572a23d702bdb51cf`; deployment `appgdep_6ad129d37b408191a2f549833cf8138f` succeeded at 20:30:45.879 Europe/London.
@@ -69,3 +75,9 @@ Status recorded 11 October 2026. Canonical site: [Oron](https://oron-assistant-2
 - [ ] Run verification against the canonical Site deployment. Local preview uses a separate development database; matching source code does not share settings or connection state.
 
 Credential creation must be handed to the user under the browser's credential rules. Have the user enter secrets directly into the live Site's private Settings fields; keep them out of chat, source control, screenshots and this runbook. Retest after each completed manual step and update this status only from verified results.
+
+## UK test bank
+
+The private Settings page shows **Test bank** when the server has `PLAID_SANDBOX_CLIENT_ID` and `PLAID_SANDBOX_SECRET`. Set both through the Site’s server secret settings. Existing encrypted storage uses `TOKEN_ENCRYPTION_KEY`. This integration calls only Plaid Sandbox and requests Transactions. Use a simulated UK institution and complete the account choice on the Plaid-hosted page. Return to Settings and select **Check connection**, then **Read test accounts**. Each read shows up to 100 transactions from the last 30 days, source, currency and balance freshness. The account data is displayed on demand. Disconnect revokes the sandbox Item and removes Oron’s local credential. If an exchange ended ambiguously, inspect the sandbox Item in the Plaid dashboard before establishing a new connection.
+
+The sandbox is free. UK production eligibility and pricing require separate verification with Plaid. [Sandbox](https://plaid.com/docs/sandbox/) · [Hosted Link](https://plaid.com/docs/link/hosted-link/) · [UK pricing](https://plaid.com/en-gb/pricing/)

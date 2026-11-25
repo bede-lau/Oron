@@ -6,11 +6,17 @@ import type { GroupView } from "@/lib/oron/group-coordination";
 
 const api = "/api/group-coordination";
 const inputClass = "min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm";
-type Operation = { operation: "join" | "decline" | "leave" }
+type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availability" }
+  | { operation: "share-availability"; start: number; end: number }
   | { operation: "add-task"; title: string }
   | { operation: "complete-task"; taskId: string }
   | { operation: "invite" | "revoke"; participant: string };
 type Closed = { access: "left" | "declined" };
+
+function timeRange(window: {start: number; end: number}) {
+  const utc = (value: number) => new Date(value).toISOString().slice(0, 16).replace("T", " ");
+  return `${utc(window.start)} to ${utc(window.end)} UTC`;
+}
 
 class GroupRequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -116,6 +122,15 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     if (await change(input)) form.reset();
   }
 
+  async function shareAvailability(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const start = Date.parse(String(data.get("start")) + "Z");
+    const end = Date.parse(String(data.get("end")) + "Z");
+    if (await change({operation: "share-availability", start, end})) form.reset();
+  }
+
   return <div className="space-y-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="min-w-0 break-words text-2xl font-semibold">{view?.title || "Study group"}</h1>
@@ -132,6 +147,26 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       </div>
     </section>}
     {view && view.access !== "invited" && <>
+      <section className="space-y-3" aria-labelledby="group-availability-title">
+        <h2 id="group-availability-title" className="text-lg font-semibold">Group availability</h2>
+        <p className="text-sm">Share times you choose with everyone who joins this group. You can withdraw them at any time.</p>
+        <form className="flex flex-wrap items-end gap-3" onSubmit={event => void shareAvailability(event)}>
+          <label className="space-y-1 text-sm">Start (UTC)<input className={inputClass + " block"} type="datetime-local" name="start" required /></label>
+          <label className="space-y-1 text-sm">End (UTC)<input className={inputClass + " block"} type="datetime-local" name="end" required /></label>
+          <Button type="submit" disabled={busy}>Share my availability</Button>
+        </form>
+        <ul className="space-y-2 text-sm">
+          {view.members.filter(member => member.state === "joined").map(member => <li key={member.actor}>
+            <span className="break-all font-medium">{member.actor === actor ? "You" : member.actor}</span>
+            {member.availability?.length ? <ul>{member.availability.map(window => <li key={window.start}>{timeRange(window)}</li>)}</ul> : <span> · No times shared</span>}
+          </li>)}
+        </ul>
+        {view.members.some(member => member.actor === actor && member.availability?.length) &&
+          <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"withdraw-availability"})}>Withdraw my availability</Button>}
+        <h3 className="font-medium">Suggested times</h3>
+        {view.overlap.length ? <ul className="text-sm">{view.overlap.map(window => <li key={window.start}>{timeRange(window)}</li>)}</ul>
+          : <p className="text-sm">A time appears here when at least two members have joined and everyone has shared an overlapping window.</p>}
+      </section>
       <section className="space-y-3" aria-label="Shared tasks">
         <h2 className="text-lg font-semibold">Shared tasks</h2>
         {!view.tasks.length ? <p>No shared tasks yet.</p> : <ul className="divide-y divide-border">
