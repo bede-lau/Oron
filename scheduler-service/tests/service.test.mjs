@@ -62,7 +62,7 @@ test('a hanging Site is abandoned after the request timeout without crashing the
 test('process restart durability: state survives a stop/start cycle and the health endpoint reports it',async t=>{
  const site=await fixtureSite();t.after(()=>site.close());
  const dir=await mkdtemp(join(tmpdir(),'oron-sched-'));
- const config={...readConfig({ENABLED:'true',ORON_SITE_URL:site.url,ORON_SCHEDULER_SECRET:SECRET,ORON_ALLOW_HTTP_FIXTURE:'true',ORON_STATE_FILE:join(dir,'state.json')}),interval:50};
+ const config=readConfig({ENABLED:'true',ORON_SITE_URL:site.url,ORON_SCHEDULER_SECRET:SECRET,ORON_ALLOW_HTTP_FIXTURE:'true',ORON_STATE_FILE:join(dir,'state.json')});
  const logs=[];
  const first=createService(config,{log:line=>logs.push(line)});
  await first.start();
@@ -118,4 +118,32 @@ test('a 503 with a retry window is a failure that waits that window and never ex
  const huge=await fixtureBody({ok:true,degraded:{segment:'x',category:'database_overload',retryAfterMs:99_999_999}});t.after(()=>huge.close());
  const capped=createService({...config,siteUrl:huge.url},{log:()=>{}});await capped.start();await capped.stop();await capped.tickOnce();
  assert.equal(capped.health().nextDelayMs,LIMITS.backoffMaxMs);
+});
+
+test('shutdown drains an active wake and concurrent callers share its receipt', async () => {
+ const dir = await mkdtemp(join(tmpdir(), 'oron-sched-drain-'));
+ const config = { siteUrl: 'https://fixture.example', secret: SECRET, interval: 60_000, stateFile: join(dir, 'state.json') };
+ let acknowledge;
+ const releaseProvider = new Promise(resolve => { acknowledge = resolve; });
+ let requests = 0;
+ const service = createService(config, {log: () => {}, fetchImpl: async () => {
+  requests++;
+  await releaseProvider;
+  return Response.json({ok: true});
+ }});
+ await service.start();
+ const first = service.tickOnce();
+ const second = service.tickOnce();
+ let stopped = false;
+ const shutdown = service.stop().then(() => { stopped = true; });
+ try {
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 1);
+  assert.equal(stopped, false);
+ } finally {
+  acknowledge();
+ }
+ await Promise.all([first, second, shutdown]);
+ const persisted = JSON.parse(await readFile(config.stateFile, 'utf8'));
+ assert.equal(persisted.ticks, 1);
 });

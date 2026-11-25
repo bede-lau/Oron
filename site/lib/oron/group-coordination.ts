@@ -4,14 +4,15 @@ import { db, put, runtime, type Data } from './store';
 const KIND = 'coordination-group';
 const INVITE_TTL = 48 * 60 * 60_000;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-type Member = { actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number };
+type TimeWindow = { start: number; end: number };
+type Member = { actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
 type Task = { id: string; title: string; assignee: string | null; status: 'open'|'done' };
 type Group = { title: string; revision: string; members: Member[]; tasks: Task[] };
 type Row = { id: string; owner: string; data: string };
 type GroupPreview = { id: string; title: string; revision: string };
 export type GroupView =
   | (GroupPreview & { access: 'invited'; expiresAt?: number })
-  | (GroupPreview & { access: 'owner' | 'member'; members: Member[]; tasks: Task[] });
+  | (GroupPreview & { access: 'owner' | 'member'; members: Member[]; tasks: Task[]; overlap: TimeWindow[] });
 
 export function groupPreviewEnabled() {
   return runtime().GROUP_COORDINATION_PREVIEW === 'true';
@@ -38,6 +39,44 @@ async function loadGroup(id: string) {
   return {row,group:JSON.parse(row.data) as Group};
 }
 
+function mergeWindows(windows: TimeWindow[]) {
+  const merged: TimeWindow[] = [];
+  for (const window of [...windows].sort((a, b) => a.start - b.start)) {
+    const last = merged.at(-1);
+    if (last && window.start <= last.end) last.end = Math.max(last.end, window.end);
+    else merged.push({ ...window });
+  }
+  return merged;
+}
+
+function groupOverlap(members: Member[], now: number): TimeWindow[] {
+  const joined = members.filter(member => member.state === 'joined');
+  if (joined.length < 2) return [];
+  let common = (joined[0].availability ?? []).map(window => ({start: Math.max(window.start, now), end: window.end}));
+  for (const member of joined.slice(1)) {
+    const intersections: TimeWindow[] = [];
+    for (const first of common) {
+      for (const second of member.availability ?? []) {
+        const start = Math.max(first.start, second.start);
+        const end = Math.min(first.end, second.end);
+        if (start < end) intersections.push({start, end});
+      }
+    }
+    common = intersections;
+  }
+  return common;
+}
+
+function shareWindow(member: Member, body: Data, now: number) {
+  const {start, end} = body;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < now || end <= start || !Number.isFinite(new Date(end).getTime())) {
+    throw new HttpError(400, 'Choose a future start and a later end.');
+  }
+  const windows = mergeWindows([...(member.availability ?? []).filter(window => window.end > now), {start, end}]);
+  if (windows.length > 8) throw new HttpError(400, 'Share up to eight separate time windows.');
+  member.availability = windows;
+}
+
 function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now: number): GroupView {
   const state = membership(group,actor,now);
   const basic = {id:row.id,title:group.title,revision:group.revision};
@@ -45,7 +84,8 @@ function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now
   if (state !== 'joined') throw unavailable();
   const own = actor === row.owner;
   const members = group.members.filter(item=>item.state==='joined'||own&&item.state==='invited'&&(item.expiresAt??0)>now);
-  return {...basic,access:own?'owner':'member',members,tasks:group.tasks};
+  const currentMembers = members.map(member => member.availability ? {...member, availability: member.availability.filter(window => window.end > now)} : member);
+  return {...basic,access:own?'owner':'member',members:currentMembers,tasks:group.tasks,overlap:groupOverlap(currentMembers,now)};
 }
 
 export async function createGroup(actor: string, body: Data, now = Date.now()) {
@@ -99,6 +139,11 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
   } else if (op==='leave') {
     if (own) throw new HttpError(409,'The group owner must remain in this preview.');
     setMember(group,actor,'left');
+  } else if (op==='share-availability' || op==='withdraw-availability') {
+    if ('participant' in body || 'actor' in body) throw new HttpError(400,'You can only change your own availability.');
+    const member = group.members.find(member => member.actor === actor)!;
+    if (op==='share-availability') shareWindow(member, body, now);
+    else delete member.availability;
   } else if (op==='add-task') {
     if (group.tasks.length>=40) throw new HttpError(409,'This group has reached its task limit.');
     group.tasks.push({id:crypto.randomUUID(),title:title(body.title,180),assignee:actor,status:'open'});

@@ -1352,3 +1352,261 @@ test('expired group invites and a stale concurrent task cannot survive membershi
  assert.deepEqual(visible.tasks,[]);
  await assert.rejects(()=>readGroup('member',group.id,expired),/not found/i);
 });
+
+test('group availability is actor-owned, intersects only shared windows and disappears on withdrawal or loss of access', async t => {
+  const {sqlite, telegram} = fixture(t);
+  const context = globalThis as unknown as Data;
+  const previousUser = context.__oronJobsUser;
+  const previousFlag = environment.GROUP_COORDINATION_PREVIEW;
+  t.after(() => { context.__oronJobsUser = previousUser; environment.GROUP_COORDINATION_PREVIEW = previousFlag; });
+  environment.GROUP_COORDINATION_PREVIEW = 'true';
+  await keySet('owner', 'alice');
+
+  let id = '';
+  let revision = '';
+  const route = async (actor: string, body?: Data, version = revision) => {
+    context.__oronJobsUser = {userId: actor};
+    const url = 'http://localhost/api/group-coordination' + (id ? '/' + id : '');
+    const result = body
+      ? await ROUTE_POST(new Request(url, {method:'POST', headers:{origin:'http://localhost','content-type':'application/json'}, body:JSON.stringify({...body,revision:version})}))
+      : await ROUTE_GET(new Request(url));
+    const payload = await result.json() as Data;
+    if (result.ok && payload.revision) revision = payload.revision;
+    return {status:result.status, payload};
+  };
+  const initial = await route('alice', {title:'Study time'});
+  id = initial.payload.id;
+  const base = Date.now() + 86_400_000;
+  const hour = 3_600_000;
+  const slot = (from: number, to: number) => ({start:base + from * hour,end:base + to * hour});
+  const share = (from: number, to: number) => ({operation:'share-availability', ...slot(from,to)});
+
+  assert.deepEqual((await route('alice', share(0, 4))).payload.overlap, []);
+  await route('alice', {operation:'invite', participant:'bob'});
+  const invited = (await route('bob')).payload;
+  assert.equal(invited.access, 'invited');
+  assert.equal('overlap' in invited || 'members' in invited, false);
+  assert.equal((await route('bob', share(1, 3))).status, 404);
+  assert.equal((await route('outsider')).status, 404);
+  assert.deepEqual((await route('bob', {operation:'join'})).payload.overlap, []);
+  assert.equal((await route('bob', {...share(0, 3),participant:'alice'})).status, 400);
+  assert.equal((await route('bob', share(2, 2))).status, 400);
+  assert.equal((await route('bob', {operation:'share-availability',start:'09:30',end:base})).status, 400);
+  const shared = await route('bob', share(1, 3));
+  assert.deepEqual(shared.payload.overlap, [slot(1, 3)]);
+  assert.deepEqual((await route('alice', share(3, 5))).payload.overlap, [slot(1, 3)]);
+  assert.deepEqual((await route('bob', share(4, 7))).payload.overlap, [slot(1, 3),slot(4, 5)]);
+
+  const beforeWithdrawal = revision;
+  const withdrawn = (await route('bob', {operation:'withdraw-availability'})).payload;
+  assert.deepEqual(withdrawn.overlap, []);
+  assert.equal(withdrawn.members.find((m:Data) => m.actor === 'bob').availability, undefined);
+  assert.equal((await route('alice', share(0, 8), beforeWithdrawal)).status, 409);
+  assert.deepEqual((await route('bob', share(5, 8))).payload.overlap, [], 'touching endpoints do not overlap');
+  await route('bob', share(1, 2));
+  await route('alice', {operation:'revoke',participant:'bob'});
+  assert.equal((await route('bob')).status, 404);
+  assert.equal((await route('bob', share(1, 3))).status, 404);
+  assert.deepEqual((await route('alice')).payload.overlap, []);
+  await route('alice', {operation:'invite',participant:'bob'});
+  assert.deepEqual((await route('bob', {operation:'join'})).payload.overlap, []);
+  await route('bob', share(0, 2));
+  await route('bob', {operation:'leave'});
+  assert.equal((await route('bob')).status, 404);
+  const row = sqlite.prepare("SELECT data FROM records WHERE kind='coordination-group'").get() as {data:string};
+  assert.equal(JSON.parse(row.data).members.find((m:Data) => m.actor === 'bob').availability, undefined);
+  assert.deepEqual(telegram, []);
+});
+
+test('web check-ins support study progress and explicit edits with owner, version and latest-check-in fencing', async t=>{
+ const {sqlite,telegram}=fixture(t);
+ const {answerWebGoalCheckin}=await import('../lib/oron/accountability.ts');
+ const goal=await createGoal('owner',{title:'Prepare for a materials exam',nextStep:'Do five problems',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ const respond=(owner:string,version:string,text:string,runId:string|null=null)=>answerWebGoalCheckin(owner,goal.id,{version,text,runId});
+ assert.match((await respond('owner',goal.version,'I did half of it')).answer,/progress/i);
+ assert.equal((await listGoals('owner'))[0].lastResponse,null);
+ assert.match((await respond('owner',goal.version,'Too tired')).answer,/smaller/i);
+ assert.match((await respond('owner',goal.version,'Should I mark it done?')).answer,/goal/i);
+ await assert.rejects(respond('other',goal.version,'done'),{status:404});
+ await assert.rejects(respond('owner',goal.version,'done','wrong-run'),{status:409});
+ assert.match((await respond('owner',goal.version,'next step: Try one diagram')).answer,/Try one diagram/);
+ await assert.rejects(respond('owner',goal.version,'done'),{status:409});
+ const revised=(await listGoals('owner'))[0];
+ assert.equal(revised.nextStep,'Try one diagram');
+ assert.equal(revised.status,'active');
+ const fakeRun='existing-fixture-run';
+ sqlite.prepare("INSERT INTO records VALUES(?,?,?,?,?,?)").run(fakeRun,'owner','goal-checkin-run',JSON.stringify({goalId:goal.id,sequence:1,status:'sent',startedAt:T0}),T0,T0);
+ await assert.rejects(respond('owner',revised.version,'stop'),{status:409});
+ assert.match((await respond('owner',revised.version,'stop',fakeRun)).answer,/stopped/i);
+ const stopped=(await listGoals('owner'))[0];
+ assert.equal(stopped.status,'paused');assert.equal(stopped.nextCheckAt,null);
+ await assert.rejects(respond('owner',stopped.version,'done',fakeRun),{status:409});
+ assert.equal(telegram.length,0);
+});
+
+test('ordinary student progress and scheduling obstacles leave the goal unchanged through the signed-in Goals route',async t=>{
+ fixture(t);
+ const previousUser=(globalThis as Data).__oronJobsUser;
+ (globalThis as Data).__oronJobsUser={userId:'owner',displayName:'Pilot owner'};
+ t.after(()=>{(globalThis as Data).__oronJobsUser=previousUser;});
+ await keySet('owner','owner');
+ const goal=await createGoal('owner',{title:'Revise and make time to run',nextStep:'Do four practice questions',tone:'gentle',schedule:{type:'daily',time:'09:00'}},T0);
+ for(const [text,feedback] of [['I did 2 of 4 practice questions',/progress/i],['I finished 1 out of 3 training sessions',/progress/i],['My work shift got in the way',/smaller next step/i]] as const){
+  const result=await ROUTE_POST(new Request('http://localhost/api/goals/'+goal.id,{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({operation:'reply',version:goal.version,runId:null,text})}));
+  assert.equal(result.status,200);assert.match((await result.json() as Data).answer,feedback);
+ }
+ assert.equal((await listGoals('owner'))[0].version,goal.version);
+ assert.equal((await listGoals('owner'))[0].lastResponse,null);
+ assert.equal(classifyCheckinReply('I did 4 of 4 practice questions').kind,'unknown');
+});
+
+test('the appointment review binds the owner, exact terms and one booking claim, then checks the provider record', async t => {
+  const realFetch=globalThis.fetch;
+  fixture(t);
+  const live=process.env.ORON_F05_OWNED_SANDBOX==='run-local-fixture';
+  const dropLiveReply=live && process.env.ORON_F05_DROP_WRITE_RESPONSE==='true';
+  const origin=(live && process.env.ORON_F05_FIXTURE_ORIGIN) || 'http://127.0.0.1:18857';
+  assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
+  const c={origin,merchant:'Oron local test clinic',terms:'Free local test. No charge or cancellation fee.',providerId:2,customerId:3,serviceId:1,authorization:live ? 'Basic '+Buffer.from('administrator:administrator').toString('base64') : 'Bearer fake-token'};
+  const prevConfig=environment.APPOINTMENT_SANDBOX, prevOrigin=environment.SITE_ORIGIN;
+  const ctx=globalThis as unknown as Data, previousUser=ctx.__oronJobsUser;
+  t.after(()=>{environment.APPOINTMENT_SANDBOX=prevConfig;environment.SITE_ORIGIN=prevOrigin;ctx.__oronJobsUser=previousUser;});
+  environment.APPOINTMENT_SANDBOX=JSON.stringify(c);environment.SITE_ORIGIN='http://localhost';
+  await keySet('owner','owner');
+  ctx.__oronJobsUser={userId:'owner'};
+  let posts=0, uncertain=false, changedPrice=false, mismatchedReceipt=false, stored:Data|null=null;
+  globalThis.fetch=(async(url,init)=>{
+    assert.equal(new URL(String(url)).origin,c.origin);
+    const path=new URL(String(url)).pathname.split('/api/v1/')[1];
+    if(init?.method==='POST')posts++;
+    if(live){
+      const response=await realFetch(url,init);
+      if(dropLiveReply && init?.method==='POST' && response.ok){await response.body?.cancel();throw new Error('Simulated lost reply from the isolated provider');}
+      return response;
+    }
+    if(path==='services/1')return Response.json({id:1,price:changedPrice?10:0,duration:30,name:'Tutorial'});
+    if(path==='providers/2')return Response.json({id:2,services:[1],timezone:'UTC',firstName:'Tutor',lastName:'Fixture'});
+    if(path==='customers/3')return Response.json({id:3,firstName:'Student',lastName:'Fixture'});
+    if(path==='availabilities')return Response.json(['10:00','11:00','12:00']);
+    if(path==='appointments' && init?.method==='POST'){
+      stored={...JSON.parse(String(init.body)),id:40};
+      if(uncertain)throw new Error('Simulated lost response after commit');
+      return Response.json(stored,{status:201});
+    }
+    if(path==='appointments/40')return Response.json(mismatchedReceipt ? {...stored,id:41} : stored);
+    if(path==='appointments')return Response.json(stored?[stored]:[]);
+    throw new Error('Unexpected fixture endpoint');
+  }) as typeof fetch;
+  let date=new Date(Date.now()+2*86_400_000);
+  while([0,6].includes(date.getUTCDay()))date=new Date(date.getTime()+86_400_000);
+  const day=date.toISOString().slice(0,10);
+  const available=await (await fetch(c.origin+'/index.php/api/v1/availabilities?'+new URLSearchParams({serviceId:'1',providerId:'2',date:day}),{headers:{Authorization:c.authorization}})).json() as string[];
+  assert.ok(available.length>=2);
+  const reviewFor=async(time:string)=>{
+    const chat=await conversationStore(db()).create('owner');
+    const answer=await ask('owner','Book a test appointment on '+day+' at '+time+' UTC',false,undefined,chat.id,{deferMemoryJob:true});
+    assert.match(answer.reply.summary,/appointment review/i);
+    const id=new URL(answer.reply.sources[0].url).pathname.split('/').pop();
+    return 'http://localhost/api/appointment-review/'+id;
+  };
+  const post=async(url:string,operation:string,revision:string)=>{
+    const response=await ROUTE_POST(new Request(url,{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({operation,revision})}));
+    return {status:response.status,body:await response.json() as Data};
+  };
+  const {appointmentTurn}=await import('../lib/oron/appointment-sandbox.ts');
+  assert.equal((await appointmentTurn('owner','Book an appointment at https://cal.com/example/test'))?.sources[0].url,'https://cal.com/example/test');
+  assert.deepEqual((await appointmentTurn('owner','Book an appointment at https://user:secret@example.test/booking'))?.sources,[]);
+  const url=await reviewFor(available[0]);
+  const draft=await (await ROUTE_GET(new Request(url))).json() as Data;
+  assert.equal(draft.state,'draft');assert.equal(posts,0);
+  ctx.__oronJobsUser={userId:'outsider'};
+  assert.equal((await post(url,'approve',draft.revision)).status,403);
+  ctx.__oronJobsUser={userId:'owner'};
+  assert.equal((await post(url,'approve','obsolete')).status,409);
+  assert.equal((await post(url,'cancel',draft.revision)).body.state,'cancelled');
+  assert.equal((await post(url,'approve',draft.revision)).body.state,'cancelled');
+  assert.equal(posts,0);
+  const reviewUrl=await reviewFor(available[1]);
+  const review=await (await ROUTE_GET(new Request(reviewUrl))).json() as Data;
+  if(!live){
+    changedPrice=true;
+    assert.equal((await post(reviewUrl,'approve',review.revision)).status,409);
+    assert.equal(posts,0);changedPrice=false;uncertain=true;
+  }
+  const concurrent=await Promise.all([post(reviewUrl,'approve',review.revision),post(reviewUrl,'approve',review.revision)]);
+  assert.equal(posts,1);
+  assert.ok(concurrent.some(reply=>['unknown','confirmed'].includes(reply.body.state)));
+  if(!live || dropLiveReply) assert.ok(concurrent.some(reply=>reply.body.state==='unknown'));
+  if(!live){
+    mismatchedReceipt=true;
+    assert.equal((await post(reviewUrl,'check',review.revision)).body.state,'unknown');
+    mismatchedReceipt=false;
+  }
+  const settled=await post(reviewUrl,'check',review.revision);
+  assert.equal(settled.body.state,'confirmed');assert.ok(settled.body.providerId>0);
+  await post(reviewUrl,'approve',review.revision);
+  assert.equal(posts,1);
+  const providerRow=await (await fetch(c.origin+'/index.php/api/v1/appointments/'+settled.body.providerId,{headers:{Authorization:c.authorization}})).json() as Data;
+  assert.equal(providerRow.notes,'Oron appointment '+review.revision);
+  assert.equal(providerRow.start,review.quote.start);assert.equal(providerRow.end,review.quote.end);
+  assert.equal(providerRow.status,'Booked');
+  if(live)t.diagnostic('Easy!Appointments independent GET verified local appointment '+providerRow.id+' at '+providerRow.start+' UTC.');
+});
+
+test('life-admin conversation prepares four editable emails, confirms personal follow-up separately and distinguishes Gmail delivery from a merchant decision',async t=>{
+  const {sqlite,telegram}=fixture(t);
+  await saveSettings('owner',{timeZone:'Europe/London',telegramChatId:'123',telegramUserId:'122'});
+  const chats=conversationStore(db());
+  const sent:string[]=[];
+  const {actionsStore}=await import('../lib/oron/actions-store.ts');
+  const actions=actionsStore(db(),{
+    connection:async()=>({fingerprint:'fixture',guards:[],target:{id:'owner@example.test',title:'Fixture Gmail',url:'https://mail.google.com/',type:'account'}}),
+    execute:async(_owner,payload)=>{
+      assert.equal(payload.kind,'email');
+      if(payload.kind!=='email')throw new Error('Unexpected fixture action');
+      sent.push(payload.to);
+      return {provider:'gmail',externalId:'synthetic-email',url:'https://mail.google.com/',verified:true,detail:'Synthetic Gmail readback'};
+    },reconcile:async()=>null,
+  });
+  const samples=[
+    ['Request a refund for book order Q42; the cover was damaged, and remind me to follow up tomorrow at 10:00','Refund request','refund'],
+    ['Cancel my music subscription at renewal with billing@example.test','Subscription cancellation request','cancellation'],
+    ['Negotiate my broadband bill with retention@example.test for a lower monthly rate','Bill review request','negotiation'],
+    ['Reschedule my cleaning from Friday morning to Monday afternoon with cleaner@example.test','Service rescheduling request','reschedule'],
+  ];
+  for(const [instruction,subject,kind] of samples){
+    const conversation=await chats.create('owner');
+    const send=(message:string)=>ask('owner',message,false,undefined,conversation.id,{deferMemoryJob:true});
+    let result=await send(instruction);
+    if(kind==='refund'){
+      assert.match(result.reply.summary,/which email address/i);
+      result=await send('returns@example.test');
+      assert.match(result.reply.followUp??'',/10:00.*Europe\/London/);
+    }
+    assert.match(result.reply.summary,/ready to edit/i);
+    const row=sqlite.prepare("SELECT id FROM records WHERE kind='action' AND json_extract(data,'$.conversationId')=?").get(conversation.id) as {id:string};
+    const draft=await actions.get('owner',row.id);
+    assert.equal(draft.status,'draft');
+    assert.equal(draft.payload.kind,'email');
+    if(draft.payload.kind!=='email')throw new Error('Expected email');
+    assert.equal(draft.payload.subject,subject);
+    assert.match(draft.payload.to,/@example\.test$/);
+    assert.doesNotMatch(draft.payload.body,/remind me|follow up tomorrow|example\.test/);
+    if(kind==='refund'){
+      assert.match(draft.payload.body,/Q42/);assert.match(draft.payload.body,/damaged/);
+      assert.equal(sent.length,0);
+      assert.equal(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='followup'").get()?.n,0);
+      assert.match((await send('confirm commitment')).reply.summary,/commitment saved/i);
+      assert.equal(sqlite.prepare("SELECT count(*) n FROM records WHERE kind='followup'").get()?.n,1);
+      const edited=await actions.edit('owner',draft.id,draft.revision,{...draft.payload,body:draft.payload.body+'\nReference: Q42.'});
+      await assert.rejects(actions.execute('owner',draft.id,edited.revision));
+      const inspected=await actions.inspect('owner',draft.id,edited.revision);
+      const approved=await actions.approve('owner',draft.id,inspected.revision);
+      const delivered=await actions.execute('owner',draft.id,approved.revision);
+      assert.equal(delivered.status,'succeeded');
+      const status=await send('Check the status of my refund request');
+      assert.match(status.reply.summary,/Gmail confirmed the request was sent/);assert.match(status.reply.summary,/decision is still unconfirmed/);
+    }
+  }
+  assert.deepEqual(sent,['returns@example.test']);assert.deepEqual(telegram,[]);
+});

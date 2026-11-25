@@ -54,7 +54,6 @@ test('pending event text extraction uses the same title boundary',()=>{
 });
 
 test('agent prepares the short title from the full smoke request even when router title includes schedule details',async context=>{
- // The request names 24 November 2026: ask() reads the wall clock, so it is frozen at the same NOW the parser tests use.
  context.mock.timers.enable({apis:['Date'],now:NOW});
  const fixture=venueFixture(context);await fixture.connect();
  const museum={name:'British Museum',address:'Great Russell Street, London, WC1B 3DG',url:'https://www.britishmuseum.org/visit'};

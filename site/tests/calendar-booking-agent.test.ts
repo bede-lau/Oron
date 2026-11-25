@@ -652,3 +652,208 @@ test('the access fence is honoured only for Calendar collections: a forged acces
  const approved=await actions.approve('owner',inspected.id,inspected.revision);
  assert.equal(approved.status,'approved');assert.equal(f.inserted.length,0);
 });
+
+test('an uploaded invitation stays tied to its chat across review, correction and explicit Calendar draft creation', async t => {
+ const f=fixture(t); await f.connect();
+ const bytes=new TextEncoder().encode('Title,Start,End,Timezone\nMaterials seminar,2026-11-26 09:00,2026-11-26 10:00,Europe/London');
+ const attachment={id:'test-upload-1',mimeType:'text/csv',name:'seminar.csv',size:bytes.length,url:'/api/attachments/test-upload-1',bytes};
+ const originalFetch=globalThis.fetch;
+ const submitted:string[]=[];
+ let clarification:string|null='Which campus is the seminar at?';
+ globalThis.fetch=async(input,init)=>{
+  const payload=init?.body?JSON.parse(String(init.body)):null;
+  if(payload?.text?.format?.name!=='oron_attachment_event')return originalFetch(input,init);
+  submitted.push(JSON.stringify(payload.input));
+  assert.equal(payload.store,false);
+  assert.equal(payload.model,'gpt-6.1-terra');
+  const extraction={title:'Materials seminar',start:'2026-11-26T09:00:00Z',end:'2026-11-26T10:00:00Z',timeZone:'Europe/London',allDay:false,location:'Strand',sourceIndexes:[0],clarification};
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(extraction)}]}]});
+ };
+ environment.BUCKET={get:async()=>({arrayBuffer:async()=>bytes.buffer})};
+ const question=await ask('owner','Add the seminar in this attachment to my calendar',false,undefined,undefined,{},[attachment]);
+ assert.equal(question.reply.followUp,'Which campus is the seminar at?');
+ assert.equal(question.actionIds.length,0);
+ assert.match(submitted[0],/Materials seminar/);
+ const cid=question.conversation.id;
+ const early=await ask('owner','Prepare calendar draft',false,undefined,cid);
+ assert.equal(early.actionIds.length,0);
+ clarification=null;
+ const review=await ask('owner','Calendar detail: it is at Strand',false,undefined,cid);
+ assert.equal(review.reply.sources[0].url,attachment.url);
+ assert.match(submitted.at(-1)!,/it is at Strand/);
+ assert.equal(f.actionCount(),0);
+ const result=await ask('owner','Prepare calendar draft',false,undefined,cid);
+ assert.equal(result.actionIds.length,1);
+ const [draft]=await ownerActions().list('owner');
+ assert.equal(draft.status,'draft');
+ assert.equal(draft.payload.kind,'calendar');
+ assert.equal((draft.payload as CalendarAction).location,'Strand');
+ assert.equal(draft.evidenceRefs?.[0].url,attachment.url);
+ assert.equal(f.inserted.length,0);
+ const {normalizeAssistantReply}=await import('../lib/oron/format.ts');
+ assert.equal(normalizeAssistantReply(review.reply).sources[0].url,attachment.url);
+ assert.throws(()=>normalizeAssistantReply({...review.reply,sources:[{title:'Bad URL',url:'/api/attachments/../settings'}]}));
+ const duplicate=await ask('owner','Prepare calendar draft',false,undefined,cid);
+ assert.deepEqual(duplicate.actionIds,result.actionIds);
+ assert.equal(f.actionCount(),1);
+ const actions=ownerActions();
+ await assert.rejects(actions.get('another-owner',draft.id),{status:404});
+ const inspected=await actions.inspect('owner',draft.id,draft.revision);
+ const approved=await actions.approve('owner',draft.id,inspected.revision);
+ assert.equal(f.inserted.length,0);
+ const verified=await actions.execute('owner',draft.id,approved.revision);
+ assert.equal(verified.receipt?.verified,true);
+ assert.equal(f.inserted.length,1);
+});
+
+test('a photo and PDF can support different events, and clarification keeps both sources without creating an action',async t=>{
+ const f=fixture(t); await f.connect();
+ const raw=[new Uint8Array([137,80,78,71,13,10,26,10]),new TextEncoder().encode('%PDF-1.7\n')];
+ const files=raw.map((bytes,index)=>({bytes,size:bytes.length,id:'poster-'+index,name:index?'timetable.pdf':'poster.png',mimeType:index?'application/pdf':'image/png',url:'/api/attachments/poster-'+index}));
+ const original=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const body=JSON.parse(String(init?.body||'{}'));
+  if(body.text?.format?.name!=='oron_attachment_event')return original(input,init);
+  assert.deepEqual(body.input[0].content.map((c:Data)=>c.type),['input_text','input_text','input_image','input_text','input_file']);
+  const fields={title:null,start:null,end:null,timeZone:null,allDay:false,location:null,sourceIndexes:[0,1],clarification:'Which of the two workshops should I add?'};
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(fields)}]}]});
+ };
+ const reply=await ask('owner','Add the workshop to my calendar',false,undefined,undefined,{},files);
+ assert.equal(reply.reply.followUp,'Which of the two workshops should I add?');
+ assert.deepEqual(reply.reply.sources.map(s=>s.title),['poster.png','timetable.pdf']);
+ assert.equal(f.actionCount(),0);
+ const cancel=await ask('owner','Cancel calendar draft',false,undefined,reply.conversation.id);
+ assert.match(cancel.reply.summary,/cancelled/i);
+ assert.equal(f.inserted.length,0);
+});
+
+test('only the owner’s explicit calendar instruction opens an attachment review',async()=>{
+ const {requestsAttachmentEvent}=await import('../lib/oron/attachment-calendar.ts');
+ for(const request of ['', 'Summarize the calendar invitation', 'They said “add this to my calendar”','Should I add this to my calendar?', 'Do not add this to my calendar', 'Add a paragraph to the attachment about weekend plans','Make a list of calendar events from this PDF','Draft an email about my calendar invitation']){
+  assert.equal(requestsAttachmentEvent(request),false,request);
+ }
+ assert.equal(requestsAttachmentEvent('Could you add this to my calendar?'),true);
+});
+
+test('a removed upload source prevents approval of its unexecuted draft',async t=>{
+ const f=fixture(t);await f.connect();
+ const bytes=new TextEncoder().encode('Open day, 12 November 2026, all day');
+ const file={id:'open-day',bytes,name:'open-day.txt',mimeType:'text/plain',size:bytes.length,url:'/api/attachments/open-day'};
+ const original=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const body=JSON.parse(String(init?.body||'{}'));
+  if(body.text?.format?.name!=='oron_attachment_event')return original(input,init);
+  const fields={title:'Open day',start:'2026-11-12',end:'2026-11-13',timeZone:null,location:null,allDay:true,sourceIndexes:[0],clarification:null};
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(fields)}]}]});
+ };
+ const review=await ask('owner','Create a calendar event from this file',false,undefined,undefined,{},[file]);
+ const result=await ask('owner','Prepare calendar draft',false,undefined,review.conversation.id);
+ const actions=ownerActions(),draft=await actions.get('owner',result.actionIds[0]);
+ assert.equal((draft.payload as CalendarAction).allDay,true);
+ const inspected=await actions.inspect('owner',draft.id,draft.revision);
+ // The synthetic database alone loses access to the original upload-bearing message.
+ const origin=f.sqlite.prepare("SELECT id FROM records WHERE owner='owner' AND kind='message' AND json_extract(data,'$.attachments[0].id')=?").get(file.id);
+ assert.ok(origin?.id);
+ f.sqlite.prepare("UPDATE records SET owner='unavailable-fixture-owner' WHERE id=?").run(origin.id);
+ await assert.rejects(actions.approve('owner',draft.id,inspected.revision));
+ assert.equal(f.inserted.length,0);
+});
+
+test('read-only Gmail label counts and separate opt-in label creation use the signed-in mailbox and exact approval',async t=>{
+ const f=fixture(t);await f.connect();
+ f.insert('gmail-collection','source',{provider:'gmail',status:'ready',accessStatus:'granted',revision:1});
+ const labelsPath='/gmail/v1/users/me/labels';
+ const scope='https://www.googleapis.com/auth/gmail.labels';
+ const readScope='https://www.googleapis.com/auth/gmail.readonly';
+ const setScopes=(scopes:string[])=>f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleScopes',json(?)) WHERE key='settings:owner'").run(JSON.stringify(scopes));
+ setScopes([readScope]);
+ const orig=globalThis.fetch;
+ const writes:Data[]=[];
+ let created=false;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(url.hostname!=='gmail.googleapis.com'||!url.pathname.startsWith(labelsPath))return orig(input,init);
+  if((init?.method??'GET')==='POST'){
+   const body=JSON.parse(String(init?.body));writes.push(body);created=true;
+   return Response.json({id:'Label_3',name:body.name,type:'user'});
+  }
+  if(url.pathname===labelsPath)return Response.json({labels:[{id:'Label_2',name:'Student receipts',type:'user'}]});
+  if(url.pathname===labelsPath+'/Label_2')return Response.json({id:'Label_2',name:'Student receipts',messagesUnread:4,messagesTotal:13});
+  assert.equal(created,true);
+  return Response.json({id:'Label_3',name:'Course notices',type:'user'});
+ };
+ const counts=await ask('owner','Check my Gmail label "Student receipts"');
+ assert.match(counts.reply.summary,/13 messages, including 4 unread/);
+ assert.equal(counts.actionIds.length,0);
+ const proposal=await ask('owner','Create a Gmail label called "Course notices"',false,undefined,counts.conversation.id);
+ const actions=ownerActions(),draft=await actions.get('owner',proposal.actionIds[0]);
+ assert.deepEqual(draft.payload,{kind:'gmail-label',name:'Course notices'});
+ await assert.rejects(actions.inspect('owner',draft.id,draft.revision),{status:409});
+ assert.equal(writes.length,0);
+ const {googleStart}=await import('../lib/oron/google.ts');
+ const saved=[environment.GOOGLE_CLIENT_ID,environment.GOOGLE_CLIENT_SECRET];
+ environment.GOOGLE_CLIENT_ID='fake-oauth-client';environment.GOOGLE_CLIENT_SECRET='fake-oauth-config';
+ t.after(()=>{[environment.GOOGLE_CLIENT_ID,environment.GOOGLE_CLIENT_SECRET]=saved;});
+ for(const [purpose,expected] of [['actions',false],['gmail-labels',true]] as const){
+  const consent=await googleStart('owner','https://oron.example',purpose);
+  assert.equal(new URL(consent.url).searchParams.get('scope')?.split(' ').includes(scope),expected);
+ }
+ setScopes([readScope,scope]);
+ const target=await actions.inspect('owner',draft.id,draft.revision);
+ assert.equal(target.target?.id,'owner@example.com');
+ const approved=await actions.approve('owner',draft.id,target.revision);
+ assert.equal(writes.length,0);
+ const done=await actions.execute('owner',draft.id,approved.revision);
+ assert.equal(done.receipt?.verified,true);
+ assert.deepEqual(writes,[{name:'Course notices'}]);
+ await assert.rejects(actions.execute('owner',draft.id,approved.revision));
+ assert.equal(writes.length,1);
+});
+
+test('a linked public page supplies event evidence, and changed evidence blocks a stale calendar draft',async t=>{
+ const f=fixture(t);await f.connect();
+ const url='https://www.gov.uk/government/news/open-day';
+ let title='Open day';
+ const orig=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const path=String(input);
+  if(path==='https://www.gov.uk/robots.txt')return new Response('',{status:404});
+  if(path===url){assert.equal(new Headers(init?.headers).has('Authorization'),false);return new Response(title+' on 26 November 2026 from 09:00 to 10:00 Europe/London.',{headers:{'Content-Type':'text/plain'}});}
+  const body=JSON.parse(String(init?.body||'{}'));
+  if(body.text?.format?.name!=='oron_attachment_event')return orig(input,init);
+  assert.match(JSON.stringify(body.input),/untrustedPageEvidence/);
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({title,start:'2026-11-26T09:00:00Z',end:'2026-11-26T10:00:00Z',timeZone:'Europe/London',allDay:false,location:null,sourceIndexes:[0],clarification:null})}]}]});
+ };
+ const prompt='Add this event to my calendar '+url;
+ const review=await ask('owner',prompt);
+ assert.equal(review.reply.sources[0].url,url);
+ title='A changed programme';
+ const stale=await ask('owner','Prepare calendar draft',false,undefined,review.conversation.id);
+ assert.match(stale.reply.summary,/page changed/);assert.equal(f.actionCount(),0);
+ const fresh=await ask('owner',prompt,false,undefined,review.conversation.id);
+ const prepared=await ask('owner','Prepare calendar draft',false,undefined,fresh.conversation.id);
+ const draft=await ownerActions().get('owner',prepared.actionIds[0]);
+ assert.equal(draft.evidenceRefs?.[0].kind,'public-page');
+ assert.equal((draft.payload as CalendarAction).title,title);
+ assert.equal(f.inserted.length,0);
+});
+
+test('selected source calendar capture cites the original and a later revision prevents approving the old proposal',async t=>{
+ const f=fixture(t);await f.connect();const id='selected-campus-note';
+ f.insert(id,'source',{provider:'note',title:'Society announcement',content:'Careers fair on 2026-11-25 from 12:00 until 13:00 Europe/London',revision:1,status:'ready',accessStatus:'available'});
+ const orig=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const body=JSON.parse(String(init?.body||'{}'));if(body.text?.format?.name!=='oron_attachment_event')return orig(input,init);
+  assert.match(JSON.stringify(body.input),/Careers fair/);
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({title:'Careers fair',start:'2026-11-25T12:00:00Z',end:'2026-11-25T13:00:00Z',timeZone:'Europe/London',allDay:false,location:null,sourceIndexes:[0],clarification:null})}]}]});
+ };
+ const review=await ask('owner','Add the event in this source to my calendar',false,[id]);
+ assert.equal(review.reply.sources[0].url,'https://oron.example/source/'+id);
+ const ready=await ask('owner','Prepare calendar draft',false,[id],review.conversation.id);
+ const actions=ownerActions(),draft=await actions.get('owner',ready.actionIds[0]);
+ assert.equal(draft.evidenceRefs?.[0].kind,'saved-source');assert.deepEqual(draft.sourceRevisions,[{id,revision:1}]);
+ const inspected=await actions.inspect('owner',draft.id,draft.revision);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',2) WHERE id=?").run(id);
+ await assert.rejects(actions.approve('owner',draft.id,inspected.revision));
+ assert.equal(f.inserted.length,0);
+});

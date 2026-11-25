@@ -5,7 +5,7 @@
 // Opt-in: nothing runs unless ENABLED=true and both ORON_SITE_URL and ORON_SCHEDULER_SECRET are set.
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {createServer} from 'node:http';
-import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {dirname} from 'node:path';
 
 export const TICK_PATH='/api/scheduler/tick';
@@ -35,7 +35,12 @@ export function readConfig(env=process.env){
 }
 
 export async function loadState(file){try{const parsed=JSON.parse(await readFile(file,'utf8'));return {ticks:Number(parsed.ticks)||0,lastTickAt:Number(parsed.lastTickAt)||null,lastStatus:String(parsed.lastStatus||'never'),failures:Number(parsed.failures)||0,startedRuns:Number(parsed.startedRuns)||0};}catch{return {ticks:0,lastTickAt:null,lastStatus:'never',failures:0,startedRuns:0};}}
-export async function saveState(file,state){await mkdir(dirname(file),{recursive:true});await writeFile(file,JSON.stringify(state),'utf8');}
+export async function saveState(file,state){
+ await mkdir(dirname(file),{recursive:true});
+ const pendingFile = file + '.' + process.pid + '.tmp';
+ await writeFile(pendingFile,JSON.stringify(state),'utf8');
+ await rename(pendingFile,file);
+}
 
 /** One signed tick. Returns a content-free summary; the Site's response body is bounded and never logged verbatim. */
 export async function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now()){
@@ -54,7 +59,8 @@ export async function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now())
 
 export function createService(config,{fetchImpl=globalThis.fetch,log=console.log,now=Date.now}={}){
  let state=null;let timer=null;let stopped=false;let backoff=0;
- async function tickOnce(){
+ let activeTick = null;
+ async function runTick(){
   const result=await sendTick(config,fetchImpl,now());
   // A degraded tick (the Site ran, one segment failed) is reported as degraded, never as ok; when the Site names a
   // retry window (database overload) the next tick waits exactly that long instead of doubling a failure backoff.
@@ -66,10 +72,14 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
   log(JSON.stringify({event:'tick',status:state.lastStatus,ticks:state.ticks}));
   return result;
  }
+ function tickOnce(){
+  if (!activeTick) activeTick = runTick().finally(() => { activeTick = null; });
+  return activeTick;
+ }
  function schedule(){if(stopped)return;timer=setTimeout(async()=>{try{await tickOnce();}catch(error){state.failures+=1;log(JSON.stringify({event:'tick_error'}));}schedule();},backoff||config.interval);timer.unref?.();}
  return {
   async start(){state=await loadState(config.stateFile);state.startedRuns+=1;await saveState(config.stateFile,state);schedule();return state;},
-  async stop(){stopped=true;if(timer)clearTimeout(timer);},
+  async stop(){stopped=true;if(timer)clearTimeout(timer);await activeTick;},
   tickOnce,
   health(){return {ok:true,enabled:config.enabled,interval:config.interval,ticks:state?.ticks??0,lastTickAt:state?.lastTickAt??null,lastStatus:state?.lastStatus??'never',failures:state?.failures??0,startedRuns:state?.startedRuns??0,nextDelayMs:backoff||config.interval};},
  };

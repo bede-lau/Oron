@@ -6,11 +6,10 @@ import { briefOwnerContext } from './brief-overview';
 import { conversationStore } from './conversations';
 import { executeTurn, turnAskOptions, turnFingerprint, TURN_LIMITS } from './turns';
 import { listFollowups, deliverDueFollowups, checkDueWatches, getPendingDecisions } from './followups';
-import { addLocalDays, isBriefDue, isQuietTime, localDateTime, quietHoursEnd, validClockTime, validTimeZone, zonedTimeToUtc, type QuietHours } from './schedule-time';
+import { deliverySchedule, addLocalDays, isBriefDue, isQuietTime, localDateTime, quietHoursEnd, validClockTime, validTimeZone, zonedTimeToUtc, type QuietHours } from './schedule-time';
 
 export { localDateTime, isQuietTime, zonedTimeToUtc } from './schedule-time';
 
-const DEFAULT_TIME_ZONE = 'Europe/London';
 const DEFAULT_BRIEF_TIME = '08:00';
 const LEASE_MS = 4 * 60_000;
 export type { QuietHours } from './schedule-time';
@@ -33,11 +32,6 @@ type BriefRun = {
 const validTime = validClockTime;
 const validZone = validTimeZone;
 
-function normalizeQuietHours(value: unknown): QuietHours {
-  const hours = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  return { start: validTime(hours.start) ? hours.start : '22:00', end: validTime(hours.end) ? hours.end : '07:00' };
-}
-
 export async function setBriefPreferences(owner: string, preferences: BriefPreferences) {
   const current = await settings(owner);
   const next = { ...current };
@@ -59,6 +53,15 @@ export async function setBriefPreferences(owner: string, preferences: BriefPrefe
     next.quietHours = { start: hours.start, end: hours.end };
   }
   await saveSettings(owner, next);
+  if (preferences.timeZone !== undefined || preferences.quietHours !== undefined) {
+    const now = Date.now();
+    const { timeZone, quietHours } = deliverySchedule(next);
+    const dueAt = isQuietTime(now, timeZone, quietHours) ? quietHoursEnd(now, timeZone, quietHours) : now;
+    await db().prepare(`UPDATE records SET data=json_set(data,'$.dueAt',?),updated_at=?
+      WHERE owner=? AND kind='watch' AND json_extract(data,'$.status')='active'
+      AND json_extract(data,'$.monitorState')='quiet_hours_deferred'`)
+      .bind(dueAt, now, owner).run();
+  }
   return getBriefStatus(owner);
 }
 
@@ -69,12 +72,11 @@ function parseRun(value: string | null): BriefRun | null {
 
 export async function getBriefStatus(owner: string, now = Date.now()) {
   const prefs = await settings(owner);
-  const timeZone = validZone(prefs.timeZone) ? prefs.timeZone : DEFAULT_TIME_ZONE;
+  const { timeZone, quietHours } = deliverySchedule(prefs);
   const briefTime = validTime(prefs.briefTime) ? prefs.briefTime : DEFAULT_BRIEF_TIME;
   const local = localDateTime(now, timeZone);
   const todayKey = `brief-run:${owner}:${local.date}`;
   const todayRun = parseRun(await keyGet(todayKey));
-  const quietHours = normalizeQuietHours(prefs.quietHours);
   let lastRun = todayRun ? { ...todayRun, localDate: local.date } : null;
   if (!lastRun) {
     const prefix = `brief-run:${owner}:`;
@@ -134,9 +136,8 @@ async function saveRun(key: string, run: BriefRun): Promise<void> {
 
 export async function tickScheduled(owner: string, now = Date.now()) {
   const prefs = await settings(owner);
-  const timeZone = validZone(prefs.timeZone) ? prefs.timeZone : DEFAULT_TIME_ZONE;
+  const { timeZone, quietHours: hours } = deliverySchedule(prefs);
   const briefTime = validTime(prefs.briefTime) ? prefs.briefTime : DEFAULT_BRIEF_TIME;
-  const hours = normalizeQuietHours(prefs.quietHours);
   const local = localDateTime(now, timeZone);
   const report: { brief: string; followups: number; watches: number; quietUntil?: number } = { brief: 'not_due', followups: 0, watches: 0 };
 

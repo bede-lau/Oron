@@ -177,7 +177,9 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
     assertKeys(source, ['title', 'url'], `sources[${index}]`);
     const title = boundedText(requireString(source.title, `sources[${index}].title`), MAX_SOURCE_TITLE, `sources[${index}].title`);
     if (!title) throw new TypeError(`sources[${index}].title must not be empty`);
-    return { title, url: safeHttpUrl(requireString(source.url, `sources[${index}].url`)) };
+    const url=requireString(source.url, `sources[${index}].url`);
+    // Private upload citations stay on the current Site, including on local previews.
+    return { title, url: /^\/api\/attachments\/[a-zA-Z0-9_-]{1,128}$/.test(url) ? url : safeHttpUrl(url) };
   });
 
   const followUp = value.followUp === null

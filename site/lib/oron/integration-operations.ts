@@ -45,6 +45,7 @@ export const INTEGRATION_OPERATIONS:Readonly<Record<string,IntegrationOperation>
  op({id:'links.read',provider:'links',kind:'read',scope:'Trusted-host public pages linked from evidence.',approval:'none',idempotent:true,executor:'workflow.module',modules:['links.read'],selectedScopeAllowed:false}),
  op({id:'mcp.remote.read',modules:['mcp.tool'],provider:'mcp',kind:'read',scope:'Remote HTTP MCP tool call on a connection the owner reviewed in Settings (approval lives on the connection, not the call): approved server identity and tool schema revision only, bounded timeout and output size, results are untrusted data; no writes, no credentials exposed.',approval:'none',idempotent:true,executor:'mcp.client',selectedScopeAllowed:false}),
  op({id:'research.subtask',provider:'research',kind:'read',scope:'Bounded read-only public research child: validated public_query, budget/deadline, cited evidence; no private sources, writes or forms.',approval:'none',idempotent:true,executor:'research.child',modules:['research.subtask'],selectedScopeAllowed:false}),
+ op({id:'action.gmail.label.create',provider:'gmail',kind:'write',scope:'Create one reviewed user label by its exact name.',approval:'owner_review',idempotent:true,executor:'action.provider',selectedScopeAllowed:false}),
  op({id:'action.email.send',provider:'gmail',kind:'write',scope:'One reviewed email to the exact recipient in the owner request.',approval:'owner_review',idempotent:true,executor:'action.provider',modules:['action.email'],actionKind:'email',selectedScopeAllowed:false}),
  op({id:'action.calendar.create',provider:'calendar',kind:'write',scope:'One reviewed event on the inspected calendar.',approval:'owner_review',idempotent:true,executor:'action.provider',modules:['action.calendar'],actionKind:'calendar',selectedScopeAllowed:false}),
  op({id:'action.calendar.update',provider:'calendar',kind:'write',scope:'One reviewed update of an exact re-read event revision.',approval:'owner_review',idempotent:true,executor:'action.provider',actionKind:'calendar',selectedScopeAllowed:false}),
@@ -70,7 +71,7 @@ export function operationForModule(moduleId:string):IntegrationOperation|null{
  return Object.values(INTEGRATION_OPERATIONS).find(operation=>operation.modules?.includes(moduleId))??null;
 }
 export function operationForAction(kind:string):IntegrationOperation{
- const id=kind==='email'?'action.email.send':kind==='calendar'?'action.calendar.create':kind==='calendar-update'?'action.calendar.update':kind==='task'?'action.task.create':kind==='notion'?'action.notion.append':null;
+ const id=kind==='gmail-label'?'action.gmail.label.create':kind==='email'?'action.email.send':kind==='calendar'?'action.calendar.create':kind==='calendar-update'?'action.calendar.update':kind==='task'?'action.task.create':kind==='notion'?'action.notion.append':null;
  if(!id)throw new IntegrationOperationError(`No registered operation for action kind: ${kind}`);
  return operationFor(id);
 }
