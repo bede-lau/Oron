@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {shoppingWorld} from './shopping-harness.mjs';
+import {memoryD1,shoppingWorld} from './shopping-harness.mjs';
+import {captureFromHtml,parseShoppingRequest,publicStoreHost} from '../lib/oron/shopping';
+import {networkRead,shoppingStore} from '../lib/oron/shopping-store';
 
 /* Whole path against the simulated shop with an in-memory D1: search, product pages, selection, recheck,
    approval, one add-to-cart, basket readback. Nothing here reaches a real merchant or charges money. */
@@ -225,4 +227,46 @@ test('the owner completes the simulated checkout and Oron records the test recei
  await other.store.deviceRead('owner-1','device-1',{capture:{...capture,order:{id:'TEST-FAKE0000',status:'confirmed',total:'£1.00'}},sessionId:second.id});
  assert.equal(checkoutOf(await other.store.get('owner-1',second.id)).state,'in_cart');
  assert.equal((await world.store.deviceRead('owner-2','device-9',{capture,sessionId:view.id})).ok,false);
+});
+
+/* Generic stores: any public suffix, the address exactly as given, and a product recognised by its data rather than its URL shape. */
+const MUG_PAGE=(url:string)=>`<!doctype html><html><head><title>Speckled stoneware mug</title><link rel="canonical" href="${url}"><script type="application/ld+json">${JSON.stringify({'@context':'https://schema.org','@type':'Product',name:'Speckled Stoneware Coffee Mug 350ml',sku:'KL-MUG-350',description:'Hand-thrown ceramic coffee mug, dishwasher safe.',material:'Ceramic',offers:{'@type':'Offer',price:'14.00',priceCurrency:'GBP',availability:'https://schema.org/InStock',shippingDetails:{'@type':'OfferShippingDetails',shippingRate:{'@type':'MonetaryAmount',value:'3.50',currency:'GBP'}}}})}</script></head><body><main><h1>Speckled Stoneware Coffee Mug 350ml</h1><p>£14.00</p><p>In stock. Delivery £3.50.</p></main></body></html>`;
+test('a generic store on a non-listed public suffix is read at the address given, slug-only link included',async()=>{
+ assert.ok(publicStoreHost('kilnandloom.boutique'));
+ for(const host of ['localhost','127.0.0.1','10.0.0.8','shop.internal','printer.local','[::1]','store.test','example.com:8443','nodots'])assert.equal(publicStoreHost(host),false,host);
+ const named=parseShoppingRequest('find a cheap ceramic coffee mug on kilnandloom.boutique');
+ assert.deepEqual(named?.merchants.map(item=>[item.host,item.origin]),[['kilnandloom.boutique','https://kilnandloom.boutique']],'no www is guessed');
+ assert.equal(parseShoppingRequest('buy a cheap usb cable, see notes.txt and app.js on Amazon')?.merchants.length,1,'file names are not stores');
+ const slug='https://kilnandloom.boutique/speckled-stoneware-mug',reads:string[]=[];
+ const {database}=memoryD1();
+ const store=shoppingStore(database as unknown as D1Database,{read:async(url:string)=>{reads.push(url);return url===slug?captureFromHtml(url,MUG_PAGE(slug),200):captureFromHtml(url,'<html><body>Not found</body></html>',404);},publicSearch:null,merchants:[]});
+ let view=await store.start('owner-g',{message:'find a cheap ceramic coffee mug on kilnandloom.boutique'});
+ assert.equal(view.offers.length,0);
+ view=await store.addLink('owner-g',{id:view.id,url:slug});
+ const [offer]=view.offers;
+ assert.equal(offer.url,slug);assert.deepEqual(offer.price,{amount:14,currency:'GBP'});assert.equal(offer.priceSource,'structured_data');assert.equal(offer.availability,'in_stock');assert.equal(offer.verdict.status,'suitable');
+ assert.ok(reads.every(url=>new URL(url).host==='kilnandloom.boutique'),'only the address given is read');
+ // A link on another public store joins the comparison; a private or non-https address never does.
+ const other='https://pots.studio/p/blue-mug';
+ const second=shoppingStore(database as unknown as D1Database,{read:async(url:string)=>captureFromHtml(url,MUG_PAGE(url),200),publicSearch:null,merchants:[]});
+ view=await second.addLink('owner-g',{id:view.id,url:other});
+ assert.ok(view.merchants.some(item=>item.host==='pots.studio'));assert.ok(view.offers.some(item=>item.url===other));
+ for(const bad of ['http://pots.studio/p/blue-mug','https://127.0.0.1/p/mug','https://router.local/p/mug','https://user:pw@pots.cafe/p/mug','https://pots.cafe:8443/p/mug','not a url'])await assert.rejects(()=>second.addLink('owner-g',{id:view.id,url:bad}),/public store page|full product address/,bad);
+});
+test('a plain server read follows the store\'s own bare-to-www redirect and nothing else',async()=>{
+ const real=globalThis.fetch,calls:string[]=[];
+ const merchant=parseShoppingRequest('find a cheap ceramic coffee mug on kilnandloom.boutique')!.merchants[0];
+ try{
+  globalThis.fetch=(async(input:RequestInfo|URL)=>{const url=String(input);calls.push(url);
+   if(url==='https://kilnandloom.boutique/speckled-stoneware-mug')return new Response(null,{status:301,headers:{location:'https://www.kilnandloom.boutique/speckled-stoneware-mug'}});
+   if(url==='https://www.kilnandloom.boutique/speckled-stoneware-mug')return new Response(MUG_PAGE(url),{status:200,headers:{'content-type':'text/html'}});
+   if(url==='https://kilnandloom.boutique/away')return new Response(null,{status:302,headers:{location:'https://elsewhere.example.org/landing'}});
+   return new Response('missing',{status:404});}) as typeof fetch;
+  const capture=await networkRead('https://kilnandloom.boutique/speckled-stoneware-mug',merchant);
+  assert.equal(capture.url,'https://www.kilnandloom.boutique/speckled-stoneware-mug');assert.ok(capture.jsonLd.length>=1);
+  assert.deepEqual(calls,['https://kilnandloom.boutique/speckled-stoneware-mug','https://www.kilnandloom.boutique/speckled-stoneware-mug'],'www was reached only through the store\'s redirect');
+  calls.length=0;const away=await networkRead('https://kilnandloom.boutique/away',merchant);
+  assert.deepEqual(calls,['https://kilnandloom.boutique/away'],'another site is never fetched');assert.equal(away.text,'');
+  calls.length=0;await networkRead('http://kilnandloom.boutique/x',merchant);await networkRead('https://kilnandloom.boutique:8443/x',merchant);assert.deepEqual(calls,[]);
+ }finally{globalThis.fetch=real;}
 });

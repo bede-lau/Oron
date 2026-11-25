@@ -9,6 +9,7 @@ import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
 
 const require = createRequire(import.meta.url);
 const origin = process.env.ORON_E2E_ORIGIN || "http://127.0.0.1:5173";
@@ -23,12 +24,15 @@ test("live read-only shopping smoke", { skip: process.env.ORON_LIVE_SHOPPING !==
   if (out) await mkdir(out, { recursive: true });
   let context;
   try {
-    await cp(join(process.cwd(), "browser-companion"), extensionDir, { recursive: true });
-    const manifestPath = join(extensionDir, "manifest.json"), manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    // ORON_E2E_PACKAGED=1 loads the exact bytes Oron serves for download instead of the source folder.
+    const packaged = process.env.ORON_E2E_PACKAGED === "1", extensionRoot = packaged ? join(extensionDir, "oron-browser-companion") : extensionDir;
+    if (packaged) execFileSync("unzip", ["-q", join(process.cwd(), "public/downloads/oron-browser-companion.zip"), "-d", extensionDir]);
+    else await cp(join(process.cwd(), "browser-companion"), extensionDir, { recursive: true });
+    const manifestPath = join(extensionRoot, "manifest.json"), manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     // The store access a person would grant from the popup is granted up front in this disposable copy.
     manifest.host_permissions = [`${origin}/*`, ...(manifest.optional_host_permissions || [])]; manifest.optional_host_permissions = [];
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-    context = await playwright.chromium.launchPersistentContext(profileDir, { headless: false, viewport: { width: 1280, height: 900 }, args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`] });
+    context = await playwright.chromium.launchPersistentContext(profileDir, { headless: false, viewport: { width: 1280, height: 900 }, args: [`--disable-extensions-except=${extensionRoot}`, `--load-extension=${extensionRoot}`] });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
     const extensionId = new URL(worker.url()).host;
     const mutations = [];

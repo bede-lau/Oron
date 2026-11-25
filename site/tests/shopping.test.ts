@@ -32,7 +32,7 @@ test('shopping requests: a descriptive non-towel request keeps its size, pack, c
  const usb=parse('find an inexpensive 2 metre braided usb-c charging cable on amazon');
  assert.ok(usb.want.product.includes('cable'));assert.equal(usb.merchants.length,1);
  const generic=parse('look for a wooden chopping board on johnlewis.com');
- assert.equal(generic.merchants[0].host,'www.johnlewis.com');assert.equal(generic.merchants[0].canAddToCart,false);assert.match(generic.merchants[0].limitation,/leaves adding to basket to you/);
+ assert.equal(generic.merchants[0].host,'johnlewis.com');assert.equal(generic.merchants[0].canAddToCart,false);assert.match(generic.merchants[0].limitation,/leaves adding to basket to you/);
 });
 test('shopping requests: an explicit currency is honoured and never mixed',()=>{
  assert.equal(parse('find cheap cotton bath towels on amazon').currencySource,'store_default');

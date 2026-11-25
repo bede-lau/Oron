@@ -63,6 +63,14 @@ export function knownMerchant(id:string):ShopMerchant|null{
  const profile=profileOf(id);
  return {id,name:store.name,host:store.host,origin:`https://${store.host}`,profile,searchUrl:profile?.search||store.search,limitation:store.limitation,cartUrl:profile?.cartUrl||'',canAddToCart:!!profile?.slots.addToCart?.length&&id==='amazon-uk'};
 }
+/** A host Oron may read as a public store: a real DNS name with a public-looking suffix. Never an address, a port, a single label or a private or reserved name. */
+export function publicStoreHost(host:string):boolean{
+ const name=host.toLowerCase();
+ if(name.length>253||!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,23}$/.test(name))return false;
+ return !/(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|home|corp|test|example|invalid|onion|arpa|home\.arpa)$/.test(name);
+}
+/** The same store with or without a leading www. Used only to accept a redirect the store itself made, never to guess an address. */
+export const sameStoreHost=(a:string,b:string)=>a.toLowerCase().replace(/^www\./,'')===b.toLowerCase().replace(/^www\./,'');
 export function genericMerchant(host:string):ShopMerchant{return {id:`store:${host}`,name:host.replace(/^www\./,''),host,origin:`https://${host}`,profile:null,searchUrl:'',limitation:GENERIC_LIMITATION,cartUrl:'',canAddToCart:false};}
 
 const MATERIALS:[string,RegExp][]=[
@@ -133,9 +141,11 @@ export function parseShoppingRequest(message:string,extra:ShopMerchant[]=[],opti
  const add=(merchant:ShopMerchant|null)=>{if(merchant&&!merchants.some(item=>item.id===merchant.id)&&merchants.length<4)merchants.push(merchant);};
  for(const merchant of extra){const pattern=new RegExp(`\\b${merchant.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`,'i');if(pattern.test(rest)){add(merchant);rest=rest.replace(pattern,' @store ');}}
  for(const store of KNOWN_STORES)if(store.aliases.test(rest)&&!merchants.some(item=>item.host===store.host)){add(knownMerchant(store.id));rest=rest.replace(new RegExp(store.aliases.source,'gi'),' @store ');}
- for(const match of rest.matchAll(/\b((?:[a-z0-9-]+\.)+(?:co\.uk|com|uk|net|org|shop|store|io|eu|de|fr))\b/gi)){
-  const host=lower(match[1]).replace(/^(?!www\.)(?=[^.]+\.[^.]+$|[^.]+\.co\.uk$)/,'www.');
-  if(!merchants.some(item=>item.host===host||item.host===host.replace(/^www\./,'')))add(genericMerchant(host));rest=rest.replace(match[0],' @store ');
+ // A store named by its address is used exactly as written: any public suffix, and no "www." is ever added by guesswork.
+ for(const match of rest.matchAll(/(?:\bhttps?:\/\/)?(?<![@\w.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24})\b(?![@\w-])(?:\/\S*)?/gi)){
+  const host=lower(match[1]);
+  if(!publicStoreHost(host)||/\.(?:js|ts|tsx|jsx|json|md|txt|pdf|png|jpe?g|gif|svg|csv|html?|css|zip|py|sh|ya?ml|docx?|xlsx?)$/.test(host))continue;
+  if(!merchants.some(item=>sameStoreHost(item.host,host)))add(genericMerchant(host));rest=rest.replace(match[0],' @store ');
  }
  if(merchants.length&&!options.assume&&!STORE_CUE.test(raw))return null;
  if(!merchants.length){
@@ -262,7 +272,7 @@ function findMaterial(text:string):{name:string;evidence:string}{
  for(const [name,pattern] of MATERIALS){const match=text.match(pattern);if(match&&mention(text,match[0]).positive)return {name,evidence:clean(text.slice(Math.max(0,(match.index??0)-30),(match.index??0)+match[0].length+30))};}
  return {name:'',evidence:''};
 }
-export const isProductUrl=(merchant:ShopMerchant,url:string)=>{try{const parsed=new URL(url);if(parsed.host!==merchant.host)return false;return merchant.profile?.product?new RegExp(merchant.profile.product).test(parsed.pathname):/\/(?:product|products|p|dp|item|itm|shop\/p)\/[^/]+|[-/]p[-/]?\d{4,}|-g-\d{6,}\.html$/i.test(parsed.pathname);}catch{return false;}};
+export const isProductUrl=(merchant:ShopMerchant,url:string)=>{try{const parsed=new URL(url);if(!sameStoreHost(parsed.host,merchant.host))return false;return merchant.profile?.product?new RegExp(merchant.profile.product).test(parsed.pathname):/\/(?:product|products|p|dp|item|itm|shop\/p)\/[^/]+|[-/]p[-/]?\d{4,}|-g-\d{6,}\.html$/i.test(parsed.pathname);}catch{return false;}};
 /** One stable address per product so the same item is never inspected or ranked twice. */
 export function canonicalProductUrl(merchant:ShopMerchant,url:string):string{
  try{
@@ -278,7 +288,7 @@ export function interpretCapture(capture:ShopCapture,merchant:ShopMerchant,via:O
  let host='';try{host=new URL(capture.url).host;}catch{/* handled below */}
  const blocker=capture.blockers?.find(item=>item==='challenge'||item==='login'||item==='refused')||(capture.blockers?.includes('payment')?'payment':'');
  if(blocker)return {...empty,kind:'blocked',blocker,note:blocker==='refused'?`${merchant.name} refused a plain server read, so it needs your paired browser.`:blocker==='challenge'?`${merchant.name} showed a verification challenge. Oron does not work around those.`:blocker==='login'?`${merchant.name} asked for a sign-in. Oron never signs in for you.`:`${merchant.name} is on a payment step. That part is yours.`};
- if(host!==merchant.host)return {...empty,kind:'blocked',blocker:'redirect',note:`${merchant.name} sent the reader to ${host||'another site'}.`};
+ if(!sameStoreHost(host,merchant.host))return {...empty,kind:'blocked',blocker:'redirect',note:`${merchant.name} sent the reader to ${host||'another site'}.`};
  if(capture.order?.id)return {...empty,kind:'order',blocker:'',order:capture.order,note:''};
  const currency=merchant.profile?.currency||'';
  const cart=(capture.cart||[]).map(line=>({title:clean(line.title),price:parseMoney(line.priceText,currency),quantity:/^\d+$/.test(line.quantity)?Number(line.quantity):null,variant:clean(line.variant),ref:line.ref}));

@@ -9,6 +9,7 @@ import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
 
 const require = createRequire(import.meta.url);
 let playwright;
@@ -24,13 +25,16 @@ test("Shopping page, paired companion and simulated shop: search to test receipt
   if (shots) await mkdir(shots, { recursive: true });
   let context;
   try {
-    await cp(join(process.cwd(), "browser-companion"), extensionDir, { recursive: true });
-    const manifestPath = join(extensionDir, "manifest.json");
+    // ORON_E2E_PACKAGED=1 loads the exact bytes Oron serves for download instead of the source folder.
+    const packaged = process.env.ORON_E2E_PACKAGED === "1", extensionRoot = packaged ? join(extensionDir, "oron-browser-companion") : extensionDir;
+    if (packaged) execFileSync("unzip", ["-q", join(process.cwd(), "public/downloads/oron-browser-companion.zip"), "-d", extensionDir]);
+    else await cp(join(process.cwd(), "browser-companion"), extensionDir, { recursive: true });
+    const manifestPath = join(extensionRoot, "manifest.json");
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     // Disposable package: only the local app origin, which also hosts the simulated shop. No real store is reachable.
     manifest.host_permissions = [`${origin}/*`]; manifest.optional_host_permissions = [];
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-    context = await chromium.launchPersistentContext(profileDir, { headless: false, viewport: { width: 1280, height: 900 }, args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`] });
+    context = await chromium.launchPersistentContext(profileDir, { headless: false, viewport: { width: 1280, height: 900 }, args: [`--disable-extensions-except=${extensionRoot}`, `--load-extension=${extensionRoot}`] });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
     const extensionId = new URL(worker.url()).host;
     const deviceCalls = [];
@@ -58,6 +62,18 @@ test("Shopping page, paired companion and simulated shop: search to test receipt
     };
     await popup.locator("#code").fill(pairing.json.code);
     assert.match(await popupAction("#pair"), /paired/i);
+
+    // Ordinary chat starts a shopping search too: the reply is grounded and the search appears in the Shopping page.
+    await app.bringToFront();
+    const known = new Set((await ownerApi("/api/shopping/sessions")).json.sessions.map(session => session.id));
+    const composer = app.locator("textarea").first();
+    await composer.fill("find cheap cotton bath towels on Oron Test Shop");
+    await composer.press("Enter");
+    await app.getByText(/Cheapest with a known delivered total so far: Everyday 100% Cotton Bath Towels, Pack of 2/).first().waitFor({ timeout: 30_000 });
+    await snap(app, "00-chat-starts-shopping");
+    const fromChat = (await ownerApi("/api/shopping/sessions")).json.sessions.filter(session => !known.has(session.id));
+    assert.equal(fromChat.length, 1, "the chat message created one shopping search");
+    assert.equal(fromChat[0].query, "cotton bath towels");
 
     // Search from the Shopping page with a described, negated request.
     await app.bringToFront();

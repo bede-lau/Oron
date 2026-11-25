@@ -2,7 +2,7 @@
 // One record per session, changed only by compare-and-swap. Oron reads; the owner approves the one cart change;
 // payment, sign-in and merchant challenges are always the owner's.
 import {SHOP_LIMITS,type ShopCapture,type ShopOption} from '../../browser-companion/shopping.mjs';
-import {assessOffer,canonicalProductUrl,isProductUrl,captureFromHtml,formatMoney,interpretCapture,applyIntent,parseShoppingRequest,rankOffers,tokens,type Money,type Offer,type OfferVariant,type Ranking,type ShopMerchant,type ShopRequest,type Verdict} from './shopping';
+import {assessOffer,genericMerchant,publicStoreHost,sameStoreHost,canonicalProductUrl,isProductUrl,captureFromHtml,formatMoney,interpretCapture,applyIntent,parseShoppingRequest,rankOffers,tokens,type Money,type Offer,type OfferVariant,type Ranking,type ShopMerchant,type ShopRequest,type Verdict} from './shopping';
 
 export class ShoppingError extends Error{readonly status:number;readonly code:string;constructor(status:number,message:string,code='shopping_error'){super(message);this.status=status;this.code=code;}}
 export type ShopCandidate={id:string;merchantId:string;url:string;title:string;source:'merchant_search'|'public_search'|'owner_link'|'owner_opened';state:'pending'|'read'|'failed'|'blocked'|'needs_browser';note:string;attempts:number};
@@ -63,7 +63,8 @@ export async function networkRead(url:string,merchant:ShopMerchant):Promise<Shop
   let current=url;
   for(let hop=0;hop<4;hop++){
    const parsed=new URL(current);
-   if(parsed.protocol!=='https:'||parsed.host!==merchant.host)return {...captureFromHtml(current,'',200,Date.now()),blockers:[]};
+   // Only the store's own host is read. A redirect the store itself makes between its bare and www name is followed; any other site is not.
+   if(parsed.protocol!=='https:'||parsed.port||!sameStoreHost(parsed.host,merchant.host)||(!merchant.profile&&!publicStoreHost(parsed.host)))return {...captureFromHtml(current,'',200,Date.now()),blockers:[]};
    const response=await fetch(current,{redirect:'manual',signal:AbortSignal.timeout(12_000),headers:{'User-Agent':'OronShoppingReader/1.0 (personal shopping assistant; read-only)','Accept':'text/html,application/xhtml+xml','Accept-Language':'en-GB,en;q=0.8'}});
    if(response.status>=300&&response.status<400&&response.headers.get('location')){current=new URL(response.headers.get('location')!,current).href;await response.body?.cancel();continue;}
    const html=(await response.text()).slice(0,2_500_000);
@@ -190,7 +191,15 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
  async function addLink(owner:string,input:{id?:unknown;url?:unknown}){
   const {session}=await mutate(owner,String(input.id),async session=>{
    let host='';try{host=new URL(String(input.url)).host;}catch{fail(400,'Send the full product address.','invalid_url');}
-   const merchant=session.request.merchants.find(item=>item.host===host)??fail(400,'That address is not on a store in this search.','invalid_url');
+   let merchant=session.request.merchants.find(item=>item.host===host)??session.request.merchants.find(item=>sameStoreHost(item.host,host));
+   if(!merchant){
+    // A product link on another public store joins the comparison as a generic store, read at the address given.
+    if(!publicStoreHost(host))fail(400,'That address is not a public store page I can read.','invalid_url');
+    if(session.request.merchants.length>=6)fail(400,'This search already has as many stores as I can compare. Start a new search for that link.','too_many_stores');
+    merchant=genericMerchant(host);session.request.merchants=[...session.request.merchants,merchant];
+    session.merchants=[...session.merchants,{id:merchant.id,name:merchant.name,host:merchant.host,limitation:merchant.limitation,discovery:'Added from a link you pasted.',state:'empty'}];
+   }
+   {const parsed=new URL(String(input.url));if(parsed.username||parsed.password||(!merchant.profile&&(parsed.protocol!=='https:'||parsed.port)))fail(400,'That address is not a public store page I can read.','invalid_url');}
    const [candidate]=addCandidates(session,merchant,[{url:String(input.url),title:''}],'owner_link');
    const target=candidate??session.candidates.find(item=>item.url===canonicalProductUrl(merchant,String(input.url)))!;
    await readCandidate(owner,session,merchant,target);recompute(session);step(session,`Read the link you added on ${merchant.name}`);
