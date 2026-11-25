@@ -198,7 +198,8 @@ export function applyIntent(request:ShopRequest,data:unknown):ShopRequest{
  if(!data||typeof data!=='object'||Array.isArray(data))return request;
  const input=data as Record<string,unknown>,list=(value:unknown,max:number)=>Array.isArray(value)?value.slice(0,max):[];
  const product=[...new Set(tokens(phraseOf(input.product)).filter(word=>!STOP.has(word)&&word.length>1&&!/^\d+$/.test(word)))].slice(0,3);
- if(!product.length)return request;
+ // Anything off the schema is dropped whole, so a malformed or steered answer cannot reshape the search.
+ if(!product.length||typeof input.product!=='string'||input.product.trim().split(/\s+/).length>3||['required','preferred','excluded','materials'].some(key=>!Array.isArray(input[key])))return request;
  const feature=(value:unknown,must:boolean):ShopFeature|null=>{if(!value||typeof value!=='object')return null;const item=value as Record<string,unknown>,label=phraseOf(item.label),any=[...new Set([label,...list(item.phrases,8).map(phrase=>phraseOf(phrase))].filter(phrase=>phrase.length>=3))];return label&&any.length?{label,any,must}:null;};
  const features:ShopFeature[]=[];
  for(const item of [...list(input.required,5).map(value=>feature(value,true)),...list(input.preferred,4).map(value=>feature(value,false))])if(item&&!features.some(found=>found.label===item.label))features.push(item);
