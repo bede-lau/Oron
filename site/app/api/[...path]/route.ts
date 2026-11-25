@@ -221,6 +221,15 @@ async function handle(request:Request){
    }else if(method!=='GET')throw new HttpError(405,'Use the student access settings.');
    return json({participants:await student.studentAccessList(owner)});
   }
+  if(path[0]==='spending-ledger'){
+   const ledger=await import('@/lib/oron/spending-ledger');
+   if(method==='GET'&&path.length===1)return json(await ledger.spendingLedger(owner));
+   if(method==='POST'&&path.length===2){
+    if(path[1]==='review')return json(await ledger.reviewSpending(owner,await jsonBody(request)));
+    if(path[1]==='confirm')return json(await ledger.confirmSpending(owner,await jsonBody(request)));
+   }
+   throw new HttpError(404,'Unknown ledger operation.');
+  }
   if(path[0]==='bank-sandbox'){
    const bank=await import('@/lib/oron/bank-sandbox');
    if(method==='GET'&&!path[1])return json(await bank.bankSandboxStatus(owner));
