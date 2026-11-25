@@ -7,6 +7,7 @@ import { changedSearchWatchItems, qualifySearchWatchItem, type SearchWatchItem, 
 import { claimMonitorFetch, releaseMonitorFetch } from './monitor-limits';
 import { HttpError } from './auth';
 import { isOverloadError } from './d1-errors';
+import { isSportsFeedId, sportsHistory } from './openliga-watch';
 import { isYouTubeFeedId } from './youtube-uploads';
 import { isPublisherFeedId, type PublisherFeedItem, type PublisherFeedSnapshot } from './publisher-feed';
 import type { MastodonWatchItem } from './mastodon-watch';
@@ -526,7 +527,8 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
   // Early TechCrunch watches stored the feed ID only on the owned source.
   const feedId=item.feedId??'techcrunch';
   const youtube=isYouTubeFeedId(feedId);
-  const publisher=youtube?'YouTube':'TechCrunch';
+  const sports=isSportsFeedId(feedId);
+  const publisher=sports?'OpenLigaDB':youtube?'YouTube':'TechCrunch';
   if(!source||source.provider!=='publisher-feed'||source.feedId!==feedId||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The publisher feed source is no longer available.'});return {checked:false,notified:false,reason:'The publisher feed source is unavailable.'};}
   if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The publisher feed source is not ready.');return {checked:false,notified:false,reason:'The publisher feed source is not ready.'};}
   if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
@@ -541,9 +543,9 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
     const matches=snapshot.items.filter(feedItem=>publisherMatches(feedItem,query));
     const started=Number(latest.createdAt||item.createdAt);
     const publicationFloor=youtube?Math.floor(started/1000)*1000:started-24*60*60_000;
-    const recent=matches.filter(feedItem=>{const freshness=feedItem.publishedAt||feedItem.updatedAt;const published=freshness?Date.parse(freshness):NaN;return Number.isFinite(published)&&published>=publicationFloor&&published<=(youtube?now:now+24*60*60_000);});
-    const previous=new Set(Array.isArray(latest.publisherItemIds)?latest.publisherItemIds.filter((id:unknown):id is string=>typeof id==='string'):[]);
-    const baselineIds=[...new Set([...previous,...snapshot.items.map(feedItem=>feedItem.id)])].slice(-500);
+    const recent=sports?matches:matches.filter(feedItem=>{const freshness=feedItem.publishedAt||feedItem.updatedAt;const published=freshness?Date.parse(freshness):NaN;return Number.isFinite(published)&&published>=publicationFloor&&published<=(youtube?now:now+24*60*60_000);});
+    const previous=new Set<string>(Array.isArray(latest.publisherItemIds)?latest.publisherItemIds.filter((id:unknown):id is string=>typeof id==='string'):[]);
+    const baselineIds=sports?sportsHistory(previous,snapshot.items):[...new Set([...previous,...snapshot.items.map(feedItem=>feedItem.id)])].slice(-500);
     // When the history window rotates, an old upload resurfacing from outside it
     // must not be presented as newly published.
     const oldestUnseen = youtube && previous.size >= 500 ? Math.floor(Number(latest.lastCheckedAt || started)/1000)*1000 : publicationFloor;

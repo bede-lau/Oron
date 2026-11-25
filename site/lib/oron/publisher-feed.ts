@@ -1,5 +1,6 @@
+import { isSportsFeedId, sportsFeedUrl, type SportsFeedId } from './openliga-watch';
 import { isYouTubeFeedId, youtubeChannelUrl, type YouTubeFeedId } from './youtube-uploads';
-export type PublisherFeedId = 'techcrunch' | YouTubeFeedId;
+export type PublisherFeedId = 'techcrunch' | YouTubeFeedId | SportsFeedId;
 export type PublisherFeedItem = {
   id: string;
   title: string;
@@ -37,11 +38,11 @@ export const PUBLISHER_FEEDS: Readonly<Record<'techcrunch', PublisherFeedMetadat
 });
 
 export function isPublisherFeedId(input: unknown): input is PublisherFeedId {
-  return input === 'techcrunch' || isYouTubeFeedId(input);
+  return input === 'techcrunch' || isYouTubeFeedId(input) || isSportsFeedId(input);
 }
 
 export function publisherFeedUrl(id: PublisherFeedId) {
-  return id === 'techcrunch' ? PUBLISHER_FEEDS.techcrunch.feedUrl : youtubeChannelUrl(id);
+  return id === 'techcrunch' ? PUBLISHER_FEEDS.techcrunch.feedUrl : isSportsFeedId(id) ? sportsFeedUrl(id) : youtubeChannelUrl(id);
 }
 
 const MAX_FEED_BYTES = 300_000;

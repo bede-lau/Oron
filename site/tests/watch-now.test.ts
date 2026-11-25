@@ -256,6 +256,67 @@ test('confirmed YouTube channel baseline sends one public upload once and preser
   assert.equal(telegramMessages.length,1);
 });
 
+test('sports chat confirms an exact team and scheduler alerts once for final scores, corrections and reschedules', {concurrency:false}, async t => {
+  const {fake, now} = await fixture(t);
+  let clock = nextDaytime(now);
+  t.mock.method(Date, 'now', () => clock);
+  fake.sqlite.prepare('DELETE FROM records WHERE owner=?').run(owner);
+  fake.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('sport-chat', owner, 'conversation', JSON.stringify({title:'New chat',preview:'',messageCount:0}), clock, clock);
+  const {ask} = await import('../lib/oron/agent.ts');
+  const {executeTurn} = await import('../lib/oron/turns.ts');
+  const run=(key:string,message:string)=>executeTurn({owner,conversationId:'sport-chat',key,requestHash:key,channel:'web'},turn=>ask(owner,message,false,undefined,'sport-chat',{turn,deferMemoryJob:true}));
+  const team1={teamId:2617,teamName:'FC Arsenal',shortName:'Arsenal'};
+  const team2={teamId:123,teamName:'City'};
+  const season = new Date().getUTCFullYear() - (new Date().getUTCMonth()<6?1:0);
+  const league={leagueId:5996,leagueSeason:String(season),leagueShortcut:'pl',sport:{sportId:1}};
+  const originalKickoff=new Date(clock+7*86_400_000).toISOString();
+  const nextMatch={...league,matchID:333,team1,team2,matchDateTimeUTC:originalKickoff,matchIsFinished:false};
+  const fullTime={resultTypeID:2,resultTypeKind:'After90Minutes',pointsTeam1:2,pointsTeam2:1};
+  const lastMatch={...nextMatch,matchID:222,matchDateTimeUTC:new Date(clock-86_400_000).toISOString(),matchResults:[fullTime]};
+  const previous=globalThis.fetch;
+  globalThis.fetch=async(input,init)=>{
+    const url=new URL(String(input));
+    if(url.hostname!=='api.openligadb.de')return previous(input,init);
+    if(url.pathname==='/getavailableleagues/'+season)return Response.json([league]);
+    if(url.pathname==='/getavailableteams/pl/'+season)return Response.json([team1,team2]);
+    if(url.pathname==='/getnextmatchbyleagueteam/5996/2617')return Response.json(nextMatch);
+    assert.equal(url.pathname,'/getlastmatchbyleagueteam/5996/2617');
+    return Response.json(lastMatch);
+  };
+  const proposed=await run('sports-request','Watch Arsenal fixtures and final scores in the Premier League hourly');
+  assert.ok(proposed.kind==='completed');
+  assert.match(proposed.result.reply.summary,/FC Arsenal.*Premier League.*fixture changes and final scores.*60 minutes.*OpenLigaDB/);
+  assert.equal(fake.sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE owner=? AND kind='watch'").get(owner)?.n,0);
+  clock+=100;
+  const confirmed=await run('sports-confirm','confirm watch');
+  assert.ok(confirmed.kind==='completed');
+  assert.match(confirmed.result.reply.summary,/watch saved/i);
+  const row=fake.sqlite.prepare("SELECT id FROM records WHERE owner=? AND kind='watch'").get(owner);
+  assert.ok(typeof row?.id==='string');
+  const id=row.id;
+  const first=await get(owner,'watch',id);
+  assert.deepEqual(first?.publisherItemIds,['fixture:333:'+originalKickoff]);
+  assert.equal(telegramMessages.length,0);
+  const tick=async()=>{clock=(await get(owner,'watch',id))!.dueAt;return (await serviceWatchTick(owner,clock)).result;};
+  lastMatch.matchIsFinished=true;
+  assert.deepEqual(await tick(),{checked:1,notified:1});
+  assert.match(telegramMessages[0],/FC Arsenal 2–1 City/);
+  assert.match(telegramMessages[0],/getmatchdata\/222/);
+  assert.match(telegramMessages[0],/OpenLigaDB · ODbL 1.0/);
+  assert.deepEqual(await tick(),{checked:1,notified:0});
+  fullTime.pointsTeam1=1;
+  nextMatch.matchDateTimeUTC=new Date(clock+5*86_400_000).toISOString();
+  assert.deepEqual(await tick(),{checked:1,notified:1});
+  assert.match(telegramMessages[1],/FC Arsenal 1–1 City/);
+  assert.match(telegramMessages[1],/Fixture: FC Arsenal v City/);
+  fullTime.pointsTeam1=2;
+  nextMatch.matchDateTimeUTC=originalKickoff;
+  assert.deepEqual(await tick(),{checked:1,notified:1});
+  assert.match(telegramMessages[2],/FC Arsenal 2–1 City/);
+  assert.deepEqual(await tick(),{checked:1,notified:0});
+  assert.equal(telegramMessages.length,3);
+});
+
 test('preview does not advance the baseline and automatic service checks send newly changed qualifying facts once', { concurrency: false }, async t => {
   const { fake, now } = await fixture(t);
   const daytime = nextDaytime(now);

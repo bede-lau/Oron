@@ -16,6 +16,7 @@ export default function WellbeingJournal() {
   const [date, setDate] = useState("");
   const [mood, setMood] = useState("");
   const [note, setNote] = useState("");
+  const [prompt, setPrompt] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -33,7 +34,7 @@ export default function WellbeingJournal() {
       const next = await request<JournalView>("/api/journal");
       setView(next); setNotice(message);
       if (reset) {
-        setEntry(null); setDate(next.today); setMood(""); setNote("");
+        setEntry(null); setDate(next.today); setMood(""); setNote(""); setPrompt("");
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "I couldn’t update your journal.");
@@ -50,7 +51,7 @@ export default function WellbeingJournal() {
 
   function saveEntry(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,...(entry ? {revision:entry.revision} : {})});
+    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,...(entry ? {revision:entry.revision} : {})});
     const target = entry ? `/api/journal/${encodeURIComponent(entry.id)}` : "/api/journal";
     void change(() => request(target,{method:entry?"PATCH":"POST",body}),"Entry saved.",true);
   }
@@ -62,7 +63,7 @@ export default function WellbeingJournal() {
 
   function exportEntries() {
     if (!view) return;
-    const content = view.entries.map(({ date:day, mood:rating, note:text }) => ({date:day,rating,note:text}));
+    const content = view.entries.map(({ date:day, mood:rating, note:text, prompt:question }) => ({date:day,rating,note:text,...(question ? {prompt:question} : {})}));
     const link = document.createElement("a");
     const url = URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:"application/json"}));
     link.href = url;
@@ -72,7 +73,7 @@ export default function WellbeingJournal() {
   }
 
   const focusEntry = (item: JournalEntry) => {
-    setEntry(item); setDate(item.date); setMood(item.mood === null ? "" : String(item.mood)); setNote(item.note);
+    setEntry(item); setDate(item.date); setMood(item.mood === null ? "" : String(item.mood)); setNote(item.note); setPrompt(item.prompt ?? "");
     window.requestAnimationFrame(() => document.getElementById("oron-journal-note")?.focus());
   };
 
@@ -99,11 +100,18 @@ export default function WellbeingJournal() {
             <select id="oron-journal-mood" value={mood} onChange={event=>setMood(event.target.value)}>
               <option value="">Skip</option><option value="1">1 · Very low</option><option value="2">2 · Low</option><option value="3">3 · Okay</option><option value="4">4 · Good</option><option value="5">5 · Very good</option>
             </select>
+            <label htmlFor="oron-journal-prompt">Reflection question (optional)</label>
+            <input id="oron-journal-prompt" list="oron-journal-prompts" maxLength={200} value={prompt} onChange={event=>setPrompt(event.target.value)} placeholder="Choose a question or write your own" />
+            <datalist id="oron-journal-prompts">
+              <option value="What gave me energy today?" />
+              <option value="What made studying easier or harder?" />
+              <option value="What would I like to try tomorrow?" />
+            </datalist>
             <label htmlFor="oron-journal-note">Reflection</label>
             <textarea id="oron-journal-note" value={note} onChange={event=>setNote(event.target.value)} maxLength={2000} rows={3} placeholder="What’s on your mind today?" />
             <div className="settings-actions">
               <Button type="submit" disabled={busy || (!note.trim() && !mood)}>Save entry</Button>
-              {entry && <Button type="button" variant="ghost" onClick={()=>{setEntry(null);setDate(view.today);setMood("");setNote("");}}>Cancel edit</Button>}
+              {entry && <Button type="button" variant="ghost" onClick={()=>{setEntry(null);setDate(view.today);setMood("");setNote(""); setPrompt("");}}>Cancel edit</Button>}
             </div>
           </form>
         </>}
@@ -134,6 +142,7 @@ export default function WellbeingJournal() {
         <Button type="button" variant="outline" onClick={exportEntries}>Export entries as JSON</Button>
         <ul>{view.entries.map(item=><li key={item.id} id={`oron-journal-entry-${item.id}`} tabIndex={-1}>
           <h4><time dateTime={item.date}>{item.date}</time>{item.mood !== null && ` · Mood ${item.mood}/5`}</h4>
+          {item.prompt && <p><strong>{item.prompt}</strong></p>}
           {item.note && <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{item.note}</p>}
           {view.preferences.enabled && <Button type="button" variant="ghost" disabled={busy} onClick={()=>focusEntry(item)}>Edit <span className="sr-only">entry from {item.date}</span></Button>}
           <Button type="button" variant="ghost" disabled={busy} onClick={()=>removeEntry(item)}>Remove <span className="sr-only">entry from {item.date}</span></Button>

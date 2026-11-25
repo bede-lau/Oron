@@ -70,14 +70,14 @@ export function formatPublicSearchDigest(input: { query:string; items:SearchWatc
 export function formatPublisherFeedAlert(input:{publisher:string;feedTitle:string;feedUrl:string;items:PublisherFeedItem[];checkedAt:number;query?:string|null;currentMatches?:boolean}):string {
   const visible=input.items.slice(0,5);
   return [
-    input.publisher==='YouTube' ? (input.currentMatches?'Current YouTube uploads':'New YouTube uploads') : (input.currentMatches?'Publisher feed matches':'New publisher feed items'),
+    input.publisher==='OpenLigaDB' ? (input.currentMatches?'Current fixture and score information':'Team fixture or score update') : input.publisher==='YouTube' ? (input.currentMatches?'Current YouTube uploads':'New YouTube uploads') : (input.currentMatches?'Publisher feed matches':'New publisher feed items'),
     input.publisher,
     ...(input.query?[`Topic: ${compact(input.query,160)}`]:[]),
     '',
     ...visible.flatMap(item=>[`• ${item.title}`,`  ${item.url}`,...(item.publishedAt?[`  Published: ${item.publishedAt}`]:[])]),
     ...(input.items.length>visible.length?[`${input.items.length-visible.length} more items are in the feed.`]:[]),
     '',
-    input.publisher==='YouTube' ? 'Source: YouTube Data API. Open a video to watch it.' : `${input.publisher} RSS. Titles are shown as supplied by the publisher; open the article for full content.`,
+    input.publisher==='OpenLigaDB' ? 'Data from OpenLigaDB · ODbL 1.0 · https://opendatacommons.org/licenses/odbl/1-0/' : input.publisher==='YouTube' ? 'Source: YouTube Data API. Open a video to watch it.' : `${input.publisher} RSS. Titles are shown as supplied by the publisher; open the article for full content.`,
     `Checked: ${new Date(input.checkedAt).toISOString()}`,
     `Feed: ${input.feedUrl}`,
   ].join('\n');

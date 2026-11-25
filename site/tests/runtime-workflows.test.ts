@@ -758,3 +758,45 @@ test('snooze fences competing revisions, terminal states and an unresolved Teleg
     assert.equal((await get(owner,'followup',task.id))?.snoozedUntil,first);
   } finally { fake.close(); }
 });
+
+test('two independently pinned fixture workspaces schedule one private Telegram brief each and keep destinations and evidence isolated', async t => {
+  const first=await fixture(), second=new D1Fixture();
+  t.after(()=>{first.close();second.close();});
+  const {ownerForUser}=await import('../lib/oron/auth.ts');
+  const accounts=[
+    {database:first,id:'student-fixture-a',chat:'telegram-fixture-a',marker:'exam-room-amber'},
+    {database:second,id:'student-fixture-b',chat:'telegram-fixture-b',marker:'seminar-room-violet'},
+  ];
+  const user=(id:string)=>({userId:id,displayName:id,email:id+'@example.test',fullName:null});
+  const use=(account:typeof accounts[number])=>{runtimeEnv.DB=account.database as unknown as D1Database;};
+  const now=Date.parse('2026-11-25T12:00:00Z');
+  for(const account of accounts){
+    use(account);
+    await keySet('owner',account.id);
+    await ownerForUser(user(account.id));
+    await put(account.id,'memory',{text:account.marker},'same-record-id');
+    await saveSettings(account.id,{telegramChatId:account.chat,telegramUserId:account.id,briefEnabled:true,briefTime:'08:00',timeZone:'UTC',quietHours:{start:'22:00',end:'07:00'},schedulerConnected:true});
+  }
+  (globalThis as Record<string,unknown>).__oronTestAsk=async(actor:string)=>{
+    const source=await get(actor,'memory','same-record-id');
+    assert.ok(source);
+    return {reply:{summary:String(source.text),sections:[],sources:[],followUp:null}};
+  };
+  for(const [index,account] of accounts.entries()){
+    use(account);
+    const other=accounts[1-index];
+    await assert.rejects(()=>ownerForUser(user(other.id)),{status:403});
+    assert.equal(await get(other.id,'memory','same-record-id'),null);
+    assert.equal((await tickScheduled(account.id,now)).brief,'sent');
+    assert.equal((await tickScheduled(account.id,now+60_000)).brief,'sent');
+    assert.equal(await keyGet('brief-run:'+other.id+':2026-11-25'),null);
+  }
+  const sends=telegramCalls.filter(call=>call.method==='sendMessage').map(call=>call.payload);
+  assert.equal(sends.length,2);
+  for(const [index,account] of accounts.entries()){
+    const recipients=sends.filter(payload=>payload.chat_id===account.chat);
+    assert.equal(recipients.length,1);
+    assert.ok(String(recipients[0].text).includes(account.marker));
+    assert.ok(!String(recipients[0].text).includes(accounts[1-index].marker));
+  }
+});

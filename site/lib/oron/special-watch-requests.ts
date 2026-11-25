@@ -7,7 +7,7 @@ import { isBlueskyHandle } from './bluesky-watch';
 export type SpecialWatchRequest =
   | { condition: 'apple_price'; url: string; thresholdPence: number; intervalMinutes: number }
   | { condition: 'gov_news'; url: typeof GOV_NEWS_FEED; topic: string; intervalMinutes: number }
-  | { condition: 'publisher_feed'; feedId: PublisherFeedId; query: string | null; intervalMinutes: number }
+  | { condition: 'publisher_feed'; feedId: PublisherFeedId; query: string | null; sportsTeam?: string; intervalMinutes: number }
   | { condition: 'mastodon_account'; username: string; intervalMinutes: number }
   | { condition: 'bluesky_account'; username: string; intervalMinutes: number }
   | { condition: 'topic_watch'; query: string; intervalMinutes: number };

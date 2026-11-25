@@ -1089,6 +1089,29 @@ test('an App Store comparison ranks only verified GBP offers and keeps failures 
  assert.equal(calls.length,3);
 });
 
+test('optional journal prompts survive an older editor and are private, editable, and removable',async t=>{
+ const {sqlite}=fixture(t);
+ const previous=environment.TOKEN_ENCRYPTION_KEY;
+ environment.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,2).toString('base64');
+ t.after(()=>{environment.TOKEN_ENCRYPTION_KEY=previous;});
+ const {saveJournalPreferences,writeJournalEntry,readJournal}=await import('../lib/oron/wellbeing-journal.ts');
+ const entry={date:'2026-03-02',mood:null,note:'Library time helped.'};
+ await saveJournalPreferences('owner',{enabled:true,overview:true});
+ const question='What helped with revision?';
+ const created=await writeJournalEntry('owner',{...entry,prompt:question},null,T0);
+ assert.equal(created.prompt,question);
+ assert.ok(!String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(created.id)?.data).includes(question));
+ assert.deepEqual((await readJournal('second',T0)).entries,[]);
+ const edited=await writeJournalEntry('owner',{...entry,note:'A study break.'},created,T0);
+ assert.equal(edited.prompt,question);
+ assert.equal((await readJournal('owner',T0)).entries[0].prompt,question);
+ await assert.rejects(writeJournalEntry('owner',{...entry,prompt:'X'.repeat(201)},edited,T0),/200 characters/);
+ const cleared=await writeJournalEntry('owner',{...entry,prompt:''},edited,T0);
+ assert.equal(cleared.prompt,undefined);
+ await assert.rejects(writeJournalEntry('owner',{...entry,prompt:'Stale question'},edited,T0),/changed/i);
+ assert.equal((await readJournal('owner',T0)).entries[0].prompt,undefined);
+});
+
 test('private journal requires opt-in and protects entry contents, revisions, and separate overview consent',async t=>{
  const {sqlite}=fixture(t);
  const previousKey=environment.TOKEN_ENCRYPTION_KEY;
@@ -1609,4 +1632,60 @@ test('life-admin conversation prepares four editable emails, confirms personal f
     }
   }
   assert.deepEqual(sent,['returns@example.test']);assert.deepEqual(telegram,[]);
+});
+
+test('public student travel and grocery chat binds predictions to the station, prices to the GB barcode, and rail handoff to the supplied journey',async t=>{
+  const network=globalThis.fetch;
+  fixture(t);
+  const live=process.env.ORON_STUDENT_PUBLIC_READS==='true';
+  const now=Date.now();
+  const callLog:string[]=[];
+  const tubeId='940GZZLUWLO';
+  const marker='20718121';
+  const price={id:367759,product_code:marker,product:{code:marker,product_name:'Milk',quantity:'2 L'},price:1.69,currency:'GBP',date:new Date(now-86_400_000).toISOString().slice(0,10),proof_id:147209,location:{osm_name:'Lidl',osm_address_city:'Tettenhall Wood',osm_address_country_code:'GB'}};
+  const arrival={id:'a',naptanId:tubeId,modeName:'tube',lineName:'Jubilee',destinationName:'Stratford Underground Station',stationName:'Waterloo Underground Station',platformName:'Eastbound',timestamp:new Date(now).toISOString(),expectedArrival:new Date(now+600_000).toISOString()};
+  globalThis.fetch=(async(url,init)=>{
+    assert.ok(!init?.method || init.method==='GET');
+    const u=new URL(String(url));callLog.push(u.href);
+    assert.ok(['api.tfl.gov.uk','prices.openfoodfacts.org'].includes(u.hostname));
+    if(live)return network(url,init);
+    if(u.pathname==='/StopPoint/Search/Waterloo')return Response.json({matches:[{id:'HUBWAT',name:'Waterloo',modes:['tube']}]});
+    if(u.pathname==='/StopPoint/HUBWAT')return Response.json({id:'HUBWAT',children:[{id:tubeId,modes:['tube']}]});
+    if(u.pathname==='/StopPoint/'+tubeId+'/Arrivals')return Response.json([arrival,{...arrival,naptanId:'other',lineName:'Wrong station'},{...arrival,timestamp:new Date(now-60*60_000).toISOString(),lineName:'Old prediction'}]);
+    if(u.pathname==='/api/v1/prices'){
+      assert.equal(u.searchParams.get('product_code'),marker);
+      assert.equal(u.searchParams.get('location__osm_address_country_code'),'GB');
+      return Response.json({items:[price,{...price,price:500,location:{...price.location,osm_address_country_code:'US'}},{...price,price:700,product_code:'incorrect'},{...price,price:900,date:new Date(now+86_400_000).toISOString().slice(0,10)}]});
+    }
+    throw new Error('Unexpected provider path');
+  }) as typeof fetch;
+  const chats=conversationStore(db());
+  const chat=await chats.create('owner');
+  const askChat=(message:string)=>ask('owner',message,false,undefined,chat.id,{deferMemoryJob:true});
+  const home=await askChat('Find a train home');
+  assert.match(home.reply.summary,/Which stations/);
+  const journey=await askChat('London Euston to Manchester Piccadilly tomorrow at 09:00');
+  assert.equal(journey.reply.sources[0].url,'https://www.nationalrail.co.uk/journey-planner/');
+  assert.match(JSON.stringify(journey.reply.sections),/London Euston to Manchester Piccadilly/);
+  assert.equal(callLog.length,0);
+  const askStation=await askChat('Next Tube trains');assert.match(askStation.reply.summary,/Station:/);
+  const arrivals=await askChat('Station: Waterloo');
+  assert.equal(arrivals.completion.status,'evidence_ready',arrivals.reply.summary);
+  assert.equal(arrivals.reply.sources[0].url,'https://api.tfl.gov.uk/StopPoint/'+tubeId+'/Arrivals');
+  assert.doesNotMatch(JSON.stringify(arrivals.reply),/Old prediction|Wrong station/);
+  const prompt=await askChat('Compare UK grocery prices for milk');
+  assert.match(prompt.reply.summary,/barcode/);
+  const observed=await askChat(marker);
+  assert.equal(observed.completion.status,'evidence_ready',observed.reply.summary);
+  assert.match(observed.reply.sources[0].url,/^https:\/\/prices\.openfoodfacts\.org\/api\/v1\/prices\/\d+$/);
+  assert.match(JSON.stringify(observed.reply.sections),/checkout total.*unverified/);
+  if(!live)assert.doesNotMatch(JSON.stringify(observed.reply),/500\.00|700\.00|900\.00/);
+  if(live){
+    const evidence=await (await network(observed.reply.sources[0].url)).json() as Data;
+    assert.equal(evidence.product_code,marker);assert.equal(evidence.location.osm_address_country_code,'GB');
+    assert.ok(JSON.stringify(observed.reply.sections).includes('£'+Number(evidence.price).toFixed(2)));
+    const reread=await (await network(arrivals.reply.sources[0].url)).json() as Data[];
+    assert.ok(reread.some(r=>r.naptanId===tubeId&&r.modeName==='tube'&&JSON.stringify(arrivals.reply.sections).includes(r.lineName)));
+    t.diagnostic('Independent source reads matched TfL '+tubeId+' and GB Open Prices observation '+evidence.id+' ('+evidence.date+').');
+  }
 });
