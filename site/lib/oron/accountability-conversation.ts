@@ -32,17 +32,37 @@ const question=(field:AccountabilitySetupDraft['waitingFor'])=>({
  confirmation:'',
 }[field]);
 
+function conversationalGoal(text:string){
+ const prompt=/^(?:(?:please|can you|could you)\s+)?(?:help me (?:stay consistent with|stick (?:with|to)|keep up with)|hold me accountable (?:for|to)|keep me on track with)\s+(.+?)(?=[.!?;,]|\s+(?:and\s+)?(?:check in|check on me|every |each |daily |weekly )|$)/i.exec(text);
+ const stated=/^I (?:want to|would like to|keep putting off|am trying to|[’']m trying to)\s+(.+?)[.!?;,]\s*(?:can you |could you |please )?(?:check in(?: on me)?|keep me accountable|hold me accountable)\b/i.exec(text);
+ return clean((prompt??stated)?.[1]??'',120);
+}
+function cadenceWording(text:string){
+ return text.replace(/\b(?:each|every) day\b/gi,'daily')
+  .replace(/\b(?:each|every) (Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\b/gi,'weekly on $1')
+  .replace(/\bon (Sundays|Mondays|Tuesdays|Wednesdays|Thursdays|Fridays|Saturdays)\b/gi,(_,day:string)=>'weekly on '+day.slice(0,-1));
+}
+export function requestedTone(text:string):AccountabilitySetupDraft['tone']{
+ const value=text.trim().replace(/[.!]+$/,'').toLowerCase();
+ if(/^(?:please )?(?:keep (?:it|them) |be |use (?:a )?)?(?:gentle|encouraging|gentler|more encouraging)(?: tone| check-ins?)?(?: please)?$/.test(value))return 'gentle';
+ if(/^(?:please )?(?:keep (?:it|them) |be |use (?:a )?)?(?:direct|more direct|straightforward)(?: tone| check-ins?)?(?: please)?$/.test(value))return 'direct';
+ return null;
+}
+
 export function isAccountabilitySetupIntent(text:string){
  const value=text.trim();
  if(/^(?:summari[sz]e|quote|repeat|translate|explain|what does)\b/i.test(value)||/^['"“‘][\s\S]*['"”’]$/.test(value))return false;
+ if(conversationalGoal(value))return true;
  const direct=/^(?:(?:please|could you|can you|i want to|i'd like to|i would like to)\s+)?(?:set up|create|start|track|keep me accountable|help me stay on track|help me finish|help me study)\b/i.test(value);
  const wantsGoal=/^(?:i want|i'd like|i would like|i need)\s+(?:to\s+set\s+up\s+)?(?:a|an)\b[\s\S]{0,100}\b(?:study|assignment|coursework|exam|dissertation|commitment|unfinished)\s+goal\b/i.test(value);
  const commitmentIntent=/^(?:(?:please|could you|can you)\s+)?(?:i have|i want|i need|help me|set up|create|track|keep me accountable|stay accountable)\b[\s\S]{0,180}\b(?:unfinished|uncompleted)?\s*commitment\b/i.test(value);
  return (direct||wantsGoal||commitmentIntent)
-  && /\b(?:study|studying|assignment|coursework|exam|dissertation|commitment|goal|unfinished|finish)\b/i.test(value);
+  && /\b(?:study|studying|assignment|coursework|exam|dissertation|commitment|goal|unfinished|finish|workouts?|fitness|running|training)\b/i.test(value);
 }
 
 export function explicitCadence(text:string):AccountabilitySetupDraft['cadence']{
+ text=cadenceWording(text);
+ if(/\b(?:daily|weekly)\b[^.!?;\n]{0,65}\b(?:and|or)\s+(?:(?:also|on|at|every|each)\s+)*(?:daily|weekly|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|\d{1,2}(?::\d\d)?\s*(?:am|pm))\b/i.test(text))return null;
  const timeText='(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?';
  const daily=new RegExp(`\\bdaily(?:\\s+at)?\\s+${timeText}\\b(?!:)`,'i').exec(text);
  const weekly=new RegExp(`\\bweekly(?:\\s+on)?\\s+(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\\s+at\\s+${timeText}\\b(?!:)`,'i').exec(text);
@@ -62,13 +82,14 @@ function explicitGoal(text:string){
  const commitment=/\b(?:(?:unfinished|uncompleted)\s+)?commitment\s*(?::\s*|is\s+|to\s+)(.+?)(?=\s+(?:(?:the\s+)?next step\b|daily\b|weekly\b|at\s+\d)\b|\n|$)/i.exec(text);
  if(commitment)return clean(commitment[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),120);
  const match=/\b(?:help me study|track my study goal(?: of)?|keep me accountable for|help me finish)\s+(.+?)(?=\s+(?:daily|weekly|tomorrow|by\s+|at\s+)\b|[.!?]|$)/i.exec(text);
- return match?clean(match[1],120):null;
+ return match?clean(match[1],120):conversationalGoal(text);
 }
 function explicitNextStep(text:string){
  const match=/\b(?:the\s+)?next step\s*(?::|is\b|should be\b)\s*(.+?)(?=\s+(?:the\s+)?(?:check-ins?|schedule|time zone|tone)\b|\n|$)/i.exec(text);
  return match?clean(match[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),500):null;
 }
 export function explicitTimeZone(text:string){
+ text=cadenceWording(text);
  const schedule=/\b(?:daily(?:\s+at)?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|weekly(?:\s+on)?\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b([\s\S]*)/i.exec(text);
  const candidate=/^\s*(?:in\s+|time\s+zone\s*[:=]?\s*)?([A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)+)(?=$|[\s.,;!?])/i.exec(schedule?.[1]??'')?.[1];
  if(!candidate)return null;
@@ -82,6 +103,7 @@ function reviewSummary(draft:AccountabilitySetupDraft,telegramReady:boolean){
 }
 function correctReviewedDraft(message:string,draft:AccountabilitySetupDraft){
  const next={...draft};let changed=false;
+ const tone=requestedTone(message);if(tone){next.tone=tone;changed=true;}
  const goal=/\b(?:set|change|update)\s+(?:the\s+)?goal(?:\s+title)?\s+exactly\s+to\s*[:=]?\s*(.+?)(?=\s+(?:and\s+)?keep\s+(?:the\s+)?next step\b|$)/i.exec(message)
   ||/\b(?:set|change|update)\s+(?:the\s+)?goal title\s+to\s*[:=]?\s*(.+?)(?=\n|$)/i.exec(message);
  if(goal){const value=clean(goal[1].replace(/[.!?]+$/,'').replace(/^['"“‘]|['"”’]$/g,''),120);if(value){next.goal=value;changed=true;}}
@@ -108,7 +130,8 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
   draft.goal=explicitGoal(message);draft.nextStep=explicitNextStep(message);draft.cadence=explicitCadence(message);
   if(draft.cadence){const timeZone=explicitTimeZone(message);if(timeZone)draft.timeZone=timeZone;}
   if(!draft.timeZone&&defaults.timeZone){try{new Intl.DateTimeFormat('en',{timeZone:defaults.timeZone}).format();draft.timeZone=defaults.timeZone;}catch{/* invalid profile value is never used */}}
-  draft.tone=defaults.tone??null;
+  const toneClause=message.split(/[.!?;,]/).map(requestedTone).filter(Boolean);
+  draft.tone=toneClause.length===1?toneClause[0]!:defaults.tone??null;
   draft.waitingFor=nextMissing(draft);
   const summary=draft.waitingFor==='confirmation'?reviewSummary(draft,defaults.telegramReady===true):`${question(draft.waitingFor)}${dueDateNotice(draft)}`;
   return {kind:'reply' as const,summary,draft};
@@ -137,7 +160,7 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
   try{new Intl.DateTimeFormat('en',{timeZone:value}).format();}catch{return {kind:'reply' as const,summary:'That does not look like a valid IANA time zone. Please give one such as Europe/London or America/New_York.',draft};}
   draft.timeZone=value;draft.waitingFor='tone';
  }else if(draft.waitingFor==='tone'){
-  const value=/^gentle[.!]?$/i.test(message.trim())?'gentle':/^direct[.!]?$/i.test(message.trim())?'direct':null;
+  const value=requestedTone(message);
   if(!value)return {kind:'reply' as const,summary:'Please choose exactly “gentle” or “direct” for the check-in tone.',draft};
   draft.tone=value;draft.waitingFor='confirmation';
  }else{

@@ -1,3 +1,4 @@
+import type {SchedulerCaller} from './scheduler-ingress';
 import {db,get,keyGet,list,put,runtime,settings,type Data,type RecordItem} from './store';
 import {HttpError} from './auth';
 import {sendPlainText,sendReply,TelegramDeliveryError} from './telegram';
@@ -34,7 +35,7 @@ export const GOAL_RUN_SOURCE_PATHS={
  internalServiceTick:'/internal/serviceTick',internalGoalTick:'/internal/serviceGoalTick',
 } as const;
 export type GoalRunSourcePath=typeof GOAL_RUN_SOURCE_PATHS[keyof typeof GOAL_RUN_SOURCE_PATHS];
-export type GoalRunCredentialEvidence={credentialLabel:'Oron wake-up scheduler credential';requestNonce:string;signedTimestamp:number};
+export type GoalRunCredentialEvidence={credentialLabel:'Oron wake-up scheduler credential';requestNonce:string;signedTimestamp:number;caller?:SchedulerCaller};
 export type GoalRunAttribution={sourcePath:GoalRunSourcePath;runId:string;scheduledFor?:number;jobRunId?:string;schedulerCredential?:GoalRunCredentialEvidence};
 export type JobExecutionContext=GoalRunAttribution;
 export type JobRunBody={jobId:string;scheduledFor:number;status:JobRunStatus;startedAt:number;leaseUntil?:number|null;sentAt?:number;error?:string;acknowledgedAt?:number;reason?:string;attempts:number;goalCheckinSourcePath?:GoalRunSourcePath;goalCheckinRunId?:string;goalCheckinCredentialLabel?:GoalRunCredentialEvidence['credentialLabel'];goalCheckinRequestNonce?:string;goalCheckinSignedTimestamp?:number};
@@ -361,7 +362,7 @@ async function tickJobsFor(owner:string,now:number,executor:JobExecutor,accounta
    const context:JobExecutionContext|undefined=job.action.type==='accountability'?{sourcePath,runId:crypto.randomUUID(),jobRunId:run.id,scheduledFor,...(trustedSchedulerCredential?{schedulerCredential:trustedSchedulerCredential}:{})}:undefined;
    await executor(owner,job,context);
    delivered=true;
-   await finishRun(owner,run,{status:'sent',sentAt:Date.now(),...(context?{goalCheckinSourcePath:sourcePath,goalCheckinRunId:context.runId}:{}),...(context?.schedulerCredential?{goalCheckinCredentialLabel:context.schedulerCredential.credentialLabel,goalCheckinRequestNonce:context.schedulerCredential.requestNonce,goalCheckinSignedTimestamp:context.schedulerCredential.signedTimestamp}:{})},now);
+   await finishRun(owner,run,{status:'sent',sentAt:Date.now(),...(context?{goalCheckinSourcePath:sourcePath,goalCheckinRunId:context.runId}:{}),...(context?.schedulerCredential?{goalCheckinCredentialLabel:context.schedulerCredential.credentialLabel,goalCheckinRequestNonce:context.schedulerCredential.requestNonce,goalCheckinSignedTimestamp:context.schedulerCredential.signedTimestamp,...(context.schedulerCredential.caller?{goalCheckinCaller:context.schedulerCredential.caller}:{})}:{})},now);
    await advance(owner,job,'sent',scheduledFor,now);
    await emitEvent(owner,{type:'job.run.sent',key:run.id,now});
    report.sent++;

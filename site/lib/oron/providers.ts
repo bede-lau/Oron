@@ -417,7 +417,7 @@ abstract class ReadOnlyProvider {
   ): Promise<{ text: string; contentType: string }> {
     const allowed = this.provider === "Notion"
       ? new Set(["api.notion.com"])
-      : new Set(["gmail.googleapis.com", "www.googleapis.com"]);
+      : new Set(["gmail.googleapis.com", "www.googleapis.com", "people.googleapis.com"]);
     if (url.protocol !== "https:" || !allowed.has(url.hostname) || url.port || url.username || url.password) {
       throw new TypeError("Provider requests must use an approved HTTPS API host.");
     }
@@ -789,6 +789,41 @@ export class GoogleClient extends ReadOnlyProvider {
   async verifyAccess(provider: "gmail" | "drive" | "calendar"): Promise<void> {
     const endpoints = {gmail:"https://gmail.googleapis.com/gmail/v1/users/me/profile",drive:"https://www.googleapis.com/drive/v3/about?fields=kind",calendar:"https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&fields=kind"};
     await this.requestJson(new URL(endpoints[provider]),this.accessToken);
+  }
+
+  async searchSavedContacts(query: string, includeEmail: boolean) {
+    const term = query.trim();
+    if (!term || term.length > 100 || /[\u0000-\u001f\u007f]/u.test(term)) throw new TypeError('Choose a contact name or email.');
+    const url = new URL('https://people.googleapis.com/v1/people:searchContacts');
+    url.search = new URLSearchParams({query:'', readMask:includeEmail?'names,emailAddresses':'names', pageSize:'10', sources:'READ_SOURCE_TYPE_CONTACT'}).toString();
+    // Google requires an empty search to warm its contact index.
+    await this.requestJson(url,this.accessToken);
+    url.searchParams.set('query',term);
+    const result = await this.requestJson(url,this.accessToken);
+    const rows: unknown = result.results ?? [];
+    if (!Array.isArray(rows) || rows.length > 10) throw new ProviderApiError('Google','Google returned an incomplete contact search.',502);
+    return rows.map(row => this.contactFields(row?.person,includeEmail));
+  }
+
+  async readSavedContact(link: string) {
+    const match = /^https:\/\/contacts\.google\.com\/person\/([a-zA-Z0-9_-]{1,128})$/.exec(link);
+    if (!match) throw new TypeError('Choose a saved Google contact.');
+    const resource = 'people/'+match[1];
+    const url = new URL('https://people.googleapis.com/v1/'+resource);
+    url.search = new URLSearchParams({personFields:'names,metadata',sources:'READ_SOURCE_TYPE_CONTACT'}).toString();
+    const person = await this.requestJson(url,this.accessToken);
+    if (person.resourceName !== resource || person.metadata?.deleted === true) throw new ProviderApiError('Google','This contact changed or is no longer available.',409);
+    return this.contactFields(person,false);
+  }
+
+  private contactFields(person: Data, includeEmail: boolean) {
+    if (typeof person?.resourceName !== 'string' || !/^people\/[a-zA-Z0-9_-]{1,128}$/.test(person.resourceName)) {
+      throw new ProviderApiError('Google','Google returned a contact without an identifiable source.',502);
+    }
+    const names: string[] = Array.isArray(person.names) ? person.names.map((field: Data)=>field?.displayName).filter((name:unknown)=>typeof name === 'string' && name.trim().length > 0) : [];
+    const emails: string[] = includeEmail && Array.isArray(person.emailAddresses) ? person.emailAddresses.map((field: Data)=>field?.value).filter((email:unknown)=>typeof email === 'string' && email.length <= 254 && /^[^\s@<>]+@[^\s@<>]+$/.test(email)) : [];
+    const name = (names[0] ?? 'Unnamed contact').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu,' ').slice(0,140);
+    return {name, emails:[...new Set(emails)].slice(0,5), url:'https://contacts.google.com/person/'+person.resourceName.slice(7)};
   }
 
   async readGmailLabel(name:string){

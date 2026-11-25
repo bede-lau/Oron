@@ -8,6 +8,8 @@ const api = "/api/group-coordination";
 const inputClass = "min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm";
 type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availability" }
   | { operation: "share-availability"; start: number; end: number }
+  | { operation: "propose-plan"; title: string; start: number; end: number }
+  | { operation: "accept-plan" | "withdraw-plan" | "withdraw-plan-vote" | "export-plan"; planId: string }
   | { operation: "add-task"; title: string }
   | { operation: "complete-task"; taskId: string }
   | { operation: "invite" | "revoke"; participant: string };
@@ -81,8 +83,16 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     setError("");
     setMessage("");
     try {
-      const result = await requestGroup<GroupView | Closed>(path, input);
-      if (result.access === "left" || result.access === "declined") {
+      const result = await requestGroup<GroupView | Closed | {calendar: string}>(path, input);
+      if ("calendar" in result) {
+        const url = URL.createObjectURL(new Blob([result.calendar], {type:"text/calendar;charset=utf-8"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "oron-group-plan.ics";
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setMessage("Calendar file downloaded. Open it to review and add the plan to your calendar.");
+      } else if (result.access === "left" || result.access === "declined") {
         setView(null);
         setMessage(result.access === "left" ? "You left the group." : "You declined the invitation.");
       } else if ("title" in result) setView(result);
@@ -131,6 +141,15 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     if (await change({operation: "share-availability", start, end})) form.reset();
   }
 
+  async function proposePlan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const start = Date.parse(String(values.get("start")) + "Z");
+    const end = Date.parse(String(values.get("end")) + "Z");
+    if (await change({operation:"propose-plan", title:String(values.get("title") ?? ""), start, end})) form.reset();
+  }
+
   return <div className="space-y-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="min-w-0 break-words text-2xl font-semibold">{view?.title || "Study group"}</h1>
@@ -166,6 +185,29 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
         <h3 className="font-medium">Suggested times</h3>
         {view.overlap.length ? <ul className="text-sm">{view.overlap.map(window => <li key={window.start}>{timeRange(window)}</li>)}</ul>
           : <p className="text-sm">A time appears here when at least two members have joined and everyone has shared an overlapping window.</p>}
+      </section>
+      <section className="space-y-3" aria-labelledby="group-plan-title">
+        <h2 id="group-plan-title" className="text-lg font-semibold">Group plan</h2>
+        {view.plan ? <div className="space-y-2">
+          <p className="break-words font-medium">{view.plan.title}</p>
+          <p className="text-sm">{timeRange(view.plan)}</p>
+          <p className="text-sm">{view.plan.agreed ? "Everyone accepted." : `${view.plan.acceptedBy.length} of ${view.members.filter(member => member.state === "joined").length} members accepted.`}</p>
+          <div className="flex flex-wrap gap-2">
+            {view.plan.acceptedBy.includes(actor)
+              ? <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"withdraw-plan-vote",planId:view.plan!.id})}>Withdraw my acceptance</Button>
+              : <Button type="button" disabled={busy} onClick={() => void change({operation:"accept-plan",planId:view.plan!.id})}>Accept this plan</Button>}
+            {view.plan.proposer === actor && <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"withdraw-plan",planId:view.plan!.id})}>Withdraw proposal</Button>}
+            {view.plan.agreed && <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"export-plan",planId:view.plan!.id})}>Download for my calendar</Button>}
+          </div>
+        </div> : view.overlap.length ? <form className="space-y-2" onSubmit={event => void proposePlan(event)}>
+          <p className="text-sm">Choose a time within the group’s shared availability. Each member can then accept the proposal.</p>
+          <label className="block text-sm">Plan title<input className={inputClass + " block"} name="title" maxLength={100} required /></label>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="text-sm">Plan start (UTC)<input className={inputClass + " block"} type="datetime-local" name="start" required /></label>
+            <label className="text-sm">Plan end (UTC)<input className={inputClass + " block"} type="datetime-local" name="end" required /></label>
+            <Button type="submit" disabled={busy}>Propose a plan</Button>
+          </div>
+        </form> : <p className="text-sm">Share an overlapping time to propose a plan.</p>}
       </section>
       <section className="space-y-3" aria-label="Shared tasks">
         <h2 className="text-lg font-semibold">Shared tasks</h2>

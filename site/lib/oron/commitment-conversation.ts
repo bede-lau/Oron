@@ -8,6 +8,8 @@ export type CommitmentProposal = {
   timeZone: string;
   reminder: { date: string; time: string; at: number } | null;
   pendingReminderDate?: string;
+  matchingContacts?: {connectionId:string; choices:{name:string;url:string}[]};
+  selectedContact?: {connectionId:string; name:string; url:string; typedPerson:string};
   expiresAt: number;
 };
 
@@ -38,6 +40,10 @@ function resolveDate(text: string, today: string): string | null {
 }
 
 export function reviewCommitment(draft: CommitmentProposal, telegramReady: boolean): string {
+  if (draft.matchingContacts) {
+    const choices = draft.matchingContacts.choices.map((contact,i)=>(i+1)+'. '+contact.name+' · '+contact.url);
+    return ['Which saved contact do you mean by “'+draft.person+'”?', ...choices, 'Reply “use contact 1”, “use typed name”, or “cancel commitment”.'].join('\n\n');
+  }
   if (draft.pendingReminderDate) {
     return `What time should I remind you on ${draft.pendingReminderDate} (${draft.timeZone}) to ${draft.title}? Try “17:30” or “5:30 pm”. Nothing has been saved.`;
   }
@@ -125,10 +131,19 @@ export function commitmentFromTurn(
   if (CONFIRM.test(text) || CANCEL.test(text)) {
     if (!draft) return { kind: 'reply', summary: 'There’s no current commitment proposal in this chat. Start with “Capture a commitment: …”' };
     if (CANCEL.test(text)) return { kind: 'reply', summary: 'Commitment proposal discarded. Nothing was saved.' };
-    if (draft.pendingReminderDate) return { kind: 'reply', summary: reviewCommitment(draft, options.telegramReady), draft };
+    if (draft.matchingContacts || draft.pendingReminderDate) return { kind: 'reply', summary: reviewCommitment(draft, options.telegramReady), draft };
     if (draft.deadline && draft.deadline < localDateTime(now, draft.timeZone).date) return { kind: 'reply', summary: 'The deadline has passed. Send a revised capture request to update it.' };
     if (draft.reminder && draft.reminder.at <= now) return { kind: 'reply', summary: 'The reminder time has passed. Send a revised capture request with a future time.' };
     return { kind: 'confirm', draft };
+  }
+  if (draft?.matchingContacts && (/^use contact\b/i.test(text) || /^use typed name[.!]?$/i.test(text))) {
+    const selected = /^use contact (\d{1,2})[.!]?$/i.exec(text);
+    const choice = selected ? draft.matchingContacts.choices[Number(selected[1])-1] : null;
+    if (!choice && !/^use typed name[.!]?$/i.test(text)) return {kind:'reply',summary:reviewCommitment(draft,options.telegramReady),draft};
+    const next = {...draft};
+    delete next.matchingContacts;
+    if (choice) { next.person=choice.name; next.selectedContact={...choice,connectionId:draft.matchingContacts.connectionId,typedPerson:draft.person ?? ''}; }
+    return {kind:'reply',summary:reviewCommitment(next,options.telegramReady),draft:next};
   }
   const natural = SPOKEN_REMINDER.exec(text.replace(/[.!?]$/, '').trimEnd());
   if (CAPTURE.test(text) || (natural && !RECURRING.test(natural[1]) && !/\b(?:by|due|on|at|and|or)\s*$/i.test(natural[1]) && !RECURRING.test(natural[2]))) {

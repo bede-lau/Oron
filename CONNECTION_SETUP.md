@@ -1,5 +1,19 @@
 # Connection setup runbook
 
+## UK basketball shopping
+
+“Find Nike basketball shoes in UK 9 under £80” checks the UK men's basketball-performance collection at SwiSh. Each result must have a UK shoe-size option, a GBP price and an available, non-backordered variant. Oron checks up to 64 products and excludes running shoes. It reads Shopify's public Storefront GraphQL API with GB market context. Shopify documents the Ajax API for Shopify-hosted themes. [Shopify Storefront API](https://shopify.dev/docs/api/storefront/2026-10) · [Ajax API scope](https://shopify.dev/docs/api/ajax)
+
+“Find basketball shorts size XL under £35 in the UK” checks the exact size variation at Hoopsfix. T-shirts and hoodies are also supported. Oron checks up to eight catalogued products and reads each matching variation's own price, currency, stock and purchasability. Product links select the verified variant. Prices exclude delivery. A delivered-total limit or arrival deadline remains unverified until the merchant quotes it. Both paths open the merchant for the student's next step. [WooCommerce Store API](https://developer.woocommerce.com/docs/apis/store-api/resources-endpoints/products)
+
+## Public market information
+
+Ask “What is the EUR/USD reference rate?” or “Watch EUR/GBP below 0.84 GBP daily.” Each observation reports the currency per euro, source and as-of date. Confirmation records a silent baseline. A later observed crossing sends one alert and a return across the threshold rearms it. Multiple intraday movements can occur between these daily reference observations. Oron preserves the baseline on stale or unavailable data. ECB normally publishes around 16:00 Frankfurt time on TARGET working days. Oron allows 30 minutes for publication. The reference rates are informational and can differ from transaction prices. [ECB methodology](https://data.ecb.europa.eu/methodology/exchange-rates) · [ECB reuse terms](https://www.ecb.europa.eu/stats/ecb_statistics/governance_and_quality_framework/html/usage_policy.en.html)
+
+“Show the latest ECB market news” reads the bank's dated press releases, speeches and interviews. “Watch ECB market news daily” alerts on new entries. [ECB press feed](https://www.ecb.europa.eu/rss/press.html)
+
+“Show the latest AAPL SEC filings” and “Watch Microsoft SEC filings daily” cover annual, quarterly and current reports, including amendments. Deployment must supply a real operator contact email through `SEC_CONTACT_EMAIL` for the declared EDGAR request header. Recent filings use the SEC acceptance timestamp and link to the original accession in EDGAR. Prices, trading and portfolio access are outside this filing integration. [EDGAR APIs](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) · [SEC fair access](https://www.sec.gov/about/webmaster-frequently-asked-questions)
+
 ## Public football watches
 
 Ask “Watch Arsenal fixtures and final scores in the Premier League hourly” or “Watch FC Bayern München in the Bundesliga for fixtures daily.” Oron resolves the exact team and league season, then asks for confirmation. An initial check records the current state. A later check alerts on a new fixture, changed kickoff, verified final score, or score correction. Watches use the existing scheduled checks and paired Telegram delivery.

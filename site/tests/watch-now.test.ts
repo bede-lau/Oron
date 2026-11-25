@@ -256,6 +256,92 @@ test('confirmed YouTube channel baseline sends one public upload once and preser
   assert.equal(telegramMessages.length,1);
 });
 
+for(const mode of ['ecb','sec'] as const) {
+  test(mode+' official news lookup, same-chat confirmation and one new release alert',{concurrency:false},async t=>{
+    const {fake}=await fixture(t);
+    let clock=Date.parse('2026-11-25T12:00:00Z');
+    t.mock.method(Date,'now',()=>clock);
+    fake.sqlite.prepare('DELETE FROM records WHERE owner=?').run(owner);
+    fake.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('news-chat',owner,'conversation',JSON.stringify({title:'New chat',preview:'',messageCount:0}),clock,clock);
+    const {ask}=await import('../lib/oron/agent.ts');
+    const {executeTurn}=await import('../lib/oron/turns.ts');
+    const run=(key:string,message:string)=>executeTurn({owner,conversationId:'news-chat',key,requestHash:key,channel:'web'},turn=>ask(owner,message,false,undefined,'news-chat',{turn,deferMemoryJob:true}));
+    runtimeEnv.SEC_CONTACT_EMAIL='fixture@example.invalid';
+    t.after(()=>{delete runtimeEnv.SEC_CONTACT_EMAIL;});
+    const previous=globalThis.fetch;
+    const original='2026-11-24T10:00:00Z';
+    const entries=[original];
+    const issuer='https://www.ecb.europa.eu';
+    globalThis.fetch=async(input,init)=>{
+      const url=new URL(String(input));
+      if(mode==='ecb' && url.origin===issuer) return new Response('<rss><channel><title>ECB</title>'+entries.map((date,i)=>'<item><title>ECB release '+i+'</title><link>'+issuer+'/press/release'+i+'.html</link><pubDate>'+new Date(date).toUTCString()+'</pubDate></item>').join('')+'</channel></rss>',{headers:{'content-type':'application/rss+xml'}});
+      if(mode==='sec' && url.hostname==='data.sec.gov') return Response.json({cik:'320193',tickers:['AAPL'],filings:{recent:{form:entries.map(()=> '8-K'),accessionNumber:entries.map((_,i)=>'0000320193-26-00000'+i),acceptanceDateTime:entries}}});
+      return previous(input,init);
+    };
+    const name=mode==='ecb'?'ECB market news':'AAPL SEC filings';
+    const lookup=await run('news-read','Show the latest '+name);assert.ok(lookup.kind==='completed');
+    assert.match(lookup.result.reply.sections[0]?.items[0],/2026-11-24/);
+    assert.equal(lookup.result.reply.sources.length,1);
+    clock+=100;
+    const proposed=await run('news-proposal','Watch '+name+' hourly');assert.ok(proposed.kind==='completed');assert.match(proposed.result.reply.followUp||'',/confirm watch/i);
+    clock+=100;
+    const saved=await run('news-confirm','confirm watch');assert.ok(saved.kind==='completed');assert.match(saved.result.reply.summary,/Market watch saved/);
+    assert.equal(telegramMessages.length,0);
+    clock+=3_600_001;entries.push(new Date(clock-200).toISOString());
+    assert.equal((await serviceWatchTick(owner,clock)).result.notified,1);
+    assert.match(telegramMessages[0],mode==='ecb'?/ECB release 1/:/Apple \(AAPL\) filed Form 8-K/);
+    assert.match(telegramMessages[0],mode==='ecb'?/ecb\.europa\.eu\/press\/release1/:/0000320193-26-000001-index\.htm/);
+    clock+=3_600_001;assert.equal((await serviceWatchTick(owner,clock)).result.notified,0);
+    assert.equal(telegramMessages.length,1);
+  });
+}
+
+test('ECB rate from chat establishes a silent baseline, then alerts only on fresh crossings', {concurrency:false},async t=>{
+  const {fake}=await fixture(t);
+  let clock=Date.parse('2026-11-23T17:00:00Z');
+  t.mock.method(Date,'now',()=>clock);
+  fake.sqlite.prepare('DELETE FROM records WHERE owner=?').run(owner);
+  fake.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('market-chat',owner,'conversation',JSON.stringify({title:'New chat',preview:'',messageCount:0}),clock,clock);
+  const {ask}=await import('../lib/oron/agent.ts');
+  const {executeTurn}=await import('../lib/oron/turns.ts');
+  const run=(key:string,message:string)=>executeTurn({owner,conversationId:'market-chat',key,requestHash:key,channel:'web'},turn=>ask(owner,message,false,undefined,'market-chat',{turn,deferMemoryJob:true}));
+  const previous=globalThis.fetch;
+  let asOf='2026-11-23',value='1.09';
+  globalThis.fetch=async(input,init)=>{
+    const url=new URL(String(input));
+    if(url.hostname!=='data-api.ecb.europa.eu')return previous(input,init);
+    assert.equal(url.pathname,'/service/data/EXR/D.USD.EUR.SP00.A');
+    return new Response('KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE,OBS_STATUS\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,'+asOf+','+value+',A',{headers:{'content-type':'text/csv'}});
+  };
+  const lookup=await run('fx-read','What is the EUR/USD reference rate?');
+  assert.ok(lookup.kind==='completed');
+  assert.match(lookup.result.reply.summary,/1\.09 USD per euro on 2026-11-23/);
+  assert.equal(lookup.result.reply.sources[0]?.url,'https://data.ecb.europa.eu/data/datasets/EXR/EXR.D.USD.EUR.SP00.A');
+  clock+=100;
+  const proposal=await run('fx-proposal','Watch EUR/USD above 1.10 USD daily');
+  assert.ok(proposal.kind==='completed');
+  assert.match(proposal.result.reply.summary,/EUR\/USD daily reference rate crossing above 1.1 USD per EUR/);
+  clock+=100;
+  const saved=await run('fx-confirm','confirm watch');
+  assert.ok(saved.kind==='completed');assert.match(saved.result.reply.summary,/Market watch saved/);
+  const watch=fake.sqlite.prepare("SELECT id FROM records WHERE owner=? AND kind='watch'").get(owner);
+  assert.ok(typeof watch?.id==='string');
+  assert.equal(telegramMessages.length,0);
+  const change=async(day:string,snapshotDay:string,observed:string)=>{
+    clock=Date.parse(day+'T17:01:00Z')+Number(day.slice(-2))*1000;asOf=snapshotDay;value=observed;
+    return (await serviceWatchTick(owner,clock)).result.notified;
+  };
+  assert.equal(await change('2026-11-24','2026-11-24','1.11'),1);
+  assert.match(telegramMessages[0],/1\.11 USD per EUR · as of 2026-11-24/);
+  assert.equal(await change('2026-11-25','2026-11-23','1.00'),0);
+  assert.deepEqual((await get(owner,'watch',watch.id))?.publisherItemIds,['fx:2026-11-24:hit:1.11']);
+  assert.equal(await change('2026-11-26','2026-11-26','1.12'),0);
+  assert.equal(await change('2026-11-27','2026-11-27','1.10'),0);
+  assert.equal(await change('2026-11-28','2026-11-27','1.10'),0);
+  assert.equal(await change('2026-11-30','2026-11-30','1.13'),1);
+  assert.equal(telegramMessages.length,2);
+});
+
 test('sports chat confirms an exact team and scheduler alerts once for final scores, corrections and reschedules', {concurrency:false}, async t => {
   const {fake, now} = await fixture(t);
   let clock = nextDaytime(now);
@@ -468,4 +554,83 @@ test('a scheduled search follows the owner timezone and releases a deferred matc
   assert.deepEqual((await serviceWatchTick(owner, clock + 60000)).result, { checked: 1, notified: 1 });
   assert.deepEqual((await serviceWatchTick(owner, clock + 120000)).result, { checked: 0, notified: 0 });
   assert.equal(telegramMessages.length, 1);
+});
+
+test('student confirms a topic-filtered WordPress.com blog, holds alerts during quiet hours, and stops delivery on revocation', {concurrency:false}, async t => {
+  const {fake} = await fixture(t);
+  // Isolate this journey from the other synthetic watches installed by the shared fixture.
+  fake.sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','paused') WHERE owner=? AND kind='watch'").run(owner);
+  let clock = Date.parse('2026-11-25T16:05:00Z');
+  t.mock.method(Date,'now',() => clock);
+  const {setBriefPreferences} = await import('../lib/oron/scheduling.ts');
+  await setBriefPreferences(owner,{timeZone:'Europe/London',quietHours:{start:'17:00',end:'18:00'}});
+  const chat = 'wordpress-student-chat';
+  fake.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(chat,owner,'conversation',JSON.stringify({title:'New chat',preview:'',messageCount:0}),clock,clock);
+  const {ask} = await import('../lib/oron/agent.ts');
+  const {executeTurn} = await import('../lib/oron/turns.ts');
+  const run = (key:string,message:string) => executeTurn({owner,conversationId:chat,key,requestHash:key,channel:'web'},turn => ask(owner,message,false,undefined,chat,{turn,deferMemoryJob:true}));
+  const fallback = globalThis.fetch;
+  let wordpressReads = 0, identity = 42;
+  const post = (id:number,title:string,excerpt:string,published=clock) => ({ID:id,site_ID:42,type:'post',status:'publish',password:'',title,excerpt,date:new Date(published).toISOString(),URL:'https://student-journal.example/'+id});
+  let posts = [post(1,'Existing AI policy announcement','')];
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let hold = false;
+  globalThis.fetch = async (input,init) => {
+    const url = new URL(String(input));
+    if (url.origin !== 'https://public-api.wordpress.com') return fallback(input,init);
+    wordpressReads++;
+    if (url.pathname.endsWith('campusjournal.wordpress.com')) return Response.json({ID:identity,name:'Student Journal',URL:'https://student-journal.example'});
+    assert.equal(url.pathname,'/rest/v1.1/sites/42/posts/');
+    if (hold) {started.resolve(); await finish.promise;}
+    return Response.json({posts});
+  };
+  const proposal = await run('wp-proposal','Watch https://campusjournal.wordpress.com/ for posts about AI policy hourly');
+  assert.ok(proposal.kind==='completed');
+  assert.match(proposal.result.reply.summary,/20 public posts.*AI policy/);
+  assert.match(proposal.result.reply.followUp || '',/confirm watch/i);
+  assert.equal(wordpressReads,0);
+  const consent = await run('wp-confirm','confirm watch');
+  assert.ok(consent.kind==='completed');
+  assert.match(consent.result.reply.summary,/WordPress.com watch saved.*AI policy/);
+  const watch = fake.sqlite.prepare("SELECT id,data FROM records WHERE owner=? AND kind='watch' AND json_extract(data,'$.feedId')=?").get(owner,'wpcom:campusjournal')!;
+  const saved = JSON.parse(String(watch.data));
+  assert.equal(saved.query,'AI policy');
+  assert.deepEqual(saved.publisherItemIds,['42/1']);
+  assert.equal((await get(owner,'source',saved.sourceId))?.wordPressSiteId,42);
+  assert.equal(telegramMessages.length,0);
+  clock = saved.dueAt;
+  posts = [post(2,'Consultation opens','A draft AI policy for students.'),post(3,'A policy for studio classes','AI appears elsewhere'),post(4,'AI policy from before this watch','',clock-86_400_000),...posts];
+  const beforeQuiet = wordpressReads;
+  const quiet = await serviceWatchTick(owner,clock);
+  assert.equal(quiet.result.notified,0);
+  assert.equal(wordpressReads,beforeQuiet);
+  clock = Number((await get(owner,'watch',String(watch.id)))!.dueAt);
+  assert.equal(clock,Date.parse('2026-11-25T18:00:00Z'));
+  assert.equal((await serviceWatchTick(owner,clock)).result.notified,1);
+  assert.match(telegramMessages[0],/New WordPress.com posts/);
+  assert.match(telegramMessages[0],/Student Journal/);
+  assert.match(telegramMessages[0],/Consultation opens/);
+  assert.match(telegramMessages[0],/https:\/\/student-journal\.example\/2/);
+  assert.match(telegramMessages[0],/WordPress.com public posts API/);
+  assert.doesNotMatch(telegramMessages[0],/TechCrunch| RSS|Existing AI|studio classes|before this watch/);
+  const next = async () => { clock = Number((await get(owner,'watch',String(watch.id)))!.dueAt); };
+  await next();
+  posts[0] = {...posts[0]!,title:'Renamed consultation'};
+  assert.equal((await serviceWatchTick(owner,clock)).result.notified,0);
+  await next();
+  identity = 99;
+  assert.equal((await serviceWatchTick(owner,clock)).result.notified,0);
+  assert.equal((await get(owner,'source',saved.sourceId))?.wordPressSiteId,42);
+  await next();
+  identity = 42;
+  hold = true;
+  posts.unshift(post(5,'AI policy follow-up',''));
+  const inFlight = serviceWatchTick(owner,clock);
+  await started.promise;
+  fake.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id=? AND owner=?").run(saved.sourceId,owner);
+  finish.resolve();
+  assert.equal((await inFlight).result.notified,0);
+  assert.equal(telegramMessages.length,1);
+  assert.equal((await runPublicWatchNow(owner,String(watch.id),{sendDigest:true},clock+1)).notified,false);
+  assert.equal(telegramMessages.length,1);
 });

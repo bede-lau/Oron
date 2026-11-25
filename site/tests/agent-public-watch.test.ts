@@ -80,6 +80,31 @@ test('safe Instagram and retailer URLs become explicit confirmed topic watches w
   }
 });
 
+test('student shopping chat asks for UK size and returns only the verified size-specific merchant handoff', {concurrency:false},async t=>{
+  const {run,sqlite}=fixture(t);
+  let requests=0;
+  globalThis.fetch=async(input,init)=>{
+    requests++;
+    assert.equal(String(input),'https://swishbasketball.co.uk/api/2026-10/graphql.json');
+    assert.match(String(init?.body),/query OronShoes/);
+    assert.doesNotMatch(String(init?.body),/mutation|cartCreate|checkout/);
+    return Response.json({data:{localization:{country:{isoCode:'GB'}},collection:{handle:'mens-basketball-performance',products:{pageInfo:{hasNextPage:false},nodes:[
+      {title:'Nike Giannis Zoom Freak 3 Basketball Shoe',handle:'nike-giannis',onlineStoreUrl:'https://swishbasketball.co.uk/products/nike-giannis',productType:'Footwear - Mens',variants:{nodes:[
+        {id:'gid://shopify/ProductVariant/12',selectedOptions:[{name:'UK Shoe Size',value:'9'}],availableForSale:true,currentlyNotInStock:false,price:{amount:'56.50',currencyCode:'GBP'}},
+        {id:'gid://shopify/ProductVariant/11',selectedOptions:[{name:'UK Shoe Size',value:'8'}],availableForSale:true,currentlyNotInStock:false,price:{amount:'45.00',currencyCode:'GBP'}},
+      ]}},
+    ]}}}});
+  };
+  const initial=await run('retail-initial','Find Nike basketball shoes under £80');
+  assert.ok(initial.kind==='completed');assert.match(initial.result.reply.summary,/UK shoe size/);assert.equal(requests,0);
+  const found=await run('retail-typed-size','UK 9');
+  assert.ok(found.kind==='completed');assert.equal(requests,1);
+  assert.equal(found.result.reply.sources[0].url,'https://swishbasketball.co.uk/products/nike-giannis?variant=12');
+  assert.match(found.result.reply.sections[0].items[0],/UK 9 · £56.50 GBP/);
+  assert.match(found.result.reply.summary,/Delivery cost and arrival are unverified/);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind IN ('action','watch')").get()?.n,0);
+});
+
 test('a private IP or query-bearing URL is rejected without creating a proposal or watch', {concurrency:false}, async t=>{
   const {sqlite,run}=fixture(t);
   const rejected=await run('unsafe-url','Monitor https://127.0.0.1/search?filter=private for new results daily');
