@@ -244,3 +244,27 @@ test("post-mutation verification failures remain unknown", async () => {
     assert.equal(calls, 3);
   });
 });
+
+test("Gmail label writes verify the returned exact ID and name and reconcile uncertainty without another write",async()=>{
+ const action={kind:"gmail-label",name:"Course notices"} as const;
+ let readable=false;
+ await withFetch((url,init)=>{
+  assert.equal(url.hostname,"gmail.googleapis.com");
+  if(init.method==="POST"){
+   assert.equal(url.pathname,"/gmail/v1/users/me/labels");
+   assert.deepEqual(JSON.parse(String(init.body)),{name:action.name});
+   return json({id:"Label_114",name:action.name,type:"user"});
+  }
+  assert.equal(url.pathname,"/gmail/v1/users/me/labels/Label_114");
+  return json({id:"Label_114",name:readable?action.name:"A different label",type:"user"});
+ },async calls=>{
+  const cred={googleAccessToken:"fixture"};
+  const candidate=await executeProviderAction(action,cred,"e1");
+  assert.equal(candidate.verified,false);
+  assert.equal(await reconcileProviderAction(action,cred,"e1"),null);
+  readable=true;
+  const reconciled=await reconcileProviderAction(action,cred,"e1",{receipt:candidate});
+  assert.equal(reconciled?.verified,true);
+  assert.equal(calls.filter(call=>call.init.method==="POST").length,1);
+ });
+});

@@ -13,6 +13,7 @@ type Watch = {
   status: string;
   condition?: string;
   feedId?: string;
+  detail?: string;
   monitorState?: string;
   evidenceLevel?: string;
   coverage?: string;
@@ -45,7 +46,8 @@ function previewMatches(value: unknown): WatchMatch[] {
     return [{ title: match.title.trim(), url: url.href, summary: typeof match.summary === "string" ? match.summary.trim() : "" }];
   });
 }
-function matchLabel(condition: string | undefined, count: number) {
+function matchLabel(condition: string | undefined, count: number, feedId?: string) {
+  if (condition === 'publisher_feed' && feedId?.startsWith('youtube:')) return `current YouTube upload${count === 1 ? '' : 's'}`;
   if (condition === "publisher_feed") return `current TechCrunch feed item${count === 1 ? "" : "s"}`;
   if (condition === "mastodon_account") return `current public Mastodon status${count === 1 ? "" : "es"}`;
   if (condition === "bluesky_account") return `current public Bluesky post${count === 1 ? "" : "s"}`;
@@ -178,7 +180,8 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       const result = await request<WatchCheck>(`/api/followups/${encodeURIComponent(id)}/check`, { method: "POST", body: JSON.stringify({ sendDigest }) });
       await refresh();
       const count = result.matchCount ?? 0;
-      const label = matchLabel(watches.find(watch => watch.id === id)?.condition, count);
+      const watch = watches.find(watch => watch.id === id);
+      const label = matchLabel(watch?.condition, count, watch?.feedId);
       if (!sendDigest) {
         if (result.checked) setPreview({ id, reason: result.reason, count, matches: previewMatches(result.preview) });
         setNotice(result.checked ? `Previewed ${count} ${label}. Nothing was sent to Telegram.` : `Watch was not checked. ${result.reason}`);
@@ -223,12 +226,12 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       : watches.length ? <ul>{watches.map(watch => <li key={watch.id}>
       <strong>{watch.title}</strong> · {watch.status === "active" ? setupReady ? "Saved · waiting for checks" : "Saved · setup needed" : watch.status === "stopped" ? "Paused" : watch.status === "snoozed" ? "Snoozed" : watch.status}
       {watch.condition === "topic_watch" && <p>{watch.coverage || "Publicly indexed search results only."} {watch.evidenceLevel === "search_cited" ? "Search-cited matches; these may not be new." : ""}</p>}
-      {watch.condition === "publisher_feed" && <p>{watch.coverage || "TechCrunch RSS feed only."} Current feed matches may not be new.</p>}
+      {watch.condition === "publisher_feed" && <p>{watch.coverage || watch.detail || (watch.feedId?.startsWith('youtube:') ? 'Public YouTube uploads from the selected channel.' : 'TechCrunch RSS feed only.')} Current feed matches may not be new.</p>}
       {watch.condition === "mastodon_account" && <p>{watch.coverage || "Public statuses from this exact mastodon.social account; replies and boosts are excluded."} Current statuses may not be new. Older and deleted statuses may be missed.</p>}
       {watch.condition === "bluesky_account" && <p>{watch.coverage || "Public posts from this exact Bluesky account identity; replies and reposts are excluded."} Current posts may not be new. Older and deleted posts may be missed.</p>}
       <p>Last snapshot check: {stamp(watch.lastCheckedAt)} · Next check: {watch.status === "active" ? setupReady ? stamp(watch.dueAt) : "Waiting for setup" : watch.status === "snoozed" ? stamp(watch.snoozedUntil) : "Paused"}</p>
       {watch.condition === "topic_watch" && typeof watch.lastMatchCount === "number" && <p>Last check found {watch.lastMatchCount} current search-cited match{watch.lastMatchCount === 1 ? "" : "es"}.</p>}
-      {watch.condition === "publisher_feed" && typeof watch.lastMatchCount === "number" && <p>Last check found {watch.lastMatchCount} current TechCrunch feed item{watch.lastMatchCount === 1 ? "" : "s"}.</p>}
+      {watch.condition === "publisher_feed" && typeof watch.lastMatchCount === "number" && <p>Last check found {watch.lastMatchCount} {matchLabel(watch.condition, watch.lastMatchCount, watch.feedId)}.</p>}
       {watch.lastCheckAttemptAt && watch.monitorState === "source_check_failed" ? <p>Last attempt: {stamp(watch.lastCheckAttemptAt)}</p> : null}
       {monitorMessage(watch) && <p>{monitorMessage(watch)}</p>}
       {watch.stopReason && <p>{watch.stopReason}</p>}

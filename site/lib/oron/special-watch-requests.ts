@@ -1,3 +1,5 @@
+import { youtubeFeedFromUrl } from './youtube-uploads';
+import type { PublisherFeedId } from './publisher-feed';
 import { appleProductId } from './apple-price';
 import { GOV_NEWS_FEED } from './gov-news';
 import { isBlueskyHandle } from './bluesky-watch';
@@ -5,7 +7,7 @@ import { isBlueskyHandle } from './bluesky-watch';
 export type SpecialWatchRequest =
   | { condition: 'apple_price'; url: string; thresholdPence: number; intervalMinutes: number }
   | { condition: 'gov_news'; url: typeof GOV_NEWS_FEED; topic: string; intervalMinutes: number }
-  | { condition: 'publisher_feed'; feedId: 'techcrunch'; query: string | null; intervalMinutes: number }
+  | { condition: 'publisher_feed'; feedId: PublisherFeedId; query: string | null; intervalMinutes: number }
   | { condition: 'mastodon_account'; username: string; intervalMinutes: number }
   | { condition: 'bluesky_account'; username: string; intervalMinutes: number }
   | { condition: 'topic_watch'; query: string; intervalMinutes: number };
@@ -20,6 +22,15 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
   const minutes = interval ? Number(interval[1]) * (/^day/i.test(interval[2]) ? 1440 : /^hour/i.test(interval[2]) ? 60 : 1) : frequency;
   if (minutes < 60 || minutes > 10080) throw new TypeError('Choose a check interval between one hour and seven days.');
   const links = text.match(/https:\/\/[^\s<>"']+/gi) || [];
+  const youtubeSource = links.some(link => /youtube\.com|youtu\.be/i.test(link));
+  if (youtubeSource || (/\byoutube\b/i.test(text) && /\b(?:channel|uploads?)\b/i.test(text))) {
+    const raw = links.length === 1 ? links[0] : '';
+    const feedId = raw ? youtubeFeedFromUrl(raw.replace(/[.,;!?)]*$/, '')) : null;
+    if (!feedId) throw new TypeError('Provide one YouTube channel URL in the form https://www.youtube.com/channel/UC…');
+    const criteria = text.replace(raw || '', '');
+    if (/\b(?:only|about|matching|shorts|live streams?|reels|titles? contain|keywords?)\b/i.test(criteria)) throw new TypeError('This channel watch checks all new public uploads. Topic and format filters are unavailable.');
+    return {condition:'publisher_feed', feedId, query:null, intervalMinutes:minutes};
+  }
   const accountAddresses = [...text.matchAll(/(?:^|\s)@([A-Za-z0-9_][A-Za-z0-9_.-]{0,29})@mastodon\.social\b/giu)];
   const blueskyAddresses = [...text.matchAll(/(?:^|\s)@([A-Za-z0-9][A-Za-z0-9.-]{1,252})(?=\b|$)/giu)].filter(match => isBlueskyHandle(match[1]));
   if (accountAddresses.length > 1) throw new TypeError('Provide one Mastodon account per watch.');

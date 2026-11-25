@@ -29,7 +29,7 @@ import {serviceOwner,serviceTick,serviceGoalTick,serviceWatchTick,markSchedulerC
 import {runPublicWatchNow} from '@/lib/oron/followups';
 import {createJob,listJobs,jobDetail,pauseJob,resumeJob,cancelJob,acknowledgeRun,jobsSummary} from '@/lib/oron/jobs';
 import {GOAL_RUN_SOURCE_PATHS} from '@/lib/oron/jobs';
-import {createGoal,listGoals,changeGoal,deleteGoal,checkGoalNow} from '@/lib/oron/accountability';
+import {createGoal,listGoals,changeGoal,deleteGoal,checkGoalNow,answerWebGoalCheckin} from '@/lib/oron/accountability';
 import {healthView,redactEvent} from '@/lib/oron/health';
 import {specialistProfilesData} from '@/lib/oron/specialists';
 import {failoverSettings,configuredProviders,providerCooldown,recentReceipts,probeFailover} from '@/lib/oron/generation-failover';
@@ -173,6 +173,24 @@ async function handle(request:Request){
    throw new HttpError(404,'Group operation not found.');
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
+  if(path[0]==='bank-sandbox'){
+   const bank=await import('@/lib/oron/bank-sandbox');
+   if(method==='GET'&&!path[1])return json(await bank.bankSandboxStatus(owner));
+   if(method==='POST'&&!path[2]){
+    if(path[1]==='start')return json(await bank.startSandboxBank(owner));
+    if(path[1]==='finish')return json(await bank.finishSandboxBank(owner));
+    if(path[1]==='overview')return json(await bank.sandboxBankOverview(owner));
+    if(path[1]==='disconnect')return json(await bank.disconnectSandboxBank(owner));
+    if(path[1]==='abandon')return json(await bank.abandonSandboxExchange(owner,await jsonBody(request)));
+   }
+   throw new HttpError(404,'Unknown test-bank operation.');
+  }
+  if(path[0]==='appointment-review' && path[1] && !path[2]){
+   const appointments=await import('@/lib/oron/appointment-sandbox');
+   if(method==='GET')return json(await appointments.appointmentReview(owner,path[1]));
+   if(method==='POST')return json(await appointments.changeAppointment(owner,path[1],await jsonBody(request)));
+   throw new HttpError(405,'Use the appointment review to manage this booking.');
+  }
   if(path[0]==='project-pages'){
    const {projectPages}=await import('@/lib/oron/project-pages');
    const projects=projectPages(db());
@@ -185,6 +203,12 @@ async function handle(request:Request){
     if(method==='POST'&&path[2]==='wiki'&&!path[3]){const note=await projects.saveReportToWiki(owner,id,await jsonBody(request));return json(note,note.created?201:200);}
    }
    throw new HttpError(404,'Project operation not found.');
+  }
+  if(path[0]==='healthkit'&&path.length===1){
+   const health=await import('@/lib/oron/healthkit-import');
+   if(method==='GET')return json(await health.readHealthImport(owner));
+   if(method==='POST')return json(await health.updateHealthImport(owner,await jsonBody(request)));
+   throw new HttpError(405,'Use the supported Health import operation.');
   }
   if(path[0]==='journal'){
    const journal=await import('@/lib/oron/wellbeing-journal');
@@ -438,7 +462,7 @@ async function handle(request:Request){
   if(path[0]==='goals'){
    if(method==='GET'&&!path[1])return json({goals:await listGoals(owner),schedulerReceipt:await (await import('@/lib/oron/accountability')).goalTickReceipt(owner),serviceTickError:await (await import('@/lib/oron/service')).serviceTickErrorReceipt(owner)});
    if(method==='POST'&&!path[1])return json(await createGoal(owner,await jsonBody(request)),201);
-   if(method==='POST'&&path[1]&&!path[2]){let id:string;try{id=decodeURIComponent(path[1]);}catch{throw new HttpError(400,'Invalid goal ID.');}if(id.length>200)throw new HttpError(400,'Invalid goal ID.');const input=await jsonBody(request);return json(input.operation==='delete'?await deleteGoal(owner,id,input.version):input.operation==='check'?await checkGoalNow(owner,id,input.version,input.requestId):await changeGoal(owner,id,input));}
+   if(method==='POST'&&path[1]&&!path[2]){let id:string;try{id=decodeURIComponent(path[1]);}catch{throw new HttpError(400,'Invalid goal ID.');}if(id.length>200)throw new HttpError(400,'Invalid goal ID.');const input=await jsonBody(request);if(input.operation==='reply')return json(await answerWebGoalCheckin(owner,id,input));return json(input.operation==='delete'?await deleteGoal(owner,id,input.version):input.operation==='check'?await checkGoalNow(owner,id,input.version,input.requestId):await changeGoal(owner,id,input));}
    throw new HttpError(404,'Goal not found.');
   }
   if(path[0]==='jobs'){
@@ -459,7 +483,12 @@ async function handle(request:Request){
    if(method==='POST'&&!path[1])return json(await createFollowup(owner,await jsonBody(request)),201);
    if(method==='DELETE'&&path[1]){if(!await deleteFollowup(owner,followupId))throw new HttpError(404,'Follow-up not found.');return json({ok:true});}
    if(method==='POST'&&path[1]&&!path[2]){const result=await updateFollowup(owner,followupId,await jsonBody(request));if(!result)throw new HttpError(404,'Follow-up not found.');return json(result);}
-   if(method==='POST'&&path[2]==='snooze')return json(await snoozeFollowup(owner,followupId,(await jsonBody(request)).until));
+   if(method==='POST'&&path[2]==='snooze'&&!path[3]){
+    const body=await jsonBody(request);
+    const result=await snoozeFollowup(owner,followupId,body.until,body.expectedRevision);
+    if(!result)throw new HttpError(404,'Reminder or watch not found.');
+    return json(result);
+   }
    if(method==='POST'&&path[2]==='schedule'&&!path[3])return json(await scheduleNextWatchCheck(owner,followupId,await jsonBody(request)));
    if(method==='POST'&&path[2]==='check'&&!path[3]){const body=await jsonBody(request);if(body.sendDigest!==undefined&&typeof body.sendDigest!=='boolean')throw new HttpError(400,'Choose whether to send the current matches digest.');return json(await runPublicWatchNow(owner,followupId,{sendDigest:body.sendDigest as boolean|undefined}));}
    if(method==='POST'&&path[2]==='complete'&&!path[3]){const result=await completeCommitment(owner,followupId);if(!result)throw new HttpError(404,'Active or completed commitment not found.');return json(result);}

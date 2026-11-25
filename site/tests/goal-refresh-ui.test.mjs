@@ -132,3 +132,46 @@ test("recent check-in history is collapsed, readable and does not claim a named 
  assert.equal(rendered.includes("named automation"),false);
  assert.deepEqual(pageErrors,[]);
 });
+
+test("a student checks in on the web, changes the next step and stops the goal",{timeout:30_000},async t=>{
+ const port=await freePort();
+ const server=await createServer({configFile:false,root:process.cwd(),appType:"spa",plugins:[react()],resolve:{alias:{"@":process.cwd()}},server:{host:"127.0.0.1",port,strictPort:true}});
+ await server.listen();let browser;
+ t.after(async()=>{await browser?.close();await server.close();});
+ browser=await chromium.launch({headless:true});
+ const page=await browser.newPage();
+ await page.goto(`http://127.0.0.1:${port}/tests/goal-refresh-harness.html`);
+ let pending=0;
+ const next=async(value)=>{
+  const index=pending++;
+  await page.waitForFunction(i=>window.__goalRequests.length>i,index);
+  return page.evaluate(async({i,data})=>{
+   const item=window.__goalRequests[i];
+   const body=item.body?JSON.parse(item.body):null;
+   await window.__act(async()=>{item.resolve(data);await new Promise(done=>setTimeout(done,0));});
+   return body;
+  },{i:index,data:value});
+ };
+ const current=goalResponse("active");
+ current.goals[0].title="Prepare for a materials exam";
+ current.goals[0].lastCheckin={runId:"web-fixture-run",status:"sent",sourcePath:null,startedAt:Date.now(),completedAt:Date.now()};
+ await next(current);
+ const submit=async(text,answer,version)=>{
+  await page.getByLabel("How did it go?").fill(text);
+  await page.getByRole("button",{name:"Send check-in reply"}).click();
+  assert.deepEqual(await next({answer}),{operation:"reply",text,version,runId:"web-fixture-run"});
+ };
+ await submit("I did half of it","Progress counts. Your goal is still open","v1");
+ await next(current);
+ await page.getByText("Progress counts. Your goal is still open").waitFor();
+ await submit("next step: Try one diagram","Updated. Next step: Try one diagram","v1");
+ current.goals[0].nextStep="Try one diagram";current.goals[0].version="v2";
+ await next(current);
+ await page.getByText("Next step: Try one diagram",{exact:true}).waitFor();
+ await submit("stop","Future check-ins stopped","v2");
+ current.goals[0].status="paused";current.goals[0].version="v3";current.goals[0].nextCheckAt=null;
+ await next(current);
+ await page.getByRole("button",{name:"Resume check-ins"}).waitFor();
+ assert.equal(await page.getByLabel("How did it go?").count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__errors),[]);
+});

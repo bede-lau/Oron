@@ -9,6 +9,17 @@ export function validTimeZone(zone: unknown): zone is string {
   try { new Intl.DateTimeFormat('en', { timeZone: zone }).format(0); return true; } catch { return false; }
 }
 
+export function deliverySchedule(prefs: { timeZone?: unknown; quietHours?: unknown }) {
+  const hours = prefs.quietHours && typeof prefs.quietHours === 'object' ? prefs.quietHours as Record<string, unknown> : {};
+  return {
+    timeZone: validTimeZone(prefs.timeZone) ? prefs.timeZone : 'Europe/London',
+    quietHours: {
+      start: validClockTime(hours.start) ? hours.start : '22:00',
+      end: validClockTime(hours.end) ? hours.end : '07:00',
+    },
+  };
+}
+
 export function localDateTime(timestamp: number, timeZone: string): { date: string; time: string; weekday: string } {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
