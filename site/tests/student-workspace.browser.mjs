@@ -66,6 +66,25 @@ test('two independent students use private journals and an owner withdraws and r
   await review.getByRole('button',{name:'Save study goal'}).click();
   await page.getByRole('article',{name:title}).waitFor();
  }
+ await a.getByRole('button',{name:'Set up a goal in your own words'}).click();
+ const composer=a.getByRole('form',{name:'Conversational study goal setup'});
+ async function say(text){await composer.getByLabel('Your reply').fill(text);await composer.getByRole('button',{name:'Continue'}).click();}
+ await say('I have an unfinished commitment to draft the seminar notes by tomorrow.');
+ await composer.getByText(/one small next step/).waitFor();
+ await say('Outline the introduction');
+ await say('daily at 6pm Europe/London');
+ await say('gentle');
+ const chatReview=a.getByRole('region',{name:'Review study goal'});
+ await chatReview.getByText('Outline the introduction',{exact:true}).waitFor();
+ await chatReview.getByText(/one-off deadline needs a separate reminder/).waitFor();
+ assert.equal(await a.getByRole('article',{name:/draft the seminar notes/}).count(),0);
+ await chatReview.getByRole('button',{name:'Edit draft'}).click();
+ assert.equal(await a.getByLabel('First step').inputValue(),'Outline the introduction');
+ await a.getByLabel('First step').fill('Write the first paragraph');
+ await a.getByRole('button',{name:'Review study goal',exact:true}).click();
+ await chatReview.getByRole('button',{name:'Save study goal'}).click();
+ await a.getByRole('article',{name:/draft the seminar notes/}).getByText('Write the first paragraph').waitFor();
+ assert.equal(await b.getByRole('article',{name:/draft the seminar notes/}).count(),0);
  await makeGoal(a,'Algebra practice','Solve an equation');await makeGoal(b,'French vocab','Review a word');
  await b.reload();await b.getByRole('article',{name:'French vocab'}).waitFor();
  assert.equal(await b.getByRole('article',{name:'Algebra practice'}).count(),0);

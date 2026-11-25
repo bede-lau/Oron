@@ -44,6 +44,10 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  // Due accountability check-ins run first: a stall or overload in email, Telegram, sources or delivery can no longer skip
  // them. The general jobs pass below is a no-op for these occurrences (the job-run claim row exists and nextRunAt advanced).
  result.goalJobs=await segment('goal-jobs',async()=>(await import('./jobs')).tickAccountabilityJobs(owner,Date.now(),sourcePath,schedulerCredential),{error:'Goal check-ins need attention.'});
+ if(schedulerCredential){
+  result.studentStudyDelivery=await segment('student-study-delivery',async()=>(await import('./student-study-delivery')).tickStudentStudyGoals(owner,Date.now(),sourcePath,schedulerCredential),{error:'Student check-ins need attention.'});
+  await segment('student-goal-chat-expiry',async()=>(await import('./student-goal-chat')).purgeExpiredStudentGoalChats(Date.now()),null);
+ }
  async function proactiveEmail(){result.proactiveEmail=await segment('proactive-email',async()=>(await import('./proactive-email')).checkProactiveEmail(owner),{status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'});}
  async function telegram(){const prefs=await segment('settings',()=>settings(owner),{} as Awaited<ReturnType<typeof settings>>);
  // Inside the breaker: after an overload no Telegram work (webhook status, queue drain or polling) runs, even with a runtime token.

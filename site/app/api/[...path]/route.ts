@@ -179,14 +179,19 @@ async function handle(request:Request){
    throw new HttpError(404,'Not found.');
   }
   if(path[0]==='student-workspace'){
-   if(path[1]!=='journal' && !(path[1]==='study-goals' && path.length===2))throw new HttpError(404,'Student workspace operation not found.');
+   if(path[1]!=='journal' && !(['study-goals','telegram'].includes(path[1]) && path.length===2))throw new HttpError(404,'Student workspace operation not found.');
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled,studentTelegramEnabled}=await import('@/lib/oron/student-workspace');
    const access=await studentWorkspace(actor.userId);
-   if(access.mode!=='student' || (path[1]==='study-goals'&&!studentStudyEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
+   if(access.mode!=='student' || (path[1]==='study-goals'&&!studentStudyEnabled(actor.userId)) || (path[1]==='telegram'&&!studentTelegramEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
    let result:Response;
    if(path[1]==='journal')result=await journalRoute(request,access.grant.scope,path.slice(2),access.grant);
-   else{
+   else if(path[1]==='telegram'){
+    const channel=await import('@/lib/oron/student-telegram');
+    if(method==='GET')result=json(await channel.studentTelegramStatus(access.grant));
+    else if(method==='POST')result=json(await channel.changeStudentTelegram(access.grant,await jsonBody(request)));
+    else throw new HttpError(405,'Use your Telegram link controls.');
+   }else{
     const goals=await import('@/lib/oron/student-study-goals');
     if(method==='GET')result=json({goals:await goals.studentStudyGoals(access.grant)});
     else if(method==='POST'){
@@ -197,7 +202,7 @@ async function handle(request:Request){
      else result=json(await goals.changeStudyGoal(access.grant,input));
     }else throw new HttpError(405,'Use the study goal controls.');
    }
-   if(!await studentGrantCurrent(access.grant) || (path[1]==='study-goals'&&!studentStudyEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
+   if(!await studentGrantCurrent(access.grant) || (path[1]==='study-goals'&&!studentStudyEnabled(actor.userId)) || (path[1]==='telegram'&&!studentTelegramEnabled(actor.userId)))throw new HttpError(404,'Student workspace unavailable.');
    return result;
   }
   if(path[0]==='group-coordination'){

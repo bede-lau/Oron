@@ -2,6 +2,10 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Private student check-ins.** Enrollment grants access to a private workspace. Linking Telegram requires a separate, short-lived bot invitation and confirmation of the returned private account in that workspace. Each goal starts with workspace delivery and has its own Telegram switch. Bind a scheduled occurrence and every reply control to the exact goal, recipient and current link. Save the signed scheduler identity privately with the delivery receipt. Recheck permissions before sending. If Telegram may have accepted a request, do not send the same occurrence again.
+
+**Venue monitoring.** Use the official event listing and the venue’s stable event identifier to recognize a reschedule. A missing listing alone cannot establish cancellation. Show the listed local start and the event page. Ticket availability and prices require separate evidence.
+
 - **Pilot ownership.** Use separate test identities and private stores when participating students are unavailable. Recheck isolation and user experience with consenting students before calling the pilot validated.
 - **Scheduled delivery.** Use the owner’s time zone and chosen quiet hours. Persist a baseline when confirming a watch, claim each notification before sending, and show ambiguous provider outcomes. A process wake, a provider receipt and a recipient reading an alert are different observations.
 - **Research and shopping.** Identify the publisher, date and original result. Bind price, currency, size, stock and fees to the exact product variant and region. Show missing evidence and preserve the previous baseline when a direct source fails.

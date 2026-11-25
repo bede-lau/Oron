@@ -1,3 +1,4 @@
+import {vortexQuery,vortexId} from './vortex-events';
 import {wordPressFeedFromUrl} from './wordpress-posts';
 import {filingWatchRequest} from './sec-filings';
 import {marketWatchRequest} from './ecb-market';
@@ -107,6 +108,8 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
       .replace(/[.!?]+$/g, '').trim();
     if (/\b(?:this|that|the)\s+(?:page|website|webpage|site)\b/i.test(query)) return null;
     if (!query || query.length < 3 || query.length > 240 || /[\r\n\u0000-\u001f]/.test(query)) return null;
+    const venue=vortexQuery(query);
+    if(venue)return {condition:'publisher_feed',feedId:vortexId,query:venue.artist,intervalMinutes:minutes};
     const market=marketWatchRequest(query)||filingWatchRequest(query);
     if(market)return {condition:'publisher_feed',feedId:market,query:null,intervalMinutes:minutes};
     return { condition: 'topic_watch', query, intervalMinutes: minutes };

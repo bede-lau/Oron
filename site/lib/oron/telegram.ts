@@ -42,13 +42,20 @@ function safeNetworkFailure(error:unknown){
  const metadata=[name,code].filter(Boolean).join(' / ');
  return 'Telegram could not be reached.'+(detail?' '+detail:'')+(metadata?' ['+metadata+']':'');
 }
-async function call(token:string,method:string,payload:Data={}){
+async function call(token:string,method:string,payload:Data={},checkedStudentSend=false){
  let response:Response;
  try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'manual',signal:AbortSignal.timeout(15000)});}catch(error){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,safeNetworkFailure(error));}
  // Never follow a credential-bearing URL. A redirect cannot confirm whether a send completed.
  if(response.status>=300&&response.status<400){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unexpected redirect. No redirected request was sent.');}
  let data:Data;try{data=await response.json() as Data;}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
- if(!response.ok||!data.ok){if(method==='sendMessage')throw new TelegramDeliveryError(false);const status=Number.isInteger(data.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}return data.result;
+ if(!response.ok||!data?.ok){
+  if(method==='sendMessage'){
+   const rejected=data?.ok===false && data.error_code===response.status && [400,401,403,404,409,429].includes(response.status);
+   throw new TelegramDeliveryError(checkedStudentSend&&!rejected);
+  }
+  const status=Number.isInteger(data?.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);
+ }
+ return data.result;
 }
 async function resolveToken(owner:string,currentSettings?:Data){
  const s=currentSettings??await settings(owner);
@@ -58,6 +65,20 @@ async function resolveToken(owner:string,currentSettings?:Data){
 }
 /** Owner-only transport shared by personal inbox review and Business Bot delivery. */
 export async function telegramApi(owner:string,method:string,payload:Data={}){return call(await resolveToken(owner),method,payload);}
+/** Student delivery uses one checked bot credential and never reads the owner's destination for a send. */
+export async function studentBotTransport(owner:string){
+ const cfg=await settings(owner),url=configuredWebhookUrl();
+ if(!url || !webhookRelayAvailable() || cfg.telegramTransport!=='webhook' || cfg.telegramWebhookUrl!==url)return null;
+ const token=await resolveToken(owner,cfg).catch(()=>null);
+ if(!token || !/^\d{5,15}:[A-Za-z0-9_-]{20,100}$/.test(token))return null;
+ const botId=token.split(':',1)[0];
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
+ const tag=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+ return {botId,tag,url,storedToken:typeof cfg.telegramToken==='string'?cfg.telegramToken:null,
+  getIdentity:()=>call(token,'getMe') as Promise<Data>,
+  getWebhook:()=>call(token,'getWebhookInfo') as Promise<Data>,
+  send:(chatId:string,text:string)=>call(token,'sendMessage',{chat_id:chatId,text},true) as Promise<Data>};
+}
 /** Bounded image download. Neither the token nor the media URL leaves this module. */
 export async function telegramFile(owner:string,path:string,limit:number){
  if(!/^[A-Za-z0-9_/.-]+$/.test(path)||path.includes('..'))throw new HttpError(400,'Invalid Telegram image path.');
@@ -443,8 +464,15 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   }else if(message.text.startsWith('/start ')){
    const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;
   if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
-    const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind('telegram-link',raw).run();
-    if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
+    const {noStudentChatSql}=await import('./student-telegram');
+    const chat=String(message.chat.id),user=String(message.from.id),at=Date.now();
+    const assigned=db().prepare(`INSERT INTO keys(key,value,updated_at)
+     SELECT ?,json_set(COALESCE((SELECT value FROM keys WHERE key=?),'{}'),'$.telegramChatId',?,'$.telegramUserId',?),?
+     WHERE (SELECT value FROM keys WHERE key='telegram-link')=? AND ${noStudentChatSql}
+     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+     .bind('settings:'+owner,'settings:'+owner,chat,user,at,raw,chat);
+    const [assignment]=await db().batch([assigned,db().prepare("DELETE FROM keys WHERE key='telegram-link' AND value=? AND (SELECT json_extract(value,'$.telegramChatId') FROM keys WHERE key=?)=?").bind(raw,'settings:'+owner,chat)]);
+    if(assignment.meta.changes){if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    const goalReplyId=Number(message.reply_to_message?.message_id);
@@ -613,6 +641,7 @@ export async function webhookRequest(request:Request,ctx:{waitUntil(p:Promise<un
  try{
   const update=await jsonBody(request);
   if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
+  if(await (await import('./student-telegram')).studentTelegramUpdate(update))return Response.json({ok:true});
   // Telegram retries only non-2xx responses. Process this update before acknowledging it;
   // the durable insert and claim make a repeated delivery harmless.
   const processing=handleUpdate(update,{waitUntil:(promise)=>ctx.waitUntil(promise)});

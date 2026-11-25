@@ -403,6 +403,42 @@ test('sports chat confirms an exact team and scheduler alerts once for final sco
   assert.equal(telegramMessages.length,3);
 });
 
+test('normal venue chat reads original event links, confirms a silent baseline and schedules only evidence-backed changes', {concurrency:false},async t=>{
+  const {fake,now}=await fixture(t);let clock=nextDaytime(now);t.mock.method(Date,'now',()=>clock);
+  // Remove only generated records from the isolated fixture database.
+  fake.sqlite.prepare('DELETE FROM records WHERE owner=?').run(owner);
+  const chat='venue-chat';
+  fake.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(chat,owner,'conversation',JSON.stringify({title:'New chat',preview:'',messageCount:0}),clock,clock);
+  const {ask}=await import('../lib/oron/agent.ts');const {executeTurn}=await import('../lib/oron/turns.ts');
+  const {vortexFeed}=await import('../lib/oron/vortex-events.ts');
+  const {venueEvent,venueResponse}=await import('./vortex-calendar-fixture.ts');
+  const run=(key:string,message:string)=>executeTurn({owner,conversationId:chat,key,requestHash:key,channel:'web'},turn=>ask(owner,message,false,undefined,chat,{turn,deferMemoryJob:true}));
+  const setup=clock;const date=setup+7*86400000;let time=date;let cancelled=false,more=false,outage=false;
+  const read=globalThis.fetch;
+  globalThis.fetch=async(input,init)=>{
+    if(String(input)!==vortexFeed)return read(input,init);
+    if(outage)return new Response('temporarily unavailable',{status:503});
+    const rows=[venueEvent(123,'Alice Smith Quartet',time,setup-86400000,clock,cancelled?'STATUS:CANCELLED':'')];
+    if(more)rows.push(venueEvent(124,'Alice Smith Trio',date,setup+15*60000,clock),venueEvent(125,'Bob Jones',date,setup+15*60000,clock),venueEvent(126,'Alice Smith historical',date,setup-86400000,clock));
+    return venueResponse(rows);
+  };
+  const lookup=await run('venue_lookup','Show me gigs by Alice Smith at Vortex Jazz Club');
+  assert.ok(lookup.kind==='completed');assert.match(lookup.result.reply.summary,/Vortex Jazz Club/);
+  assert.deepEqual(lookup.result.reply.sources.map(s=>s.url),['https://www.vortexjazz.co.uk/event/event-123/']);
+  clock+=100;const proposed=await run('venue_proposal','Watch events at Vortex Jazz Club for Alice Smith hourly');
+  assert.ok(proposed.kind==='completed');assert.match(proposed.result.reply.summary,/60 minutes.*Alice Smith.*Confirm/);
+  assert.equal(fake.sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE owner=? AND kind='watch'").get(owner)?.n,0);
+  clock+=100;const confirmed=await run('venue_confirm','confirm watch');assert.ok(confirmed.kind==='completed');assert.match(confirmed.result.reply.summary,/Vortex Jazz Club watch saved/);
+  const row=fake.sqlite.prepare("SELECT id FROM records WHERE owner=? AND kind='watch'").get(owner);assert.ok(typeof row?.id==='string');const id=row.id;
+  const tick=async()=>{clock=(await get(owner,'watch',id))!.dueAt;return (await serviceWatchTick(owner,clock)).result.notified;};
+  assert.equal(telegramMessages.length,0);assert.equal(await tick(),0);
+  more=true;assert.equal(await tick(),1);assert.equal(await tick(),0);
+  assert.match(telegramMessages[0],/New listing · Alice Smith Trio/);assert.match(telegramMessages[0],/\/event\/event-124\//);assert.doesNotMatch(telegramMessages[0],/Bob Jones|historical|£/);
+  time+=3600000;outage=true;assert.equal(await tick(),0);outage=false;assert.equal(await tick(),1);
+  assert.match(telegramMessages[1],/Time changed from/);assert.match(telegramMessages[1],/calendar start/);assert.match(telegramMessages[1],/\/event\/event-123\//);
+  cancelled=true;assert.equal(await tick(),1);assert.match(telegramMessages[2],/Cancelled · Alice Smith Quartet/);assert.equal(await tick(),0);
+});
+
 test('preview does not advance the baseline and automatic service checks send newly changed qualifying facts once', { concurrency: false }, async t => {
   const { fake, now } = await fixture(t);
   const daytime = nextDaytime(now);

@@ -5,6 +5,8 @@ import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import type {StudyGoalReview,StudentStudyGoal} from '@/lib/oron/student-study-goals';
 import {request} from './oron-shared';
+import {StudentGoalComposer} from './student-goal-composer';
+import {accountabilityGoalInput, type AccountabilitySetupDraft} from '@/lib/oron/accountability-conversation';
 
 const endpoint='/api/student-workspace/study-goals';
 const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -13,8 +15,10 @@ function cadence(goal:StudyGoalReview['fields']){
 }
 const post=<T,>(body:object)=>request<T>(endpoint,{method:'POST',body:JSON.stringify(body)});
 
-export default function StudentStudyGoals(){
+export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={}){
  const [goals,setGoals]=useState<StudentStudyGoal[]>([]),[review,setReview]=useState<StudyGoalReview|null>(null);
+ const [conversational,setConversational]=useState(false);
+ const [oneOffMentioned,setOneOffMentioned]=useState(false);
  const [title,setTitle]=useState(''),[nextStep,setNextStep]=useState(''),[day,setDay]=useState('daily'),[time,setTime]=useState('18:00');
  const [zone,setZone]=useState('Europe/London'),[tone,setTone]=useState('gentle');
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -33,6 +37,13 @@ export default function StudentStudyGoals(){
   catch(reason){setError(reason instanceof Error?reason.message:'Could not complete your goal change.');}
   finally{setBusy(false);}
  }
+ async function reviewConversation(draft:AccountabilitySetupDraft){
+  const result=await post<StudyGoalReview>({operation:'review',...accountabilityGoalInput(draft)});
+  const fields=result.fields;
+  setTitle(fields.title);setNextStep(fields.nextStep);setZone(fields.timeZone);setTone(fields.tone);
+  setTime(fields.schedule.time);setDay(fields.schedule.type==='weekly'?String(fields.schedule.weekday):'daily');
+  setOneOffMentioned(draft.oneOffDueDateMentioned===true);setConversational(false);setReview(result);
+ }
  function preview(){
   return perform(async()=>{
    const schedule=day==='daily'?{type:'daily',time}:{type:'weekly',weekday:Number(day),time};
@@ -43,22 +54,24 @@ export default function StudentStudyGoals(){
   if(!review)return;
   return perform(async()=>{
    await post({operation:'confirm',token:review.token});
-   setReview(null);setTitle('');setNextStep('');await read();
+   setReview(null);setTitle('');setNextStep('');setOneOffMentioned(false);await read();
   });
  }
- function change(goal:StudentStudyGoal,operation:'stop'|'check'|'remove'){
+ function change(goal:StudentStudyGoal,operation:'stop'|'check'|'remove'|'enableTelegram'|'pauseTelegram'){
   return perform(async()=>{await post({operation,id:goal.id,version:goal.version});await read();});
  }
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-goals-title">
   <h2 id="student-goals-title" className="text-lg font-semibold">Study goals</h2>
-  <p>Check-ins appear here when you open or refresh your workspace. They do not send a message.</p>
+  <p>Check-ins appear here when you open or refresh your workspace.{telegram?' You can also enable Telegram for an individual goal.':''}</p>
   {error&&<p role="alert">{error}</p>}
+  {!review&&!conversational&&<Button type="button" variant="outline" disabled={busy} onClick={()=>setConversational(true)}>Set up a goal in your own words</Button>}
   {review?<section aria-label="Review study goal" className="space-y-2">
+   {oneOffMentioned&&<p>This schedules recurring check-ins. A one-off deadline needs a separate reminder.</p>}
    <h3>Review your study goal</h3><strong>{review.fields.title}</strong><p>{review.fields.nextStep}</p>
    <p>{cadence(review.fields)} · {review.fields.tone} tone · in this workspace</p>
    <Button type="button" disabled={busy} onClick={()=>void confirm()}>Save study goal</Button>
    <Button type="button" disabled={busy} variant="outline" onClick={()=>setReview(null)}>Edit draft</Button>
-  </section>:<form className="grid gap-3" onSubmit={event=>{event.preventDefault();void preview();}}>
+  </section>:conversational?<StudentGoalComposer openReview={reviewConversation} onForm={()=>setConversational(false)}/>:<form className="grid gap-3" onSubmit={event=>{event.preventDefault();void preview();}}>
    <label>Study goal<input className="block w-full" required maxLength={120} value={title} onChange={event=>setTitle(event.target.value)}/></label>
    <label>First step<input className="block w-full" required maxLength={500} value={nextStep} onChange={event=>setNextStep(event.target.value)}/></label>
    <label>Check-in days<select value={day} onChange={event=>setDay(event.target.value)}><option value="daily">Daily</option>{days.map((name,index)=><option key={name} value={index}>{name}s</option>)}</select></label>
@@ -76,8 +89,17 @@ export default function StudentStudyGoals(){
      <Button type="button" disabled={busy} onClick={()=>void change(goal,'check')}>Record check-in</Button></>:
      goal.nextDueAt!==null&&<p>Next check-in {new Date(goal.nextDueAt).toLocaleString(undefined,{timeZone:goal.timeZone})} ({goal.timeZone})</p>}
     {goal.lastCheckedAt!==null&&<p>Last checked in {new Date(goal.lastCheckedAt).toLocaleDateString(undefined,{timeZone:goal.timeZone})}</p>}
+    {telegram&&<div className="space-y-1">
+     <p>Telegram sends this title and next step to your linked private chat. Quiet hours are 22:00–07:00 in {goal.timeZone}.</p>
+     <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,goal.telegram?.enabled?'pauseTelegram':'enableTelegram')}>
+      {goal.telegram?.enabled?'Pause Telegram check-ins':goal.telegram?'Resume Telegram check-ins':'Enable Telegram check-ins'}
+     </Button>
+    </div>}
     <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(goal,'stop')}>Stop goal</Button>
    </>}
+   {goal.telegram?.latest&&<p>Last Telegram check-in · {new Date(goal.telegram.latest.scheduledFor).toLocaleString(undefined,{timeZone:goal.timeZone})} · {({
+    sent:'Delivered',failed:'Delivery failed',uncertain:'Delivery could not be confirmed',missed:'Missed check-in window'
+   })[goal.telegram.latest.status]}</p>}
   </article>)}
  </Card>;
 }
