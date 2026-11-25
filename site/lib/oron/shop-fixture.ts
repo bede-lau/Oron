@@ -8,7 +8,7 @@ import type {ShopMerchant} from './shopping';
 export type FixtureSkin='standard'|'amazon'|'temu';
 type Variant={id:string;label:string;price:number;stock:boolean};
 type Product={sku:string;goods:string;title:string;description:string;material:string;optionName:string;variants:Variant[];currency:'GBP'|'USD'|'';delivery:{kind:'free'|'paid'|'threshold'|'unknown';amount?:number;min?:number};listPrice?:number;instalments?:number};
-export type FixtureScenario={prices?:Record<string,number>;soldOut?:string[];challenge?:('search'|'product'|'cart')[];login?:('search'|'product')[];cartSwap?:boolean;/** The basket page leaves these out, as some real baskets do. */cartHide?:('quantity'|'variant')[];failures?:Record<string,number>};
+export type FixtureScenario={prices?:Record<string,number>;soldOut?:string[];challenge?:('search'|'product'|'cart')[];login?:('search'|'product')[];cartSwap?:boolean;/** The basket shows the product price times this, as when a store adds tax only in the basket. */cartMarkup?:number;/** The basket page leaves these out, as some real baskets do. */cartHide?:('quantity'|'variant')[];failures?:Record<string,number>};
 type Line={sku:string;variant:string;title:string;label:string;price:number;quantity:number};
 type State={cart:Line[];orders:{id:string;lines:Line[];total:number;delivery:number;status:'confirmed';placedAt:number}[];scenario:FixtureScenario};
 export const FIXTURE_CATALOG:Product[]=[
@@ -109,7 +109,7 @@ export function shopFixture(database:D1Database,options:{origin:string;base:stri
   const path=url.pathname.slice(base.length).replace(/\/$/,'')||'/',browser=request.headers.get('sec-fetch-dest')==='document'||request.headers.get('x-fixture-browser')==='1';
   const loaded=await load(owner),{id,raw}=loaded;let state=loaded.state;
   const failing=(kind:string)=>{const left=state.scenario.failures?.[kind]??0;if(left<=0)return false;state={...state,scenario:{...state.scenario,failures:{...state.scenario.failures,[kind]:left-1}}};return true;};
-  if(path==='/scenario'&&request.method==='POST'){const input=await request.json() as FixtureScenario&{reset?:boolean};const next:State=input.reset?{cart:[],orders:[],scenario:{}}:{...state,scenario:{prices:input.prices,soldOut:input.soldOut,challenge:input.challenge,login:input.login,cartSwap:input.cartSwap,cartHide:input.cartHide,failures:input.failures}};await save(owner,id,raw,next);return Response.json({ok:true});}
+  if(path==='/scenario'&&request.method==='POST'){const input=await request.json() as FixtureScenario&{reset?:boolean};const next:State=input.reset?{cart:[],orders:[],scenario:{}}:{...state,scenario:{prices:input.prices,soldOut:input.soldOut,challenge:input.challenge,login:input.login,cartSwap:input.cartSwap,cartMarkup:typeof input.cartMarkup==='number'&&input.cartMarkup>0&&input.cartMarkup<10?input.cartMarkup:undefined,cartHide:input.cartHide,failures:input.failures}};await save(owner,id,raw,next);return Response.json({ok:true});}
   if(path==='/state'&&request.method==='GET')return Response.json({cart:state.cart,orders:state.orders,scenario:state.scenario});
   if(path==='/login.html')return login();
   if(request.method==='GET'&&(path==='/'||path==='/s'||path==='/search_result.html')){
@@ -137,7 +137,7 @@ export function shopFixture(database:D1Database,options:{origin:string;base:stri
    if(!product||!variant||!inStock(state,product,variant))return page('Unavailable','<h1>That item is unavailable</h1>',409);
    // Scenario: the shop puts a different option in the basket than the one on the page.
    if(state.scenario.cartSwap)variant=product.variants.find(item=>item.id!==variant!.id)??{...variant,price:variant.price+1.5};
-   const price=state.scenario.cartSwap&&product.variants.length===1?variant.price:priceOf(state,product,variant),existing=state.cart.find(line=>line.sku===product.sku&&line.variant===variant!.id);
+   const price=Math.round((state.scenario.cartSwap&&product.variants.length===1?variant.price:priceOf(state,product,variant))*(state.scenario.cartMarkup??1)*100)/100,existing=state.cart.find(line=>line.sku===product.sku&&line.variant===variant!.id);
    const cart=existing?state.cart.map(line=>line===existing?{...line,quantity:line.quantity+1,price}:line):[...state.cart,{sku:product.sku,variant:variant.id,title:product.title,label:variant.label,price,quantity:1}];
    await save(owner,id,raw,{...state,cart});
    return redirect(skin==='amazon'?`${base}/gp/cart/view.html`:`${base}/cart`);

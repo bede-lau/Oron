@@ -285,3 +285,73 @@ test('a browser asking for work does not rewrite searches that have nothing wait
  assert.equal((await world.store.get('owner-1',older.id)).revision,older.revision,'an idle search keeps its revision');
  assert.equal((await world.store.list('owner-1')).sessions[0].id,newer.id,'the newest search stays first');
 });
+
+/* Price-only basket difference: the owner may approve the price the basket shows. Nothing is added a second time. */
+async function toPriceReview(world:ReturnType<typeof shoppingWorld>,owner='owner-1',message=`find cheap cotton bath towels ${SHOP}`,extra:Record<string,unknown>={}){
+ let view=await world.store.start(owner,{message});
+ view=await world.store.select(owner,{id:view.id,revision:view.revision,offerId:offerBy(view,'B0FIXCT2PK','Bath towel').id});
+ await world.companion(owner).run();
+ view=await world.store.get(owner,view.id);
+ await world.scenario(owner,'standard',{cartMarkup:1.2,...extra});
+ view=await approve(world,owner,view);
+ await world.companion(owner).run();
+ return world.store.get(owner,view.id);
+}
+const basketOf=async(world:ReturnType<typeof shoppingWorld>,owner='owner-1')=>(await world.stateOf(owner,'standard')).cart.map((line:{sku:string;quantity:number;price:number})=>[line.sku,line.quantity,line.price]);
+
+test('a price-only basket difference can be approved and is verified by re-reading, with a single add',async()=>{
+ const world=shoppingWorld();
+ let view=await toPriceReview(world);
+ const checkout=checkoutOf(view);
+ assert.equal(checkout.state,'cart_mismatch');
+ assert.deepEqual([checkout.priceReview?.approved.amount,checkout.priceReview?.basket.amount],[9.5,11.4]);
+ assert.match(checkout.note,/Everyday 100% Cotton Bath Towels/);assert.match(checkout.note,/£11\.40/);assert.match(checkout.note,/£9\.50/);assert.match(checkout.note,/without adding anything/);
+ await assert.rejects(world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision,price:9.5}),/basket price to approve is £11\.40/);
+ await assert.rejects(world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision-1,price:11.4}),/changed/);
+ await assert.rejects(world.store.approveBasketPrice('owner-2',{id:view.id,revision:view.revision,price:11.4}),/not found/i);
+ view=await world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision,price:11.4});
+ assert.equal(checkoutOf(view).state,'cart_rechecking');
+ assert.deepEqual(view.pendingBrowser.map((task:{kind:string})=>task.kind),['cart'],'only a basket read is queued, never another add');
+ await world.companion('owner-1').run();
+ view=await world.store.get('owner-1',view.id);
+ assert.equal(checkoutOf(view).state,'in_cart',checkoutOf(view).note);
+ assert.match(checkoutOf(view).note,/£11\.40/);
+ assert.deepEqual(await basketOf(world),[['B0FIXCT2PK',1,11.4]],'one add only');
+ assert.equal((await world.stateOf('owner-1','standard')).orders.length,0);
+ await assert.rejects(world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision,price:11.4}),/no basket price waiting/);
+});
+
+test('price recovery is not offered for other mismatches, hidden details or an over-budget basket price',async()=>{
+ for(const [label,extra,message] of [['swapped option',{cartSwap:true},undefined],['hidden quantity',{cartHide:['quantity']},undefined],['over budget',{},`find cheap cotton bath towels under £13 ${SHOP}`]] as const){
+  const world=shoppingWorld();
+  const view=await toPriceReview(world,'owner-1',message??`find cheap cotton bath towels ${SHOP}`,extra);
+  const checkout=checkoutOf(view);
+  assert.ok(['cart_mismatch','cart_unverified'].includes(checkout.state),label);
+  assert.ok(!checkout.priceReview,`${label}: no price approval is offered`);
+  await assert.rejects(world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision,price:11.4}),/no basket price waiting/,label);
+  if(label==='over budget')assert.match(checkout.note,/over your £13\.00 limit/);
+ }
+});
+
+test('an approved basket price is used once: a stale approval, a further change or an extra unit stays blocked',async()=>{
+ // Too old to approve.
+ let world=shoppingWorld();let view=await toPriceReview(world);
+ world.advance(16*60_000);
+ await assert.rejects(world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision,price:11.4}),/too old/);
+ // Approval expires before the basket is read again.
+ world=shoppingWorld();view=await toPriceReview(world);
+ view=await world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision,price:11.4});
+ world.advance(16*60_000);await world.companion('owner-1').run();
+ view=await world.store.get('owner-1',view.id);
+ assert.equal(checkoutOf(view).state,'cart_mismatch');assert.ok(!checkoutOf(view).priceReview);assert.match(checkoutOf(view).note,/expired/);
+ // The basket changes again between approval and the re-read.
+ for(const change of ['price','quantity'] as const){
+  world=shoppingWorld();view=await toPriceReview(world);
+  view=await world.store.approveBasketPrice('owner-1',{id:view.id,revision:view.revision,price:11.4});
+  await world.editCart('owner-1','standard',(line:{price:number;quantity:number})=>change==='price'?{...line,price:12}:{...line,quantity:2});
+  await world.companion('owner-1').run();
+  view=await world.store.get('owner-1',view.id);
+  assert.equal(checkoutOf(view).state,'cart_mismatch',change);assert.ok(!checkoutOf(view).priceReview,`${change}: not offered again`);
+  assert.equal((await world.stateOf('owner-1','standard')).cart.length,1);
+ }
+});

@@ -151,6 +151,37 @@ test("Shopping page, paired companion and simulated shop: search to test receipt
     await snap(app, "07-receipt-in-oron");
     assert.ok(deviceCalls.every(call => !call.body.includes(SENTINEL)));
 
+    // Price-only difference: the basket shows a higher price than the product page. Oron stops, the owner approves
+    // the basket price, and the basket is read again. The item is added once only.
+    await ownerApi("/shop-fixture/scenario", { reset: true });
+    await ownerApi("/shop-fixture/scenario", { cartMarkup: 1.2 });
+    await ask.fill("find cheap cotton bath towels on Oron Test Shop");
+    await app.getByRole("button", { name: "Search stores" }).click();
+    const marked = app.locator('[data-testid="shopping-offer"][data-item="B0FIXCT2PK"]').filter({ hasText: "Bath towel 70x140cm" }).first();
+    await marked.getByTestId("shopping-choose").click();
+    await app.getByTestId("shopping-browser").waitFor();
+    await popupAction("#shop-run");
+    await app.bringToFront();
+    await app.getByTestId("shopping-approve").click();
+    await app.getByText("Approved, waiting for your browser").waitFor();
+    await popupAction("#shop-run");
+    await app.bringToFront();
+    await app.locator('[data-testid="shopping-checkout"][data-state="cart_mismatch"]').waitFor({ timeout: 15_000 });
+    assert.match(await app.getByTestId("shopping-note").innerText(), /at £11\.40, not the £9\.50 you approved/);
+    assert.match(await app.getByTestId("shopping-approve-basket-price").innerText(), /Approve the basket price of £11\.40 \(was £9\.50\)/);
+    await snap(app, "07b-basket-price-review");
+    const addsBefore = deviceCalls.length;
+    await app.getByTestId("shopping-approve-basket-price").click();
+    await app.locator('[data-testid="shopping-checkout"][data-state="cart_rechecking"]').waitFor({ timeout: 15_000 });
+    await popupAction("#shop-run");
+    await app.bringToFront();
+    await app.locator('[data-testid="shopping-checkout"][data-state="in_cart"]').waitFor({ timeout: 15_000 });
+    assert.match(await app.getByTestId("shopping-note").innerText(), /basket at £11\.40 \(Bath towel 70x140cm\), quantity 1/);
+    assert.deepEqual((await ownerApi("/shop-fixture/state")).json.cart.map(line => [line.sku, line.quantity, line.price]), [["B0FIXCT2PK", 1, 11.4]], "one add only");
+    assert.ok(!deviceCalls.slice(addsBefore).some(call => /"phase":"post"/.test(call.body)), "no second add step ran");
+    await snap(app, "07c-basket-price-verified");
+    await ownerApi("/shop-fixture/scenario", { reset: true });
+
     // A changed basket is caught: the shop swaps the variant, and Oron reports a mismatch instead of success.
     await ownerApi("/shop-fixture/scenario", { cartSwap: true });
     await ask.fill("find cheap cotton bath towels on Oron Test Shop");

@@ -22,6 +22,7 @@ export function shoppingWorld(options={}){
  const fixtureFor=url=>Object.entries(shops).find(([,shop])=>new URL(url).pathname.startsWith(shop.base))?.[0];
  const shopper=owner=>`shopper:${owner}`;
  const stats={reads:[],searches:[]};
+ let skew=0;const advance=ms=>{skew+=ms;};
  /** Follows redirects like a reader does and returns the final page as a capture. */
  const fetchPage=async(owner,url,{browser=false,cookie='',method='GET',body}={})=>{
   let current=url,response;
@@ -34,9 +35,11 @@ export function shoppingWorld(options={}){
  };
  const read=async(url,merchant,owner)=>{stats.reads.push(url);if(options.readFails?.(url))throw new Error('network down');const page=await fetchPage(owner,url);return captureFromHtml(page.url,page.html,page.status);};
  const publicSearch=options.publicSearch===null?null:options.publicSearch??(async(query,merchant)=>{stats.searches.push({query,host:merchant.host,id:merchant.id});const skin=merchant.id.split(':')[1];const page=await fetchPage('index',`${origin}${shops.standard.base}/?q=${encodeURIComponent(query)}`);const skus=[...page.html.matchAll(/\/p\/([A-Z0-9]{10})/g)].map(match=>match[1]);const {FIXTURE_CATALOG}=await import('../lib/oron/shop-fixture.ts');const slug=title=>title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');return {urls:[...new Set(skus)].map(sku=>{const product=FIXTURE_CATALOG.find(item=>item.sku===sku);return skin==='temu'?`${origin}/uk/${slug(product.title)}-g-${product.goods}.html`:skin==='amazon'?`${origin}/amz/${slug(product.title)}/dp/${sku}`:`${origin}/shop/p/${sku}`;}).concat([`${origin}/uk/login.html`,'https://elsewhere.test/p/1'])};});
- const store=shoppingStore(database,{read,publicSearch,merchants,fixtureOrders:async(owner,merchant)=>fixtures[merchant.id.split(':')[1]].orders(shopper(owner)),...(options.now?{now:options.now}:{}),...(options.intent?{intent:options.intent}:{})});
+ const store=shoppingStore(database,{read,publicSearch,merchants,fixtureOrders:async(owner,merchant)=>fixtures[merchant.id.split(':')[1]].orders(shopper(owner)),now:options.now??(()=>Date.now()+skew),...(options.intent?{intent:options.intent}:{})});
  const scenario=(owner,skin,value)=>fixtures[skin].handle(shopper(owner),new Request(`${origin}${shops[skin].base}/scenario`,{method:'POST',body:JSON.stringify(value)}));
  const stateOf=async(owner,skin)=>(await fixtures[skin].handle(shopper(owner),new Request(`${origin}${shops[skin].base}/state`))).json();
+ /** Changes the simulated basket behind Oron's back, as a shopper or the store could. */
+ const editCart=async(owner,skin,change)=>{const rows=sqlite.prepare("SELECT id,data FROM records WHERE owner=? AND kind='shop-fixture-state'").all(shopper(owner));for(const row of rows){const data=JSON.parse(row.data);if(!data.shopId.startsWith(`${skin}:`))continue;data.cart=data.cart.map(change);sqlite.prepare('UPDATE records SET data=? WHERE id=?').run(JSON.stringify(data),row.id);}};
  /** What the companion would send for the basket page: lines and total only. */
  const cartCapture=async(owner,skin)=>{const state=await stateOf(owner,skin),hide=state.scenario.cartHide??[];return {...captureFromHtml(`${origin}${shops[skin].base}/cart`,''),cart:state.cart.map(line=>({title:line.title,priceText:`£${line.price.toFixed(2)}`,quantity:hide.includes('quantity')?'':String(line.quantity),variant:hide.includes('variant')?'':line.label,ref:line.sku}))};};
  /** The receipt markers the companion reads from the page (shopping.mjs does the same in the DOM). */
@@ -53,7 +56,7 @@ export function shoppingWorld(options={}){
    const skin=fixtureFor(task.url),base={sessionId:task.sessionId,taskId:task.id};
    if(behaviour.failRead?.(task)){log.push({kind:task.kind,...await store.deviceReport(owner,deviceId,{...base,error:'The page did not load.'})});continue;}
    const {page,capture}=await pageCapture(owner,task.url,behaviour.cookie);
-   let report=await store.deviceReport(owner,deviceId,{...base,capture});
+   let report=await store.deviceReport(owner,deviceId,{...base,capture:task.kind==='cart'?await cartCapture(owner,skin):capture});
    if(report.act?.type==='add_to_cart'){
     const url=new URL(page.url),sku=url.pathname.match(/([A-Z0-9]{10})(?:$|\/)/)?.[1]??'';
     await fetchPage(owner,`${origin}${shops[skin].base}/cart`,{method:'POST',browser:true,body:`sku=${sku}&v=${url.searchParams.get('v')??''}`});
@@ -64,5 +67,5 @@ export function shoppingWorld(options={}){
   }
   return log;
  }});
- return {sqlite,database,origin,store,merchants,fixtures,stats,fetchPage,scenario,shopper,shops,stateOf,cartCapture,pageCapture,companion};
+ return {sqlite,database,origin,store,merchants,fixtures,stats,fetchPage,scenario,shopper,shops,stateOf,cartCapture,pageCapture,companion,advance,editCart};
 }

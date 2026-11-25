@@ -27,7 +27,7 @@ Instalment amounts, crossed-out or reference prices, and minimum-order shipping 
 | Any other public store | Public web search when a key is configured, or a pasted link | Server read of pages that publish standard Product data | You add it yourself |
 | Oron Test Shop (simulated, owner only) | Own search | Server and paired browser | Approved add, basket readback, test order and receipt, no charge |
 
-Only Amazon UK (and the simulated shop) take an automatic add after approval (`canAddToCart`). For every other store Oron rechecks the price and hands you the product page. The Amazon add path is tested against a local Amazon-shaped fixture only; it was never run on the real site, since that would change a real basket.
+Only Amazon UK (and the simulated shop) take an automatic add after approval (`canAddToCart`). For every other store Oron rechecks the price and hands you the product page. The Amazon add path is tested against a local Amazon-shaped fixture and was run on the real site once per fresh disposable guest basket (see the live guest basket smoke below).
 
 Generic stores: any real public host name over https is accepted, whatever its suffix, and is read at exactly the address given. Oron never adds or guesses `www`; it only follows a redirect the store itself makes between its bare and `www` name. A product is recognised by its Product data, so a slug-only address works. Addresses with a port, credentials, an IP, or a private or reserved name are refused.
 
@@ -50,20 +50,28 @@ Request: "cheap 100% cotton bath towels on Amazon, Temu and Dunelm". Full record
 
 Run the browser tests with `ORON_PLAYWRIGHT_MODULE=<path to playwright>` against `npm run dev` with `SITE_OWNER_PRIVATE=true` in `.dev.vars` and `drizzle/*.sql` applied to the local D1.
 
+## Basket price differs from the approved price
+
+When the basket holds exactly the approved item, chosen option and quantity in the same currency and only the price differs, Oron stops (`cart_mismatch`), states the item and both amounts, and offers one explicit approval of the price the basket showed (`priceReview`, `POST /api/shopping/approve-basket-price`). Approving queues a basket read only, never another add. The basket is verified (`in_cart`) only if that re-read shows the same item, option, quantity, currency and the newly approved price. It stays blocked, with no offer, for any other mismatch, an unreadable or ambiguous basket, a basket price over the request's limit, a basket reading or approval older than 15 minutes, or a basket that changed again after the approval. Oron does not know why a store's basket price differs; tax added only in the basket is one possible reason and is described only as that.
+
 ## Live Amazon UK guest basket smoke (2026-11-25)
 
-Run with `ORON_LIVE_AMAZON_BASKET=1 node --test tests/shopping-live-basket.e2e.mjs`: a brand new signed-out Chromium profile, the packaged companion ZIP, the Oron app. One approved add, no checkout, no sign-in, no payment. The profile is deleted afterwards. Evidence: `evidence/live-amazon-basket-2026-11-25.json`.
+Run with `ORON_LIVE_AMAZON_BASKET=1 node --test tests/shopping-live-basket.e2e.mjs`: a brand new signed-out Chromium profile, the packaged companion ZIP, the Oron app and its ordinary Shopping page. No checkout, sign-in or payment. The profile is deleted afterwards. Evidence: `evidence/live-amazon-basket-2026-11-25.json`.
 
-Final run on the final code:
+Final run on the final code (verified real basket, single add):
 
 - Guest basket before: 0 lines. Amazon displayed USD (an earlier fresh guest displayed GBP: the currency varies by session).
-- Chosen: Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White, ASIN B01GV855NG, US$7.12 on the product page, in stock.
+- Chosen: Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White, ASIN B01GV855NG, US$7.12 on the product page, in stock. No option was chosen in Oron (the listing address is the white towel).
 - Recheck reached `awaiting_approval`; the review button read "Add to basket at US$7.12". No add request before approval.
-- After approval: exactly one `POST /cart/add-to-cart`. Basket read back: same ASIN and title, option "Colour Name: White", quantity 1, price US$8.54.
-- Result: `cart_mismatch`, not verified. Item, option and quantity match; the price does not. Amazon showed this guest (delivering outside the UK) a product-page price without VAT and a basket price with it (7.12 x 1.2 = 8.54; in the GBP guest 5.42 against 6.50). Oron reported the difference and told the owner to check before paying, which is the intended fail-closed behaviour. A verified Amazon basket was therefore not observed.
+- After approval: exactly one `POST /cart/add-to-cart`. Basket read back: same ASIN and title, "Colour Name: White", quantity 1, price US$8.54. Oron stopped with `cart_mismatch` and offered "Approve the basket price of US$8.54 (was US$7.12)".
+- After that approval: no further add request; the basket was read again and verified: `in_cart`, "In your Amazon UK basket at $8.54 (Colour Name: White), quantity 1". An independent read of the Amazon basket showed one line, ASIN B01GV855NG, quantity 1.
+- Why the prices differ is not evidenced. 7.12 x 1.2 = 8.54 (and 5.42 against 6.50 in the GBP guest), which is consistent with 20% VAT being shown only in the basket for a guest delivering outside the UK, but Amazon's pages were not read for a statement of that.
 - No checkout, sign-in or verification page was opened. Amazon did not challenge.
+
+Earlier fresh-guest runs the same day, before the fixes below: two stopped before approval (test harness could not find the search in the Shopping page, nothing added); one added once and ended `cart_unverified` (basket price not read); two added once and ended `cart_mismatch` (GBP 5.42 against 6.50, USD 7.12 against 8.54) before price recovery existed.
 
 Fixed while running it (each retested in a fresh guest):
 
 - Amazon's basket keeps the line price in `.apex-price-to-pay-value` and prints the title twice; the basket read now handles both (before, it reported "the basket does not show a price").
 - A paired browser asking for work rewrote every open search, so the newest search stopped being first in the Shopping page. An unchanged search is no longer saved.
+- A price-only basket difference could not be resolved in Oron without risking a second add; the recovery above was added.

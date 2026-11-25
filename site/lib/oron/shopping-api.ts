@@ -52,6 +52,7 @@ export function shoppingApi(database:D1Database,siteOrigin:string,overrides:Shop
   if(action==='link')return shop.addLink(owner,input);
   if(action==='select')return shop.select(owner,input);
   if(action==='approve')return shop.approve(owner,input);
+  if(action==='approve-basket-price')return shop.approveBasketPrice(owner,input);
   if(action==='cancel')return shop.cancel(owner,input);
   throw new ShoppingError(404,'Shopping operation not found.');
  }

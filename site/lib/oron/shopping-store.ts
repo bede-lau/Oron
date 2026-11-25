@@ -10,7 +10,7 @@ export type ShopOffer={id:string;candidateId:string;offer:Offer;verdict:Verdict}
 export type ShopSelect={kind:ShopOption['kind'];control:string;value:string;url:string;name:string;label:string};
 export type ShopTask={id:string;kind:'search'|'read'|'recheck'|'add_to_cart'|'cart';merchantId:string;url:string;candidateId?:string;state:'queued'|'claimed'|'acting'|'done'|'failed'|'blocked';attempts:number;leaseUntil:number;deviceId?:string;note:string;select?:ShopSelect[];createdAt:number};
 export type ShopReview={url:string;itemId:string;title:string;price:Money;variant:OfferVariant[];delivery:Offer['delivery'];availability:Offer['availability'];checkedAt:number};
-export type ShopCheckout={state:'rechecking'|'awaiting_approval'|'changed'|'approved'|'adding'|'in_cart'|'cart_mismatch'|'cart_unverified'|'manual_cart'|'blocked'|'failed'|'ordered_test';offerId:string;expected:{title:string;itemId:string;price:Money|null;variant:OfferVariant[]};review:ShopReview|null;changes:string[];/** What the basket page did not show, so it could not be confirmed. */unknowns:string[];approval:{price:Money;expiresAt:number}|null;cart:{title:string;price:Money|null;quantity:number|null;variant:string}[]|null;handoffUrl:string;note:string;order:{id:string;total:string;status:string}|null};
+export type ShopCheckout={state:'rechecking'|'awaiting_approval'|'changed'|'approved'|'adding'|'in_cart'|'cart_mismatch'|'cart_rechecking'|'cart_unverified'|'manual_cart'|'blocked'|'failed'|'ordered_test';offerId:string;expected:{title:string;itemId:string;price:Money|null;variant:OfferVariant[]};review:ShopReview|null;changes:string[];/** What the basket page did not show, so it could not be confirmed. */unknowns:string[];approval:{price:Money;expiresAt:number}|null;cart:{title:string;price:Money|null;quantity:number|null;variant:string}[]|null;handoffUrl:string;note:string;order:{id:string;total:string;status:string}|null;/** Set only when the basket holds exactly the approved item, option and quantity and differs in price alone: the owner may approve this observed price. Nothing is added again. */priceReview?:{title:string;variant:string;approved:Money;basket:Money;observedAt:number}|null;/** The basket price the owner approved after a price-only difference. Used once, for one re-read of the basket. */basketApproval?:{price:Money;expiresAt:number}|null};
 export type ShopMerchantState={id:string;name:string;host:string;limitation:string;discovery:string;state:'read'|'needs_browser'|'blocked'|'empty'|'error'};
 export type ShopSession={id:string;revision:number;conversationId:string;request:ShopRequest;status:'ready'|'needs_browser'|'empty'|'closed';merchants:ShopMerchantState[];candidates:ShopCandidate[];offers:ShopOffer[];tasks:ShopTask[];ranking:Ranking;checkout:ShopCheckout|null;steps:{at:number;text:string}[];createdAt:number;updatedAt:number};
 export type ShoppingDeps={
@@ -270,6 +270,24 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    step(session,`You approved adding it to the ${merchant.name} basket at ${formatMoney(review.price)}`);recompute(session);
   });return view(session);
  }
+ /**
+  * The owner accepts the price the basket itself showed, after a price-only difference. Nothing is added:
+  * the existing basket is read once more and is verified only if item, option, quantity, currency and this price all match.
+  */
+ async function approveBasketPrice(owner:string,input:{id?:unknown;revision?:unknown;price?:unknown}){
+  const {session}=await mutate(owner,String(input.id),session=>{
+   const checkout=session.checkout??fail(409,'Choose an offer first.');
+   if(input.revision!==session.revision)fail(409,'That review changed. Check the latest version before approving.','stale_revision');
+   const review=checkout.priceReview;
+   if(checkout.state!=='cart_mismatch'||!review)fail(409,'There is no basket price waiting for your approval.','not_awaiting');
+   if(typeof input.price!=='number'||Math.abs(input.price-review!.basket.amount)>=0.005)fail(409,`The basket price to approve is ${formatMoney(review!.basket)}.`,'price_mismatch');
+   if(review!.observedAt+APPROVAL_MS<clock()){checkout.priceReview=null;checkout.note='That basket reading is too old to approve. Check the basket yourself before paying.';fail(409,checkout.note,'stale_review');}
+   const merchant=merchantOf(session,session.offers.find(item=>item.id===checkout.offerId)!.offer.merchantId);
+   checkout.priceReview=null;checkout.basketApproval={price:review!.basket,expiresAt:clock()+APPROVAL_MS};checkout.state='cart_rechecking';checkout.changes=[];checkout.note='';
+   queue(session,{kind:'cart',merchantId:merchant.id,url:merchant.cartUrl});
+   step(session,`You approved the ${merchant.name} basket price of ${formatMoney(review!.basket)}. Reading the basket again; nothing is being added`);recompute(session);
+  });return view(session);
+ }
  async function cancel(owner:string,input:{id?:unknown}){
   const {session}=await mutate(owner,String(input.id),session=>{session.tasks=session.tasks.map(task=>task.state==='queued'||task.state==='claimed'?{...task,state:'failed',note:'Cancelled.'}:task);if(session.checkout&&!['in_cart','ordered_test'].includes(session.checkout.state))session.checkout=null;step(session,'Cancelled the pending steps');recompute(session);});
   return view(session);
@@ -349,7 +367,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
     // Basket readback, after the click or on its own.
     const checkout=session.checkout;task.state='done';
     if(!checkout){summary='No choice is waiting on this basket.';}
-    else if(reading.kind==='blocked'){task.state='blocked';task.note=reading.note;summary=reading.note;checkout.state='blocked';checkout.note=`${reading.note} I could not read the basket, so I cannot confirm what is in it.`;}
+    else if(reading.kind==='blocked'){task.state='blocked';task.note=reading.note;summary=reading.note;checkout.state='blocked';checkout.basketApproval=null;checkout.priceReview=null;checkout.note=`${reading.note} I could not read the basket, so I cannot confirm what is in it.`;}
     else verifyCart(session,merchant,reading);
     summary=summary||checkout?.note||'';task.note=summary;
    }
@@ -363,6 +381,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   */
  function verifyCart(session:ShopSession,merchant:ShopMerchant,reading:ReturnType<typeof interpretCapture>){
   const checkout=session.checkout!,expected=checkout.expected,lines=reading.cart;
+  const basketApproval=checkout.basketApproval??null;checkout.basketApproval=null;checkout.priceReview=null;
   checkout.cart=lines.map(line=>({title:line.title,price:line.price,quantity:line.quantity,variant:line.variant}));checkout.handoffUrl=merchant.cartUrl;checkout.changes=[];checkout.unknowns=[];
   if(reading.kind!=='cart'&&!lines.length){checkout.state='cart_unverified';checkout.unknowns=['the basket page was not readable'];checkout.note='I could not read the basket, so I cannot confirm what is in it. Check it yourself before paying.';step(session,checkout.note);return;}
   const problems:string[]=[],unknowns:string[]=[],has=(line:typeof lines[number],value:string)=>line.variant.toLowerCase().includes(value.toLowerCase());
@@ -378,6 +397,8 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    if(!byId.length&&expected.itemId&&line.ref&&line.ref!==expected.itemId)problems.push('the basket line is a different listing');
    if(!line.price)unknowns.push('the basket does not show a price for it');
    else if(!expected.price)unknowns.push('there is no approved price to compare with');
+   else if(basketApproval&&basketApproval.expiresAt>=clock()&&sameMoney(basketApproval.price,line.price)){/* The owner approved exactly this basket price. */}
+   else if(basketApproval&&sameMoney(basketApproval.price,line.price))problems.push('your approval of the basket price expired before the basket was read again');
    else if(!sameMoney(expected.price,line.price))problems.push(`the basket price is ${formatMoney(line.price)}, not ${formatMoney(expected.price)}`);
    if(line.quantity===null)unknowns.push('the basket does not show the quantity');
    else if(line.quantity!==1)problems.push(`the basket has ${line.quantity} of them, not 1`);
@@ -387,9 +408,18 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    }
   }
   const others=line?lines.length-1:0,extra=others?` The basket also holds ${others} other item(s).`:'';
-  if(problems.length){checkout.state='cart_mismatch';checkout.changes=problems;checkout.unknowns=unknowns;checkout.note=`The basket does not match what you approved: ${problems.join('; ')}. Fix or empty it on ${merchant.name} before paying.`;}
+  // Price alone differs, on exactly the approved item, option and quantity, in the same currency: the owner may approve the price the basket shows. Offered once.
+  const priceOnly=!basketApproval&&!!line&&!!line.price&&!!expected.price&&problems.length===1&&!unknowns.length&&line.price.currency===expected.price.currency&&!sameMoney(expected.price,line.price);
+  if(priceOnly){
+   const price=line!.price!,limit=session.request.want.maxPrice,delivery=checkout.review?.delivery,extraCost=delivery&&(delivery.state==='known'||delivery.state==='from')&&delivery.amount?delivery.amount:0;
+   const over=!!limit&&(limit.currency!==price.currency||price.amount+extraCost>limit.amount+0.004);
+   checkout.state='cart_mismatch';checkout.changes=problems;
+   if(over)checkout.note=`The ${merchant.name} basket shows ${line!.title} at ${formatMoney(price)}, not the ${formatMoney(expected.price!)} you approved, and that is over your ${formatMoney(limit!)} limit. Remove it on ${merchant.name} or choose another offer.`;
+   else{checkout.priceReview={title:line!.title,variant:line!.variant,approved:expected.price!,basket:price,observedAt:clock()};checkout.note=`The ${merchant.name} basket holds one ${line!.title}${line!.variant?` (${line!.variant})`:''}, but at ${formatMoney(price)}, not the ${formatMoney(expected.price!)} you approved. Some stores add tax or other charges only in the basket; the page does not say why. You can approve ${formatMoney(price)} and I will read the basket again without adding anything.${extra}`;}
+  }
+  else if(problems.length){checkout.state='cart_mismatch';checkout.changes=problems;checkout.unknowns=unknowns;checkout.note=`The basket does not match what you approved: ${problems.join('; ')}. Fix or empty it on ${merchant.name} before paying.`;}
   else if(unknowns.length){checkout.state='cart_unverified';checkout.unknowns=unknowns;checkout.note=`I could not confirm the basket: ${unknowns.join('; ')}. Check it on ${merchant.name} yourself before paying.`;}
-  else{checkout.state='in_cart';checkout.note=`In your ${merchant.name} basket at ${formatMoney(line!.price)}${line!.variant?` (${line!.variant})`:''}, quantity 1.${extra} Open the basket and pay there yourself.`;}
+  else{checkout.state='in_cart';if(basketApproval)checkout.expected={...expected,price:line!.price};checkout.note=`In your ${merchant.name} basket at ${formatMoney(line!.price)}${line!.variant?` (${line!.variant})`:''}, quantity 1.${extra} Open the basket and pay there yourself.`;}
   step(session,checkout.note);
  }
  /** A page the owner opened themselves in the paired browser and asked Oron to read. */
@@ -409,7 +439,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    if(!order){summary='I only record receipts from Oron’s simulated shop, where I can check the order record. For real stores, your order confirmation stays with the store.';return;}
     checkout.state='ordered_test';checkout.order={id:order.id,total:formatMoney({amount:order.total,currency:'GBP'}),status:order.status};checkout.note=`Test order ${order.id} is confirmed in the simulated shop for ${checkout.order.total}. No payment was taken.`;summary=checkout.note;step(session,checkout.note);return;
    }
-   if(reading.kind==='cart'){if(session.checkout&&['adding','manual_cart','cart_mismatch','cart_unverified','in_cart','failed'].includes(session.checkout.state)){verifyCart(session,merchant,reading);summary=session.checkout.note;}else summary='Read the basket, but no choice is waiting on it.';return;}
+   if(reading.kind==='cart'){if(session.checkout&&['adding','manual_cart','cart_mismatch','cart_rechecking','cart_unverified','in_cart','failed'].includes(session.checkout.state)){verifyCart(session,merchant,reading);summary=session.checkout.note;}else summary='Read the basket, but no choice is waiting on it.';return;}
    if(reading.kind==='search'){const added=addCandidates(session,merchant,reading.results,'merchant_search');for(const candidate of added.slice(0,READS_PER_MERCHANT)){candidate.state='needs_browser';queue(session,{kind:'read',merchantId:merchant.id,url:candidate.url,candidateId:candidate.id});}summary=`Found ${added.length} new product link(s) on this page.`;step(session,`${summary} (${merchant.name}, opened by you)`);recompute(session);return;}
    if(reading.kind!=='product'||!reading.offer){summary='This does not look like a product page.';return;}
    const url=reading.offer.url;
@@ -431,6 +461,6 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
  const get=async(owner:string,id:string)=>view((await row(owner,id)).session);
  const list=async(owner:string)=>({sessions:(await openSessions(owner)).map(session=>({id:session.id,query:session.request.query,status:session.status,merchants:session.merchants.map(item=>item.name),summary:session.ranking.summary,checkout:session.checkout?.state??null,updatedAt:session.updatedAt}))});
  const latestFor=async(owner:string,conversationId:string)=>{const session=(await openSessions(owner)).find(item=>item.conversationId===conversationId);return session?view(session):null;};
- return {start,get,list,addLink,select,approve,cancel,deviceNext,deviceReport,deviceRead,latestFor};
+ return {start,get,list,addLink,select,approve,approveBasketPrice,cancel,deviceNext,deviceReport,deviceRead,latestFor};
 }
 export type ShopSessionView=ReturnType<ReturnType<typeof shoppingStore>['get']> extends Promise<infer T>?T:never;

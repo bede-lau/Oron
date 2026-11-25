@@ -108,6 +108,22 @@ test("live Amazon UK guest basket smoke", { skip: process.env.ORON_LIVE_AMAZON_B
     report.afterAdd = { state: view.checkout?.state, note: view.checkout?.note, cart: view.checkout?.cart, unknowns: view.checkout?.unknowns, handoffUrl: view.checkout?.handoffUrl };
     report.blocked = view.blockedBrowser;
 
+    // Price-only difference: the ordinary review of the price the basket shows. Nothing is added again.
+    if (view.checkout?.state === "cart_mismatch" && view.checkout.priceReview) {
+      report.priceReview = view.checkout.priceReview;
+      const button = app.getByTestId("shopping-approve-basket-price");
+      await button.waitFor({ timeout: 20_000 });
+      report.priceReviewButton = (await button.innerText()).trim();
+      await snap("2b-price-review");
+      await button.click();
+      await app.getByText(/Waiting for your paired browser/).first().waitFor({ timeout: 20_000 }).catch(() => {});
+      view = await drain(view.id);
+      await app.bringToFront();
+      await app.waitForTimeout(5000);
+      await snap("2c-after-price-approval");
+      report.afterPriceApproval = { state: view.checkout?.state, note: view.checkout?.note, cart: view.checkout?.cart, unknowns: view.checkout?.unknowns };
+    }
+
     // Independent look at the real guest basket, read only.
     const basket = await context.newPage();
     await basket.goto("https://www.amazon.co.uk/gp/cart/view.html", { waitUntil: "domcontentloaded" });
@@ -116,6 +132,9 @@ test("live Amazon UK guest basket smoke", { skip: process.env.ORON_LIVE_AMAZON_B
     report.basketPriceNodes = await basket.locator("[data-asin].sc-list-item").first().evaluate(row => [...row.querySelectorAll("*")].filter(node => !node.children.length && /[£$€]\s?\d/.test(node.textContent || "")).slice(0, 8).map(node => `${node.tagName.toLowerCase()}.${node.className} < ${node.parentElement?.className}: ${(node.textContent || "").trim().slice(0, 20)}`)).catch(() => []);
     if (out) await basket.screenshot({ path: join(out, "basket-3-amazon-basket.png") });
     await basket.close();
+    report.addRequests = basketWrites.filter(item => /add-to-cart/.test(item)).length;
+    report.verified = view.checkout?.state === "in_cart" && report.addRequests === 1 && report.basketAfter.length === 1 && report.basketAfter[0].asin === pick.itemId && report.basketAfter[0].quantity === "1";
+    assert.ok(report.addRequests <= 1, "at most one add request reached Amazon");
     if (view.checkout?.state !== "in_cart") report.boundary = `After approval the checkout is ${view.checkout?.state}: ${view.checkout?.note}`;
   } finally {
     report.basketWrites = basketWrites; report.forbiddenNavigations = forbidden;

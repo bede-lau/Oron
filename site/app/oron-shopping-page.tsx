@@ -13,11 +13,11 @@ type Offer = ShopSessionView["offers"][number];
 type Listing = { id: string; query: string; status: string; merchants: string[]; summary: string; checkout: string | null; updatedAt: number };
 const money = (value: { amount: number; currency: string } | null) => value ? new Intl.NumberFormat("en-GB", { style: "currency", currency: value.currency }).format(value.amount) : "Price not shown";
 const post = <T,>(action: string, body: unknown) => request<T>(`/api/shopping/${action}`, { method: "POST", body: JSON.stringify(body) });
-const WAITING = ["rechecking", "approved", "adding"];
+const WAITING = ["rechecking", "approved", "adding", "cart_rechecking"];
 const verdictLabel = { suitable: "Matches", unsuitable: "Ruled out", unverified: "Not confirmed" } as const;
 const checkoutTitle: Record<string, string> = {
   rechecking: "Rechecking the price in your browser", awaiting_approval: "Ready for your approval", changed: "Something changed", approved: "Approved, waiting for your browser",
-  adding: "Adding to the basket", in_cart: "In your basket", cart_mismatch: "The basket does not match", cart_unverified: "Basket not confirmed", manual_cart: "Add it yourself",
+  adding: "Adding to the basket", in_cart: "In your basket", cart_mismatch: "The basket does not match", cart_rechecking: "Reading the basket again", cart_unverified: "Basket not confirmed", manual_cart: "Add it yourself",
   blocked: "The store needs you", failed: "Stopped", ordered_test: "Test order confirmed",
 };
 function deliveryText(offer: Offer) {
@@ -67,6 +67,7 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
   const shown = showAll ? offers : offers.filter((offer) => offer.verdict.status !== "unsuitable");
   const hidden = offers.length - shown.length;
   const best = view?.ranking.cheapestKnownTotalId ?? view?.ranking.lowestItemPriceId ?? null;
+  const approveBasketPrice = () => view?.checkout?.priceReview && void run("approve-basket-price", async () => { show(await post<ShopSessionView>("approve-basket-price", { id: view.id, revision: view.revision, price: view.checkout!.priceReview!.basket.amount })); onNotice("Approved. Your paired browser will read the basket again, nothing is added"); });
   const checkout = view?.checkout ?? null;
   const chosen = checkout ? view!.offers.find((offer) => offer.id === checkout.offerId) : null;
 
@@ -127,6 +128,10 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
           </>}
           {WAITING.includes(checkout.state) && <p><Spinner /> Waiting for your paired browser</p>}
           {checkout.note && <p data-testid="shopping-note">{checkout.note}</p>}
+          {checkout.state === "cart_mismatch" && checkout.priceReview && <div className="shopping-actions" data-testid="shopping-price-review">
+            <Button variant="default" className="primary-button" data-testid="shopping-approve-basket-price" disabled={!!busy} onClick={approveBasketPrice}>{busy === "approve-basket-price" ? <Spinner /> : <Check size={16} aria-hidden="true" />} Approve the basket price of {money(checkout.priceReview.basket)} (was {money(checkout.priceReview.approved)})</Button>
+            <p className="shopping-muted">Oron reads the basket again and adds nothing. It never signs in, pays or places an order.</p>
+          </div>}
           {checkout.unknowns.length > 0 && <ul className="shopping-caveats">{checkout.unknowns.map((item) => <li key={item}>{item}</li>)}</ul>}
           {checkout.handoffUrl && checkout.state !== "ordered_test" && <a className="shopping-handoff" href={checkout.handoffUrl} target="_blank" rel="noreferrer">{checkout.state === "manual_cart" || !chosen?.addsToBasket ? "Open the product page to add it to your basket and pay yourself" : "Open the basket to check out and pay yourself"} <ExternalLink size={14} aria-hidden="true" /></a>}
           {checkout.order && <p data-testid="shopping-order">Receipt {checkout.order.id}: {checkout.order.total}, {checkout.order.status}. No payment was taken.</p>}
