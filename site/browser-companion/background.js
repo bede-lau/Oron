@@ -402,8 +402,11 @@ const shopTab = async url => {
   if (shopTabId) { try { await chrome.tabs.get(shopTabId); await chrome.tabs.update(shopTabId, { url }); return settle(shopTabId); } catch { shopTabId = undefined; } }
   const tab = await chrome.tabs.create({ url, active: false }); shopTabId = tab.id; return settle(tab.id);
 };
-const shopCapture = async tabId => {
-  const tab = await chrome.tabs.get(tabId), profile = merchantForHost(new URL(tab.url).host);
+// A store without a built-in profile (any generic store, the practice shop) is read with the profile Oron sent for
+// this step, and only while the tab is still on that step's own origin.
+const shopCapture = async (tabId, task) => {
+  const tab = await chrome.tabs.get(tabId), url = new URL(tab.url);
+  const profile = merchantForHost(url.host) || (task?.profile && url.origin === task.origin ? task.profile : null);
   const capture = await execute(tabId, captureShopPage, [profile, SHOP_LIMITS]);
   if (!capture || capture.error) throw Error(capture?.error || "The page could not be read.");
   return capture;
@@ -455,14 +458,14 @@ const runShopping = async sessionId => {
         if (!picked?.ok) throw Error(picked?.reason || "The option could not be chosen.");
         tab = await settle(tab.id);
       }
-      let report = await shopReport({ ...base, capture: await shopCapture(tab.id) });
+      let report = await shopReport({ ...base, capture: await shopCapture(tab.id, task) });
       if (report.act?.type === "add_to_cart") {
         const click = await execute(tab.id, pageAddToCart, [report.act.selectors]);
         if (!click?.clicked) report = await shopReport({ ...base, phase: "post", error: `${click?.reason || "The button could not be pressed."} Nothing was added.` });
         else {
           // The click is never repeated. Whatever happened, the basket page is the evidence.
           await settle(tab.id); tab = await shopTab(report.act.cartUrl);
-          report = await shopReport({ ...base, phase: "post", capture: await shopCapture(tab.id) });
+          report = await shopReport({ ...base, phase: "post", capture: await shopCapture(tab.id, task) });
         }
       }
       done.push(report.summary || task.kind);
