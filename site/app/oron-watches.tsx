@@ -47,6 +47,7 @@ function previewMatches(value: unknown): WatchMatch[] {
   });
 }
 function matchLabel(condition: string | undefined, count: number, feedId?: string) {
+  if (condition === 'publisher_feed' && feedId?.startsWith('openliga:')) return `current sports update${count === 1 ? '' : 's'}`;
   if (condition === 'publisher_feed' && feedId?.startsWith('youtube:')) return `current YouTube upload${count === 1 ? '' : 's'}`;
   if (condition === "publisher_feed") return `current TechCrunch feed item${count === 1 ? "" : "s"}`;
   if (condition === "mastodon_account") return `current public Mastodon status${count === 1 ? "" : "es"}`;

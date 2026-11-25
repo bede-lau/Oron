@@ -11,6 +11,7 @@ import type { SearchWatchClaim } from './search-watch-extraction';
 import { searchStructuredWeb, type StructuredSearchCandidate, type StructuredWebSearchResult } from './structured-web-search';
 import { buildSearchWatchSnapshot, canonicalPublicSearchUrl, qualifySearchWatchItem, type SearchWatchSnapshot } from './public-search-watch';
 import { planWebRetrieval } from './retrieval-strategy';
+import { isSportsFeedId, readSportsTeam } from './openliga-watch';
 import { isYouTubeFeedId, readYouTubeUploads } from './youtube-uploads';
 import { PUBLISHER_FEEDS, isPublisherFeedId, publisherFeedUrl, readPublisherFeed, type PublisherFeedId } from './publisher-feed';
 import { readMastodonAccount, MastodonWatchError } from './mastodon-watch';
@@ -187,6 +188,10 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
       return { title:`Public search: ${topic.slice(0,120)}`, url:'https://api.openai.com/v1/responses', content, checkedAt:snapshot.checkedAt, coverage:[snapshot.coverage,result.limitation].filter(Boolean).join(' '), receipts:[first.receipt,...(result===first?[]:[result.receipt])], partialReason:providerLimitation||evidenceLimitation||null };
     }
     if (provider === 'publisher-feed') {
+      if (isSportsFeedId(feedId)) {
+        const value = await readSportsTeam(feedId);
+        return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage};
+      }
       if (isYouTubeFeedId(feedId)) {
         const value = await readYouTubeUploads(feedId, runtime().YOUTUBE_DATA_API_KEY);
         return {title:value.feedTitle, url:value.feedUrl, content:JSON.stringify(value), checkedAt:value.checkedAt, coverage:value.coverage};

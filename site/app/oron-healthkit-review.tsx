@@ -4,12 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Footprints } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { readStepSnapshot, type HealthImportView, type StepSnapshot } from '@/lib/oron/healthkit-snapshot';
+import { readStepSnapshot, weeklyStepsReport, type HealthImportView, type StepSnapshot } from '@/lib/oron/healthkit-snapshot';
 import { request } from './oron-shared';
 
 function StepTotals({ snapshot }: { snapshot: StepSnapshot }) {
+  const report = weeklyStepsReport(snapshot);
   return <>
     <p>Apple Health export · {snapshot.timeZone} · Created <time dateTime={snapshot.generatedAt}>{snapshot.generatedAt.replace('T', ' ').replace('Z', ' UTC')}</time></p>
+    {report && <details><summary>Weekly step overview</summary><p>{report}</p></details>}
     <ul>{snapshot.days.map(day => <li key={day.date}><time dateTime={day.date}>{day.date}</time> · {day.steps === null ? 'No visible data' : day.steps.toLocaleString() + ' steps'}</li>)}</ul>
   </>;
 }

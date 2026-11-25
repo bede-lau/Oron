@@ -1,5 +1,11 @@
 # Connection setup runbook
 
+## Public football watches
+
+Ask “Watch Arsenal fixtures and final scores in the Premier League hourly” or “Watch FC Bayern München in the Bundesliga for fixtures daily.” Oron resolves the exact team and league season, then asks for confirmation. An initial check records the current state. A later check alerts on a new fixture, changed kickoff, verified final score, or score correction. Watches use the existing scheduled checks and paired Telegram delivery.
+
+The free public API covers the selected Premier League or Bundesliga season. The watch checks each team's next and previous league match. Games between checks and results that contributors enter late can be missed. A new season needs a new watch. Match links and data attribution accompany alerts. [OpenLigaDB API](https://api.openligadb.de/index.html) · [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
+
 ## Public YouTube upload watches
 
 Set the private Site environment variable `YOUTUBE_DATA_API_KEY` to a server-side Google API key restricted to YouTube Data API v3. The owner can then ask “Watch https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw for new uploads hourly” and confirm the channel. Each check resolves the channel’s uploads playlist and reads its latest 50 items. The confirmed first read establishes the baseline. Telegram alerts link to newly observed public videos. A missing key or a provider error prevents a verified read. The regular scheduler, paired delivery and quiet-hours settings apply. [YouTube channels](https://developers.google.com/youtube/v3/docs/channels/list) · [Playlist items](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list)
