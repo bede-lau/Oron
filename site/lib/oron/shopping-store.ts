@@ -90,6 +90,8 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
  async function mutate<T>(owner:string,id:string,change:(session:ShopSession)=>Promise<T>|T):Promise<{session:ShopSession;result:T}>{
   for(let attempt=0;;attempt++){
    const {raw,session}=await row(owner,id);const result=await change(session);
+   // A change that touched nothing is not a write: it must not bump the revision or reorder recent searches.
+   if(JSON.stringify(session)===raw)return {session,result};
    try{await save(owner,raw,session);return {session,result};}catch(error){if(!(error instanceof ShoppingError)||error.code!=='conflict'||attempt>=4)throw error;}
   }
  }

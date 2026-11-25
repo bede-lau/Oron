@@ -49,3 +49,21 @@ Request: "cheap 100% cotton bath towels on Amazon, Temu and Dunelm". Full record
 - `tests/shopping-live.e2e.mjs`: the read-only live smoke (`ORON_LIVE_SHOPPING=1`).
 
 Run the browser tests with `ORON_PLAYWRIGHT_MODULE=<path to playwright>` against `npm run dev` with `SITE_OWNER_PRIVATE=true` in `.dev.vars` and `drizzle/*.sql` applied to the local D1.
+
+## Live Amazon UK guest basket smoke (2026-11-25)
+
+Run with `ORON_LIVE_AMAZON_BASKET=1 node --test tests/shopping-live-basket.e2e.mjs`: a brand new signed-out Chromium profile, the packaged companion ZIP, the Oron app. One approved add, no checkout, no sign-in, no payment. The profile is deleted afterwards. Evidence: `evidence/live-amazon-basket-2026-11-25.json`.
+
+Final run on the final code:
+
+- Guest basket before: 0 lines. Amazon displayed USD (an earlier fresh guest displayed GBP: the currency varies by session).
+- Chosen: Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White, ASIN B01GV855NG, US$7.12 on the product page, in stock.
+- Recheck reached `awaiting_approval`; the review button read "Add to basket at US$7.12". No add request before approval.
+- After approval: exactly one `POST /cart/add-to-cart`. Basket read back: same ASIN and title, option "Colour Name: White", quantity 1, price US$8.54.
+- Result: `cart_mismatch`, not verified. Item, option and quantity match; the price does not. Amazon showed this guest (delivering outside the UK) a product-page price without VAT and a basket price with it (7.12 x 1.2 = 8.54; in the GBP guest 5.42 against 6.50). Oron reported the difference and told the owner to check before paying, which is the intended fail-closed behaviour. A verified Amazon basket was therefore not observed.
+- No checkout, sign-in or verification page was opened. Amazon did not challenge.
+
+Fixed while running it (each retested in a fresh guest):
+
+- Amazon's basket keeps the line price in `.apex-price-to-pay-value` and prints the title twice; the basket read now handles both (before, it reported "the basket does not show a price").
+- A paired browser asking for work rewrote every open search, so the newest search stopped being first in the Shopping page. An unchanged search is no longer saved.

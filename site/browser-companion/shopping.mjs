@@ -23,7 +23,7 @@ export const MERCHANTS = [
     },
     results: { card: 'div[data-component-type="s-search-result"][data-asin]', link: 'a[href*="/dp/"]', title: "h2", price: ".a-price" },
     variants: { group: "#twister .a-row[id^='variation_'], #twister-plus-inline-twister .inline-twister-row", name: "label, .a-form-label, .inline-twister-dim-title", value: "li", selected: ".swatchSelect, .a-button-selected", unavailable: ".swatchUnavailable, .a-button-unavailable", urlAttr: "data-dp-url" },
-    cart: { line: "div.sc-list-item[data-asin]", title: ".sc-product-title", price: ".sc-product-price", quantity: "[data-a-selector='value'], .sc-quantity-textfield, select[name='quantity']", variant: ".sc-product-variation", total: "#sc-subtotal-amount-activecart" },
+    cart: { line: "div.sc-list-item[data-asin]", title: ".sc-product-title", price: ".sc-product-price, .apex-price-to-pay-value", quantity: "[data-a-selector='value'], .sc-quantity-textfield, select[name='quantity']", variant: ".sc-product-variation", total: "#sc-subtotal-amount-activecart" },
   },
   {
     id: "temu", name: "Temu", hosts: ["www.temu.com"], currency: "GBP",
@@ -108,7 +108,12 @@ export const captureShopPage = (profile, limits) => {
     if (profile?.cart) for (const line of document.querySelectorAll(profile.cart.line)) {
       if (cart.length >= limits.cartLines || !visible(line)) continue;
       const quantity = line.querySelector(profile.cart.quantity);
-      cart.push({ title: clean(line.querySelector(profile.cart.title)?.innerText).slice(0, 300), priceText: clean(line.querySelector(profile.cart.price)?.innerText).slice(0, 40), quantity: clean(quantity?.value || quantity?.innerText).slice(0, 6), variant: clean(line.querySelector(profile.cart.variant || ".__none")?.innerText).slice(0, 160), ref: line.getAttribute("data-asin") || line.getAttribute("data-sku") || "" });
+      // A store can print a line's title twice (a full and a shortened copy) and keep its price only in an attribute.
+      let title = clean(line.querySelector(profile.cart.title)?.innerText); const half = title.slice(0, (title.length - 1) / 2);
+      if (half && (title === `${half} ${half}` || title === half + half)) title = half;
+      const priceNode = line.querySelector(profile.cart.price), dataPrice = line.getAttribute("data-price") || "";
+      const priceText = clean(priceNode?.innerText || priceNode?.textContent) || (/^\d+(?:\.\d+)?$/.test(dataPrice) ? `${(clean(line.innerText).match(/[£$€]|\b(?:GBP|USD|EUR)\b/) || [""])[0]}${dataPrice}` : "");
+      cart.push({ title: title.slice(0, 300), priceText: priceText.slice(0, 40), quantity: clean(quantity?.value || quantity?.innerText).slice(0, 6), variant: clean(line.querySelector(profile.cart.variant || ".__none")?.innerText).slice(0, 160), ref: line.getAttribute("data-asin") || line.getAttribute("data-sku") || "" });
     }
     const controls = [...document.querySelectorAll("input, select, textarea")].filter(node => node.type !== "hidden" && visible(node));
     const body = clean(document.body?.innerText || "");

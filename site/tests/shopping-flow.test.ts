@@ -276,3 +276,12 @@ test('only Amazon UK takes an approved basket add; every other real store is han
  assert.deepEqual(stores.map(item=>[item.id,item.canAddToCart]),[['amazon-uk',true],['temu',false],['dunelm',false],['ikea-uk',false],['store:kilnandloom.boutique',false]]);
  for(const store of stores.slice(1))assert.match(store.limitation,/adding to basket (?:is left )?to you/i,store.id);
 });
+
+test('a browser asking for work does not rewrite searches that have nothing waiting',async()=>{
+ const world=shoppingWorld();
+ const older=await world.store.start('owner-1',{message:`find cheap cotton bath towels ${SHOP}`});
+ const newer=await world.store.start('owner-1',{message:`find a quick drying gym towel ${SHOP}`});
+ await world.companion('owner-1').run();await world.companion('owner-1').run();
+ assert.equal((await world.store.get('owner-1',older.id)).revision,older.revision,'an idle search keeps its revision');
+ assert.equal((await world.store.list('owner-1')).sessions[0].id,newer.id,'the newest search stays first');
+});

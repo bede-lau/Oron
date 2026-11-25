@@ -1,0 +1,141 @@
+{
+ "at": "2026-11-25T16:54:30.156Z",
+ "companion": [
+  "Read GC GAVENO CAVAILIA Large Towels Bath Sheet - Highly Absorbent Egyptian Cotton Towel Set - 4 Pack Extra Soft Large Bath Towel White - Quick Dry Bath Sheets - 450 GSM Washable Towels, 75X135 Cm: $17.50. Read Amazon Basics Bath Towels, 100% Cotton, 140 x 70 cm, Black, 2-Pack: $12.08. Read Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White: $7.12. Read Amazon Basics 2 Bath towel for bathroom, Fade Resistant 100% Cotton Bath Towels, soft absorbent, 2-Pack (70x140 cm), Grey: $14.21. Oron never signs in, pays or answers a verification page.",
+  "Read Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White: $7.12. Read Amazon Basics 2 Bath towel for bathroom, Fade Resistant 100% Cotton Bath Towels, soft absorbent, 2-Pack (70x140 cm), Grey: $14.21. Read GC GAVENO CAVAILIA Large Towels Bath Sheet - Highly Absorbent Egyptian Cotton Towel Set - 4 Pack Extra Soft Large Bath Towel White - Quick Dry Bath Sheets - 450 GSM Washable Towels, 75X135 Cm: $17.50. Read Amazon Basics Bath Towels, 100% Cotton, 140 x 70 cm, Black, 2-Pack: $12.08. Oron never signs in, pays or answers a verification page.",
+  "Price rechecked. Oron never signs in, pays or answers a verification page.",
+  "The basket does not match what you approved: the basket price is $8.54, not $7.12. Fix or empty it on Amazon UK before paying. Oron never signs in, pays or answers a verification page."
+ ],
+ "boundary": "After approval the checkout is cart_mismatch: The basket does not match what you approved: the basket price is $8.54, not $7.12. Fix or empty it on Amazon UK before paying.",
+ "basketBefore": {
+  "url": "https://www.amazon.co.uk/gp/cart/view.html",
+  "lines": 0
+ },
+ "currencyShown": "USD",
+ "request": {
+  "query": "cotton bath towel",
+  "currency": "USD"
+ },
+ "offers": [
+  {
+   "title": "Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White",
+   "url": "https://www.amazon.co.uk/dp/B01GV855NG",
+   "price": {
+    "amount": 7.12,
+    "currency": "USD"
+   },
+   "availability": "in_stock",
+   "verdict": "suitable",
+   "options": 0,
+   "selected": []
+  },
+  {
+   "title": "Amazon Basics 2 Bath towel for bathroom, Fade Resistant 100% Cotton Bath Towels, soft abso",
+   "url": "https://www.amazon.co.uk/dp/B00Q4TI6S4",
+   "price": {
+    "amount": 14.21,
+    "currency": "USD"
+   },
+   "availability": "in_stock",
+   "verdict": "suitable",
+   "options": 0,
+   "selected": []
+  },
+  {
+   "title": "GC GAVENO CAVAILIA Large Towels Bath Sheet - Highly Absorbent Egyptian Cotton Towel Set - ",
+   "url": "https://www.amazon.co.uk/dp/B0B4F7NMQT",
+   "price": {
+    "amount": 17.5,
+    "currency": "USD"
+   },
+   "availability": "in_stock",
+   "verdict": "suitable",
+   "options": 0,
+   "selected": []
+  },
+  {
+   "title": "Amazon Basics Bath Towels, 100% Cotton, 140 x 70 cm, Black, 2-Pack",
+   "url": "https://www.amazon.co.uk/dp/B00Q4TIM3S",
+   "price": {
+    "amount": 12.08,
+    "currency": "USD"
+   },
+   "availability": "in_stock",
+   "verdict": "suitable",
+   "options": 0,
+   "selected": []
+  }
+ ],
+ "chosen": {
+  "title": "Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White",
+  "url": "https://www.amazon.co.uk/dp/B01GV855NG",
+  "itemId": "B01GV855NG",
+  "price": {
+   "amount": 7.12,
+   "currency": "USD"
+  },
+  "selected": []
+ },
+ "afterRecheck": {
+  "state": "awaiting_approval",
+  "note": "",
+  "review": {
+   "url": "https://www.amazon.co.uk/dp/B01GV855NG",
+   "itemId": "B01GV855NG",
+   "title": "Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White",
+   "price": {
+    "amount": 7.12,
+    "currency": "USD"
+   },
+   "variant": [],
+   "delivery": {
+    "state": "unknown",
+    "amount": null,
+    "minOrder": null,
+    "evidence": ""
+   },
+   "availability": "in_stock",
+   "checkedAt": 1795625730884
+  },
+  "changes": []
+ },
+ "reviewButton": "Add to basket at US$7.12",
+ "basketWritesBeforeApproval": [
+  "POST /cart/enforcement/bannerAlert"
+ ],
+ "afterAdd": {
+  "state": "cart_mismatch",
+  "note": "The basket does not match what you approved: the basket price is $8.54, not $7.12. Fix or empty it on Amazon UK before paying.",
+  "cart": [
+   {
+    "title": "Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White",
+    "price": {
+     "amount": 8.54,
+     "currency": "USD"
+    },
+    "quantity": 1,
+    "variant": "Colour Name: White"
+   }
+  ],
+  "unknowns": [],
+  "handoffUrl": "https://www.amazon.co.uk/gp/cart/view.html"
+ },
+ "blocked": [],
+ "basketAfter": [
+  {
+   "asin": "B01GV855NG",
+   "quantity": "1",
+   "price": "6.5",
+   "title": "Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel WhiteCatherine Lansfield Zero Tw"
+  }
+ ],
+ "basketPriceNodes": [],
+ "basketWrites": [
+  "POST /cart/enforcement/bannerAlert",
+  "POST /cart/add-to-cart/ref=dp_start-bbf_1_glance",
+  "POST /cart/enforcement/bannerAlert",
+  "POST /cart/enforcement/bannerAlert"
+ ],
+ "forbiddenNavigations": [],
+ "profileDeleted": true
+}
