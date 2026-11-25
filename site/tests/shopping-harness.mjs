@@ -39,7 +39,9 @@ export function shoppingWorld(options={}){
  const stateOf=async(owner,skin)=>(await fixtures[skin].handle(shopper(owner),new Request(`${origin}${shops[skin].base}/state`))).json();
  /** What the companion would send for the basket page: lines and total only. */
  const cartCapture=async(owner,skin)=>{const state=await stateOf(owner,skin),hide=state.scenario.cartHide??[];return {...captureFromHtml(`${origin}${shops[skin].base}/cart`,''),cart:state.cart.map(line=>({title:line.title,priceText:`£${line.price.toFixed(2)}`,quantity:hide.includes('quantity')?'':String(line.quantity),variant:hide.includes('variant')?'':line.label,ref:line.sku}))};};
- const pageCapture=async(owner,url,cookie='')=>{const page=await fetchPage(owner,url,{browser:true,cookie});return {page,capture:{...captureFromHtml(page.url,page.html,page.status),hasAddToCart:/data-oron-add-to-cart(?![^>]*disabled)/.test(page.html)}};};
+ /** The receipt markers the companion reads from the page (shopping.mjs does the same in the DOM). */
+ const orderOf=html=>{const id=html.match(/data-oron-order-id="([^"]+)"/)?.[1];return id?{id,status:html.match(/data-oron-order-status="([^"]+)"/)?.[1]??'',total:html.match(/data-oron-order-total="([^"]+)"/)?.[1]??''}:null;};
+ const pageCapture=async(owner,url,cookie='')=>{const page=await fetchPage(owner,url,{browser:true,cookie});return {page,capture:{...captureFromHtml(page.url,page.html,page.status),hasAddToCart:/data-oron-add-to-cart(?![^>]*disabled)/.test(page.html),order:orderOf(page.html)}};};
  /**
   * Stands in for the paired browser in backend tests: same protocol as background.js (next -> read -> report ->
   * at most one click -> basket read). The real extension is exercised in the Chromium test.

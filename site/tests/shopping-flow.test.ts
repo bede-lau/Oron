@@ -198,3 +198,29 @@ test('stores that need the paired browser are read there, and a sign-in wall kee
  assert.ok(temu);
  assert.ok(world.stats.searches.some((search:{id:string})=>search.id.includes('temu')),'Temu items came from the domain-scoped public search');
 });
+
+test('the owner completes the simulated checkout and Oron records the test receipt without a charge',async()=>{
+ const world=shoppingWorld();
+ let view=await toApproval(world,'owner-1');
+ view=await approve(world,'owner-1',view);
+ await world.companion('owner-1').run();
+ const base=`${world.origin}${world.shops.standard.base}`;
+ // The owner, not Oron, presses the shop's own place-order button.
+ const placed=await world.fetchPage('owner-1',`${base}/order`,{method:'POST',browser:true,body:''});
+ assert.match(placed.url,/\/order\/TEST-[A-Z0-9]{8}$/);
+ const again=await world.fetchPage('owner-1',`${base}/order`,{method:'POST',browser:true,body:''});
+ assert.equal(again.url,placed.url,'a double submit shows the same order');
+ const {capture}=await world.pageCapture('owner-1',placed.url);
+ const read=await world.store.deviceRead('owner-1','device-1',{capture,sessionId:view.id});
+ view=await world.store.get('owner-1',view.id);
+ assert.equal(view.checkout.state,'ordered_test',JSON.stringify(read).slice(0,300));
+ assert.match(view.checkout.note,/Test order TEST-[A-Z0-9]{8} is confirmed in the simulated shop for £12\.49\. No payment was taken/);
+ const state=await world.stateOf('owner-1','standard');
+ assert.equal(state.orders.length,1);assert.equal(state.cart.length,0);
+ // A receipt page that the shop has no record of is not recorded, and another owner cannot claim this one.
+ const other=shoppingWorld();
+ let second=await toApproval(other,'owner-1');second=await approve(other,'owner-1',second);await other.companion('owner-1').run();
+ await other.store.deviceRead('owner-1','device-1',{capture:{...capture,order:{id:'TEST-FAKE0000',status:'confirmed',total:'£1.00'}},sessionId:second.id});
+ assert.equal((await other.store.get('owner-1',second.id)).checkout.state,'in_cart');
+ assert.equal((await world.store.deviceRead('owner-2','device-9',{capture,sessionId:view.id})).ok,false);
+});
