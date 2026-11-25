@@ -16,7 +16,7 @@ import { LearnedWorkflows } from "./oron-learned-workflows";
 
 type Outcome = { id: string; objective: string; result: string; completion?: { status?: unknown } | null; observableResult: unknown; conversationId?: string; sourceIds?: string[]; latencyMs?: number; route?: { tier?: string; web?: boolean; reason?: string } };
 type Learning = { outcomes: Outcome[]; skills: { id: string; status: string; version: number; definition: { title: string } }[] };
-type Decision = { id: string; title: string; detail?: string; kind: string; status: string; commitment?: { conversationId: string }; reminderSentAt?: number };
+type Decision = { id: string; title: string; detail?: string; kind: string; status: string; commitment?: { conversationId: string }; reminderSentAt?: number; snoozedUntil?: number; reminderRevision?: number };
 type Scope = TaskDetailScope | null;
 type OutcomeEvidence = TaskDetail;
 const emptyLearning: Learning = { outcomes: [], skills: [] };
@@ -182,6 +182,21 @@ export default function Agents({ active, state, onNavigate, onPrompt, requestRun
       {decision.detail && <p>{decision.detail}</p>}
       {decision.reminderSentAt && <p>Reminder sent</p>}
       <button type="button" className="agents-open-chat" onClick={() => { void onPrompt("", decision.commitment?.conversationId); }}>Open original chat <ArrowUpRight size={14} /></button>
+      {decision.status === "snoozed" && decision.snoozedUntil && !decision.reminderSentAt && <p>Next reminder {new Date(decision.snoozedUntil).toLocaleString()}</p>}
+      <form onSubmit={async event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const until = new Date(String(new FormData(form).get("until"))).getTime();
+        if (!Number.isFinite(until) || until <= Date.now()) { setError("Choose a future reminder time."); return; }
+        try {
+          await request(`/api/followups/${encodeURIComponent(decision.id)}/snooze`, { method: "POST", body: JSON.stringify({ until, expectedRevision: decision.reminderRevision ?? 0 }) });
+          form.reset();
+          await refresh();
+        } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not move this reminder."); }
+      }}>
+        <label>Remind me again ({Intl.DateTimeFormat().resolvedOptions().timeZone}) <input required type="datetime-local" name="until" /></label>
+        <button type="submit" className="agents-quiet-button">Set reminder</button>
+      </form>
       <button type="button" className="agents-quiet-button" onClick={() => { void completeCommitment(decision.id); }}>Mark done</button>
     </div> : <ExactQuestion key={`${decision.id}-${decisionVersion}`} primaryLabel="Review in chat" question={[decision.title, decision.detail].filter(Boolean).join(" — ")} disabled={!!currentRun} onAnswer={value => stageDecision(decision, value)} onDismiss={() => dismissDecision(decision.id)} />)}</section>}</aside></div>
   </div>;

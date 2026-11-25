@@ -8,10 +8,12 @@ import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
 import OronHealth from "./oron-health";
 import WellbeingJournal from "./oron-wellbeing-journal";
+import HealthKitReview from "./oron-healthkit-review";
 import OronCapabilities from "./oron-capabilities";
 import OronInboxPanel from "./oron-inbox-panel";
 import { ArrowDownToLine, Bell, Cpu, KeyRound, Link2, MessageCircle, Monitor, Moon, Palette, RefreshCw, ShieldCheck, Sun } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { BankSandbox } from "./oron-bank-sandbox";
 import { GoogleConnection } from "./oron-connections";
 import { PageIllustration } from "./oron-ui";
 import { SourceStatus } from "@/components/oron/source-status";
@@ -438,6 +440,7 @@ export default function Settings({
             <div className="settings-title"><Monitor size={19} aria-hidden="true" /><div><h2>Browser and combined tasks</h2><p>Pair your browser, review form fields, and continue tasks after approving their actions.</p></div></div>
             <div className="theme-choice"><Link href="/browser">Browser companion</Link><Link href="/compositions">Combined tasks</Link></div>
           </Card>
+          <BankSandbox />
           <Card className="settings-card integration-health-card">
             <div className="settings-title">
               <ShieldCheck size={19} aria-hidden="true" />
@@ -542,6 +545,7 @@ export default function Settings({
         {journalOpen ? <>
           <Button type="button" variant="ghost" onClick={()=>setJournalOpen(false)}>Close private journal</Button>
           <WellbeingJournal />
+          <HealthKitReview />
         </> : <Button type="button" variant="outline" onClick={()=>setJournalOpen(true)}>Open private wellbeing journal</Button>}
       </div>}
       <p className="settings-attribution">Place-name data: <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>. Latest city feature modified 28 October 2026. Licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a></p>

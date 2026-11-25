@@ -320,3 +320,32 @@ test('one canonical organizer URL can retain and qualify two distinct dated even
   assert.match(snapshot.coverage,/1 unique cited pages/);
   assert.ok(snapshot.items.every(item => qualifySearchWatchItem(item, query, watchStartedAt, now).eligible));
 });
+
+test('separates monitoring cadence from price periods and respects ISO currency before the threshold', () => {
+  const item = shoeSnapshot('Nike Air Max 90 size 8 in stock in London.').items[0];
+  assert.equal(qualifySearchWatchItem(item, 'Check Nike shoes under GBP 80 daily', watchStartedAt, now).eligible, true);
+  assert.equal(qualifySearchWatchItem(item, 'Check Nike shoes under EUR 80', watchStartedAt, now).eligible, false);
+  assert.equal(qualifySearchWatchItem(item, 'Check Nike shoes under GBP 60', watchStartedAt, now).eligible, false);
+});
+
+test('exact shoe sizes keep their sizing system and fractional part', () => {
+  const url = 'https://shop.example/products/synthetic';
+  const query = 'Watch "Nike Air Max" UK size 8 under £80';
+  const offer = (variant: string) => buildSearchWatchSnapshot(research([citation(url,'Nike Air Max',variant)]), query, [extractedClaim(url,variant,{variant,variantExcerpt:variant})]).items[0];
+  for (const variant of ['Nike Air Max US size 8','Nike Air Max UK size 8.5','Nike Air Max size 8']) {
+    assert.equal(qualifySearchWatchItem(offer(variant),query,watchStartedAt,now).eligible,false,variant);
+  }
+  assert.equal(qualifySearchWatchItem(offer('Nike Air Max UK size 8'),query,watchStartedAt,now).eligible,true);
+});
+
+test('a delivered-price watch needs explicit evidence for the delivered amount', () => {
+  const query = 'Watch Nike trainers under £80 delivered';
+  const offer = (priceExcerpt: string) => shoeSnapshot('Nike trainers in stock.',undefined,undefined,{priceExcerpt}).items[0];
+  for(const evidence of ['£74.99','£74.99 plus delivery','£74.99 plus £8 delivery','£74.99 delivered before fees','£74.99, free delivery on orders over £100']) {
+    assert.equal(qualifySearchWatchItem(offer(evidence),query,watchStartedAt,now).eligible,false,evidence);
+  }
+  assert.equal(qualifySearchWatchItem(offer('£74.99 plus £4.99 standard delivery'),query,watchStartedAt,now).eligible,true);
+  assert.equal(qualifySearchWatchItem(offer('£74.99 plus $1 delivery'),query,watchStartedAt,now).eligible,false);
+  assert.equal(qualifySearchWatchItem(offer('£74.99 delivered'),query,watchStartedAt,now).eligible,true);
+  assert.equal(qualifySearchWatchItem(offer('£74.99 with free delivery'),query,watchStartedAt,now).eligible,true);
+});

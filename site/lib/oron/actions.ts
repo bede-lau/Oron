@@ -8,22 +8,24 @@ import {recheckCalendarDuplicate} from './calendar-evidence';
 import type {EventIdentity} from './action-types';
 import {localDateTime} from './schedule-time';
 export {ActionError};
+const labelScope='https://www.googleapis.com/auth/gmail.labels';
 const sendScope='https://www.googleapis.com/auth/gmail.send',calendarScope='https://www.googleapis.com/auth/calendar.events',tasksScope='https://www.googleapis.com/auth/tasks';
 export async function actionCapabilities(owner:string):Promise<ActionCapabilities>{
  const s=await settings(owner),scopes=Array.isArray(s.googleScopes)?s.googleScopes:[];
- let liveGoogleToken='';if(s.googleAccessToken&&[sendScope,calendarScope,tasksScope].some(scope=>scopes.includes(scope))){try{liveGoogleToken=await googleToken(owner);}catch{/* The provider capabilities below are unavailable while the token is unusable. */}}
+ let liveGoogleToken='';if(s.googleAccessToken&&[sendScope,calendarScope,tasksScope,labelScope].some(scope=>scopes.includes(scope))){try{liveGoogleToken=await googleToken(owner);}catch{/* The provider capabilities below are unavailable while the token is unusable. */}}
  const probe=async(scope:string,url:string)=>{
   if(!liveGoogleToken||!scopes.includes(scope))return false;
   try{const response=await fetch(url,{headers:{Authorization:`Bearer ${liveGoogleToken}`},redirect:'manual',signal:AbortSignal.timeout(5000)});return response.ok;}catch{return false;}
  };
- const [email,calendar,task]=await Promise.all([
+ const [email,calendar,task,gmailLabel]=await Promise.all([
   probe(sendScope,'https://gmail.googleapis.com/gmail/v1/users/me/profile'),
   probe(calendarScope,'https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1'),
   probe(tasksScope,'https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=1'),
+  probe(labelScope,'https://gmail.googleapis.com/gmail/v1/users/me/labels?fields=labels(id)'),
  ]);
  let notion=false;if(s.notionToken){try{const token=await unseal(s.notionToken,owner),response=await fetch('https://api.notion.com/v1/users/me',{headers:{Authorization:`Bearer ${token}`,'Notion-Version':'2026-03-11'},redirect:'manual',signal:AbortSignal.timeout(5000)});notion=response.ok;}catch{notion=false;}}
  const unavailable=(available:boolean,scope:string,verb:string)=>available?{}:{reason:!s.googleAccessToken?'Connect Google in Settings.':!scopes.includes(scope)?`Enable Google ${verb} permission before approving this action.`:'Google access could not be verified. Reconnect Google and try again.'};
- return {email:{available:email,...unavailable(email,sendScope,'email sending')},calendar:{available:calendar,...unavailable(calendar,calendarScope,'calendar editing')},task:{available:task,...unavailable(task,tasksScope,'Tasks')},notion:{available:notion,...(!notion?{reason:s.notionToken?'The Notion connection could not be verified. Reconnect Notion and try again.':'Connect Notion in Settings and share the target page with the integration.'}:{})}};
+ return {'gmail-label':{available:gmailLabel,...unavailable(gmailLabel,labelScope,'label management')},email:{available:email,...unavailable(email,sendScope,'email sending')},calendar:{available:calendar,...unavailable(calendar,calendarScope,'calendar editing')},task:{available:task,...unavailable(task,tasksScope,'Tasks')},notion:{available:notion,...(!notion?{reason:s.notionToken?'The Notion connection could not be verified. Reconnect Notion and try again.':'Connect Notion in Settings and share the target page with the integration.'}:{})}};
 }
 async function connection(owner:string,payload:ActionPayload):Promise<ActionConnection>{
  let s=await settings(owner);
@@ -31,14 +33,14 @@ async function connection(owner:string,payload:ActionPayload):Promise<ActionConn
   if(!s.notionToken)throw new ActionError(409,'Connect Notion and share the target page first.');
   return {target:await inspectNotionActionTarget(payload.pageId,await unseal(s.notionToken,owner)),fingerprint:await actionHash(s.notionToken),guards:[{path:'$.notionToken',value:s.notionToken}]};
  }
- const required=payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'?calendarScope:tasksScope;
+ const required=payload.kind==='gmail-label'?labelScope:payload.kind==='email'?sendScope:payload.kind==='calendar'||payload.kind==='calendar-update'?calendarScope:tasksScope;
  if(!s.googleAccessToken||!Array.isArray(s.googleScopes)||!s.googleScopes.includes(required))throw new ActionError(409,'Enable Google action permissions from Action review before approving.');
  const token=await googleToken(owner);s=await settings(owner);
  const profileResponse=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile',{headers:{Authorization:`Bearer ${token}`},redirect:'manual',signal:AbortSignal.timeout(10000)});
  if(!profileResponse.ok)throw new ActionError(409,'The connected Google account could not be verified. Reconnect Google.');
  const profile=await profileResponse.json() as {emailAddress?:unknown};
  if(typeof profile.emailAddress!=='string'||profile.emailAddress.length>254||!profile.emailAddress.includes('@'))throw new ActionError(409,'Google did not return a verified account address.');
- const target={id:profile.emailAddress,title:profile.emailAddress,url:payload.kind==='email'?'https://mail.google.com/':'https://calendar.google.com/',type:'account' as const};
+ const target={id:profile.emailAddress,title:profile.emailAddress,url:payload.kind==='email'||payload.kind==='gmail-label'?'https://mail.google.com/':'https://calendar.google.com/',type:'account' as const};
  const verifiedTarget=payload.kind==='task'?await (async()=>{const list=await inspectGoogleTaskListTarget(payload.taskListId,await unseal(s.googleAccessToken!,owner));return {...list,title:`${list.title} · ${profile.emailAddress}`};})():target;
  const identity=s.googleConnectionId||s.googleRefreshToken||s.googleAccessToken;
  const identityPath=s.googleConnectionId?'$.googleConnectionId':s.googleRefreshToken?'$.googleRefreshToken':'$.googleAccessToken';

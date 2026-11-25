@@ -18,8 +18,8 @@ async function actionRequest<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 const actionUrl = (id: string) => `/api/actions/${encodeURIComponent(id)}`;
-const actionName = (payload: ActionPayload) => payload.kind === "email" ? "Email" : payload.kind === "calendar" ? "Calendar event" : payload.kind === "calendar-update" ? "Calendar event update" : payload.kind === "task" ? "Google Task" : "Notion update";
-const actionTitle = (payload: ActionPayload) => payload.kind === "email" ? payload.subject : payload.kind === "calendar" || payload.kind === "calendar-update" || payload.kind === "task" ? payload.title : "Add to Notion";
+const actionName = (payload: ActionPayload) => payload.kind === "gmail-label" ? "Gmail label" : payload.kind === "email" ? "Email" : payload.kind === "calendar" ? "Calendar event" : payload.kind === "calendar-update" ? "Calendar event update" : payload.kind === "task" ? "Google Task" : "Notion update";
+const actionTitle = (payload: ActionPayload) => payload.kind === "gmail-label" ? payload.name : payload.kind === "email" ? payload.subject : payload.kind === "calendar" || payload.kind === "calendar-update" || payload.kind === "task" ? payload.title : "Add to Notion";
 const dateLabel = (value: string, timeZone?: string) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone }).format(date);
@@ -37,6 +37,7 @@ function Icon({ kind }: { kind: ActionPayload["kind"] }) {
 }
 
 function PayloadReview({ payload }: { payload: ActionPayload }) {
+  if (payload.kind === "gmail-label") return <dl className="chat-action-payload"><div><dt>Label name</dt><dd>{payload.name}</dd></div></dl>;
   if (payload.kind === "email") return <dl className="chat-action-payload"><div><dt>To</dt><dd>{payload.to}</dd></div><div><dt>Subject</dt><dd>{payload.subject}</dd></div><div className="chat-action-body"><dt>Message</dt><dd>{payload.body}</dd></div></dl>;
   if (payload.kind === "calendar") return <dl className="chat-action-payload"><div><dt>When</dt><dd>{payload.allDay ? allDayLabel(payload.start,payload.end) : `${dateLabel(payload.start,payload.timeZone)} – ${dateLabel(payload.end,payload.timeZone)} · ${payload.timeZone}`}</dd></div><div><dt>Calendar</dt><dd>{payload.calendarId}</dd></div>{payload.meet && <div><dt>Google Meet</dt><dd>Link will be added</dd></div>}{payload.location && <div><dt>Location</dt><dd>{payload.location}</dd></div>}{calendarColorLabel(payload.colorId) && <div><dt>Colour</dt><dd>{calendarColorLabel(payload.colorId)}</dd></div>}{payload.description && <div className="chat-action-body"><dt>Description</dt><dd>{payload.description}</dd></div>}</dl>;
   if (payload.kind === "calendar-update") return <dl className="chat-action-payload"><div><dt>Before</dt><dd>{`${dateLabel(payload.previous.start,payload.timeZone)} – ${dateLabel(payload.previous.end,payload.timeZone)}`}</dd></div><div><dt>After</dt><dd>{`${dateLabel(payload.start,payload.timeZone)} – ${dateLabel(payload.end,payload.timeZone)}`}</dd></div><div><dt>Time zone</dt><dd>{payload.timeZone}</dd></div><div><dt>Location</dt><dd>{`${payload.previous.location || "None"} → ${payload.location || "None"}`}</dd></div><div><dt>Calendar</dt><dd>{payload.calendarId}</dd></div></dl>;

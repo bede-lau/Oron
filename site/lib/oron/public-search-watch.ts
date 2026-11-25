@@ -81,7 +81,9 @@ function requestedLocation(query: string): string | null {
 function requestedVariantFacets(query: string): string[] {
   const terms = new Set<string>();
   for (const match of query.matchAll(/[“"]([^”"]{2,80})[”"]/gu)) terms.add(match[1].trim());
-  for (const match of query.matchAll(/\b(?:UK|US|EU)?\s*(?:size)\s*([0-9]{1,2}(?:\.5)?)\b/giu)) terms.add(`size ${match[1]}`);
+  for (const match of query.matchAll(/\b(?:(UK|US|EU)\s+)?size\s*([0-9]{1,2}(?:\.5)?)(?:\s+(UK|US|EU)\b)?/giu)) {
+    terms.add([match[1] || match[3], 'size', match[2]].filter(Boolean).join(' '));
+  }
   for (const match of query.matchAll(/\b(?:SKU|model|variant|colour|color)\s*[:#-]?\s*([\p{L}\p{N}][\p{L}\p{N}-]*(?:\s+[\p{L}\p{N}][\p{L}\p{N}-]*){0,3})/giu)) terms.add(match[0].trim());
   return [...terms];
 }
@@ -92,12 +94,35 @@ function locationMatches(candidate:string,requested:string):boolean {
   return new RegExp(`(?:^|[\\s,;()/-])${escaped}(?:$|[\\s,;()./-])`,'iu').test(candidate);
 }
 
-function contentHash(item: Omit<SearchWatchItem, 'contentHash'>): string {
+export function needsDeliveredPrice(query: string) {
+  return /\b(?:delivered|including (?:shipping|delivery)|(?:shipping|delivery) included|all[- ]in price)\b/iu.test(query);
+}
+
+export function deliveredAmount(price: NonNullable<SearchWatchItem['price']>): number | null {
+  const quote = price.claimExcerpt.trim();
+  const amounts = [...quote.matchAll(/(GBP|USD|EUR|[$£€])\s*([0-9][0-9,]*(?:\.\d{1,2})?)/giu)];
+  if (!amounts.length || amounts.length > 2 || /\b(?:excluding|before fees|minimum|orders? (?:over|above)|selected|members? only|conditions? apply|from|starting|extra|surcharge|except|not|no longer)\b/iu.test(quote)) return null;
+  const readAmount = (value: string) => Number(value.replace(/,/g,''));
+  const currencies: Record<string,string> = {'£':'GBP','$':'USD','€':'EUR'};
+  if (amounts.some(m => (currencies[m[1]] || m[1].toUpperCase()) !== price.value.currency) || readAmount(amounts[0][2]) !== price.value.amount) return null;
+  const afterAmount = (m: RegExpMatchArray) => m.index! + m[0].length;
+  if (amounts.length === 2) {
+    const between = quote.slice(afterAmount(amounts[0]), amounts[1].index).trim();
+    if (!/^(?:plus|\+)$/iu.test(between) || !/^\s*(?:standard\s+)?(?:shipping|delivery)[.!]?\s*$/iu.test(quote.slice(afterAmount(amounts[1])))) return null;
+    return (Math.round(price.value.amount * 100) + Math.round(readAmount(amounts[1][2]) * 100)) / 100;
+  }
+  const tail = quote.slice(afterAmount(amounts[0])).trim();
+  const included = /^(?:[,;:(-]\s*)?(?:delivered|(?:with |including )?free (?:standard )?(?:shipping|delivery)|(?:including (?:shipping|delivery)|(?:shipping|delivery) included))(?:[.)!]|\s)*$/iu.test(tail);
+  return included ? price.value.amount : null;
+}
+
+function contentHash(item: Omit<SearchWatchItem, 'contentHash'>, query: string): string {
   const text = [item.id, item.eventDate?.value || '', item.location?.value || '', item.price ? `${item.price.value.currency}:${item.price.value.amount}:${item.price.value.unit}` : '', item.availability ? `${item.availability.value.state}:${item.availability.value.value}` : '', item.variant?.value || '', item.conflictingFacts ? 'conflict' : ''].join('\n').normalize('NFKC').toLocaleLowerCase('en-GB').replace(/\s+/gu, ' ').trim();
   // Stable non-cryptographic fingerprint is used only for within-watch change detection.
   let hash = 2166136261;
   for (const code of new TextEncoder().encode(text)) { hash ^= code; hash = Math.imul(hash, 16777619); }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  const signature = (hash >>> 0).toString(16).padStart(8, '0');
+  return needsDeliveredPrice(query) && item.price ? signature + ':' + (deliveredAmount(item.price) ?? 'unknown') : signature;
 }
 
 function itemFromCitation(citation: WebCitation, query: string, retrievedAt: string, claim?: SearchWatchClaim): SearchWatchItem | null {
@@ -108,7 +133,15 @@ function itemFromCitation(citation: WebCitation, query: string, retrievedAt: str
   const fact=<T,>(value:T|null,claimExcerpt:string|null):SearchWatchFact<T>|null=>value!==null&&claimExcerpt?{value,evidence:'search_cited',sourceUrl:url,claimExcerpt}:null;
   const conflictingFacts = claim?.conflictingFacts === true;
   const requestedFacets = requestedVariantFacets(query);
-  const variantMatched = requestedFacets.length > 0 && !!claim?.variant && requestedFacets.every(facet => claim.variant!.toLocaleLowerCase('en-GB').includes(facet.toLocaleLowerCase('en-GB')));
+  const variantMatched = !!claim?.variant && requestedFacets.length > 0 && requestedFacets.every(facet => {
+    const size = /^(?:(UK|US|EU) )?size (\d+(?:\.5)?)$/iu.exec(facet);
+    if (!size) return claim.variant!.toLowerCase().includes(facet.toLowerCase());
+    const count = size[2].replace('.', '\\.');
+    const system = size[1];
+    const pattern = system ? '\\b(?:' + system + '\\s+(?:size\\s*)?' + count + '(?![.\\d])|size\\s*' + count + '\\s+' + system + '\\b)'
+      : '\\bsize\\s*' + count + '(?![.\\d])';
+    return new RegExp(pattern, 'iu').test(claim.variant!);
+  });
   const normalizedEventDate=claim?.eventDate?normalizeDate(claim.eventDate):null;
   const eventRequest=/\b(?:concerts?|gigs?|shows?|events?|pop[ -]?ups?)\b/i.test(query);
   const occurrencePlace=(claim?.location||'unknown-place').normalize('NFKC').toLocaleLowerCase('en-GB').replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-|-$/gu,'').slice(0,80);
@@ -130,7 +163,7 @@ function itemFromCitation(citation: WebCitation, query: string, retrievedAt: str
     conflictingFacts,
     retrievedAt,
   };
-  return { ...base, contentHash: contentHash(base) };
+  return { ...base, contentHash: contentHash(base, query) };
 }
 
 const TOPIC_STOP_WORDS = new Set('a an the i me my we our you your please could would can will let know notify alert tell track monitor watch find discover search public web source pages about for of to in on near around within at by from with and or is are was were be been when latest recent new upcoming next this week month today tonight after before every daily weekly hourly changes changed official exact current dates change price cost deals deal discounts discount under below less than above between excluding without include including available availability stock tickets social media posts'.split(' '));
@@ -152,9 +185,11 @@ function hasPriceCondition(query: string): boolean {
   return /\b(?:price|cost|deal|discount)\b/i.test(query) || /\b(?:under|below|less than)\s*(?:[$£€]|GBP|USD|EUR)\s*\d/i.test(query);
 }
 function requestedPriceUnit(query:string):SearchWatchPriceUnit|null{
-  const explicit=query.match(/(?:\/|\bper\s+)(hour|day|week|month|year)\b|\b(hourly|daily|weekly|monthly|yearly)\b/iu);
-  const raw=(explicit?.[1]||explicit?.[2]||'').toLocaleLowerCase('en-GB');
-  if(raw)return (raw.endsWith('ly')?raw.slice(0,-2):raw) as SearchWatchPriceUnit;
+  const unit = query.match(/(?:[$£€]\s*\d[\d,.]*|\d[\d,.]*\s*(?:GBP|USD|EUR))\s*(?:\/|per\s+|a\s+)(hour|day|week|month|year)\b/iu);
+  if (unit) return unit[1].toLowerCase() as SearchWatchPriceUnit;
+  const named = query.match(/\b(hourly|daily|weekly|monthly|yearly)\s+(?:rent|rate|cost|price|fee)\b/iu);
+  const periods: Record<string, SearchWatchPriceUnit> = { hourly:'hour', daily:'day', weekly:'week', monthly:'month', yearly:'year' };
+  if (named) return periods[named[1].toLowerCase()];
   return /\b(?:rent|rental|rentals|room|rooms|flat|flats|tenancy|tenancies)\b/iu.test(query)?'month':null;
 }
 
@@ -177,7 +212,7 @@ export function buildSearchWatchSnapshot(research: WebResearch, query: string, e
       };
       const conflict=prior.conflictingFacts||item.conflictingFacts||Boolean(prior.eventDate&&item.eventDate&&JSON.stringify(prior.eventDate.value)!==JSON.stringify(item.eventDate.value))||Boolean(prior.location&&item.location&&JSON.stringify(prior.location.value)!==JSON.stringify(item.location.value))||Boolean(prior.price&&item.price&&JSON.stringify(prior.price.value)!==JSON.stringify(item.price.value))||Boolean(prior.availability&&item.availability&&JSON.stringify(prior.availability.value)!==JSON.stringify(item.availability.value))||Boolean(prior.variant&&item.variant&&JSON.stringify(prior.variant.value)!==JSON.stringify(item.variant.value));
       const mergedBase={...prior,summary:prior.summary||item.summary,eventDate:mergeFact(prior.eventDate,item.eventDate),location:mergeFact(prior.location,item.location),price:mergeFact(prior.price,item.price),availability:mergeFact(prior.availability,item.availability),variant:mergeFact(prior.variant,item.variant),conflictingFacts:conflict};
-      itemsById.set(item.id,{...mergedBase,contentHash:contentHash(mergedBase)});
+      itemsById.set(item.id,{...mergedBase,contentHash:contentHash(mergedBase,query)});
     }
   }
   const items = [...itemsById.values()];
@@ -205,15 +240,21 @@ export function qualifySearchWatchItem(item: SearchWatchItem, query: string, wat
   if (!currentEvent && (!Number.isFinite(freshness) || freshness < watchStartedAt || freshness > now + 24 * 60 * 60_000)) return { eligible: false, reason: eventRequest ? 'Publication/update date or a current citation-linked event date is required.' : 'Publication or update date unknown; this result may be old.' };
 
   if (hasPriceCondition(query)) {
-    const threshold = query.match(/\b(?:under|below|less than)\s*(?:([$£€])\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)\s*(GBP|USD|EUR)?\b/i);
+    const threshold = query.match(/\b(?:under|below|less than)\s*(?:(GBP|USD|EUR|[$£€])\s*)?([0-9][0-9,]*(?:\.\d{1,2})?)\s*(GBP|USD|EUR)?\b/i);
     if (!item.price) return { eligible: false, reason: 'No citation-linked exact price; no threshold match can be claimed.' };
+    const comparedAmount = needsDeliveredPrice(query) ? deliveredAmount(item.price) : item.price.value.amount;
+    if (comparedAmount === null) return {eligible:false,reason:'No exact delivered price was stated for this offer.'};
     const requestedUnit=requestedPriceUnit(query);
     if(requestedUnit&&item.price.value.unit!==requestedUnit)return {eligible:false,reason:`The cited price period does not match the requested ${requestedUnit} amount.`};
     if (threshold) {
-      const currency = threshold[1] === '£' || threshold[3]?.toUpperCase() === 'GBP' ? 'GBP' : threshold[1] === '$' || threshold[3]?.toUpperCase() === 'USD' ? 'USD' : threshold[1] === '€' || threshold[3]?.toUpperCase() === 'EUR' ? 'EUR' : item.price.value.currency;
+      const units: Record<string,string> = { '£':'GBP', '$':'USD', '€':'EUR' };
+      const prefix = units[threshold[1]] || threshold[1]?.toUpperCase();
+      const suffix = threshold[3]?.toUpperCase();
+      if (prefix && suffix && prefix !== suffix) return {eligible:false,reason:'The threshold has conflicting currencies.'};
+      const currency = prefix || suffix || item.price.value.currency;
       const amount = Number(threshold[2].replace(/,/g, ''));
       if(currency==='unknown')return {eligible:false,reason:'The cited price currency is unknown; it cannot be compared to the requested threshold.'};
-      if (currency !== item.price.value.currency || item.price.value.amount >= amount) return { eligible: false, reason: 'The citation-linked price does not meet the requested threshold and currency.' };
+      if (currency !== item.price.value.currency || comparedAmount >= amount) return { eligible: false, reason: 'The citation-linked price does not meet the requested threshold and currency.' };
     }
   }
   if (/\b(?:in stock|availability|available|restock|tickets?)\b/i.test(query) && item.availability?.value.state !== 'available') return { eligible: false, reason: 'No positive citation-linked availability statement.' };

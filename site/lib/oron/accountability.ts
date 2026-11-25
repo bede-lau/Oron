@@ -84,8 +84,10 @@ export async function createGoal(owner:string,input:Data,now=Date.now(),proposal
  return created;
 }
 
+const latestCheckinId = `SELECT id FROM records WHERE owner=? AND kind='goal-checkin-run' AND json_extract(data,'$.goalId')=? ORDER BY CAST(json_extract(data,'$.sequence') AS INTEGER) DESC,created_at DESC,id DESC LIMIT 1`;
+
 /** Version checks fence concurrent edits and ensure the associated job moves with the goal. */
-export async function changeGoal(owner:string,id:string,input:Data,now=Date.now(),respondingToCheckin=false){
+export async function changeGoal(owner:string,id:string,input:Data,now=Date.now(),respondingToCheckin=false,webRunId?:string|null){
  const goal=await getGoal(owner,id);if(!goal)throw new HttpError(404,'Goal not found.');
  if(typeof input.version!=='string'||input.version!==goal.version)throw new HttpError(409,'This goal changed. Refresh and try again.');
  const job=await get(owner,JOB_KIND,goal.jobId);if(!job||job.action?.type!=='accountability'||job.action.goalId!==id)throw new HttpError(409,'The check-in schedule needs attention.');
@@ -105,8 +107,10 @@ export async function changeGoal(owner:string,id:string,input:Data,now=Date.now(
   const upcoming=nextOccurrence(goal.schedule,goal.timeZone,now);
   nextJob={...nextJob,nextRunAt:!respondingToCheckin&&upcoming!==null?nextOccurrence(goal.schedule,goal.timeZone,upcoming):upcoming};
  }else throw new HttpError(400,'Choose a goal update.');
+ const webGuard=webRunId===undefined?'':` AND (${latestCheckinId}) IS ?`;
+ const webBindings=webRunId===undefined?[]:[owner,id,webRunId];
  const result=await db().batch([
-  db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.version')=? AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='job' AND id=? AND data=?)").bind(JSON.stringify(next),now,owner,id,goal.version,owner,goal.jobId,JSON.stringify(body(job))),
+  db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.version')=? AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='job' AND id=? AND data=?)${webGuard}`).bind(JSON.stringify(next),now,owner,id,goal.version,owner,goal.jobId,JSON.stringify(body(job)),...webBindings),
   db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='job' AND id=? AND data=? AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='accountability-goal' AND id=? AND json_extract(data,'$.version')=?)").bind(JSON.stringify(nextJob),now,owner,goal.jobId,JSON.stringify(body(job)),owner,id,version),
  ]);
  if(!result[0].meta.changes||!result[1].meta.changes)throw new HttpError(409,'This goal changed. Refresh and try again.');
@@ -262,6 +266,10 @@ export function classifyCheckinReply(text:string):CheckinReply{
  }
  const toneMatch=/^(?:please\s+)?(?:(?:tone|be|go)\s*:?\s*(?:more\s+)?|(?:change|switch|set|make)(?:\s+(?:it|the|my))?(?:\s+tone)?\s+to\s+)?(gentle|direct)(?:\s+tone)?\s*(?:please)?\s*[.!]?$/i.exec(t);
  if(toneMatch)return {kind:'tone',tone:toneMatch[1].toLowerCase() as Goal['tone']};
+ // A count reports progress, never completion. A separate explicit response changes the goal.
+ const count=/^(?:i\s+)?(?:did|finished|completed|read|managed)\s+(\d{1,3})\s+(?:of|out of)\s+(\d{1,3})\s+(?:(?:practice|revision|study|workout|training)\s+)?(?:questions?|problems?|pages?|chapters?|sessions?|sets?|runs?|walks?)[.!\s]*$/i.exec(t);
+ if(count&&Number(count[1])>0&&Number(count[1])<Number(count[2]))return {kind:'partial'};
+ if(/^(?:(?:an?|my)\s+)?(?:exam week|revision|coursework|work shifts?|practice|training)\s+(?:got in the way|took longer than expected)[.!\s]*$/i.test(t))return {kind:'struggling'};
  if(PARTIAL_PATTERN.test(t))return {kind:'partial'};
  if(STRUGGLING_PATTERN.test(t))return {kind:'struggling'};
  return {kind:'unknown'};
@@ -277,6 +285,26 @@ export async function answerGoalCheckin(owner:string,replyTo:number,chatId:strin
  const raw=await keyGet(`goal-checkin:${owner}:${replyTo}`);if(!raw)return null;
  let binding:Data;try{binding=JSON.parse(raw) as Data;}catch{return null;}
  if(binding.chatId!==chatId||binding.userId!==userId||typeof binding.id!=='string'||typeof binding.version!=='string')return null;
+ const rebind=async(version:string)=>{await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify({...binding,version}),Date.now(),`goal-checkin:${owner}:${replyTo}`,raw).run();};
+ return applyCheckinReply(owner,{id:binding.id,version:binding.version},reply,rebind);
+}
+
+/** On the web the signed-in owner responds to the displayed goal/receipt pair.
+ * A null run represents the web check-in shown before its first delivery. */
+export async function answerWebGoalCheckin(owner:string,id:string,input:Data){
+ const text=clean(input.text,'a check-in reply',500);
+ const goal=await getGoal(owner,id);
+ if(!goal)throw new HttpError(404,'Goal not found.');
+ if(goal.status!=='active'||input.version!==goal.version)throw new HttpError(409,'This goal changed. Refresh before replying.');
+ if(input.runId!==null&&(typeof input.runId!=='string'||!input.runId||input.runId.length>200))throw new HttpError(400,'Choose the current check-in.');
+ const latest=await db().prepare(latestCheckinId).bind(owner,id).first<{id:string}>();
+ if((latest?.id??null)!==input.runId)throw new HttpError(409,'A newer check-in is available. Refresh before replying.');
+ const reply=classifyCheckinReply(text);
+ if(reply.kind==='unknown')return {answer:'Your goal is still open. Tell me how it went, or type “next step:” followed by a change'};
+ return {answer:await applyCheckinReply(owner,{id,version:goal.version},reply,undefined,input.runId)};
+}
+
+async function applyCheckinReply(owner:string,binding:{id:string;version:string},reply:Exclude<CheckinReply,{kind:'unknown'}>,rebind?:(version:string)=>Promise<void>,webRunId?:string|null){
  if(reply.kind==='safety')return SAFETY_REPLY;
  if(reply.kind==='partial')return 'Progress counts, and nothing is recorded yet. Reply done to mark it, later to pick it up next time, or send next step: followed by a smaller step';
  if(reply.kind==='struggling')return 'That is ok, a missed step is not a failure. Want a smaller next step? Reply next step: followed by it, or later and we pick it up next time';
@@ -284,19 +312,18 @@ export async function answerGoalCheckin(owner:string,replyTo:number,chatId:strin
  // Revision contract: every reply mutation is conditional on the bound version (changeGoal's guarded UPDATE), so a reply
  // to an older check-in can never change a goal revised elsewhere. After a success the binding advances to the version the
  // reply produced, conditionally on the binding still being the one read, so a racing or out-of-order reply loses with 409.
- const rebind=async(version:string)=>{await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify({...binding,version}),Date.now(),`goal-checkin:${owner}:${replyTo}`,raw).run();};
  if(reply.kind==='next-step'||reply.kind==='cadence'||reply.kind==='tone'){
   const input:Data=reply.kind==='next-step'?{nextStep:reply.nextStep}:reply.kind==='tone'?{tone:reply.tone}:{schedule:reply.schedule,...(reply.timeZone?{timeZone:reply.timeZone}:{})};
   let updated:Goal;
-  try{updated=await changeGoal(owner,binding.id,{operation:'edit',version:binding.version,...input},Date.now());}
-  catch(error){if(error instanceof HttpError&&[400,404,409].includes(error.status))return error.status===400?error.message.replace(/\.$/,''):changed;throw error;}
-  await rebind(updated.version);
+  try{updated=await changeGoal(owner,binding.id,{operation:'edit',version:binding.version,...input},Date.now(),false,webRunId);}
+  catch(error){if(webRunId!==undefined)throw error;if(error instanceof HttpError&&[400,404,409].includes(error.status))return error.status===400?error.message.replace(/\.$/,''):changed;throw error;}
+  await rebind?.(updated.version);
   return reply.kind==='next-step'?`Updated. Next step: ${updated.nextStep}`:reply.kind==='tone'?`Tone set to ${updated.tone}`:`Check-ins now ${describeSchedule(updated.schedule,updated.timeZone)}${updated.status==='active'?'':'. Resume them in Goals when you are ready'}`;
  }
  const operation=reply.kind;
  let updated:Goal;
- try{updated=await changeGoal(owner,binding.id,{operation,version:binding.version},Date.now(),true);}
- catch(error){if(error instanceof HttpError&&[404,409].includes(error.status))return changed;throw error;}
- await rebind(updated.version);
+ try{updated=await changeGoal(owner,binding.id,{operation,version:binding.version},Date.now(),true,webRunId);}
+ catch(error){if(webRunId!==undefined)throw error;if(error instanceof HttpError&&[404,409].includes(error.status))return changed;throw error;}
+ await rebind?.(updated.version);
  return operation==='done'?'Marked done, and check-ins are paused':operation==='stop'?'Future check-ins stopped. You can resume them in Goals.':operation==='pause'?'Check-ins paused. You can resume them in Goals.':operation==='defer'?'No worries, we can pick it up next time':'Skipped this check-in';
 }

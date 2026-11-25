@@ -269,12 +269,12 @@ function deadline<T>(work:Promise<T>,remaining:number,abort?:AbortController){
  return Promise.race([work,timeout]).finally(()=>{if(timer!==undefined)clearTimeout(timer);});
 }
 
-export async function readGmailBrief(owner: string, sources: RecordItem[]) {
+async function readGmailSummary<T extends object>(owner:string,sources:RecordItem[],read:(client:GoogleClient)=>Promise<T>,label=false){
  const unavailableBrief = (reason: string) => ({ status: 'unavailable' as const, reason });
  assertOperation('gmail.read', { kind: 'read', provider: 'gmail' });
  const source = await liveAnchor(owner, sources);
  const before = await connectionState(owner);
- if (!source || !before.guard.value) return unavailableBrief('Connect Gmail in Settings to include important unread messages.');
+ if (!source || !before.guard.value) return unavailableBrief(label?'Connect Gmail in Settings to check label counts.':'Connect Gmail in Settings to include important unread messages.');
  const revision = source.revision ?? source.syncedAt ?? source.updatedAt;
  const until = Date.now() + 9000;
  const abort = new AbortController();
@@ -288,7 +288,7 @@ export async function readGmailBrief(owner: string, sources: RecordItem[]) {
    timeoutMs: 5000,
    fetcher: (input, init) => fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([abort.signal, init.signal]) : abort.signal }),
   });
-  const result = await deadline(client.readImportantUnreadInbox(), until - Date.now(), abort);
+  const result = await deadline(read(client), until - Date.now(), abort);
   const [current, after] = await Promise.all([get(owner, 'source', source.id), connectionState(owner)]);
   if (!current || current.provider !== 'gmail' || !isSourceEligible(current) || (current.revision ?? current.syncedAt ?? current.updatedAt) !== revision || after.fingerprint !== ready.fingerprint || after.guard.value !== ready.guard.value) {
    return unavailableBrief('The Gmail connection changed. Ask again to use the current account.');
@@ -296,13 +296,22 @@ export async function readGmailBrief(owner: string, sources: RecordItem[]) {
   return { status: 'read' as const, ...result, source: { id: source.id, revision }, guard: ready.guard };
  } catch (error) {
   if ((error instanceof ProviderApiError && [401, 403].includes(error.status)) || (error instanceof HttpError && [401, 409].includes(error.status))) {
-   return unavailableBrief('Reconnect Gmail in Settings to check important unread messages.');
+   return unavailableBrief(label?'Reconnect Gmail in Settings to check label counts.':'Reconnect Gmail in Settings to check important unread messages.');
   }
   return unavailableBrief('Gmail is temporarily unavailable.');
  } finally {
   abort.abort();
  }
 }
+
+export function readGmailBrief(owner:string,sources:RecordItem[]){
+ return readGmailSummary(owner,sources,client=>client.readImportantUnreadInbox());
+}
+
+export function readGmailLabelSummary(owner:string,sources:RecordItem[],name:string){
+ return readGmailSummary(owner,sources,client=>client.readGmailLabel(name),true);
+}
+
 
 function documentFrom(sourceId:string,document:SourceDocument,remaining:number):GmailHistoryDocument|null{
  if(remaining<=0)return null;
