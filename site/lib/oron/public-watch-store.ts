@@ -1,3 +1,4 @@
+import {vortexId,readVortex} from './vortex-events';
 import {isWordPressFeedId,readWordPressPosts} from './wordpress-posts';
 import { db, get, runtime, type RecordItem } from './store';
 import { HttpError } from './auth';
@@ -191,6 +192,10 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
       return { title:`Public search: ${topic.slice(0,120)}`, url:'https://api.openai.com/v1/responses', content, checkedAt:snapshot.checkedAt, coverage:[snapshot.coverage,result.limitation].filter(Boolean).join(' '), receipts:[first.receipt,...(result===first?[]:[result.receipt])], partialReason:providerLimitation||evidenceLimitation||null };
     }
     if (provider === 'publisher-feed') {
+      if (feedId===vortexId) {
+        const value=await readVortex();
+        return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage};
+      }
       if (isWordPressFeedId(feedId)) {
         const value = await readWordPressPosts(feedId, fetch, wordPressSiteId);
         return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage,wordPressSiteId:value.siteId};

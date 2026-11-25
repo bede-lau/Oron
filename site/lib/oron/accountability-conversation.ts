@@ -95,10 +95,11 @@ export function explicitTimeZone(text:string){
  if(!candidate)return null;
  try{new Intl.DateTimeFormat('en',{timeZone:candidate}).format();return candidate;}catch{return null;}
 }
-function reviewSummary(draft:AccountabilitySetupDraft,telegramReady:boolean){
+type SetupDefaults={timeZone?:string;tone?:'gentle'|'direct';telegramReady?:boolean;delivery?:'student-workspace'};
+function reviewSummary(draft:AccountabilitySetupDraft,defaults:SetupDefaults){
  const cadence=draft.cadence!;
  const schedule=`${cadence.type==='daily'?'Daily':`Weekly on ${weekdays[cadence.weekday!]}`} at ${cadence.time}`;
- const delivery=telegramReady?'Telegram paired chat':'Telegram paired chat (not connected yet; delivery requires setup in Settings)';
+ const delivery=defaults.delivery==='student-workspace'?'Your private student workspace':defaults.telegramReady?'Telegram paired chat':'Telegram paired chat (not connected yet; delivery requires setup in Settings)';
  return `Please review this goal setup:\n\nGoal: ${draft.goal}\nNext step: ${draft.nextStep}\nCheck-ins: ${schedule}\nTime zone: ${draft.timeZone}\nTone: ${draft.tone}\nDelivery: ${delivery}\n\nNothing has been saved or scheduled yet. Reply “confirm goal” to create it, or “cancel goal” to discard it.${dueDateNotice(draft)}`;
 }
 function correctReviewedDraft(message:string,draft:AccountabilitySetupDraft){
@@ -117,7 +118,7 @@ function correctReviewedDraft(message:string,draft:AccountabilitySetupDraft){
  return changed?next:null;
 }
 
-export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults:{timeZone?:string;tone?:'gentle'|'direct';telegramReady?:boolean}={}){
+export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults:SetupDefaults={}){
  const message=text.trim();
  const existing=prior&&typeof prior==='object'&&prior.accountabilitySetup&&typeof prior.accountabilitySetup==='object'
   ? prior.accountabilitySetup as AccountabilitySetupDraft:null;
@@ -133,14 +134,14 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
   const toneClause=message.split(/[.!?;,]/).map(requestedTone).filter(Boolean);
   draft.tone=toneClause.length===1?toneClause[0]!:defaults.tone??null;
   draft.waitingFor=nextMissing(draft);
-  const summary=draft.waitingFor==='confirmation'?reviewSummary(draft,defaults.telegramReady===true):`${question(draft.waitingFor)}${dueDateNotice(draft)}`;
+  const summary=draft.waitingFor==='confirmation'?reviewSummary(draft,defaults):`${question(draft.waitingFor)}${dueDateNotice(draft)}`;
   return {kind:'reply' as const,summary,draft};
  }
  if(existing.waitingFor==='confirmation'){
   if(/^confirm goal[.!]?$/i.test(message))return {kind:'confirm' as const,draft:existing};
   const current=includeDueDateMention({...existing},message);
   const corrected=correctReviewedDraft(message,current);
-  if(corrected)return {kind:'reply' as const,summary:reviewSummary(includeDueDateMention(corrected,message),defaults.telegramReady===true),draft:corrected};
+  if(corrected)return {kind:'reply' as const,summary:reviewSummary(includeDueDateMention(corrected,message),defaults),draft:corrected};
   return {kind:'reply' as const,summary:`Nothing has been saved yet. To edit the review, state the exact goal title or next step you want, or change the check-in schedule. Reply “confirm goal” to create it, or “cancel goal” to discard it.${dueDateNotice(current)}`,draft:current};
  }
  const draft=includeDueDateMention({...existing},message);
@@ -168,7 +169,7 @@ export function accountabilitySetupFromTurn(text:string,prior:Data|null,defaults
  }
  draft.waitingFor=nextMissing(draft);
  if(draft.waitingFor!=='confirmation')return {kind:'reply' as const,summary:`${question(draft.waitingFor)}${dueDateNotice(draft)}`,draft};
- return {kind:'reply' as const,summary:reviewSummary(draft,defaults.telegramReady===true),draft};
+ return {kind:'reply' as const,summary:reviewSummary(draft,defaults),draft};
 }
 
 export function accountabilityGoalInput(draft:AccountabilitySetupDraft):Data{
