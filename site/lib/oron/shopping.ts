@@ -1,0 +1,353 @@
+// Cross-store shopping: the deterministic core. Request parsing, page interpretation, suitability and ranking.
+// Shape follows WebShop's instruction -> search -> item/options -> buy and an observe/act loop: every page a
+// reader returns is one observation (a ShopCapture); this module turns observations into grounded offers and
+// never invents a field a page did not show. No network and no storage here (see shopping-store.ts).
+import {MERCHANTS,type MerchantProfile,type ShopCapture,type ShopOption} from '../../browser-companion/shopping.mjs';
+
+export type Money={amount:number;currency:string};
+export type ShopMerchant={id:string;name:string;host:string;origin:string;profile:MerchantProfile|null;searchUrl:string;/** What this merchant path can and cannot do, shown to the owner. */limitation:string;cartUrl:string;canAddToCart:boolean};
+export type ShopWant={product:string[];materials:string[];pure:boolean;size:{a:number;b:number}|null;pack:number|null;colour:string|null;maxPrice:Money|null;perUnit:boolean};
+export type ShopRequest={raw:string;query:string;key:string;merchants:ShopMerchant[];want:ShopWant;currency:string};
+export type Delivery={state:'free'|'known'|'conditional'|'unknown';amount:number|null;minOrder:number|null;evidence:string};
+export type OfferVariant={name:string;value:string};
+export type Offer={
+ merchantId:string;merchantName:string;url:string;title:string;
+ /** What you would pay for one of this listing now. Never an instalment, a crossed-out price or a "from" price. */
+ price:Money|null;priceEvidence:string;priceSource:'page_slot'|'structured_data'|'page_text'|'none';priceNote:string;
+ listPrice:Money|null;instalment:string;delivery:Delivery;
+ availability:'in_stock'|'out_of_stock'|'unknown';availabilityEvidence:string;
+ material:string;materialEvidence:string;pack:number|null;size:{a:number;b:number}|null;gsm:number|null;colour:string;
+ options:ShopOption[];selected:OfferVariant[];hasAddToCart:boolean;
+ unknowns:string[];checkedAt:number;via:'direct'|'companion'|'owner_opened';
+};
+export type Verdict={status:'suitable'|'unsuitable'|'unverified';reasons:string[];matched:string[]};
+export type RankedOffer={offerId:string;rank:number;total:number;totalKnown:boolean;unitPrice:number|null;note:string};
+export type Ranking={ranked:RankedOffer[];cheapestId:string|null;cheapestKnownTotalId:string|null;summary:string;inspected:number;suitable:number};
+export type PageReading={kind:'blocked'|'product'|'search'|'cart'|'order'|'other';blocker:string;offer:Offer|null;results:{url:string;title:string;priceText:string}[];cart:{title:string;price:Money|null;quantity:number|null;variant:string;ref:string}[];cartTotal:Money|null;order:ShopCapture['order'];note:string;/** Addresses of this listing's individual options, when the page publishes them. */variantUrls:string[]};
+
+const lower=(value:string)=>value.toLocaleLowerCase('en-GB');
+const clean=(value:unknown)=>String(value??'').replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim();
+const SYMBOL:Record<string,string>={'£':'GBP','$':'USD','€':'EUR'};
+const CURRENCY_SIGN:Record<string,string>={GBP:'£',USD:'$',EUR:'€'};
+export const formatMoney=(money:Money|null)=>!money?'unknown':`${CURRENCY_SIGN[money.currency]??money.currency+' '}${money.amount.toFixed(2)}`;
+
+/** First money amount in a short text. `fallbackCurrency` applies only to bare numbers from structured data. */
+export function parseMoney(text:unknown,fallbackCurrency=''):Money|null{
+ const value=clean(text);if(!value)return null;
+ const symbol=value.match(/(US\$|[£$€]|GBP|USD|EUR)\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\s?[.,]\s?(\d{2})(?!\d))?|(\d{1,3}(?:,\d{3})+|\d+)(?:[.,](\d{2}))?\s?(€|GBP|USD|EUR|p\b)/i);
+ if(symbol){
+  if(symbol[6]&&lower(symbol[6])==='p'){const pence=Number(symbol[4]);return Number.isFinite(pence)?{amount:pence/100,currency:'GBP'}:null;}
+  const sign=(symbol[1]||symbol[6]).toUpperCase().replace('US$','$'),whole=(symbol[2]||symbol[4]).replace(/,/g,''),cents=symbol[3]||symbol[5]||'0';
+  const amount=Number(`${whole}.${cents}`);
+  return Number.isFinite(amount)&&amount>=0&&amount<1_000_000?{amount,currency:SYMBOL[sign]??sign}:null;
+ }
+ if(fallbackCurrency!==undefined&&/^\d+(?:\.\d{1,2})?$/.test(value)){const amount=Number(value);return amount<1_000_000?{amount,currency:fallbackCurrency||'unknown'}:null;}
+ return null;
+}
+
+// ---------- request parsing ----------
+const KNOWN_STORES:{id:string;name:string;host:string;aliases:RegExp;search:string;limitation:string}[]=[
+ {id:'amazon-uk',name:'Amazon UK',host:'www.amazon.co.uk',aliases:/\bamazon(?:\.co\.uk| uk)?\b/i,search:'',limitation:'Amazon refuses plain server reads, so its pages are read in your paired browser. Prices are for a signed-out or your own session and exclude Prime-only terms.'},
+ {id:'temu',name:'Temu',host:'www.temu.com',aliases:/\btemu(?:\.com| uk)?\b/i,search:'',limitation:'Temu search needs a sign-in, which Oron never does. Items are found through public web search, then read from the item page; the price is confirmed only from a page your own browser shows.'},
+ {id:'dunelm',name:'Dunelm',host:'www.dunelm.com',aliases:/\bdunelm\b/i,search:'https://www.dunelm.com/search?q={query}',limitation:'Read from Dunelm’s public pages. Adding to basket is left to you.'},
+ {id:'ikea-uk',name:'IKEA UK',host:'www.ikea.com',aliases:/\bikea\b/i,search:'https://www.ikea.com/gb/en/search/?q={query}',limitation:'Generic store path: public pages only, and adding to basket is left to you.'},
+];
+const GENERIC_LIMITATION='Generic store path: Oron reads public product pages that publish standard product data, finds items through public web search when it has no search address, and leaves adding to basket to you.';
+const profileOf=(id:string)=>MERCHANTS.find(item=>item.id===id)??null;
+export function knownMerchant(id:string):ShopMerchant|null{
+ const store=KNOWN_STORES.find(item=>item.id===id);if(!store)return null;
+ const profile=profileOf(id);
+ return {id,name:store.name,host:store.host,origin:`https://${store.host}`,profile,searchUrl:profile?.search||store.search,limitation:store.limitation,cartUrl:profile?.cartUrl||'',canAddToCart:!!profile?.slots.addToCart?.length&&id==='amazon-uk'};
+}
+export function genericMerchant(host:string):ShopMerchant{return {id:`store:${host}`,name:host.replace(/^www\./,''),host,origin:`https://${host}`,profile:null,searchUrl:'',limitation:GENERIC_LIMITATION,cartUrl:'',canAddToCart:false};}
+
+const MATERIALS:[string,RegExp][]=[
+ ['egyptian cotton',/\begyptian[- ]cotton\b/i],['organic cotton',/\borganic[- ]cotton\b/i],['turkish cotton',/\bturkish[- ]cotton\b/i],['cotton',/\bcotton\b/i],
+ ['microfibre',/\bmicro[- ]?fib(?:re|er)\b/i],['polyester',/\bpolyester\b/i],['bamboo',/\bbamboo\b/i],['linen',/\blinen\b/i],['wool',/\bwool(?:len)?\b/i],['silk',/\bsilk\b/i],
+ ['leather',/\bleather\b/i],['stainless steel',/\bstainless[- ]steel\b/i],['wood',/\bwood(?:en)?\b/i],['glass',/\bglass\b/i],['ceramic',/\bceramic\b/i],['plastic',/\bplastic\b/i],['nylon',/\bnylon\b/i],['viscose',/\bviscose\b/i],['acrylic',/\bacrylic\b/i],['velvet',/\bvelvet\b/i],
+];
+const COLOURS=['white','black','grey','gray','blue','navy','red','green','pink','beige','cream','brown','yellow','purple','orange','teal','charcoal','silver','ivory'];
+const NUMBER_WORDS:Record<string,number>={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,twelve:12,pair:2};
+const STOP=new Set(['a','an','the','some','any','of','for','with','and','or','in','on','at','to','me','my','i','please','that','are','is','it','them','made','from','good','nice','new','best','value','quality','online','uk','item','items','product','products','deal','deals','price','priced','option','options','store','stores','shop','shops','site','sites','across','both','either','compare','then','help','buy','one','which']);
+const CHEAP=/\b(?:cheap(?:est|er)?|inexpensive|budget|affordable|low[- ]cost|lowest[- ]priced?|bargain|economical|least expensive)\b/gi;
+/** Singular form for matching. Deliberately small: enough for product nouns, never a stemmer for general text. */
+export const singular=(word:string)=>word.length>3&&/(?:[^aeiou]ies)$/.test(word)?word.slice(0,-3)+'y':word.length>4&&/(?:ches|shes|sses|xes)$/.test(word)?word.slice(0,-2):word.length>3&&/[^su]s$/.test(word)?word.slice(0,-1):word;
+const ALIASES:Record<string,string>={bathroom:'bath',tee:'tshirt','t-shirt':'tshirt',tshirts:'tshirt',mobile:'phone',cellphone:'phone',settee:'sofa',couch:'sofa',trainers:'trainer',sneakers:'trainer',sneaker:'trainer',laptops:'laptop',headphones:'headphone',earphones:'earphone',fibre:'fiber'};
+const token=(word:string)=>{const base=singular(lower(word));return ALIASES[base]??ALIASES[lower(word)]??base;};
+export const tokens=(text:string)=>lower(text).replace(/[^\p{L}\p{N}%.-]+/gu,' ').split(' ').map(word=>word.replace(/^[.-]+|[.-]+$/g,'')).filter(Boolean).map(token);
+export function parseSize(text:string):{a:number;b:number}|null{
+ const match=text.match(/(\d{2,3}(?:\.\d)?)\s?(cm|mm|in(?:ch(?:es)?)?|")?\s?(?:x|×|by)\s?(\d{2,3}(?:\.\d)?)\s?(cm|mm|in(?:ch(?:es)?)?|")?/i);if(!match)return null;
+ const unit=lower(match[4]||match[2]||'cm'),scale=unit==='mm'?0.1:unit==='cm'?1:2.54;
+ const a=Number(match[1])*scale,b=Number(match[3])*scale;return a>0&&b>0?{a:Math.min(a,b),b:Math.max(a,b)}:null;
+}
+export function parsePack(text:string):number|null{
+ const words=Object.keys(NUMBER_WORDS).join('|');
+ const match=text.match(new RegExp(`\\b(?:pack|set|bundle|box|bale) of (\\d{1,3}|${words})\\b|\\b(\\d{1,3}|${words})[- ]?(?:pack|pk|pcs?|pieces?|piece set|count)\\b|\\b(\\d{1,2})\\s?x\\s(?=[a-z])|\\bx\\s?(\\d{1,2})\\b(?!\\s?\\d)|\\b(\\d{1,2})[- ]piece\\b`,'i'));
+ if(!match)return null;const raw=lower(match[1]||match[2]||match[3]||match[4]||match[5]),count=NUMBER_WORDS[raw]??Number(raw);
+ return Number.isInteger(count)&&count>0&&count<=500?count:null;
+}
+const BUY_VERB=/\b(?:find|buy|shop(?:ping)? for|get(?: me)?|look(?:ing)? for|search(?: for)?|compare|order|purchase|source|i need|i want|i'd like|help me (?:buy|find|get|pick|choose))\b/i;
+const STORE_CUE=/\b(?:on|from|at|across|in|via|using)\s+(?:both\s+|either\s+)?(?:[a-z0-9.-]+\b)/i;
+/**
+ * A shopping request names what to buy and where. Returns null for anything else so ordinary chat is untouched:
+ * it needs a buying verb plus a named store (or a store domain).
+ */
+export function parseShoppingRequest(message:string,extra:ShopMerchant[]=[]):ShopRequest|null{
+ const raw=clean(message);if(raw.length<8||raw.length>600||/[\r\n]/.test(message.trim()))return null;
+ if(!BUY_VERB.test(raw))return null;
+ const merchants:ShopMerchant[]=[];let rest=raw;
+ const add=(merchant:ShopMerchant|null)=>{if(merchant&&!merchants.some(item=>item.id===merchant.id)&&merchants.length<4)merchants.push(merchant);};
+ for(const merchant of extra){const pattern=new RegExp(`\\b${merchant.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`,'i');if(pattern.test(rest)){add(merchant);rest=rest.replace(pattern,' @store ');}}
+ for(const store of KNOWN_STORES)if(store.aliases.test(rest)&&!merchants.some(item=>item.host===store.host)){add(knownMerchant(store.id));rest=rest.replace(new RegExp(store.aliases.source,'gi'),' @store ');}
+ for(const match of rest.matchAll(/\b((?:[a-z0-9-]+\.)+(?:co\.uk|com|uk|net|org|shop|store|io|eu|de|fr))\b/gi)){
+  const host=lower(match[1]).replace(/^(?!www\.)(?=[^.]+\.[^.]+$|[^.]+\.co\.uk$)/,'www.');
+  if(!merchants.some(item=>item.host===host||item.host===host.replace(/^www\./,'')))add(genericMerchant(host));rest=rest.replace(match[0],' @store ');
+ }
+ if(!merchants.length||!STORE_CUE.test(raw))return null;
+ rest=rest.replace(/\b(?:on|from|at|across|in|via|using)\s+(?:both\s+|either\s+)?@store(?:\s*(?:,|and|or|\/|&|vs\.?|versus)\s*@store)*/gi,' ').replace(/@store/g,' ');
+ // Everything after a buying clause is about the journey, not the product.
+ rest=rest.replace(/[,;.]?\s*\b(?:and |then )?(?:help me (?:buy|order|check ?out)|compare (?:them|the|suitable)|pick the|tell me|show me (?:the )?(?:cheapest|best)|let me (?:choose|pick)|i(?:'ll| will) (?:choose|pick|pay)|which is)\b.*$/i,' ');
+ const maxMatch=rest.match(/\b(?:under|below|less than|up to|max(?:imum)?(?: of)?|no more than|for less than)\s+((?:[£$€]|GBP|USD|EUR)\s?\d+(?:\.\d{2})?|\d+(?:\.\d{2})?\s?(?:GBP|USD|EUR|quid|pounds?))/i);
+ const maxPrice=maxMatch?parseMoney(maxMatch[1].replace(/quid|pounds?/i,'GBP')):null;if(maxMatch)rest=rest.replace(maxMatch[0],' ');
+ const perUnit=/\b(?:per (?:item|unit|towel|piece)|each|best value)\b/i.test(rest);
+ const pure=/\b(?:100\s?%|pure|all)[- ]/i.test(rest)&&MATERIALS.some(([,pattern])=>pattern.test(rest));
+ rest=rest.replace(/\b(?:100\s?%|pure)\s?/gi,' ').replace(/\b(?:made (?:of|from|with|in)|in pure)\b/gi,' ');
+ const size=parseSize(rest);if(size)rest=rest.replace(/\d{2,3}(?:\.\d)?\s?(?:cm|mm|in(?:ch(?:es)?)?|")?\s?(?:x|×|by)\s?\d{2,3}(?:\.\d)?\s?(?:cm|mm|in(?:ch(?:es)?)?|")?/i,' ');
+ const pack=parsePack(rest);if(pack)rest=rest.replace(/\b(?:(?:a|an)\s+)?(?:pack|set|bundle|box|bale) of (?:\d{1,3}|[a-z]+)\b|\b(?:\d{1,3}|[a-z]+)[- ]?(?:pack|pk|pcs?|pieces?)\b|\b\d{1,2}\s?x\s|\bx\s?\d{1,2}\b/i,' ');
+ const materials:string[]=[];for(const [name,pattern] of MATERIALS)if(pattern.test(rest)&&!materials.some(found=>found.includes(name))){materials.push(name);}
+ for(const [,pattern] of MATERIALS)rest=rest.replace(new RegExp(pattern.source,'gi'),match=>/cotton$/i.test(match)?' cotton ':' ');
+ rest=rest.replace(/\bcotton\b/gi,' ');
+ const colour=COLOURS.find(name=>new RegExp(`\\b${name}\\b`,'i').test(rest))??null;if(colour)rest=rest.replace(new RegExp(`\\b${colour}\\b`,'i'),' ');
+ rest=rest.replace(CHEAP,' ').replace(BUY_VERB,' ').replace(/\b(?:can you|could you|please|hey|hi|oron|i'm|im|i am)\b/gi,' ');
+ const product=[...new Set(tokens(rest).filter(word=>!STOP.has(word)&&!/^\d+$/.test(word)&&word.length>1))].slice(0,6);
+ if(!product.length)return null;
+ const want:ShopWant={product,materials,pure,size,pack,colour:colour==='gray'?'grey':colour,maxPrice,perUnit};
+ const query=[colour,...materials.slice(0,1),...orderedProduct(raw,product),size?`${size.a}x${size.b}cm`:'',pack?`pack of ${pack}`:''].filter(Boolean).join(' ');
+ const key=[[...product].sort().join('+'),materials.slice().sort().join('+')+(pure?'!':''),size?`${Math.round(size.a)}x${Math.round(size.b)}`:'',pack??'',want.colour??'',maxPrice?formatMoney(maxPrice):''].join('|');
+ return {raw,query,key,merchants,want,currency:'GBP'};
+}
+/** Product words in the order the owner wrote them, as written (search engines prefer natural plurals). */
+function orderedProduct(raw:string,product:string[]){const seen=new Set<string>(),out:string[]=[];for(const word of lower(raw).replace(/[^\p{L}\p{N}-]+/gu,' ').split(' ')){const base=token(word);if(product.includes(base)&&!seen.has(base)){seen.add(base);out.push(ALIASES[lower(word)]??word);}}return out;}
+
+// ---------- page interpretation ----------
+type Json=Record<string,unknown>;
+const asArray=(value:unknown):unknown[]=>Array.isArray(value)?value:value===undefined||value===null?[]:[value];
+const typeIs=(node:Json,name:string)=>asArray(node['@type']).some(type=>type===name);
+function jsonLdNodes(capture:ShopCapture):Json[]{
+ const nodes:Json[]=[];
+ const visit=(value:unknown,depth:number)=>{if(depth>4||!value||typeof value!=='object')return;if(Array.isArray(value)){for(const item of value.slice(0,200))visit(item,depth+1);return;}const node=value as Json;nodes.push(node);if(node['@graph'])visit(node['@graph'],depth+1);if(node.mainEntity)visit(node.mainEntity,depth+1);};
+ for(const text of capture.jsonLd||[]){try{visit(JSON.parse(text),0);}catch{/* a broken block is just absent evidence */}}
+ return nodes;
+}
+const INSTALMENT=/(?:\b(?:or\s+)?(?:pay(?:\s+in)?\s+)?\d{1,2}\s?(?:x\s|interest[- ]free\s+)?(?:monthly\s+)?(?:payments?|instal+ments?)\s+of\s+[£$€]\s?\d+(?:\.\d{2})?|[£$€]\s?\d+(?:\.\d{2})?\s?(?:\/|per |a )\s?(?:mo(?:nth)?|week)\b|\b\d{1,2}\s?x\s?[£$€]\s?\d+(?:\.\d{2})?|[£$€]\s?\d+(?:\.\d{2})?\s?x\s?\d{1,2}\b(?=[^.]{0,40}(?:payment|instal|klarna|clearpay|paypal))|\bpay in \d\b[^.]{0,60}|\b(?:klarna|clearpay|afterpay)\b[^.]{0,80})/i;
+const NOT_PAYABLE=/\b(?:rrp|was|were|list price|typical(?:ly)? price|save|saving|off|from|per month|\/mo|instal+ments?|payments? of|deposit|orders? over|min(?:imum)?\.? (?:order|spend)|spend|credit|voucher|coupon|cashback|delivery|shipping|postage|p&p)\b/i;
+function readDelivery(text:string,price:Money|null):Delivery{
+ const source=clean(text);if(!source)return {state:'unknown',amount:null,minOrder:null,evidence:''};
+ const snippet=(index:number,length:number)=>clean(source.slice(Math.max(0,index-10),index+length+90)).slice(0,160);
+ const threshold=source.match(/\bfree\s+(?:standard\s+|uk\s+|home\s+)?(?:delivery|shipping|postage)\b[^.£$€]{0,60}?(?:orders?|spend|purchases?|baskets?)[^.£$€]{0,25}?(?:over|of|above|from)?\s?([£$€]\s?\d+(?:\.\d{2})?)|\b(?:min(?:imum)?\.?\s+(?:order|spend)|orders?\s+(?:over|above)|spend\s+(?:over)?)\s*(?:of\s+)?([£$€]\s?\d+(?:\.\d{2})?)[^.]{0,50}?\bfree\s+(?:delivery|shipping)|\b(?:delivery|shipping)[^.£$€]{0,30}?\bfree\s+(?:over|on orders over|when you spend)\s+([£$€]\s?\d+(?:\.\d{2})?)|\bmin(?:imum)?\.?\s+order[^.£$€]{0,12}([£$€]\s?\d+(?:\.\d{2})?)/i);
+ if(threshold){
+  const minimum=parseMoney(threshold[1]||threshold[2]||threshold[3]||threshold[4]);
+  if(minimum&&price&&price.currency===minimum.currency&&price.amount>=minimum.amount&&!/\bmin(?:imum)?\.?\s+order/i.test(threshold[0]))return {state:'free',amount:0,minOrder:minimum.amount,evidence:snippet(threshold.index??0,threshold[0].length)};
+  return {state:'conditional',amount:null,minOrder:minimum?.amount??null,evidence:snippet(threshold.index??0,threshold[0].length)};
+ }
+ const free=source.match(/\bfree\s+(?:standard\s+|uk\s+|home\s+|next[- ]day\s+)?(?:delivery|shipping|postage|p&p)\b|\b(?:delivery|shipping|postage)\s?:?\s?free\b/i);
+ if(free){
+  const after=source.slice((free.index??0)+free[0].length,(free.index??0)+free[0].length+110);
+  if(/\b(?:first order|prime|members?|eligible|qualifying|subscribe|click (?:and|&) collect|collect|selected|with (?:any|a) )\b/i.test(after))return {state:'conditional',amount:null,minOrder:null,evidence:snippet(free.index??0,free[0].length)};
+  return {state:'free',amount:0,minOrder:null,evidence:snippet(free.index??0,free[0].length)};
+ }
+ const paid=source.match(/\b(?:standard\s+)?(?:delivery|shipping|postage|p&p)\b(?:\s+(?:from|costs?|charge|fee))?\s?:?\s?(?:from\s+)?([£$€]\s?\d+(?:\.\d{2})?)|([£$€]\s?\d+(?:\.\d{2})?)\s+(?:standard\s+)?(?:delivery|shipping|postage|p&p)\b|\+\s?([£$€]\s?\d+(?:\.\d{2})?)\s+(?:delivery|shipping|postage)/i);
+ if(paid){const money=parseMoney(paid[1]||paid[2]||paid[3]);if(money)return {state:'known',amount:money.amount,minOrder:null,evidence:snippet(paid.index??0,paid[0].length)};}
+ return {state:'unknown',amount:null,minOrder:null,evidence:''};
+}
+const availabilityOf=(value:string):Offer['availability']=>/out\s?of\s?stock|sold\s?out|soldout|unavailable|discontinued|no longer available|temporarily out/i.test(value)?'out_of_stock':/in\s?stock|instock|available|only \d+ left|limitedavailability|onlineonly|preorder|add to (?:basket|cart|bag)/i.test(value)?'in_stock':'unknown';
+function findMaterial(text:string):{name:string;evidence:string}{
+ const percent=text.match(/(\d{2,3})\s?%\s+(?:[a-z]+\s+)?(egyptian cotton|organic cotton|turkish cotton|cotton|polyester|microfib(?:re|er)|bamboo|linen|wool|viscose|nylon|acrylic)(?:[^.]{0,30}?(\d{1,2})\s?%\s+([a-z]+))?/i);
+ if(percent){const blend=Number(percent[1])<100;return {name:lower(blend?`${percent[1]}% ${percent[2]}${percent[4]?`, ${percent[3]}% ${percent[4]}`:' blend'}`:`100% ${percent[2]}`),evidence:clean(percent[0])};}
+ const labelled=text.match(/\b(?:material|fabric(?: type)?|composition|made (?:of|from))\s?:?\s+([A-Za-z% ,-]{3,40}?)(?=\s{2,}|[.;|]|\s[A-Z][a-z]+\s?:|$)/);
+ if(labelled&&MATERIALS.some(([,pattern])=>pattern.test(labelled[1])))return {name:lower(clean(labelled[1])),evidence:clean(labelled[0])};
+ for(const [name,pattern] of MATERIALS){const match=text.match(pattern);if(match)return {name,evidence:clean(text.slice(Math.max(0,(match.index??0)-30),(match.index??0)+match[0].length+30))};}
+ return {name:'',evidence:''};
+}
+export const isProductUrl=(merchant:ShopMerchant,url:string)=>{try{const parsed=new URL(url);if(parsed.host!==merchant.host)return false;return merchant.profile?.product?new RegExp(merchant.profile.product).test(parsed.pathname):/\/(?:product|products|p|dp|item|itm|shop\/p)\/[^/]+|[-/]p[-/]?\d{4,}|-g-\d{6,}\.html$/i.test(parsed.pathname);}catch{return false;}};
+/** One stable address per product so the same item is never inspected or ranked twice. */
+export function canonicalProductUrl(merchant:ShopMerchant,url:string):string{
+ try{
+  const parsed=new URL(url);parsed.hash='';
+  const profile=merchant.profile;
+  if(profile?.product&&profile.canonical){const match=parsed.pathname.match(new RegExp(profile.product));if(match)return profile.canonical.replace('{1}',match[1]);}
+  for(const name of [...parsed.searchParams.keys()])if(/^(?:utm_|ref|refer|_x_|_oak_|spm|gclid|fbclid|tag$|qid$|sr$|sprefix$|crid$|keywords$|dib|pd_rd|pf_rd|content-id$|psc$|th$)/i.test(name))parsed.searchParams.delete(name);
+  return parsed.href;
+ }catch{return '';}
+}
+export function interpretCapture(capture:ShopCapture,merchant:ShopMerchant,via:Offer['via']='direct',now=Date.now()):PageReading{
+ const empty={offer:null,results:[],cart:[],cartTotal:null,order:null,variantUrls:[] as string[]};
+ let host='';try{host=new URL(capture.url).host;}catch{/* handled below */}
+ const blocker=capture.blockers?.find(item=>item==='challenge'||item==='login'||item==='refused')||(capture.blockers?.includes('payment')?'payment':'');
+ if(blocker)return {...empty,kind:'blocked',blocker,note:blocker==='refused'?`${merchant.name} refused a plain server read, so it needs your paired browser.`:blocker==='challenge'?`${merchant.name} showed a verification challenge. Oron does not work around those.`:blocker==='login'?`${merchant.name} asked for a sign-in. Oron never signs in for you.`:`${merchant.name} is on a payment step. That part is yours.`};
+ if(host!==merchant.host)return {...empty,kind:'blocked',blocker:'redirect',note:`${merchant.name} sent the reader to ${host||'another site'}.`};
+ if(capture.order?.id)return {...empty,kind:'order',blocker:'',order:capture.order,note:''};
+ const currency=merchant.profile?.currency||'';
+ const cart=(capture.cart||[]).map(line=>({title:clean(line.title),price:parseMoney(line.priceText,currency),quantity:/^\d+$/.test(line.quantity)?Number(line.quantity):null,variant:clean(line.variant),ref:line.ref}));
+ const nodes=jsonLdNodes(capture);
+ const group=nodes.find(node=>typeIs(node,'ProductGroup')),product=nodes.find(node=>typeIs(node,'Product'))??group;
+ const slots=capture.slots||{};
+ const isProduct=!!product||isProductUrl(merchant,capture.url)&&!!(slots.title||capture.h1)||capture.meta?.['og:type']==='product'&&!capture.results?.length||capture.microdata?.some(item=>item.prop==='price');
+ if(!isProduct){
+  if(cart.length||/\/(?:cart|basket|bag)\b/i.test(new URL(capture.url).pathname))return {...empty,kind:'cart',blocker:'',cart,cartTotal:parseMoney(capture.cartTotal,currency),note:''};
+  const seen=new Set<string>(),results:PageReading['results']=[];
+  const push=(url:string,title:string,priceText:string)=>{const canonical=canonicalProductUrl(merchant,url);if(!canonical||seen.has(canonical)||!isProductUrl(merchant,url)||results.length>=40)return;seen.add(canonical);results.push({url:canonical,title:clean(title).slice(0,240),priceText:clean(priceText)});};
+  for(const item of capture.results||[])if(!item.sponsored)push(item.url,item.title,item.priceText);
+  for(const node of nodes.filter(node=>typeIs(node,'ItemList')))for(const entry of asArray(node.itemListElement)){const item=entry as Json,inner=(item.item&&typeof item.item==='object'?item.item:item) as Json;const url=String(inner.url||item.url||(typeof item.item==='string'?item.item:''));if(url)push(new URL(url,capture.url).href,String(inner.name||item.name||''),'');}
+  for(const link of capture.links||[])push(link.url,link.text,link.priceText);
+  return {...empty,kind:results.length?'search':'other',blocker:'',results,note:results.length?'':'No product links were readable on this page.'};
+ }
+ // ----- product page -----
+ const title=clean(slots.title||(product?.name as string)||capture.h1||capture.meta?.['og:title']||capture.title).slice(0,300);
+ const offersRaw=[...asArray(product?.offers),...asArray(group?.hasVariant).flatMap(variant=>asArray((variant as Json).offers))].filter(item=>item&&typeof item==='object') as Json[];
+ const flat=offersRaw.flatMap(offer=>typeIs(offer,'AggregateOffer')&&asArray(offer.offers).length?asArray(offer.offers) as Json[]:[offer]);
+ const options=(capture.options||[]).filter(option=>option.values.length>0);
+ const selected=options.map(option=>({name:option.name,value:option.values.find(value=>value.selected)?.label||''})).filter(item=>item.value);
+ const unknowns:string[]=[];
+ let price:Money|null=null,priceEvidence='',priceSource:Offer['priceSource']='none',priceNote='';let chosenOffer:Json|null=null;
+ const slotPrice=clean(slots.price);
+ if(slotPrice&&!INSTALMENT.test(slotPrice.slice(0,40))){price=parseMoney(slotPrice,currency);if(price){priceEvidence=slotPrice.slice(0,80);priceSource='page_slot';}}
+ if(!price&&flat.length){
+  const priced=flat.map(offer=>({offer,money:parseMoney(String(offer.price??(offer.priceSpecification as Json|undefined)?.price??offer.lowPrice??''),String(offer.priceCurrency??(offer.priceSpecification as Json|undefined)?.priceCurrency??'')),range:offer.lowPrice!==undefined&&offer.highPrice!==undefined&&Number(offer.lowPrice)!==Number(offer.highPrice)})).filter(item=>item.money);
+  const amounts=new Set(priced.map(item=>item.money!.amount));
+  const chosen=priced.find(item=>{const sku=String(item.offer.sku??'');try{return (sku&&new URL(capture.url).search.includes(sku))||item.offer.url&&canonicalProductUrl(merchant,new URL(String(item.offer.url),capture.url).href)===canonicalProductUrl(merchant,capture.url)&&priced.length>1;}catch{return false;}});
+  if(chosen&&!chosen.range){chosenOffer=chosen.offer;if(!selected.length&&chosen.offer.name)selected.push({name:'Option',value:clean(chosen.offer.name).slice(0,120)});price=chosen.money;priceEvidence=`structured offer ${String(chosen.offer.sku??'')} ${chosen.money!.amount}`.trim();priceSource='structured_data';}
+  else if(amounts.size===1&&!priced[0].range){price=priced[0].money;priceEvidence=`structured offer price ${priced[0].money!.amount} ${priced[0].money!.currency}`;priceSource='structured_data';}
+  else if(priced.length){const low=Math.min(...priced.map(item=>item.money!.amount));priceNote=`Listed from ${formatMoney({amount:low,currency:priced[0].money!.currency})}: the price depends on the option chosen.`;unknowns.push('price for a chosen option');}
+ }
+ if(!price&&!priceNote){const metaPrice=parseMoney(capture.meta?.['product:price:amount']||capture.meta?.['og:price:amount']||'',capture.meta?.['product:price:currency']||capture.meta?.['og:price:currency']||'');if(metaPrice){price=metaPrice;priceEvidence=`page metadata price ${metaPrice.amount} ${metaPrice.currency}`;priceSource='structured_data';}}
+ if(!price&&!priceNote){const micro=capture.microdata?.find(item=>item.prop==='price'&&!item.struck);const money=micro?parseMoney(micro.value,capture.microdata?.find(item=>item.prop==='priceCurrency')?.value||''):null;if(money){price=money;priceEvidence=`marked-up price ${micro!.value}`;priceSource='structured_data';}}
+ const body=clean(capture.text);
+ const struck=new Set((capture.struckPrices||[]).map(text=>parseMoney(text)?.amount).filter((amount):amount is number=>amount!==undefined));
+ if(!price&&!priceNote&&via!=='direct'&&title){
+  // Last resort for a page a real browser rendered: the first amount after the title that is not struck through
+  // and is not worded as a reference price, an instalment, a threshold or a delivery fee.
+  const start=Math.max(0,body.indexOf(title.slice(0,40))),scope=body.slice(start,start+2500);
+  for(const match of scope.matchAll(/(?:[£$€]|GBP|USD|EUR)\s?\d[\d,]*(?:\.\d{2})?/g)){
+   const money=parseMoney(match[0]),index=match.index??0,before=scope.slice(Math.max(0,index-28),index),after=scope.slice(index+match[0].length,index+match[0].length+28);
+   if(!money||struck.has(money.amount)||NOT_PAYABLE.test(before)||/^\s?(?:x\s?\d|\/|per |a month|delivery|shipping|off\b|min)/i.test(after)||INSTALMENT.test(before+match[0]+after))continue;
+   price=money;priceEvidence=clean(scope.slice(Math.max(0,index-20),index+match[0].length+20));priceSource='page_text';priceNote='Read from the page text, not from structured price data.';break;
+  }
+ }
+ if(price&&price.currency==='unknown')unknowns.push('currency');
+ if(!price&&!unknowns.includes('price for a chosen option'))unknowns.push('price');
+ const listText=clean(slots.listPrice)||(capture.struckPrices||[])[0]||(body.match(/\b(?:rrp|was|list price|typical price)\s?:?\s?[£$€]\s?\d+(?:\.\d{2})?/i)?.[0]??'');
+ let listPrice=parseMoney(listText,currency);if(listPrice&&price&&listPrice.amount<=price.amount)listPrice=null;
+ const instalment=clean(slots.instalment).slice(0,160)||(body.match(INSTALMENT)?.[0]??'').slice(0,160);
+ const availabilityText=clean(slots.availability),ldAvailability=String(chosenOffer?.availability??flat.find(offer=>offer.availability)?.availability??capture.meta?.['product:availability']??capture.microdata?.find(item=>item.prop==='availability')?.value??'');
+ const selectedUnavailable=options.some(option=>option.values.some(value=>value.selected&&!value.available));
+ let availability:Offer['availability']=selectedUnavailable?'out_of_stock':availabilityText?availabilityOf(availabilityText):'unknown',availabilityEvidence=selectedUnavailable?'the selected option is marked unavailable':availabilityText.slice(0,120);
+ if(availability==='unknown'&&ldAvailability){
+  const states=new Set((chosenOffer?[chosenOffer]:flat).map(offer=>availabilityOf(String(offer.availability??''))));
+  availability=states.size>1&&flat.length>1&&priceSource!=='page_slot'&&!flat.some(offer=>offer===undefined)?(states.has('in_stock')?'in_stock':'out_of_stock'):availabilityOf(ldAvailability);availabilityEvidence=`structured data: ${ldAvailability.replace(/^https?:\/\/schema\.org\//,'')}`;
+ }
+ if(availability==='unknown'){const text=body.match(/\b(?:out of stock|sold out|currently unavailable|temporarily out of stock|in stock|only \d+ left)\b/i);if(text){availability=availabilityOf(text[0]);availabilityEvidence=`page text: ${text[0]}`;}}
+ if(availability==='unknown')unknowns.push('availability');
+ const ldShipping=flat.map(offer=>(offer.shippingDetails as Json|undefined)?.shippingRate as Json|undefined).find(Boolean);
+ let delivery=readDelivery(clean(slots.delivery),price);
+ if(delivery.state==='unknown'&&ldShipping&&ldShipping.value!==undefined){const amount=Number(ldShipping.value);if(Number.isFinite(amount))delivery={state:amount===0?'free':'known',amount,minOrder:null,evidence:`structured shipping rate ${amount} ${String(ldShipping.currency??'')}`.trim()};}
+ if(delivery.state==='unknown')delivery=readDelivery(body,price);
+ if(delivery.state==='unknown')unknowns.push('delivery cost');else if(delivery.state==='conditional')unknowns.push('delivery cost (conditional)');
+ const describe=clean([title,selected.map(item=>item.value).join(' '),slots.details,String(product?.material??''),String(product?.description??''),capture.meta?.description].join(' . '));
+ const material=product?.material&&typeof product.material==='string'&&MATERIALS.some(([,pattern])=>pattern.test(String(product.material)))?{name:lower(String(product.material)),evidence:`structured data material: ${product.material}`}:findMaterial(describe);
+ const variantText=selected.map(item=>item.value).join(' ');
+ const size=parseSize(variantText)??parseSize(title)??(options.some(option=>/size|dimension/i.test(option.name))?null:parseSize(clean(slots.details)+' '+String(product?.description??'')));
+ const pack=parsePack(variantText)??parsePack(title)??parsePack(clean(slots.details).slice(0,600));
+ const gsm=Number(describe.match(/\b(\d{3,4})\s?gsm\b/i)?.[1])||null;
+ const colour=lower(selected.find(item=>/colou?r/i.test(item.name))?.value||String(product?.color??'')||COLOURS.find(name=>new RegExp(`\\b${name}\\b`,'i').test(title))||'');
+ if(options.some(option=>!option.values.some(value=>value.selected))&&priceSource!=='page_slot'&&!price)unknowns.push('option not chosen');
+ const offer:Offer={merchantId:merchant.id,merchantName:merchant.name,url:canonicalProductUrl(merchant,capture.url)||capture.url,title,price,priceEvidence,priceSource,priceNote,listPrice,instalment,delivery,availability,availabilityEvidence,material:material.name,materialEvidence:material.evidence.slice(0,160),pack,size,gsm,colour,options,selected,hasAddToCart:!!capture.hasAddToCart,unknowns:[...new Set(unknowns)],checkedAt:now,via};
+ if(!title)return {...empty,kind:'other',blocker:'',note:'The page did not show a product title.'};
+const variantUrls=priceNote?[...new Set(flat.map(item=>{try{return item.url?new URL(String(item.url),capture.url).href:'';}catch{return '';}}).filter(url=>url&&url!==capture.url))].slice(0,6):[];
+ return {...empty,kind:'product',blocker:'',offer,variantUrls,cart,cartTotal:parseMoney(capture.cartTotal,currency),note:''};
+}
+
+// ---------- suitability and ranking ----------
+const ACCESSORY=/\b(?:rail|holder|rack|hook|ring|stand|bar|warmer|radiator|ladder|cover|case|bag|hanger|clip|shelf|storage|organi[sz]er|dispenser|mat|wrap|robe|poncho|turban)s?\b/i;
+export function assessOffer(offer:Offer,request:ShopRequest):Verdict{
+ const reasons:string[]=[],matched:string[]=[],unverified:string[]=[];
+ const want=request.want,titleTokens=new Set(tokens(offer.title)),title=lower(offer.title);
+ const missing=want.product.filter(word=>!titleTokens.has(word));
+ if(missing.length)reasons.push(`title does not say ${missing.join(', ')}`);else matched.push(want.product.join(' '));
+ const last=want.product[want.product.length-1];
+ if(!missing.length&&last&&!ACCESSORY.test(want.product.join(' '))){
+  const after=title.match(new RegExp(`\\b${last}(?:s|es)?\\s+(\\w+)`));
+  if(after&&ACCESSORY.test(after[1])&&!new RegExp(`\\b${last}(?:s|es)?\\b(?!\\s+${after[1]})`).test(title.replace(after[0],'')))reasons.push(`looks like a ${last} ${after[1]}, not a ${last}`);
+ }
+ if(want.materials.length){
+  const material=lower(offer.material);
+  if(!material)unverified.push('material is not stated on the page');
+  else{
+   const has=want.materials.every(name=>material.includes(name)||name==='cotton'&&/cotton/.test(material)||/cotton/.test(name)&&material==='cotton'&&false);
+   if(!has)reasons.push(`material is ${offer.material}, not ${want.materials.join(' and ')}`);
+   else if(want.pure&&/\b(?!100)\d{1,2}%|blend|mix/.test(material))reasons.push(`material is ${offer.material}, not 100% ${want.materials[0]}`);
+   else if(want.pure&&!/100%/.test(material)&&!/100\s?%/.test(offer.materialEvidence+offer.title))unverified.push(`page says ${offer.material} but not that it is 100%`);
+   else matched.push(offer.material);
+  }
+ }
+ if(want.size){
+  if(!offer.size)unverified.push('size is not stated for the chosen option');
+  else if(Math.abs(offer.size.a-want.size.a)/want.size.a>0.06||Math.abs(offer.size.b-want.size.b)/want.size.b>0.06)reasons.push(`size is ${offer.size.a}x${offer.size.b}cm, not ${want.size.a}x${want.size.b}cm`);
+  else matched.push(`${offer.size.a}x${offer.size.b}cm`);
+ }
+ if(want.pack){const pack=offer.pack??1;if(pack<want.pack)reasons.push(offer.pack?`pack of ${offer.pack}, fewer than ${want.pack}`:`sold singly, not as a pack of ${want.pack}`);else matched.push(`pack of ${pack}`);}
+ if(want.colour){if(!offer.colour)unverified.push('colour is not stated');else if(!offer.colour.includes(want.colour))reasons.push(`colour is ${offer.colour}, not ${want.colour}`);else matched.push(offer.colour);}
+ if(offer.availability==='out_of_stock')reasons.push('out of stock');
+ if(!offer.price)unverified.push(offer.priceNote||'no payable price was readable');
+ else if(offer.price.currency!==request.currency)unverified.push(offer.price.currency==='unknown'?'the page does not say which currency the price is in':`priced in ${offer.price.currency}, which is not compared with ${request.currency}`);
+ else if(want.maxPrice&&offer.price.currency===want.maxPrice.currency&&offer.price.amount>want.maxPrice.amount)reasons.push(`${formatMoney(offer.price)} is over your ${formatMoney(want.maxPrice)} limit`);
+ if(reasons.length)return {status:'unsuitable',reasons,matched};
+ if(unverified.length)return {status:'unverified',reasons:unverified,matched};
+ return {status:'suitable',reasons:[],matched};
+}
+export function rankOffers(offers:{id:string;offer:Offer;verdict:Verdict}[],request:ShopRequest):Ranking{
+ const suitable=offers.filter(item=>item.verdict.status==='suitable'&&item.offer.price);
+ const rows=suitable.map(item=>{
+  const offer=item.offer,delivery=offer.delivery,known=delivery.state==='free'||delivery.state==='known';
+  const total=offer.price!.amount+(known?delivery.amount??0:0),pack=offer.pack??1;
+  const note=known?(delivery.amount?`${formatMoney(offer.price)} + ${formatMoney({amount:delivery.amount,currency:offer.price!.currency})} delivery`:`${formatMoney(offer.price)} with free delivery`):delivery.state==='conditional'?`${formatMoney(offer.price)} plus delivery that depends on your basket${delivery.minOrder?` (threshold ${formatMoney({amount:delivery.minOrder,currency:offer.price!.currency})})`:''}`:`${formatMoney(offer.price)} plus an unknown delivery cost`;
+  return {offerId:item.id,rank:0,total,totalKnown:known,unitPrice:pack>0?offer.price!.amount/pack:null,note,stock:offer.availability==='in_stock'?0:1};
+ });
+ const value=(row:typeof rows[number])=>request.want.perUnit?row.unitPrice??row.total:row.total;
+ rows.sort((a,b)=>value(a)-value(b)||Number(b.totalKnown)-Number(a.totalKnown)||a.stock-b.stock||a.offerId.localeCompare(b.offerId));
+ const ranked=rows.map(({stock:_stock,...row},index)=>({...row,rank:index+1}));
+ const cheapest=ranked[0]??null,cheapestKnown=ranked.find(row=>row.totalKnown)??null;
+ const summary=!offers.length?'No product page could be read.':!cheapest?`None of the ${offers.length} listing(s) read could be confirmed as a match.`:cheapest.totalKnown?`Cheapest verified match of ${offers.length} read: ${cheapest.note}.`:`Lowest item price of ${offers.length} read: ${cheapest.note}${cheapestKnown?`. Cheapest with a known total: ${cheapestKnown.note}`:''}.`;
+ return {ranked,cheapestId:cheapest?.offerId??null,cheapestKnownTotalId:cheapestKnown?.offerId??null,summary,inspected:offers.length,suitable:ranked.length};
+}
+
+// ---------- server-side page read (no DOM) ----------
+const decode=(value:string)=>value.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos|nbsp|pound|euro));/gi,(_,dec,hex,name)=>dec?String.fromCodePoint(Number(dec)):hex?String.fromCodePoint(parseInt(hex,16)):({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' ',pound:'£',euro:'€'} as Record<string,string>)[lower(name)]);
+const strip=(html:string)=>clean(decode(html.replace(/<(script|style|noscript|template|svg)\b[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' ')));
+const attribute=(tag:string,name:string)=>decode(tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,'i'))?.slice(1).find(value=>value!==undefined)??'');
+/** Builds the same observation the companion returns, from fetched HTML. It has no rendered slots, variants or cart. */
+export function captureFromHtml(url:string,html:string,status=200,now=Date.now()):ShopCapture{
+ const source=html.slice(0,2_500_000),title=clean(decode(source.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]??''));
+ const meta:Record<string,string>={};
+ for(const tag of source.match(/<meta\b[^>]*>/gi)??[]){const key=lower(attribute(tag,'property')||attribute(tag,'name')||attribute(tag,'itemprop'));if(/^(og:|product:|twitter:title|description$|price|pricecurrency|availability)/.test(key)&&!(key in meta))meta[key]=clean(attribute(tag,'content')).slice(0,600);}
+ const jsonLd:string[]=[];let chars=0;
+ for(const match of source.matchAll(/<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi)){const text=match[1].trim();if(jsonLd.length<8&&chars+text.length<400_000&&/"@type"\s*:\s*\[?\s*"(?:Product|ProductGroup|ItemList|Offer|Order)"/.test(text)){jsonLd.push(text);chars+=text.length;}}
+ const body=source.replace(/^[\s\S]*?<body\b[^>]*>/i,'');
+ const links:ShopCapture['links']=[],seen=new Set<string>();
+ for(const match of body.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)){
+  if(links.length>=400)break;
+  const href=attribute(`<a ${match[1]}>`,'href');let absolute='';try{const parsed=new URL(href,url);parsed.hash='';if(!/^https?:$/.test(parsed.protocol)||parsed.host!==new URL(url).host)continue;absolute=parsed.href;}catch{continue;}
+  const text=(strip(match[2])||clean(attribute(`<a ${match[1]}>`,'aria-label')||attribute(`<a ${match[1]}>`,'title'))).slice(0,220);
+  if(!text||text.length<8||seen.has(absolute))continue;seen.add(absolute);
+  const near=strip(body.slice((match.index??0)+match[0].length,(match.index??0)+match[0].length+900)).slice(0,160);
+  links.push({url:absolute,text,priceText:near.match(/(?:[£$€]|GBP|USD|EUR)\s?\d[\d,]*(?:\.\d{1,2})?/)?.[0]??''});
+ }
+ const text=strip(body),blockers:string[]=[];
+ let path='';try{path=new URL(url).pathname;}catch{/* invalid addresses never reach here */}
+ if(status===403||status===429||status===503||status===202&&text.length<400)blockers.push('refused');
+ else if(/^(?:robot check|just a moment|attention required|access denied|are you a robot|security verification|pardon our interruption)/i.test(title)||/enter the characters you see below|verify (?:that )?you are (?:a )?human|unusual traffic|press (?:and|&) hold|captcha-delivery|px-captcha|cf-challenge|click the button below to continue shopping/i.test(source.slice(0,60_000))&&text.length<4000)blockers.push('challenge');
+ if(/^\/(?:login|signin|sign-in|ap\/signin|account\/login)\b|^\/login\.html$/i.test(path)||/<input\b[^>]*type\s*=\s*["']?password/i.test(body))blockers.push('login');
+ const microdata=[...body.matchAll(/<[a-z0-9]+\b[^>]*\bitemprop\s*=\s*["'](price|priceCurrency|availability)["'][^>]*>/gi)].slice(0,20).map(match=>({prop:match[1],value:clean(attribute(match[0],'content')||attribute(match[0],'href')),struck:false})).filter(item=>item.value);
+ const struckPrices=[...body.matchAll(/<(del|s|strike)\b[^>]*>([\s\S]{0,200}?)<\/\1>/gi)].map(match=>strip(match[2])).filter(value=>value&&value.length<60).slice(0,8);
+ return {url,title,h1:strip(body.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1]??'').slice(0,300),canonical:attribute(source.match(/<link\b[^>]*rel\s*=\s*["']?canonical[^>]*>/i)?.[0]??'','href'),slots:{},hasAddToCart:false,meta,microdata,struckPrices,jsonLd,text:text.slice(0,9000),results:[],links,options:[],cart:[],cartTotal:'',order:null,blockers,capturedAt:now,status};
+}
