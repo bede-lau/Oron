@@ -36,5 +36,31 @@ export function shoppingWorld(options={}){
  const publicSearch=options.publicSearch===null?null:options.publicSearch??(async(query,merchant)=>{stats.searches.push({query,host:merchant.host,id:merchant.id});const skin=merchant.id.split(':')[1];const page=await fetchPage('index',`${origin}${shops.standard.base}/?q=${encodeURIComponent(query)}`);const skus=[...page.html.matchAll(/\/p\/([A-Z0-9]{10})/g)].map(match=>match[1]);const {FIXTURE_CATALOG}=await import('../lib/oron/shop-fixture.ts');const slug=title=>title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');return {urls:[...new Set(skus)].map(sku=>{const product=FIXTURE_CATALOG.find(item=>item.sku===sku);return skin==='temu'?`${origin}/uk/${slug(product.title)}-g-${product.goods}.html`:skin==='amazon'?`${origin}/amz/${slug(product.title)}/dp/${sku}`:`${origin}/shop/p/${sku}`;}).concat([`${origin}/uk/login.html`,'https://elsewhere.test/p/1'])};});
  const store=shoppingStore(database,{read,publicSearch,merchants,fixtureOrders:async(owner,merchant)=>fixtures[merchant.id.split(':')[1]].orders(shopper(owner)),...(options.now?{now:options.now}:{})});
  const scenario=(owner,skin,value)=>fixtures[skin].handle(shopper(owner),new Request(`${origin}${shops[skin].base}/scenario`,{method:'POST',body:JSON.stringify(value)}));
- return {sqlite,database,origin,store,merchants,fixtures,stats,fetchPage,scenario,shopper,shops};
+ const stateOf=async(owner,skin)=>(await fixtures[skin].handle(shopper(owner),new Request(`${origin}${shops[skin].base}/state`))).json();
+ /** What the companion would send for the basket page: lines and total only. */
+ const cartCapture=async(owner,skin)=>{const state=await stateOf(owner,skin),hide=state.scenario.cartHide??[];return {...captureFromHtml(`${origin}${shops[skin].base}/cart`,''),cart:state.cart.map(line=>({title:line.title,priceText:`£${line.price.toFixed(2)}`,quantity:hide.includes('quantity')?'':String(line.quantity),variant:hide.includes('variant')?'':line.label,ref:line.sku}))};};
+ const pageCapture=async(owner,url,cookie='')=>{const page=await fetchPage(owner,url,{browser:true,cookie});return {page,capture:{...captureFromHtml(page.url,page.html,page.status),hasAddToCart:/data-oron-add-to-cart(?![^>]*disabled)/.test(page.html)}};};
+ /**
+  * Stands in for the paired browser in backend tests: same protocol as background.js (next -> read -> report ->
+  * at most one click -> basket read). The real extension is exercised in the Chromium test.
+  */
+ const companion=(owner,deviceId='device-1',behaviour={})=>({async run(max=30){
+  const log=[];
+  for(let index=0;index<max;index++){
+   const {task}=await store.deviceNext(owner,deviceId,{});if(!task)break;
+   const skin=fixtureFor(task.url),base={sessionId:task.sessionId,taskId:task.id};
+   if(behaviour.failRead?.(task)){log.push({kind:task.kind,...await store.deviceReport(owner,deviceId,{...base,error:'The page did not load.'})});continue;}
+   const {page,capture}=await pageCapture(owner,task.url,behaviour.cookie);
+   let report=await store.deviceReport(owner,deviceId,{...base,capture});
+   if(report.act?.type==='add_to_cart'){
+    const url=new URL(page.url),sku=url.pathname.match(/([A-Z0-9]{10})(?:$|\/)/)?.[1]??'';
+    await fetchPage(owner,`${origin}${shops[skin].base}/cart`,{method:'POST',browser:true,body:`sku=${sku}&v=${url.searchParams.get('v')??''}`});
+    if(behaviour.vanishAfterClick){log.push({kind:'add_to_cart',summary:'clicked, then the browser went away'});continue;}
+    report=await store.deviceReport(owner,deviceId,{...base,phase:'post',capture:await cartCapture(owner,skin)});
+   }
+   log.push({kind:task.kind,...report});
+  }
+  return log;
+ }});
+ return {sqlite,database,origin,store,merchants,fixtures,stats,fetchPage,scenario,shopper,shops,stateOf,cartCapture,pageCapture,companion};
 }

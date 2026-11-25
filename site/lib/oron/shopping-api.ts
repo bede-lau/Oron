@@ -1,7 +1,7 @@
 // HTTP surface for shopping: owner routes (/api/shopping/*), paired-browser actions, and Oron's own test shop.
 import {fixtureMerchant,shopFixture} from './shop-fixture';
 import {normalizeAssistantReply,type AssistantReply} from './format';
-import {captureFromHtml,formatMoney,type ShopMerchant} from './shopping';
+import {INTENT_INSTRUCTIONS,INTENT_SCHEMA,captureFromHtml,formatMoney,type ShopMerchant} from './shopping';
 import {shoppingStore,ShoppingError,type ShoppingDeps,type ShopSessionView} from './shopping-store';
 
 export const SHOP_FIXTURE_BASE='/shop-fixture';
@@ -16,6 +16,16 @@ async function domainScopedSearch(query:string,merchant:ShopMerchant){
  const urls=[...(found.searchSourceUrls??[]),...found.urls,...(found.content.match(/https?:\/\/[^\s)\]>"']+/g)??[])].map(url=>url.replace(/[.,;]+$/,'').replace(/[?&]utm_source=[^&]+/,''));
  return {urls:[...new Set(urls)].filter(url=>{try{return new URL(url).host.replace(/^www\./,'')===host;}catch{return false;}}).slice(0,20)};
 }
+/** One short call to the interpretation model (role `shopping_intent`). Skipped without a key; errors fall back offline. */
+async function describedIntent(description:string):Promise<unknown>{
+ const {runtime}=await import('./store');
+ if(!runtime().OPENAI_API_KEY)return null;
+ const {callInterpretation}=await import('./interpretation-model');
+ const {data}=await callInterpretation({role:'shopping_intent',timeoutMs:12_000,body:{max_output_tokens:500,reasoning:{effort:'low'},instructions:INTENT_INSTRUCTIONS,input:JSON.stringify({description}),text:{format:{type:'json_schema',name:'shopping_intent',strict:true,schema:INTENT_SCHEMA}}}});
+ const output=Array.isArray((data as {output?:unknown}).output)?(data as {output:{content?:{text?:string}[]}[]}).output:[];
+ const text=typeof (data as {output_text?:unknown}).output_text==='string'?(data as {output_text:string}).output_text:output.flatMap(item=>item.content??[]).map(part=>part.text??'').join('');
+ return JSON.parse(text);
+}
 export function shoppingApi(database:D1Database,siteOrigin:string,overrides:ShoppingDeps={}){
  const fixture=shopFixture(database,{origin:siteOrigin,base:SHOP_FIXTURE_BASE,skin:'standard',name:SHOP_FIXTURE_NAME});
  const testShop=fixtureMerchant(siteOrigin,SHOP_FIXTURE_BASE,'standard',SHOP_FIXTURE_NAME,'oron-test-shop');
@@ -25,7 +35,7 @@ export function shoppingApi(database:D1Database,siteOrigin:string,overrides:Shop
   return captureFromHtml(current,await response.text(),response.status);
  };
  const storeWithFixture=shoppingStore(database,{
-  publicSearch:domainScopedSearch,...overrides,merchants:[testShop,...(overrides.merchants??[])],
+  publicSearch:domainScopedSearch,intent:describedIntent,...overrides,merchants:[testShop,...(overrides.merchants??[])],
   read:async(url,merchant,owner)=>{if(merchant.id===testShop.id)return inProcess(url,owner);if(overrides.read)return overrides.read(url,merchant,owner);return defaultRead(url,merchant,owner);},
   fixtureOrders:async(owner,merchant)=>merchant.id===testShop.id?fixture.orders(owner):overrides.fixtureOrders?overrides.fixtureOrders(owner,merchant):[],
  });
@@ -67,6 +77,7 @@ export function shoppingReply(view:ShopSessionView):AssistantReply{
   if(others.length){sections.push({title:'Also suitable',items:others.map(label)});for(const item of others)sources.push({title:item.title,url:item.url});}
  }else summary=offers.length?`I read ${offers.length} listing(s) but could not confirm any as a match`:'I could not read any product page for that';
  const notes:string[]=[];
+ if(view.want.ignored)notes.push(`I did not use this part of your description: ${view.want.ignored}`);
  if(view.storesDefaulted)notes.push('You named no store, so I checked Amazon UK and Temu');
  if(view.currencySource!=='store_default')notes.push(`Compared in ${view.currency} only; other currencies are listed but not converted`);
  const rejected=offers.filter(item=>item.verdict.status!=='suitable').length;

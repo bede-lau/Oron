@@ -2,7 +2,7 @@
 // One record per session, changed only by compare-and-swap. Oron reads; the owner approves the one cart change;
 // payment, sign-in and merchant challenges are always the owner's.
 import {SHOP_LIMITS,type ShopCapture,type ShopOption} from '../../browser-companion/shopping.mjs';
-import {assessOffer,canonicalProductUrl,isProductUrl,captureFromHtml,formatMoney,interpretCapture,parseShoppingRequest,rankOffers,tokens,type Money,type Offer,type OfferVariant,type Ranking,type ShopMerchant,type ShopRequest,type Verdict} from './shopping';
+import {assessOffer,canonicalProductUrl,isProductUrl,captureFromHtml,formatMoney,interpretCapture,applyIntent,parseShoppingRequest,rankOffers,tokens,type Money,type Offer,type OfferVariant,type Ranking,type ShopMerchant,type ShopRequest,type Verdict} from './shopping';
 
 export class ShoppingError extends Error{readonly status:number;readonly code:string;constructor(status:number,message:string,code='shopping_error'){super(message);this.status=status;this.code=code;}}
 export type ShopCandidate={id:string;merchantId:string;url:string;title:string;source:'merchant_search'|'public_search'|'owner_link'|'owner_opened';state:'pending'|'read'|'failed'|'blocked'|'needs_browser';note:string;attempts:number};
@@ -22,6 +22,11 @@ export type ShoppingDeps={
  merchants?:ShopMerchant[];
  /** Confirms a receipt against the simulated shop's own records. */
  fixtureOrders?:(owner:string,merchant:ShopMerchant)=>Promise<{id:string;total:number;status:string}[]>;
+ /**
+  * Reads a descriptive request ("a towel for the gym that dries quickly, no cotton") into structured intent with
+  * Oron's interpretation model. One bounded call per search; any failure leaves the offline reading in place.
+  */
+ intent?:((description:string)=>Promise<unknown>)|null;
  now?:()=>number;
 };
 const KIND='shopping-session',READS_PER_MERCHANT=4,LEASE_MS=90_000,MAX_ATTEMPTS=3,APPROVAL_MS=10*60_000,STALE_MS=30*60_000;
@@ -169,11 +174,15 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   await Promise.all(found.slice(0,READS_PER_MERCHANT).map(candidate=>readCandidate(owner,session,merchant,candidate)));
  }
  const blank=():Ranking=>({ranked:[],cheapestId:null,cheapestKnownTotalId:null,lowestItemPriceId:null,winner:'none',caveats:[],summary:'',inspected:0,suitable:0});
- async function start(owner:string,input:{message?:unknown;conversationId?:unknown}){
-  const request=typeof input.message==='string'?parseShoppingRequest(input.message,extra):null;
+ async function start(owner:string,input:{message?:unknown;conversationId?:unknown;assume?:unknown}){
+  let request=typeof input.message==='string'?parseShoppingRequest(input.message,extra,{assume:input.assume===true}):null,intentNote='';
+  if(request?.descriptive&&deps.intent){
+   try{const refined=applyIntent(request,await deps.intent(request.raw.slice(0,600)));intentNote=refined.want.intent==='model'?'':'The description could not be read in more detail, so I used its plain words.';request=refined;}
+   catch{intentNote='The description could not be read in more detail, so I used its plain words.';}
+  }
   if(!request)fail(400,'Say what to buy and which stores to check, for example: find cheap cotton bath towels on Amazon or Temu','not_a_shopping_request');
   const session:ShopSession={id:crypto.randomUUID(),revision:0,conversationId:typeof input.conversationId==='string'?input.conversationId.slice(0,200):'',request:request!,status:'empty',merchants:request!.merchants.map(merchant=>({id:merchant.id,name:merchant.name,host:merchant.host,limitation:merchant.limitation,discovery:'',state:'empty'})),candidates:[],offers:[],tasks:[],ranking:blank(),checkout:null,steps:[],createdAt:clock(),updatedAt:clock()};
-  step(session,`Looking for ${request!.query} on ${request!.merchants.map(item=>item.name).join(', ')}`);
+  step(session,`Looking for ${request!.query} on ${request!.merchants.map(item=>item.name).join(', ')}`);if(intentNote)step(session,intentNote);
   await Promise.all(request!.merchants.map(merchant=>discover(owner,session,merchant)));
   recompute(session);step(session,session.ranking.summary);
   await save(owner,null,session);return view(session);
