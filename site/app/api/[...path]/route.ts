@@ -1,3 +1,4 @@
+import type {StudentGrant} from '@/lib/oron/student-workspace';
 import {conversationStore,PRIVACY_REVISION_KIND,privacyRevisionId} from '@/lib/oron/conversations';
 import {inspectContinuation} from '@/lib/oron/continuation';
 import {loadWorkspaceState} from '@/lib/oron/workspace';
@@ -67,6 +68,22 @@ async function multipartBody(request:Request){
   cancel(reason){return reader.cancel(reason);},
  });
  try{return await new Request(request.url,{method:'POST',headers:request.headers,body:limited}).formData();}catch(error){if(size>MAX_CHAT_MULTIPART_BYTES)throw new HttpError(413,`Attachments together must be ${maxMegabytes} MB or smaller.`);throw error;}
+}
+async function journalRoute(request:Request,scope:string,tail:string[],grant?:StudentGrant){
+ if(tail.at(-1)==='')tail=tail.slice(0,-1);
+ const journal=await import('@/lib/oron/wellbeing-journal');
+ const method=request.method,id=tail[0];
+ if(!tail.length || (tail.length===1 && !id)){
+  if(method==='GET')return json(await journal.readJournal(scope));
+  if(method==='POST')return json(await journal.writeJournalEntry(scope,await jsonBody(request),null,Date.now(),grant),201);
+ }
+ if(tail.length===1 && id==='preferences' && method==='POST')return json(await journal.saveJournalPreferences(scope,await jsonBody(request),grant));
+ if(tail.length===1 && id && (method==='PATCH'||method==='DELETE')){
+  const body=await jsonBody(request),target={id,revision:body.revision};
+  if(method==='PATCH')return json(await journal.writeJournalEntry(scope,body,target,Date.now(),grant));
+  await journal.removeJournalEntry(scope,target,grant);return json({ok:true});
+ }
+ throw new HttpError(404,'Journal operation not found.');
 }
 async function handle(request:Request){
  try{
@@ -161,6 +178,16 @@ async function handle(request:Request){
    if(path[1]==='tick')return json(await serviceTick(owner,GOAL_RUN_SOURCE_PATHS.automationTick));
    throw new HttpError(404,'Not found.');
   }
+  if(path[0]==='student-workspace'){
+   if(path[1]!=='journal')throw new HttpError(404,'Student workspace operation not found.');
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student')throw new HttpError(404,'Student workspace unavailable.');
+   const result=await journalRoute(request,access.grant.scope,path.slice(2),access.grant);
+   if(!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student workspace unavailable.');
+   return result;
+  }
   if(path[0]==='group-coordination'){
    const groups=await import('@/lib/oron/group-coordination');
    if(!groups.groupPreviewEnabled())throw new HttpError(404,'Not found.');
@@ -173,6 +200,15 @@ async function handle(request:Request){
    throw new HttpError(404,'Group operation not found.');
   }
   const user=await ownerUser(request,path[0]==='chat'&&method==='POST');const owner=user.userId;
+  if(path[0]==='student-workspace-access' && path.length===1){
+   const student=await import('@/lib/oron/student-workspace');
+   if(method==='POST'){
+    const input=await jsonBody(request);
+    if(!input || typeof input.actor!=='string' || typeof input.active!=='boolean' || !(input.generation===null || typeof input.generation==='string'))throw new HttpError(400,'Choose a student access change.');
+    if(!await student.updateStudentAccess(owner,input.actor,input.active,input.generation))throw new HttpError(409,'Student access changed. Refresh the list.');
+   }else if(method!=='GET')throw new HttpError(405,'Use the student access settings.');
+   return json({participants:await student.studentAccessList(owner)});
+  }
   if(path[0]==='bank-sandbox'){
    const bank=await import('@/lib/oron/bank-sandbox');
    if(method==='GET'&&!path[1])return json(await bank.bankSandboxStatus(owner));
@@ -216,19 +252,7 @@ async function handle(request:Request){
    if(method==='POST')return json(await health.updateHealthImport(owner,await jsonBody(request)));
    throw new HttpError(405,'Use the supported Health import operation.');
   }
-  if(path[0]==='journal'){
-   const journal=await import('@/lib/oron/wellbeing-journal');
-   if(method==='GET'&&!path[1])return json(await journal.readJournal(owner));
-   if(method==='POST'&&path[1]==='preferences'&&!path[2])return json(await journal.saveJournalPreferences(owner,await jsonBody(request)));
-   if(method==='POST'&&!path[1])return json(await journal.writeJournalEntry(owner,await jsonBody(request),null),201);
-   if((method==='PATCH'||method==='DELETE')&&path[1]&&!path[2]){
-    const body=await jsonBody(request),target={id:path[1],revision:body.revision};
-    if(method==='PATCH')return json(await journal.writeJournalEntry(owner,body,target));
-    await journal.removeJournalEntry(owner,target);
-    return json({ok:true});
-   }
-   throw new HttpError(404,'Journal operation not found.');
-  }
+  if(path[0]==='journal')return await journalRoute(request,owner,path.slice(1));
   if(path[0]==='browser')return json(await browserApi(db(),runtime().SITE_ORIGIN||new URL(request.url).origin).ownerRequest(owner,request,path[1]||''));
   if(path[0]==='compositions'){
    if(path[1]==='vault'&&path[2]){
