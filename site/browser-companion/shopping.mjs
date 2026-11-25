@@ -23,7 +23,7 @@ export const MERCHANTS = [
     },
     results: { card: 'div[data-component-type="s-search-result"][data-asin]', link: 'a[href*="/dp/"]', title: "h2", price: ".a-price" },
     variants: { group: "#twister .a-row[id^='variation_'], #twister-plus-inline-twister .inline-twister-row", name: "label, .a-form-label, .inline-twister-dim-title", value: "li", selected: ".swatchSelect, .a-button-selected", unavailable: ".swatchUnavailable, .a-button-unavailable", urlAttr: "data-dp-url" },
-    cart: { line: "div.sc-list-item[data-asin]", title: ".sc-product-title", price: ".sc-product-price", quantity: "[data-a-selector='value'], .sc-quantity-textfield, select[name='quantity']", total: "#sc-subtotal-amount-activecart" },
+    cart: { line: "div.sc-list-item[data-asin]", title: ".sc-product-title", price: ".sc-product-price", quantity: "[data-a-selector='value'], .sc-quantity-textfield, select[name='quantity']", variant: ".sc-product-variation", total: "#sc-subtotal-amount-activecart" },
   },
   {
     id: "temu", name: "Temu", hosts: ["www.temu.com"], currency: "GBP",
@@ -61,7 +61,6 @@ export const captureShopPage = (profile, limits) => {
     const jsonLd = []; let ldChars = 0;
     for (const node of document.querySelectorAll('script[type="application/ld+json"]')) { const text = node.textContent || ""; if (jsonLd.length >= limits.jsonLd || ldChars + text.length > limits.jsonLdChars) continue; if (/"@type"\s*:\s*\[?\s*"(?:Product|ProductGroup|ItemList|WebSite|Offer|Order)"/.test(text)) { jsonLd.push(text); ldChars += text.length; } }
     const absolute = href => { try { const url = new URL(href, location.href); url.hash = ""; return /^https?:$/.test(url.protocol) ? url.href : ""; } catch { return ""; } };
-    const priceLike = /(?:[£$€]|GBP|USD|EUR)\s?\d/;
     const results = [];
     if (profile?.results?.card) {
       for (const card of document.querySelectorAll(profile.results.card)) {
@@ -117,13 +116,19 @@ export const captureShopPage = (profile, limits) => {
     if (document.querySelector('form[action*="validateCaptcha" i], #captchacharacters, #px-captcha, iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare.com"], iframe[src*="captcha-delivery"], .g-recaptcha, .h-captcha, .cf-turnstile, [data-oron-challenge="captcha"]') || /^(?:robot check|just a moment|attention required|access denied|are you a robot|security verification)/i.test(document.title) || /enter the characters you see below|verify (?:that )?you are (?:a )?human|unusual traffic|press and hold|slide to (?:verify|complete)|click the button below to continue shopping/i.test(body.slice(0, 1500))) blockers.push("challenge");
     if (controls.some(node => node.type === "password") || /^\/(?:login|signin|sign-in|ap\/signin|account\/login)\b/i.test(location.pathname) || /^\/login\.html$/i.test(location.pathname)) blockers.push("login");
     if (controls.some(node => /^cc-/.test(node.getAttribute("autocomplete") || "") || /card.?number|\bcvc\b|\bcvv\b|security.?code/i.test(`${node.name} ${node.id} ${node.getAttribute("aria-label") || ""}`)) || document.querySelector('iframe[src*="js.stripe.com"], iframe[src*="adyen"], iframe[src*="braintree"], iframe[src*="paypal.com"]')) blockers.push("payment");
+    // Privacy: a sign-in, payment or verification page sends nothing but where it is and why Oron stopped.
+    // A basket sends its lines and total only. Neither sends page text, metadata, links, query strings or controls.
+    const bare = { url: location.origin + location.pathname, title: "", h1: "", canonical: "", slots: {}, hasAddToCart: false, meta: {}, microdata: [], struckPrices: [], jsonLd: [], text: "", results: [], links: [], options: [], cart: [], cartTotal: "", order: null, blockers, capturedAt: Date.now() };
+    if (blockers.length) return bare;
+    const cartTotal = profile?.cart?.total ? clean(document.querySelector(profile.cart.total)?.innerText).slice(0, 60) : "";
+    if (cart.length || /\/(?:cart|basket|bag)(?:[/.]|$)/i.test(location.pathname)) return { ...bare, cart, cartTotal };
     const main = document.querySelector("main, [role='main'], #dp, #ppd") || document.body;
     return {
       url: location.href, title: clean(document.title).slice(0, 300), h1: clean(document.querySelector("h1")?.innerText).slice(0, 300),
       canonical: absolute(document.querySelector('link[rel="canonical"]')?.getAttribute("href") || ""),
       slots, hasAddToCart: !!first(profile?.slots?.addToCart), meta, microdata, struckPrices, jsonLd,
       text: clean(main?.innerText || "").slice(0, limits.text), results, links, options, cart,
-      cartTotal: profile?.cart?.total ? clean(document.querySelector(profile.cart.total)?.innerText).slice(0, 60) : "",
+      cartTotal,
       order: (() => { const node = document.querySelector("[data-oron-order-id]"); return node ? { id: node.getAttribute("data-oron-order-id") || "", status: node.getAttribute("data-oron-order-status") || "", total: clean(node.getAttribute("data-oron-order-total")) } : null; })(),
       blockers, capturedAt: Date.now(),
     };

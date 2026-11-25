@@ -7,22 +7,22 @@ import {MERCHANTS,type MerchantProfile,type ShopCapture,type ShopOption} from '.
 export type Money={amount:number;currency:string};
 export type ShopMerchant={id:string;name:string;host:string;origin:string;profile:MerchantProfile|null;searchUrl:string;/** What this merchant path can and cannot do, shown to the owner. */limitation:string;cartUrl:string;canAddToCart:boolean};
 export type ShopWant={product:string[];materials:string[];pure:boolean;size:{a:number;b:number}|null;pack:number|null;colour:string|null;maxPrice:Money|null;perUnit:boolean};
-export type ShopRequest={raw:string;query:string;key:string;merchants:ShopMerchant[];want:ShopWant;currency:string};
+export type ShopRequest={raw:string;query:string;key:string;merchants:ShopMerchant[];want:ShopWant;/** The one currency offers are compared in. Other currencies are reported, never converted. */currency:string;currencySource:'requested'|'budget'|'store_default';/** True when no store was named and the default pair was used. */storesDefaulted:boolean};
 export type Delivery={state:'free'|'known'|'conditional'|'unknown';amount:number|null;minOrder:number|null;evidence:string};
 export type OfferVariant={name:string;value:string};
 export type Offer={
  merchantId:string;merchantName:string;url:string;title:string;
  /** What you would pay for one of this listing now. Never an instalment, a crossed-out price or a "from" price. */
  price:Money|null;priceEvidence:string;priceSource:'page_slot'|'structured_data'|'page_text'|'none';priceNote:string;
- listPrice:Money|null;instalment:string;delivery:Delivery;
+ listPrice:Money|null;instalment:string;delivery:Delivery;/** Whether the shown price already includes tax. */tax:'included'|'excluded'|'not_stated';/** The merchant's own id for this listing (ASIN, SKU, goods id) when its address carries one. */itemId:string;
  availability:'in_stock'|'out_of_stock'|'unknown';availabilityEvidence:string;
  material:string;materialEvidence:string;pack:number|null;size:{a:number;b:number}|null;gsm:number|null;colour:string;
  options:ShopOption[];selected:OfferVariant[];hasAddToCart:boolean;
  unknowns:string[];checkedAt:number;via:'direct'|'companion'|'owner_opened';
 };
 export type Verdict={status:'suitable'|'unsuitable'|'unverified';reasons:string[];matched:string[]};
-export type RankedOffer={offerId:string;rank:number;total:number;totalKnown:boolean;unitPrice:number|null;note:string};
-export type Ranking={ranked:RankedOffer[];cheapestId:string|null;cheapestKnownTotalId:string|null;summary:string;inspected:number;suitable:number};
+export type RankedOffer={offerId:string;rank:number;/** Item price plus every known cost. A lower bound when `totalKnown` is false. */total:number;totalKnown:boolean;/** Costs the page did not let Oron pin down: delivery, tax. */unknownCosts:string[];/** Delivered total divided by pack size. */unitPrice:number;note:string};
+export type Ranking={ranked:RankedOffer[];/** Set only when the winner is verified: a fully known delivered total that nothing uncertain could undercut. */cheapestId:string|null;cheapestKnownTotalId:string|null;lowestItemPriceId:string|null;winner:'verified'|'provisional'|'unknown_total'|'none';/** Why the best known total is not claimed as the cheapest. */caveats:string[];summary:string;inspected:number;suitable:number};
 export type PageReading={kind:'blocked'|'product'|'search'|'cart'|'order'|'other';blocker:string;offer:Offer|null;results:{url:string;title:string;priceText:string}[];cart:{title:string;price:Money|null;quantity:number|null;variant:string;ref:string}[];cartTotal:Money|null;order:ShopCapture['order'];note:string;/** Addresses of this listing's individual options, when the page publishes them. */variantUrls:string[]};
 
 const lower=(value:string)=>value.toLocaleLowerCase('en-GB');
@@ -87,6 +87,10 @@ export function parsePack(text:string):number|null{
  return Number.isInteger(count)&&count>0&&count<=500?count:null;
 }
 const BUY_VERB=/\b(?:find|buy|shop(?:ping)? for|get(?: me)?|look(?:ing)? for|search(?: for)?|compare|order|purchase|source|i need|i want|i'd like|help me (?:buy|find|get|pick|choose))\b/i;
+const STRONG_BUY=/\b(?:buy|shop(?:ping)? for|purchase)\b/i;
+const NOT_SHOPPING=/\b(?:remind(?:er)?|tomorrow|tonight|today|calendar|e-?mail|inbox|notes?|meeting|schedule|to-?do|task|tickets?|flights?|hotel|table|book(?:ing)?|restaurant|house|shares?|stocks?|bitcoin|crypto|insurance|time)\b/i;
+const QUESTION=/^(?:how|should|why|what|when|where|who|is|are|do|does|did|can i|could i|would|will)\b/i;
+const CURRENCY_WORDS:[RegExp,string][]=[[/\b(?:priced |prices |paying |pay )?in\s+(?:gbp|pounds?(?: sterling)?|sterling|£)(?=\s|$|[,.])/i,'GBP'],[/\b(?:priced |prices |paying |pay )?in\s+(?:usd|us dollars?|dollars?|\$)(?=\s|$|[,.])/i,'USD'],[/\b(?:priced |prices |paying |pay )?in\s+(?:eur|euros?|€)(?=\s|$|[,.])/i,'EUR']];
 const STORE_CUE=/\b(?:on|from|at|across|in|via|using)\s+(?:both\s+|either\s+)?(?:[a-z0-9.-]+\b)/i;
 /**
  * A shopping request names what to buy and where. Returns null for anything else so ordinary chat is untouched:
@@ -95,7 +99,7 @@ const STORE_CUE=/\b(?:on|from|at|across|in|via|using)\s+(?:both\s+|either\s+)?(?
 export function parseShoppingRequest(message:string,extra:ShopMerchant[]=[]):ShopRequest|null{
  const raw=clean(message);if(raw.length<8||raw.length>600||/[\r\n]/.test(message.trim()))return null;
  if(!BUY_VERB.test(raw))return null;
- const merchants:ShopMerchant[]=[];let rest=raw;
+ const merchants:ShopMerchant[]=[];let rest=raw,storesDefaulted=false;
  const add=(merchant:ShopMerchant|null)=>{if(merchant&&!merchants.some(item=>item.id===merchant.id)&&merchants.length<4)merchants.push(merchant);};
  for(const merchant of extra){const pattern=new RegExp(`\\b${merchant.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`,'i');if(pattern.test(rest)){add(merchant);rest=rest.replace(pattern,' @store ');}}
  for(const store of KNOWN_STORES)if(store.aliases.test(rest)&&!merchants.some(item=>item.host===store.host)){add(knownMerchant(store.id));rest=rest.replace(new RegExp(store.aliases.source,'gi'),' @store ');}
@@ -103,7 +107,14 @@ export function parseShoppingRequest(message:string,extra:ShopMerchant[]=[]):Sho
   const host=lower(match[1]).replace(/^(?!www\.)(?=[^.]+\.[^.]+$|[^.]+\.co\.uk$)/,'www.');
   if(!merchants.some(item=>item.host===host||item.host===host.replace(/^www\./,'')))add(genericMerchant(host));rest=rest.replace(match[0],' @store ');
  }
- if(!merchants.length||!STORE_CUE.test(raw))return null;
+ if(merchants.length&&!STORE_CUE.test(raw))return null;
+ if(!merchants.length){
+  // No store named: a plain shopping request compares the default pair. The bar is higher so ordinary chat is untouched.
+  if(!(STRONG_BUY.test(raw)||new RegExp(CHEAP.source,'i').test(raw))||NOT_SHOPPING.test(raw)||QUESTION.test(raw))return null;
+  add(knownMerchant('amazon-uk'));add(knownMerchant('temu'));storesDefaulted=true;
+ }
+ let requested='';
+ for(const [pattern,code] of CURRENCY_WORDS){const match=rest.match(pattern);if(match){requested=requested||code;rest=rest.replace(match[0],' ');}}
  rest=rest.replace(/\b(?:on|from|at|across|in|via|using)\s+(?:both\s+|either\s+)?@store(?:\s*(?:,|and|or|\/|&|vs\.?|versus)\s*@store)*/gi,' ').replace(/@store/g,' ');
  // Everything after a buying clause is about the journey, not the product.
  rest=rest.replace(/[,;.]?\s*\b(?:and |then )?(?:help me (?:buy|order|check ?out)|compare (?:them|the|suitable)|pick the|tell me|show me (?:the )?(?:cheapest|best)|let me (?:choose|pick)|i(?:'ll| will) (?:choose|pick|pay)|which is)\b.*$/i,' ');
@@ -124,7 +135,8 @@ export function parseShoppingRequest(message:string,extra:ShopMerchant[]=[]):Sho
  const want:ShopWant={product,materials,pure,size,pack,colour:colour==='gray'?'grey':colour,maxPrice,perUnit};
  const query=[colour,...materials.slice(0,1),...orderedProduct(raw,product),size?`${size.a}x${size.b}cm`:'',pack?`pack of ${pack}`:''].filter(Boolean).join(' ');
  const key=[[...product].sort().join('+'),materials.slice().sort().join('+')+(pure?'!':''),size?`${Math.round(size.a)}x${Math.round(size.b)}`:'',pack??'',want.colour??'',maxPrice?formatMoney(maxPrice):''].join('|');
- return {raw,query,key,merchants,want,currency:'GBP'};
+ const currency=requested||maxPrice?.currency||'GBP';
+ return {raw,query,key:`${key}|${currency}`,merchants,want,currency,currencySource:requested?'requested':maxPrice?'budget':'store_default',storesDefaulted};
 }
 /** Product words in the order the owner wrote them, as written (search engines prefer natural plurals). */
 function orderedProduct(raw:string,product:string[]){const seen=new Set<string>(),out:string[]=[];for(const word of lower(raw).replace(/[^\p{L}\p{N}-]+/gu,' ').split(' ')){const base=token(word);if(product.includes(base)&&!seen.has(base)){seen.add(base);out.push(ALIASES[lower(word)]??word);}}return out;}
@@ -261,7 +273,10 @@ export function interpretCapture(capture:ShopCapture,merchant:ShopMerchant,via:O
  const gsm=Number(describe.match(/\b(\d{3,4})\s?gsm\b/i)?.[1])||null;
  const colour=lower(selected.find(item=>/colou?r/i.test(item.name))?.value||String(product?.color??'')||COLOURS.find(name=>new RegExp(`\\b${name}\\b`,'i').test(title))||'');
  if(options.some(option=>!option.values.some(value=>value.selected))&&priceSource!=='page_slot'&&!price)unknowns.push('option not chosen');
- const offer:Offer={merchantId:merchant.id,merchantName:merchant.name,url:canonicalProductUrl(merchant,capture.url)||capture.url,title,price,priceEvidence,priceSource,priceNote,listPrice,instalment,delivery,availability,availabilityEvidence,material:material.name,materialEvidence:material.evidence.slice(0,160),pack,size,gsm,colour,options,selected,hasAddToCart:!!capture.hasAddToCart,unknowns:[...new Set(unknowns)],checkedAt:now,via};
+ const priced=`${capture.slots?.price??''} ${capture.text}`;
+ const tax:Offer['tax']=/\b(?:inc(?:l(?:uding|usive of|\.)?)?\.? ?(?:of )?(?:vat|tax(?:es)?)|(?:vat|tax(?:es)?) (?:is )?included|all taxes included)\b/i.test(priced)?'included':/\b(?:ex(?:cl(?:uding|usive of|\.)?)?\.? ?(?:of )?(?:vat|tax(?:es)?)|\+ ?vat|plus (?:vat|tax)|before tax|tax(?:es)? (?:calculated|added|shown) at checkout)\b/i.test(priced)?'excluded':'not_stated';
+ let itemId='';try{const path=new URL(capture.url).pathname;itemId=(merchant.profile?.product?path.match(new RegExp(merchant.profile.product))?.[1]:path.match(/(?:\/dp\/|\/p\/|-g-|\/product\/|\/itm\/)([A-Za-z0-9_-]{4,40})/)?.[1])??'';}catch{/* no id */}
+ const offer:Offer={merchantId:merchant.id,merchantName:merchant.name,url:canonicalProductUrl(merchant,capture.url)||capture.url,title,price,priceEvidence,priceSource,priceNote,listPrice,instalment,delivery,tax,itemId,availability,availabilityEvidence,material:material.name,materialEvidence:material.evidence.slice(0,160),pack,size,gsm,colour,options,selected,hasAddToCart:!!capture.hasAddToCart,unknowns:[...new Set(unknowns)],checkedAt:now,via};
  if(!title)return {...empty,kind:'other',blocker:'',note:'The page did not show a product title.'};
 const variantUrls=priceNote?[...new Set(flat.map(item=>{try{return item.url?new URL(String(item.url),capture.url).href:'';}catch{return '';}}).filter(url=>url&&url!==capture.url))].slice(0,6):[];
  return {...empty,kind:'product',blocker:'',offer,variantUrls,cart,cartTotal:parseMoney(capture.cartTotal,currency),note:''};
@@ -269,6 +284,16 @@ const variantUrls=priceNote?[...new Set(flat.map(item=>{try{return item.url?new 
 
 // ---------- suitability and ranking ----------
 const ACCESSORY=/\b(?:rail|holder|rack|hook|ring|stand|bar|warmer|radiator|ladder|cover|case|bag|hanger|clip|shelf|storage|organi[sz]er|dispenser|mat|wrap|robe|poncho|turban)s?\b/i;
+/** Item price plus every cost the page pins down. `lower` is a floor when something is still unknown. */
+export function landedCost(offer:Offer):{lower:number;known:boolean;unknown:string[];delivery:number|null}{
+ const price=offer.price?.amount??0,delivery=offer.delivery,unknown:string[]=[];let add:number|null=null;
+ if(delivery.state==='free')add=0;
+ else if(delivery.state==='known'&&delivery.amount!==null)add=delivery.amount;
+ else if(delivery.state==='conditional'&&delivery.minOrder!==null&&price>=delivery.minOrder)add=0;
+ else unknown.push('delivery');
+ if(offer.tax==='excluded'||offer.tax==='not_stated'&&offer.price?.currency==='USD')unknown.push('tax');
+ return {lower:price+(add??0),known:!unknown.length,unknown,delivery:add};
+}
 export function assessOffer(offer:Offer,request:ShopRequest):Verdict{
  const reasons:string[]=[],matched:string[]=[],unverified:string[]=[];
  const want=request.want,titleTokens=new Set(tokens(offer.title)),title=lower(offer.title);
@@ -300,25 +325,50 @@ export function assessOffer(offer:Offer,request:ShopRequest):Verdict{
  if(offer.availability==='out_of_stock')reasons.push('out of stock');
  if(!offer.price)unverified.push(offer.priceNote||'no payable price was readable');
  else if(offer.price.currency!==request.currency)unverified.push(offer.price.currency==='unknown'?'the page does not say which currency the price is in':`priced in ${offer.price.currency}, which is not compared with ${request.currency}`);
- else if(want.maxPrice&&offer.price.currency===want.maxPrice.currency&&offer.price.amount>want.maxPrice.amount)reasons.push(`${formatMoney(offer.price)} is over your ${formatMoney(want.maxPrice)} limit`);
+ else if(want.maxPrice){
+  // The limit is on what you would actually pay: item plus delivery (and tax when it is added later).
+  if(want.maxPrice.currency!==offer.price.currency)unverified.push(`your limit is in ${want.maxPrice.currency} but this is priced in ${offer.price.currency}`);
+  else{
+   const cost=landedCost(offer),limit=formatMoney(want.maxPrice),money=(amount:number)=>formatMoney({amount,currency:offer.price!.currency});
+   if(cost.lower>want.maxPrice.amount+0.004)reasons.push(cost.known?`delivered total ${money(cost.lower)} is over your ${limit} limit`:`${money(cost.lower)} before ${cost.unknown.join(' and ')} is already over your ${limit} limit`);
+   else if(!cost.known)unverified.push(`${cost.unknown.join(' and ')} cost is not known, so your ${limit} limit cannot be confirmed`);
+  }
+ }
  if(reasons.length)return {status:'unsuitable',reasons,matched};
  if(unverified.length)return {status:'unverified',reasons:unverified,matched};
  return {status:'suitable',reasons:[],matched};
 }
-export function rankOffers(offers:{id:string;offer:Offer;verdict:Verdict}[],request:ShopRequest):Ranking{
+/**
+ * Ranks suitable offers by delivered total (per unit when asked). The cheapest is called verified only when its total
+ * is fully known, no offer with an unknown cost could undercut it, and `gaps` (stores or listings not read) is empty.
+ */
+export function rankOffers(offers:{id:string;offer:Offer;verdict:Verdict}[],request:ShopRequest,gaps:string[]=[]):Ranking{
  const suitable=offers.filter(item=>item.verdict.status==='suitable'&&item.offer.price);
  const rows=suitable.map(item=>{
-  const offer=item.offer,delivery=offer.delivery,known=delivery.state==='free'||delivery.state==='known';
-  const total=offer.price!.amount+(known?delivery.amount??0:0),pack=offer.pack??1;
-  const note=known?(delivery.amount?`${formatMoney(offer.price)} + ${formatMoney({amount:delivery.amount,currency:offer.price!.currency})} delivery`:`${formatMoney(offer.price)} with free delivery`):delivery.state==='conditional'?`${formatMoney(offer.price)} plus delivery that depends on your basket${delivery.minOrder?` (threshold ${formatMoney({amount:delivery.minOrder,currency:offer.price!.currency})})`:''}`:`${formatMoney(offer.price)} plus an unknown delivery cost`;
-  return {offerId:item.id,rank:0,total,totalKnown:known,unitPrice:pack>0?offer.price!.amount/pack:null,note,stock:offer.availability==='in_stock'?0:1};
+  const offer=item.offer,cost=landedCost(offer),pack=offer.pack&&offer.pack>0?offer.pack:1,currency=offer.price!.currency,money=(amount:number)=>formatMoney({amount,currency});
+  const delivery=cost.delivery===null?(offer.delivery.state==='conditional'?` plus delivery that depends on your basket${offer.delivery.minOrder?` (free over ${money(offer.delivery.minOrder)})`:''}`:' plus an unknown delivery cost'):cost.delivery?` + ${money(cost.delivery)} delivery = ${money(cost.lower)}`:' with free delivery';
+  const each=pack>1||request.want.perUnit?`, ${money(cost.lower/pack)} each${cost.known?' delivered':' before unknown costs'}${offer.pack?'':' (pack size not stated, counted as 1)'}`:'';
+  const note=`${formatMoney(offer.price)}${delivery}${cost.unknown.includes('tax')?' plus tax not included in the price':''}${each}`;
+  return {offerId:item.id,rank:0,total:cost.lower,totalKnown:cost.known,unknownCosts:cost.unknown,unitPrice:cost.lower/pack,note,stock:offer.availability==='in_stock'?0:1};
  });
- const value=(row:typeof rows[number])=>request.want.perUnit?row.unitPrice??row.total:row.total;
+ const value=(row:{unitPrice:number;total:number})=>request.want.perUnit?row.unitPrice:row.total;
  rows.sort((a,b)=>value(a)-value(b)||Number(b.totalKnown)-Number(a.totalKnown)||a.stock-b.stock||a.offerId.localeCompare(b.offerId));
- const ranked=rows.map(({stock:_stock,...row},index)=>({...row,rank:index+1}));
- const cheapest=ranked[0]??null,cheapestKnown=ranked.find(row=>row.totalKnown)??null;
- const summary=!offers.length?'No product page could be read.':!cheapest?`None of the ${offers.length} listing(s) read could be confirmed as a match.`:cheapest.totalKnown?`Cheapest verified match of ${offers.length} read: ${cheapest.note}.`:`Lowest item price of ${offers.length} read: ${cheapest.note}${cheapestKnown?`. Cheapest with a known total: ${cheapestKnown.note}`:''}.`;
- return {ranked,cheapestId:cheapest?.offerId??null,cheapestKnownTotalId:cheapestKnown?.offerId??null,summary,inspected:offers.length,suitable:ranked.length};
+ const ranked:RankedOffer[]=rows.map((row,index)=>({offerId:row.offerId,rank:index+1,total:row.total,totalKnown:row.totalKnown,unknownCosts:row.unknownCosts,unitPrice:row.unitPrice,note:row.note}));
+ const lowest=ranked[0]??null,known=ranked.find(row=>row.totalKnown)??null,caveats:string[]=[];
+ if(known){
+  const under=ranked.filter(row=>!row.totalKnown&&value(row)<=value(known)+0.004);
+  if(under.length)caveats.push(`${under.length} match(es) show a lower price but ${[...new Set(under.flatMap(row=>row.unknownCosts))].join(' and ')} cost is unknown`);
+  // A listing Oron could not confirm either way may still be cheaper, unless its own price already rules that out.
+  const open=offers.filter(item=>item.verdict.status==='unverified'&&!(item.offer.price&&item.offer.price.currency===request.currency&&(request.want.perUnit?item.offer.price.amount/(item.offer.pack||1):item.offer.price.amount)>value(known)));
+  if(open.length)caveats.push(`${open.length} listing(s) could not be confirmed either way`);
+  caveats.push(...gaps);
+ }
+ const winner:Ranking['winner']=!lowest?'none':!known?'unknown_total':caveats.length?'provisional':'verified';
+ const summary=!offers.length?'No product page could be read.':!lowest?`None of the ${offers.length} listing(s) read could be confirmed as a match.`
+  :winner==='verified'?`Cheapest verified match of ${offers.length} read: ${known!.note}.`
+  :winner==='provisional'?`Cheapest with a known delivered total so far: ${known!.note}. Not confirmed as the cheapest: ${caveats.join('; ')}.`
+  :`No match has a fully known delivered total. Lowest item price of ${offers.length} read: ${lowest.note}.`;
+ return {ranked,cheapestId:winner==='verified'?known!.offerId:null,cheapestKnownTotalId:known?.offerId??null,lowestItemPriceId:lowest?.offerId??null,winner,caveats,summary,inspected:offers.length,suitable:ranked.length};
 }
 
 // ---------- server-side page read (no DOM) ----------

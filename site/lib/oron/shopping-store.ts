@@ -9,8 +9,8 @@ export type ShopCandidate={id:string;merchantId:string;url:string;title:string;s
 export type ShopOffer={id:string;candidateId:string;offer:Offer;verdict:Verdict};
 export type ShopSelect={kind:ShopOption['kind'];control:string;value:string;url:string;name:string;label:string};
 export type ShopTask={id:string;kind:'search'|'read'|'recheck'|'add_to_cart'|'cart';merchantId:string;url:string;candidateId?:string;state:'queued'|'claimed'|'acting'|'done'|'failed'|'blocked';attempts:number;leaseUntil:number;deviceId?:string;note:string;select?:ShopSelect[];createdAt:number};
-export type ShopReview={url:string;title:string;price:Money;variant:OfferVariant[];delivery:Offer['delivery'];availability:Offer['availability'];checkedAt:number};
-export type ShopCheckout={state:'rechecking'|'awaiting_approval'|'changed'|'approved'|'adding'|'in_cart'|'cart_mismatch'|'manual_cart'|'blocked'|'failed'|'ordered_test';offerId:string;expected:{title:string;price:Money|null;variant:OfferVariant[]};review:ShopReview|null;changes:string[];approval:{price:Money;expiresAt:number}|null;cart:{title:string;price:Money|null;quantity:number|null;variant:string}[]|null;handoffUrl:string;note:string;order:{id:string;total:string;status:string}|null};
+export type ShopReview={url:string;itemId:string;title:string;price:Money;variant:OfferVariant[];delivery:Offer['delivery'];availability:Offer['availability'];checkedAt:number};
+export type ShopCheckout={state:'rechecking'|'awaiting_approval'|'changed'|'approved'|'adding'|'in_cart'|'cart_mismatch'|'cart_unverified'|'manual_cart'|'blocked'|'failed'|'ordered_test';offerId:string;expected:{title:string;itemId:string;price:Money|null;variant:OfferVariant[]};review:ShopReview|null;changes:string[];/** What the basket page did not show, so it could not be confirmed. */unknowns:string[];approval:{price:Money;expiresAt:number}|null;cart:{title:string;price:Money|null;quantity:number|null;variant:string}[]|null;handoffUrl:string;note:string;order:{id:string;total:string;status:string}|null};
 export type ShopMerchantState={id:string;name:string;host:string;limitation:string;discovery:string;state:'read'|'needs_browser'|'blocked'|'empty'|'error'};
 export type ShopSession={id:string;revision:number;conversationId:string;request:ShopRequest;status:'ready'|'needs_browser'|'empty'|'closed';merchants:ShopMerchantState[];candidates:ShopCandidate[];offers:ShopOffer[];tasks:ShopTask[];ranking:Ranking;checkout:ShopCheckout|null;steps:{at:number;text:string}[];createdAt:number;updatedAt:number};
 export type ShoppingDeps={
@@ -34,7 +34,7 @@ export function normalizeCapture(raw:unknown):ShopCapture{
  let url='';try{const parsed=new URL(String(input.url));if(!/^https?:$/.test(parsed.protocol)||parsed.username||parsed.password)throw Error();parsed.hash='';url=parsed.href;}catch{fail(400,'That page address is not supported.','invalid_capture');}
  const record=(value:unknown,max:number)=>Object.fromEntries(Object.entries(value&&typeof value==='object'?value as Record<string,unknown>:{}).slice(0,40).map(([key,item])=>[text(key,60),text(item,max)]));
  const order=input.order&&typeof input.order==='object'?input.order as Record<string,unknown>:null;
- return {url,title:text(input.title,300),h1:text(input.h1,300),canonical:text(input.canonical,2000),slots:record(input.slots,SHOP_LIMITS.slot),hasAddToCart:input.hasAddToCart===true,meta:record(input.meta,600),
+ const full:ShopCapture={url,title:text(input.title,300),h1:text(input.h1,300),canonical:text(input.canonical,2000),slots:record(input.slots,SHOP_LIMITS.slot),hasAddToCart:input.hasAddToCart===true,meta:record(input.meta,600),
   microdata:list(input.microdata,40).map(item=>({prop:text(item?.prop,40),value:text(item?.value,200),struck:item?.struck===true})),struckPrices:list(input.struckPrices,8).map(item=>text(item,60)),
   jsonLd:list(input.jsonLd,SHOP_LIMITS.jsonLd).map(item=>text(item,SHOP_LIMITS.jsonLdChars)),text:text(input.text,SHOP_LIMITS.text),
   results:list(input.results,SHOP_LIMITS.results).map(item=>({url:text(item?.url,2000),title:text(item?.title,300),priceText:text(item?.priceText,40),sponsored:item?.sponsored===true})),
@@ -43,6 +43,11 @@ export function normalizeCapture(raw:unknown):ShopCapture{
   cart:list(input.cart,SHOP_LIMITS.cartLines).map(line=>({title:text(line?.title,300),priceText:text(line?.priceText,40),quantity:text(line?.quantity,6),variant:text(line?.variant,160),ref:text(line?.ref,60)})),
   cartTotal:text(input.cartTotal,60),order:order&&text(order.id,60)?{id:text(order.id,60),status:text(order.status,40),total:text(order.total,40)}:null,
   blockers:list(input.blockers,6).map(item=>text(item,20)).filter(item=>['challenge','login','payment','refused'].includes(item)),capturedAt:Date.now()};
+ // The companion already strips these pages. Enforce it again here so no other client can send more.
+ const bare:ShopCapture={...full,url:(()=>{const parsed=new URL(url);return parsed.origin+parsed.pathname;})(),title:'',h1:'',canonical:'',slots:{},hasAddToCart:false,meta:{},microdata:[],struckPrices:[],jsonLd:[],text:'',results:[],links:[],options:[],cart:[],cartTotal:'',order:null};
+ if(full.blockers.length)return bare;
+ if(full.cart.length||/\/(?:cart|basket|bag)(?:[/.]|$)/i.test(new URL(url).pathname))return {...bare,cart:full.cart,cartTotal:full.cartTotal};
+ return full;
 }
 const sameMoney=(a:Money|null,b:Money|null)=>!!a&&!!b&&a.currency===b.currency&&Math.abs(a.amount-b.amount)<0.005;
 const variantText=(variant:OfferVariant[])=>variant.map(item=>`${item.name}: ${item.value}`).join(', ');
@@ -85,14 +90,18 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
  const read=async(url:string,merchant:ShopMerchant,owner:string)=>(deps.read??networkRead)(url,merchant,owner);
  const recompute=(session:ShopSession)=>{
   session.offers=session.offers.map(item=>({...item,verdict:assessOffer(item.offer,session.request)}));
-  session.ranking=rankOffers(session.offers,session.request);
   const waiting=session.tasks.some(task=>task.state==='queued'||task.state==='claimed'||task.state==='acting');
-  if(session.status!=='closed')session.status=waiting&&!session.checkout?'needs_browser':session.offers.length?'ready':waiting?'needs_browser':'empty';
   for(const merchant of session.merchants){
-   const offers=session.offers.filter(item=>item.offer.merchantId===merchant.id).length,pending=session.tasks.some(task=>task.merchantId===merchant.id&&(task.state==='queued'||task.state==='claimed')&&task.kind!=='recheck'&&task.kind!=='add_to_cart'&&task.kind!=='cart');
-   const blocked=session.tasks.some(task=>task.merchantId===merchant.id&&task.state==='blocked')||session.candidates.some(candidate=>candidate.merchantId===merchant.id&&candidate.state==='blocked');
+   const offers=session.offers.filter(item=>item.offer.merchantId===merchant.id).length,pending=session.tasks.some(task=>task.merchantId===merchant.id&&(task.state==='queued'||task.state==='claimed')&&(task.kind==='search'||task.kind==='read'));
+   const blocked=session.tasks.some(task=>task.merchantId===merchant.id&&task.state==='blocked'&&(task.kind==='search'||task.kind==='read'))||session.candidates.some(candidate=>candidate.merchantId===merchant.id&&candidate.state==='blocked');
    merchant.state=pending?'needs_browser':offers?'read':blocked?'blocked':merchant.state==='error'?'error':'empty';
   }
+  // Anything not read is a reason not to call the best known total the cheapest.
+  const gaps=session.merchants.flatMap(merchant=>merchant.state==='needs_browser'?[`${merchant.name} is waiting for your paired browser`]:merchant.state==='blocked'?[`${merchant.name} asked for a sign-in or verification`]:merchant.state==='read'?[]:[`nothing on ${merchant.name} could be read`]);
+  const failed=session.candidates.filter(candidate=>candidate.state==='failed'&&candidate.attempts>0&&!/not a (?:readable )?product page/.test(candidate.note)).length;
+  if(failed)gaps.push(`${failed} listing(s) could not be opened`);
+  session.ranking=rankOffers(session.offers,session.request,gaps);
+  if(session.status!=='closed')session.status=waiting&&!session.checkout?'needs_browser':session.offers.length?'ready':waiting?'needs_browser':'empty';
  };
  const queue=(session:ShopSession,task:Pick<ShopTask,'kind'|'merchantId'|'url'>&Partial<ShopTask>)=>{
   if(session.tasks.some(item=>item.kind===task.kind&&item.url===task.url&&(item.state==='queued'||item.state==='claimed')))return;
@@ -159,7 +168,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   state.discovery=notes.join(' ');
   await Promise.all(found.slice(0,READS_PER_MERCHANT).map(candidate=>readCandidate(owner,session,merchant,candidate)));
  }
- const blank=():Ranking=>({ranked:[],cheapestId:null,cheapestKnownTotalId:null,summary:'',inspected:0,suitable:0});
+ const blank=():Ranking=>({ranked:[],cheapestId:null,cheapestKnownTotalId:null,lowestItemPriceId:null,winner:'none',caveats:[],summary:'',inspected:0,suitable:0});
  async function start(owner:string,input:{message?:unknown;conversationId?:unknown}){
   const request=typeof input.message==='string'?parseShoppingRequest(input.message,extra):null;
   if(!request)fail(400,'Say what to buy and which stores to check, for example: find cheap cotton bath towels on Amazon or Temu','not_a_shopping_request');
@@ -196,7 +205,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    const variant=offer.options.map(option=>{const pick=wanted.find(item=>item.name===option.name);return {name:option.name,value:String(pick?.label??option.values.find(value=>value.selected)?.label??'')};}).filter(item=>item.value);
    if(!selects.length&&!offer.price)fail(409,'There is no confirmed price for that one yet.','no_price');
    session.tasks=session.tasks.map(task=>(task.kind==='recheck'||task.kind==='add_to_cart'||task.kind==='cart')&&task.state!=='done'?{...task,state:'failed',note:'Replaced by a newer choice.'}:task);
-   session.checkout={state:'rechecking',offerId:chosen.id,expected:{title:offer.title,price:selects.length?null:offer.price,variant},review:null,changes:[],approval:null,cart:null,handoffUrl:'',note:'',order:null};
+   session.checkout={state:'rechecking',offerId:chosen.id,expected:{title:offer.title,itemId:selects.some(item=>item.kind==='link')?'':offer.itemId,price:selects.length?null:offer.price,variant},review:null,changes:[],unknowns:[],approval:null,cart:null,handoffUrl:'',note:'',order:null};
    const link=selects.find(item=>item.kind==='link'&&item.url);
    const url=link?.url||offer.url;
    step(session,`You chose ${offer.title} on ${merchant.name}. Rechecking the price${variant.length?` for ${variantText(variant)}`:''}`);
@@ -220,7 +229,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   // The reread is now the freshest evidence for this listing.
   session.offers=session.offers.map(item=>item===chosen?{...item,offer:{...offer,via:offer.via},verdict:assessOffer(offer,session.request)}:item);
   if(!offer.price||offer.availability==='out_of_stock'||changes.some(change=>/different item|not selected|, not /.test(change))){checkout.state='failed';checkout.changes=changes;checkout.review=null;checkout.note=`I stopped: ${changes.join('; ')}. Nothing was added.`;step(session,checkout.note);return;}
-  checkout.review={url:offer.url,title:offer.title,price:offer.price,variant:offer.selected,delivery:offer.delivery,availability:offer.availability,checkedAt:offer.checkedAt};
+  checkout.review={url:offer.url,itemId:offer.itemId,title:offer.title,price:offer.price,variant:offer.selected,delivery:offer.delivery,availability:offer.availability,checkedAt:offer.checkedAt};
   checkout.changes=changes;checkout.state=changes.length?'changed':'awaiting_approval';
   checkout.note=changes.length?`Heads up, ${changes.join('; ')}. Approve the new price if you still want it.`:'';
   if(!merchant.canAddToCart){checkout.state=changes.length?'changed':'manual_cart';checkout.handoffUrl=offer.url;if(!changes.length)checkout.note=`Price rechecked at ${formatMoney(offer.price)}. ${merchant.name} is a read-only store for Oron: add it to the basket and pay there yourself.`;}
@@ -234,7 +243,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    const review=checkout.review!,merchant=merchantOf(session,session.offers.find(item=>item.id===checkout.offerId)!.offer.merchantId);
    if(typeof input.price!=='number'||Math.abs(input.price-review.price.amount)>=0.005)fail(409,`The price to approve is ${formatMoney(review.price)}.`,'price_mismatch');
    if(review.checkedAt+APPROVAL_MS<clock())fail(409,'That price check is too old. Choose the offer again to recheck it.','stale_review');
-   checkout.expected={title:review.title,price:review.price,variant:review.variant};checkout.changes=[];
+   checkout.expected={title:review.title,itemId:review.itemId,price:review.price,variant:review.variant};checkout.changes=[];
    if(!merchant.canAddToCart){checkout.state='manual_cart';checkout.handoffUrl=review.url;checkout.note=`Approved at ${formatMoney(review.price)}. Add it to the basket and pay on ${merchant.name} yourself.`;step(session,checkout.note);return;}
    checkout.state='approved';checkout.approval={price:review.price,expiresAt:clock()+APPROVAL_MS};checkout.note='';
    queue(session,{kind:'add_to_cart',merchantId:merchant.id,url:review.url,select:[]});
@@ -328,23 +337,39 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
   });
   return {ok:true,summary,act,session:{id:session.id,status:session.status,checkout:session.checkout?.state??null}};
  }
+ /**
+  * Confirms the basket against what was approved. Fails closed: the line must be identified without ambiguity, and
+  * its price, quantity and every chosen option must be shown and equal. Anything the basket does not show is unknown.
+  */
  function verifyCart(session:ShopSession,merchant:ShopMerchant,reading:ReturnType<typeof interpretCapture>){
-  const checkout=session.checkout!,expected=checkout.expected;
-  const lines=reading.cart;checkout.cart=lines.map(line=>({title:line.title,price:line.price,quantity:line.quantity,variant:line.variant}));
-  const line=lines.find(item=>titleMatches(expected.title,item.title));
-  const problems:string[]=[];
-  if(reading.kind!=='cart'&&!lines.length){checkout.state='failed';checkout.note='The basket page was not readable, so I cannot confirm what is in it. Check it yourself before paying.';checkout.handoffUrl=merchant.cartUrl;step(session,checkout.note);return;}
-  if(!line)problems.push('the item is not in the basket');
+  const checkout=session.checkout!,expected=checkout.expected,lines=reading.cart;
+  checkout.cart=lines.map(line=>({title:line.title,price:line.price,quantity:line.quantity,variant:line.variant}));checkout.handoffUrl=merchant.cartUrl;checkout.changes=[];checkout.unknowns=[];
+  if(reading.kind!=='cart'&&!lines.length){checkout.state='cart_unverified';checkout.unknowns=['the basket page was not readable'];checkout.note='I could not read the basket, so I cannot confirm what is in it. Check it yourself before paying.';step(session,checkout.note);return;}
+  const problems:string[]=[],unknowns:string[]=[],has=(line:typeof lines[number],value:string)=>line.variant.toLowerCase().includes(value.toLowerCase());
+  // Identify the line by the store's own item id when both sides have one, otherwise by title.
+  const byId=expected.itemId?lines.filter(line=>line.ref&&line.ref===expected.itemId):[];
+  let matches=byId.length?byId:lines.filter(line=>(!expected.itemId||!line.ref)&&titleMatches(expected.title,line.title));
+  // Same listing in several options: only the chosen option counts.
+  if(matches.length>1&&expected.variant.length){const exact=matches.filter(line=>expected.variant.every(want=>has(line,want.value)));if(exact.length)matches=exact;}
+  const line=matches.length===1?matches[0]:null;
+  if(!matches.length)problems.push('the item is not in the basket');
+  else if(!line)unknowns.push(`the basket has ${matches.length} lines that could be this item and I cannot tell them apart`);
   else{
-   if(expected.price&&line.price&&!sameMoney(expected.price,line.price))problems.push(`the basket price is ${formatMoney(line.price)}, not ${formatMoney(expected.price)}`);
-   if(expected.price&&!line.price)problems.push('the basket does not show a price for it');
-   if(line.quantity!==null&&line.quantity!==1)problems.push(`the basket has ${line.quantity} of them, not 1`);
-   for(const want of expected.variant)if(line.variant&&!line.variant.toLowerCase().includes(want.value.toLowerCase()))problems.push(`the basket shows ${line.variant}, not ${want.value}`);
+   if(!byId.length&&expected.itemId&&line.ref&&line.ref!==expected.itemId)problems.push('the basket line is a different listing');
+   if(!line.price)unknowns.push('the basket does not show a price for it');
+   else if(!expected.price)unknowns.push('there is no approved price to compare with');
+   else if(!sameMoney(expected.price,line.price))problems.push(`the basket price is ${formatMoney(line.price)}, not ${formatMoney(expected.price)}`);
+   if(line.quantity===null)unknowns.push('the basket does not show the quantity');
+   else if(line.quantity!==1)problems.push(`the basket has ${line.quantity} of them, not 1`);
+   for(const want of expected.variant){
+    if(!line.variant)unknowns.push(`the basket does not show the ${want.name.toLowerCase()} (${want.value} was chosen)`);
+    else if(!has(line,want.value))problems.push(`the basket shows ${line.variant}, not ${want.value}`);
+   }
   }
-  if(lines.length>1&&line)checkout.note=`The basket also holds ${lines.length-1} other item(s) that were already there.`;
-  checkout.handoffUrl=merchant.cartUrl;
-  if(problems.length){checkout.state='cart_mismatch';checkout.changes=problems;checkout.note=`The basket does not match what you approved: ${problems.join('; ')}. Fix or empty it on ${merchant.name} before paying.`;}
-  else{checkout.state='in_cart';checkout.changes=[];checkout.note=`In your ${merchant.name} basket at ${formatMoney(line!.price??expected.price)}${line!.variant?` (${line!.variant})`:''}. ${checkout.note} Open the basket and pay there yourself.`.replace(/\s+/g,' ');}
+  const others=line?lines.length-1:0,extra=others?` The basket also holds ${others} other item(s).`:'';
+  if(problems.length){checkout.state='cart_mismatch';checkout.changes=problems;checkout.unknowns=unknowns;checkout.note=`The basket does not match what you approved: ${problems.join('; ')}. Fix or empty it on ${merchant.name} before paying.`;}
+  else if(unknowns.length){checkout.state='cart_unverified';checkout.unknowns=unknowns;checkout.note=`I could not confirm the basket: ${unknowns.join('; ')}. Check it on ${merchant.name} yourself before paying.`;}
+  else{checkout.state='in_cart';checkout.note=`In your ${merchant.name} basket at ${formatMoney(line!.price)}${line!.variant?` (${line!.variant})`:''}, quantity 1.${extra} Open the basket and pay there yourself.`;}
   step(session,checkout.note);
  }
  /** A page the owner opened themselves in the paired browser and asked Oron to read. */
@@ -359,11 +384,12 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
    if(reading.kind==='order'&&reading.order){
     const checkout=session.checkout,orders=deps.fixtureOrders?await deps.fixtureOrders(owner,merchant).catch(()=>[]):[];
     const order=orders.find(item=>item.id===reading.order!.id);
-    if(!checkout||!['in_cart','cart_mismatch','manual_cart'].includes(checkout.state)){summary='There is no basket step waiting for a receipt.';return;}
-    if(!order){summary='I only record receipts from Oron’s simulated shop, where I can check the order record. For real stores, your order confirmation stays with the store.';return;}
+    if(!checkout||!['in_cart','cart_mismatch','cart_unverified','manual_cart'].includes(checkout.state)){summary='There is no basket step waiting for a receipt.';return;}
+    if(checkout.state!=='in_cart'&&merchantOf(session,merchant.id).canAddToCart&&checkout.state!=='manual_cart'){summary='The basket was never confirmed to match what you approved, so I am not recording this receipt.';return;}
+   if(!order){summary='I only record receipts from Oron’s simulated shop, where I can check the order record. For real stores, your order confirmation stays with the store.';return;}
     checkout.state='ordered_test';checkout.order={id:order.id,total:formatMoney({amount:order.total,currency:'GBP'}),status:order.status};checkout.note=`Test order ${order.id} is confirmed in the simulated shop for ${checkout.order.total}. No payment was taken.`;summary=checkout.note;step(session,checkout.note);return;
    }
-   if(reading.kind==='cart'){if(session.checkout&&['adding','manual_cart','cart_mismatch','in_cart','failed'].includes(session.checkout.state)){verifyCart(session,merchant,reading);summary=session.checkout.note;}else summary='Read the basket, but no choice is waiting on it.';return;}
+   if(reading.kind==='cart'){if(session.checkout&&['adding','manual_cart','cart_mismatch','cart_unverified','in_cart','failed'].includes(session.checkout.state)){verifyCart(session,merchant,reading);summary=session.checkout.note;}else summary='Read the basket, but no choice is waiting on it.';return;}
    if(reading.kind==='search'){const added=addCandidates(session,merchant,reading.results,'merchant_search');for(const candidate of added.slice(0,READS_PER_MERCHANT)){candidate.state='needs_browser';queue(session,{kind:'read',merchantId:merchant.id,url:candidate.url,candidateId:candidate.id});}summary=`Found ${added.length} new product link(s) on this page.`;step(session,`${summary} (${merchant.name}, opened by you)`);recompute(session);return;}
    if(reading.kind!=='product'||!reading.offer){summary='This does not look like a product page.';return;}
    const url=reading.offer.url;
@@ -376,7 +402,7 @@ export function shoppingStore(database:D1Database,deps:ShoppingDeps={}){
  }
  function view(session:ShopSession){
   const now=clock();
-  return {id:session.id,revision:session.revision,status:session.status,query:session.request.query,want:session.request.want,currency:session.request.currency,merchants:session.merchants,
+  return {id:session.id,revision:session.revision,status:session.status,query:session.request.query,want:session.request.want,currency:session.request.currency,currencySource:session.request.currencySource,storesDefaulted:session.request.storesDefaulted,merchants:session.merchants,
    offers:session.offers.map(item=>({id:item.id,...item.offer,verdict:item.verdict,stale:item.offer.checkedAt+STALE_MS<now,rank:session.ranking.ranked.find(row=>row.offerId===item.id)??null,source:session.candidates.find(candidate=>candidate.id===item.candidateId)?.source??'merchant_search'})),
    unread:session.candidates.filter(candidate=>candidate.state!=='read'&&candidate.state!=='pending'&&!session.offers.some(item=>item.candidateId===candidate.id)).map(candidate=>({id:candidate.id,merchantId:candidate.merchantId,url:candidate.url,title:candidate.title,state:candidate.state,note:candidate.note,source:candidate.source})),
    notInspected:session.candidates.filter(candidate=>candidate.state==='pending').length,ranking:session.ranking,checkout:session.checkout,pendingBrowser:session.tasks.filter(task=>task.state==='queued'||task.state==='claimed'||task.state==='acting').map(task=>({id:task.id,kind:task.kind,merchantId:task.merchantId,url:task.url,origin:merchantOf(session,task.merchantId).origin})),

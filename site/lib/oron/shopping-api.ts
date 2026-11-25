@@ -56,20 +56,22 @@ export function shoppingApi(database:D1Database,siteOrigin:string,overrides:Shop
 }
 /** The chat reply for a shopping search: short, grounded, with the real link. Exact evidence stays in the Shopping page. */
 export function shoppingReply(view:ShopSessionView):AssistantReply{
- const offers=view.offers,best=offers.find(item=>item.id===view.ranking.cheapestId),known=offers.find(item=>item.id===view.ranking.cheapestKnownTotalId);
+ const offers=view.offers,ranking=view.ranking,best=offers.find(item=>item.id===(ranking.cheapestKnownTotalId??ranking.lowestItemPriceId));
  const label=(offer:typeof offers[number])=>`${offer.title}${offer.selected.length?` (${offer.selected.map(item=>item.value).join(', ')})`:''} on ${offer.merchantName}: ${offer.rank?.note??formatMoney(offer.price)}`;
  const sections:AssistantReply['sections']=[],sources:AssistantReply['sources']=[];
  let summary:string;
  if(best){
-  summary=`Cheapest verified match of the ${view.ranking.inspected} I read: ${label(best)}`;sources.push({title:best.title,url:best.url});
-  if(known&&known.id!==best.id){sections.push({title:'Cheapest with a known delivery cost',items:[label(known)]});sources.push({title:known.title,url:known.url});}
-  const others=view.ranking.ranked.slice(1,4).map(row=>offers.find(item=>item.id===row.offerId)).filter((item):item is typeof offers[number]=>!!item&&item.id!==known?.id);
+  summary=`${ranking.winner==='verified'?`Cheapest verified match of the ${ranking.inspected} I read`:ranking.winner==='provisional'?'Cheapest with a known delivered total so far':'No match has a fully known delivered total. Lowest item price'}: ${label(best)}`;sources.push({title:best.title,url:best.url});
+  if(ranking.winner==='provisional')sections.push({title:'Not confirmed as the cheapest',items:ranking.caveats});
+  const others=ranking.ranked.filter(row=>row.offerId!==best.id).slice(0,3).map(row=>offers.find(item=>item.id===row.offerId)).filter((item):item is typeof offers[number]=>!!item);
   if(others.length){sections.push({title:'Also suitable',items:others.map(label)});for(const item of others)sources.push({title:item.title,url:item.url});}
  }else summary=offers.length?`I read ${offers.length} listing(s) but could not confirm any as a match`:'I could not read any product page for that';
  const notes:string[]=[];
+ if(view.storesDefaulted)notes.push('You named no store, so I checked Amazon UK and Temu');
+ if(view.currencySource!=='store_default')notes.push(`Compared in ${view.currency} only; other currencies are listed but not converted`);
  const rejected=offers.filter(item=>item.verdict.status!=='suitable').length;
  if(best&&rejected)notes.push(`${rejected} other listing(s) were ruled out or could not be confirmed`);
  for(const merchant of view.merchants)if(merchant.state==='needs_browser')notes.push(`${merchant.name} needs your paired browser: open the Oron companion and press Run shopping steps`);else if(merchant.state!=='read')notes.push(`${merchant.name}: nothing verified (${merchant.state==='blocked'?'it asked for a sign-in or verification, which I leave to you':'no readable product pages'})`);
- if(notes.length)sections.push({title:'Not verified',items:notes});
+ if(notes.length)sections.push({title:'Worth knowing',items:notes});
  return normalizeAssistantReply({summary,sections,sources,followUp:best?'Pick one in Shopping and I’ll recheck the price before anything goes in a basket':null});
 }

@@ -1,4 +1,5 @@
 import { fieldHash, normalizeSnapshot, schemaHash } from "./protocol.mjs";
+import { SHOP_LIMITS, captureShopPage, merchantForHost } from "./shopping.mjs";
 
 const DEFAULT_ORIGIN = "https://oron-assistant-260929.bedelau59.chatgpt.site";
 const inspectionByTab = new Map();
@@ -387,6 +388,96 @@ chrome.tabs.onRemoved.addListener(tabId => {
   inspectionByTab.delete(tabId);
 });
 
+// ----- Shopping: an observe/act loop. Oron's server decides every step from a read-only page reading. The only
+// page changes are choosing a product option the owner picked and one click on the add-to-basket button after the
+// owner approved the rechecked price. Nothing here types, signs in, pays, or acts on a challenge page.
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const settle = async (tabId, timeout = 20_000) => {
+  const until = Date.now() + timeout; await sleep(350);
+  while (Date.now() < until) { const tab = await chrome.tabs.get(tabId); if (tab.status === "complete") { await sleep(450); return tab; } await sleep(200); }
+  return chrome.tabs.get(tabId);
+};
+let shopTabId;
+const shopTab = async url => {
+  if (shopTabId) { try { await chrome.tabs.get(shopTabId); await chrome.tabs.update(shopTabId, { url }); return settle(shopTabId); } catch { shopTabId = undefined; } }
+  const tab = await chrome.tabs.create({ url, active: false }); shopTabId = tab.id; return settle(tab.id);
+};
+const shopCapture = async tabId => {
+  const tab = await chrome.tabs.get(tabId), profile = merchantForHost(new URL(tab.url).host);
+  const capture = await execute(tabId, captureShopPage, [profile, SHOP_LIMITS]);
+  if (!capture || capture.error) throw Error(capture?.error || "The page could not be read.");
+  return capture;
+};
+// Chooses one option the owner picked, the way a person would: set the native select or tick the native radio.
+const pageSelectOption = ({ kind, control, value }) => {
+  const visible = node => { const rect = node.getBoundingClientRect(), style = getComputedStyle(node); return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none"; };
+  if (document.querySelector("input[type='password'], iframe[src*='captcha' i], iframe[src*='challenge' i]")) return { ok: false, reason: "The page is asking for a sign-in or verification." };
+  if (kind === "select") {
+    const node = [...document.querySelectorAll("select")].find(item => (item.name || item.id) === control && visible(item));
+    const option = node && [...node.options].find(item => item.value === value && !item.disabled);
+    if (!node || node.disabled || !option) return { ok: false, reason: "That option is no longer on the page." };
+    if (node.value !== value) { node.value = value; node.dispatchEvent(new Event("input", { bubbles: true })); node.dispatchEvent(new Event("change", { bubbles: true })); }
+    return { ok: true };
+  }
+  if (kind === "radio") {
+    const node = [...document.querySelectorAll("input[type='radio']")].find(item => item.name === control && item.value === value && !item.disabled);
+    if (!node) return { ok: false, reason: "That option is no longer on the page." };
+    if (!node.checked) node.click();
+    return { ok: true };
+  }
+  return { ok: false, reason: "That kind of option needs you." };
+};
+// One click on the merchant's own add-to-basket button. Refuses anything that is not a plain visible button on a
+// page with no sign-in, payment or verification controls.
+const pageAddToCart = selectors => {
+  const visible = node => { const rect = node.getBoundingClientRect(), style = getComputedStyle(node); return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none"; };
+  if (document.querySelector("input[type='password'], input[autocomplete^='cc-'], input[autocomplete='one-time-code'], iframe[src*='captcha' i], iframe[src*='challenge' i]")) return { clicked: false, reason: "The page is asking for a sign-in, payment or verification." };
+  for (const selector of selectors || []) {
+    let nodes = []; try { nodes = [...document.querySelectorAll(selector)]; } catch { continue; }
+    const node = nodes.find(item => (item instanceof HTMLButtonElement || item instanceof HTMLInputElement && ["submit", "button"].includes(item.type)) && visible(item) && !item.disabled);
+    if (node) { node.click(); return { clicked: true }; }
+  }
+  return { clicked: false, reason: "No add-to-basket button was found." };
+};
+const shopReport = body => deviceFetch("/api/browser/device/shop-report", { method: "POST", body });
+const runShopping = async sessionId => {
+  const done = []; let needsAccess = "";
+  for (let step = 0; step < 14; step++) {
+    const { task } = await deviceFetch("/api/browser/device/shop-next", { method: "POST", body: sessionId ? { sessionId } : {} });
+    if (!task) break;
+    const base = { sessionId: task.sessionId, taskId: task.id };
+    try {
+      if (!(await chrome.permissions.contains({ origins: [`${task.origin}/*`] }))) { needsAccess = task.merchant; await shopReport({ ...base, error: `The companion has no access to ${task.merchant} yet. Allow it in the companion, then run the steps again.` }); done.push(`${task.merchant}: access not granted`); break; }
+      let tab = await shopTab(task.url);
+      if (new URL(tab.url).origin !== task.origin) throw Error(`${task.merchant} sent the browser to another site.`);
+      for (const choice of task.select || []) {
+        const picked = await execute(tab.id, pageSelectOption, [choice]);
+        if (!picked?.ok) throw Error(picked?.reason || "The option could not be chosen.");
+        tab = await settle(tab.id);
+      }
+      let report = await shopReport({ ...base, capture: await shopCapture(tab.id) });
+      if (report.act?.type === "add_to_cart") {
+        const click = await execute(tab.id, pageAddToCart, [report.act.selectors]);
+        if (!click?.clicked) report = await shopReport({ ...base, phase: "post", error: `${click?.reason || "The button could not be pressed."} Nothing was added.` });
+        else {
+          // The click is never repeated. Whatever happened, the basket page is the evidence.
+          await settle(tab.id); tab = await shopTab(report.act.cartUrl);
+          report = await shopReport({ ...base, phase: "post", capture: await shopCapture(tab.id) });
+        }
+      }
+      done.push(report.summary || task.kind);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      try { await shopReport({ ...base, error: message.slice(0, 180) }); } catch { /* the lease will expire */ }
+      done.push(`${task.merchant}: ${message}`);
+    }
+  }
+  return { steps: done.length, summary: done.slice(-4).join(" "), needsAccess };
+};
+const readShopPage = async tabId => {
+  const response = await deviceFetch("/api/browser/device/shop-read", { method: "POST", body: { capture: await shopCapture(tabId) } });
+  return { ok: response.ok, summary: response.summary };
+};
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   (async () => {
     if (message.type === "status") {
@@ -403,6 +494,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (message.type === "inspect") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await inspect(active.id)); return; }
     if (message.type === "availability") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await readAvailability(active.id)); return; }
+    if (message.type === "shop-run") { sendResponse(await runShopping(typeof message.sessionId === "string" ? message.sessionId : "")); return; }
+    if (message.type === "shop-read") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await readShopPage(active.id)); return; }
     if (message.type === "observe") { if (!active?.id) throw Error("No active tab is available."); sendResponse(await observe(active.id)); return; }
     const tabId = Number.isSafeInteger(message.tabId) ? message.tabId : active?.id;
     if (!tabId) throw Error("No inspected tab is available.");

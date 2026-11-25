@@ -35,6 +35,18 @@ document.querySelector("#availability").addEventListener("click", async () => {
       : `Read ${result.slots.length} time(s) for ${result.partySize} on ${result.date}${result.branch ? ` at ${result.branch}` : ""}: ${result.slots.join(", ") || "none"}. Nothing was changed or booked. Reply "check" to Oron.`);
   } catch (error) { status.textContent = error.message; }
 });
+document.querySelector("#shop-run").addEventListener("click", async () => {
+  try {
+    // Store access is asked for here, on your click, and only for the stores Oron shops on. Declining keeps everything else working.
+    const origins = chrome.runtime.getManifest().optional_host_permissions || [];
+    if (origins.length) { try { await chrome.permissions.request({ origins }); } catch { /* declined or unavailable */ } }
+    await act({ type: "shop-run" }, result => !result.steps ? "No shopping steps are waiting. Start a search in Oron first."
+      : `${result.summary} ${result.needsAccess ? "" : "Oron never signs in, pays or answers a verification page."}`.trim());
+  } catch (error) { status.textContent = error.message; }
+});
+document.querySelector("#shop-read").addEventListener("click", async () => {
+  try { await act({ type: "shop-read" }, result => `${result.summary} Nothing on the page was changed.`); } catch (error) { status.textContent = error.message; }
+});
 document.querySelector("#inspect").addEventListener("click", async () => {
   try { const result = await act({ type: "inspect" }, result => result.recovering ? `Reinspection sent. A prior action remains paused; this new review cannot auto-submit it.` : `Inspection ${result.inspectionId} sent with ${result.fields} fields.${result.blockers?.length ? ` Oron will not fill this page (${result.blockers.map(kind => ({ login: "sign-in", captcha: "captcha", payment: "payment", otp: "one-time code", required_unsupported: "a required field it cannot fill" })[kind]).join(", ")}). Finish it yourself.` : ""}`); inspectedTabId = result.tabId; document.querySelector("#inspection").textContent = `Inspection: ${result.inspectionId}`; await refreshGrants(); } catch (error) { status.textContent = error.message; }
 });

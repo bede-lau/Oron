@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Oron Browser Companion",
-  "version": "0.1.2",
-  "description": "Pairs an approved Oron device to inspect and fill ordinary browser forms.",
+  "version": "0.1.3",
+  "description": "Pairs an approved Oron device to inspect and fill ordinary browser forms and to read shop pages.",
   "permissions": ["activeTab", "declarativeNetRequest", "scripting", "storage", "tabs"],
   "host_permissions": ["https://oron-assistant-260929.bedelau59.chatgpt.site/*"],
+  "optional_host_permissions": ["https://www.amazon.co.uk/*", "https://www.temu.com/*", "https://www.dunelm.com/*", "https://www.ikea.com/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "Oron Browser Companion" }
 }
