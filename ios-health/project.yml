@@ -15,7 +15,6 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.oron.healthpilot
-        PRODUCT_NAME: "Oron Health"
         PRODUCT_MODULE_NAME: OronHealth
         CODE_SIGN_ENTITLEMENTS: OronHealth.entitlements
         TARGETED_DEVICE_FAMILY: "1"
