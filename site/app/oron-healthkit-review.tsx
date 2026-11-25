@@ -22,6 +22,7 @@ export default function HealthKitReview() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const fileRequest = useRef(0);
   const endpoint = '/api/healthkit';
 
@@ -31,7 +32,7 @@ export default function HealthKitReview() {
       if (!controller.signal.aborted) setView(result);
     }).catch(() => { if (!controller.signal.aborted) setError('Couldn’t load Apple Health settings.'); });
     return () => controller.abort();
-  }, []);
+  }, [loadAttempt]);
 
   async function chooseFile(file?: File) {
     const selected = ++fileRequest.current;
@@ -71,7 +72,17 @@ export default function HealthKitReview() {
       <p>Import daily step totals you reviewed on your iPhone. Oron keeps one encrypted snapshot.</p>
     </div></div>
     {error && <p role="alert">{error}</p>}
+    {!view && (error ? <Button variant="outline" onClick={() => {
+      setError(''); setLoadAttempt(previous => previous + 1);
+    }}>Retry Apple Health settings</Button> : <p role="status">Loading Apple Health settings…</p>)}
     {notice && <p role="status">{notice}</p>}
+    <details><summary>Where do I get the step file?</summary>
+      <ol>
+        <li>On your iPhone, open the Oron Health pilot app and choose <strong>Read steps for review</strong>.</li>
+        <li>Choose which step data to share, review the dates, then tap <strong>Save these totals on my iPhone</strong>.</li>
+        <li>In these settings, enable imports and choose the file in <strong>On My iPhone → Oron Health → Reviewed exports</strong>. Check the preview before saving it in Oron.</li>
+      </ol>
+    </details>
     {view && (view.enabled ? <>
       <label htmlFor="healthkit-file">Choose your reviewed Oron Health JSON file</label>
       <input id="healthkit-file" type="file" accept="application/json,.json" disabled={busy} onChange={event => {

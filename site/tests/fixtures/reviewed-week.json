@@ -1,0 +1,35 @@
+{
+  "format": "oron.apple-health.steps.v1",
+  "generatedAt": "2025-03-31T00:15:00Z",
+  "timeZone": "Europe/London",
+  "days": [
+    {
+      "date": "2025-03-24",
+      "steps": null
+    },
+    {
+      "date": "2025-03-25",
+      "steps": 0
+    },
+    {
+      "date": "2025-03-26",
+      "steps": 10
+    },
+    {
+      "date": "2025-03-27",
+      "steps": null
+    },
+    {
+      "date": "2025-03-28",
+      "steps": 20
+    },
+    {
+      "date": "2025-03-29",
+      "steps": 30
+    },
+    {
+      "date": "2025-03-30",
+      "steps": 40
+    }
+  ]
+}

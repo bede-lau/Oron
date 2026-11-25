@@ -23,6 +23,7 @@ test('private Settings reviews local steps and preserves a chosen question throu
   const journal = {today, entries:[], overview:null, preferences:{enabled:true, overview:false}};
   const health = {enabled:true, revision:'v1', snapshot:null};
   let healthWrites = 0;
+  let healthReads = 0;
   await page.route('**/api/journal**', async route => {
     const request = route.request();
     if (request.method() !== 'GET') journal.entries = [{...request.postDataJSON(), id:'entry', revision:'v1'}];
@@ -30,10 +31,17 @@ test('private Settings reviews local steps and preserves a chosen question throu
   });
   await page.route('**/api/healthkit', async route => {
     const request = route.request();
+    if (request.method() === 'GET' && ++healthReads === 1) {
+      return route.fulfill({status:503, json:{error:'Temporarily unavailable'}});
+    }
     if (request.method() === 'POST') { healthWrites++; health.snapshot = request.postDataJSON().snapshot; }
     await route.fulfill({json:health});
   });
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/tests/wellbeing-settings-harness.html');
+  await page.getByRole('button',{name:'Retry Apple Health settings'}).click();
+  await page.getByText('Where do I get the step file?').click();
+  await page.getByText('On My iPhone → Oron Health → Reviewed exports').waitFor();
+  assert.equal(healthWrites,0);
   const prompt = page.getByLabel('Reflection question (optional)');
   await prompt.fill('What did I enjoy about studying?');
   await page.getByLabel('Reflection', {exact:true}).fill('Working together.');
