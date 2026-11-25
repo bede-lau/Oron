@@ -1,7 +1,7 @@
 import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
 import {renderTelegramVisual,splitTelegram,TELEGRAM_CAPTION_UNITS} from './format';
-import {wantsPlainReply} from './venue-cards';
+import {visualPreference} from './venue-cards';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
 import {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS,type TurnOutcome} from './turns';
@@ -151,7 +151,7 @@ export async function linkBot(owner:string){
  * buttons); only an explicit Telegram rejection of that first message allows one text send in its place. An
  * uncertain result (timeout, redirect, unreadable response) is never retried, so nothing is delivered twice.
  */
-export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean;plain?:boolean}={}){
+export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean;links?:boolean;photos?:boolean}={}){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
  const visual=renderTelegramVisual(reply,options);
  const markup=visual.buttons.length?{reply_markup:{inline_keyboard:[visual.buttons.map(button=>({text:button.text,url:button.url}))]}}:{};
@@ -552,7 +552,7 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    const sendStarted=monotonicNow();await sendReply(owner,reply,{includeSources:asksForSourceLinks(message.text)&&!wantsPlainReply(message.text),plain:wantsPlainReply(message.text)});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
+    const sendStarted=monotonicNow();const allowed=visualPreference(message.text);await sendReply(owner,reply,{includeSources:allowed.links&&asksForSourceLinks(message.text),links:allowed.links,photos:allowed.photos});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){

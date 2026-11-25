@@ -248,11 +248,18 @@ function normalizeVenueCards(value: unknown): VenueCard[] {
  * there is one, may carry the reply as a caption. Several venues: each name in the text links to that venue, with
  * no extra words. Text and entity offsets are UTF-16 code units, the same units Telegram counts.
  */
-export function renderTelegramVisual(input: unknown, options: { includeSources?: boolean; plain?: boolean } = {}): TelegramVisual {
+export function renderTelegramVisual(input: unknown, options: { includeSources?: boolean; links?: boolean; photos?: boolean } = {}): TelegramVisual {
   const reply = normalizeAssistantReply(input);
-  const sources = options.includeSources === true && !options.plain;
-  const cards = options.plain ? [] : reply.venueCards ?? [];
-  if (!cards.length) return { ...renderNormalizedReply(reply, sources, true), buttons: [], photo: null };
+  const links = options.links !== false, photos = options.photos !== false;
+  const sources = options.includeSources === true && links;
+  const cards = reply.venueCards ?? [];
+  if (!cards.length || (!links && !photos)) return { ...renderNormalizedReply(reply, sources, true), buttons: [], photo: null };
+  if (!links) {
+    // No clickable link, footer or button: only the one named venue's photo, which the owner asked for.
+    const plain = renderNormalizedReply(reply, false, true);
+    const named = cards.length === 1 && plain.text.toLocaleLowerCase().includes(cards[0].name.toLocaleLowerCase());
+    return { ...plain, buttons: [], photo: named ? cards[0].photo ?? null : null };
+  }
   // A venue already linked on its own name is not repeated in the Sources footer.
   const body = renderNormalizedReply(reply, false, true).text;
   const shown = new Set(cards.filter(card => card.website && body.toLocaleLowerCase().includes(card.name.toLocaleLowerCase())).map(card => card.website!));
@@ -284,7 +291,7 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
   const buttons: TelegramButton[] = [];
   if (card?.map) buttons.push({ text: 'Map', url: card.map });
   if (card?.booking && card.booking !== card.website) buttons.push({ text: 'Book', url: card.booking });
-  return { text: base.text, entities, buttons, photo: card?.photo ?? null };
+  return { text: base.text, entities, buttons, photo: photos ? card?.photo ?? null : null };
 }
 
 type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string; skip?: number }>; separatorBefore?: string };

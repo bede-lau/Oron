@@ -28,15 +28,38 @@ export function isVenueDiscoveryRequest(message:string):boolean{
  return message.length<=600&&/\b(?:restaurants?|bistro|caf[eé]s?|coffee|brunch|lunch|dinner|breakfast|supper|eat|eats|food|pubs?|bars?|ramen|sushi|pizza|omakase|izakaya|tapas|bakery|dim\s*sum)\b/i.test(message)
   &&/\b(?:recommend|suggest|where|best|good|great|nice|cheap|inexpensive|affordable|find|any|which|options?|ideas?|places?|spots?)\b/i.test(message);
 }
-/** The owner declined links, sources or pictures, or asked for text only: no footer, name links, buttons or photo. */
-export function wantsPlainReply(message:string):boolean{
- return /\b(?:no|without|skip(?:\s+the)?|don(?:'|’)?t\s+(?:send|include|add|show|give)(?:\s+(?:me|any))?)\s+(?:any\s+)?(?:links?|urls?|sources?|citations?|photos?|pictures?|images?|pics?|buttons?|previews?)\b|\b(?:text|words)\s+only\b|\bjust\s+(?:the\s+)?(?:text|name|names)\b/i.test(message);
+const LINK_WORD="(?:links?|urls?|sources?|citations?|buttons?|previews?|websites?)";
+const PHOTO_WORD="(?:photos?|pictures?|images?|pics?)";
+const DECLINE="\\b(?:no|without|skip(?:\\s+the)?|don(?:'|’)?t\\s+(?:send|include|add|show|give)(?:\\s+(?:me|any))?)\\s+(?:any\\s+)?";
+const ANY_WORD=`(?:${LINK_WORD}|${PHOTO_WORD})`;
+/** What a decline covers: "no links", "without sources or photos", "no photos, links or buttons". */
+const DECLINED=new RegExp(`${DECLINE}(${ANY_WORD}(?:\\s*(?:,|or|and|nor|&)\\s*(?:any\\s+)?${ANY_WORD})*)`,'gi');
+/**
+ * What the owner allowed on this reply. Declining photos keeps verified links and buttons; declining links removes
+ * every clickable link, the Sources footer and buttons, and still allows a photo only when one was expressly asked
+ * for; "text only" turns both off.
+ */
+export function visualPreference(message:string):{links:boolean;photos:boolean}{
+ if(/\b(?:text|words)\s+only\b|\bjust\s+(?:the\s+)?(?:text|name|names)\b|\bplain\s+text\b/i.test(message))return {links:false,photos:false};
+ let links=true,photos=true,rest=message;
+ for(const match of message.matchAll(DECLINED)){
+  if(new RegExp(`\\b${LINK_WORD}\\b`,'i').test(match[1]))links=false;
+  if(new RegExp(`\\b${PHOTO_WORD}\\b`,'i').test(match[1]))photos=false;
+  rest=rest.replace(match[0],' ');
+ }
+ // Without links a photo has no linked name beside it, so it is sent only when the owner asked for one.
+ if(!links&&photos)photos=new RegExp(`\\b${PHOTO_WORD}\\b`,'i').test(rest);
+ return {links,photos};
 }
+/** The owner declined links, sources or pictures, or asked for text only. */
+export function wantsPlainReply(message:string):boolean{const allowed=visualPreference(message);return !allowed.links||!allowed.photos;}
 /** The owner asked for more than one place. */
 const asksForSeveral=(message:string)=>/\b(?:restaurants|places|spots|options|ideas|caf[eé]s|bars|pubs|a\s+few|some|several|a\s+couple|couple\s+of|top\s+\d+|[2-9]|two|three|four|five|list)\b/i.test(message);
 
 /** Hosts that write about venues. They are never a venue's own site, even when the reply names them. */
 const GUIDE=/(?:^|\.)(?:timeout\.[a-z.]+|squaremeal\.co\.uk|designmynight\.com|hardens\.com|theinfatuation\.com|eater\.com|standard\.co\.uk|theguardian\.com|telegraph\.co\.uk|bbc\.[a-z.]+|facebook\.com|instagram\.com|tiktok\.com|x\.com|twitter\.com|youtube\.com|reddit\.com|wikipedia\.org|wikivoyage\.org|michelin\.com|deliveroo\.[a-z.]+|ubereats\.com|just-eat\.[a-z.]+|bing\.com|apple\.com)$/i;
+/** Review and search hosts list venues but take no bookings: never a Book link. */
+const REVIEW_SITE=/(?:^|\.)(?:google\.[a-z.]+|yelp\.[a-z.]+|tripadvisor\.[a-z.]+)$/i;
 const SECOND_LEVEL=new Set(['co','com','org','net','ac','gov']);
 const TRADE=/^(?:restaurants?|kitchen|bar|cafe|dining|group|uk|london|official)?$/;
 /** Path words that name a kind of page, not a branch. */
@@ -91,16 +114,18 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   if(!name||asked.includes(squash(name))||found.some(item=>item.name===name))continue;
   // Branch pages: a path segment that names a place. One is "the" branch only when it is the place asked about or named in the reply.
   const branchSegments=(url:URL)=>segmentsOf(url).filter(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)).map(squash).filter(segment=>segment.length>=4&&segment!==host.brand);
-  const wanted=host.pages.filter(url=>{const named=branchSegments(url);return named.length>0&&named.every(segment=>asked.includes(segment)||said.includes(segment)||segment.startsWith(host.brand)&&(asked+said).includes(segment.slice(host.brand.length)));});
-  const distinct=[...new Set(wanted.map(url=>url.origin+url.pathname))];
-  const page=distinct.length===1?wanted.find(url=>url.origin+url.pathname===distinct[0])!:null;
-  const home=host.pages.find(url=>segmentsOf(url).length===0)??new URL(host.pages[0].origin+'/');
-  const website=page?page.origin+page.pathname:home.href;
+  const wanted=host.pages.filter(url=>{const named=branchSegments(url);return named.length>0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&named.every(segment=>asked.includes(segment)||said.includes(segment)||segment.startsWith(host.brand)&&(asked+said).includes(segment.slice(host.brand.length)));});
+  const distinct=[...new Set(wanted.map(url=>url.href))];
+  const page=distinct.length===1?wanted[0]:null;
+  // Without the branch page, the link is the site's home page or a general page, and only if search returned it.
+  const home=host.pages.find(url=>segmentsOf(url).length===0)??host.pages.find(url=>branchSegments(url).length===0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)));
+  if(!page&&!home)continue;
+  const website=(page??home!).href;
   // "Book" is a booking page for this venue: on its own site, or a platform page whose path names it (and the branch asked about).
   const area=page?branchSegments(page):[];
-  const bookingPage=host.pages.find(url=>segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&(distinct.length<=1))
-   ??platformPages.find(url=>{const path=squash(url.pathname);return path.includes(host.brand)&&(area.length?area.some(segment=>path.includes(segment.startsWith(host.brand)?segment.slice(host.brand.length)||segment:segment)):hosts.size===1&&host.pages.every(candidate=>branchSegments(candidate).length===0));});
-  const booking=bookingPage?cleanVenueLink(bookingPage.origin+bookingPage.pathname)??undefined:undefined;
+  const bookingPage=host.pages.find(url=>segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&branchSegments(url).every(segment=>area.includes(segment)))
+   ??platformPages.find(url=>{if(REVIEW_SITE.test(url.hostname))return false;const path=squash(url.pathname);return path.includes(host.brand)&&(area.length?area.some(segment=>path.includes(segment.startsWith(host.brand)?segment.slice(host.brand.length)||segment:segment)):hosts.size===1&&host.pages.every(candidate=>branchSegments(candidate).length===0));});
+  const booking=bookingPage?bookingPage.href:undefined;
   found.push({name,brand:host.brand,website,page,host:key,...(booking&&booking!==website?{booking}:{})});
  }
  // Buttons and a photo are for a reply about exactly one place: the owner asked for one, one venue is supported,
@@ -113,11 +138,11 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
    if(item.booking)card.booking=item.booking;
    // Branch-specific: the page read must be this venue's own, declare exactly one address for this name, and, on a
    // site with more than one branch, be the branch page itself (never the chain's home page or another branch).
-   const readable=item.page?item.page.origin+item.page.pathname:item.website;
-   const others=hosts.get(item.host)!.pages.some(url=>url.origin+url.pathname!==readable&&segmentsOf(url).some(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)));
+   const readable=item.website;
+   const others=hosts.get(item.host)!.pages.some(url=>url.href!==readable&&segmentsOf(url).some(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)));
    if(item.page||!others){
     readUrl=readable;
-    const declared=places.filter(place=>{try{const url=new URL(place.url);return url.hostname.replace(/^www\./,'')===item.host&&(url.origin+url.pathname).replace(/\/$/,'')===readable.replace(/\/$/,'');}catch{return false;}}).filter(place=>{const other=squash(place.name.replace(/^the\s+/i,''));return other.length>=4&&(other.startsWith(item.brand)||item.brand.startsWith(other));});
+    const declared=places.filter(place=>{try{const url=new URL(place.url);return url.hostname.replace(/^www\./,'')===item.host&&(url.origin+url.pathname).replace(/\/$/,'')===(new URL(readable).origin+new URL(readable).pathname).replace(/\/$/,'');}catch{return false;}}).filter(place=>{const other=squash(place.name.replace(/^the\s+/i,''));return other.length>=4&&(other.startsWith(item.brand)||item.brand.startsWith(other));});
     const addresses=new Set(declared.map(place=>squash(place.address)));
     const place=addresses.size===1?declared.find(entry=>entry.photo)??declared[0]:null;
     if(place){

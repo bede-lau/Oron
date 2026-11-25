@@ -27,7 +27,7 @@ registerHooks({
 const {handleUpdate,sendReply,TelegramDeliveryError}=await import('../lib/oron/telegram.ts');
 const {normalizeAssistantReply,normalizeModelReply,renderTelegramReply,renderTelegramVisual,TELEGRAM_CAPTION_UNITS}=await import('../lib/oron/format.ts');
 const {safeVenuePhoto,venuePagePlaces}=await import('../lib/oron/venue-public-page.ts');
-const {buildVenueCards,cleanVenueLink,isVenueDiscoveryRequest,wantsPlainReply}=await import('../lib/oron/venue-cards.ts');
+const {buildVenueCards,cleanVenueLink,isVenueDiscoveryRequest,visualPreference,wantsPlainReply}=await import('../lib/oron/venue-cards.ts');
 
 type Statement={bind:(...values:SQLInputValue[])=>Statement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
 type Context={after:(fn:()=>void)=>void;mock:{timers:{enable:(options:{apis:('Date')[];now:number})=>void}}};
@@ -385,7 +385,7 @@ test('renderer: caption bound, plain option, one linked venue only gets buttons 
  const short=renderTelegramVisual({...oneVenue,venueCards:[card]});
  assert.equal(short.photo,PHOTO);assert.deepEqual(short.buttons.map(button=>button.text),['Map','Book']);
  assert.deepEqual(links(short.text,short.entities as Data[]),[['Pergola Canary Wharf',SITE]]);
- assert.deepEqual(renderTelegramVisual({...oneVenue,venueCards:[card]},{plain:true,includeSources:true}),{...renderTelegramReply(oneVenue),buttons:[],photo:null});
+ assert.deepEqual(renderTelegramVisual({...oneVenue,venueCards:[card]},{links:false,photos:false,includeSources:true}),{...renderTelegramReply(oneVenue),buttons:[],photo:null});
  // A card whose name is not in the text describes nothing visible: no photo, no buttons.
  const unnamed=renderTelegramVisual({...oneVenue,summary:'Three cheap options',venueCards:[card]});
  assert.equal(unnamed.photo,null);assert.deepEqual(unnamed.buttons,[]);
@@ -424,3 +424,66 @@ for(const typingFails of [false,true]){
   assert.equal(f.status(30),'done');
  });
 }
+
+/* ---------- Mixed photo and link preferences ---------- */
+test('visualPreference separates photo and link opt-outs',()=>{
+ const cases:[string,{links:boolean;photos:boolean}][]=[
+  [LIVE_INPUT,{links:true,photos:true}],
+  ['recommend one cheap restaurant in Canary Wharf, include the website link but no photos',{links:true,photos:false}],
+  ['cheap ramen in Canary Wharf, no pics please',{links:true,photos:false}],
+  ['cheap ramen in Canary Wharf, no links',{links:false,photos:false}],
+  ['cheap ramen in Canary Wharf with a photo but no links',{links:false,photos:true}],
+  ['cheap ramen in Canary Wharf, send a picture, don’t include any urls or buttons',{links:false,photos:true}],
+  ['cheap ramen in Canary Wharf without sources or photos',{links:false,photos:false}],
+  ['cheap ramen in Canary Wharf, no photos, links or buttons',{links:false,photos:false}],
+  ['cheap ramen in Canary Wharf with a photo, text only',{links:false,photos:false}],
+ ];
+ for(const [message,expected] of cases)assert.deepEqual(visualPreference(message),expected,message);
+});
+
+test('"include the website link but no photos": text with the name linked and the map button, no photo',async t=>{
+ const f=fixture(t);
+ await handleUpdate(update(40,'recommend one inexpensive restaurant in Canary Wharf, include the website link but no photos'));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendMessage');
+ assert.deepEqual(links(String(sent.body.text),sent.body.entities as Data[]),[['Pergola Canary Wharf',SITE]]);
+ assert.deepEqual(buttons(sent.body).map(button=>button.text),['Map']);
+ assert.doesNotMatch(JSON.stringify(f.telegram),/terrace\.jpg/);
+});
+
+test('"a photo but no links": the vetted photo with a plain caption, no link entity, no button, no footer',async t=>{
+ const f=fixture(t);
+ await handleUpdate(update(41,'recommend one inexpensive restaurant in Canary Wharf with a photo but no links'));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendPhoto');assert.equal(sent.body.photo,PHOTO);
+ assert.equal(sent.body.reply_markup,undefined);
+ assert.deepEqual(links(String(sent.body.caption),sent.body.caption_entities as Data[]),[]);
+ assert.doesNotMatch(String(sent.body.caption),/Sources|https?:/);
+ assert.match(String(sent.body.caption),/^Pergola Canary Wharf is a good cheap pick/);
+});
+
+test('"no links" without asking for a photo, and "no photos, links or buttons": plain text only',async t=>{
+ const f=fixture(t);
+ await handleUpdate(update(42,'recommend one inexpensive restaurant in Canary Wharf, no links'));
+ await handleUpdate(update(43,'recommend one inexpensive restaurant in Canary Wharf, no photos, links or buttons'));
+ assert.equal(f.sends().length,2);
+ for(const sent of f.sends()){assert.equal(sent.method,'sendMessage');assert.equal(sent.body.reply_markup,undefined);assert.deepEqual(links(String(sent.body.text),sent.body.entities as Data[]),[]);assert.doesNotMatch(String(sent.body.text),/Sources|https?:/);}
+});
+
+/* ---------- Booking and branch link exactness ---------- */
+test('Book and the venue link never point at another branch, a review page or an invented URL',()=>{
+ const reply={summary:'Try Dishoom Canary Wharf, the bacon naan is about £8',sections:[],sources:[],followUp:null};
+ const cards=(urls:string[],summary=reply.summary)=>buildVenueCards({reply:{...reply,summary},message:LIVE_INPUT,evidence:{urls}}).cards;
+ // Another branch's reservation page is not this branch's booking link.
+ assert.deepEqual(cards(['https://www.dishoom.com/canary-wharf/','https://www.dishoom.com/covent-garden/reservations/']),[{name:'Dishoom',website:'https://www.dishoom.com/canary-wharf/'}]);
+ // This branch's own reservation page, or a site-wide one, is.
+ assert.equal(cards(['https://www.dishoom.com/canary-wharf/','https://www.dishoom.com/canary-wharf/reservations/','https://www.dishoom.com/'])[0].booking,'https://www.dishoom.com/canary-wharf/reservations/');
+ // A review page whose path names the venue is never Book; a reservation platform page is.
+ assert.deepEqual(cards(['https://www.dishoom.com/','https://www.tripadvisor.co.uk/Restaurant_Review-Dishoom-London.html'],'Try Dishoom'),[{name:'Dishoom',website:'https://www.dishoom.com/'}]);
+ assert.equal(cards(['https://www.dishoom.com/','https://www.opentable.co.uk/r/dishoom-london'],'Try Dishoom')[0].booking,'https://www.opentable.co.uk/r/dishoom-london');
+ // A branch chosen by query string keeps it; tracking parameters are still removed.
+ assert.deepEqual(cards(['https://www.dishoom.com/locations?branch=canary-wharf&utm_source=google']),[{name:'Dishoom',website:'https://www.dishoom.com/locations?branch=canary-wharf'}],'the returned page keeps its branch selector');
+ assert.deepEqual(cards(['https://www.dishoom.com/canary-wharf?menu=lunch&utm_source=google']),[{name:'Dishoom',website:'https://www.dishoom.com/canary-wharf?menu=lunch'}]);
+ // Only another branch in the results and no home page: no link at all rather than a guessed address.
+ assert.deepEqual(cards(['https://www.dishoom.com/covent-garden/']),[]);
+});
