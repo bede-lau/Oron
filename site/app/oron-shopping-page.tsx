@@ -11,7 +11,11 @@ import { request, formatTime, Spinner } from "./oron-shared";
 
 type Offer = ShopSessionView["offers"][number];
 type Listing = { id: string; query: string; status: string; merchants: string[]; summary: string; checkout: string | null; updatedAt: number };
-const money = (value: { amount: number; currency: string } | null) => value ? new Intl.NumberFormat("en-GB", { style: "currency", currency: value.currency }).format(value.amount) : "Price not shown";
+const money = (value: { amount: number; currency: string } | null) => {
+  if (!value) return "Price not shown";
+  // A page can show an amount with no currency; Intl rejects anything that is not a currency code.
+  try { return new Intl.NumberFormat("en-GB", { style: "currency", currency: value.currency }).format(value.amount); } catch { return `${value.amount.toFixed(2)} (currency not shown)`; }
+};
 const post = <T,>(action: string, body: unknown) => request<T>(`/api/shopping/${action}`, { method: "POST", body: JSON.stringify(body) });
 const WAITING = ["rechecking", "approved", "adding", "cart_rechecking"];
 const verdictLabel = { suitable: "Matches", unsuitable: "Ruled out", unverified: "Not confirmed" } as const;
@@ -117,7 +121,7 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
         {checkout && <div className="shopping-checkout" data-state={checkout.state} data-testid="shopping-checkout">
           <h3>{checkoutTitle[checkout.state] ?? checkout.state}</h3>
           <p className="shopping-checkout__item">{chosen?.merchantName}: {checkout.review?.title ?? checkout.expected.title}{(checkout.review?.variant ?? checkout.expected.variant).length > 0 && ` (${(checkout.review?.variant ?? checkout.expected.variant).map((item) => item.value).join(", ")})`}</p>
-          {checkout.state === "awaiting_approval" && checkout.review && <>
+          {(checkout.state === "awaiting_approval" || checkout.state === "changed") && checkout.review && <>
             <p>Rechecked {formatTime(checkout.review.checkedAt)}: <strong>{money(checkout.review.price)}</strong>, {checkout.review.availability === "in_stock" ? "in stock" : "stock not confirmed"}.</p>
             {checkout.changes.length > 0 && <ul className="shopping-caveats">{checkout.changes.map((item) => <li key={item}>{item}</li>)}</ul>}
             <div className="shopping-actions">
