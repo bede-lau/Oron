@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { registerHooks } from 'node:module';
 import { env } from 'cloudflare:workers';
@@ -38,7 +39,9 @@ test('signed-in owner reviews and removes a synthetic file through the normal AP
   const prefs = await post({operation: 'enable', revision: null});
   assert.equal(prefs.status, 200);
   const { revision } = await prefs.json() as HealthImportView;
-  const snapshot = {format: 'oron.apple-health.steps.v1', generatedAt: '2025-06-01T12:00:00Z', timeZone: 'UTC', days: [{date: '2025-05-31', steps: 23}]};
+  const file = new URL('./fixtures/reviewed-week.json', import.meta.url);
+  const snapshot = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(snapshot.days.length, 7);
   const saved = await post({operation: 'import', reviewed: true, revision, snapshot});
   assert.equal(saved.status, 200);
   const receipt = await saved.json() as HealthImportView;
