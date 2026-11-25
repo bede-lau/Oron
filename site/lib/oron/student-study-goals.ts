@@ -119,7 +119,7 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  // notification for that check-in. Keep the latest provider receipt in either case.
  const changeDelivery=input.operation==='stop'
   ?",'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL,'$.telegram.bindingVersion',NULL"
-  :", '$.telegram.dueAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN MAX(COALESCE(json_extract(data,'$.telegram.dueAt'),0),?) ELSE NULL END, '$.telegram.readyAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN MAX(COALESCE(json_extract(data,'$.telegram.readyAt'),0),?) ELSE NULL END";
+  :", '$.telegram.attempts',0,'$.telegram.dueAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN MAX(COALESCE(json_extract(data,'$.telegram.dueAt'),0),?) ELSE NULL END, '$.telegram.readyAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN MAX(COALESCE(json_extract(data,'$.telegram.readyAt'),0),?) ELSE NULL END";
  const scheduled=goal.telegram?changeDelivery:'';
  const nextTimes=goal.telegram&&input.operation==='check'?[next.nextDueAt,next.nextDueAt]:[];
  const update=await db().prepare("UPDATE records SET data=json_set(data,'$.version',?,'$.payload',?"+scheduled+replyMark+"),updated_at=?"+where)

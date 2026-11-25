@@ -164,3 +164,11 @@ test('a stop during binding revalidation fences the actual outbound request',asy
  const result=await f.tick();assert.equal(result.failed,1);assert.equal(f.sends.length,0);
  assert.equal((await f.list(a))[0].telegram?.enabled,false);
 });
+
+test('a wake-up during quiet hours cannot refresh an old missed occurrence into a morning send',async t=>{
+ const f=await setup(t);await f.link(a,101);
+ await f.control(a,await f.save(a,'Afternoon study'),'enableTelegram');
+ f.set(Date.parse('2026-11-25T23:45:00Z'));await f.tick();assert.equal(f.sends.length,0);
+ f.set(Date.parse('2026-11-26T07:00:00Z'));
+ const result=await f.tick();assert.equal(result.missed,1);assert.equal(result.sent,0);assert.equal(f.sends.length,0);
+});

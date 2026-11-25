@@ -1,13 +1,13 @@
 import {db,get,type Data} from './store';
 import {HttpError} from './auth';
 import {JOB_LIMITS,nextOccurrence,type GoalRunSourcePath,type GoalRunCredentialEvidence} from './jobs';
-import {isQuietTime,quietHoursEnd} from './schedule-time';
+import {deliverySchedule,isQuietTime,quietHoursEnd} from './schedule-time';
 import {studentDeliveryActors,studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin,type StudentDeliveryBinding} from './student-telegram';
 import {studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {changeStudyGoal,studyGoalView,type StudentNotification} from './student-study-goals';
 
 const KIND='student-study-goal';
-const QUIET={start:'22:00',end:'07:00'};
+const QUIET=deliverySchedule({}).quietHours;
 export const STUDENT_DELIVERY_LIMITS={perTick:4,candidates:12,retryMs:10*60_000} as const;
 const sameGoal=" WHERE id=? AND owner=? AND kind='student-study-goal' AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1 AND json_extract(data,'$.telegram.dueAt')=? AND json_extract(data,'$.telegram.readyAt')=?";
 
@@ -35,8 +35,8 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   const grant=access.grant;
   let goal;
   try{goal=await studyGoalView(grant,row,now);}catch{
-   // An unreadable consented goal must not indefinitely block other recipients.
-   await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL)"+sameGoal).bind(...pins).run();
+   // Defer an unreadable goal without withdrawing consent or blocking peers.
+   await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.readyAt',?)"+sameGoal).bind(now+60*60_000,...pins).run();
    report.failed++;continue;
   }
   if(goal.status!=='active')continue;
@@ -47,7 +47,8 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
    report.deferred++;continue;
   }
   const firstEligible=isQuietTime(schedule.dueAt,goal.timeZone,QUIET)?quietHoursEnd(schedule.dueAt,goal.timeZone,QUIET):schedule.dueAt;
-  const missed=now-Math.max(firstEligible,schedule.readyAt)>JOB_LIMITS.missedGraceMs;
+  const graceStart=schedule.attempts>0?Math.max(firstEligible,schedule.readyAt):firstEligible;
+  const missed=now-graceStart>JOB_LIMITS.missedGraceMs;
   const next=nextOccurrence(goal.schedule,goal.timeZone,now);
   const attemptId=crypto.randomUUID();
   const latest={attemptId,bindingVersion:binding.version,goalVersion:row.version,...(schedulerCredential&&sourcePath==='/api/scheduler/tick'?{schedulerCredential}:{}),scheduledFor:schedule.dueAt,at:now,status:missed?'missed':'uncertain',sourcePath};
