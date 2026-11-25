@@ -1,5 +1,31 @@
 # Connection setup runbook
 
+## Hotel availability
+
+“Check HotelDruid demo availability from 2027-06-03 to 2027-06-05 for 2 adults” checks one two-person demo room. Oron verifies the public form options and the response's arrival, departure, adult count and tariff. It reports the provider's total in EUR, any stated final charge or deposit, and the check time. The demonstration does not represent a real property's inventory. Opening the official form starts a separate provider session. [HotelDruid availability demo](https://www.hoteldruid.com/demo/dati/availability_tpl.php) · [HotelDruid booking engine](https://www.hoteldruid.com/en/booking_engine.html)
+
+For a real stay, “Check hotel availability at Premier Inn London King's Cross from 2027-06-03 to 2027-06-05 for 2 adults” carries the requested details into the reply and opens that property's official page. Manchester City (Piccadilly) also has a verified property link. The property must confirm availability, total price and terms. Booking.com's Demand sandbox requires a test API key and affiliate ID. Hotelbeds likewise requires developer credentials. [Booking.com sandbox](https://developers.booking.com/demand/docs/getting-started/sandbox) · [Hotelbeds access](https://developer.hotelbeds.com/documentation/getting-started/)
+
+## UK basketball shopping
+
+“Find Nike basketball shoes in UK 9 under £80” checks the UK men's basketball-performance collection at SwiSh. Each result must have a UK shoe-size option, a GBP price and an available, non-backordered variant. Oron checks up to 64 products and excludes running shoes. It reads Shopify's public Storefront GraphQL API with GB market context. Shopify documents the Ajax API for Shopify-hosted themes. [Shopify Storefront API](https://shopify.dev/docs/api/storefront/2026-10) · [Ajax API scope](https://shopify.dev/docs/api/ajax)
+
+“Find basketball shorts size XL under £35 in the UK” checks the exact size variation at Hoopsfix. T-shirts and hoodies are also supported. Oron checks up to eight catalogued products and reads each matching variation's own price, currency, stock and purchasability. Product links select the verified variant. Prices exclude delivery. A delivered-total limit or arrival deadline remains unverified until the merchant quotes it. Both paths open the merchant for the student's next step. [WooCommerce Store API](https://developer.woocommerce.com/docs/apis/store-api/resources-endpoints/products)
+
+## Public market information
+
+Ask “What is the EUR/USD reference rate?” or “Watch EUR/GBP below 0.84 GBP daily.” Each observation reports the currency per euro, source and as-of date. Confirmation records a silent baseline. A later observed crossing sends one alert and a return across the threshold rearms it. Multiple intraday movements can occur between these daily reference observations. Oron preserves the baseline on stale or unavailable data. ECB normally publishes around 16:00 Frankfurt time on TARGET working days. Oron allows 30 minutes for publication. The reference rates are informational and can differ from transaction prices. [ECB methodology](https://data.ecb.europa.eu/methodology/exchange-rates) · [ECB reuse terms](https://www.ecb.europa.eu/stats/ecb_statistics/governance_and_quality_framework/html/usage_policy.en.html)
+
+“Show the latest ECB market news” reads the bank's dated press releases, speeches and interviews. “Watch ECB market news daily” alerts on new entries. [ECB press feed](https://www.ecb.europa.eu/rss/press.html)
+
+“Show the latest AAPL SEC filings” and “Watch Microsoft SEC filings daily” cover annual, quarterly and current reports, including amendments. Deployment must supply a real operator contact email through `SEC_CONTACT_EMAIL` for the declared EDGAR request header. Recent filings use the SEC acceptance timestamp and link to the original accession in EDGAR. Prices, trading and portfolio access are outside this filing integration. [EDGAR APIs](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) · [SEC fair access](https://www.sec.gov/about/webmaster-frequently-asked-questions)
+
+## Public football watches
+
+Ask “Watch Arsenal fixtures and final scores in the Premier League hourly” or “Watch FC Bayern München in the Bundesliga for fixtures daily.” Oron resolves the exact team and league season, then asks for confirmation. An initial check records the current state. A later check alerts on a new fixture, changed kickoff, verified final score, or score correction. Watches use the existing scheduled checks and paired Telegram delivery.
+
+The free public API covers the selected Premier League or Bundesliga season. The watch checks each team's next and previous league match. Games between checks and results that contributors enter late can be missed. A new season needs a new watch. Match links and data attribution accompany alerts. [OpenLigaDB API](https://api.openligadb.de/index.html) · [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
+
 ## Public YouTube upload watches
 
 Set the private Site environment variable `YOUTUBE_DATA_API_KEY` to a server-side Google API key restricted to YouTube Data API v3. The owner can then ask “Watch https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw for new uploads hourly” and confirm the channel. Each check resolves the channel’s uploads playlist and reads its latest 50 items. The confirmed first read establishes the baseline. Telegram alerts link to newly observed public videos. A missing key or a provider error prevents a verified read. The regular scheduler, paired delivery and quiet-hours settings apply. [YouTube channels](https://developers.google.com/youtube/v3/docs/channels/list) · [Playlist items](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list)
@@ -80,4 +106,16 @@ Credential creation must be handed to the user under the browser's credential ru
 
 The private Settings page shows **Test bank** when the server has `PLAID_SANDBOX_CLIENT_ID` and `PLAID_SANDBOX_SECRET`. Set both through the Site’s server secret settings. Existing encrypted storage uses `TOKEN_ENCRYPTION_KEY`. This integration calls only Plaid Sandbox and requests Transactions. Use a simulated UK institution and complete the account choice on the Plaid-hosted page. Return to Settings and select **Check connection**, then **Read test accounts**. Each read shows up to 100 transactions from the last 30 days, source, currency and balance freshness. The account data is displayed on demand. Disconnect revokes the sandbox Item and removes Oron’s local credential. If an exchange ended ambiguously, inspect the sandbox Item in the Plaid dashboard before establishing a new connection.
 
+Reading the account overview requests 30 days. “Review 90 days for repeating charges” requests up to five pages of 100 transactions and separately checks the last successful institution update. Missing pages, a changing total, duplicate rows, a missing update time, or an update older than 72 hours withhold recurring suggestions. A complete response describes the transactions the institution supplied for the window. The estimate needs three or more posted, similarly sized weekly or monthly outflows to the same merchant in one account and currency. It excludes transfers, card repayments, pending entries and identified refunds.
+
+Candidates display the dates and amounts used. A separately confirmed reminder uses the selected local time and saves the generic text “Review a possible recurring expense” in Agents. The account history stays in the transient review. Disconnecting the bank removes access to it. An owner can dismiss the generic reminder in Agents. [Plaid transaction states](https://plaid.com/docs/transactions/transactions-data/) · [Transactions API](https://plaid.com/docs/api/products/transactions/) · [Item update timestamps](https://plaid.com/docs/api/items/) · [Plaid's sample transaction integration](https://github.com/plaid/tutorial-resources/tree/main/transactions)
+
 The sandbox is free. UK production eligibility and pricing require separate verification with Plaid. [Sandbox](https://plaid.com/docs/sandbox/) · [Hosted Link](https://plaid.com/docs/link/hosted-link/) · [UK pricing](https://plaid.com/en-gb/pricing/)
+
+## Student journal pilot
+
+Pin the private Site owner first. To enroll consenting students, configure the server binding `STUDENT_JOURNAL_PARTICIPANTS` with a JSON array of exact authenticated ChatGPT user IDs, for example `["student-a","student-b"]`. An absent or malformed value enrolls nobody. Ensure each participant can reach the authenticated Site under its actual publication settings.
+
+When an enrolled student opens Oron, their private journal opens with journal and overview consent initially off. Each student controls those preferences. Entries are encrypted in a namespace derived from the pinned owner and signed-in student. The pilot provides no personal email, bank, Telegram, health-account connections or owner settings. Group participation uses its own invitations and preferences.
+
+In owner Settings, use **Student workspace access** to revoke or restore a student. Revoke here before removing the deployment binding entry so old running instances also see the withdrawal. A revoked student cannot read or write through the journal service. Restoration returns their saved entries. Revocation retains the records and cannot erase information a participant already viewed or copied.

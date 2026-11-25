@@ -47,6 +47,10 @@ function previewMatches(value: unknown): WatchMatch[] {
   });
 }
 function matchLabel(condition: string | undefined, count: number, feedId?: string) {
+  if (condition === 'publisher_feed' && feedId?.startsWith('wpcom:')) return `current WordPress.com post${count === 1 ? '' : 's'}`;
+  if (condition === 'publisher_feed' && feedId?.startsWith('sec:')) return `current SEC filing${count === 1 ? '' : 's'}`;
+  if (condition === 'publisher_feed' && feedId?.startsWith('ecb:')) return `current ECB observation${count === 1 ? '' : 's'}`;
+  if (condition === 'publisher_feed' && feedId?.startsWith('openliga:')) return `current sports update${count === 1 ? '' : 's'}`;
   if (condition === 'publisher_feed' && feedId?.startsWith('youtube:')) return `current YouTube upload${count === 1 ? '' : 's'}`;
   if (condition === "publisher_feed") return `current TechCrunch feed item${count === 1 ? "" : "s"}`;
   if (condition === "mastodon_account") return `current public Mastodon status${count === 1 ? "" : "es"}`;
@@ -226,7 +230,7 @@ export function Watches({ state, onError }: { state: State; onError: (message: s
       : watches.length ? <ul>{watches.map(watch => <li key={watch.id}>
       <strong>{watch.title}</strong> · {watch.status === "active" ? setupReady ? "Saved · waiting for checks" : "Saved · setup needed" : watch.status === "stopped" ? "Paused" : watch.status === "snoozed" ? "Snoozed" : watch.status}
       {watch.condition === "topic_watch" && <p>{watch.coverage || "Publicly indexed search results only."} {watch.evidenceLevel === "search_cited" ? "Search-cited matches; these may not be new." : ""}</p>}
-      {watch.condition === "publisher_feed" && <p>{watch.coverage || watch.detail || (watch.feedId?.startsWith('youtube:') ? 'Public YouTube uploads from the selected channel.' : 'TechCrunch RSS feed only.')} Current feed matches may not be new.</p>}
+      {watch.condition === "publisher_feed" && <p>{watch.coverage || watch.detail || (watch.feedId?.startsWith('wpcom:') ? 'Latest 20 public posts from the selected WordPress.com blog.' : watch.feedId?.startsWith('sec:') ? 'Public reports from SEC EDGAR.' : watch.feedId?.startsWith('ecb:') ? 'Public observations from the European Central Bank.' : watch.feedId?.startsWith('openliga:') ? 'OpenLigaDB fixtures and verified scores for this team.' : watch.feedId?.startsWith('youtube:') ? 'Public YouTube uploads from the selected channel.' : 'TechCrunch RSS feed only.')} Current feed matches may not be new.</p>}
       {watch.condition === "mastodon_account" && <p>{watch.coverage || "Public statuses from this exact mastodon.social account; replies and boosts are excluded."} Current statuses may not be new. Older and deleted statuses may be missed.</p>}
       {watch.condition === "bluesky_account" && <p>{watch.coverage || "Public posts from this exact Bluesky account identity; replies and reposts are excluded."} Current posts may not be new. Older and deleted posts may be missed.</p>}
       <p>Last snapshot check: {stamp(watch.lastCheckedAt)} · Next check: {watch.status === "active" ? setupReady ? stamp(watch.dueAt) : "Waiting for setup" : watch.status === "snoozed" ? stamp(watch.snoozedUntil) : "Paused"}</p>

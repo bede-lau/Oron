@@ -1,3 +1,6 @@
+import {wordPressFeedFromUrl} from './wordpress-posts';
+import {filingWatchRequest} from './sec-filings';
+import {marketWatchRequest} from './ecb-market';
 import { youtubeFeedFromUrl } from './youtube-uploads';
 import type { PublisherFeedId } from './publisher-feed';
 import { appleProductId } from './apple-price';
@@ -7,7 +10,7 @@ import { isBlueskyHandle } from './bluesky-watch';
 export type SpecialWatchRequest =
   | { condition: 'apple_price'; url: string; thresholdPence: number; intervalMinutes: number }
   | { condition: 'gov_news'; url: typeof GOV_NEWS_FEED; topic: string; intervalMinutes: number }
-  | { condition: 'publisher_feed'; feedId: PublisherFeedId; query: string | null; intervalMinutes: number }
+  | { condition: 'publisher_feed'; feedId: PublisherFeedId; query: string | null; sportsTeam?: string; intervalMinutes: number }
   | { condition: 'mastodon_account'; username: string; intervalMinutes: number }
   | { condition: 'bluesky_account'; username: string; intervalMinutes: number }
   | { condition: 'topic_watch'; query: string; intervalMinutes: number };
@@ -22,6 +25,21 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
   const minutes = interval ? Number(interval[1]) * (/^day/i.test(interval[2]) ? 1440 : /^hour/i.test(interval[2]) ? 60 : 1) : frequency;
   if (minutes < 60 || minutes > 10080) throw new TypeError('Choose a check interval between one hour and seven days.');
   const links = text.match(/https:\/\/[^\s<>"']+/gi) || [];
+  if (/\bwordpress\.com\b/i.test(text) && (links.length || /\b(?:blog|site|posts?)\b/i.test(text))) {
+    const link = links.length === 1 ? links[0].replace(/[.,;!)]*$/, '') : '';
+    const feedId = link && wordPressFeedFromUrl(link);
+    if (!feedId) throw new TypeError('Provide one HTTPS WordPress.com blog home URL, such as https://example.wordpress.com/.');
+    const criteria = text.replace(links[0] ?? '', ' SOURCE_LINK ').replace(/\b(?:(?:on|from|at)\s+)?SOURCE_LINK\b/gi, ' ').replace(/\b(?:daily|weekly|hourly|every\s+(?:\d{1,3}\s*(?:minutes?|hours?|days?)|day|hour|week))\b/gi, ' ').trim().replace(/[.!?]+$/, '').trim();
+    if (/\b(?:posts?|articles?)\s+(?:tagged|categorised|categorized|written by|by)\b|\b(?:in|with)\s+(?:the\s+)?(?:category|tag)\b/i.test(criteria)) {
+      throw new TypeError('Choose a phrase to match in post titles or excerpts. This watch can’t filter by author, tag or category.');
+    }
+    const topic = criteria.match(/\b(?:about|matching|mentioning|containing|on|for)\s+(.+)$/i)?.[1]
+      .replace(/^(?:(?:its|the|any|new|public|blog)\s+)*(?:posts?|articles?|updates?)\b\s*(?:(?:about|on|matching|mentioning|containing)\s+)?/i, '')
+      .replace(/\s+(?:on|from|at)\s*$/i, '').trim().replace(/^["“](.+)["”]$/, '$1') || null;
+    if (topic && (topic.length > 180 || !/[\p{L}\p{N}]/u.test(topic) || /[\r\n\u0000-\u001f]/u.test(topic))) throw new TypeError('Choose one short topic phrase for this blog.');
+    if ((!topic || /^(?:about|on|matching|mentioning|containing)$/i.test(topic)) && /\b(?:about|matching|mentioning|containing|only)\b/i.test(criteria)) throw new TypeError('Enter the topic phrase to match in post titles or excerpts.');
+    return {condition:'publisher_feed',feedId,query:topic,intervalMinutes:minutes};
+  }
   const youtubeSource = links.some(link => /youtube\.com|youtu\.be/i.test(link));
   if (youtubeSource || (/\byoutube\b/i.test(text) && /\b(?:channel|uploads?)\b/i.test(text))) {
     const raw = links.length === 1 ? links[0] : '';
@@ -89,6 +107,8 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
       .replace(/[.!?]+$/g, '').trim();
     if (/\b(?:this|that|the)\s+(?:page|website|webpage|site)\b/i.test(query)) return null;
     if (!query || query.length < 3 || query.length > 240 || /[\r\n\u0000-\u001f]/.test(query)) return null;
+    const market=marketWatchRequest(query)||filingWatchRequest(query);
+    if(market)return {condition:'publisher_feed',feedId:market,query:null,intervalMinutes:minutes};
     return { condition: 'topic_watch', query, intervalMinutes: minutes };
   }
   if (!links.some(link => /^https:\/\/apps\.apple\.com\//i.test(link))) return null;

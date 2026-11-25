@@ -47,8 +47,10 @@ function fetchFor(body: string, init?: { status?: number; contentType?: string }
   };
 }
 
-test('publisher registry exposes only the fixed TechCrunch RSS endpoint and its attribution', () => {
-  assert.deepEqual(Object.keys(PUBLISHER_FEEDS), ['techcrunch']);
+test('publisher registry exposes the fixed TechCrunch and ECB RSS endpoints with attribution', () => {
+  assert.deepEqual(Object.keys(PUBLISHER_FEEDS).sort(), ['ecb:news','techcrunch']);
+  assert.equal(PUBLISHER_FEEDS['ecb:news'].feedUrl,'https://www.ecb.europa.eu/rss/press.html');
+  assert.match(PUBLISHER_FEEDS['ecb:news'].attribution,/European Central Bank/);
   assert.equal(PUBLISHER_FEEDS.techcrunch.feedUrl, 'https://techcrunch.com/feed/');
   assert.match(PUBLISHER_FEEDS.techcrunch.attribution, /TechCrunch/);
   assert.match(PUBLISHER_FEEDS.techcrunch.attribution, /attribution and link/);

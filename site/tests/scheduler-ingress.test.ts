@@ -129,3 +129,61 @@ test('an expired holder cannot release the replacement tick lease',async t=>{
  assert.deepEqual(await withTickLock(1000+SCHEDULER_LIMITS.lockMs+2,async()=>{}),{duplicate:true});
  releaseNew();await replacement;
 });
+
+test('signed scheduler declarations stay with the exact durable check-in across shared credentials, distinct automations and missing automation labels',async t=>{
+ const {sqlite}=fixture(t);
+ const {createGoal,listGoals}=await import('../lib/oron/accountability.ts');
+ const {saveSettings}=await import('../lib/oron/store.ts');
+ sqlite.prepare('INSERT INTO keys (key,value,updated_at) VALUES (?,?,?)').run('owner','owner',Date.now());
+ await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'UTC'});
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+ let deliveries=0;
+ globalThis.fetch=(async input=>{
+  const url=String(input);assert.equal(new URL(url).hostname,'api.telegram.org');
+  if(url.endsWith('/sendMessage'))return Response.json({ok:true,result:{message_id:++deliveries}});
+  return Response.json({ok:true,result:url.endsWith('/getWebhookInfo')?{url:''}:[]});
+ }) as typeof fetch;
+ const serviceId='11111111-3333-4444-8888-aaaaaaaabbbb',deploymentId='22222222-3333-4444-8888-aaaaaaaabbbb',replicaId='33333333-3333-4444-8888-aaaaaaaabbbb';
+ // The standalone Site bundle still exercises the documented wire contract. In the monorepo the current service signs the real request.
+ const source=new URL('../../scheduler-service/index.mjs',import.meta.url);
+ const {existsSync}=await import('node:fs');
+ const current=existsSync(source)?await import(source.href):null;
+ for(const label of ['evening-study','weekend-workout',undefined]){
+  const goal=await createGoal('owner',{title:'Verify '+(label??'unlabelled'),nextStep:'One page',tone:'gentle',timeZone:'UTC',schedule:{type:'daily',time:'09:00'}},Date.now()-86400000);
+  const due=Date.now()-200;
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.nextRunAt',?,'$.respectQuietHours',json('false')) WHERE id=?").run(due,goal.jobId);
+  const caller={...(label?{automationId:label}:{}),serviceId,deploymentId,replicaId};
+  let request:Record<string,string>={};
+  if(current){
+   const config=current.readConfig({ENABLED:'true',ORON_SITE_URL:'https://fixture.example',ORON_SCHEDULER_SECRET:SECRET,ORON_AUTOMATION_ID:label,RAILWAY_SERVICE_ID:serviceId,RAILWAY_DEPLOYMENT_ID:deploymentId,RAILWAY_REPLICA_ID:replicaId});
+   assert.deepEqual(config.problems,[]);
+   const result=await current.sendTick(config,async(_url:string,init:RequestInit)=>{
+    request=Object.fromEntries(new Headers(init.headers));
+    return ROUTE_POST(new Request('http://localhost/api/scheduler/tick',init));
+   });
+   assert.equal(result.accepted,true);
+  }else{
+   const timestamp=String(Math.floor(Date.now()/1000)),nonce=crypto.randomUUID().replaceAll('-',''),serialized=JSON.stringify(caller);
+   request={'x-oron-nonce':nonce,'x-oron-timestamp':timestamp,'x-oron-scheduler-caller':serialized,authorization:'Oron-HMAC-v2 '+await signSchedulerRequest(SECRET,timestamp,nonce,undefined,serialized)};
+   assert.equal((await tick(request)).status,200);
+  }
+  const history=(await listGoals('owner')).find(row=>row.id===goal.id)!.lastCheckin!;
+  assert.equal(history.status,'sent');assert.equal(history.sourcePath,'/api/scheduler/tick');assert.deepEqual(history.schedulerCredential,{credentialLabel:'Oron wake-up scheduler credential',caller});
+  const record=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get(history.runId)!.data));
+  assert.equal(record.goalId,goal.id);assert.deepEqual(record.schedulerCredential.caller,caller);assert.equal(record.schedulerCredential.requestNonce,request['x-oron-nonce']);
+  const claim=JSON.parse(String(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('goal-send:owner:'+goal.jobId+':scheduled:'+due)!.value));
+  assert.equal(claim.runId,history.runId);assert.deepEqual(claim.schedulerCredential.caller,caller);
+  const jobRun=JSON.parse(String(sqlite.prepare('SELECT data FROM records WHERE id=?').get('job-run:'+goal.jobId+':'+due)!.data));
+  assert.equal(jobRun.goalCheckinRunId,history.runId);assert.deepEqual(jobRun.goalCheckinCaller,caller);
+  assert.equal((await tick(request)).status,401);
+ }
+ assert.equal(deliveries,3);
+ const time=String(Math.floor(Date.now()/1000)),nonce=crypto.randomUUID().replaceAll('-',''),serialized=JSON.stringify({automationId:'study'});
+ const signed={'x-oron-nonce':nonce,'x-oron-timestamp':time,'x-oron-scheduler-caller':serialized,authorization:'Oron-HMAC-v2 '+await signSchedulerRequest(SECRET,time,nonce,undefined,serialized)};
+ assert.equal((await tick({...signed,'x-oron-scheduler-caller':JSON.stringify({automationId:'workout'})})).status,401);
+ assert.equal((await tick({...signed,authorization:'Oron-HMAC '+await signSchedulerRequest(SECRET,time,nonce)})).status,401);
+ assert.equal((await tick({...signed,'x-oron-scheduler-caller':'{}'})).status,401);
+ assert.equal((await tick(signed)).status,200);
+ assert.equal(deliveries,3);
+ if(current)t.diagnostic('Current scheduler-service sendTick signed all three requests through the real Site ingress and SQLite check-in receipts.');
+});

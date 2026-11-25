@@ -20,10 +20,20 @@ const APPROVAL_PHRASE=/^\s*\/?(?:approve|approved|confirm|confirmed|yes(?:,?\s*(
 /** Spoken words never count as approval; Oron answers with the button instruction instead. */
 export const transcriptLooksLikeApproval=(text:string)=>APPROVAL_PHRASE.test(text);
 
+// Telegram voice notes may arrive as Ogg/Opus, MP3 or M4A. The transcription
+// endpoint needs a recognizable container filename even when the MIME is present.
+const voiceExtensions = new Map([
+ ['audio/ogg','ogg'], ['audio/opus','ogg'], ['audio/mpeg','mp3'], ['audio/mp4','mp4'],
+ ['audio/m4a','m4a'], ['audio/x-m4a','m4a'], ['audio/wav','wav'], ['audio/webm','webm'],
+]);
+const mediaType = (value:string) => value.split(';',1)[0].trim().toLowerCase();
+
 export function openaiTranscriptionAdapter():TranscriptionAdapter{
  return {id:'openai-transcription',async transcribe(audio,mimeType,signal){
   const key=runtime().OPENAI_API_KEY;if(!key)throw new HttpError(503,'Transcription is not configured.');
-  const form=new FormData();form.append('model',runtime().OPENAI_TRANSCRIBE_MODEL||'gpt-4o-mini-transcribe');form.append('response_format','json');form.append('file',new Blob([audio as BlobPart],{type:mimeType}),mimeType.includes('ogg')?'voice.ogg':'voice.audio');
+  const type=mediaType(mimeType), extension=voiceExtensions.get(type);
+  if(!extension)throw new HttpError(400,'Unsupported voice format.');
+  const form=new FormData();form.append('model',runtime().OPENAI_TRANSCRIBE_MODEL||'gpt-4o-mini-transcribe');form.append('response_format','json');form.append('file',new Blob([audio as BlobPart],{type}),'voice.'+extension);
   const response=await fetch('https://api.openai.com/v1/audio/transcriptions',{method:'POST',headers:{Authorization:`Bearer ${key}`},body:form,signal});
   if(!response.ok)throw new HttpError(502,'The voice note could not be transcribed.');
   const body=await response.json() as Data;
@@ -45,7 +55,7 @@ export async function ingestVoiceMessage(owner:string,input:VoiceMessageInput,de
  const reject=async(reason:string)=>await put(owner,VOICE_TRANSCRIPT_KIND,{...base,status:'rejected',text:'',confidence:null,reason},id) as VoiceTranscript;
  if(!Number.isFinite(input.durationSec)||input.durationSec<=0||input.durationSec>VOICE_LIMITS.maxDurationSec)return reject(`Voice notes up to ${VOICE_LIMITS.maxDurationSec} seconds are supported.`);
  if(input.fileSize!==null&&input.fileSize>VOICE_LIMITS.maxBytes)return reject('That voice note is too large.');
- if(!/^audio\/(?:ogg|opus|mpeg|mp4|m4a|wav|webm|x-m4a)$/i.test(input.mimeType))return reject('Unsupported voice format.');
+ if(!voiceExtensions.has(mediaType(input.mimeType)))return reject('Unsupported voice format.');
  let audio:Uint8Array;
  try{audio=await deps.download(input.fileId,VOICE_LIMITS.maxBytes);}catch{return reject('The voice note could not be downloaded.');}
  if(audio.byteLength>VOICE_LIMITS.maxBytes)return reject('That voice note is too large.');

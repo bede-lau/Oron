@@ -38,3 +38,18 @@ export function readStepSnapshot(input: unknown, now = Date.now()): StepSnapshot
   });
   return {format: HEALTHKIT_FORMAT, generatedAt: input.generatedAt, timeZone: input.timeZone, days};
 }
+
+export function weeklyStepsReport(snapshot: StepSnapshot): string | null {
+  if (snapshot.days.length !== 7) return null;
+  const recorded = snapshot.days.flatMap(day => day.steps === null ? [] : [{date: day.date, steps: day.steps}]);
+  if (!recorded.length) return 'No step totals were visible for these seven days.';
+  const coverage = `Step totals were visible on ${recorded.length} of 7 days.`;
+  if (recorded.length === 1) return coverage + ' One day is too little to compare.';
+  const values = recorded.map(day => day.steps);
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const format = new Intl.NumberFormat('en-GB');
+  if (low === high) return coverage + ` Each recorded day showed ${format.format(high)} steps.`;
+  const peakDates = recorded.filter(day => day.steps === high).map(day => day.date);
+  return coverage + ` Recorded daily totals ranged from ${format.format(low)} to ${format.format(high)} steps. The highest total was recorded on ${peakDates.join(', ')}.`;
+}

@@ -834,3 +834,260 @@ test('selected source calendar capture cites the original and a later revision p
  await assert.rejects(actions.approve('owner',draft.id,inspected.revision));
  assert.equal(f.inserted.length,0);
 });
+
+test('Google Contacts chat opts in, separates two people named Maya, and fences a changed account',async t=>{
+ const f=fixture(t);await f.connect();
+ const scope='https://www.googleapis.com/auth/contacts.readonly';
+ const consent=(id:string,scopes:string[])=>f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleConnectionId',?,'$.googleScopes',json(?)) WHERE key='settings:owner'").run(id,JSON.stringify(scopes));
+ const missing=await ask('owner','Find Maya in my contacts');
+ assert.match(missing.reply.summary,/Authorize read-only contact search/);
+ const {googleStart}=await import('../lib/oron/google.ts');
+ const old=[environment.GOOGLE_CLIENT_ID,environment.GOOGLE_CLIENT_SECRET];
+ environment.GOOGLE_CLIENT_ID='fake-client';environment.GOOGLE_CLIENT_SECRET='fake-secret';
+ t.after(()=>{[environment.GOOGLE_CLIENT_ID,environment.GOOGLE_CLIENT_SECRET]=old;});
+ const start=await googleStart('owner','https://oron.example','contacts-read');
+ assert.equal(new URL(start.url).searchParams.get('scope'),scope);
+ assert.ok(!new URL((await googleStart('owner','https://oron.example')).url).searchParams.get('scope')?.includes(scope));
+ consent('connection-a',[scope]);
+ const orig=globalThis.fetch;
+ const calls:{query:string|null;mask:string|null}[]=[];
+ let switchAccount=false;
+ let renamed=false;
+ let exactReads=0;
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));
+  if(u.hostname!=='people.googleapis.com')return orig(input,init);
+  if (/^\/v1\/people\/c[01]$/.test(u.pathname)){
+   exactReads++;
+   assert.equal(u.searchParams.get('personFields'),'names,metadata');
+   const id=u.pathname.slice(-1);
+   return Response.json({resourceName:'people/c'+id,names:[{displayName:renamed?'Different name':'Maya '+(id==='0'?'A':'B')} ]});
+  }
+  assert.equal(u.pathname,'/v1/people:searchContacts');
+  assert.equal(init?.method,'GET');assert.equal(init?.redirect,'manual');
+  const query=u.searchParams.get('query'),mask=u.searchParams.get('readMask');calls.push({query,mask});
+  if(query==='')return Response.json({});
+  if(switchAccount)consent('connection-b',[]);
+  return Response.json({results:['A','B'].map((suffix,i)=>({person:{resourceName:'people/c'+i,names:[{displayName:'Maya '+suffix}],emailAddresses:[{value:suffix+'@example.org'}]}}))});
+ };
+ const lookup=await ask('owner','Find Maya in my contacts');
+ assert.match(lookup.reply.summary,/multiple matching contacts/);
+ assert.equal(lookup.reply.sources.length,2);
+ assert.ok(!JSON.stringify(lookup.reply).includes('@example.org'));
+ assert.deepEqual(calls,[{query:'',mask:'names'},{query:'Maya',mask:'names'}]);
+ const email=await ask('owner',"What's Maya’s email address?");
+ assert.match(JSON.stringify(email.reply.sections),/A@example.org/);
+ assert.match(JSON.stringify(email.reply.sections),/B@example.org/);
+ assert.equal(f.actionCount(),0);
+ const capture=await ask('owner','Remind me to ask Maya about the project tomorrow at 18:00');
+ assert.match(capture.reply.summary,/Which saved contact.*Maya/);
+ const reply=(msg:string,id=capture.conversation.id)=>ask('owner',msg,false,undefined,id);
+ assert.match((await reply('confirm commitment')).reply.summary,/Which saved contact/);
+ assert.match((await reply('use contact 9')).reply.summary,/Which saved contact/);
+ const selected=await reply('use contact 2');
+ assert.match(selected.reply.summary,/Person: Maya B/);
+ const done=await reply('confirm commitment');
+ assert.match(done.reply.summary,/Commitment saved/);
+ const readTask=()=>f.sqlite.prepare("SELECT data FROM records WHERE kind='followup'").all().map(row=>JSON.parse(String(row.data)));
+ assert.deepEqual(readTask().map(row=>[row.commitment.person,row.commitment.contactUrl]),[['Maya B','https://contacts.google.com/person/c1']]);
+ const second=await ask('owner','Remind me to call Maya tomorrow at 13:00');
+ await reply('use contact 1',second.conversation.id);
+ consent('connection-b',[]);
+ const unlinked=await reply('confirm commitment',second.conversation.id);
+ assert.match(unlinked.reply.summary,/couldn’t verify that contact/);
+ assert.doesNotMatch(unlinked.reply.summary,/Maya A|contacts.google.com/);
+ assert.equal(readTask().length,1);
+ consent('connection-a',[scope]);
+ const third=await ask('owner','Remind me to call Maya tomorrow at 15:00');
+ renamed=true;
+ const invalid=await reply('use contact 2',third.conversation.id);
+ assert.match(invalid.reply.summary,/couldn’t verify that contact/);
+ assert.doesNotMatch(invalid.reply.summary,/Maya B|Different name|contacts.google.com/);
+ assert.equal(exactReads,4);
+ assert.equal(readTask().length,1);
+ switchAccount=true;
+ const revoked=await ask('owner','Search my contacts for Maya');
+ assert.match(revoked.reply.summary,/connection changed/);
+ assert.equal(revoked.reply.sources.length,0);
+ assert.equal(f.modelCalls(),0);
+});
+
+test('contact creation requires its own scope, reviewed destination and revision; an uncertain creation is reconciled without a second submission',async t=>{
+ const f=fixture(t);await f.connect();
+ const {googleStart}=await import('../lib/oron/google.ts');
+ const write='https://www.googleapis.com/auth/contacts',read=write+'.readonly';
+ const setScopes=(scopes:string[])=>f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleScopes',json(?)) WHERE key='settings:owner'").run(JSON.stringify(scopes));
+ const config=[environment.GOOGLE_CLIENT_ID,environment.GOOGLE_CLIENT_SECRET];environment.GOOGLE_CLIENT_ID='test-client';environment.GOOGLE_CLIENT_SECRET='test-secret';
+ t.after(()=>{[environment.GOOGLE_CLIENT_ID,environment.GOOGLE_CLIENT_SECRET]=config;});
+ for(const purpose of ['contacts-create','contacts-read','actions','gmail-labels']){
+   const scope=new URL((await googleStart('owner','https://oron.example',purpose)).url).searchParams.get('scope')!.split(' ');
+   assert.equal(scope.includes(write),purpose==='contacts-create');
+   if(purpose==='contacts-create')assert.deepEqual(scope,[write]);
+ }
+ setScopes([read]);
+ const fallback=globalThis.fetch;let account='people/321',creates=0,visible=false,lose=true,revokeDuringSearch=false;
+ let person:Data|undefined,hold=false;
+ const posted=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>();
+ globalThis.fetch=async(input,init)=>{
+   const url=new URL(String(input));
+   if(url.origin!=='https://people.googleapis.com')return fallback(input,init);
+   if(url.pathname==='/v1/people/me')return Response.json({resourceName:account,names:[{displayName:'Test Student'}]});
+   if(url.pathname==='/v1/people:searchContacts'){
+     if(revokeDuringSearch && url.searchParams.get('query'))setScopes([read]);
+     return Response.json({results:visible&&url.searchParams.get('query')?[{person}]:[]});
+   }
+   if(url.pathname==='/v1/people:createContact'){
+     creates++;const data=JSON.parse(String(init?.body));
+     person={resourceName:'people/c934',...data};
+     if(hold){posted.resolve();await resume.promise;}
+     if(lose)throw Error('Connection dropped after Google created the contact');
+     return Response.json(person);
+   }
+   assert.equal(url.pathname,'/v1/people/c934');return Response.json(person);
+ };
+ const input='Create Google contact Maya Chen <maya@example.org>';
+ const flow=await ask('owner',input);assert.equal(flow.actionIds.length,1);
+ const actions=ownerActions(),draft=await actions.get('owner',flow.actionIds[0]);
+ assert.deepEqual(draft.payload,{kind:'contact',name:'Maya Chen',email:'maya@example.org'});
+ await assert.rejects(actions.inspect('owner',draft.id,draft.revision),{status:409});
+ await assert.rejects(actions.execute('owner',draft.id,draft.revision),{status:409});
+ assert.equal(creates,0);setScopes([write]);
+ const inspected=await actions.inspect('owner',draft.id,draft.revision);
+ assert.equal(inspected.target?.id,'people/321');
+ const approved=await actions.approve('owner',draft.id,inspected.revision);
+ account='people/999';
+ await assert.rejects(actions.execute('owner',draft.id,approved.revision),{status:409});
+ assert.equal(creates,0);account='people/321';
+ const unknown=await actions.execute('owner',draft.id,approved.revision);
+ assert.equal(unknown.status,'unknown');assert.equal(creates,1);
+ await assert.rejects(actions.execute('owner',draft.id,approved.revision),{status:409});
+ assert.equal((await actions.reconcile('owner',draft.id)).status,'unknown');
+ const second=await actions.create('owner',{kind:'contact',name:'Maya C',email:'MAYA@example.org'});
+ const see=await actions.inspect('owner',second.id,second.revision);
+ const ok=await actions.approve('owner',second.id,see.revision);
+ await assert.rejects(actions.execute('owner',second.id,ok.revision),{status:409});
+ visible=true;
+ const done=await actions.reconcile('owner',draft.id);assert.equal(done.status,'succeeded');assert.equal(done.receipt?.externalId,'people/c934');
+ await assert.rejects(actions.execute('owner',second.id,ok.revision),{status:409});
+ assert.equal(creates,1);
+ const third=await actions.create('owner',{kind:'contact',name:'Nora Patel',email:'nora@example.org'});
+ const seeThird=await actions.inspect('owner',third.id,third.revision),okThird=await actions.approve('owner',third.id,seeThird.revision);
+ visible=false;lose=false;revokeDuringSearch=true;
+ assert.equal((await actions.execute('owner',third.id,okThird.revision)).status,'failed');
+ assert.equal(creates,1);
+ setScopes([write]);revokeDuringSearch=false;hold=true;
+ const prepare=async(name:string,email:string)=>{
+   const record=await actions.create('owner',{kind:'contact',name,email});
+   const review=await actions.inspect('owner',record.id,record.revision);
+   return actions.approve('owner',record.id,review.revision);
+ };
+ const one=await prepare('Nora Patel','nora@example.org'),two=await prepare('Lin Wu','lin@example.org');
+ const firstSend=actions.execute('owner',one.id,one.revision);
+ await posted.promise;
+ await assert.rejects(actions.execute('owner',two.id,two.revision),/Another contact creation is in progress/);
+ assert.equal(creates,2);hold=false;resume.resolve();
+ assert.equal((await firstSend).status,'succeeded');
+ assert.equal((await actions.execute('owner',two.id,two.revision)).status,'succeeded');assert.equal(creates,3);
+});
+
+test('a valid empty PNG with no supporting evidence offers recovery and cannot become a Calendar draft',async t=>{
+ const {readFile}=await import('node:fs/promises');
+ const f=fixture(t);await f.connect();
+ const bytes=await readFile(new URL('./fixtures/student-capture/empty.png',import.meta.url));
+ const file={id:'empty-synthetic',name:'Graduation-2030-07-20.png',mimeType:'image/png',size:bytes.length,bytes,url:'/api/attachments/empty-synthetic'};
+ const localFetch=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  if(String(input)!=='https://api.openai.com/v1/responses')return localFetch(input,init);
+  const body=JSON.parse(String(init?.body));
+  assert.match(body.instructions,/never infer event details from a filename/i);
+  const guess={title:'Graduation',start:'2030-07-20',end:'2030-07-21',timeZone:'UTC',allDay:true,location:null,sourceIndexes:[],clarification:null};
+  return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(guess)}]}]});
+ };
+ const reply=await ask('owner','Add this event to my calendar',false,undefined,undefined,{},[file]);
+ assert.deepEqual(reply.reply.sources,[]);
+ assert.match(reply.reply.followUp??'',/white (page|background)/i);
+ assert.doesNotMatch(reply.reply.followUp??'',/graduation|2030/);
+ const pending=await ask('owner','Prepare calendar draft',false,undefined,reply.conversation.id);
+ assert.deepEqual(pending.actionIds,[]);
+ assert.equal(f.actionCount(),0);
+ assert.equal(f.inserted.length,0);
+});
+
+for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']]){
+ test('real synthetic '+extension+' upload is read, corrected, drafted and revoked before Calendar approval',{
+  skip:process.env.ORON_QUALIFY_SYNTHETIC_MEDIA!=='1',
+ },async t=>{
+  const {readFile}=await import('node:fs/promises');
+  const {saveChatAttachments}=await import('../lib/oron/attachments.ts');
+  const {conversationStore}=await import('../lib/oron/conversations.ts');
+  const {db}=await import('../lib/oron/store.ts');
+  const name='materials-seminar.'+extension;
+  const bytes=await readFile(new URL('./fixtures/student-capture/'+name,import.meta.url));
+  const liveFetch=globalThis.fetch, f=fixture(t);
+  await f.connect();
+  const localFetch=globalThis.fetch, credential=process.env.OPENAI_API_KEY;
+  assert.ok(credential,'Set OPENAI_API_KEY to run the explicitly enabled synthetic-media qualification.');
+  const bucket=new Map<string,Uint8Array>();
+  environment.BUCKET={
+   put:async(key:string,data:Uint8Array)=>{bucket.set(key,data);},
+   get:async(key:string)=>bucket.has(key)?{arrayBuffer:async()=>Uint8Array.from(bucket.get(key)!).buffer}:null,
+   list:async({prefix}:{prefix:string})=>({objects:[...bucket.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key})),truncated:false}),
+   delete:async(keys:string[])=>{for(const key of keys)bucket.delete(key);},
+  };
+  let realRequests=0, expectedBytes=bytes;
+  globalThis.fetch=async(input,init)=>{
+   if(String(input)!=='https://api.openai.com/v1/responses')return localFetch(input,init);
+   const body=JSON.parse(String(init?.body));
+   assert.equal(body.model,'gpt-6.1-terra');
+   assert.equal(body.store,false);
+   assert.equal(body.text?.format?.name,'oron_attachment_event');
+   const media=body.input[0].content.find((c:Data)=>c.type==='input_file'||c.type==='input_image');
+   assert.equal(media.file_data??media.image_url,'data:'+mime+';base64,'+expectedBytes.toString('base64'));
+   realRequests++;
+   const headers=new Headers(init?.headers);headers.set('Authorization','Bearer '+credential);
+   return liveFetch(input,{...init,headers,redirect:'error'});
+  };
+  const chats=conversationStore(db()), chat=await chats.create('owner');
+  if(extension==='png'){
+   // Start with an actually empty image, then the original transparent timetable.
+   // The student's opaque screenshot is uploaded in this same conversation below.
+   for(const sourceName of ['empty.png','transparent-notice.png']){
+    expectedBytes=await readFile(new URL('./fixtures/student-capture/'+sourceName,import.meta.url));
+    const [original]=await saveChatAttachments('owner',chat.id,[new File([expectedBytes],sourceName,{type:mime})]);
+    const attempt=await ask('owner','Add the event in this image to my calendar',false,undefined,chat.id,{},[original]);
+    assert.match(attempt.reply.followUp??'',/white (page|background)/i);
+    assert.match(attempt.reply.followUp??'',/screenshot/i);
+    assert.deepEqual(attempt.reply.sources,[]);
+    const early=await ask('owner','Prepare calendar draft',false,undefined,chat.id);
+    assert.deepEqual(early.actionIds,[]);
+    assert.equal(f.actionCount(),0);
+    assert.ok([...bucket.values()].some(data=>Buffer.from(data).equals(expectedBytes)),'Original bytes are retained.');
+   }
+   expectedBytes=bytes;
+  }
+  const [file]=await saveChatAttachments('owner',chat.id,[new File([bytes],name,{type:mime})]);
+  const first=await ask('owner','Add this seminar to my calendar',false,undefined,chat.id,{},[file]);
+  assert.match(JSON.stringify(first.reply),/North Lab/i);
+  assert.equal(first.reply.sources[0].url,file.url);
+  const revised=await ask('owner','Calendar detail: the venue has moved to East Lab; keep the title, date, time and timezone.',false,undefined,chat.id);
+  assert.match(JSON.stringify(revised.reply),/East Lab/i);
+  assert.equal(f.actionCount(),0);
+  const prepared=await ask('owner','Prepare calendar draft',false,undefined,chat.id);
+  assert.equal(prepared.actionIds.length,1);
+  const actions=ownerActions();
+  const draft=await actions.get('owner',prepared.actionIds[0]), payload=draft.payload as CalendarAction;
+  assert.equal(payload.title.toLowerCase(),'materials seminar');
+  assert.equal(Date.parse(payload.start),Date.parse('2026-11-27T09:00:00Z'));
+  assert.equal(Date.parse(payload.end),Date.parse('2026-11-27T10:00:00Z'));
+  assert.equal(payload.timeZone,'Europe/London');
+  assert.equal(payload.location.toLowerCase(),'east lab');
+  assert.equal(draft.evidenceRefs?.[0].url,file.url);
+  const inspected=await actions.inspect('owner',draft.id,draft.revision);
+  assert.equal(await chats.remove('owner',chat.id),true);
+  assert.equal(bucket.size,0);
+  await assert.rejects(actions.approve('owner',draft.id,inspected.revision));
+  assert.equal(f.inserted.length,0);
+  assert.equal(realRequests,extension==='png'?4:2);
+  t.diagnostic('Real '+extension+' extraction and correction: '+payload.title+' · '+payload.start+' to '+payload.end+' · '+payload.timeZone+' · '+payload.location);
+ });
+}

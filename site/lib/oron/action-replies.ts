@@ -1,7 +1,7 @@
 import type {AssistantReply} from './format';
 import type {ActionCapabilities,ActionRecord} from './action-types';
 
-const names={'gmail-label':'Gmail labels',email:'emails',calendar:'calendar events',task:'tasks',notion:'Notion updates'} as const;
+const names={contact:'Google contacts','gmail-label':'Gmail labels',email:'emails',calendar:'calendar events',task:'tasks',notion:'Notion updates'} as const;
 export function liveCapabilityReply(capabilities:ActionCapabilities):AssistantReply{
  const entries=Object.entries(capabilities) as [keyof ActionCapabilities,NonNullable<ActionCapabilities[keyof ActionCapabilities]>][];
  const ready=entries.filter(([,cap])=>cap.available).map(([kind])=>names[kind]);
@@ -13,7 +13,7 @@ export function liveCapabilityReply(capabilities:ActionCapabilities):AssistantRe
 export function actionStatusReply(action:ActionRecord):AssistantReply{
  const receipt=action.receipt;
  if(action.status==='succeeded'&&receipt?.verified){
-  const completed:Record<ActionRecord['payload']['kind'],string>={'gmail-label':'Label created',email:'Sent',calendar:'Booked','calendar-update':'Updated',task:'Added',notion:'Saved'};
+  const completed:Record<ActionRecord['payload']['kind'],string>={contact:'Contact created','gmail-label':'Label created',email:'Sent',calendar:'Booked','calendar-update':'Updated',task:'Added',notion:'Saved'};
   return {summary:completed[action.payload.kind],sections:[],sources:[],followUp:null};
  }
  if(action.status==='succeeded')return {summary:'I can’t confirm it yet. Check the action in Oron.',sections:[],sources:[],followUp:null};
