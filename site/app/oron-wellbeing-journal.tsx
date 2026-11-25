@@ -1,17 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookHeart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { JournalEntry, JournalView } from "@/lib/oron/wellbeing-journal";
 import { request } from "./oron-shared";
 
-export default function WellbeingJournal() {
+export default function WellbeingJournal({apiPath="/api/journal"}:{apiPath?:"/api/journal"|"/api/student-workspace/journal"}={}) {
   const [view, setView] = useState<JournalView | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const createRequest = useRef<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [entry, setEntry] = useState<JournalEntry | null>(null);
   const [date, setDate] = useState("");
   const [mood, setMood] = useState("");
@@ -20,22 +22,24 @@ export default function WellbeingJournal() {
 
   useEffect(() => {
     const controller = new AbortController();
-    request<JournalView>("/api/journal", { signal:controller.signal })
-      .then(next => { if (!controller.signal.aborted) { setView(next); setDate(next.today); } })
+    request<JournalView>(apiPath, { signal:controller.signal })
+      .then(next => { if (!controller.signal.aborted) { setView(next); setDate(previous => previous || next.today); } })
       .catch(() => { if (!controller.signal.aborted) setError("I couldn’t load your journal."); });
     return () => controller.abort();
-  }, []);
+  }, [apiPath, refresh]);
 
   async function change(operation: () => Promise<unknown>, message: string, reset = false) {
     if (busy) return;
     setBusy(true); setError(""); setNotice("");
     try {
       await operation();
-      const next = await request<JournalView>("/api/journal");
-      setView(next); setNotice(message);
+      setNotice(message);
       if (reset) {
-        setEntry(null); setDate(next.today); setMood(""); setNote(""); setPrompt("");
+        createRequest.current = null;
+        setEntry(null); setDate(view?.today ?? ""); setMood(""); setNote(""); setPrompt("");
       }
+      try { setView(await request<JournalView>(apiPath)); }
+      catch { setView(null); setError("Your change was saved. Refresh to see the latest entries."); }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "I couldn’t update your journal.");
     } finally { setBusy(false); }
@@ -43,7 +47,7 @@ export default function WellbeingJournal() {
 
   function storePreferences(enabled: boolean, overview: boolean) {
     void change(
-      () => request("/api/journal/preferences",{ method:"POST",body:JSON.stringify({enabled,overview}) }),
+      () => request(apiPath+"/preferences",{ method:"POST",body:JSON.stringify({enabled,overview}) }),
       enabled ? (overview ? "Weekly overview enabled." : "Journal preferences saved.") : "Journal paused. Your saved entries are still here.",
       !enabled,
     );
@@ -51,14 +55,15 @@ export default function WellbeingJournal() {
 
   function saveEntry(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,...(entry ? {revision:entry.revision} : {})});
-    const target = entry ? `/api/journal/${encodeURIComponent(entry.id)}` : "/api/journal";
+    if (!entry) createRequest.current ??= crypto.randomUUID();
+    const body = JSON.stringify({date,mood:mood ? Number(mood) : null,note,prompt,...(entry ? {revision:entry.revision} : {requestId:createRequest.current})});
+    const target = entry ? `${apiPath}/${encodeURIComponent(entry.id)}` : apiPath;
     void change(() => request(target,{method:entry?"PATCH":"POST",body}),"Entry saved.",true);
   }
 
   function removeEntry(item: JournalEntry) {
     if (!window.confirm("Remove this journal entry?")) return;
-    void change(() => request(`/api/journal/${encodeURIComponent(item.id)}`,{method:"DELETE",body:JSON.stringify({revision:item.revision})}),"Entry removed.",entry?.id===item.id);
+    void change(() => request(`${apiPath}/${encodeURIComponent(item.id)}`,{method:"DELETE",body:JSON.stringify({revision:item.revision})}),"Entry removed.",entry?.id===item.id);
   }
 
   function exportEntries() {
@@ -82,7 +87,10 @@ export default function WellbeingJournal() {
       <BookHeart size={19} aria-hidden="true" />
       <div><h2 id="oron-wellbeing-title">Private wellbeing journal</h2><p>Reflect on your day. Entries are encrypted and visible in this journal.</p></div>
     </div>
-    {error && <p role="alert">{error}</p>}
+    {error && <div><p role="alert">{error}</p>
+      <Button type="button" variant="outline" disabled={busy} onClick={() => {
+        setError(""); setRefresh(previous => previous + 1);
+      }}>Refresh journal</Button></div>}
     {notice && <p role="status">{notice}</p>}
     {!view && !error && <p role="status">Loading your journal…</p>}
     {view && <>

@@ -1089,6 +1089,26 @@ test('an App Store comparison ranks only verified GBP offers and keeps failures 
  assert.equal(calls.length,3);
 });
 
+test('a lost journal save response can be retried concurrently without duplicating or restoring private notes',async t=>{
+ const {sqlite}=fixture(t);
+ const previous=environment.TOKEN_ENCRYPTION_KEY;
+ environment.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,7).toString('base64');
+ t.after(()=>{environment.TOKEN_ENCRYPTION_KEY=previous;});
+ const {saveJournalPreferences,writeJournalEntry,readJournal,removeJournalEntry}=await import('../lib/oron/wellbeing-journal.ts');
+ const entry={date:'2026-03-02',mood:null,note:'Synthetic retry check',requestId:crypto.randomUUID()};
+ for (const owner of ['student-a','student-b']) await saveJournalPreferences(owner,{enabled:true,overview:false});
+ const [first,retry]=await Promise.all([1,2].map(()=>writeJournalEntry('student-a',entry,null,T0)));
+ assert.deepEqual(retry,first);
+ assert.equal((await readJournal('student-a',T0)).entries.length,1);
+ const independent=await writeJournalEntry('student-b',entry,null,T0);
+ assert.notEqual(independent.id,first.id);
+ await assert.rejects(writeJournalEntry('student-a',{...entry,note:'Changed after retry'},null,T0),/check your saved/i);
+ await removeJournalEntry('student-a',first);
+ await assert.rejects(writeJournalEntry('student-a',entry,null,T0),/check your saved/i);
+ assert.deepEqual((await readJournal('student-a',T0)).entries,[]);
+ assert.equal(sqlite.prepare("SELECT value FROM keys WHERE key=?").get('journal-save-receipt:student-a:'+entry.requestId)?.value,first.id);
+});
+
 test('optional journal prompts survive an older editor and are private, editable, and removable',async t=>{
  const {sqlite}=fixture(t);
  const previous=environment.TOKEN_ENCRYPTION_KEY;

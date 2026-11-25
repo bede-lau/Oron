@@ -111,3 +111,11 @@ Reading the account overview requests 30 days. “Review 90 days for repeating c
 Candidates display the dates and amounts used. A separately confirmed reminder uses the selected local time and saves the generic text “Review a possible recurring expense” in Agents. The account history stays in the transient review. Disconnecting the bank removes access to it. An owner can dismiss the generic reminder in Agents. [Plaid transaction states](https://plaid.com/docs/transactions/transactions-data/) · [Transactions API](https://plaid.com/docs/api/products/transactions/) · [Item update timestamps](https://plaid.com/docs/api/items/) · [Plaid's sample transaction integration](https://github.com/plaid/tutorial-resources/tree/main/transactions)
 
 The sandbox is free. UK production eligibility and pricing require separate verification with Plaid. [Sandbox](https://plaid.com/docs/sandbox/) · [Hosted Link](https://plaid.com/docs/link/hosted-link/) · [UK pricing](https://plaid.com/en-gb/pricing/)
+
+## Student journal pilot
+
+Pin the private Site owner first. To enroll consenting students, configure the server binding `STUDENT_JOURNAL_PARTICIPANTS` with a JSON array of exact authenticated ChatGPT user IDs, for example `["student-a","student-b"]`. An absent or malformed value enrolls nobody. Ensure each participant can reach the authenticated Site under its actual publication settings.
+
+When an enrolled student opens Oron, their private journal opens with journal and overview consent initially off. Each student controls those preferences. Entries are encrypted in a namespace derived from the pinned owner and signed-in student. The pilot provides no personal email, bank, Telegram, health-account connections or owner settings. Group participation uses its own invitations and preferences.
+
+In owner Settings, use **Student workspace access** to revoke or restore a student. Revoke here before removing the deployment binding entry so old running instances also see the withdrawal. A revoked student cannot read or write through the journal service. Restoration returns their saved entries. Revocation retains the records and cannot erase information a participant already viewed or copied.

@@ -22,11 +22,17 @@ test('private Settings reviews local steps and preserves a chosen question throu
   const today = '2026-03-08';
   const journal = {today, entries:[], overview:null, preferences:{enabled:true, overview:false}};
   const health = {enabled:true, revision:'v1', snapshot:null};
+  const journalSaves = [];
   let healthWrites = 0;
   let healthReads = 0;
   await page.route('**/api/journal**', async route => {
     const request = route.request();
-    if (request.method() !== 'GET') journal.entries = [{...request.postDataJSON(), id:'entry', revision:'v1'}];
+    if (request.method() !== 'GET') {
+      const body = request.postDataJSON();
+      journal.entries = [{...body, id:'entry', revision:'v1'}];
+      journalSaves.push(body.requestId);
+      if (journalSaves.length === 1) return route.abort('connectionreset');
+    }
     await route.fulfill({json:journal});
   });
   await page.route('**/api/healthkit', async route => {
@@ -46,6 +52,10 @@ test('private Settings reviews local steps and preserves a chosen question throu
   await prompt.fill('What did I enjoy about studying?');
   await page.getByLabel('Reflection', {exact:true}).fill('Working together.');
   await page.getByRole('button',{name:'Save entry'}).click();
+  await page.getByRole('button',{name:'Refresh journal'}).waitFor();
+  await page.getByRole('button',{name:'Save entry'}).click();
+  assert.match(journalSaves[0],/^[0-9a-f-]{36}$/);
+  assert.deepEqual(journalSaves,[journalSaves[0],journalSaves[0]]);
   const saved = page.getByRole('region',{name:'Saved journal entries'});
   await saved.getByText('What did I enjoy about studying?').waitFor();
   await saved.getByRole('button',{name:/Edit/}).click();
