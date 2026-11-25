@@ -1,3 +1,4 @@
+import {readBankPages,sourceFreshness,recurringBankCandidates,type BankPage} from './bank-recurring';
 import { readBounded } from './public-page-watch';
 import { HttpError } from './auth';
 import { db, keyGet, runtime, seal, unseal } from './store';
@@ -11,8 +12,6 @@ type BankState = {
   expiresAt?: number;
 };
 type Row = { raw: string; state: BankState };
-type Account = { name?: string; type?: string; balances?: { current?: number | null; iso_currency_code?: string | null; last_updated_datetime?: string | null } };
-type Transaction = { date: string; name: string; amount: number; iso_currency_code?: string | null; pending: boolean; personal_finance_category?: { primary?: string } | null };
 type BankEnvironment = { PLAID_SANDBOX_CLIENT_ID?: string; PLAID_SANDBOX_SECRET?: string };
 
 const key = (owner: string) => 'bank-sandbox:' + owner;
@@ -141,14 +140,30 @@ export async function finishSandboxBank(owner: string) {
   return bankSandboxStatus(owner);
 }
 
-export async function sandboxBankOverview(owner: string, now = Date.now()) {
-  const row = await read(owner);
-  if (row?.state.stage !== 'connected' || !row.state.token) throw new HttpError(409, 'Connect a test bank first.');
-  const end = new Date(now).toISOString().slice(0,10);
-  const start = new Date(now - 29 * 86400000).toISOString().slice(0,10);
-  let data: {accounts: Account[]; transactions: Transaction[]; total_transactions: number};
+const reminderTitle='Review a possible recurring expense';
+async function digestId(input:string) {
+  const hashed=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(hashed),n=>n.toString(16).padStart(2,'0')).join('');
+}
+const recoverableRead=(reason:unknown)=>reason instanceof PlaidFailure?reason.providerStatus>=500||reason.providerStatus===429:reason instanceof HttpError&&reason.status===502;
+
+export async function sandboxBankOverview(owner: string, now = Date.now(), reviewRecurring=false) {
+  const row=await read(owner);
+  if(row?.state.stage!=='connected'||!row.state.token)throw new HttpError(409,'Connect a test bank first.');
+  const end=new Date(now).toISOString().slice(0,10);
+  const start=new Date(now-(reviewRecurring?89:29)*86_400_000).toISOString().slice(0,10);
+  const guard=async()=>{if(await keyGet(key(owner))!==row.raw)throw new HttpError(409,'This test-bank connection changed during the read.');};
+  let data:Awaited<ReturnType<typeof readBankPages>>;
+  let freshness=sourceFreshness(null,now);
   try {
-    data = await plaid('/transactions/get', {access_token:row.state.token, start_date:start, end_date:end, options:{count:100,offset:0}});
+    if(reviewRecurring){
+      const item=await plaid<{status?:{transactions?:{last_successful_update?:string}}}>('/item/get',{access_token:row.state.token});
+      freshness=sourceFreshness(item.status?.transactions?.last_successful_update,now);
+    }
+    data=await readBankPages(async(offset,count)=>{
+      await guard();
+      return plaid<BankPage>('/transactions/get',{access_token:row.state.token,start_date:start,end_date:end,options:{count,offset}});
+    },start,end,recoverableRead);
   } catch (reason) {
     if (!(reason instanceof PlaidFailure)) throw reason;
     if (['ITEM_NOT_FOUND','ITEM_CONCURRENTLY_DELETED'].includes(reason.providerCode)) {
@@ -162,15 +177,46 @@ export async function sandboxBankOverview(owner: string, now = Date.now()) {
     if (reason.providerCode === 'PRODUCT_NOT_READY') throw new HttpError(503,'Plaid is preparing this transaction history. Try reading again shortly.');
     throw reason;
   }
-  if (await keyGet(key(owner)) !== row.raw) throw new HttpError(409, 'This test-bank connection changed during the read.');
-  if (!data || !Array.isArray(data.accounts) || !Array.isArray(data.transactions) || !Number.isSafeInteger(data.total_transactions) || data.total_transactions < data.transactions.length
-    || data.accounts.some(a => !a || (a.balances?.current != null && !Number.isFinite(a.balances.current)))
-    || data.transactions.some(t => !t || typeof t.name !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(t.date) || !Number.isFinite(t.amount) || typeof t.pending !== 'boolean')) {
-    throw new HttpError(502, 'Plaid returned an incomplete account response.');
-  }
-  return { source: 'Plaid Sandbox', checkedAt: now, start, end, total: data.total_transactions,
-    accounts: data.accounts.map(a => ({ name: a.name || 'Account', balanceKind: ['credit','loan'].includes(a.type || '') ? 'Debt account balance' : 'Account balance', balance: a.balances?.current ?? null, currency: a.balances?.iso_currency_code ?? null, asOf: a.balances?.last_updated_datetime ?? null })),
-    transactions: data.transactions.slice(0,100).map(t => ({ name: t.name, date: t.date, amount: t.amount, currency: t.iso_currency_code ?? null, pending: t.pending, category: t.personal_finance_category?.primary ?? null })) };
+  await guard();
+  const complete=!data.gaps.length;
+  const possible=reviewRecurring&&complete&&freshness.state==='recent'?recurringBankCandidates(data.rows,data.accounts,end):[];
+  const session=await abandonId(row);
+  const candidates=await Promise.all(possible.map(async({identity,...candidate})=>{
+    const fingerprint=await digestId(session+'|'+identity+'|'+candidate.evidence.at(-1)?.date);
+    const reviewToken=await seal(JSON.stringify({session,id:fingerprint,expires:now+15*60_000}),binding(owner)+'/recurring');
+    return {...candidate,reviewToken};
+  }));
+  await guard();
+  return {source:'Plaid Sandbox',checkedAt:now,start,end,total:data.total,pages:data.pages,complete,gaps:data.gaps,reviewRecurring,freshness,candidates,
+    accounts:data.accounts.map(a=>({name:a.name||'Account',balanceKind:['credit','loan'].includes(a.type||'')?'Debt account balance':'Account balance',balance:a.balances?.current??null,currency:a.balances?.iso_currency_code??null,asOf:sourceFreshness(a.balances?.last_updated_datetime,now).asOf})),
+    transactions:data.rows.map(t=>({name:t.name,date:t.date,amount:t.amount,currency:t.iso_currency_code??null,pending:t.pending,category:t.personal_finance_category?.primary??null}))};
+}
+
+export async function createBankReviewReminder(owner:string,body:unknown,now=Date.now()) {
+  if(!body||typeof body!=='object'||!('reviewToken' in body)||typeof body.reviewToken!=='string'||body.reviewToken.length>4000||
+      !('confirmed' in body)||body.confirmed!==true||!('dueAt' in body)||typeof body.dueAt!=='number'||!Number.isSafeInteger(body.dueAt)||body.dueAt<=now||body.dueAt>now+366*86_400_000)
+    throw new HttpError(400,'Review the candidate and choose a future reminder time within one year.');
+  const row=await read(owner);
+  if(row?.state.stage!=='connected')throw new HttpError(409,'The test-bank connection has changed.');
+  let approval:{session:string;id:string;expires:number};
+  try { approval=JSON.parse(await unseal(body.reviewToken,binding(owner)+'/recurring')); }
+  catch { throw new HttpError(409,'This recurring-expense review is unavailable.'); }
+  if(!approval || approval.session!==await abandonId(row)||!Number.isSafeInteger(approval.expires)||approval.expires<=now||!/^[a-f0-9]{64}$/.test(approval.id)) throw new HttpError(409,'Read and review the current test-bank evidence again.');
+  const id='bank-reminder-'+approval.id;
+  const reminder={title:reminderTitle,detail:'',dueAt:body.dueAt,kind:'decision',sourceUrl:null,sourceId:null,observedHash:null,intervalMinutes:360,lastCheckedAt:null,status:'active',createdBy:'owner'};
+  // A consumed approval must not restore a reminder the owner subsequently removed.
+  // The short-lived receipt contains only a digest and its expiry.
+  const prefix='bank-review-used:'+await digestId(owner)+':';
+  const receipt=prefix+approval.id;
+  await db().batch([
+    db().prepare("DELETE FROM keys WHERE key GLOB ? AND updated_at<=?").bind(prefix+'*',now),
+    db().prepare("INSERT OR IGNORE INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'followup',?,?,? WHERE EXISTS(SELECT 1 FROM keys WHERE key=? AND value=?) AND NOT EXISTS(SELECT 1 FROM keys WHERE key=?)").bind(id,owner,JSON.stringify(reminder),now,now,key(owner),row.raw,receipt),
+    db().prepare("INSERT INTO keys(key,value,updated_at) SELECT ?,'used',? WHERE EXISTS(SELECT 1 FROM records WHERE id=? AND owner=? AND kind='followup') AND EXISTS(SELECT 1 FROM keys WHERE key=? AND value=?) ON CONFLICT(key) DO UPDATE SET updated_at=MAX(keys.updated_at,excluded.updated_at)").bind(receipt,approval.expires,id,owner,key(owner),row.raw),
+  ]);
+  const saved=await db().prepare("SELECT data FROM records WHERE id=? AND owner=? AND kind='followup' AND EXISTS(SELECT 1 FROM keys WHERE key=? AND value=?)").bind(id,owner,key(owner),row.raw).first<{data:string}>();
+  const existing=saved?JSON.parse(saved.data):null;
+  if(!existing||existing.status!=='active'||existing.dueAt!==body.dueAt)throw new HttpError(409,'The reminder or connection changed. An old review cannot replace it.');
+  return {id,title:reminderTitle,dueAt:body.dueAt};
 }
 
 export async function abandonSandboxExchange(owner: string, body: unknown) {
@@ -190,5 +236,6 @@ export async function disconnectSandboxBank(owner: string) {
   const claim = row.state.stage === 'disconnecting' ? row : await transition(owner,row,{ ...row.state, stage:'disconnecting' });
   await plaid('/item/remove', { access_token: row.state.token });
   await transition(owner,claim,null);
+  await db().prepare('DELETE FROM keys WHERE key GLOB ? AND NOT EXISTS(SELECT 1 FROM keys WHERE key=?)').bind('bank-review-used:'+await digestId(owner)+':*',key(owner)).run();
   return bankSandboxStatus(owner);
 }

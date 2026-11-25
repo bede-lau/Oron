@@ -110,7 +110,7 @@ export function GoogleConnection({
     }
   }
 
-  async function connect(purpose?: "contacts-read") {
+  async function connect(purpose?: "contacts-read" | "contacts-create") {
     setConnecting(true);
     try {
       const { url } = await postJson<{ url: string }>("/api/google/start", purpose ? {purpose} : {});
@@ -164,7 +164,7 @@ export function GoogleConnection({
                   ? "Reconnect Google"
                   : "Connect Google"}
             </Button>
-            {settings.googleConnected && <Button type="button" variant="outline" disabled={connecting} onClick={()=>void connect("contacts-read")}>Authorize read-only contact search</Button>}
+            {settings.googleConnected && <><Button type="button" variant="outline" disabled={connecting} onClick={()=>void connect("contacts-read")}>Authorize read-only contact search</Button><Button type="button" variant="outline" disabled={connecting} onClick={()=>void connect("contacts-create")}>Authorize Google Contacts creation</Button></>}
           </div>
           <Collapsible className="disclosure google-credential-disclosure">
             <CollapsibleTrigger render={<Button variant="ghost" />}>

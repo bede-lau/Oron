@@ -1,3 +1,4 @@
+import {hasContactReadScope} from './contact-create';
 import { GoogleClient } from './providers';
 import { googleToken } from './google';
 import { settings } from './store';
@@ -14,19 +15,18 @@ export function contactLookupRequest(message: string) {
 }
 
 type Lookup = {reply:AssistantReply; guard?:GoogleConnectionGuard; connectionId?:string; matches?:{name:string;url:string}[]; status:'evidence_ready'|'incomplete'};
-const scope = 'https://www.googleapis.com/auth/contacts.readonly';
 const unavailable = (summary:string):Lookup => ({reply:{summary,sections:[],sources:[],followUp:null},status:'incomplete'});
 
 async function readContacts<T>(owner:string, operation:(client:GoogleClient)=>Promise<T>, expectedConnection?:string) {
   const initial = await settings(owner);
-  if (!initial.googleAccessToken || !initial.googleConnectionId || (expectedConnection && initial.googleConnectionId !== expectedConnection) || !initial.googleScopes?.includes(scope)) return null;
+  if (!initial.googleAccessToken || !initial.googleConnectionId || (expectedConnection && initial.googleConnectionId !== expectedConnection) || !hasContactReadScope(initial.googleScopes)) return null;
   const token = await googleToken(owner);
   const current = await settings(owner);
-  if (current.googleConnectionId !== initial.googleConnectionId || !current.googleScopes?.includes(scope)) return null;
+  if (current.googleConnectionId !== initial.googleConnectionId || !hasContactReadScope(current.googleScopes)) return null;
   const guard:GoogleConnectionGuard = current.googleRefreshToken ? {field:'googleRefreshToken',value:current.googleRefreshToken} : {field:'googleAccessToken',value:current.googleAccessToken};
   const data = await operation(new GoogleClient(token));
   const latest = await settings(owner);
-  if (latest.googleConnectionId !== current.googleConnectionId || latest[guard.field] !== guard.value || !latest.googleScopes?.includes(scope)) return null;
+  if (latest.googleConnectionId !== current.googleConnectionId || latest[guard.field] !== guard.value || !hasContactReadScope(latest.googleScopes)) return null;
   return {data,guard,connectionId:String(current.googleConnectionId)};
 }
 
@@ -39,7 +39,7 @@ export async function verifyChosenContact(owner:string, choice:{connectionId:str
 
 export async function lookupContacts(owner:string, query:{term:string;includeEmail:boolean}):Promise<Lookup> {
   const initial=await settings(owner);
-  if(!initial.googleAccessToken || !initial.googleScopes?.includes(scope)) return unavailable('In Settings, connect Google and choose “Authorize read-only contact search” so I can check your address book');
+  if(!initial.googleAccessToken || !hasContactReadScope(initial.googleScopes)) return unavailable('In Settings, connect Google and choose “Authorize read-only contact search” so I can check your address book');
   let result;
   try { result=await readContacts(owner, client=>client.searchSavedContacts(query.term,query.includeEmail),initial.googleConnectionId); }
   catch { return unavailable('I couldn’t read Google Contacts. Check the connection and People API access in Settings, then try again'); }

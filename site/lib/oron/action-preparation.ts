@@ -243,7 +243,7 @@ function humanHistory(value:unknown):string[]{
 }
 function contentText(value:unknown):string{return typeof value==='string'?value:value&&typeof value==='object'&&'summary'in value?String((value as {summary:unknown}).summary):'';}
 function capabilityView(options:ActionPreparationOptions|undefined){return options?.capabilities??{email:{available:false,reason:'Not supplied by live server capabilities.'},calendar:{available:false,reason:'Not supplied by live server capabilities.'},task:{available:false,reason:'Not supplied by live server capabilities.'},notion:{available:false,reason:'Not supplied by live server capabilities.'}};}
-function statusView(options:ActionPreparationOptions|undefined){return (options?.recentActions||[]).slice(0,10).map(a=>({id:a.id,kind:a.payload.kind,status:a.status,updatedAt:a.updatedAt,title:a.payload.kind==='gmail-label'?a.payload.name:a.payload.kind==='email'?a.payload.subject:a.payload.kind==='notion'?a.payload.text.slice(0,100):a.payload.title}));}
+function statusView(options:ActionPreparationOptions|undefined){return (options?.recentActions||[]).slice(0,10).map(a=>({id:a.id,kind:a.payload.kind,status:a.status,updatedAt:a.updatedAt,title:a.payload.kind==='contact'?a.payload.name:a.payload.kind==='gmail-label'?a.payload.name:a.payload.kind==='email'?a.payload.subject:a.payload.kind==='notion'?a.payload.text.slice(0,100):a.payload.title}));}
 
 /**
  * Makes a bounded, read-only planning loop. Only prepare_external_action can

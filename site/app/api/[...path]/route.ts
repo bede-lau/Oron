@@ -179,7 +179,13 @@ async function handle(request:Request){
    if(method==='POST'&&!path[2]){
     if(path[1]==='start')return json(await bank.startSandboxBank(owner));
     if(path[1]==='finish')return json(await bank.finishSandboxBank(owner));
-    if(path[1]==='overview')return json(await bank.sandboxBankOverview(owner));
+    if(path[1]==='overview'){
+     const body=request.body?await jsonBody(request):{};
+     if(!body||typeof body!=='object'||Array.isArray(body))throw new HttpError(400,'Choose the test-bank overview to read.');
+     if(body.reviewRecurring!==undefined && typeof body.reviewRecurring!=='boolean')throw new HttpError(400,'Choose whether to review recurring charges.');
+     return json(await bank.sandboxBankOverview(owner,Date.now(),body.reviewRecurring===true));
+    }
+    if(path[1]==='review-reminder')return json(await bank.createBankReviewReminder(owner,await jsonBody(request)));
     if(path[1]==='disconnect')return json(await bank.disconnectSandboxBank(owner));
     if(path[1]==='abandon')return json(await bank.abandonSandboxExchange(owner,await jsonBody(request)));
    }
