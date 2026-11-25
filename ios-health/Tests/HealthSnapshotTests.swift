@@ -2,6 +2,17 @@ import XCTest
 @testable import OronHealth
 
 final class HealthSnapshotTests: XCTestCase {
+    func testHardwareEvidenceIsBoundedAndReportsOnlyObservedRecordingSources() {
+        XCTAssertTrue(WatchEvidence(productTypes: [nil, "iPhone14,2", "Watch2,4"]).found)
+        XCTAssertTrue(WatchEvidence(productTypes: ["watch10,2"]).found)
+        XCTAssertFalse(WatchEvidence(productTypes: [nil, "smartwatch", "iPhone14,2", "WatchKit"]).found)
+        XCTAssertEqual(WatchEvidence(productTypes: []).message, "No step samples were visible for this period.")
+        let limited = WatchEvidence(productTypes: Array(repeating: "iPhone14,2", count: 50) + ["Watch2,4"])
+        XCTAssertEqual(limited.count, 50)
+        XCTAssertFalse(limited.found)
+        XCTAssertTrue(limited.message.contains("50 visible step samples"))
+    }
+
     func testReviewedWeekMatchesTheWebImportContract() throws {
         let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reviewed-week", withExtension: "json"))
         let expected = try Data(contentsOf: file)

@@ -4,6 +4,14 @@ The iPhone app reads step count after you choose **Read steps for review**. Choo
 
 **Save these totals on my iPhone** writes one protected file under **Files → On My iPhone → Oron Health → Reviewed exports**. The app replaces the previous export and excludes that folder from backups. In signed-in Oron Settings, open **Apple Health**, enable imports, choose the file, review every day, and confirm. The private owner store encrypts one snapshot. The date, time zone and counts come from the user-selected file. Oron cannot independently authenticate its contents or identify which device supplied the steps. Delete the file from the app and delete the imported copy from Settings independently. **Disconnect and delete imports** removes the Oron copy and stops further imports until you enable them again.
 
+### Check whether Apple Watch appears in the reviewed period
+
+On the iPhone preview, choose **Check for Apple Watch samples**. The app inspects the source product type of up to 50 of the most recently started visible step samples in those dates. An identified Watch is evidence about which device saved a sample. The daily total can include other sources. An empty result cannot establish why data was unavailable. This check stays on the iPhone. The exported file still contains only the reviewed dates, step totals, time zone, generation time and format. [Apple’s source-revision documentation](https://developer.apple.com/documentation/healthkit/hksourcerevision/producttype)
+
+### Import into your student workspace
+
+When your student workspace shows **Apple Health**, choose **Enable reviewed step imports**, select your export, and check the dates before choosing **Save these totals in Oron**. Selecting the file previews it locally. Your student account keeps its own encrypted copy. Disconnecting clears that copy. If an administrator withdraws your workspace access, Oron blocks reads and writes. Restoring access lets you review your own saved totals again. The iPhone's copy and system permission are controlled separately on your device.
+
 ## Build and qualify
 
 With full Xcode and XcodeGen installed, run `xcodegen generate` in this directory and open `OronHealth.xcodeproj`. Choose the **OronHealth** scheme. The repository’s **HealthKit iPhone simulator** workflow generates the same project and runs XCTest on an installed iPhone simulator with synthetic values. [XcodeGen](https://github.com/yonaskolb/XcodeGen) · [GitHub’s macOS runner image](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md)

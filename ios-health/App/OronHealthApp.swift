@@ -12,6 +12,8 @@ private struct HealthReview: View {
     @State private var reading = false
     @State private var requestID = UUID()
     @State private var notice = ""
+    @State private var sourceNotice = ""
+    @State private var sourceRequest: UUID?
 
     var body: some View {
         NavigationStack {
@@ -38,6 +40,11 @@ private struct HealthReview: View {
                             }
                         }
                         Text(snapshot.timeZone).foregroundStyle(.secondary)
+                        Button(sourceRequest == nil ? "Check for Apple Watch samples" : "Checking sample sources…") {
+                            Task { await checkSources(snapshot) }
+                        }
+                        .disabled(sourceRequest != nil)
+                        if !sourceNotice.isEmpty { Text(sourceNotice) }
                         Button("Save these totals on my iPhone") {
                             do {
                                 try LocalExport.save(snapshot)
@@ -61,6 +68,10 @@ private struct HealthReview: View {
             .navigationTitle("Oron Health")
         }
         .privacySensitive()
+        .onChange(of: snapshot) { _, _ in
+            sourceRequest = nil
+            sourceNotice = ""
+        }
         .onChange(of: phase) { _, newPhase in
             if newPhase == .background {
                 requestID = UUID()
@@ -68,6 +79,19 @@ private struct HealthReview: View {
                 snapshot = nil
                 notice = ""
             }
+        }
+    }
+
+    @MainActor private func checkSources(_ reviewed: HealthSnapshot) async {
+        guard sourceRequest == nil, snapshot == reviewed else { return }
+        let id = UUID()
+        sourceRequest = id
+        let message: String
+        do { message = try await StepReader().watchEvidence(for: reviewed).message }
+        catch { message = "Couldn’t check the sample sources. Your reviewed totals are still available." }
+        if sourceRequest == id && snapshot == reviewed {
+            sourceNotice = message
+            sourceRequest = nil
         }
     }
 
