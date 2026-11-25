@@ -53,3 +53,18 @@ export function isHighConfidenceSourceRead(message:string):SourceReadIntent|null
  if(GMAIL.test(text)&&!/\b(?:drive|notion|repo|github)\b/i.test(text)){const direct=/^from my gmail\b/i.test(text)?directSourceRequest(normalizeDirect(text)):null;return intent('gmail',direct&&direct.provider==='gmail'?direct:null);}
  return null;
 }
+
+const CALCULATION=/\b(?:how\s+(?:much|many)|total|sum|add(?:ed)?\s+up|average|mean|median|difference|compare|comparison|versus|vs\.?|convert|percent(?:age)?|ratio|budget|spen[dt]|cost|price|more\s+than|less\s+than|increase|decrease|calculate|count)\b|[%£$€]|\d\s*[-+*/x]\s*\d/i;
+const MULTI_INTENT=/\b(?:and\s+(?:then|also|after|remind|tell|let|add|set|make|put|check|find|search|show|look|get|pull|open|read|list|summari[sz]e|what|when|where|who|which|how)|then|also|as\s+well\s+as|after\s+that|plus|while\s+you)\b|[;?].*\S/i;
+const CORRECTION=/\b(?:forget|ignore|scratch|never\s*mind|nvm|actually|i\s+meant|i\s+mean|not\s+that|wrong|instead|correction|undo|cancel|change|that(?:'|’)?s\s+not|no,)\b|^no\b/i;
+const FOLLOW_UP=/\b(?:it|that|this|those|these|them|same|again|another|the\s+other|the\s+(?:first|second|third|last)\s+one)\b/i;
+/**
+ * A source read the router cannot change: one read, no arithmetic, no second request, no correction and no
+ * reference to an earlier turn. The router's label is always replaced for a typed source read, so its only
+ * contribution is `needsCalculation`; anything that might need it, or might be ambiguous, keeps the router.
+ */
+export function routerFreeSourceRead(message:string,intent:SourceReadIntent|null):boolean{
+ if(!intent)return false;
+ const text=message.trim();
+ return text.length<=200&&!CALCULATION.test(text)&&!MULTI_INTENT.test(text)&&!CORRECTION.test(text)&&!FOLLOW_UP.test(text);
+}

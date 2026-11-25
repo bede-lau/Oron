@@ -42,7 +42,7 @@ import {findExistingCalendarEvent} from './calendar-existing';
 import {isCalendarUpdateRequest,prepareCalendarUpdate} from './calendar-update';
 import {KIND_DEFAULTS,answerAvailability,calendarsLabel,clockLabel,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,priorAvailabilityIntent,priorPendingAvailability,readCalendarBusy,shortDate} from './calendar-availability';
 import {isHighConfidenceCalendarRead,isCalendarAgendaFollowUp,looksLikeCalendarAgendaRequest,parseCalendarAgendaRequest,calendarDayLabel,type CalendarAgendaClarification,type CalendarAgendaRequest} from './calendar-agenda-intent';
-import {isHighConfidenceSourceRead} from './source-read-intent';
+import {isHighConfidenceSourceRead,routerFreeSourceRead} from './source-read-intent';
 import {assertOperation,operationFor,sourceProviderFor} from './integration-operations';
 import {readCalendarAgenda} from './calendar-agenda';
 import {formatCalendarAgendaReply} from './calendar-agenda-reply';
@@ -112,6 +112,20 @@ export function selectRoute(text:string,web:boolean,escalate=false,multiStep=fal
 }
 function shieldCalculation<T extends {privateCalculation?:boolean;content:unknown}>(turn:T):T{
  return turn.privateCalculation?{...turn,content:'[Private budget calculation]'}:turn;
+}
+/** Greetings and thanks only, as the whole message. "ok", "yes" and anything with a request stay with the router. */
+export function simpleSocialReply(message:string):string|null{
+ const text=message.trim().toLocaleLowerCase().replace(/[.!\s]+$/,'');
+ if(/^(?:hi|hello|hey|heya|hiya|yo|good (?:morning|afternoon|evening))(?: (?:oron|there))?$/.test(text))return text.startsWith('good ')?`${text.split(' ').slice(0,2).join(' ')}, what do you need`:'hey, what do you need';
+ if(/^(?:thanks|thank you|thx|ty|cheers|thanks a lot|thank you so much|thanks so much)(?: (?:oron|mate|man))?$/.test(text))return 'anytime';
+ return null;
+}
+/** The latest assistant turn asked the owner something or left an action waiting: the next message may answer it. */
+function awaitingOwnerInput(turns:Data[]):boolean{
+ const last=[...turns].reverse().find(turn=>turn.role==='assistant');
+ if(!last)return false;
+ const status=(last.completion as {status?:string}|undefined)?.status,intent=(last.actionIntent as {status?:string}|undefined)?.status;
+ return status==='needs_input'||intent==='needs_input'||intent==='drafted'||(Array.isArray(last.actionIds)&&last.actionIds.length>0)||/\?\s*$/.test(String(last.content??''));
 }
 function allowedTurnRole(role:string){return role==='user'||role==='assistant';}
 function notionSectionTextMatches(content:string,title:string):boolean{
@@ -203,11 +217,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const earlyFenced=await chats.fencedMessageIds(owner,priorTurns.map(turn=>turn.id),100);
  priorTurns=priorTurns.filter(turn=>!earlyFenced.has(turn.id));
  let ownerTimeZone='Europe/London';
+ // One settings read per turn: setup, routing and the agenda read share it.
+ let ownerSettingsRead:ReturnType<typeof settings>|null=null;
+ const turnSettings=()=>ownerSettingsRead??=settings(owner);
  // F02 setup is deterministic and proposal-only: only exact owner turns can advance
  // the current thread's code-owned draft, and only its explicit confirmation creates a goal.
  if(!options.generatedPrompt&&sourceIds===undefined&&!attachments.length){
   const previousAssistant=priorTurns.at(-1)?.role==='assistant'?priorTurns.at(-1) as Data:null;
-  const prefs=await settings(owner);
+  const prefs=await turnSettings();
   const telegramReady=!!prefs.telegramChatId&&!!prefs.telegramUserId;
   const timeZone=validTimeZone(prefs.timeZone)?prefs.timeZone:undefined;
   if(timeZone)ownerTimeZone=timeZone;
@@ -319,7 +336,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const resumedNotion=sourceIds===undefined&&!attachments.length&&lastTurn?.role==='assistant'?resumeNotionPageQuestion(message.trim(),(lastTurn as Data).notionDisambiguation):null;
  if(resumedNotion&&directSourceRequest(resumedNotion))message=resumedNotion;
  const modelFirst=runtime().MODEL_FIRST_ROUTER!=='false';
- const routingSettings=modelFirst?await settings(owner):{};
+ const routingSettings=modelFirst?await turnSettings():{};
  const routingZone=validTimeZone(routingSettings.timeZone)?routingSettings.timeZone as string:'Europe/London';
  // Dialogue state is resolved before routing: an unresolved Calendar
  // clarification in this owner's conversation stays active until a draft,
@@ -630,7 +647,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(deterministicCalendarRead){
   // No router, classifier or synthesis call: the owner's words alone admit one bounded Calendar read (or a clarification with zero reads).
-  const agendaOwnerSettings=await settings(owner);
+  const agendaOwnerSettings=await turnSettings();
   const agendaOwnerZone=validTimeZone(agendaOwnerSettings.timeZone)?agendaOwnerSettings.timeZone as string:'Europe/London';
   const earlyAgenda=parseCalendarAgendaRequest(message,{now:Date.now(),timeZone:agendaOwnerZone,priorTurns:agendaPriorTurns(),calendars:await agendaCalendars()});
   if(earlyAgenda){
@@ -657,7 +674,21 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    dispatchReceipts.push(receipt);return result;
   }catch(error){dispatchReceipts.push(modelStageReceipt('intent_dispatch',error instanceof InterpretationModelError?error.model:TERRA_MODEL_ID,'failed'));throw error;}
  };
- if(modelFirst&&!restrictedVenueLookup){
+ // The router's label is always replaced for a typed source read, so a single unambiguous read with nothing pending
+ // skips it: the dispatch below is exactly what the override produces. Anything else keeps the router.
+ const routerFreeRead=modelFirst&&!restrictedVenueLookup&&!options.generatedPrompt&&!eventChain&&!initialVenueAnchor&&!activeCalendarEvent&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[])&&routerFreeSourceRead(message,sourceRead);
+ // A whole-message greeting or thanks with nothing pending needs no model: the router would only pick reply_directly.
+ const quiet=modelFirst&&!restrictedVenueLookup&&!options.generatedPrompt&&sourceIds===undefined&&attachments.length===0&&!deterministicRead&&!eventChain&&!initialVenueAnchor&&!hasBookingFollowUp(priorTurns)&&!awaitingOwnerInput(priorTurns as Data[]);
+ const social=quiet?simpleSocialReply(message):null;
+ if(social){
+  console.info('oron.integration.router_bypass',JSON.stringify({operation:'chat.social_reply',pendingEvent:false}));
+  return await saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:social,sections:[],sources:[],followUp:null}),completion:{status:'evidence_ready' as const,checks:[],limitations:[]},details:{},reason:'deterministic_social_reply',sourceRevisions:[]});
+ }
+ if(routerFreeRead&&sourceRead){
+  operationFor(sourceRead.operation);
+  console.info('oron.integration.router_bypass',JSON.stringify({operation:sourceRead.operation,pendingEvent:false}));
+  dispatch={tool:'search_personal_sources',arguments:{query:message,providers:[sourceRead.provider]},model:'deterministic',usage:null};
+ }else if(modelFirst&&!restrictedVenueLookup){
   try{dispatch=await latency.measure('intent_dispatch',()=>dispatchTurn(routeInput));}
   catch(error){
    if(!deterministicRead&&!explicitVenueLookup)throw error;
@@ -960,7 +991,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const calendarTaskState=freshCalendarTask?null:parseCalendarTask((latestTurn as Data|undefined)?.calendarTask);
  const calendarTaskCapabilitySelected=!dispatch||deterministicCalendarRead||['check_calendar_availability','read_calendar_agenda','prepare_calendar_booking','prepare_external_action','check_action_status','cancel_action'].includes(dispatch.tool);
  if(!eventChainDraft&&sourceIds===undefined&&attachments.length===0&&calendarTaskCapabilitySelected&&mayBeCalendarTaskTurn(message,calendarTaskState)){
-  const taskSettings=await settings(owner);
+  const taskSettings=await turnSettings();
   const taskZone=validTimeZone(taskSettings.timeZone)?taskSettings.timeZone as string:'Europe/London';
   const legacyIntent=(latestAssistant as Data|undefined)?.actionIntent as ActionIntent|undefined;
   const legacyPending=!!continuation&&['clarification','research','calendar_update_location_confirmation'].includes(continuation.kind)||latestAssistantNeedsInput&&!!legacyIntent;
@@ -995,7 +1026,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // calendar read, before any classifier or synthesis model call. Explicit source
  // scopes and uploads keep the ordinary path; follow-ups inherit the saved intent.
  const availabilityCandidate=sourceIds===undefined&&attachments.length===0&&!continuation&&(dispatch?dispatch.tool==='check_calendar_availability':(looksLikeAvailabilityRequest(requestText)||priorAvailabilityIntent(priorTurns)!==null||priorPendingAvailability(priorTurns)!==null));
- const ownerSettings=availabilityCandidate?await settings(owner):null;
+ const ownerSettings=availabilityCandidate?await turnSettings():null;
  const ownerZone=validTimeZone(ownerSettings?.timeZone)?ownerSettings!.timeZone as string:'Europe/London';
  const availabilityParse=availabilityCandidate?parseAvailabilityRequest(requestText,{now:Date.now(),timeZone:ownerZone,priorTurns:priorTurns.map(turn=>({role:turn.role,availability:(turn as Data).availability}))}):null;
  const availabilityClarification=isAvailabilityClarification(availabilityParse)?availabilityParse:null;
@@ -1005,7 +1036,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  const lastAssistantTurn=[...priorTurns].reverse().find(turn=>turn.role==='assistant');
  const hasAgendaContext=!!lastAssistantTurn&&typeof (lastAssistantTurn as Data).calendarAgenda==='object'&&(lastAssistantTurn as Data).calendarAgenda!==null;
  const calendarAgendaCandidate=sourceIds===undefined&&attachments.length===0&&(deterministicCalendarRead||!continuation&&(dispatch?dispatch.tool==='read_calendar_agenda':(looksLikeCalendarAgendaRequest(requestText)||hasAgendaContext)));
- const agendaSettings=calendarAgendaCandidate?(ownerSettings??await settings(owner)):null;
+ const agendaSettings=calendarAgendaCandidate?(ownerSettings??await turnSettings()):null;
  const agendaZone=validTimeZone(agendaSettings?.timeZone)?agendaSettings!.timeZone as string:'Europe/London';
  // The owner's own words are parsed for a deterministic read; a rewritten router request never widens or narrows the date scope.
  const calendarAgendaParse=calendarAgendaCandidate?parseCalendarAgendaRequest(deterministicCalendarRead?message:requestText,{now:Date.now(),timeZone:agendaZone,priorTurns:agendaPriorTurns(),calendars:await agendaCalendars()}):null;
@@ -1016,7 +1047,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // check), a fresh busy read guards the draft, and the Approve & run gate still
  // applies. Check/status continuations and explicit source scopes keep their paths.
  const bookingCandidate=sourceIds===undefined&&attachments.length===0&&!availabilityParse&&!calendarAgendaParse&&!continuation?.pendingCalendarAction&&continuation?.kind!=='check'&&continuation?.kind!=='status'&&(dispatch?dispatch.tool==='prepare_calendar_booking':!standaloneRequest&&(looksLikeBookingRequest(requestText)||hasBookingFollowUp(priorTurns)));
- const bookingSettings=bookingCandidate&&!ownerSettings?await settings(owner):ownerSettings;
+ const bookingSettings=bookingCandidate&&!ownerSettings?await turnSettings():ownerSettings;
  const bookingZone=validTimeZone(bookingSettings?.timeZone)?bookingSettings!.timeZone as string:'Europe/London';
  const bookingRequestText=freshCalendarTask?currentNewEventText:requestText;
  const bookingHistory=freshCalendarTask?[]:priorTurns.map(turn=>({id:turn.id,role:turn.role,availability:(turn as Data).availability,booking:(turn as Data).booking,createdAt:typeof (turn as Data).createdAt==='number'?(turn as Data).createdAt as number:undefined}));

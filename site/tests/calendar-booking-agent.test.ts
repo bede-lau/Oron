@@ -117,10 +117,10 @@ function calendarPayload(payload:ActionPayload):CalendarAction{
  return payload;
 }
 
-test('every chat turn is model-routed first, and a pending booking retains its title and venue in the approval-gated Calendar tool',async t=>{
+test('every chat turn except a bare greeting or thanks is model-routed first, and a pending booking retains its title and venue in the approval-gated Calendar tool',async t=>{
  const f=fixture(t);await f.connect();const priorMode=environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=priorMode;});delete environment.MODEL_FIRST_ROUTER;
  f.enqueueModelDecision('reply_directly',{reply:'ok, anytime'});
- const social=await ask('owner','thanks');
+ const social=await ask('owner','haha nice one');
  assert.equal(social.reply.summary,'ok, anytime');
  f.enqueueModelDecision('prepare_calendar_booking',{request:'Schedule a calendar event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
  const started=await ask('owner','I need you to schedule an event',false,undefined,social.conversation.id);

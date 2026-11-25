@@ -181,8 +181,11 @@ test('thanks and capability questions never touch a provider',async t=>{
  f.insert('gmail-source','source',{provider:'gmail',title:'Mailbox',content:'',status:'ready',accessStatus:'available',revision:1});
  f.mail.messages=[{id:'m1',subject:'Hello',body:'Hi'}];
  const thanks=await ask('owner','thanks!',false,undefined,'conversation');
- assert.equal(thanks.route.reason,'model_selected_direct_reply');
+ assert.equal(thanks.route.reason,'deterministic_social_reply');
  assert.equal(f.providerRequests(/googleapis\.com/).length,0);
+ assert.equal(f.providerRequests(/api\.openai\.com/).length,0,'a bare thanks needs no model call');
+ const chat=await ask('owner','haha that was a long day',false,undefined,'conversation');
+ assert.equal(chat.route.reason,'model_selected_direct_reply','other social chat still goes through the router');
 });
 
 test('a capabilities question never touches a provider',async t=>{
