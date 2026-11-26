@@ -317,10 +317,24 @@ function collectPlainParts(part: unknown, out: string[]): void {
   }
 }
 
+/** A Gmail detail batch drains its active requests. Keep a confirmed access loss
+ * even when another request times out later, and retain a rate-limit retry hint. */
+function gmailReadFailurePriority(error: unknown): number {
+  if (!(error instanceof ProviderApiError)) return 0;
+  if (error.status === 401) return 3;
+  if (error.status === 429 || (error.status === 403 && (error.retryAfterSeconds !== undefined || /rate limit/i.test(error.message)))) return 1;
+  if (error.status === 403 || error.status === 404) return 2;
+  return 0;
+}
+
 async function mapWithConcurrency<T, Result>(items: T[], concurrency: number, mapper: (item: T) => Promise<Result>): Promise<Result[]> {
   const results = new Array<Result>(items.length);
   let next = 0;
-  let failure: { error: unknown } | undefined;
+  let failure: { error: unknown; priority: number } | undefined;
+  function rememberFailure(error: unknown) {
+    const priority = gmailReadFailurePriority(error);
+    if (!failure || priority > failure.priority) failure = { error, priority };
+  }
   const worker = async (): Promise<void> => {
     while (!failure) {
       const index = next++;
@@ -328,7 +342,7 @@ async function mapWithConcurrency<T, Result>(items: T[], concurrency: number, ma
       try {
         results[index] = await mapper(items[index]);
       } catch (error) {
-        failure = { error };
+        rememberFailure(error);
         return;
       }
     }
