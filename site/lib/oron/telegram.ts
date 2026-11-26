@@ -175,8 +175,12 @@ export async function sendReply(owner:string,reply:unknown,options:{includeSourc
  const visual=renderTelegramVisual(reply,options);
  const markup=visual.buttons.length?{reply_markup:{inline_keyboard:[visual.buttons.map(button=>({text:button.text,url:button.url}))]}}:{};
  if(visual.photo&&visual.text.length<=TELEGRAM_CAPTION_UNITS){
-  try{await call(token,'sendPhoto',{chat_id:s.telegramChatId,photo:visual.photo,caption:visual.text,caption_entities:visual.entities,...markup});return;}
-  catch(error){if(!(error instanceof TelegramDeliveryError)||error.uncertain)throw error;}
+  // The backup is a second vetted image of the same place from the same page. It is tried only after Telegram's
+  // explicit refusal of the first (for example the page still names an image it has since deleted).
+  for(const photo of [visual.photo,...(visual.photoBackup?[visual.photoBackup]:[])]){
+   try{await call(token,'sendPhoto',{chat_id:s.telegramChatId,photo,caption:visual.text,caption_entities:visual.entities,...markup});return;}
+   catch(error){if(!(error instanceof TelegramDeliveryError)||error.uncertain)throw error;}
+  }
  }
  const parts=splitTelegram({text:visual.text,entities:visual.entities});
  let sent=0;for(const [index,part] of parts.entries()){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true},...(index===parts.length-1?markup:{})});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
