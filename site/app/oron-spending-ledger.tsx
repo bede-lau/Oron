@@ -13,7 +13,10 @@ const amount=(minor:number,code:LedgerCurrency,model:SpendingLedger)=>number(min
 function MonthlyExpenseLimit({ledger,totals}:{ledger:SpendingLedger;totals:CurrencyTotals[]}){
   const [currency,setCurrency]=useState<LedgerCurrency>(totals[0]?.currency??'GBP');
   const [input,setInput]=useState('');
-  const limit=parseLedgerMinor(input,ledger.currencies[currency]);
+  const [asideInput,setAsideInput]=useState('');
+  const digits=ledger.currencies[currency];
+  const limit=parseLedgerMinor(input,digits);
+  const aside=asideInput.trim()?parseLedgerMinor(asideInput,digits):0;
   const expense=totals.find(total=>total.currency===currency);
   const recorded=expense?.recordedExpense??0;
   const estimated=expense?.estimatedExpense??0;
@@ -24,15 +27,21 @@ function MonthlyExpenseLimit({ledger,totals}:{ledger:SpendingLedger;totals:Curre
   return <section aria-label="Monthly expense limit">
     <h4>Compare a spending limit</h4>
     <p>Use your own limit for this month. This comparison uses the expenses you entered and stays on this screen.</p>
-    <label>Limit currency <select value={currency} onChange={event=>{setCurrency(event.target.value as LedgerCurrency);setInput('');}}>
+    <label>Limit currency <select value={currency} onChange={event=>{setCurrency(event.target.value as LedgerCurrency);setInput('');setAsideInput('');}}>
       {Object.keys(ledger.currencies).map(code=><option key={code}>{code}</option>)}
     </select></label>
     <label>Monthly expense limit <input type="text" inputMode="decimal" value={input} onChange={event=>setInput(event.target.value)}/></label>
     {input&&limit===null&&<p role="alert">Enter a positive amount with the decimal places for {currency}.</p>}
-    {limit!==null&&<div aria-live="polite">
-      {recorded>0?<p>Recorded expenses · {describe(limit-recorded)}</p>:<p>There are no recorded expenses in this currency for this month.</p>}
-      {estimated>0&&<p>Including estimated expenses · {describe(limit-recorded-estimated)}</p>}
-    </div>}
+    {limit!==null&&<>
+      <div aria-live="polite">
+        {recorded>0?<p>Recorded expenses · {describe(limit-recorded)}</p>:<p>There are no recorded expenses in this currency for this month.</p>}
+        {estimated>0&&<p>Including estimated expenses · {describe(limit-recorded-estimated)}</p>}
+      </div>
+      <label>Set aside for other costs <input type="text" inputMode="decimal" value={asideInput} onChange={event=>setAsideInput(event.target.value)}/></label>
+      <p>Use this for costs outside your recorded and estimated expenses.</p>
+      {aside===null&&<p role="alert">Enter a positive amount with the decimal places for {currency}.</p>}
+      {aside!==null&&aside>0&&<p aria-live="polite">Including the amount set aside · {describe(limit-recorded-estimated-aside)}</p>}
+    </>}
   </section>;
 }
 

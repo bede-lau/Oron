@@ -52,11 +52,20 @@ test('owner reviews, retries a committed save, corrects and forgets manual entri
   await comparison.getByText(/Recorded expenses · 0.75 GBP above your limit/).waitFor();
   await limit.fill('15');
   await comparison.getByText(/Recorded expenses · 4.25 GBP below your limit/).waitFor();
+  const setAside=comparison.getByRole('textbox',{name:'Set aside for other costs'});
+  await setAside.fill('1.25');
+  await comparison.getByText(/Including the amount set aside · 3.00 GBP below your limit/).waitFor();
+  await setAside.fill('4.251');
+  await comparison.getByRole('alert').waitFor();
+  assert.equal(await comparison.getByText(/Including the amount set aside/).count(),0);
+  await setAside.fill('5');
+  await comparison.getByText(/Including the amount set aside · 0.75 GBP above your limit/).waitFor();
   await page.getByLabel('Limit currency').selectOption('JPY');
   assert.equal(await limit.inputValue(),'');
   await limit.fill('1.50');
   await comparison.getByRole('alert').waitFor();
   await limit.fill('150');
+  assert.equal(await setAside.inputValue(),'');
   await comparison.getByText(/no recorded expenses in this currency/i).waitFor();
   assert.equal((await ledger()).entries.length,2);
 
