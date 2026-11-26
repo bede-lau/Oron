@@ -3,6 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Oron — Your personal assistant",
+  formatDetection: { telephone: false },
   description:
     "Your private workspace for research, memory and reviewed tasks.",
   icons: { icon: [{ url: "/images/oron-avatar-v1.webp?v=avatar", type: "image/webp" }] },

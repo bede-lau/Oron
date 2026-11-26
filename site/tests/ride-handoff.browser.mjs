@@ -10,15 +10,15 @@ let playwright;
 try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
 
-test('Chromium reviews owner chat handoffs and opens the exact Uber or grocery cart link only after a click',async t=>{
+test('Chromium reviews owner chat handoffs and exposes each exact ride, basket or telephone destination only after approval',async t=>{
  const f=await groceryFixture();t.after(f.close);
  const room=f.room,serverCalls=f.requests;
  const entry='/ride.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
   name:'ride-browser',resolveId(id){if(id===entry)return '\0ride';},load(id){if(id==='\0ride')return `import React from 'react';import {createRoot} from 'react-dom/client';
-import {ExactSources} from '/components/oron/exact-agent-cards/sources.tsx';const r=createRoot(document.querySelector('main'));document.querySelector('form').onsubmit=async e=>{e.preventDefault();
+import {ReviewedCallLink} from '/components/oron/reviewed-call-link.tsx';import {readReply} from '/app/oron-shared.tsx';import {ExactSources} from '/components/oron/exact-agent-cards/sources.tsx';const r=createRoot(document.querySelector('main'));document.querySelector('form').onsubmit=async e=>{e.preventDefault();
 const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:e.target.elements.message.value,conversationId:${JSON.stringify(room.id)},requestId:crypto.randomUUID()})});
-const data=await res.json();document.querySelector('output').textContent=data.reply.summary;r.render(React.createElement(ExactSources,{sources:data.reply.sources}));};`;}}
+const data=await res.json();document.querySelector('output').textContent=data.reply.summary;const reply=readReply(data.reply);r.render(React.createElement(React.Fragment,null,React.createElement(ExactSources,{sources:reply.sources}),reply.callHandoff&&React.createElement(ReviewedCallLink,reply.callHandoff)));};`;}}
  ],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(i=>i.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
@@ -31,6 +31,16 @@ const data=await res.json();document.querySelector('output').textContent=data.re
  await page.route('**/api/chat',async r=>{const res=await f.request('private-owner','/api/chat','POST',r.request().postDataJSON());await r.fulfill({status:res.status,contentType:'application/json',body:await res.text()});});
  await page.goto('https://fixture.example/');
  async function send(text){await page.getByLabel('Message').fill(text);await page.getByRole('button',{name:'Send'}).click();}
+ await page.evaluate(()=>{
+  window.callClicks=[];
+  document.addEventListener('click',event=>{const a=event.target.closest('a[href^="tel:"]');if(a){event.preventDefault();window.callClicks.push({href:a.getAttribute('href'),trusted:event.isTrusted});}});
+ });
+ await send('Call +44 7700 900123');
+ await page.getByText(/Review the call destination/).waitFor();assert.equal(await page.locator('a[href^="tel:"]').count(),0);
+ await send('Prepare call link');const dial=page.getByRole('link',{name:'Open calling app for +447700900123'});await dial.waitFor();
+ assert.deepEqual(serverCalls,[]);assert.deepEqual(await page.evaluate(()=>window.callClicks),[]);
+ assert.equal(await dial.getAttribute('href'),'tel:+447700900123');await dial.click();
+ assert.deepEqual(await page.evaluate(()=>window.callClicks),[{href:'tel:+447700900123',trusted:true}]);assert.deepEqual(serverCalls,[]);
  await send('Get an Uber from London Euston station to London Paddington station');
  await page.getByText(/Review your Uber handoff/).waitFor();assert.equal(await page.getByRole('link').count(),0);
  await send('Prepare Uber link');const link=page.getByRole('link',{name:'Open Uber with the reviewed route'});await link.waitFor();

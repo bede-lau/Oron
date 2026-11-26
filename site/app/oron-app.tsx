@@ -21,6 +21,7 @@ import { OronRunError, OronRuntimeProvider, useOronRuntime, type ChatResult, typ
 import { OronCopilotComposer } from "@/components/oron/copilot-composer";
 import { ORON_SKILLS } from "@/components/oron/agent-skills";
 import { ExactSidebar } from "@/components/oron/exact-chat-shell";
+import {ReviewedCallLink} from "@/components/oron/reviewed-call-link";
 import { ExactThinking, ExactSources, ExactQuestion } from "@/components/oron/exact-agent-cards";
 import { Alert, AlertDescription, AlertAction } from "@/components/ui/alert";
 import {
@@ -1577,6 +1578,7 @@ function Chat({
           {item.role !== "user" && reply && <>
             {item.compositionParentId&&<Link href="/compositions">Review combined task</Link>}
             {item.actionIds?.map(id => <ChatActionCard actionId={id} key={id} />)}
+            {item.id===lastAssistantId && reply.callHandoff && <ReviewedCallLink {...reply.callHandoff} />}
             <ExactSources sources={reply.sources || []} />
             {item.venueResearch?.accounting && <details aria-label="Venue lookup receipt"><summary>Venue lookup receipt</summary><dl>{venueReceiptRows(item.venueResearch).map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></details>}
           </>}

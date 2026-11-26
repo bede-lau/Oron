@@ -14,7 +14,7 @@ export function readContextMessageRefs(value:unknown):ContextMessageRef[]{
 }
 export type Conversation = { id: string; title: string; preview: string; messageCount: number; createdAt: number; updatedAt: number };
 /** Transient connection comparison; never copied into message details. */
-export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string};
+export type GoogleConnectionGuard = {field:'googleRefreshToken'|'googleAccessToken';value:string;contactsConnectionId?:string};
 export type NotionConnectionGuard = {field:'notionToken';value:string};
 export type ConnectionCredentialGuard = GoogleConnectionGuard|NotionConnectionGuard;
 export type Message = { privateCalculation?: boolean; attachments?:ChatAttachment[];attachmentIds?:string[]; memoryIds?:string[];wikiIds?:string[];unscopedContext?:boolean; sourceIds?: string[];gmailMessageIds?:string[];researchResourceUrls?:string[];taskCaptureId?:string;completion?:{checks?:{id:string;status:string}[]}; sourceRevisions?: {id:string;revision?:number|string;expiresAt?:number|null}[]; contextSourceIds?:string[]; id: string; role: string; content: unknown; conversationId: string; createdAt: number; updatedAt: number };
@@ -184,7 +184,7 @@ export function conversationStore(database: D1Database) {
     const now = Date.now();
     const userId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
-    const preview = details.privateRide===true ? "Private ride handoff" : details.privateCalculation===true ? "Private budget calculation" : typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
+    const preview = details.privateCall===true ? "Private call handoff" : details.privateRide===true ? "Private ride handoff" : details.privateCalculation===true ? "Private budget calculation" : typeof reply === "object" && reply && "summary" in reply ? String(reply.summary).slice(0, 160) : "";
     const sourceRevisions = JSON.stringify(details.sourceRevisions || []);
     const memoryIds = JSON.stringify(details.memoryIds || []), wikiIds = JSON.stringify(details.wikiIds || []);
     const memoryRevisions=JSON.stringify(details.memoryRevisions||[]),autoMemoryGuards=JSON.stringify(details.autoMemoryGuards||[]);
@@ -208,7 +208,9 @@ export function conversationStore(database: D1Database) {
     // A turn-bound append also requires the caller to still hold the turn fence.
     const fence=turnFenceGuard(owner,turn);
     // The same transaction that appends checks source existence, access, revision and expiry.
-    const connectionClause=connectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? ${connectionGuard.field!=='notionToken'?`AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>''`:''} AND json_extract(value,?)=?)`:'';
+    const contactsId=connectionGuard && 'contactsConnectionId' in connectionGuard ? connectionGuard.contactsConnectionId : undefined;
+    const contactsClause=contactsId ? " AND json_extract(value,'$.googleConnectionId')=? AND EXISTS (SELECT 1 FROM json_each(json_extract(keys.value,'$.googleScopes')) scope WHERE scope.value IN ('https://www.googleapis.com/auth/contacts','https://www.googleapis.com/auth/contacts.readonly'))" : '';
+    const connectionClause=connectionGuard?` AND EXISTS (SELECT 1 FROM keys WHERE key=? ${connectionGuard.field!=='notionToken'?`AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>''`:''} AND json_extract(value,?)=?${contactsClause})`:'';
     const provenanceGuard = `AND NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
@@ -224,7 +226,7 @@ export function conversationStore(database: D1Database) {
       ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql}`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
-    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value]:[]),...fence.bindings,...messageGuard.bindings];
+    const provenanceBindings=[sourceRevisions,owner,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];
@@ -241,8 +243,8 @@ export function conversationStore(database: D1Database) {
       ...claim,
       database.prepare(`UPDATE records SET data=json_set(data,'$.title',CASE WHEN json_extract(data,'$.title')='New chat' THEN ? ELSE json_extract(data,'$.title') END,
         '$.preview',?,'$.messageCount',COALESCE(json_extract(data,'$.messageCount'),0)+2),updated_at=MAX(updated_at+2,?) WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
-        .bind(details.privateRide===true?"Ride handoff":details.privateCalculation===true?"Budget check":conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings,...claimBindings),
-      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id,...(details.privateCalculation===true?{privateCalculation:true}:{}),...(details.privateRide===true?{privateRide:true}:{}), generatedPrompt:details.generatedPrompt===true,memoryPendingDelivery:details.deferMemoryJob===true }, 1),
+        .bind(details.privateCall===true?"Call handoff":details.privateRide===true?"Ride handoff":details.privateCalculation===true?"Budget check":conversationTitle(prompt)==='New chat'&&attachments[0]?conversationTitle(attachments[0].name):conversationTitle(prompt), preview, now + 1, owner, id,...provenanceBindings,...claimBindings),
+      insert(userId, { sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0,attachments, role: "user", content: prompt, conversationId: id,...(details.privateCalculation===true?{privateCalculation:true}:{}),...(details.privateRide===true?{privateRide:true}:{}),...(details.privateCall===true?{privateCall:true}:{}), generatedPrompt:details.generatedPrompt===true,memoryPendingDelivery:details.deferMemoryJob===true }, 1),
       insert(assistantId, { ...safeDetails, sourceIds: details.sourceIds || [], sourceRevisions: details.sourceRevisions || [], memoryIds:details.memoryIds||[], wikiIds:details.wikiIds||[], attachmentIds:details.attachmentIds||attachments.map(a=>a.id),unscopedContext:details.unscopedContext===true||attachments.length>0, role: "assistant", content: reply, conversationId: id }, 0),
       // The turn receipt commits in the same transaction as the message pair, so
       // a saved answer and its terminal request status can never diverge.

@@ -631,7 +631,7 @@ async function handle(request:Request){
     outcome=await executeTurn({owner,conversationId,key:requestId,requestHash,channel:'web',retryFailed:body.retry===true,privacyRevision,signal:request.signal},async turn=>{
      // Attachments are stored only once this request owns its turn.
      attachments=await saveChatAttachments(owner,conversationId,files);
-     return ask(owner,message,body.web===true,body.sourceIds as string[]|undefined,conversationId,turnAskOptions(owner,turn,{}),attachments);
+     return ask(owner,message,body.web===true,body.sourceIds as string[]|undefined,conversationId,turnAskOptions(owner,turn,{ownerWebChat:true}),attachments);
     });
    }catch(error){
     // An uncertain outcome may belong to a saved message whose post-commit read

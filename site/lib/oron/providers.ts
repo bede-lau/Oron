@@ -805,15 +805,16 @@ export class GoogleClient extends ReadOnlyProvider {
     return rows.map(row => this.contactFields(row?.person,includeEmail));
   }
 
-  async readSavedContact(link: string) {
+  async readSavedContact(link: string, includePhones = false) {
     const match = /^https:\/\/contacts\.google\.com\/person\/([a-zA-Z0-9_-]{1,128})$/.exec(link);
     if (!match) throw new TypeError('Choose a saved Google contact.');
     const resource = 'people/'+match[1];
     const url = new URL('https://people.googleapis.com/v1/'+resource);
-    url.search = new URLSearchParams({personFields:'names,metadata',sources:'READ_SOURCE_TYPE_CONTACT'}).toString();
+    url.search = new URLSearchParams({personFields:includePhones?'names,metadata,phoneNumbers':'names,metadata',sources:'READ_SOURCE_TYPE_CONTACT'}).toString();
     const person = await this.requestJson(url,this.accessToken);
     if (person.resourceName !== resource || person.metadata?.deleted === true) throw new ProviderApiError('Google','This contact changed or is no longer available.',409);
-    return this.contactFields(person,false);
+    const phones: unknown[] = includePhones && Array.isArray(person.phoneNumbers) ? person.phoneNumbers.map((entry:Data)=>entry?.value) : [];
+    return {...this.contactFields(person,false), phones};
   }
 
   private contactFields(person: Data, includeEmail: boolean) {
