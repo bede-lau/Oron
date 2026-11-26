@@ -204,33 +204,36 @@ async function handle(request:Request){
    if(!studentEventEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar event creation is unavailable.');
    return json(result);
   }
-  if(path[0]==='student-workspace'&&path[1]==='google-calendar'){
+  if(path[0]==='student-workspace'&&(path[1]==='google-calendar'||path[1]==='gmail')){
    const actor=await authenticatedRequest(request);
-   const {studentWorkspace,studentGoogleEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const {studentWorkspace,studentGoogleEnabled,studentGmailEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const mail=path[1]==='gmail',enabled=mail?studentGmailEnabled:studentGoogleEnabled;
+   const anchor=mail?'student-gmail':'student-google-calendar';
    const access=await studentWorkspace(actor.userId);
-   if(access.mode!=='student'||!studentGoogleEnabled(actor.userId))throw new HttpError(404,'Student Google Calendar is unavailable.');
+   if(access.mode!=='student'||!enabled(actor.userId))throw new HttpError(404,'This student Google connection is unavailable.');
    const service=await import('@/lib/oron/student-google-calendar');
-   const g=access.grant;
+   const g=mail?{...access.grant,readService:'gmail' as const}:access.grant;
    if(method==='GET'&&path.length===3&&path[2]==='callback'){
     try{await service.callbackStudentGoogle(g,new URL(request.url));}
     catch(cause){
      if(!(cause instanceof HttpError)||!request.headers.get('accept')?.includes('text/html'))throw cause;
-     const body='<!doctype html><html lang="en"><meta charset="utf-8"><title>Student Google Calendar</title><main><h1>Google Calendar connection incomplete</h1><p>Return to your workspace to check the account or start again.</p><a href="/#student-google-calendar">Return to your student workspace</a></main></html>';
+     const body='<!doctype html><html lang="en"><meta charset="utf-8"><title>Student Google connection</title><main><h1>Google connection incomplete</h1><p>Return to your workspace to check the account or start again.</p><a href="/#'+anchor+'">Return to your student workspace</a></main></html>';
      return new Response(body,{status:cause.status,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'",'X-Content-Type-Options':'nosniff'}});
     }
-    return new Response(null,{status:303,headers:{Location:'/#student-google-calendar','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
+    return new Response(null,{status:303,headers:{Location:'/#'+anchor,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
    }
-   if(path.length!==2)throw new HttpError(404,'Unknown calendar operation.');
+   if(path.length!==2)throw new HttpError(404,'Unknown Google connection operation.');
    let data;
    if(method==='GET')data=await service.studentGoogleStatus(g);
    else if(method==='POST'){
     const b=await jsonBody(request);
+    if(mail&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
     if(b?.operation==='start')data=await service.beginStudentGoogle(g);
-    else if(b?.operation==='read')data=await service.studentGoogleDay(g,b.version,b.day,b.zone);
+    else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone);
     else if(b?.operation==='confirm'||b?.operation==='disconnect')data=await service.changeStudentGoogle(g,b.operation,b.version);
-    else throw new HttpError(400,'Choose a Google Calendar action.');
-   }else throw new HttpError(405,'Use the student calendar controls.');
-   if(!studentGoogleEnabled(actor.userId)||!await studentGrantCurrent(g))throw new HttpError(404,'Student Google Calendar is unavailable.');
+    else throw new HttpError(400,'Choose a Google connection action.');
+   }else throw new HttpError(405,'Use the student Google controls.');
+   if(!enabled(actor.userId)||!await studentGrantCurrent(g))throw new HttpError(404,'This student Google connection is unavailable.');
    return json(data);
   }
   if(path.join('/')==='student-workspace/calendar-capture'){

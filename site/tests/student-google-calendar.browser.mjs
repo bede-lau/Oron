@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
-import {api,eventApi,googleFixture} from './student-google-calendar-fixture.ts';
+import {api,eventApi,mailApi,googleFixture} from './student-google-calendar-fixture.ts';
 
 const require=createRequire(import.meta.url);
 let playwright;
@@ -14,7 +14,7 @@ test('two private browsers choose, review, read and disconnect their own Google 
  const entry='/google-calendar-fixture.js';
  const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},
   plugins:[react(),{name:'student-google-browser',resolveId(id){if(id===entry)return '\0student-google-browser';},
-   load(id){if(id==='\0student-google-browser')return `import React from 'react';import {createRoot} from 'react-dom/client';import StudentJournal from '/app/student-journal.tsx';createRoot(document.getElementById('root')).render(React.createElement(StudentJournal,{googleCalendar:true,googleEvent:true}));`;}}],
+   load(id){if(id==='\0student-google-browser')return `import React from 'react';import {createRoot} from 'react-dom/client';import StudentJournal from '/app/student-journal.tsx';createRoot(document.getElementById('root')).render(React.createElement(StudentJournal,{googleCalendar:true,googleEvent:true,gmail:true}));`;}}],
   build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(x=>x.isEntry).code;
  let f,origin;
@@ -23,7 +23,7 @@ test('two private browsers choose, review, read and disconnect their own Google 
    const actor=req.headers.cookie?.match(/(?:^|; )fixture=(student-[ab])(?:;|$)/)?.[1],url=new URL(req.url,origin);
    if(!actor){res.writeHead(401).end();return;}
    if(url.pathname==='/'){
-    assert.equal((await f.landing(actor)).props.googleCalendar,true);
+    const landing=await f.landing(actor);assert.equal(landing.props.googleCalendar,true);assert.equal(landing.props.gmail,true);
     res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><div id="root"></div><script type="module" src="'+entry+'"></script>');return;
    }
    if(url.pathname===entry){res.writeHead(200,{'Content-Type':'application/javascript'}).end(js);return;}
@@ -34,14 +34,14 @@ test('two private browsers choose, review, read and disconnect their own Google 
   }catch{res.writeHead(500).end('Fixture route failed');}
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
- origin='http://localhost:'+server.address().port;f=googleFixture(origin);f.enableWrites();t.after(f.close);
+ origin='http://localhost:'+server.address().port;f=googleFixture(origin);f.enableWrites();f.enableMail();t.after(f.close);
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
  const errors=[];
  async function open(actor,sub){
   const context=await browser.newContext(),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
   await context.addCookies([{name:'fixture',value:actor,url:origin,sameSite:'Lax',httpOnly:true}]);
   await page.route('https://accounts.google.com/**',r=>{
-   const url=new URL(r.request().url());assert.equal(url.pathname,'/o/oauth2/v2/auth');const endpoint=url.searchParams.get('access_type')==='online'?eventApi:api;assert.equal(url.searchParams.get('redirect_uri'),origin+endpoint+'/callback');
+   const url=new URL(r.request().url());assert.equal(url.pathname,'/o/oauth2/v2/auth');const endpoint=url.searchParams.get('scope')?.includes('/gmail.metadata')?mailApi:url.searchParams.get('access_type')==='online'?eventApi:api;assert.equal(url.searchParams.get('redirect_uri'),origin+endpoint+'/callback');
    return r.fulfill({contentType:'text/html',body:'<a href="'+origin+f.approvalPath(url,sub).replaceAll('&','&amp;')+'">Approve synthetic Google account</a>'});
   });
   await page.goto(origin);const panel=page.getByRole('region',{name:'Student Google Calendar'});
@@ -80,5 +80,20 @@ test('two private browsers choose, review, read and disconnect their own Google 
  await one.panel.getByRole('button',{name:'Confirm disconnect'}).click();await one.panel.getByRole('button',{name:'Choose a Google account'}).waitFor();
  await sameAccount.getByRole('button',{name:'Choose a Google account'}).waitFor();
  assert.equal(await sameAccount.getByText(/Seminar/).count(),0);assert.equal(await one.panel.getByText(/Seminar/).count(),0);assert.equal((await f.status('student-b')).phase,'connected');
+ const firstMail=one.page.getByRole('region',{name:'Student Gmail Inbox'}),secondMail=two.page.getByRole('region',{name:'Student Gmail Inbox'});
+ for(const [page,panel] of [[one.page,firstMail],[two.page,secondMail]]){
+  await panel.getByRole('button',{name:'Choose a Google account'}).click();
+  await page.getByRole('link',{name:'Approve synthetic Google account'}).click();await panel.getByRole('button',{name:'Confirm read-only connection'}).click();
+ }
+ assert.equal(f.mailCalls.length,0);
+ await firstMail.getByLabel('Exact subject').fill('review <b>notes</b>');await firstMail.getByRole('button',{name:'Find exact subject'}).click();
+ await firstMail.getByText('Review <b>notes</b>',{exact:true}).waitFor();await firstMail.getByText('100000000000001001@example.test').waitFor();
+ assert.equal(await firstMail.locator('bdi b').count(),0);assert.equal(await secondMail.getByRole('region',{name:'Inbox results'}).count(),0);
+ await secondMail.getByRole('button',{name:'Read Inbox headers'}).click();await secondMail.getByText(/Checked 10 Inbox headers/).waitFor();
+ assert.equal(await secondMail.getByText('100000000000001001@example.test').count(),0);
+ await firstMail.getByRole('button',{name:'Disconnect from this workspace'}).click();await firstMail.getByRole('button',{name:'Confirm disconnect'}).click();
+ await firstMail.getByRole('button',{name:'Choose a Google account'}).waitFor();
+ assert.equal(await firstMail.getByText('100000000000001001@example.test').count(),0);
+ await two.page.reload();await secondMail.getByRole('button',{name:'Read Inbox headers'}).waitFor();assert.equal(await secondMail.getByRole('region',{name:'Inbox results'}).count(),0);
  assert.equal((await f.request('student-a',api)).status,200);assert.deepEqual(errors,[]);
 });
