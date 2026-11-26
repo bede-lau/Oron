@@ -256,8 +256,8 @@ test('a typed venue is kept only when its own page declares a place to eat under
  // A location the owner typed is never a venue, with or without a preposition, and its site is not read as one.
  const estate={summary:'Canary Wharf has plenty of cheap lunch spots around Jubilee Place',sections:[],sources:[],followUp:null};
  const evidence={urls:['https://canarywharf.com/','https://canarywharf.com/eating-drinking/'],citations:[{title:'Canary Wharf | Shops, restaurants and events',url:'https://canarywharf.com/'}]};
- assert.deepEqual(buildVenueCards({reply:estate,message:'recommend one inexpensive restaurant in Canary Wharf, with a photo',evidence}),{cards:[],readUrl:null});
- assert.deepEqual(buildVenueCards({reply:estate,message:'restaurants near Canary Wharf with photos',evidence}),{cards:[],readUrl:null});
+ {const {cards,readUrl}=buildVenueCards({reply:estate,message:'recommend one inexpensive restaurant in Canary Wharf, with a photo',evidence});assert.deepEqual({cards,readUrl},{cards:[],readUrl:null});}
+ {const {cards,readUrl}=buildVenueCards({reply:estate,message:'restaurants near Canary Wharf with photos',evidence});assert.deepEqual({cards,readUrl},{cards:[],readUrl:null});}
  const typed=buildVenueCards({reply:estate,message:'Canary Wharf cheap lunch, send a photo',evidence});
  assert.deepEqual(typed.cards,[],'no card before the page confirms a place to eat');
  assert.deepEqual(buildVenueCards({reply:estate,message:'Canary Wharf cheap lunch, send a photo',evidence,places:[{url:'https://canarywharf.com/',name:'Canary Wharf',address:'1 Canada Square, London, E14 5AB',photo:'https://canarywharf.com/hero.jpg',self:true}]}).cards,[],'an estate declared as a generic business is not a venue');
@@ -342,4 +342,69 @@ test('unrelated output is unchanged: a non-venue answer sends plain text, no pho
  assert.deepEqual(f.sends().map(item=>item.method),['sendMessage']);
  assert.equal(f.sends()[0].body.text,'The Piccadilly line runs every 3 minutes at peak times\n\nTimes\n• First train: 05:47\n• Last train: 00:32');
  assert.equal(f.sends()[0].body.reply_markup,undefined);assert.deepEqual(f.pageRequests,[]);
+});
+
+/** The v243 live replies: a summary that says only "it", a picture from a guide site as Markdown, and link rows. */
+const LIVE_PROMPT='Would you recommend Brasserie Zédel for French food near Piccadilly Circus? Keep it short and show an inline photo of the restaurant, its official website and a map.';
+const GUIDE_PHOTO='https://prod-pics.guide.michelin.com/api/public/content/e73215f092654ff1bf6f11475c4ea81b.jpeg?format=webp&h=500&w=500';
+const OTHER_MAP='https://www.google.com/maps/search/?api=1&query=Brasserie+Zedel+20+Sherwood+Street+London+W1F+7ED';
+const liveReply={summary:'Yes, it’s a good pick for classic French food near Piccadilly Circus, with a grand, lively Art Deco dining room. Expect a buzz rather than a quiet meal',sections:[{title:'Photo',items:[`![Brasserie Zédel dining room](${GUIDE_PHOTO})`]},{title:'Links',items:[`Official website: ${DETAIL}`,`Google Maps: ${OTHER_MAP}`]}],sources:[],followUp:null};
+const traces=(t:Context):(()=>Data[])=>{const seen:Data[]=[],original=console.info;console.info=(...values:unknown[])=>{if(values[0]==='oron.venue_visual')seen.push(JSON.parse(String(values[1])) as Data);};t.after(()=>{console.info=original;});return ()=>seen;};
+
+test('v243 live shape: a pronoun-led summary with a guide-site picture and link rows still sends the official photo, with the verified name written in and linked',async t=>{
+ const trace=traces(t),f=fixture(t,{synthesis:liveReply,sources:[DETAIL,...NAV,'https://guide.michelin.com/gb/en/greater-london/london/restaurant/brasserie-zedel']});
+ await handleUpdate(update(60,LIVE_PROMPT));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendPhoto');assert.equal(sent.body.photo,OG_DETAIL,'the official page’s own photo, never the guide-site picture');
+ const caption=String(sent.body.caption);
+ assert.equal(caption,'Brasserie Zédel\nYes, it’s a good pick for classic French food near Piccadilly Circus, with a grand, lively Art Deco dining room. Expect a buzz rather than a quiet meal');
+ assertEntityBounds(caption,sent.body.caption_entities as Data[]);
+ assert.deepEqual(links(caption,sent.body.caption_entities as Data[]),[['Brasserie Zédel',DETAIL]]);
+ assert.deepEqual(buttons(sent.body),[['Map',MAP]]);
+ assert.deepEqual(f.pageRequests,[DETAIL]);assert.deepEqual(f.other,[]);assert.equal(f.actionCount(),0);
+ const [logged]=trace();
+ assert.equal(logged.state,'card_with_photo');assert.equal(logged.page,'retrieved');assert.equal(typeof logged.pageMs,'number');
+ assert.doesNotMatch(JSON.stringify(trace()),/https?:|Zédel|zedel|Piccadilly|recommend/i,'the trace holds no address and no owner text');
+});
+
+test('v243 control shape: the name leads the summary and the photo, website and map are raw link rows; search returned the detail page without the home page',async t=>{
+ const reply={summary:'Brasserie Zédel is a French brasserie near Piccadilly Circus, so it fits',sections:[{title:'Details',items:[`Photo: ${OG_DETAIL}`,`Website: ${DETAIL}`,`Map: ${MAP}`,`Menus: ${NAV[2]}`]}],sources:[{title:'Brasserie Zédel',url:DETAIL}],followUp:null};
+ const f=fixture(t,{synthesis:reply,sources:[DETAIL]});
+ await handleUpdate(update(61,'Recommend Brasserie Zédel as a French brasserie near Piccadilly Circus if it fits. Start the reply with Brasserie Zédel. Use its official website as the source and show one inline restaurant photo and a map.'));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendPhoto');assert.equal(sent.body.photo,OG_DETAIL);
+ const caption=String(sent.body.caption);
+ assert.match(caption,/^Brasserie Zédel is a French brasserie near Piccadilly Circus, so it fits/);
+ assert.ok(caption.includes(NAV[2]),'a separate official page stays');
+ assert.ok(!caption.includes(OG_DETAIL)&&!caption.includes(MAP)&&!caption.includes(`${DETAIL}\n`)&&!caption.endsWith(DETAIL),'what the card carries is not repeated');
+ assert.deepEqual(links(caption,sent.body.caption_entities as Data[]).filter(([label])=>label==='Brasserie Zédel'),[['Brasserie Zédel',DETAIL]]);
+ assert.deepEqual(buttons(sent.body),[['Map',MAP]]);
+});
+
+test('a genuine one-pick open prompt answered with "it": the card needs the same first-party page, and a guide page alone gives none',async t=>{
+ const open='recommend one French brasserie near Piccadilly Circus, with an inline photo, its official website and a map';
+ const f=fixture(t,{synthesis:liveReply});
+ await handleUpdate(update(62,open));
+ const sent=f.sends()[0];
+ assert.equal(sent.method,'sendPhoto');assert.equal(sent.body.photo,OG_HOME);
+ assert.match(String(sent.body.caption),/^Brasserie Zédel\nYes, it’s a good pick/);
+ assert.deepEqual(buttons(sent.body).map(([label])=>label),['Map','Book']);
+ const trace=traces(t),g=fixture(t,{synthesis:liveReply,sources:['https://guide.michelin.com/gb/en/greater-london/london/restaurant/brasserie-zedel','https://www.timeout.com/london/restaurants/brasserie-zedel']});
+ await handleUpdate(update(63,LIVE_PROMPT));
+ assert.deepEqual(g.sends().map(item=>item.method),['sendMessage'],'no first-party result: readable text, no photo');
+ assert.deepEqual(g.pageRequests,[]);assert.equal(trace()[0].state,'no_official_evidence');
+});
+
+test('the trace names the gate: a page that cannot be read, a place another site declares, and a declined photo',async t=>{
+ const trace=traces(t);
+ const down=fixture(t,{synthesis:liveReply,sources:[DETAIL],pages:{[DETAIL]:null}});
+ await handleUpdate(update(64,LIVE_PROMPT));
+ assert.deepEqual(down.sends().map(item=>item.method),['sendMessage']);
+ const foreign=fixture(t,{synthesis:liveReply,sources:[DETAIL],pages:{[DETAIL]:page(DETAIL,{nodes:[{...restaurant,url:'https://www.other-group.example/',"@id":'https://www.other-group.example/#place'}]})}});
+ await handleUpdate(update(65,LIVE_PROMPT));
+ assert.deepEqual(foreign.sends().map(item=>item.method),['sendMessage']);
+ const declined=fixture(t,{synthesis:liveReply,sources:[DETAIL]});
+ await handleUpdate(update(66,'Would you recommend Brasserie Zédel for French food near Piccadilly Circus? Send its official website, no photos'));
+ assert.deepEqual(declined.sends().map(item=>item.method),['sendMessage']);
+ assert.deepEqual(trace().map(item=>item.state),['page_unavailable','place_not_first_party','photo_declined']);
 });

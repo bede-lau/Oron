@@ -233,7 +233,7 @@ test('chain with only the home page and another branch in the results: home link
 test('chain with two matching branch pages is ambiguous: home link only',()=>{
  const reply={...liveShape,summary:'Marugame Udon has two Canary Wharf sites, the Jubilee one is quieter'};
  const built=buildVenueCards({reply,message:LIVE_INPUT,evidence:{urls:[MARUGAME_CW,'https://www.marugame.co.uk/restaurants/jubilee',MARUGAME_HOME],citations:[]}});
- assert.deepEqual(built,{cards:[{name:'Marugame',website:MARUGAME_HOME}],readUrl:null});
+ assert.deepEqual({cards:built.cards,readUrl:built.readUrl},{cards:[{name:'Marugame',website:MARUGAME_HOME}],readUrl:null});
 });
 
 test('"Try Dishoom" and other sentence shapes: the venue name is found without leading-capital assumptions',()=>{
