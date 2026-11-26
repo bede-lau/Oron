@@ -55,12 +55,12 @@ const verifiedOutcomes=new Set(['Baseline saved','No change','Tube line status c
 function readHistory(row:RecordItem):ReadHistory{
  return {failureReason:row.failureReason??null,verifiedAt:row.verifiedAt??(verifiedOutcomes.has(row.outcome)?row.checkedAt:null),
   failureAt:row.failureAt??(row.outcome===unavailable?row.checkedAt:null),
-  consecutiveFailures:row.consecutiveFailures??(row.outcome===unavailable?1:0),checkingSince:row.checkingSince??null};
+  consecutiveFailures:row.consecutiveFailures??0,checkingSince:row.checkingSince??null};
 }
 async function view(g:StudentGrant,row:RecordItem):Promise<StudentWatchView>{
  const active=row.generation===g.generation;
  const pending=row.pending?{...row.pending}:null;if(pending)delete pending.news;
- const base={...readHistory(row),id:row.id,version:row.version,status:active?row.status:'revoked',outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert,nextAt:active?row.nextAt:null,
+ const base={...readHistory(row),id:row.id,version:row.version,status:active?row.status:'revoked',outcome:row.outcome===unavailable&&!row.baseline?'Source could not be verified':row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert,nextAt:active?row.nextAt:null,
   pending:active?pending:null,alertAt:row.alertAt??null,alertZone:row.alertZone??null};
  try{
   const cfg=await configOf(g,row);return {...base,...(cfg.terms?{terms:cfg.terms}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news:active?await newsOf(g,row.id,row.news):[]}: {})};

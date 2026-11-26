@@ -82,7 +82,7 @@ test('legacy watch history recovers only provable timestamps and generic failure
  let [row]=await f.list(a);assert.equal(row.verifiedAt,null);assert.equal(row.outcome,'Source unavailable before baseline');
  assert.equal(row.failureReason,'The reader could not verify this source.');assert.ok(!JSON.stringify(row).includes('private response'));
  const legacy=(outcome:string)=>f.sqlite.prepare("UPDATE records SET data=json_set(json_remove(data,'$.verifiedAt','$.failureAt','$.consecutiveFailures','$.failureReason'),'$.outcome',?) WHERE id=?").run(outcome,watch.id);
- legacy('Source unavailable; previous baseline retained');[row]=await f.list(a);assert.equal(row.verifiedAt,null);assert.equal(row.failureAt,Date.now());assert.equal(row.consecutiveFailures,1);
+ legacy('Source unavailable; previous baseline retained');[row]=await f.list(a);assert.equal(row.verifiedAt,null);assert.equal(row.failureAt,Date.now());assert.equal(row.consecutiveFailures,0);assert.equal(row.outcome,'Source could not be verified');
  legacy('Baseline saved');[row]=await f.list(a);assert.equal(row.verifiedAt,Date.now());assert.equal(row.failureAt,null);
 });
 
