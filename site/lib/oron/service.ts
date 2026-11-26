@@ -24,6 +24,8 @@ export async function serviceEmailTick(owner:string){
 }
 /** How long the scheduler service should wait after an overloaded tick before waking the Site again. */
 export const OVERLOAD_RETRY_MS=120_000;
+/** Reserve time for cached-watch delivery and jobs after a scheduled source-refresh wave. */
+export const SCHEDULER_SOURCE_READ_BUDGET_MS=12_000;
 /** Error receipts name only the failing segment, the error class and an allowlisted category: never messages, rows or identifiers. */
 function tickErrorReceipt(segment:string,error:unknown,at:number){
  const text=error instanceof Error?error.message:'';
@@ -35,6 +37,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  const schedulerCredential=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress&&verifiedSchedulerRequest?.credentialLabel===SCHEDULER_CREDENTIAL_LABEL
   ?{credentialLabel:SCHEDULER_CREDENTIAL_LABEL,requestNonce:verifiedSchedulerRequest.nonce,signedTimestamp:verifiedSchedulerRequest.timestamp,...(verifiedSchedulerRequest.caller?{caller:verifiedSchedulerRequest.caller}:{})}:undefined;
  const startedAt=Date.now();const failure:{first:ReturnType<typeof tickErrorReceipt>|null}={first:null};
+ const budgeted=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress;
  // Every segment is fenced so one unreadable row or provider fault degrades its own receipt instead of failing the
  // whole tick with a 500, which would make the scheduler service back off and delay unrelated due work.
  // After a database overload the rest of this tick is skipped: more statements inside the same 10 second window only deepen the throttle.
@@ -68,7 +71,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
    else result.telegram=await pollBot(owner);
   }catch(error){if(isOverloadError(error))throw error;result.telegram=error instanceof HttpError?{error:error.message,status:error.status}:{error:'Telegram needs attention in Settings.'};}
  },undefined);}
- async function sources(){await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined,{automatic:true});await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);}
+ async function sources(){await segment('sources',async()=>{const cursor=await keyGet('automation-sync-cursor:'+owner);try{const synced=await syncAllSources(owner,cursor||undefined,{automatic:true,...(budgeted?{signal:AbortSignal.timeout(SCHEDULER_SOURCE_READ_BUDGET_MS)}:{})});await keySet('automation-sync-cursor:'+owner,synced.hasMore?synced.nextCursor||'':'');result.sources=synced;}catch(error){if(isOverloadError(error))throw error;result.sources={error:'Source refresh needs attention in Sources.'};}},undefined);}
  async function delivery(){result.delivery=await segment('delivery',()=>tickScheduled(owner),{error:'Scheduled delivery needs attention.'});}
  async function jobs(){result.jobs=await segment('jobs',async()=>(await import('./jobs')).tickJobs(owner,Date.now(),undefined,sourcePath,schedulerCredential),{error:'Scheduled jobs need attention.'});}
  async function events(){result.events=await segment('events',async()=>(await import('./event-consumer')).consumeEvents(owner),{error:'Background events need attention.'});}
@@ -80,7 +83,6 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  async function memoryLearning(){result.memoryLearning=await segment('memory-learning',async()=>(await import('./auto-memory')).refreshAutoMemoryForTick(owner,{limit:4,budgetMs:15000,...(sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress?{omitStatus:true as const}:{})}),{error:'Memory learning needs attention.'});}
  // The signed wake-up has a cooperative budget, checked only between awaited segments.
  // A slow segment can exceed it; never abandon a live side effect or release its lock early.
- const budgeted=sourcePath===GOAL_RUN_SOURCE_PATHS.schedulerIngress;
  // Preserve the existing ordering of check-ins, incoming Telegram commands,
  // source refresh, delivery and time-sensitive jobs on every signed tick.
  if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
