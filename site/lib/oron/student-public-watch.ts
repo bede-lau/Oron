@@ -17,7 +17,17 @@ type Settings={url:string;hours:number;channel:string|null;source?:StudentFeedSo
 type Proposal=Settings&{id:string;generation:string|null;expires:number;via:string|null};
 type Gate={sql:string;bindings:(string|null)[]};
 export type StudentWatchReview=Settings&{token:string;coverage:string;chatSuffix:string|null};
-export type StudentWatchView={terms?:PriceTerms;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
+function readFailureReason(error:unknown){
+ const message=error instanceof Error?error.message:'';
+ const status=/^The public page could not be read \(HTTP ([1-5]\d{2})\)\.$/.exec(message);
+ if(status)return 'The source returned HTTP '+status[1]+'.';
+ if(message==='This site does not allow this page to be monitored.')return 'The publisher disallows monitoring this page.';
+ if(message==='The site’s monitoring rules could not be checked.')return 'The publisher’s monitoring rules were unavailable.';
+ if(message==='The public page is blocked by a verification challenge.')return 'The publisher requires browser verification.';
+ return 'The reader could not verify this source.';
+}
+type ReadHistory={failureReason:string|null;verifiedAt:number|null;failureAt:number|null;consecutiveFailures:number;checkingSince:number|null};
+export type StudentWatchView=ReadHistory&{terms?:PriceTerms;source?:StudentFeedSource;news?:StudentFeedChange[];id:string;version:string;url:string;hours:number;telegram:boolean;status:string;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string;nextAt:number|null;pending:Omit<PendingChange,'news'>|null;alertAt:number|null;alertZone:string|null};
 const aad=(g:StudentGrant)=>g.scope+':public-watch';
 const newsContext=(g:StudentGrant,id:string)=>aad(g)+id+':articles';
 async function newsOf(g:StudentGrant,id:string,sealed?:string):Promise<StudentFeedChange[]>{
@@ -40,10 +50,17 @@ async function configOf(g:StudentGrant,row:RecordItem):Promise<Settings>{
  if(!canonical || canonical!==cfg.url || !intervals(cfg.source).includes(cfg.hours) || !(cfg.channel===null||typeof cfg.channel==='string'))throw changed();
  return cfg;
 }
+const unavailable='Source unavailable; previous baseline retained';
+const verifiedOutcomes=new Set(['Baseline saved','No change','Tube line status changed','Price crossed your target','New channel uploads','New blog posts','Verified news changed','Visible text changed']);
+function readHistory(row:RecordItem):ReadHistory{
+ return {failureReason:row.failureReason??null,verifiedAt:row.verifiedAt??(verifiedOutcomes.has(row.outcome)?row.checkedAt:null),
+  failureAt:row.failureAt??(row.outcome===unavailable?row.checkedAt:null),
+  consecutiveFailures:row.consecutiveFailures??(row.outcome===unavailable?1:0),checkingSince:row.checkingSince??null};
+}
 async function view(g:StudentGrant,row:RecordItem):Promise<StudentWatchView>{
  const active=row.generation===g.generation;
  const pending=row.pending?{...row.pending}:null;if(pending)delete pending.news;
- const base={id:row.id,version:row.version,status:active?row.status:'revoked',outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert,nextAt:active?row.nextAt:null,
+ const base={...readHistory(row),id:row.id,version:row.version,status:active?row.status:'revoked',outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert,nextAt:active?row.nextAt:null,
   pending:active?pending:null,alertAt:row.alertAt??null,alertZone:row.alertZone??null};
  try{
   const cfg=await configOf(g,row);return {...base,...(cfg.terms?{terms:cfg.terms}:{}),url:cfg.url,hours:cfg.hours,telegram:!!cfg.channel,...(cfg.source?{source:cfg.source,news:active?await newsOf(g,row.id,row.news):[]}: {})};
@@ -101,9 +118,9 @@ export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:Stud
  const row=await get(g.scope,KIND,p.id);if(!row)throw new HttpError(409,'Review your saved watches: this page may already be open, access changed, or the eight-open / 50-saved limit was reached.');
  return view(g,row);
 }
-type RowState={news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
+type RowState=ReadHistory&{news?:string;pending:PendingChange|null;alertAt:number|null;alertZone:string|null;config:string;sourceHash:string;version:string;generation:string|null;status:string;nextAt:number|null;baseline:string|null;outcome:string;checkedAt:number|null;changedAt:number|null;alert:string};
 function dataOf(row:RecordItem):RowState{
- return {...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
+ return {...readHistory(row),...(row.news?{news:row.news}:{}),pending:row.pending??null,alertAt:row.alertAt??null,alertZone:row.alertZone??null,config:row.config,sourceHash:row.sourceHash,version:row.version,generation:row.generation,status:row.status,nextAt:row.nextAt,baseline:row.baseline,outcome:row.outcome,checkedAt:row.checkedAt,changedAt:row.changedAt,alert:row.alert};
 }
 async function edit(g:StudentGrant,row:RecordItem,next:RowState,now:number,channel?:StudentDeliveryBinding,extra?:Gate){
  const permission=gate(g,channel);
@@ -117,10 +134,14 @@ export async function changeStudentWatch(g:StudentGrant,input:Data,now=Date.now(
  if(typeof input.id!=='string'||typeof input.version!=='string')throw changed();
  const row=await get(g.scope,KIND,input.id);
  if(!row||row.version!==input.version||row.generation!==g.generation||row.status==='stopped')throw changed();
- const next={...dataOf(row),version:crypto.randomUUID()};
- if(input.operation==='pause'&&row.status==='active'){next.status='paused';next.nextAt=null;}
+ const next={...dataOf(row),version:crypto.randomUUID(),checkingSince:null};
+ if(input.operation==='snooze'&&row.status==='active'){
+  if(input.hours!==24&&input.hours!==168)throw new HttpError(400,'Choose a 24-hour or seven-day snooze.');
+  next.status='snoozed';next.nextAt=now+input.hours*3_600_000;next.baseline=null;
+ }
+ else if(input.operation==='pause'&&['active','snoozed'].includes(row.status)){next.status='paused';next.nextAt=null;}
  else if(input.operation==='stop'){next.status='stopped';next.nextAt=null;next.baseline=null;}
- else if(input.operation==='resume'&&row.status==='paused'){next.status='active';next.baseline=null;next.outcome='Awaiting new baseline';next.nextAt=now;}
+ else if(input.operation==='resume'&&['paused','snoozed'].includes(row.status)){next.status='active';next.baseline=null;next.outcome='Awaiting new baseline';next.nextAt=now;}
  else throw changed();
  if(next.pending){next.pending=null;next.alert='Pending alert cancelled';}
  if(!await edit(g,row,next,now))throw changed();return view(g,{...row,...next});
@@ -189,7 +210,7 @@ async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickRepo
 }
 async function readWatch(g:StudentGrant,row:RecordItem,cfg:Settings,now:number,report:TickReport,deliveryRecheck?:{channel:StudentDeliveryBinding;policy:Gate}){
  const original=dataOf(row);
- const reading={...original,version:crypto.randomUUID(),nextAt:now+5*60_000,pending:original.pending?{...original.pending,releaseAt:Math.max(original.pending.releaseAt,now+5*60_000)}:null};
+ const reading={...original,status:'active',checkingSince:now,version:crypto.randomUUID(),nextAt:now+5*60_000,pending:original.pending?{...original.pending,releaseAt:Math.max(original.pending.releaseAt,now+5*60_000)}:null};
  if(!await edit(g,row,reading,now,deliveryRecheck?.channel,deliveryRecheck?.policy))return;
  const claimed={...row,...reading};
  let observed:string,news:StudentFeedChange[]|null=null,latest:StudentFeedChange[]|undefined,suppressPending=false;
@@ -202,9 +223,9 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:Settings,now:number,r
    observed=await seal(result.baseline,context);news=result.changes;latest=result.latest??news;suppressPending=!!result.suppressPending;
   }else observed=await digest((await readStudentPublicPage(g.scope,cfg.url)).content);
  }
- catch{
+ catch(error){
   const retryAt=now+Math.min(cfg.hours*60,15)*60_000;
-  const failed={...reading,pending:original.pending,version:crypto.randomUUID(),outcome:'Source unavailable; previous baseline retained',checkedAt:now,nextAt:retryAt};
+  const failed={...reading,pending:original.pending,version:crypto.randomUUID(),outcome:original.baseline?unavailable:'Source unavailable before baseline',checkedAt:now,checkingSince:null,failureReason:readFailureReason(error),failureAt:now,consecutiveFailures:original.consecutiveFailures+1,nextAt:retryAt};
   if(cfg.source==='retail-price'&&original.pending){
    const pending=original.pending;
    const failures=(pending.priceFailures??0)+(deliveryRecheck||pending.releaseAt<=now?1:0);
@@ -218,7 +239,7 @@ async function readWatch(g:StudentGrant,row:RecordItem,cfg:Settings,now:number,r
   report.failed++;return;
  }
  const different=news!==null?news.length>0:!!row.baseline&&row.baseline!==observed;
- const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,nextAt:deliveryRecheck?row.nextAt:now+cfg.hours*3_600_000,checkedAt:now,
+ const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,checkingSince:null,verifiedAt:now,consecutiveFailures:0,nextAt:deliveryRecheck?row.nextAt:now+cfg.hours*3_600_000,checkedAt:now,
   changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':news?'Verified news changed':'Visible text changed'):'No change',...(latest?.length?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
  if(different&&cfg.channel){
   const priorNews=news?await newsOf(g,row.id,reading.pending?.news):[];
@@ -237,13 +258,13 @@ export async function tickStudentWatches(owner:string,now=Date.now()){
  const policyVersion="(SELECT CASE WHEN json_valid(value) THEN json_extract(value,'$.version') END FROM keys WHERE key='student-delivery-preferences:'||records.owner)";
  const policyEdited="json_extract(data,'$.alert')='Waiting for quiet hours to end' AND json_extract(data,'$.pending.policyVersion') IS NOT "+policyVersion;
  const due="CASE WHEN "+policyEdited+" THEN 0 ELSE min(json_extract(data,'$.nextAt'),COALESCE(json_extract(data,'$.pending.releaseAt'),json_extract(data,'$.nextAt'))) END";
- const rows=await db().prepare(`SELECT id,owner,(${policyEdited}) AS policyEdited FROM records WHERE kind=? AND json_valid(data) AND owner IN (${[...scopes].map(()=>'?').join(',')}) AND json_extract(data,'$.status')='active'
+ const rows=await db().prepare(`SELECT id,owner,(${policyEdited}) AS policyEdited FROM records WHERE kind=? AND json_valid(data) AND owner IN (${[...scopes].map(()=>'?').join(',')}) AND json_extract(data,'$.status') IN ('active','snoozed')
   AND json_extract(data,'$.generation') IS (SELECT value FROM keys WHERE key='student-workspace-access:'||records.owner)
   AND ${due}<=? ORDER BY ${due},id LIMIT 2`).bind(KIND,...scopes.keys(),now).all<{id:string;owner:string;policyEdited:number}>();
  for(const item of rows.results){
   const auth=await studentWorkspace(scopes.get(item.owner)!);if(auth.mode!=='student')continue;
   const row=await get(auth.grant.scope,KIND,item.id);
-  if(!row||row.status!=='active'||row.generation!==auth.grant.generation)continue;
+  if(!row||!['active','snoozed'].includes(row.status)||row.generation!==auth.grant.generation)continue;
   if(row.nextAt<=now || row.pending?.releaseAt<=now || (row.pending&&item.policyEdited))await checkRow(auth.grant,row,now,result);
  }
  return result;

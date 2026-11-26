@@ -71,6 +71,12 @@ test('two Chromium students review independent public watches, pause, resume and
  await saved.getByText(/1 change waiting.*Europe\/London/).waitFor();assert.equal(f.sends.length,0);
  now+=9*3600_000;await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
  await saved.getByText(/Delivery attempt.*Europe\/London/).waitFor();await saved.getByText(/Sent · Telegram message/).waitFor();
+ assert.equal(await saved.getByText(/Last verified read/).locator('time').getAttribute('datetime'),new Date(now).toISOString());
+ assert.equal(await saved.getByText(/Next source check due/).locator('time').getAttribute('datetime'),new Date(now+3600000).toISOString());
+ await saved.getByRole('button',{name:'Snooze for 24 hours'}).click();await saved.getByText(/snoozed ·/).waitFor();
+ assert.equal(await saved.getByText(/Snooze ends/).locator('time').getAttribute('datetime'),new Date(now+86400000).toISOString());
+ assert.equal(await saved.getByText(/Next source check due/).count(),0);
+ await b.reload();assert.equal(await b.getByRole('article',{name:url}).count(),0);
  await saved.getByRole('button',{name:'Pause watch'}).click();await saved.getByText(/paused ·/).waitFor();
  await saved.getByRole('button',{name:'Resume with new baseline'}).click();await saved.getByText('Awaiting new baseline').waitFor();
  await saved.getByRole('button',{name:'Stop watch'}).click();await saved.getByText(/stopped ·/).waitFor();

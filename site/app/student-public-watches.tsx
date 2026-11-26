@@ -11,6 +11,10 @@ const path='/api/student-workspace/watches';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
 const reviewNames:Record<Source,string>={page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
+function watchTime(timestamp:number){
+ const date=new Date(timestamp);
+ return <time dateTime={date.toISOString()}>{date.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'})}</time>;
+}
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
 export default function StudentWatches({telegram=false}:{telegram?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
@@ -26,7 +30,7 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
   setBusy(true);setError('');try{await fn();}catch(e){setError(e instanceof Error?e.message:'Could not update your watch.');}finally{setBusy(false);}
  }
  const refresh=async()=>setRows((await request<{watches:StudentWatchView[]}>(path)).watches);
- const change=(row:StudentWatchView,operation:string)=>act(async()=>{await post({operation,id:row.id,version:row.version});await refresh();});
+ const change=(row:StudentWatchView,operation:string,hours?:number)=>act(async()=>{await post({operation,id:row.id,version:row.version,hours});await refresh();});
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-watches-title">
   <h2 id="student-watches-title" className="text-lg font-semibold">Public page watches</h2>
   <p>Choose a source and how often Oron should check it.</p>
@@ -55,15 +59,19 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
   {rows.map(row=><article key={row.id} aria-label={row.url}>
     {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
-   <p>{row.outcome}{row.checkedAt?' · '+new Date(row.checkedAt).toLocaleString():''}</p>
+   <p>{row.outcome}</p>
+   {row.verifiedAt!=null&&<p>Last verified read {watchTime(row.verifiedAt)}</p>}
+   {row.failureAt!=null&&<p>Last failed read {watchTime(row.failureAt)}{row.failureReason?' · '+row.failureReason:''}{row.consecutiveFailures>0?' · consecutive failed checks: '+row.consecutiveFailures:''}</p>}
+   {row.nextAt!=null&&(row.status==='snoozed'?<p>Snooze ends {watchTime(row.nextAt)}. The next successful check sets a fresh baseline. Changes during the snooze are skipped.</p>:row.checkingSince!=null?<p>Check started {watchTime(row.checkingSince)}. Retry eligible {watchTime(row.nextAt)} if interrupted.</p>:<p>Next source check due {watchTime(row.nextAt)}</p>)}
    {!!row.news?.length&&<ul aria-label={row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=><li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. Next delivery check {new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})} ({row.pending.zone}).</p>}
    {row.alertAt&&row.alertZone&&<p>Delivery attempt {new Date(row.alertAt).toLocaleString(undefined,{timeZone:row.alertZone})} ({row.alertZone})</p>}
-   {row.status==='active'&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'pause')}>Pause watch</Button>}
-   {row.status==='paused'&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'resume')}>Resume with new baseline</Button>}
-   {['active','paused'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'stop')}>Stop watch</Button>}
+   {row.status==='active'&&<><Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'snooze',24)}>Snooze for 24 hours</Button> <Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'snooze',168)}>Snooze for 7 days</Button></>}
+   {['active','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'pause')}>Pause watch</Button>}
+   {['paused','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'resume')}>Resume with new baseline</Button>}
+   {['active','paused','snoozed'].includes(row.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change(row,'stop')}>Stop watch</Button>}
   </article>)}
  </Card>;
 }
