@@ -38,6 +38,81 @@ async function setup(t:TestContext){
  };
  return {...f,api,allow,list,review,save,tick,signed,reads,advance:(ms=3600_000)=>{now+=ms;},page:(value:string)=>{page=value;},response:(cb?:typeof response)=>{response=cb;}};
 }
+test('official SLC article evidence matches an independent public Content API read',{skip:process.env.ORON_VERIFY_SLC_NEWS!=='1'},async()=>{
+ const {readSlcNews}=await import('../lib/oron/student-loans-news.ts');
+ const snapshot=await readSlcNews(Date.now());assert.ok(snapshot.length>0&&snapshot.length<=3);
+ const article=snapshot[0],expected=await fetch('https://www.gov.uk/api/content'+new URL(article.url).pathname,{credentials:'omit',redirect:'error'});
+ assert.equal(expected.status,200);const raw=await expected.json() as {content_id:string;title:string;first_published_at:string;public_updated_at:string;links:{primary_publishing_organisation:{base_path:string}[]}};
+ assert.equal(raw.content_id,article.id);assert.equal(raw.title,article.title);assert.equal(Date.parse(raw.first_published_at),article.published);assert.equal(Date.parse(raw.public_updated_at),article.updated);
+ assert.deepEqual(raw.links.primary_publishing_organisation.map(x=>x.base_path),['/government/organisations/student-loans-company']);
+ console.log('Verified GOV.UK public article',article.url,new Date(article.published).toISOString(),new Date(article.updated).toISOString());
+});
+test('news comparison ignores stale resurfacing, retains independent original dates, and rejects publication history reversal',async()=>{
+ const {observeSlcNews}=await import('../lib/oron/student-loans-news.ts');
+ const old={id:'a',title:'Older story',url:'https://www.gov.uk/government/news/older-story',published:100,updated:100};
+ const baseline=observeSlcNews(null,[old],300);
+ assert.deepEqual(baseline.changes,[]);
+ const another={...old,id:'b'};
+ const revised={...old,updated:400};const fresh={...old,id:'c',published:350,updated:400};
+ const r=observeSlcNews(baseline.baseline,[another,fresh,revised],500);
+ assert.deepEqual(r.changes.map(x=>[x.id,x.kind]),[['c','Published'],['a','Updated']]);
+ assert.deepEqual(observeSlcNews(r.baseline,[{...revised,title:'Changed index title only'}],600).changes,[]);
+ assert.throws(()=>observeSlcNews(r.baseline,[old],600));assert.throws(()=>observeSlcNews(r.baseline,[{...revised,published:250}],600));
+ assert.deepEqual(observeSlcNews(r.baseline,[{...another,id:'d',updated:590}],600).changes.map(x=>x.kind),['Updated']);
+});
+
+test('two authenticated students review the fixed SLC source, verify dated releases and cancel private delivery independently',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
+ await quiet(f,'11:00','18:00','Europe/Paris');
+ const source='slc-news',origin='https://www.gov.uk',org='/government/organisations/student-loans-company';
+ const old='2026-11-20T09:00:00Z',ids=['dc39aec5-7154-4005-927a-16a037a3c572','bef64743-5059-4800-9bbf-3645d88bda6d'];
+ const make=(id:string,slug:string,title:string,first:string)=>({content_id:id,base_path:'/government/news/'+slug,title,first_published_at:first,public_updated_at:first,document_type:'news_story',locale:'en',links:{primary_publishing_organisation:[{base_path:org}]}});
+ let items=[make(ids[0],'existing-release','Existing story',old)],wrongPublisher=false;
+ const upstream:string[]=[],base=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.origin!==origin)return base(input,init);
+  upstream.push(u.href);assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');
+  assert.deepEqual([...new Headers(init?.headers).keys()].sort(),['accept','user-agent']);
+  if(u.pathname==='/api/search.json'){
+   assert.deepEqual(Object.fromEntries(u.searchParams),{filter_primary_publishing_organisation:'student-loans-company',filter_content_store_document_type:'news_story',order:'-public_timestamp',count:'3',fields:'content_id,link,public_timestamp,content_store_document_type'});
+   return Response.json({total:items.length,results:items.map(i=>({content_id:i.content_id,link:i.base_path,public_timestamp:i.public_updated_at,content_store_document_type:'news_story'}))});
+  }
+  const article=items.find(i=>u.pathname==='/api/content'+i.base_path);assert.ok(article);assert.equal(u.search,'');
+  return Response.json(wrongPublisher?{...article,links:{primary_publishing_organisation:[{base_path:'/government/organisations/other'}]}}:article);
+ };
+ const open=(actor:string,telegram:boolean)=>f.api<StudentWatchReview>(actor,{operation:'review',source,hours:1,telegram});
+ assert.equal((await f.api(a,{operation:'review',source,url:'https://example.org',hours:1,telegram:false})).status,400);
+ const proposal=await open(a,true);assert.equal(proposal.status,200);assert.match(proposal.data.coverage,/three most recently/);
+ assert.equal((await f.save(b,proposal.data.token)).status,409);
+ await f.hook(f.update(202,'watch Student Loans Company news every 1 hour and alert me here',45001));
+ const text=f.sends.at(-1)!.text;assert.match(text,/Student Loans Company news/i);
+ const code=/confirm watch ([a-f0-9]{8})/.exec(text)![1];
+ await f.hook(f.update(202,'cancel watch '+code,45002));
+ assert.match(f.sends.at(-1)!.text,/cancelled/i);assert.deepEqual(await f.list(b),[]);
+ await f.save(a,proposal.data.token);const other=await open(b,true);await f.save(b,other.data.token);
+ const before=f.sends.length;assert.deepEqual(upstream,[]);
+ await f.signed();await f.tick();
+ for(const actor of [a,b]){const [r]=await f.list(actor);assert.equal(r.outcome,'Baseline saved');assert.deepEqual(r.news,[]);}
+ assert.equal(f.sends.length,before);
+ f.advance();items=[make(ids[1],'new-release','New student finance story',new Date(Date.now()-1000).toISOString()),...items];
+ wrongPublisher=true;await f.signed();assert.equal(f.sends.length,before);
+ assert.match((await f.list(a))[0].outcome,/previous baseline retained/);
+ wrongPublisher=false;f.advance(16*60_000);await f.signed();
+ const latest=(await f.list(a))[0];assert.equal(latest.news?.[0].kind,'Published');assert.equal(latest.pending?.count,1);assert.ok(!('news' in latest.pending!));
+ const savedData=String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(latest.id)!.data);
+ for(const privateField of [ids[1],'New student finance story','new-release',org])assert.ok(!savedData.includes(privateField));
+ assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');
+ assert.match(f.sends.at(-1)!.text,/Published 2026-11-25.*New student finance story/);
+ assert.ok(f.sends.at(-1)!.text.includes(origin+'/government/news/new-release'));
+ assert.equal((await f.api(b,{operation:'stop',id:latest.id,version:latest.version})).status,409);
+ await f.api(a,{operation:'stop',id:latest.id,version:latest.version});
+ f.advance();items[1]={...items[1],title:'Revised guidance',public_updated_at:new Date(Date.now()-1000).toISOString()};
+ await f.signed();assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/Updated 2026-11-25.*Revised guidance/);
+ assert.equal((await f.list(b))[0].news?.[0].published,Date.parse(old));assert.equal((await f.list(a))[0].pending,null);
+ const after=f.sends.length;f.advance(8*3600_000);await f.signed();assert.equal(f.sends.length,after);
+ assert.equal((await f.list(b))[0].outcome,'No change');
+});
+
 test('reviewed private watches check by signed scheduler; page text stays untrusted and one optional change alert reaches only the verified student',async t=>{
  const f=await setup(t);
  assert.equal((await f.api(a)).status,404);f.allow(['*']);assert.equal((await f.api(a)).status,404);

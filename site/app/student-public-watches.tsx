@@ -10,6 +10,7 @@ const path='/api/student-workspace/watches';
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
 export default function StudentWatches({telegram=false}:{telegram?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
+ const [source,setSource]=useState<'page'|'slc-news'>('page');
  const [review,setReview]=useState<StudentWatchReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{const c=new AbortController();
   request<{watches:StudentWatchView[]}>(path,{signal:c.signal}).then(r=>{if(!c.signal.aborted)setRows(r.watches);}).catch(()=>{if(!c.signal.aborted)setError('Could not load your watches.');});
@@ -23,23 +24,26 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
  const change=(row:StudentWatchView,operation:string)=>act(async()=>{await post({operation,id:row.id,version:row.version});await refresh();});
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-watches-title">
   <h2 id="student-watches-title" className="text-lg font-semibold">Public page watches</h2>
-  <p>Monitor visible text on www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com. Use a public HTTPS link without a query string.</p>
+  <p>Choose official Student Loans Company news or changes to a public page.</p>
   {error&&<p role="alert">{error}</p>}
-  {review?<section aria-label="Review public page watch">
-   <h3>Review your watch</h3><p>{review.url}</p><p>{review.coverage}</p><p>Every {review.hours} hours · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+  {review?<section aria-label={review.source?'Review news watch':'Review public page watch'}>
+   <h3>Review your watch</h3>{review.source&&<p>Student Loans Company news</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {review.hours} hours · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
    <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});setReview(null);setUrl('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
-  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',url,hours,telegram:notify})));}}>
-   <label>Public page URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
+  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='slc-news'?{source}:{url}),hours,telegram:notify})));}}>
+   <label>Watch source<select value={source} onChange={e=>setSource(e.target.value==='slc-news'?'slc-news':'page')}><option value="page">Public page text</option><option value="slc-news">Student Loans Company news</option></select></label>
+   {source==='page'&&<><label>Public page URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
+    <p>Use a public HTTPS link without a query string at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com.</p></>}
    <label>Check frequency<select value={hours} onChange={e=>setHours(Number(e.target.value))}>{[1,6,24].map(n=><option key={n} value={n}>Every {n} {n===1?'hour':'hours'}</option>)}</select></label>
    {telegram&&<label><input type="checkbox" checked={notify} onChange={e=>setNotify(e.target.checked)}/> Alert my verified private Telegram when the page changes</label>}
-   <Button type="submit" disabled={busy}>Review public page watch</Button>
+   <Button type="submit" disabled={busy}>{source==='slc-news'?'Review news watch':'Review public page watch'}</Button>
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
   {rows.map(row=><article key={row.id} aria-label={row.url}>
-    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.url}</a><p>{row.status} · every {row.hours} hours · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
+    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {row.hours} hours · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
    <p>{row.outcome}{row.checkedAt?' · '+new Date(row.checkedAt).toLocaleString():''}</p>
+   {!!row.news?.length&&<ul aria-label="Latest verified news changes">{row.news.map(item=><li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {new Date(item.kind==='Published'?item.published:item.updated).toISOString().slice(0,10)}</li>)}</ul>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. Next delivery check {new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})} ({row.pending.zone}).</p>}
    {row.alertAt&&row.alertZone&&<p>Delivery attempt {new Date(row.alertAt).toLocaleString(undefined,{timeZone:row.alertZone})} ({row.alertZone})</p>}
