@@ -88,7 +88,7 @@ When the basket holds exactly the approved item, chosen option and quantity in t
 
 ## Live Amazon UK guest basket smoke, rerun on the final code (2026-11-26)
 
-Same test, fresh signed-out profile, packaged ZIP, run on fdc8f52. The one later code commit, e480def, changes only material wording and catalogue pack-size checks, not the basket path, and the live Amazon run was not repeated on it; the packaged simulated checkout was. Identical runs on 6eb8e65 and 1edea04 gave the same result, each in its own fresh profile with one add. Evidence: `evidence/live-amazon-basket-2026-11-26.json`.
+Same test, fresh signed-out profile, packaged ZIP, run on fdc8f52. The later code commits (e480def and the one after it) change only material wording and catalogue pack-size checks, not the basket path, and the live Amazon run was not repeated on them; the packaged simulated checkout was. Identical runs on 6eb8e65 and 1edea04 gave the same result, each in its own fresh profile with one add. Evidence: `evidence/live-amazon-basket-2026-11-26.json`.
 
 - Basket before: 0 lines. Amazon showed USD.
 - Chosen: Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White (B01GV855NG), US$7.12 on the product page. No basket write before approval.

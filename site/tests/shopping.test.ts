@@ -198,6 +198,7 @@ test('"cotton feel" or "cotton-like" alone is not material evidence on any store
  const real=read(url,product('Cotton Feel Bath Towel','Soft bath towel. Material: 100% cotton. Machine washable'));
  assert.equal(real.material,'100% cotton','a stated composition still counts');assert.equal(assessOffer(real,request).status,'suitable');
  assert.equal(read(url,product('100% Cotton Soft Feel Bath Towel','A soft bath towel for the bathroom, thick and quick drying for every day')).material,'100% cotton','a composition before "soft feel" is kept');
+ assert.match(read(url,product('100% Organic Cotton Soft Feel Bath Towel','A soft bath towel for the bathroom, thick and quick drying for every day')).material,/cotton/i,'a qualified composition before "soft feel" is kept');
  assert.equal(read(url,product('Cotton-Soft Feel Bath Towel','A soft bath towel for the bathroom, thick and quick drying for every day')).material,'','"cotton-soft feel" with no composition is not cotton');
  const other=read(url,product('Cotton Feel Bath Towel','Soft bath towel made from 100% polyester microfibre'));
  assert.equal(assessOffer(other,request).status,'unsuitable');
