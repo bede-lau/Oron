@@ -5,12 +5,11 @@ import type {LedgerCurrency,LedgerEntry,LedgerReview,SpendingLedger} from '@/lib
 import {request} from './oron-shared';
 
 type Form={date:string;amount:string;currency:LedgerCurrency;kind:'expense'|'income';basis:'recorded'|'estimated';category:string};
-const endpoint='/api/spending-ledger';
 function localToday(){const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');}
 const newForm=():Form=>({date:localToday(),amount:'',currency:'GBP',kind:'expense',basis:'recorded',category:''});
 const number=(minor:number,code:LedgerCurrency,model:SpendingLedger)=>(minor/10**model.currencies[code]).toFixed(model.currencies[code]);
 const amount=(minor:number,code:LedgerCurrency,model:SpendingLedger)=>number(minor,code,model)+' '+code;
-export default function SpendingLedgerPanel(){
+export default function SpendingLedgerPanel({endpoint='/api/spending-ledger'}:{endpoint?:'/api/spending-ledger'|'/api/student-workspace/spending-ledger'}={}){
   const id=useId();
   const [ledger,setLedger]=useState<SpendingLedger|null>(null),[form,setForm]=useState<Form>(newForm);
   const [editing,setEditing]=useState<LedgerEntry|null>(null),[entryId,setEntryId]=useState(''),[review,setReview]=useState<LedgerReview|null>(null);

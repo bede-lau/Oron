@@ -5,7 +5,7 @@ import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
 
-type Participant={actor:string;active:boolean;generation:string|null;studyGoals:boolean;telegram:boolean;publicWatches?:boolean;healthImport?:boolean};
+type Participant={actor:string;active:boolean;generation:string|null;studyGoals:boolean;telegram:boolean;publicWatches?:boolean;healthImport?:boolean;spendingLedger?:boolean;calendarCapture?:boolean};
 type Roster={participants:Participant[]};
 const endpoint='/api/student-workspace-access';
 
@@ -35,7 +35,7 @@ export default function StudentAccess(){
   <h3 className="font-semibold">Student workspace access</h3>
   {roster.length>0&&<p className="text-sm">Manage the private features listed for each student. Restoring access lets the student reopen their saved work.</p>}
   {roster.map(person=><div key={person.actor} className="flex flex-wrap items-center justify-between gap-2">
-   <span>{person.actor} · {person.telegram?'Journal, study goals and private Telegram':person.studyGoals?'Journal and in-app study goals':'Journal'}{person.publicWatches?', public watches':''}{person.healthImport?', Apple Health import':''} · {person.active?'Active':'Revoked'}</span>
+   <span>{person.actor} · {person.telegram?'Journal, study goals and private Telegram':person.studyGoals?'Journal and in-app study goals':'Journal'}{person.publicWatches?', public watches':''}{person.healthImport?', Apple Health import':''}{person.spendingLedger?', spending ledger':''}{person.calendarCapture?', attachment calendar files':''} · {person.active?'Active':'Revoked'}</span>
    <Button type="button" variant="outline" disabled={busy} aria-label={(person.active?'Revoke ':'Restore ')+person.actor} onClick={()=>void change(person)}>{person.active?'Revoke access':'Restore access'}</Button>
   </div>)}
   {error&&<p role="alert">{error}</p>}

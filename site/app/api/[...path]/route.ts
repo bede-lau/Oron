@@ -67,7 +67,7 @@ async function multipartBody(request:Request){
   async pull(controller){const next=await reader.read();if(next.done){controller.close();return;}size+=next.value.byteLength;if(size>MAX_CHAT_MULTIPART_BYTES){await reader.cancel();controller.error(new Error('Attachment payload too large.'));return;}controller.enqueue(next.value);},
   cancel(reason){return reader.cancel(reason);},
  });
- try{return await new Request(request.url,{method:'POST',headers:request.headers,body:limited}).formData();}catch(error){if(size>MAX_CHAT_MULTIPART_BYTES)throw new HttpError(413,`Attachments together must be ${maxMegabytes} MB or smaller.`);throw error;}
+ try{return await new Response(limited,{headers:request.headers}).formData();}catch(error){if(size>MAX_CHAT_MULTIPART_BYTES)throw new HttpError(413,`Attachments together must be ${maxMegabytes} MB or smaller.`);throw error;}
 }
 async function journalRoute(request:Request,scope:string,tail:string[],grant?:StudentGrant){
  if(tail.at(-1)==='')tail=tail.slice(0,-1);
@@ -178,6 +178,20 @@ async function handle(request:Request){
    if(path[1]==='tick')return json(await serviceTick(owner,GOAL_RUN_SOURCE_PATHS.automationTick));
    throw new HttpError(404,'Not found.');
   }
+  if(path.join('/')==='student-workspace/calendar-capture'){
+   const user=await authenticatedRequest(request,true);
+   const {studentWorkspace,studentCaptureEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentCaptureEnabled(user.userId))throw new HttpError(404,'Student calendar capture unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Open the student calendar file controls.');
+   const capture=await import('@/lib/oron/student-calendar-capture');
+   const content=request.headers.get('content-type')??'';
+   const result=content.includes('multipart/form-data')?await capture.extractStudentCalendar(access.grant,await multipartBody(request)):
+    await capture.changeStudentCalendar(access.grant,await jsonBody(request));
+   if(!studentCaptureEnabled(user.userId)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student calendar capture unavailable.');
+   if('file' in result)return new Response(result.file,{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Type':'text/calendar; charset=utf-8','Content-Disposition':'attachment; filename="oron-event.ics"'}});
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/watches'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
@@ -195,6 +209,21 @@ async function handle(request:Request){
    }else throw new HttpError(405,'Use the student watch controls.');
    if(!await studentGrantCurrent(access.grant)||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
    return json(data);
+  }
+  if(path[0]==='student-workspace'&&path[1]==='spending-ledger'&&path.length<=3){
+   const user=await authenticatedRequest(request);
+   const {studentGrantCurrent,studentLedgerEnabled,studentWorkspace}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentLedgerEnabled(user.userId))throw new HttpError(404,'Student spending ledger unavailable.');
+   const ledger=await import('@/lib/oron/spending-ledger');
+   const {scope}=access.grant;
+   let report;
+   if(!path[2]&&method==='GET')report=await ledger.spendingLedger(scope,access.grant);
+   else if(path[2]==='review'&&method==='POST')report=await ledger.reviewSpending(scope,await jsonBody(request),Date.now(),access.grant);
+   else if(path[2]==='confirm'&&method==='POST')report=await ledger.confirmSpending(scope,await jsonBody(request),Date.now(),access.grant);
+   else throw new HttpError(404,'Unknown ledger operation.');
+   if(!await studentGrantCurrent(access.grant)||!studentLedgerEnabled(user.userId))throw new HttpError(404,'Student spending ledger unavailable.');
+   return json(report);
   }
   if(path.join('/')==='student-workspace/healthkit'){
    const user=await authenticatedRequest(request);
@@ -225,6 +254,23 @@ async function handle(request:Request){
    }else throw new HttpError(405,'Use the memory controls.');
    if(!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student memory unavailable.');
    return json(outcome);
+  }
+  if(path.join('/')==='student-workspace/calendar-import'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentStudyEnabled(actor.userId))throw new HttpError(404,'Student calendar unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the calendar import controls.');
+   const {reviewCalendarFile,resolveCalendarFile,reviewForgetCalendar,resolveForgetCalendar}=await import('@/lib/oron/student-calendar-import');
+   const input=await jsonBody(request);
+   let result;
+   if(input?.operation==='review')result=await reviewCalendarFile(access.grant,input.file,input.ics,input.timeZone);
+   else if(input?.operation==='reviewForget')result=await reviewForgetCalendar(access.grant,input.version);
+   else if(input?.operation==='confirmForget'||input?.operation==='cancelForget')result=await resolveForgetCalendar(access.grant,input.token,input.operation==='confirmForget');
+   else if(input?.operation==='confirm'||input?.operation==='cancel')result=await resolveCalendarFile(access.grant,input.token,input.selected,input.operation==='cancel');
+   else throw new HttpError(400,'Choose a calendar import action.');
+   if(!await studentGrantCurrent(access.grant)||!studentStudyEnabled(actor.userId))throw new HttpError(404,'Student calendar unavailable.');
+   return json(result);
   }
   if(path.join('/')==='student-workspace/day'){
    const user=await authenticatedRequest(request);

@@ -137,6 +137,10 @@ Under **Notification quiet hours**, a student can set the start, end and deliver
 
 **Unlink Telegram** stops future deliveries to that destination. A Site owner revoking workspace access also clears the pairing and pending conversation. Regranting workspace access requires the student to connect again. Use the owner revoke control before rolling out narrower server bindings. A change to the configured bot or its webhook requires the student to verify the connection again. Messages already accepted by Telegram remain with that service. [Telegram private bot deep links](https://core.telegram.org/bots/features#deep-linking) · [Telegram webhook authentication](https://core.telegram.org/bots/api#setwebhook)
 
+### Student spending ledger
+
+Set `STUDENT_LEDGER_PARTICIPANTS` to a JSON list of exact signed-in identities already enrolled in the student workspace. A student opens their private ledger to review additions, corrections or removal. They can enter amounts in supported currencies and keep recorded figures separate from estimates. Entries stay encrypted in the student's namespace and do not use bank credentials. Review tokens expire and become unusable if access is revoked or restored. The owner sees enrollment status only.
+
 ### Student Apple Health imports
 
 Set `STUDENT_HEALTH_IMPORT_PARTICIPANTS` to a JSON array of the exact signed-in identities already enrolled in the student workspace. Enrollment exposes the Apple Health card. Each student must enable imports, choose a reviewed iPhone export, and confirm its contents. The student route stores one encrypted snapshot in that student's namespace. Workspace revocation blocks reading and writing immediately. Restoring access retains previous totals and invalidates older review screens. The student's Disconnect control removes their stored snapshot. No Apple, Google or Telegram token is required for the file import. The physical iPhone app still requires HealthKit permission. See the [iPhone checklist](ios-health/README.md).
@@ -152,3 +156,17 @@ The reader shares the owner watch's robots checks, bounded reads, redirect refus
 During quiet hours the watch shows the number of changes waiting and the next delivery check in the student’s notification timezone. After quiet hours, the scheduler rechecks current permission and can send one summary to the originally verified chat. The receipt identifies the timezone of the attempt. An edit to the quiet window can release a pending alert on the next scheduler pass. Pausing or stopping cancels a queued alert. A different Telegram connection cannot receive it.
 
 The implementation uses the baseline-and-change pattern also found in changedetection.io. Oron's reader uses its existing four-host public source controls. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) · [Live GOV.UK student finance page](https://www.gov.uk/student-finance)
+
+### Student calendar files
+
+A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too. To clear the imported calendar, choose **Forget imported calendar** under **Your day**, review the source files and counts, then choose **Confirm forget**. This clears saved events, cancellation history and the pending import from the private workspace. The original calendar files stay on the student’s device.
+
+Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. Student briefs have no live Google Calendar connection. They use the most recently reviewed file data and the student's own study records.
+
+### Student attachment calendar files
+
+Set `STUDENT_CALENDAR_CAPTURE_PARTICIPANTS` to a JSON array of exact authenticated user IDs already enrolled in the student workspace. In **Make a calendar file**, a student selects one PDF, PNG, JPEG, text file or CSV and chooses **Extract event for review**. Oron sends the selected contents with a generic filename to the configured OpenAI interpretation model. Oron enforces a 4 MB file limit, a 24,000-character text/CSV limit and eight extraction requests per student per 15-minute bucket.
+
+The student reviews the source filename, fingerprint, event title, location and exact date bounds. Ambiguous details require clarification. An unreadable attachment requires a replacement. Corrections are validated locally by Oron. The current browser holds a review token for 15 minutes. Oron stores a random current-review identifier and rate-limit counter. The file bytes and event details stay out of Oron's database and object storage. A newer selection, correction, discard or owner withdrawal invalidates earlier review permissions.
+
+**Approve and download .ics** produces one event for manual import. Timed events export UTC timestamps. All-day events use dates with an exclusive end. A repeated download of the same review has the same event UID. The student chooses the calendar and completes import in their calendar app. [iCalendar standard](https://www.rfc-editor.org/rfc/rfc5545) · [Independent test parser](https://github.com/mozilla-comm/ical.js)

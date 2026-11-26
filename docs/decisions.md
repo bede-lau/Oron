@@ -2,6 +2,10 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Student calendar files.** Accept or remove calendar data only after showing the selected events or exact current snapshot. File review is private and has no Google credentials. Student attachment extraction passes the chosen file to the configured model and leaves no file body in Oron's persistent storage. A live student Google connector needs separate OAuth consent and provider identity. Use a separate Google Cloud project to isolate provider revocation from the owner connection.
+
+**Restaurant sandbox.** Use a disposable provider with seeded tables and no external mail or payment. The reviewed action sends once. A lost response triggers only exact provider readback. A confirmed row includes the same date, time, party and assigned table as the approval. This evidence is scoped to the test restaurant.
+
 **Student day and memory.** Generate brief entries from the student's own scoped reminders and study goals. Expose when a student calendar is unavailable. A one-time reminder keeps its own local date and timezone, and a saved reminder can be rescheduled after reviewing the change. Explicit memory review precedes any save. Corrections invalidate old drafts. Forgetting clears Oron's stored text and pending copies.
 
 **Notification timing.** Each student's optional delivery zone applies only to quiet hours. The reminder's intended time retains its own timezone. Recheck settings and consent before sending. Batch public-page changes observed during quiet hours. Pause, stop and channel changes cancel pending watch alerts. Supported pages and checks are listed in Connection Setup.
