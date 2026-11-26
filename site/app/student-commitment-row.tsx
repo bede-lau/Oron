@@ -1,6 +1,6 @@
 "use client";
 
-import {useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import type {CommitmentChangeReview,CommitmentItem} from '@/lib/oron/student-commitment-lifecycle';
 import StudentCommitmentFields from './student-commitment-fields';
@@ -12,6 +12,16 @@ const actionLabel={edit:'Save corrections',complete:'Mark completed',dismiss:'Di
 export default function StudentCommitmentRow({item,overdue,changed}:{item:CommitmentItem;overdue:boolean;changed:(id:string,notice:string)=>Promise<void>}){
  const [edit,setEdit]=useState(false),[fields,setFields]=useState(item.fields);
  const [review,setReview]=useState<CommitmentChangeReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const row=useRef<HTMLLIElement>(null);
+ const phase=review?'review':edit?'edit':'actions';
+ const previousPhase=useRef(phase);
+ useEffect(()=>{
+  if(previousPhase.current===phase)return;
+  previousPhase.current=phase;
+  if(document.activeElement!==document.body)return;
+  const target=phase==='review'?'h4':phase==='edit'?'input':'button';
+  row.current?.querySelector<HTMLElement>(target)?.focus();
+ },[phase]);
  async function run(work:()=>Promise<void>){
   if(busy)return;
   setBusy(true);setError('');
@@ -28,10 +38,10 @@ export default function StudentCommitmentRow({item,overdue,changed}:{item:Commit
   });
  }
  const displayed=review?.fields??item.fields;
- return <li className="space-y-2">
+ return <li ref={row} className="space-y-2">
   <p>{displayed.task} · {displayed.person||'No person'} · {displayed.date} at {displayed.time} {displayed.timeZone} · {item.status}{overdue?' · Overdue':''}</p>
   {review?<section aria-label="Review commitment change">
-   <h4>{actionLabel[review.action]}</h4>
+   <h4 tabIndex={-1}>{actionLabel[review.action]}</h4>
    {review.action==='forget'&&<p>This removes the saved task, person and deadline from your workspace and day briefs.</p>}
    {review.action==='dismiss'&&<p>This closes the task without recording completion.</p>}
    <Button type="button" disabled={busy} onClick={()=>void confirm()}>Confirm {actionLabel[review.action].toLowerCase()}</Button>{' '}

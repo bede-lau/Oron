@@ -44,12 +44,14 @@ test('two independent Chromium sessions review, correct and reopen a private nam
  const saved=a.getByRole('region',{name:'Active reminders'});await saved.getByText(/bring the slides.*Ava Example/i).waitFor();
  await a.reload();await saved.getByText(/bring the slides.*Ava Example/i).waitFor();
  await b.reload();await b.getByLabel('One-time reminder or commitment').waitFor();assert.equal(await b.getByText(/Ava Example/).count(),0);
- await saved.getByRole('button',{name:'Edit commitment'}).click();
+ await saved.getByRole('button',{name:'Edit commitment'}).press('Enter');
  const editor=saved.getByRole('group',{name:'Commitment details'});
+ await editor.getByLabel('Task').and(a.locator(':focus')).waitFor();
  assert.equal(await editor.getByLabel('Literal person name').inputValue(),'Ava Example');
  const originalDate=await editor.getByLabel('Deadline date').inputValue();
  await editor.getByLabel('Literal person name').fill('Mina Example');
- await saved.getByRole('button',{name:'Review corrections'}).click();
+ await saved.getByRole('button',{name:'Review corrections'}).press('Enter');
+ await saved.getByRole('heading',{name:'Save corrections'}).and(a.locator(':focus')).waitFor();
  await saved.getByRole('button',{name:'Confirm save corrections'}).click();
  await a.getByRole('status').filter({hasText:'Commitment updated.'}).waitFor();
  await saved.getByText(new RegExp('Mina Example.*'+originalDate+' at 16:00')).waitFor();
