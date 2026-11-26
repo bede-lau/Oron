@@ -2,7 +2,7 @@ import {claimMonitorFetch,releaseMonitorFetch,reserveMonitorRead} from './monito
 import {readSwishVariant,verifiedTerms,type PriceTerms} from './retail-variants';
 
 export const gbp=(pence:number)=>'£'+(pence/100).toFixed(2);
-export const priceCoverage='SwiSh Basketball UK item price in GBP, excluding delivery. Only a drop from above your target to at or below it while the exact size is in stock can trigger an alert. The first in-stock check after a stock gap starts a new baseline.';
+export const priceCoverage="Eligible men’s basketball shoes at SwiSh Basketball UK. Item price in GBP, excluding delivery. Only a drop from above your target to at or below it while the exact size is in stock can trigger an alert. The first in-stock check after a stock gap starts a new baseline.";
 export const priceDescription=(t:PriceTerms)=>t.title+' · UK '+t.size+' · at or below '+gbp(t.targetPence)+' GBP';
 export async function studentVariant(scope:string,url:string,size:string,now:number){
  const lease=await claimMonitorFetch('provider:swish',Date.now(),30000);if(!lease)throw Error('Retailer busy.');
