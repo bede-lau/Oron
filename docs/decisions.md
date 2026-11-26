@@ -2,6 +2,28 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Student Calendar write and status watches.** Keep the Google read client, write client, and owner connector separate. Use one short-lived online token for an exact reviewed private event and verify the result with the student's read connection. Student public YouTube and TfL watches share the existing consent and scheduler. Compare reported line status at the reviewed interval. A silent first check establishes the baseline.
+
+**Grocery and budgeting.** Pin exact packs and quantities and recheck availability, price and budget before the user opens a reviewed merchant basket. The merchant handles delivery, final total and payment. Keep the monthly comparison in the browser, with a currency choice and separate estimates and recorded expenses.
+
+**Student voice and check-ins.** A student's explicit command authorizes one voice note for ten minutes. Media goes to OpenAI for transcription after that consent. The workspace keeps the reviewed reminder and bounded replay metadata. Keep names editable without changing the date or time. Recurring goal revisions require a fresh preview. A skip preserves the cadence and leaves completion unchanged.
+
+**Student Loans Company and rides.** Verify the official primary publisher and date for SLC news. Current coverage checks the three most recent stories and distinguishes revisions from publications. Keep reviewed ride drafts private in the existing conversation. For recognized station markers or explicit pins, share the reviewed route when the rider opens Uber. For text-only locations, open Uber for manual entry.
+
+**Student calendar files.** Accept or remove calendar data only after showing the selected events or exact current snapshot. File review is private and has no Google credentials. Student attachment extraction passes the chosen file to the configured model and leaves no file body in Oron's persistent storage. A live student Google connector needs separate OAuth consent and provider identity. Use a separate Google Cloud project to isolate provider revocation from the owner connection.
+
+**Restaurant sandbox.** Use a disposable provider with seeded tables and no external mail or payment. The reviewed action sends once. A lost response triggers only exact provider readback. A confirmed row includes the same date, time, party and assigned table as the approval. This evidence is scoped to the test restaurant.
+
+**Student day and memory.** Generate brief entries from the student's own scoped reminders and study goals. Expose when a student calendar is unavailable. A one-time reminder keeps its own local date and timezone, and a saved reminder can be rescheduled after reviewing the change. Explicit memory review precedes any save. Corrections invalidate old drafts. Forgetting clears Oron's stored text and pending copies.
+
+**Notification timing.** Each student's optional delivery zone applies only to quiet hours. The reminder's intended time retains its own timezone. Recheck settings and consent before sending. Batch public-page changes observed during quiet hours. Pause, stop and channel changes cancel pending watch alerts. Supported pages and checks are listed in Connection Setup.
+
+**Student step data.** A student's reviewed export requires separate feature enrollment and their own in-app consent. Use a separate encrypted namespace and bind each review to that student's enrollment generation. An administrator revoking access blocks reads and writes while preserving the student's saved copy. The student's disconnect removes that copy. The optional recording-source check stays on the iPhone. Only the reviewed date and total fields cross into Oron, with the time zone, format and export time.
+
+**Private student check-ins.** Enrollment grants access to a private workspace. Linking Telegram requires a separate, short-lived bot invitation and confirmation of the returned private account in that workspace. Each goal starts with workspace delivery and has its own Telegram switch. Bind a scheduled occurrence and every reply control to the exact goal, recipient and current link. Save the signed scheduler identity privately with the delivery receipt. Recheck permissions before sending. If Telegram may have accepted a request, do not send the same occurrence again.
+
+**Venue monitoring.** Use the official event listing and the venue’s stable event identifier to recognize a reschedule. A missing listing alone cannot establish cancellation. Show the listed local start and the event page. Ticket availability and prices require separate evidence.
+
 - **Pilot ownership.** Use separate test identities and private stores when participating students are unavailable. Recheck isolation and user experience with consenting students before calling the pilot validated.
 - **Scheduled delivery.** Use the owner’s time zone and chosen quiet hours. Persist a baseline when confirming a watch, claim each notification before sending, and show ambiguous provider outcomes. A process wake, a provider receipt and a recipient reading an alert are different observations.
 - **Research and shopping.** Identify the publisher, date and original result. Bind price, currency, size, stock and fees to the exact product variant and region. Show missing evidence and preserve the previous baseline when a direct source fails.
@@ -16,3 +38,5 @@ Use the same synthetic weekly export to verify the iPhone encoder and the web im
 Request Google Contacts write access separately and show the name, email and destination before approval. Resolve missing provider receipts by looking up the approved operation. For a possible repeating bank charge, ask the owner before retrieving 90 days. Withhold patterns when the history is incomplete or stale. A separate reviewed action can create a private, generic reminder.
 
 Student journal enrollment uses an explicit list of platform identities. Each student has a distinct encrypted namespace. Revoking access in Settings invalidates outstanding operations. Owner Google, bank, health and messaging routes retain their existing authorization. A journal save receipt contains a random record ID so retrying a lost response cannot duplicate an entry or restore one the student removed.
+
+Keep manually entered money figures separate from bank data. Store amounts in integer minor units and show totals for each currency, separating estimated and recorded entries. Present the exact dated change for confirmation before adding, editing or forgetting an entry. The owner can recover a lost response without writing it twice.

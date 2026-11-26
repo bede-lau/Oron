@@ -4,7 +4,16 @@ export type AssistantReply = {
   sources: Array<{ title: string; url: string }>;
   followUp: string | null;
   calendarLocationCandidate?: { name: string; address: string; url: string };
+  /** Verified venue links and photo, attached by code from retrieved evidence, never written by a model. */
+  venueCards?: VenueCard[];
 };
+
+export type VenueCard = { name: string; website?: string; map?: string; booking?: string; photo?: string; photoBackup?: string };
+export const VENUE_CARD_LIMITS = { cards: 5, name: 120, url: 1024 } as const;
+/** Telegram caption limit, in UTF-16 code units. */
+export const TELEGRAM_CAPTION_UNITS = 1024;
+export type TelegramButton = { text: string; url: string };
+export type TelegramVisual = RenderedReply & { buttons: TelegramButton[]; photo: string | null; photoBackup: string | null };
 
 export type TelegramEntity = {
   type: 'bold' | 'text_link';
@@ -135,7 +144,7 @@ function safeHttpUrl(input: string): string {
 export function normalizeAssistantReply(input: unknown): AssistantReply {
   const value = parseInput(input);
   if (!isRecord(value)) throw new TypeError('Assistant reply must be an object');
-  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate'], 'reply');
+  assertKeys(value, ['summary', 'sections', 'sources', 'followUp', 'calendarLocationCandidate', 'venueCards'], 'reply');
   const summary = boundedText(requireString(value.summary, 'summary'), MAX_SUMMARY, 'summary', true);
   if (!summary) throw new TypeError('summary must not be empty');
   if (!Array.isArray(value.sections)) throw new TypeError('sections must be an array');
@@ -189,28 +198,178 @@ export function normalizeAssistantReply(input: unknown): AssistantReply {
       url: safeHttpUrl(requireString(value.calendarLocationCandidate.url, 'calendarLocationCandidate.url')),
     };
   }
-  const reply = { summary, sections, sources, followUp, ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}) };
+  const venueCards = normalizeVenueCards(value.venueCards);
+  const reply = { summary, sections, sources, followUp, ...(calendarLocationCandidate ? { calendarLocationCandidate } : {}), ...(venueCards.length ? { venueCards } : {}) };
   if (estimateRenderedUnits(reply) > MAX_RENDERED_REPLY_UNITS) {
     throw new TypeError(`Assistant reply exceeds the ${MAX_RENDERED_REPLY_UNITS}-unit display limit`);
   }
   return reply;
 }
 
-type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string }>; separatorBefore?: string };
+/**
+ * A reply written by a model. Venue cards are a transport capability (a photo URL and link buttons sent to
+ * Telegram), so they are never accepted from model output: only `buildVenueCards` attaches them, from search evidence.
+ */
+export function normalizeModelReply(input: unknown): AssistantReply {
+  const reply = normalizeAssistantReply(input);
+  delete reply.venueCards;
+  return reply;
+}
+
+function cardUrl(value: unknown, label: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const url = safeHttpUrl(requireString(value, label));
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || url.length > VENUE_CARD_LIMITS.url) throw new TypeError(`${label} must be a plain https URL`);
+  return url;
+}
+
+function normalizeVenueCards(value: unknown): VenueCard[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > VENUE_CARD_LIMITS.cards) throw new TypeError(`venueCards must be an array of at most ${VENUE_CARD_LIMITS.cards} entries`);
+  return value.map((card, index) => {
+    if (!isRecord(card)) throw new TypeError(`venueCards[${index}] must be an object`);
+    assertKeys(card, ['name', 'website', 'map', 'booking', 'photo', 'photoBackup'], `venueCards[${index}]`);
+    const name = boundedText(requireString(card.name, `venueCards[${index}].name`), VENUE_CARD_LIMITS.name, `venueCards[${index}].name`);
+    if (!name) throw new TypeError(`venueCards[${index}].name must not be empty`);
+    const website = cardUrl(card.website, `venueCards[${index}].website`), map = cardUrl(card.map, `venueCards[${index}].map`);
+    const booking = cardUrl(card.booking, `venueCards[${index}].booking`), photo = cardUrl(card.photo, `venueCards[${index}].photo`);
+    const photoBackup = cardUrl(card.photoBackup, `venueCards[${index}].photoBackup`);
+    if (!website && !map && !booking) throw new TypeError(`venueCards[${index}] needs a website, map or booking link`);
+    for (const [label, value] of [['photo', photo], ['photoBackup', photoBackup]] as const) {
+      if (!value) continue;
+      // Defence in depth for stored cards: a photo is only ever the venue's own site image, a plain https image file.
+      const image = new URL(value), site = website ? new URL(website).hostname.replace(/^www\./, '') : '';
+      if (!site || (image.hostname !== site && !image.hostname.endsWith(`.${site}`)) || image.search || image.port || !/\.(?:jpe?g|png|webp)$/i.test(image.pathname)) throw new TypeError(`venueCards[${index}].${label} must be an image on the venue website`);
+    }
+    if (photoBackup && (!photo || photoBackup === photo)) throw new TypeError(`venueCards[${index}].photoBackup needs a different photo before it`);
+    if (map && !/^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=[^&#]+$/.test(map)) throw new TypeError(`venueCards[${index}].map must be a map search link`);
+    return { name, ...(website ? { website } : {}), ...(map ? { map } : {}), ...(booking ? { booking } : {}), ...(photo ? { photo } : {}), ...(photoBackup ? { photoBackup } : {}) };
+  });
+}
+
+/**
+ * Telegram rendering with verified venue links. One venue: its links become inline buttons and its photo, when
+ * there is one, may carry the reply as a caption. Several venues: each name in the text links to that venue, with
+ * no extra words. Text and entity offsets are UTF-16 code units, the same units Telegram counts.
+ */
+export function renderTelegramVisual(input: unknown, options: { includeSources?: boolean; links?: boolean; photos?: boolean } = {}): TelegramVisual {
+  const normalized = normalizeAssistantReply(input);
+  const links = options.links !== false, photos = options.photos !== false;
+  const sources = options.includeSources === true && links;
+  const cards = normalized.venueCards ?? [];
+  const none = { buttons: [], photo: null, photoBackup: null };
+  if (!cards.length) return { ...renderNormalizedReply(normalized, sources, true), ...none };
+  const lone = cards.length === 1 && cards[0].photo ? cards[0] : null;
+  // A native photo replaces any picture the text spells out as Markdown, whichever site it is on.
+  const reply = withoutRedundantVenueMarkup(normalized, cards, !links, photos && !!lone);
+  // Text only: the venue's raw URLs are still folded out, since Telegram would turn them into the links the owner declined.
+  if (!links && !photos) return { ...renderNormalizedReply(reply, false, true), ...none };
+  if (!links) {
+    // No clickable link, footer or button: only the one named venue's photo, which the owner asked for.
+    const plain = renderNormalizedReply(reply, false, true);
+    const named = cards.length === 1 && plain.text.toLocaleLowerCase().includes(cards[0].name.toLocaleLowerCase());
+    return { ...plain, buttons: [], photo: named ? cards[0].photo ?? null : null, photoBackup: named ? cards[0].photoBackup ?? null : null };
+  }
+  // A venue already linked on its own name is not repeated in the Sources footer.
+  const body = renderNormalizedReply(reply, false, true).text;
+  const page = (value: string) => { try { const url = new URL(value); return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}`; } catch { return ''; } };
+  const shownPages = new Set(cards.filter(card => card.website && body.toLocaleLowerCase().includes(card.name.toLocaleLowerCase())).map(card => page(card.website!)));
+  const shown = new Set(reply.sources.filter(source => shownPages.has(page(source.url))).map(source => source.url));
+  const base = renderNormalizedReply(reply, sources, true, shown);
+  // Every supported name is linked where the reply says it. Offsets are UTF-16 units of the rendered text.
+  const entities = [...base.entities];
+  const lower = base.text.toLocaleLowerCase();
+  const sameUnits = lower.length === base.text.length;
+  const linked = new Set<VenueCard>();
+  for (const card of cards) {
+    const url = card.website ?? card.booking ?? card.map;
+    if (!url) continue;
+    let offset = base.text.indexOf(card.name);
+    if (offset < 0 && sameUnits) {
+      const name = card.name.toLocaleLowerCase();
+      if (name.length === card.name.length) offset = lower.indexOf(name);
+    }
+    if (offset < 0) continue;
+    const end = offset + card.name.length;
+    // Bold may wrap a link; a second link or code may not.
+    if (entities.some(entity => entity.type !== 'bold' && entity.offset < end && offset < entity.offset + entity.length)) continue;
+    entities.push({ type: 'text_link', offset, length: card.name.length, url });
+    linked.add(card);
+  }
+  entities.sort((a, b) => a.offset - b.offset || b.length - a.length);
+  // Buttons and a photo describe one place, so they are used only when the reply is about exactly that one place
+  // and its name is visibly linked: never for one verified entry of a longer shortlist.
+  const card = cards.length === 1 && linked.has(cards[0]) ? cards[0] : null;
+  const buttons: TelegramButton[] = [];
+  if (card?.map) buttons.push({ text: 'Map', url: card.map });
+  if (card?.booking && card.booking !== card.website) buttons.push({ text: 'Book', url: card.booking });
+  return { text: base.text, entities, buttons, photo: photos ? card?.photo ?? null : null, photoBackup: photos ? card?.photoBackup ?? null : null };
+}
+
+/**
+ * A reply that already carries a venue card says the same thing twice when its text also spells out that venue's
+ * site or photo as a raw URL or Markdown link: Telegram would show the Markdown literally. Those pieces, and only
+ * those on the venue's own host, are folded into plain words so the linked name and the native photo stand alone.
+ * Every other word, number and link is kept, and the original is returned if the venue's name would be lost.
+ */
+function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false, everyPicture = false): AssistantReply {
+  // Only what the card already carries is redundant: its exact website, map, booking and photo addresses, and any
+  // other image file on a host whose photo is sent natively. A menu or any other page on the venue's site stays.
+  const key = (value: string) => { try { const url = new URL(value); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };
+  const exact = new Set(cards.flatMap(card => [card.website, card.map, card.booking, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(key));
+  const photoHosts = new Set(cards.map(card => card.photo).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
+  // The owner declined links: Telegram would make any raw URL clickable, so every URL on a card venue's own site goes.
+  const venueHosts = new Set(cards.flatMap(card => [card.website, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
+  // One verified place with a Map button: a map search the text spells out says the same thing again.
+  const mapped = cards.length === 1 && !!cards[0].map;
+  const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); if (mapped && /^(?:www\.|maps\.)?google\.[a-z.]{2,6}$/i.test(url.hostname) && /^\/maps(?:\/|$)/.test(url.pathname)) return true; if (everyVenueUrl && venueHosts.has(url.hostname.replace(/^www\./, ''))) return true; return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
+  const GONE = '\u0001';
+  const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|photos?|images?|pictures?|pics?|home\s?page|page|menus?|(?:google\s+)?maps?)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
+  const tidy = (text: string): string => {
+    if (!/https?:\/\/|\]\(/i.test(text)) return text;
+    let changed = false;
+    let next = text
+      .replace(/!\[[^\]\n]{0,200}\]\(\s*<?([^\s)>]{1,2000})>?\s*\)/g, (whole, url: string) => everyPicture || own(url) ? (changed = true, GONE) : whole)
+      .replace(/\[([^\]\n]{1,200})\]\(\s*<?([^\s)>]{1,2000})>?\s*\)/g, (whole, label: string, url: string) => own(url) ? (changed = true, /^https?:\/\//i.test(label.trim()) ? GONE : label) : whole)
+      .replace(/<?https?:\/\/[^\s<>()\[\]]{1,2000}>?/gi, whole => { const url = whole.replace(/^<|>$/g, '').replace(/[.,;:!?]+$/, ''); return own(url) ? (changed = true, GONE + whole.replace(/^<|>$/g, '').slice(url.length)) : whole; });
+    if (!changed) return text;
+    next = next.replace(LABEL, '').replace(/\u0001/g, '')
+      .replace(/\(\s*\)|\[\s*\]/g, '')
+      .split('\n').map(row => row.replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.;:!?])/g, '$1').replace(/([.!?])[.,;:]+/g, '$1').replace(/[\s,;:\-–]+$/u, '').replace(/^[\s,;:\-–]+/u, '').trim()).filter(Boolean).join('\n');
+    // A sentence that ended with the removed link keeps Oron's usual ending: no trailing full stop.
+    return next.replace(/(?<![.\d])\.$/u, '').replace(/(\d)\.$/u, '$1');
+  };
+  const summary = tidy(reply.summary);
+  const sections = reply.sections.map(section => ({ title: section.title, items: section.items.map(tidy).filter(Boolean) })).filter(section => section.items.length > 0);
+  const followUp = reply.followUp ? tidy(reply.followUp) || null : null;
+  if (!summary) return reply;
+  const next = { ...reply, summary, sections, followUp };
+  const all = (value: AssistantReply) => [value.summary, ...value.sections.flatMap(section => section.items), value.followUp ?? ''].join('\n').toLocaleLowerCase();
+  return cards.every(card => !all(reply).includes(card.name.toLocaleLowerCase()) || all(next).includes(card.name.toLocaleLowerCase())) ? next : reply;
+}
+
+type Line = { text: string; marks: Array<{ type: TelegramEntity['type']; url?: string; skip?: number }>; separatorBefore?: string };
 
 /** Render a normalized reply to plain text plus Telegram entities (UTF-16 offsets). */
-function renderNormalizedReply(reply: AssistantReply, includeSources: boolean): RenderedReply {
+function renderNormalizedReply(reply: AssistantReply, includeSources: boolean, compact = false, omitSources: ReadonlySet<string> = new Set()): RenderedReply {
   const bodyLines: Line[] = [{ text: reply.summary, marks: [] }];
   for (const section of reply.sections) {
-    bodyLines.push({ text: section.title, marks: [{ type: 'bold' }], separatorBefore: '\n\n' });
-    for (const item of section.items) {
-      item.split('\n').forEach((row, rowIndex) => {
-        bodyLines.push({ text: `${rowIndex === 0 ? '• ' : '  '}${row}`, marks: [], separatorBefore: '\n' });
+    // Telegram: a heading that only repeats the summary is dropped, and an item written as several rows (an event
+    // with its time and place) gets its first row, the title, in bold. No row or fact is removed.
+    const repeated = compact && sameReplyText(section.title, reply.summary);
+    if (!repeated) bodyLines.push({ text: section.title, marks: [{ type: 'bold' }], separatorBefore: '\n\n' });
+    section.items.forEach((item, itemIndex) => {
+      const rows = item.split('\n');
+      rows.forEach((row, rowIndex) => {
+        const title = compact && rowIndex === 0 && rows.length > 1;
+        bodyLines.push({ text: `${rowIndex === 0 ? '• ' : '  '}${row}`, marks: title ? [{ type: 'bold', skip: 2 }] : [], separatorBefore: repeated && itemIndex === 0 && rowIndex === 0 ? '\n\n' : '\n' });
       });
-    }
+    });
   }
-  const sourceLines: Line[] = includeSources && reply.sources.length
-    ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...reply.sources.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }], separatorBefore: '\n' }))]
+  const listed = includeSources ? reply.sources.filter(source => !omitSources.has(source.url)) : [];
+  const sourceLines: Line[] = listed.length
+    ? [{ text: 'Sources', marks: [{ type: 'bold' }] }, ...listed.map(source => ({ text: source.title, marks: [{ type: 'text_link' as const, url: source.url }], separatorBefore: '\n' }))]
     : [];
   const body = renderLines(bodyLines);
   let text = body.text;
@@ -244,7 +403,7 @@ export function renderAssistantReply(input: unknown): RenderedReply {
 
 /** Telegram keeps citations compact by default and includes exact links on request. */
 export function renderTelegramReply(input: unknown, options: { includeSources?: boolean } = {}): RenderedReply {
-  return renderNormalizedReply(normalizeAssistantReply(input), options.includeSources === true);
+  return renderNormalizedReply(normalizeAssistantReply(input), options.includeSources === true, true);
 }
 
 function renderLines(lines: Line[]): { text: string; entities: TelegramEntity[] } {
@@ -256,7 +415,7 @@ function renderLines(lines: Line[]): { text: string; entities: TelegramEntity[] 
     const start = text.length + separator.length;
     text += separator + line.text;
     for (const mark of line.marks) {
-      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start, length: line.text.length });
+      if (mark.type === 'bold') entities.push({ type: 'bold', offset: start + (mark.skip ?? 0), length: line.text.length - (mark.skip ?? 0) });
       else if (mark.url) entities.push({ type: 'text_link', offset: start, length: line.text.length, url: mark.url });
     }
   }
@@ -277,6 +436,7 @@ function estimateRenderedUnits(reply: AssistantReply): number {
     for (const source of reply.sources) units += 1 + source.title.length + source.url.length;
   }
   if (reply.followUp && !sameReplyText(reply.summary, reply.followUp)) units += 2 + reply.followUp.length;
+  for (const card of reply.venueCards ?? []) units += card.name.length;
   if (reply.calendarLocationCandidate) {
     units += reply.calendarLocationCandidate.name.length + reply.calendarLocationCandidate.address.length + reply.calendarLocationCandidate.url.length;
   }

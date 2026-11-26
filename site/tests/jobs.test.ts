@@ -4,6 +4,7 @@ import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
 import type {Data} from '../lib/oron/store';
 
+const swissPublicNetwork=globalThis.fetch.bind(globalThis);
 const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',SITE_OWNER_PRIVATE:'true',SERVICE_TICKS_ENABLED:'true',TELEGRAM_BOT_TOKEN:'fixture-telegram-token'};(globalThis as unknown as Data).__oronJobsEnv=environment;(globalThis as unknown as Data).__oronJobsUser={userId:'owner'};
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-jobs:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-jobs:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-jobs:env')return {format:'module',source:'export const env=globalThis.__oronJobsEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-jobs:identity')return {format:'module',source:'export const getChatGPTUser=async()=>globalThis.__oronJobsUser;',shortCircuit:true};return next(url,context);}});
 
@@ -32,6 +33,91 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  globalThis.fetch=(async(url,init)=>{const target=String(url);if(target.startsWith('https://api.telegram.org/')){if(target.endsWith('/sendMessage')){const body=JSON.parse(String(init?.body));telegram.push(body.text);}return Response.json({ok:true,result:target.endsWith('/sendMessage')?{message_id:telegram.length}:[]});}throw new Error(`unexpected fetch ${target}`);}) as typeof fetch;
  return {sqlite,telegram};
 }
+test('reviewed TastyIgniter sandbox binds the owner, venue, proposal and native table receipt through ordinary chat',async t=>{
+  fixture(t);
+  const {restaurantSandboxTurn}=await import('../lib/oron/restaurant-sandbox.ts');
+  const live=process.env.ORON_RESTAURANT_FIXTURE;
+  const c=live?JSON.parse(live):{origin:'http://127.0.0.1:19231',token:'a'.repeat(64)};
+  const day=new Date(Date.now()+3*86_400_000).toISOString().slice(0,10);
+  const command=(slot:string,party=2)=>'Book a test table for '+party+' on '+day+' at '+slot+' UTC';
+  const chat=await conversationStore(db()).create('owner');
+  const say=async(message:string,requestId:string=crypto.randomUUID())=>{
+    const response=await ROUTE_POST(new Request('http://localhost/api/chat',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},
+      body:JSON.stringify({message,conversationId:chat.id,requestId})}));
+    const body=await response.json() as {reply?:{summary:string};status?:string;error?:string};
+    assert.equal(response.status,200,body.error);assert.equal(body.status,'succeeded');
+    return body.reply!.summary;
+  };
+  assert.equal(await restaurantSandboxTurn('owner',chat.id,'Book a table at an actual restaurant'),null);
+  environment.RESTAURANT_SANDBOX=JSON.stringify({...c,origin:'https://example.org'});
+  assert.match(await say(command('18:00')),/unavailable/);
+  environment.RESTAURANT_SANDBOX=JSON.stringify(c);
+  t.after(()=>{delete environment.RESTAURANT_SANDBOX;});
+  const rows=new Map<string,Data>();
+  let writes=0, lose=false, obscure='', activeReview='';
+  globalThis.fetch=(async(url,init)=>{
+    assert.equal(String(url),c.origin+'/table');
+    assert.equal((init?.headers as Record<string,string>).Authorization,'Bearer '+c.token);
+    const msg=JSON.parse(String(init?.body)), base={provider:'tastyigniter-local-v1',venue:'Oron Test Kitchen',zone:'UTC',date:msg.date,slot:msg.slot,party:msg.party};
+    if(msg.op==='book' && activeReview){
+      const duplicate=await restaurantSandboxTurn('owner',chat.id,'Confirm test table '+activeReview);
+      assert.match(duplicate!.summary,/outcome is unverified/);
+      const early=await restaurantSandboxTurn('owner',chat.id,'Check test table '+activeReview);
+      assert.match(early!.summary,/outcome is unverified/);
+    }
+    let result:Response;
+    if(live) result=await swissPublicNetwork(url,init);
+    else if(msg.op==='quote') result=Response.json({...base,state:msg.party===1?'unavailable':'available'});
+    else {
+      if(msg.op==='book') rows.set(msg.key,{...base,key:msg.key,reference:'TI-'+(rows.size+1),state:'record',guest:'Oron Fixture',status:'Confirmed',tables:[6]});
+      result=Response.json(rows.get(msg.key)??{...base,state:'absent'});
+    }
+    if(msg.op==='book'){
+      writes++;
+      if(lose){await result.arrayBuffer();throw new Error('Simulated response loss after native commit');}
+    }
+    if(msg.op==='read'&&obscure){
+      const actual=await result.json() as Data;
+      return Response.json({...actual,...(obscure==='date'?{date:'2000-01-01'}:obscure==='status'?{status:'Pending'}:{tables:[]})});
+    }
+    return result;
+  }) as typeof fetch;
+  const review=async(slot:string)=>{
+    const text=await say(command(slot));
+    assert.match(text,/Sandbox table available at Oron Test Kitchen for 2/);
+    return text.match(/Confirm test table ([a-f0-9]{64}-\d+)/)![1];
+  };
+  const first=await review('18:00');
+  assert.equal(writes,0);
+  assert.match((await restaurantSandboxTurn('intruder',chat.id,'Confirm test table '+first))!.summary,/unavailable/);
+  assert.match((await restaurantSandboxTurn('owner','other-chat','Confirm test table '+first))!.summary,/unavailable/);
+  assert.match(await say('Decline test table '+first),/declined/);
+  const renewed=await review('18:00');
+  assert.notEqual(renewed,first);
+  assert.match(await say('Confirm test table '+first),/expired/);
+  assert.equal(writes,0);
+  activeReview=renewed;
+  const sameRequest=crypto.randomUUID();
+  assert.match(await say('Confirm test table '+renewed,sameRequest),/confirmed the sandbox reservation.*Provider reference TI-\d+/);
+  assert.match(await say('Confirm test table '+renewed,sameRequest),/confirmed/);
+  assert.match(await say('Confirm test table '+renewed),/confirmed/);
+  assert.match(await say(command('18:00')),/confirmed/);
+  assert.equal(writes,1);
+  const second=await review('20:00');
+  activeReview=second;lose=true;obscure='date';
+  assert.match(await say('Confirm test table '+second),/outcome is unverified/);
+  assert.match(await say('Confirm test table '+second),/outcome is unverified/);
+  assert.match(await say('Check test table '+second),/outcome is unverified/);
+  for(const field of ['status','tables']){
+    obscure=field;
+    assert.match(await say('Check test table '+second),/outcome is unverified/);
+  }
+  obscure='';
+  assert.match(await say('Check test table '+second),/confirmed the sandbox reservation.*Provider reference TI-\d+/);
+  assert.equal(writes,2);
+  assert.match(await say(command('12:00',1)),/could not offer/);
+});
+
 // 2026-03-02 is a Monday. 09:00 Europe/London in March (GMT) = 09:00Z.
 const T0=Date.parse('2026-03-02T08:00:00Z');
 test('goal check-ins are owner-scoped, explicit, quiet-hours aware and stop when paused or completed',async t=>{
@@ -1811,6 +1897,76 @@ test('Swiss timetable chat verifies the exact station pair and dates against the
     assert.ok(independent.connections.some((entry:Data)=>result.reply.sections.some(s=>s.items.some(row=>row.includes(entry.from.departure.slice(0,16).replace('T',' ')) && row.includes(entry.to.arrival.slice(0,16).replace('T',' '))))));
     t.diagnostic('Independent Swiss source returned '+result.reply.sections[0]!.items[0]);
   }else{bad=true;const empty=await ask('owner',prompt,false,undefined,chat.id,{deferMemoryJob:true});assert.match(empty.reply.summary,/no verified connection/);}
+});
+
+test('Swiss fare chat prices the chosen connection, preserves published scope, and falls back on a changed service or provider quota',async t=>{
+  fixture(t);
+  const initial=Date.parse('2026-11-25T12:00:00Z');let now=initial;t.mock.method(Date,'now',()=>now++);
+  const day='2026-11-27',chat=await conversationStore(db()).create('owner');
+  const talk=async(text:string)=>(await ask('owner',text,false,undefined,chat.id,{deferMemoryJob:true})).reply;
+  const service=(minute:string,trip:string)=>{
+    const depart=day+'T12:'+minute+':00+0100',arrive=day+'T13:'+minute+':00+0100';
+    const from={station:{id:'8507000',name:'Bern'},departure:depart},to={station:{id:'8500010',name:'Basel SBB'},arrival:arrive};
+    return {from,to,products:['IC 6'],transfers:0,sections:[{departure:from,arrival:to,walk:null,journey:{operator:'SBB',category:'IC',trip:{id:trip},passList:[{untouched:'provider field'}]}}]};
+  };
+  const first=service('04','one'),second=service('32','two');
+  let options=[second,first],mode='quote';const posted:unknown[]=[];
+  t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=new URL(String(input));assert.equal(url.origin,'https://transport.opendata.ch');
+    if(url.pathname==='/v1/connections')return Response.json({connections:options});
+    assert.equal(url.pathname,'/v1/fare');assert.equal(init?.method,'POST');assert.equal(init?.redirect,'error');
+    posted.push(JSON.parse(String(init?.body)));
+    if(mode==='quota')return new Response('busy',{status:503,headers:{'retry-after':'120'}});
+    return Response.json({currency:mode==='wrong'?'EUR':'CHF',product:'Streckenbillett',fares:{'2nd':{full:42,halfFare:21},'1st':{full:72,halfFare:36}}});
+  });
+  const show='Find a Swiss train from Bern to Basel SBB on '+day+' after 12:00';
+  const quoted='Show Swiss train fares from Bern to Basel SBB on '+day+' at ';
+  const timetable=await talk(show);assert.match(timetable.summary,/Swiss rail connections/);assert.equal(posted.length,0);
+  const fare=await talk('Fare for option 2');
+  assert.deepEqual(posted,[second]);assert.match(fare.summary,/option 2/);assert.match(JSON.stringify(fare.sections),/12:32.*CHF 42.00.*21.00.*72.00.*36.00/);
+  assert.match(JSON.stringify(fare),/Checked 2026-11-25 12:00 UTC/);assert.match(JSON.stringify(fare),/one week/);
+  assert.ok(fare.sources.some(s=>s.url==='https://www.sbb.ch/en/offers/point-to-point-ticket'));
+  assert.ok(fare.sources.some(s=>s.url.endsWith('#fare')));
+  now+=2000;await talk(quoted+'12:32');assert.equal(posted.length,1,'identical connection reuses the original ten-minute read');
+  options=[first,service('32','replacement')];
+  const changed=await talk('Fare for option 1');assert.match(changed.summary,/could not match/);assert.equal(posted.length,1);
+  assert.doesNotMatch(JSON.stringify(changed),/CHF 42/);
+  mode='quota';const unavailable=await talk(quoted+'12:04');
+  assert.match(unavailable.summary,/busy/);assert.match(JSON.stringify(unavailable.sections),/12:04/);assert.equal(posted.length,2);
+  now+=60_000;await talk(quoted+'12:32');assert.equal(posted.length,2,'provider Retry-After is shared across exact connections');
+  now+=70_000;mode='wrong';const bad=await talk(quoted+'12:32');assert.match(bad.summary,/verifiable CHF/);assert.doesNotMatch(JSON.stringify(bad),/CHF 42/);
+  options=[first,service('04','ambiguous')];const ambiguous=await talk(quoted+'12:04');assert.match(ambiguous.summary,/could not match/);assert.equal(posted.length,3);
+  now+=16*60000;const stale=await talk('Fare for option 1');assert.match(stale.summary,/show the Swiss trains again/);
+  const {isSwissRailTurn}=await import('../lib/oron/swiss-rail.ts');
+  assert.equal(isSwissRailTurn('Fare for option 2'),false);assert.equal(isSwissRailTurn('Fare for Swiss train option 2'),true);
+  options=[first];now=Date.parse(day+'T12:04:20+01:00');const departed=await talk(quoted+'12:04');
+  assert.match(departed.summary,/reached its scheduled departure/);assert.equal(posted.length,3);
+});
+
+test('Swiss public fare and SBB handoff match an independent read of this same dated connection', {skip:process.env.ORON_SWISS_FARE_LIVE!=='true'},async t=>{
+  const network=swissPublicNetwork;fixture(t);
+  // A live timetable must use the wall clock even when another job used a historical test clock.
+  t.mock.method(Date,'now',()=>new Date().getTime());
+  globalThis.fetch=async(input,init)=>{
+    const url=new URL(String(input));
+    assert.equal(url.origin,'https://transport.opendata.ch');
+    assert.ok(['/v1/connections','/v1/fare'].includes(url.pathname));
+    const response=await network(input,init);
+    t.diagnostic(url.pathname+' '+response.status+' '+(response.headers.get('content-type')||''));
+    return response;
+  };
+  const day=new Date(Date.now()+2*86400000).toISOString().slice(0,10),chat=await conversationStore(db()).create('owner');
+  const {reply}=await ask('owner','Show Swiss train fares from Bern to Basel SBB on '+day+' after 12:00',false,undefined,chat.id,{deferMemoryJob:true});
+  assert.match(reply.summary,/Published adult point-to-point fares for option 1/);
+  const timetable=await (await network(reply.sources[0]!.url)).json() as Data;
+  const matching=timetable.connections.filter((c:Data)=>c.from.station.name==='Bern'&&c.to.station.name==='Basel SBB'&&reply.sections.at(-1)!.title.includes(c.from.departure.slice(0,16).replace('T',' '))&&reply.sections.at(-1)!.title.includes(c.to.arrival.slice(0,16).replace('T',' ')));
+  assert.equal(matching.length,1);
+  const res=await network('https://transport.opendata.ch/v1/fare',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(matching[0]),redirect:'error'});
+  assert.equal(res.status,200);const independent=await res.json() as Data;
+  assert.equal(independent.currency,'CHF');assert.equal(independent.product,'Streckenbillett');
+  for(const p of [independent.fares['2nd'].full,independent.fares['2nd'].halfFare,independent.fares['1st'].full,independent.fares['1st'].halfFare])assert.ok(JSON.stringify(reply.sections.at(-1)).includes('CHF '+p.toFixed(2)));
+  assert.ok(reply.sources.some(s=>s.url==='https://www.sbb.ch/en/offers/point-to-point-ticket'));
+  t.diagnostic(reply.sections.at(-1)!.title+' · '+JSON.stringify(independent.fares));
 });
 
 test('a student sets a workout goal in ordinary chat, celebrates a win, chooses a smaller step and changes the scheduled tone and cadence',async t=>{

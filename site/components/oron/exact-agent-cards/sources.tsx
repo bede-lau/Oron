@@ -19,6 +19,14 @@ export function ExactSources({ sources }: { sources: ExactSource[] }) {
   const [open, setOpen] = useState(false);
   const drawerId = useId();
   if (!sources.length) return null;
+  const single=sources.length===1?sources[0]:null;
+  const ride=single && ["Open Uber with the reviewed route","Open Uber to enter the route"].includes(single.title) &&
+    /^https:\/\/m\.uber\.com\/looking(?:\?|$)/.test(single.url);
+  const groceries=single?.title==="Open reviewed Hodmedod’s basket" &&
+    /^https:\/\/hodmedods\.co\.uk\/buy\/[1-9]\d{0,19}:[1-6](?:,[1-9]\d{0,19}:[1-6]){0,3}\?continue_to=%2Fcart$/.test(single.url);
+  if(single && (ride||groceries)){
+    return <a href={single.url} target="_blank" rel="noreferrer noopener" className="exact-sources__row">{single.title} <ExternalLink size={14} aria-hidden="true"/></a>;
+  }
   return <section className="exact-sources" aria-label="Sources">
     <button type="button" className="exact-sources__toggle" aria-expanded={open} aria-controls={drawerId} onClick={() => setOpen(!open)}>
       <span className="exact-sources__avatars" aria-hidden="true">{sources.slice(0, 3).map((source) => <SourceMark key={source.url} url={source.url} />)}</span>

@@ -9,6 +9,7 @@ const inputClass = "min-w-0 flex-1 rounded-md border border-border bg-background
 type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availability" }
   | { operation:"set-plan-notices"; enabled:boolean }
   | { operation:"clear-plan-notices" }
+  | { operation:"set-telegram-notices"; enabled:boolean; binding?:string }
   | { operation:"reschedule-plan"; planId:string;start:number;end:number }
   | { operation: "share-availability"; start: number; end: number }
   | { operation: "propose-plan"; title: string; start: number; end: number }
@@ -16,6 +17,7 @@ type Operation = { operation: "join" | "decline" | "leave" | "withdraw-availabil
   | { operation: "add-task"; title: string }
   | { operation: "complete-task"; taskId: string }
   | { operation: "invite" | "revoke"; participant: string };
+const deliveryText={queued:'Telegram queued',deferred:'Waiting for your delivery hours',sent:'Delivered to your linked Telegram',failed:'Telegram delivery failed',uncertain:'Telegram delivery unconfirmed',cancelled:'Telegram delivery cancelled'};
 const noticeText={
   proposed:"A member proposed a plan.",
   "time-changed":"The proposer changed the time. Review the new time before accepting again.",
@@ -208,10 +210,14 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
           Show plan updates on this board
         </label>
         <p id="group-notices-consent" className="text-sm">Turning this off clears your notices.</p>
+        {view.telegramEligible && view.noticesEnabled && <div className="space-y-1">
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={view.telegramEnabled} disabled={busy||!view.telegramDestination} aria-describedby="group-telegram-detail" onChange={event=>void change({operation:"set-telegram-notices",enabled:event.target.checked,binding:view.telegramDestination?.version})}/>Alert my linked private Telegram{view.telegramDestination?' ending in '+view.telegramDestination.suffix:''}</label>
+          <p id="group-telegram-detail" className="text-sm">For future updates from other members on this board, send a generic alert during my delivery hours. Names, plans and times stay on the board. Link Telegram in your student workspace first. If you link a different chat, enable alerts again here.</p>
+        </div>}
         {view.noticesEnabled && <div aria-live="polite">
           {view.notices.length?<><ul className="space-y-2 text-sm">{view.notices.map(notice=><li key={notice.id}>
             <time className="block text-xs" dateTime={new Date(notice.at).toISOString()}>{new Date(notice.at).toISOString().slice(0,16).replace("T"," ")} UTC</time>
-            <span>{noticeText[notice.kind]}</span> {notice.currentTime && <span>{timeRange(notice.currentTime)}</span>}
+            <span>{noticeText[notice.kind]}</span> {notice.delivery && <span className="block text-xs">{deliveryText[notice.delivery]}</span>} {notice.currentTime && <span>{timeRange(notice.currentTime)}</span>}
           </li>)}</ul><Button type="button" variant="outline" disabled={busy} onClick={()=>void change({operation:"clear-plan-notices"})}>Clear my notices</Button></>:<p className="text-sm">No new plan notices.</p>}
         </div>}
       </section>

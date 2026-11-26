@@ -126,3 +126,108 @@ In owner Settings, use **Student workspace access** to revoke or restore a stude
 Keep the journal roster as configured. For each student who also wants private study goals, include their exact account ID in a separate server binding, `STUDENT_STUDY_GOAL_PARTICIPANTS`, using the same JSON array format. Study goals require membership in both lists. Leaving the second binding absent preserves the journal-only experience. Owner Settings lists the features configured for each participant. To withdraw access across running instances, revoke the student's workspace in Settings before changing a binding.
 
 The student reviews their title, first step, check-in days, time, time zone and tone before saving. A due check-in appears when they open or refresh their workspace. Recording a late check-in advances to the next scheduled occurrence. Stopping a goal ends its check-ins. Removing a stopped goal clears its private content. These goals have no linked messaging destination or background delivery job.
+
+### Optional private student Telegram
+
+First configure and verify the Site bot's Telegram webhook in owner Settings. Add each consenting student's exact account ID to `STUDENT_TELEGRAM_PARTICIPANTS`, a separate JSON array. Private Telegram requires membership in the journal, study-goal and Telegram lists. An omitted or malformed Telegram list leaves delivery off. The application checks the bot identity and its registered webhook when the student starts linking.
+
+The student opens **Your private Telegram**, selects **Connect my private Telegram**, opens the five-minute invitation in their own one-to-one Telegram chat and presses **Start**. They return to Oron, select **Check Telegram connection**, inspect the reported Telegram username and chat suffix, then choose **Confirm my Telegram account**. A student can cancel and restart if the displayed account is wrong. An owner chat, bot account, group chat or a chat already linked to a different student cannot be claimed. The signed webhook handles private goal conversations after confirmation. The student must separately enable delivery on each goal that should send automatic check-ins.
+
+Under **Notification quiet hours**, a student can set the start, end and delivery timezone for enabled study check-ins, reminders and watch alerts. The default window runs from 22:00 to 07:00. A blank timezone uses each goal or reminder’s scheduled timezone and Europe/London for watches. Matching start and end times turn quiet hours off. These preferences apply only to automatic messages the student has already enabled. A reminder’s scheduled time and timezone stay unchanged.
+
+**Unlink Telegram** stops future deliveries to that destination. A Site owner revoking workspace access also clears the pairing and pending conversation. Regranting workspace access requires the student to connect again. Use the owner revoke control before rolling out narrower server bindings. A change to the configured bot or its webhook requires the student to verify the connection again. Messages already accepted by Telegram remain with that service. [Telegram private bot deep links](https://core.telegram.org/bots/features#deep-linking) · [Telegram webhook authentication](https://core.telegram.org/bots/api#setwebhook)
+
+### Student spending ledger
+
+Set `STUDENT_LEDGER_PARTICIPANTS` to a JSON list of exact signed-in identities already enrolled in the student workspace. A student opens their private ledger to review additions, corrections or removal. They can enter amounts in supported currencies and keep recorded figures separate from estimates. Entries stay encrypted in the student's namespace and do not use bank credentials. Review tokens expire and become unusable if access is revoked or restored. The owner sees enrollment status only.
+
+### Student Apple Health imports
+
+Set `STUDENT_HEALTH_IMPORT_PARTICIPANTS` to a JSON array of the exact signed-in identities already enrolled in the student workspace. Enrollment exposes the Apple Health card. Each student must enable imports, choose a reviewed iPhone export, and confirm its contents. The student route stores one encrypted snapshot in that student's namespace. Workspace revocation blocks reading and writing immediately. Restoring access retains previous totals and invalidates older review screens. The student's Disconnect control removes their stored snapshot. No Apple, Google or Telegram token is required for the file import. The physical iPhone app still requires HealthKit permission. See the [iPhone checklist](ios-health/README.md).
+
+### Optional student public page watches
+
+Set `STUDENT_PUBLIC_WATCH_PARTICIPANTS` to a JSON array of exact authenticated IDs already enrolled in the private student workspace. Absence, invalid JSON and wildcards enable no watches. Adding the watch roster grants access to this feature only. Telegram alerts additionally require a separately enrolled, verified private chat and a separate choice on the individual watch.
+
+In **Public page watches**, enter a known public HTTPS page on **www.gov.uk**, **www.gov.scot**, **www.gov.wales** or **raw.githubusercontent.com**. Choose an interval of one, six or 24 hours. The student reviews the canonical URL, interval, precise destination and visible-text coverage before confirming. In verified private Telegram, “watch https://www.gov.uk/student-finance every 6 hours and alert me here” starts the same review. Confirmation requires the matching code. Monitoring begins with the next available scheduler pass. The first successful read saves a quiet baseline. Pause stops checks, resume takes a fresh baseline, and stop ends the watch.
+
+The reader shares the owner watch's robots checks, bounded reads, redirect refusal, provider lease and rate limits. The student's URL and configuration are encrypted. Monitoring stores a digest of visible text; page text never becomes a chat instruction. A failed read retains the prior baseline. An uncertain alert shows its status, with automatic replay suppressed. Checks compare observations, so intermediate revisions can be missed. The pilot allows eight open watches, 50 saved records per workspace and at most two due reads per scheduler pass. These page watches use whole visible-text changes. Rich search, phrase matching and source discovery are separate features.
+
+During quiet hours the watch shows the number of changes waiting and the next delivery check in the student’s notification timezone. After quiet hours, the scheduler rechecks current permission and can send one summary to the originally verified chat. The receipt identifies the timezone of the attempt. An edit to the quiet window can release a pending alert on the next scheduler pass. Pausing or stopping cancels a queued alert. A different Telegram connection cannot receive it.
+
+The implementation uses the baseline-and-change pattern also found in changedetection.io. Oron's reader uses its existing four-host public source controls. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) · [Live GOV.UK student finance page](https://www.gov.uk/student-finance)
+
+### Student Telegram voice reminders
+
+In a linked private Telegram chat, type **voice reminder**. Oron explains that OpenAI will transcribe the next voice note. Send an original Ogg/Opus or M4A/AAC note within ten minutes, for example “Remind me to ask Maya about the group project tomorrow”. A note can be up to 60 seconds and 2 MiB. If the day or time is missing, type it in the same chat. If a name or task was misheard, type **change task to** followed by the full corrected task. Check the task, date, time and time zone, then type **confirm reminder**, send a corrected time, or type **cancel reminder**. **Cancel voice reminder** withdraws unused transcription permission.
+
+The signed webhook checks the private student, current bot and current chat link before fetching and transcribing. Oron keeps the audio and full transcript in memory during that request. It stores the private encrypted reminder review for ten minutes and retains content-free duplicate and usage markers for one day. The limit is four voice attempts per fifteen minutes and twelve per day for each student. The Site needs its existing OpenAI transcription configuration. Telegram and OpenAI operate their own services and retention policies.
+
+### Student Google Calendar
+
+An enrolled student can connect one Google account in **Student Google Calendar**. The student chooses an account on Google, returns to the same signed-in Site identity, and confirms the account shown in the workspace. **Read today** and **Read tomorrow** fetch up to 50 primary-calendar events in the selected time zone. Oron indicates when Google has another result page. These reads run only when the student asks on the web. The ordinary day brief continues to use the student’s workspace records.
+
+For a reviewed pilot, use a dedicated Google Cloud project solely for student calendars. Enable the Google Calendar API, configure the OAuth consent screen and eligible test users, and create a **Web application** OAuth client. Register the exact HTTPS redirect URI `<SITE_ORIGIN>/api/student-workspace/google-calendar/callback` and keep client secrets in private Site configuration. The runtime requires the following settings.
+
+| Setting | Value |
+| --- | --- |
+| `SITE_ORIGIN` | Canonical HTTPS Site origin, without a trailing slash |
+| `STUDENT_GOOGLE_PROJECT_NUMBER` | Numeric project number for student calendars |
+| `OWNER_GOOGLE_PROJECT_NUMBER` | Distinct numeric project number of the existing owner Google integration |
+| `STUDENT_GOOGLE_CLIENT_ID`, `STUDENT_GOOGLE_CLIENT_SECRET` | Dedicated student web client credentials |
+| `STUDENT_GOOGLE_CALENDAR_PARTICIPANTS` | JSON array of explicitly enrolled Site user IDs, also present in `STUDENT_JOURNAL_PARTICIPANTS` |
+| `TOKEN_ENCRYPTION_KEY` | Existing workspace encryption key |
+
+Grant only `openid` and `https://www.googleapis.com/auth/calendar.events.owned.readonly`. The connector verifies Google’s signed identity token and the bearer token’s subject. It rejects shared projects and unexpected grants. Refresh credentials are encrypted under the private student workspace. Event titles and times are returned on demand without being stored. A Google account can have one current student binding.
+
+**Disconnect from this workspace** asks for confirmation, removes the stored local access, and invalidates in-flight reads. To remove the permission at Google, use **Manage permissions in Google Account**. A workspace access revocation also removes its local credentials. Pending account reviews expire after ten minutes.
+
+Before enabling a real tester, review the project numbers, exact callback URI, OAuth consent settings and test-user enrollment. The automated tests use synthetic accounts, signed local ID tokens and provider responses. A real student authorization and a consented Google event read are separate pilot checks. [Google Calendar scopes](https://developers.google.com/workspace/calendar/api/auth) · [Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) · [OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) · [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke)
+
+### Reviewed student Google Calendar event creation
+
+Students with an active read-only calendar connection can separately enroll for **Create one event**. Add their Site user IDs to `STUDENT_GOOGLE_EVENT_PARTICIPANTS`. Configure `STUDENT_GOOGLE_WRITE_PROJECT_NUMBER`, `STUDENT_GOOGLE_WRITE_CLIENT_ID` and `STUDENT_GOOGLE_WRITE_CLIENT_SECRET` in the private Site environment. Use a dedicated Google project with a number distinct from both the owner and student read-only projects. Enable its Calendar API, register the web redirect `<SITE_ORIGIN>/api/student-workspace/google-event/callback`, and register eligible OAuth test users. Keep the read-only settings and consent active.
+
+The student reviews the title, local start and end, time zone, optional location and primary calendar. Google’s minimum owned-event write scope is `https://www.googleapis.com/auth/calendar.events.owned`. Google grants it for events on owned calendars; Oron uses it once for this reviewed primary-calendar event. The other requested scope is `openid`. The student chooses the same Google account as their read connection and returns to the workspace for **Confirm and create event**. Editing the draft requires new consent. An unused review expires in ten minutes. The app requests online access and stores no write refresh token.
+
+Oron creates one private, timed event without attendees or alerts. Google calendar sharing rules still apply. Before sending, Oron records a stable event ID and removes the local write credential. It verifies the result using the independent read-only connection, exact submitted fields and a private event marker. A retry or **Check original event** reads the original ID. If a response was lost, check Google before closing an unverified review or starting a replacement. Local receipts expire after seven days. Disconnecting the read connection or revoking workspace access clears the local event review. Neither operation alters an event already sent to Google.
+
+The fixture suite covers two independent accounts, signed OAuth callbacks, explicit confirmation, a lost response and provider readback. Before any live pilot, verify the separate projects, consent screen and enrolled account, then obtain approval for one specific real event. [Google event insertion](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert) · [Google event IDs](https://developers.google.com/workspace/calendar/api/guides/create-events) · [Event retrieval](https://developers.google.com/workspace/calendar/api/v3/reference/events/get)
+
+### Student calendar files
+
+A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too. To clear the imported calendar, choose **Forget imported calendar** under **Your day**, review the source files and counts, then choose **Confirm forget**. This clears saved events, cancellation history and the pending import from the private workspace. The original calendar files stay on the student’s device.
+
+Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. Student briefs have no live Google Calendar connection. They use the most recently reviewed file data and the student's own study records.
+
+### Student attachment calendar files
+
+Set `STUDENT_CALENDAR_CAPTURE_PARTICIPANTS` to a JSON array of exact authenticated user IDs already enrolled in the student workspace. In **Make a calendar file**, a student selects one PDF, PNG, JPEG, text file or CSV and chooses **Extract event for review**. Oron sends the selected contents with a generic filename to the configured OpenAI interpretation model. Oron enforces a 4 MB file limit, a 24,000-character text/CSV limit and eight extraction requests per student per 15-minute bucket.
+
+The student reviews the source filename, fingerprint, event title, location and exact date bounds. Ambiguous details require clarification. An unreadable attachment requires a replacement. Corrections are validated locally by Oron. The current browser holds a review token for 15 minutes. Oron stores a random current-review identifier and rate-limit counter. The file bytes and event details stay out of Oron's database and object storage. A newer selection, correction, discard or owner withdrawal invalidates earlier review permissions.
+
+**Approve and download .ics** produces one event for manual import. Timed events export UTC timestamps. All-day events use dates with an exclusive end. A repeated download of the same review has the same event UID. The student chooses the calendar and completes import in their calendar app. [iCalendar standard](https://www.rfc-editor.org/rfc/rfc5545) · [Independent test parser](https://github.com/mozilla-comm/ical.js)
+
+### Private Telegram alerts for group plans
+
+Set `STUDENT_GROUP_TELEGRAM_PARTICIPANTS` to a JSON array of exact student account IDs already enrolled in the student workspace, study goals and private Telegram. The group preview and signed scheduler must be enabled. Opening or joining a group leaves Telegram alerts off. A joined member can turn on **Show plan updates on this board**, review the displayed suffix of their linked private chat and select **Alert my linked private Telegram**. Each board and each member has a separate choice.
+
+A future proposal, time change, vote or withdrawal by another member queues a generic prompt to open the board. The message contains no group name, people, times or plan details. The board shows Telegram status beside the member's own notices. A confirmed receipt means Telegram accepted the message in the exact private chat. A missing provider receipt stays unconfirmed. The worker does not replay an uncertain attempt.
+
+Delivery follows the student's configured quiet hours. Clearing the notice, opting out of board or Telegram notices, leaving the group, having membership or workspace access revoked, or relinking the chat prevents a pending notice from being sent under the former consent. After relinking, review the new chat suffix to enable alerts again. Only the latest twelve board notices remain eligible. A signed tick checks up to eight alerts and expires pending alerts over seven days old. During active scheduling, it prunes delivery receipts older than fourteen days in batches of up to thirty-two.
+
+### Uber ride handoff from owner chat
+
+Ask “Get me an Uber from London Euston station to London Paddington station.” Review both places, correct either one with “Pickup:” or “Destination:”, then reply “Prepare Uber link”. Opening the link transfers the displayed pins and labels to Uber. Uber handles availability, fare, payment, pickup-point selection and final booking. Oron stores this exchange in the current owner's conversation and excludes it from automatic memory formation. An unfinished review expires after 15 minutes.
+
+For any other location, supply its label and a map pin in parentheses, such as `Example Gallery (51.506, -0.131)`. Oron does not geocode private addresses. If either pin is missing, the link opens Uber for manual entry of both locations. For timed trips, select the date and time in Uber. No client secret, rider token or paid API is used. [Uber ride deep-link specification](https://developer.uber.com/docs/riders/ride-requests/tutorials/deep-links/introduction)
+
+The local London station markers cover Euston, Waterloo, Victoria, Paddington, Liverpool Street and King's Cross. Use “London” in the station name to select these markers. They represent the station, and the rider chooses the precise legal pickup point in Uber. Powered by TfL Open Data. [TfL StopPoint API example](https://api.tfl.gov.uk/StopPoint/940GZZLUEUS)
+
+### Reviewed UK grocery basket
+
+In owner chat, ask “Build a grocery basket with 2 x 500g organic jumbo oats and 1kg split yellow peas, under £10.” Oron supports four Hodmedod’s staples in 500g and 1kg packs, including organic jumbo oats, split yellow peas, speckled green lentils and whole Carlin peas. Select one to six of each pack. A missing size prompts a question. The review shows the exact SKU, number of packs, unit price in GBP and item subtotal. Quantities in stock, delivery fees and arrival dates are unverified.
+
+“Prepare basket link” rechecks the item identities, availability and prices and checks that the merchant advertises its own cart-link endpoint. A changed offer needs another review. Reviews expire after ten minutes. “Cancel basket” closes the review. Oron uses anonymous, bounded catalogue reads and the merchant’s public capability list. It sends no customer address, account details, merchant cookies, cart mutation or payment request. The link contains only variant IDs, quantities and the cart destination. Opening it uses the customer’s own browser session. The shop can change the basket each time it is opened. The customer reviews its final contents and price there.
+
+[Hodmedod’s merchant capability list](https://hodmedods.co.uk/.well-known/ucp) · [Shopify’s UCP cart permalink contract](https://shopify.dev/changelog/posts/cart-and-checkout-permalinks-now-support-ucp-at-buy) · [Open UCP permalink specification](https://ucp.dev/2026-08-25/specification/permalink/)

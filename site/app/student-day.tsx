@@ -1,0 +1,70 @@
+"use client";
+
+import {useCallback,useEffect,useState,useSyncExternalStore} from 'react';
+import {Button} from '@/components/ui/button';
+import StudentCalendarImport from './student-calendar-import';
+import {Card} from '@/components/ui/card';
+import {request} from './oron-shared';
+import type {StudentDayResult} from '@/lib/oron/student-reminder-brief';
+
+const endpoint='/api/student-workspace/day';
+const defaultZone='Europe/London';
+const browserZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||defaultZone;
+const serverZone=()=>defaultZone;
+const subscribeToZone=()=>()=>{};
+
+export default function StudentDay({telegram}:{telegram:boolean}){
+ const [day,setDay]=useState<'today'|'tomorrow'>('today'),[zoneOverride,setZone]=useState<string|null>(null);
+ const deviceZone=useSyncExternalStore(subscribeToZone,browserZone,serverZone);
+ const zone=zoneOverride??deviceZone;
+ const [brief,setBrief]=useState<StudentDayResult|null>(null),[text,setText]=useState(''),[feedback,setFeedback]=useState('');
+ const [version,setVersion]=useState<string>(),[stage,setStage]=useState<StudentDayResult['stage']>();
+ const [target,setTarget]=useState<{id:string;version:string}>();
+ const [notify,setNotify]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const read=useCallback((signal?:AbortSignal)=>{
+  return request<StudentDayResult>(endpoint+'?'+new URLSearchParams({day,zone}),{signal})
+   .then(value=>{if(!signal?.aborted){setBrief(value);setError('');}})
+   .catch(reason=>{if(!signal?.aborted){setBrief(null);setError(reason instanceof Error?reason.message:'Could not read your day.');}});
+ },[day,zone]);
+ useEffect(()=>{
+  const controller=new AbortController();
+  void read(controller.signal);
+  return ()=>controller.abort();
+ },[read]);
+ async function post(body:object){return request<StudentDayResult>(endpoint,{method:'POST',body:JSON.stringify(body)});}
+ async function send(message:string){
+  if(busy||!message.trim())return;
+  setBusy(true);setError('');
+  try{
+   const result=await post({text:message,version,timeZone:zone,notifyTelegram:notify,target});
+   setFeedback(result.message);setText('');
+   if(result.stage){setVersion(result.version);setStage(result.stage);}
+   if(result.stage==='saved'||result.stage==='cancelled'){setVersion(undefined);setTarget(undefined);await read();}
+  }catch(e){setError(e instanceof Error?e.message:'Could not update your reminder.');}
+  finally{setBusy(false);}
+ }
+ async function dismiss(id:string,v:string){
+  setBusy(true);setError('');
+  try{await post({operation:'dismiss',id,version:v});await read();setFeedback('Reminder dismissed.');}
+  catch(e){setError(e instanceof Error?e.message:'Could not dismiss your reminder.');}finally{setBusy(false);}
+ }
+ return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-day-heading">
+  <h2 id="student-day-heading" className="text-lg font-semibold">Your day</h2>
+  <div className="flex gap-2">{(['today','tomorrow'] as const).map(d=><Button key={d} type="button" variant={day===d?'default':'outline'} aria-pressed={day===d} onClick={()=>setDay(d)}>{d==='today'?'Today':'Tomorrow'}</Button>)}</div>
+  <label>Brief time zone<input value={zone} onChange={e=>setZone(e.target.value)} maxLength={90}/></label>
+  {brief&&<div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>}
+  <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
+  <form className="grid gap-2" onSubmit={e=>{e.preventDefault();void send(text);}}>
+   <label>One-time reminder<input required maxLength={600} value={text} onChange={e=>setText(e.target.value)} placeholder="Remind me to return my book tomorrow at 16:00"/></label>
+   {telegram&&<label><input type="checkbox" checked={notify} disabled={stage==='review'||stage==='pending'} onChange={e=>setNotify(e.target.checked)}/> Send this reminder to my linked Telegram chat</label>}
+   <Button type="submit" disabled={busy||!text.trim()}>{stage==='pending'||stage==='review'?'Update reminder review':'Review reminder'}</Button>
+  </form>
+  {feedback&&<p className="whitespace-pre-line" role="status">{feedback}</p>}
+  {(stage==='review'||stage==='pending')&&<div className="flex gap-2">
+   {stage==='review'&&<Button type="button" disabled={busy} onClick={()=>void send('confirm reminder')}>Confirm reminder</Button>}
+   <Button type="button" variant="outline" disabled={busy} onClick={()=>void send('cancel reminder')}>Cancel reminder</Button>
+  </div>}
+  {!!brief?.reminders?.length&&<section aria-label="Active reminders"><h3>Active reminders</h3><ul>{brief.reminders.map(r=><li key={r.id} className="flex items-center justify-between gap-2"><span>{r.title} · {new Date(r.at).toLocaleString(undefined,{timeZone:brief.timeZone})}</span><Button type="button" variant="outline" disabled={busy} aria-label={'Reschedule '+r.title} onClick={()=>{setText('Move reminder “'+r.title+'” to ');setTarget({id:r.id,version:r.version});setNotify(r.telegram);setFeedback('Enter the new day and time, then review the change.');}}>Reschedule</Button><Button type="button" variant="outline" disabled={busy} aria-label={'Dismiss '+r.title} onClick={()=>void dismiss(r.id,r.version)}>Dismiss</Button></li>)}</ul></section>}
+  {error&&<p role="alert">{error}</p>}
+ </Card>;
+}

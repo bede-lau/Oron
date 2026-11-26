@@ -1,3 +1,4 @@
+import {vortexId,readVortex} from './vortex-events';
 import {isWordPressFeedId,readWordPressPosts} from './wordpress-posts';
 import { db, get, runtime, type RecordItem } from './store';
 import { HttpError } from './auth';
@@ -191,6 +192,10 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
       return { title:`Public search: ${topic.slice(0,120)}`, url:'https://api.openai.com/v1/responses', content, checkedAt:snapshot.checkedAt, coverage:[snapshot.coverage,result.limitation].filter(Boolean).join(' '), receipts:[first.receipt,...(result===first?[]:[result.receipt])], partialReason:providerLimitation||evidenceLimitation||null };
     }
     if (provider === 'publisher-feed') {
+      if (feedId===vortexId) {
+        const value=await readVortex();
+        return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage};
+      }
       if (isWordPressFeedId(feedId)) {
         const value = await readWordPressPosts(feedId, fetch, wordPressSiteId);
         return {title:value.feedTitle,url:value.feedUrl,content:JSON.stringify(value),checkedAt:value.checkedAt,coverage:value.coverage,wordPressSiteId:value.siteId};
@@ -219,6 +224,9 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
     return { title:new URL(value.url).hostname + new URL(value.url).pathname, url:value.url, content:value.content, checkedAt:value.checkedAt, coverage:'Visible public page text; dynamic and inaccessible content may be absent.' };
   } finally { await releaseMonitorFetch(lockKey, lease, cooldown); }
 }
+
+/** Same robots, redirect, provider lease and quota rules as the original owner watch. */
+export function readStudentPublicPage(scope:string,url:string){return readMonitorSource(scope,'public-page',publicWatchUrl(url));}
 
 /** Confirmed chat proposals produce one source and watch, fenced to the exact turn and proposal message. */
 export async function confirmPublicWatch(owner: string, conversationId: string, proposalMessageId: string, proposal: PublicWatchProposal, turn: TurnFence | undefined) {

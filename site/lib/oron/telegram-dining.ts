@@ -7,11 +7,13 @@
  * publishes nothing. A booking is claimed on that record before the venue site is touched, is sent at most once,
  * and an unconfirmed result is reported as unconfirmed and resolved by read-back only.
  */
-import {DiningError,approveDining,bookingRoute,checkDining,diningIntentOf,diningQuestion,diningReply,publicVenueQuery,reconcileDining,venueSearchConsent,type BookingRoute,type DiningBooking,type DiningBrowser,type DiningRequest} from './dining';
+import {DiningError,approveDining,bookingRoute,checkDining,diningIntentOf,diningQuestion,diningReply,publicVenueQuery,requestsGoogleDining,reconcileDining,venueSearchConsent,type BookingRoute,type DiningBooking,type DiningBrowser,type DiningRequest} from './dining';
+
+import {googleDiningCheckout,googleDiningReceiptReply} from './google-dining';
 
 export type DiningVenue={name:string;officialSite:string|null;bookingLinks:string[]};
-type Stage='working'|'details'|'search_consent'|'proposal';
-type Workflow={id:string;revision:number;stage:Stage;chatId:string;userId:string;request:DiningRequest;ownerText:string;approved:string[];consentText?:string;booking?:DiningBooking;claimedAt?:number};
+type Stage='working'|'details'|'search_consent'|'proposal'|'google_checkout';
+type Workflow={id:string;revision:number;stage:Stage;chatId:string;userId:string;request:DiningRequest;ownerText:string;approved:string[];googleRequested?:boolean;consentText?:string;booking?:DiningBooking;claimedAt?:number};
 type Pointer={workflow:string;revision:number};
 export type TelegramDiningDeps={
  send:(chatId:string,text:string)=>Promise<{message_id?:number}>;
@@ -25,6 +27,7 @@ export type TelegramDiningDeps={
  /** The browser for a venue's own site: a booking driver, a read-only reader, or null (the owner then gets the link). */
  browserFor:(route:BookingRoute,request:DiningRequest)=>DiningBrowser|null|Promise<DiningBrowser|null>;
  guestName:(owner:string)=>Promise<string>;
+ checkGoogleReceipt?:(owner:string,request:DiningRequest,location:'mail'|'trash')=>Promise<'found'|'missing'|'unavailable'>;
  now?:()=>number;
  id?:()=>string;
 };
@@ -56,11 +59,17 @@ async function advance(deps:TelegramDiningDeps,owner:string,raw:string|null,next
  const settle=async(result:Workflow,text:string,bind:boolean)=>{const value=JSON.stringify(result);if(!await deps.keyCas(key,held,value))throw new Superseded();held=value;await publish(deps,owner,result,text,bind);};
  const question=diningQuestion(working.request);
  if(question)return settle({...working,stage:'details'},question,true);
- const query=publicVenueQuery(working.request,{ownerText:working.ownerText,approved:working.approved});
+ const google=working.googleRequested===true;
+ const validated={ownerText:working.ownerText,approved:working.approved};
+ const query=publicVenueQuery(working.request,validated,google?'maps':'web');
  if(!query){
-  const consent=venueSearchConsent(working.request);
+  const consent=venueSearchConsent(working.request,google?validated:undefined);
   if(!consent)return settle({...working,stage:'details',request:{...working.request,venue:'',area:''}},'What’s the restaurant’s exact name?',true);
   return settle({...working,stage:'search_consent',consentText:consent.text},consent.question,true);
+ }
+ if(google){
+  if(!working.request.venue)return settle({...working,stage:'details'},'Which restaurant should I open in Google Maps?',true);
+  return settle({...working,stage:'google_checkout'},googleDiningCheckout(working.request,query),true);
  }
  let venue:DiningVenue|null;
  try{venue=await deps.findVenue(query,{venue:working.request.venue,area:working.request.area});}catch{venue=null;}
@@ -77,7 +86,7 @@ export async function startTelegramDining(deps:TelegramDiningDeps,owner:string,c
  let request:DiningRequest;
  try{request=await deps.interpret({text});}catch{await deps.send(chatId,'I couldn’t read that booking request just now. I haven’t searched or booked anything, try again in a bit');return true;}
  if(request.intent!=='reservation')return false;
- try{await advance(deps,owner,null,{id:(deps.id??(()=>crypto.randomUUID()))(),revision:1,chatId,userId,request,ownerText:text.slice(0,2000),approved:[]});}
+ try{await advance(deps,owner,null,{id:(deps.id??(()=>crypto.randomUUID()))(),revision:1,chatId,userId,request,ownerText:text.slice(0,2000),approved:[],googleRequested:requestsGoogleDining(text)});}
  catch{await deps.send(chatId,'That didn’t work just now. I haven’t booked anything');}
  return true;
 }
@@ -113,6 +122,28 @@ export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,c
    }
    await advance(deps,owner,raw,{...state,revision:state.revision+1,approved:[...state.approved,state.consentText],consentText:undefined});return true;
   }
+  if(state.stage==='google_checkout'){
+   const checkTrash=/^check trash[.! ]*$/i.test(answer);
+   if(CHECK.test(answer)||checkTrash){
+    const receipt=await deps.checkGoogleReceipt?.(owner,state.request,checkTrash?'trash':'mail')??'unavailable';
+    if(await deps.keyGet(key)!==raw)return true;
+    await deps.send(chatId,receipt==='found'
+      ?googleDiningReceiptReply(state.request)
+      :receipt==='missing'
+       ?(checkTrash?'I couldn’t find a matching confirmation in Gmail Trash. Check Google’s booking history before submitting again':'I couldn’t find a matching confirmation in your connected Gmail. If you put it in Trash, reply “check trash”. Check Google’s booking history before submitting again')
+       :'I couldn’t check your connected Gmail. You can verify the reservation in Google’s booking history');
+    return true;
+   }
+   if(YES.test(answer)){
+    await deps.send(chatId,'Finish with Book in Google after reviewing the contact details and terms. Then reply “check” here');
+    return true;
+   }
+   if(NO.test(answer)){
+    if(!await deps.keyCas(key,raw,JSON.stringify({...state,revision:state.revision+1,stage:'details'})))throw new Superseded();
+    await deps.send(chatId,'Dropped this request. To check or manage any reservation you made, open Google’s booking history');
+    return true;
+   }
+  }
   if(state.stage==='proposal'&&booking&&(YES.test(answer)||NO.test(answer))){
    if(booking.status!=='awaiting_approval'){
     if(NO.test(answer)){
@@ -136,7 +167,7 @@ export async function replyTelegramDining(deps:TelegramDiningDeps,owner:string,c
   // Anything else is a detail or an edit: re-read it against the request so far, then check again from scratch.
   const request=await deps.interpret({text:answer,previous:state.request});
   if(request.intent!=='reservation'){await deps.send(chatId,'Not sure what to change. Tell me the restaurant, day, time or how many people');return true;}
-  await advance(deps,owner,raw,{...state,revision:state.revision+1,request,ownerText:`${state.ownerText}\n${answer}`.slice(0,4000),consentText:undefined});
+  await advance(deps,owner,raw,{...state,revision:state.revision+1,request,googleRequested:state.googleRequested||requestsGoogleDining(answer),ownerText:`${state.ownerText}\n${answer}`.slice(0,4000),consentText:undefined});
  }catch(error){
   if(claimed){
    // The booking may have reached the venue. Record and report it as unconfirmed; never as not booked.

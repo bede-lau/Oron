@@ -1,9 +1,10 @@
+import {vortexId,vortexFeed,readVortex} from './vortex-events';
 import { isWordPressFeedId, wordPressHome, readWordPressPosts, type WordPressFeedId } from './wordpress-posts';
 import {isSecId, filingUrl, type SecFeedId} from './sec-filings';
 import { ecbNewsId, isFxId, fxSourceUrl, fxTerms, type FxFeedId } from './ecb-market';
 import { isSportsFeedId, sportsFeedUrl, type SportsFeedId } from './openliga-watch';
 import { isYouTubeFeedId, youtubeChannelUrl, type YouTubeFeedId } from './youtube-uploads';
-export type PublisherFeedId = 'techcrunch' | typeof ecbNewsId | FxFeedId | SecFeedId | YouTubeFeedId | SportsFeedId | WordPressFeedId;
+export type PublisherFeedId = 'techcrunch' | typeof ecbNewsId | FxFeedId | SecFeedId | YouTubeFeedId | SportsFeedId | WordPressFeedId | typeof vortexId;
 export type PublisherFeedItem = {
   id: string;
   title: string;
@@ -11,6 +12,8 @@ export type PublisherFeedItem = {
   summary: string;
   publishedAt: string | null;
   updatedAt: string | null;
+  eventDate?: string;
+  location?: string;
   publisher: string;
 };
 export type PublisherFeedSnapshot = {
@@ -46,10 +49,11 @@ export const PUBLISHER_FEEDS: Readonly<Record<'techcrunch' | typeof ecbNewsId, P
 });
 
 export function isPublisherFeedId(input: unknown): input is PublisherFeedId {
-  return isWordPressFeedId(input) || isSecId(input) || input === ecbNewsId || isFxId(input) || input === 'techcrunch' || isYouTubeFeedId(input) || isSportsFeedId(input);
+  return input===vortexId || isWordPressFeedId(input) || isSecId(input) || input === ecbNewsId || isFxId(input) || input === 'techcrunch' || isYouTubeFeedId(input) || isSportsFeedId(input);
 }
 
 export function publisherFeedUrl(id: PublisherFeedId) {
+  if (id===vortexId) return vortexFeed;
   if (isWordPressFeedId(id)) return wordPressHome(id);
   if (isSecId(id)) return filingUrl(id);
   if (isFxId(id)) return fxSourceUrl(fxTerms(id).currency);
@@ -64,7 +68,7 @@ const MAX_TEXT = 8000;
 const INVALID_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 const XML_WHITESPACE = /^[\t\n\r ]*$/;
 
-type XmlNode = {
+export type XmlNode = {
   name: string;
   attributes: Record<string, string>;
   text: string;
@@ -100,7 +104,7 @@ function decodeXmlText(value: string): string {
 }
 
 /** Small, non-expanding XML reader for bounded public feeds. DTDs and custom entities are refused. */
-function parseXml(input: string): XmlNode {
+export function parseXml(input: string): XmlNode {
   if (input.length > MAX_FEED_BYTES || INVALID_TEXT.test(input) || /<!DOCTYPE|<!ENTITY/iu.test(input)) {
     throw new Error('The publisher feed contains unsupported XML.');
   }
@@ -357,6 +361,7 @@ async function boundedText(response: Response, limit: number): Promise<string> {
 }
 
 export async function readPublisherFeed(feedId: PublisherFeedId, fetcher: typeof fetch = fetch): Promise<PublisherFeedSnapshot> {
+  if (feedId===vortexId) return readVortex(fetcher);
   if (isWordPressFeedId(feedId)) return readWordPressPosts(feedId, fetcher);
   if (feedId !== 'techcrunch' && feedId !== ecbNewsId) throw new TypeError('Choose a supported publisher feed.');
   const metadata = PUBLISHER_FEEDS[feedId];

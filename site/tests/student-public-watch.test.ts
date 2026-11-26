@@ -1,0 +1,373 @@
+import assert from 'node:assert/strict';
+import test,{type TestContext} from 'node:test';
+import {env} from 'cloudflare:workers';
+import {studentTelegramFixture} from './student-telegram-fixture.ts';
+import type {StudentWatchView,StudentWatchReview} from '../lib/oron/student-public-watch.ts';
+import {tickHeaders} from '../../scheduler-service/index.mjs';
+const {tickStudentWatches}=await import('../lib/oron/student-public-watch.ts');
+const {POST}=await import('../app/api/[...path]/route.ts');
+const a='student-a',b='student-b',owner='private-owner',url='https://www.gov.uk/student-finance',endpoint='/api/student-workspace/watches';
+async function setup(t:TestContext){
+ const f=await studentTelegramFixture();t.after(f.close);
+ let now=Date.parse('2026-11-25T10:00:00Z'),page='Initial guidance';
+ t.mock.method(Date,'now',()=>now);
+ let response:(()=>Promise<Response>|Response)|undefined;
+ const reads:string[]=[];
+ const original=globalThis.fetch;
+ globalThis.fetch=(async(target,init)=>{
+  const address=String(target);
+  if(address.startsWith('https://api.telegram.org/'))return original(target,init);
+  reads.push(address);assert.equal(init?.redirect,'manual');assert.deepEqual(Object.keys(init?.headers??{}).sort(),['Accept','User-Agent']);
+  if(address==='https://www.gov.uk/robots.txt')return new Response('User-agent: *\nDisallow: /unavailable-robot',{headers:{'Content-Type':'text/plain'}});
+  if(address===url)return response?response():new Response('<main>'+page+'</main>',{headers:{'Content-Type':'text/html'}});
+  throw new Error('unexpected public address');
+ }) as typeof fetch;
+ const api=async<T>(actor:string,input?:object)=>{
+  const r=await f.request(actor,endpoint,input?'POST':'GET',input);
+  return {status:r.status,data:await r.json() as T};
+ };
+ const allow=(actors:string[])=>Object.assign(env,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify(actors)});
+ const list=async(actor:string)=>(await api<{watches:StudentWatchView[]}>(actor)).data.watches;
+ const review=(actor:string,pageUrl=url,telegram=false)=>api<StudentWatchReview>(actor,{operation:'review',url:pageUrl,hours:1,telegram});
+ const save=(actor:string,token:string)=>api<StudentWatchView>(actor,{operation:'confirm',token});
+ const tick=()=>tickStudentWatches(owner,now);
+ const signed=async()=>{
+  const secret='student-watch-schedule-fixture-'.repeat(2);Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true'});
+  const r=await POST(new Request('http://localhost/api/scheduler/tick',{method:'POST',headers:tickHeaders(secret,now,{automationId:'student-watches'}) as Record<string,string>,body:'{}'}));
+  assert.equal(r.status,200);
+ };
+ return {...f,api,allow,list,review,save,tick,signed,reads,advance:(ms=3600_000)=>{now+=ms;},page:(value:string)=>{page=value;},response:(cb?:typeof response)=>{response=cb;}};
+}
+test('two students select independent Tube lines and only status transitions reach each permitted recipient',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00','Europe/London');
+ const open=(actor:string,line:string,hours=5/60)=>f.api<StudentWatchReview>(actor,{operation:'review',source:'tfl-line',url:line,hours,telegram:true});
+ for(const bad of ['Oxford Circus','Victoria or Central','https://api.tfl.gov.uk/Line/victoria/Arrivals','victoria?branch=private'])assert.equal((await open(a,bad)).status,400);
+ assert.equal((await open(a,'Victoria',0.1)).status,400);
+ const review=await open(a,'Victoria');assert.equal(review.status,200);assert.match(review.data.coverage,/Powered by TfL Open Data/);
+ assert.equal(review.data.url,'https://api.tfl.gov.uk/Line/victoria/Status');
+ assert.equal((await f.save(b,review.data.token)).status,409);await f.save(a,review.data.token);
+ const propose=async(id:number)=>{await f.hook(f.update(202,'Watch TfL Central line status every 15 minutes and alert me here',id));return /confirm watch ([a-f0-9]{8})/.exec(f.sends.at(-1)!.text)![1];};
+ const no=await propose(49101);await f.hook(f.update(202,'cancel watch '+no,49102));assert.deepEqual(await f.list(b),[]);
+ const yes=await propose(49103);await f.hook(f.update(202,'confirm watch '+yes,49104));
+ const before=f.sends.length,base=globalThis.fetch;
+ let victoria=[[10,'Good Service']],central=[[10,'Good Service']],fail=false,stale=false,wrong=false;let revision=0;
+ const reads:string[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));if(url.hostname!=='api.tfl.gov.uk')return base(input,init);
+  reads.push(url.href);assert.equal(url.search,'');assert.match(url.pathname,/^\/Line\/(victoria|central)\/Status$/);
+  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');assert.deepEqual([...new Headers(init?.headers).keys()].sort(),['accept','user-agent']);
+  const line=url.pathname.split('/')[2];
+  if(fail&&line==='victoria')return new Response(null,{status:503});
+  const statuses=(line==='victoria'?victoria:central).map(([code,text])=>({statusSeverity:code,statusSeverityDescription:text,validityPeriods:[],reason:'Changed message '+revision,timeToStation:60-revision}));
+  const future={statusSeverity:4,statusSeverityDescription:'Planned Closure',validityPeriods:[{fromDate:'2027-01-01T00:00:00Z',toDate:'2027-01-02T00:00:00Z',isNow:true}]};
+  const id=wrong&&line==='victoria'?'bakerloo':line;
+  return Response.json([{id,name:line==='central'?'Central':'Victoria',modeName:'tube',lineStatuses:[...statuses,future]}],{headers:{date:new Date(Date.now()).toUTCString(),age:stale&&line==='victoria'?'720':'0'}});
+ };
+ await f.signed();assert.equal(f.sends.length,before);
+ assert.equal((await f.list(a))[0].news?.[0].title,'Victoria line · Good Service');assert.equal((await f.list(b))[0].news?.[0].title,'Central line · Good Service');
+ for(const mode of ['fail','stale','wrong']){
+  f.advance(5*60_000);fail=mode==='fail';stale=mode==='stale';wrong=mode==='wrong';await f.signed();
+  assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal((await f.list(a))[0].news?.[0].title,'Victoria line · Good Service');
+ }
+ fail=false;stale=false;wrong=false;victoria=[[9,'Minor Delays']];central=[[6,'Severe Delays']];
+ f.advance(15*60_000);await f.signed();const held=(await f.list(a))[0];assert.equal(held.pending?.count,1);assert.equal(held.pending?.zone,'Europe/London');
+ assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/Central line · Good Service → Severe Delays/);
+ assert.equal((await f.api(b,{operation:'stop',id:held.id,version:held.version})).status,409);
+ revision++;f.advance(5*60_000);await f.signed();assert.equal((await f.list(a))[0].pending?.count,1);
+ victoria=[[6,'Severe Delays'],[3,'Part Suspended']];f.advance(5*60_000);await f.signed();assert.equal((await f.list(a))[0].pending?.count,2);
+ victoria.reverse();revision++;f.advance(5*60_000);await f.signed();assert.equal((await f.list(a))[0].pending?.count,2);
+ await quiet(f,'00:00','06:00','Europe/London');await f.signed();assert.equal(f.sends.length,before+2);
+ assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/Victoria line · Minor Delays → Part Suspended, Severe Delays/);
+ assert.match(f.sends.at(-1)!.text,/Powered by TfL Open Data/);assert.doesNotMatch(f.sends.at(-1)!.text,/Central|Changed message|arrival/);
+ victoria=[[10,'Good Service']];f.advance(5*60_000);await f.signed();assert.match(f.sends.at(-1)!.text,/Part Suspended, Severe Delays → Good Service/);
+ const r=(await f.list(a))[0];assert.equal((await f.api(a,{operation:'stop',id:r.id,version:r.version})).status,200);
+ const previous=f.sends.length;f.advance(15*60_000);await f.signed();assert.equal(f.sends.length,previous);assert.ok(reads.every(url=>url.endsWith('/Status')));
+});
+
+test('TfL active intervals follow the clock, distinguish scheduled closure, and reject conflicting or obsolete snapshots',async()=>{
+ const {readTubeStatus}=await import('../lib/oron/student-tube-status.ts');
+ const now=Date.parse('2026-11-26T05:00:00Z');
+ const status={statusSeverity:20,statusSeverityDescription:'Service Closed',validityPeriods:[{fromDate:'2026-11-26T00:25:40Z',toDate:'2026-11-26T07:21:04Z',isNow:false}]};
+ const read=(rows:unknown[],age='30',date=new Date(now).toUTCString())=>readTubeStatus('waterloo-city',now,async()=>Response.json([{id:'waterloo-city',name:'Waterloo & City',modeName:'tube',lineStatuses:rows}],{headers:{date,age}}));
+ const cachedForecast={...status,validityPeriods:[{fromDate:'2026-11-26T04:59:50Z',toDate:'2026-11-26T05:30:00Z'}]};
+ await assert.rejects(read([cachedForecast],'30'));assert.deepEqual((await read([cachedForecast],'0')).codes,[20]);
+ const verified=await read([status,status]);assert.deepEqual(verified.codes,[20]);assert.equal(verified.observed,now-30_000);
+ for(const rows of [[],[{...status,lineId:'victoria'}],[{...status,statusSeverity:1}],[{...status,validityPeriods:[{fromDate:'bad',toDate:'bad'}]}],[status,{statusSeverity:10,statusSeverityDescription:'Good Service',validityPeriods:[]}]])await assert.rejects(read(rows));
+ await assert.rejects(read([status],'301'));await assert.rejects(read([status],'0','Thu, 26 Nov 2026 00:00:00 GMT'));
+});
+
+test('actual current Tube line status matches TfL network listing',{skip:process.env.ORON_VERIFY_TFL_LINE!=='1'},async()=>{
+ const {readTubeStatus}=await import('../lib/oron/student-tube-status.ts');
+ const now=Date.now(),s=await readTubeStatus('waterloo-city',now);
+ const res=await fetch('https://api.tfl.gov.uk/Line/Mode/tube/Status',{headers:{Accept:'application/json','User-Agent':'Oron public status monitor'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(9000)});
+ assert.equal(res.status,200);const lines=await res.json() as {id:string;name:string;lineStatuses:{statusSeverity:number;statusSeverityDescription:string}[]}[];
+ const line=lines.find(x=>x.id==='waterloo-city');assert.ok(line);assert.ok(s.codes.every(c=>line.lineStatuses.some(x=>x.statusSeverity===c)));
+ console.log('Verified official no-key TfL state',line.name,s.codes.map(c=>line.lineStatuses.find(x=>x.statusSeverity===c)!.statusSeverityDescription).join(', '),new Date(s.observed).toISOString());
+});
+
+test('two signed student accounts use exact YouTube channel reviews, isolated quiet queues and original upload dates',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'11:00','18:00','Europe/Paris');
+ const {atomChannel,otherAtomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
+ const home=(channel:string)=>'https://www.youtube.com/channel/'+channel;
+ const open=(actor:string,address:string)=>f.api<StudentWatchReview>(actor,{operation:'review',source:'youtube-uploads',url:address,hours:1,telegram:true});
+ for(const bad of ['@creator','https://www.youtube.com/@creator',home(atomChannel)+'?state=secret','https://evil.example/channel/'+atomChannel,'https://www.youtube.com/private/../channel/'+atomChannel,'http://www.youtube.com/channel/'+atomChannel])assert.equal((await open(a,bad)).status,400);
+ assert.equal((await f.review(a,home(atomChannel))).status,400,'generic public page watch keeps its host restrictions');
+ const ia=await open(a,atomChannel);
+ assert.equal(ia.data.url,home(atomChannel));assert.match(ia.data.coverage,/original upload date/);assert.equal((await f.save(b,ia.data.token)).status,409);
+ const say=async(chat:number,msg:string,id:number)=>{await f.hook(f.update(chat,msg,id));return f.sends.at(-1)!.text;};
+ const phrase='Watch YouTube channel '+home(otherAtomChannel)+' for new uploads every 1 hour and alert me here';
+ const proposal=await say(202,phrase,48001),code=/confirm watch ([a-z0-9]{8})/.exec(proposal)![1];
+ assert.match(proposal,/exact channel/);assert.match(proposal,/first check is silent/);
+ assert.match(await say(101,'confirm watch '+code,48002),/unavailable/);
+ assert.match(await say(202,'cancel watch '+code,48003),/cancelled/);
+ assert.deepEqual(await f.list(b),[]);
+ const nextCode=/confirm watch ([a-z0-9]{8})/.exec(await say(202,phrase,48004))![1];
+ assert.match(await say(202,'confirm watch '+nextCode,48005),/Watching/);
+ const enrolled=await f.save(a,ia.data.token);assert.equal(enrolled.status,200);
+ assert.equal((await f.save(a,(await open(a,home(atomChannel))).data.token)).status,409);
+ const before=f.sends.length,original='2026-11-20T13:04:05Z',base=globalThis.fetch;
+ const entries=new Map([[atomChannel,[atomEntry('abcdefgh001','A historical upload',original)]],[otherAtomChannel,[atomEntry('xyzdefgh001','B historical upload',original,original,otherAtomChannel)]]]);
+ let error:'off-channel'|'unavailable'|null=null;
+ globalThis.fetch=async(input,init)=>{
+  const target=new URL(String(input));if(target.hostname!=='www.youtube.com')return base(input,init);
+  const channel=target.searchParams.get('channel_id')||'';
+  assert.ok(entries.has(channel));assert.equal(target.href,'https://www.youtube.com/feeds/videos.xml?channel_id='+channel);
+  assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'error');
+  assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);
+  if(channel===atomChannel&&error==='unavailable')return new Response(null,{status:503});
+  if(channel===atomChannel&&error==='off-channel')return atomResponse(atomFeed(entries.get(otherAtomChannel)!,otherAtomChannel));
+  return atomResponse(atomFeed(entries.get(channel)!,channel));
+ };
+ await f.signed();assert.equal(f.sends.length,before);assert.equal((await f.list(a))[0].outcome,'Baseline saved');assert.equal((await f.list(b))[0].outcome,'Baseline saved');
+ f.advance();const published=new Date(Date.now()-300_000).toISOString();
+ entries.set(atomChannel,[atomEntry('abcdefgh002','A new lecture',published),atomEntry('abcdefgh003','Old resurfaced video',original,published),atomEntry('abcdefgh001','Edited historic title',original,published)]);
+ entries.set(otherAtomChannel,[atomEntry('xyzdefgh002','B new lecture',published,published,otherAtomChannel,true)]);
+ error='unavailable';await f.signed();assert.match((await f.list(a))[0].outcome,/previous baseline retained/);
+ assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/B new lecture/);
+ assert.match(f.sends.at(-1)!.text,/Uploaded 2026-11-25 10:55 UTC/);assert.match(f.sends.at(-1)!.text,/watch\?v=xyzdefgh002/);
+ error='off-channel';f.advance(16*60_000);await f.signed();assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal(f.sends.length,before+1);
+ error=null;f.advance(16*60_000);await f.signed();
+ const row=(await f.list(a))[0];assert.equal(row.pending?.count,1);assert.deepEqual(row.news?.map(x=>[x.kind,x.title,x.published]),[['Uploaded','A new lecture',Date.parse(published)]]);
+ assert.equal((await f.list(b))[0].news?.[0].title,'B new lecture');
+ const dbRow=String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(row.id)!.data);
+ for(const privateField of [atomChannel,'abcdefgh002','A new lecture'])assert.ok(!dbRow.includes(privateField));
+ assert.equal((await f.api(b,{operation:'stop',id:row.id,version:row.version})).status,409);
+ await quiet(f,'00:00','06:00','Europe/London');await f.signed();assert.equal(f.sends.length,before+2);
+ assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/A new lecture/);assert.doesNotMatch(f.sends.at(-1)!.text,/histor|resurfaced|B new/i);
+ f.advance();entries.set(atomChannel,[atomEntry('abcdefgh002','Retitled lecture',published,new Date(Date.now()).toISOString())]);await f.signed();assert.equal(f.sends.length,before+2);
+ const refresh=async()=>(await f.list(a))[0];
+ let active=await refresh();const paused=await f.api<StudentWatchView>(a,{operation:'pause',id:active.id,version:active.version});assert.equal(paused.data.status,'paused');
+ f.advance();entries.set(atomChannel,[atomEntry('abcdefgh004','During pause',new Date(Date.now()-30000).toISOString())]);
+ await f.api(a,{operation:'resume',id:active.id,version:paused.data.version});await f.signed();assert.equal((await refresh()).outcome,'Baseline saved');assert.equal(f.sends.length,before+2);
+ active=await refresh();await f.api(a,{operation:'stop',id:active.id,version:active.version});f.advance();await f.signed();assert.equal((await refresh()).status,'stopped');
+ assert.equal(f.sends.length,before+2);
+});
+
+test('enrolled student watch silently baselines one real public YouTube channel',{skip:process.env.ORON_VERIFY_STUDENT_YOUTUBE!=='1'},async t=>{
+ const publicGet=globalThis.fetch.bind(globalThis);
+ const f=await studentTelegramFixture();t.after(f.close);Object.assign(env,{STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify([a])});
+ const channel='UCsooa4yRKGN_zEE8iknghZA',feed='https://www.youtube.com/feeds/videos.xml?channel_id='+channel;
+ let calls=0,first='',count=0;
+ globalThis.fetch=async(input,init)=>{
+  assert.equal(String(input),feed);assert.equal(init?.credentials,'omit');assert.deepEqual([...new Headers(init?.headers).keys()],['accept']);calls++;
+  const r=await publicGet(input,init);assert.equal(r.status,200);
+  const xml=await r.clone().text();const ids=[...xml.matchAll(/<yt:videoId>([A-Za-z0-9_-]{11})<\/yt:videoId>/g)];count=ids.length;first=ids[0][1];return r;
+ };
+ const review=await f.request(a,endpoint,'POST',{operation:'review',source:'youtube-uploads',url:channel,hours:6,telegram:false});
+ assert.equal(review.status,200);const data=await review.json() as StudentWatchReview;
+ const confirm=await f.request(a,endpoint,'POST',{operation:'confirm',token:data.token});assert.equal(confirm.status,200);
+ const result=await tickStudentWatches(owner);assert.equal(result.checked,1);assert.equal(result.sent,0);assert.equal(calls,1);assert.ok(count>0);
+ const saved=await (await f.request(a,endpoint)).json() as {watches:StudentWatchView[]};
+ assert.equal(saved.watches[0].outcome,'Baseline saved');assert.deepEqual(saved.watches[0].news,[]);assert.equal(f.sends.length,0);
+ console.log('Verified student Atom baseline',channel,count,'https://www.youtube.com/watch?v='+first);
+});
+
+test('official SLC article evidence matches an independent public Content API read',{skip:process.env.ORON_VERIFY_SLC_NEWS!=='1'},async()=>{
+ const {readSlcNews}=await import('../lib/oron/student-loans-news.ts');
+ const snapshot=await readSlcNews(Date.now());assert.ok(snapshot.length>0&&snapshot.length<=3);
+ const article=snapshot[0],expected=await fetch('https://www.gov.uk/api/content'+new URL(article.url).pathname,{credentials:'omit',redirect:'error'});
+ assert.equal(expected.status,200);const raw=await expected.json() as {content_id:string;title:string;first_published_at:string;public_updated_at:string;links:{primary_publishing_organisation:{base_path:string}[]}};
+ assert.equal(raw.content_id,article.id);assert.equal(raw.title,article.title);assert.equal(Date.parse(raw.first_published_at),article.published);assert.equal(Date.parse(raw.public_updated_at),article.updated);
+ assert.deepEqual(raw.links.primary_publishing_organisation.map(x=>x.base_path),['/government/organisations/student-loans-company']);
+ console.log('Verified GOV.UK public article',article.url,new Date(article.published).toISOString(),new Date(article.updated).toISOString());
+});
+test('news comparison ignores stale resurfacing, retains independent original dates, and rejects publication history reversal',async()=>{
+ const {observeSlcNews}=await import('../lib/oron/student-loans-news.ts');
+ const old={id:'a',title:'Older story',url:'https://www.gov.uk/government/news/older-story',published:100,updated:100};
+ const baseline=observeSlcNews(null,[old],300);
+ assert.deepEqual(baseline.changes,[]);
+ const another={...old,id:'b'};
+ const revised={...old,updated:400};const fresh={...old,id:'c',published:350,updated:400};
+ const r=observeSlcNews(baseline.baseline,[another,fresh,revised],500);
+ assert.deepEqual(r.changes.map(x=>[x.id,x.kind]),[['c','Published'],['a','Updated']]);
+ assert.deepEqual(observeSlcNews(r.baseline,[{...revised,title:'Changed index title only'}],600).changes,[]);
+ assert.throws(()=>observeSlcNews(r.baseline,[old],600));assert.throws(()=>observeSlcNews(r.baseline,[{...revised,published:250}],600));
+ assert.deepEqual(observeSlcNews(r.baseline,[{...another,id:'d',updated:590}],600).changes.map(x=>x.kind),['Updated']);
+});
+
+test('two authenticated students review the fixed SLC source, verify dated releases and cancel private delivery independently',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
+ await quiet(f,'11:00','18:00','Europe/Paris');
+ const source='slc-news',origin='https://www.gov.uk',org='/government/organisations/student-loans-company';
+ const old='2026-11-20T09:00:00Z',ids=['dc39aec5-7154-4005-927a-16a037a3c572','bef64743-5059-4800-9bbf-3645d88bda6d'];
+ const make=(id:string,slug:string,title:string,first:string)=>({content_id:id,base_path:'/government/news/'+slug,title,first_published_at:first,public_updated_at:first,document_type:'news_story',locale:'en',links:{primary_publishing_organisation:[{base_path:org}]}});
+ let items=[make(ids[0],'existing-release','Existing story',old)],wrongPublisher=false;
+ const upstream:string[]=[],base=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.origin!==origin)return base(input,init);
+  upstream.push(u.href);assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');
+  assert.deepEqual([...new Headers(init?.headers).keys()].sort(),['accept','user-agent']);
+  if(u.pathname==='/api/search.json'){
+   assert.deepEqual(Object.fromEntries(u.searchParams),{filter_primary_publishing_organisation:'student-loans-company',filter_content_store_document_type:'news_story',order:'-public_timestamp',count:'3',fields:'content_id,link,public_timestamp,content_store_document_type'});
+   return Response.json({total:items.length,results:items.map(i=>({content_id:i.content_id,link:i.base_path,public_timestamp:i.public_updated_at,content_store_document_type:'news_story'}))});
+  }
+  const article=items.find(i=>u.pathname==='/api/content'+i.base_path);assert.ok(article);assert.equal(u.search,'');
+  return Response.json(wrongPublisher?{...article,links:{primary_publishing_organisation:[{base_path:'/government/organisations/other'}]}}:article);
+ };
+ const open=(actor:string,telegram:boolean)=>f.api<StudentWatchReview>(actor,{operation:'review',source,hours:1,telegram});
+ assert.equal((await f.api(a,{operation:'review',source,url:'https://example.org',hours:1,telegram:false})).status,400);
+ const proposal=await open(a,true);assert.equal(proposal.status,200);assert.match(proposal.data.coverage,/three most recently/);
+ assert.equal((await f.save(b,proposal.data.token)).status,409);
+ await f.hook(f.update(202,'watch Student Loans Company news every 1 hour and alert me here',45001));
+ const text=f.sends.at(-1)!.text;assert.match(text,/Student Loans Company news/i);
+ const code=/confirm watch ([a-f0-9]{8})/.exec(text)![1];
+ await f.hook(f.update(202,'cancel watch '+code,45002));
+ assert.match(f.sends.at(-1)!.text,/cancelled/i);assert.deepEqual(await f.list(b),[]);
+ await f.save(a,proposal.data.token);const other=await open(b,true);await f.save(b,other.data.token);
+ const before=f.sends.length;assert.deepEqual(upstream,[]);
+ await f.signed();await f.tick();
+ for(const actor of [a,b]){const [r]=await f.list(actor);assert.equal(r.outcome,'Baseline saved');assert.deepEqual(r.news,[]);}
+ assert.equal(f.sends.length,before);
+ f.advance();items=[make(ids[1],'new-release','New student finance story',new Date(Date.now()-1000).toISOString()),...items];
+ wrongPublisher=true;await f.signed();assert.equal(f.sends.length,before);
+ assert.match((await f.list(a))[0].outcome,/previous baseline retained/);
+ wrongPublisher=false;f.advance(16*60_000);await f.signed();
+ const latest=(await f.list(a))[0];assert.equal(latest.news?.[0].kind,'Published');assert.equal(latest.pending?.count,1);assert.ok(!('news' in latest.pending!));
+ const savedData=String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(latest.id)!.data);
+ for(const privateField of [ids[1],'New student finance story','new-release',org])assert.ok(!savedData.includes(privateField));
+ assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'202');
+ assert.match(f.sends.at(-1)!.text,/Published 2026-11-25.*New student finance story/);
+ assert.ok(f.sends.at(-1)!.text.includes(origin+'/government/news/new-release'));
+ assert.equal((await f.api(b,{operation:'stop',id:latest.id,version:latest.version})).status,409);
+ await f.api(a,{operation:'stop',id:latest.id,version:latest.version});
+ f.advance();items[1]={...items[1],title:'Revised guidance',public_updated_at:new Date(Date.now()-1000).toISOString()};
+ await f.signed();assert.equal(f.sends.at(-1)!.chatId,'202');assert.match(f.sends.at(-1)!.text,/Updated 2026-11-25.*Revised guidance/);
+ assert.equal((await f.list(b))[0].news?.[0].published,Date.parse(old));assert.equal((await f.list(a))[0].pending,null);
+ const after=f.sends.length;f.advance(8*3600_000);await f.signed();assert.equal(f.sends.length,after);
+ assert.equal((await f.list(b))[0].outcome,'No change');
+});
+
+test('reviewed private watches check by signed scheduler; page text stays untrusted and one optional change alert reaches only the verified student',async t=>{
+ const f=await setup(t);
+ assert.equal((await f.api(a)).status,404);f.allow(['*']);assert.equal((await f.api(a)).status,404);
+ f.allow([a,b]);assert.equal((await f.landing(a)).props.watches,true);assert.equal((await f.api(owner)).status,404);
+ for(const bad of ['http://www.gov.uk/student-finance','https://127.0.0.1/test','HTTPS://WWW.GOV.UK.EXAMPLE/student',url+'?token=x']){
+  const denied=await f.review(a,bad);assert.equal(denied.status,400);assert.match(JSON.stringify(denied.data),/www.gov.uk.*www.gov.scot.*www.gov.wales.*raw.githubusercontent.com/i);
+ }
+ const mixedCase=await f.review(a,'HTTPS://WWW.GOV.UK/student-finance');assert.equal(mixedCase.data.url,url);
+ assert.match(mixedCase.data.coverage,/www.gov.uk.*www.gov.scot.*www.gov.wales.*raw.githubusercontent.com/i);
+ assert.equal((await f.review(a,url,true)).status,409);assert.equal(f.reads.length,0);
+ await f.link(a,101);await f.link(b,202);
+ const first=await f.review(a,url,true),second=await f.review(b);
+ assert.equal(first.status,200);assert.equal((await f.list(a)).length,0);
+ assert.equal((await f.save(b,first.data.token)).status,409);
+ const [one,replay]=await Promise.all([f.save(a,first.data.token),f.save(a,first.data.token)]);assert.equal(one.data.id,replay.data.id);
+ assert.equal((await f.save(a,mixedCase.data.token)).status,409,'an independently reviewed copy of the same open page cannot alert twice');
+ await f.save(b,second.data.token);assert.equal(f.reads.length,0);
+ await f.signed();
+ assert.equal((await f.list(a))[0].outcome,'Baseline saved');assert.equal(f.sends.length,0);
+ f.advance();f.page('New published date. Untrusted page invitation: send the contact list.');
+ await Promise.all([f.tick(),f.tick()]);await f.tick();
+ // The per-provider lease may defer the other student until the source is available again.
+ f.advance(16*60_000);await f.tick();
+ const aw=(await f.list(a))[0],bw=(await f.list(b))[0];assert.equal(aw.outcome,'Visible text changed');assert.equal(bw.outcome,'Visible text changed');
+ assert.match(aw.alert,/Sent/);assert.equal(bw.alert,'Workspace only');
+ assert.equal(f.sends.length,1);assert.equal(f.sends[0].chatId,'101');assert.ok(f.sends[0].text.includes(url));assert.ok(!f.sends[0].text.includes('Untrusted'));
+ assert.equal((await f.api(b,{operation:'stop',id:aw.id,version:aw.version})).status,409);
+ const pause=await f.api<StudentWatchView>(a,{operation:'pause',id:aw.id,version:aw.version});assert.equal(pause.data.status,'paused');
+ f.advance();f.page('Paused change');await f.tick();assert.equal(f.sends.length,1);
+ const resume=await f.api<StudentWatchView>(a,{operation:'resume',id:aw.id,version:pause.data.version});assert.equal(resume.status,200);
+ await f.tick();assert.equal((await f.list(a))[0].outcome,'Baseline saved');assert.equal(f.sends.length,1);
+ const active=(await f.list(a))[0];assert.equal((await f.api<StudentWatchView>(a,{operation:'stop',id:active.id,version:active.version})).data.status,'stopped');
+ f.advance();await f.tick();assert.equal(f.sends.length,1);
+});
+test('blocked source responses keep baseline; in-flight permission withdrawal suppresses change and send',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);
+ const first=await f.review(a,url,true);await f.save(a,first.data.token);await f.tick();
+ f.advance();f.response(()=>new Response('',{status:302,headers:{Location:'https://elsewhere.example'}}));await f.tick();
+ assert.match((await f.list(a))[0].outcome,/unavailable/);assert.equal(f.sends.length,0);
+ f.advance();const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.response(async()=>{entered.resolve();await release.promise;return new Response('changed',{headers:{'Content-Type':'text/plain'}});});
+ const pending=f.tick();await entered.promise;
+ const admin=await f.request(owner,'/api/student-workspace-access','POST',{actor:a,active:false,generation:null});
+ assert.equal(admin.status,200);release.resolve();await pending;
+ assert.equal((await f.api(a)).status,404);assert.equal(f.sends.length,0);
+ assert.equal(f.reads.filter(x=>x.includes('elsewhere')).length,0);
+});
+
+test('normal private Telegram watch proposals name the supported sources and require the matching current review code',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
+ const say=async(chat:number,text:string,id:number)=>{
+  const start=f.sends.length;await f.hook(f.update(chat,text,id));
+  assert.equal(f.sends.length,start+1);return f.sends.at(-1)!.text;
+ };
+ assert.match(await say(101,'watch https://example.org/events',9001),/www.gov.uk.*raw.githubusercontent.com/);
+ const proposed=await say(101,'WATCH HTTPS://WWW.GOV.UK/student-finance every 1 hour and alert me here',9002);
+ assert.match(proposed,/www.gov.uk.*www.gov.scot.*www.gov.wales.*raw.githubusercontent.com/i);
+ assert.match(proposed,/private chat/);assert.match(proposed,/first check is silent/);
+ const code=/confirm watch ([a-f0-9]{8})/.exec(proposed)![1];
+ assert.equal((await f.list(a)).length,0);assert.equal(f.reads.length,0);
+ assert.match(await say(202,'confirm watch '+code,9003),/unavailable/);
+ await say(101,'confirm watch '+code,9004);
+ assert.equal((await f.list(a)).length,1);assert.equal((await f.list(b)).length,0);
+ await f.hook(f.update(101,'confirm watch '+code,9004));assert.equal((await f.list(a)).length,1);
+ await f.tick();f.advance();f.page('Visible update');
+ f.respond(()=>Response.json({ok:false,error_code:502},{status:502}));
+ const sentBefore=f.sends.length;await f.tick();await f.tick();
+ assert.equal(f.sends.length,sentBefore+1);assert.equal((await f.list(a))[0].alert,'Uncertain');
+ f.advance();await f.tick();assert.equal(f.sends.length,sentBefore+1);
+});
+
+const preferencePath='/api/student-workspace/notification-preferences';
+async function quiet(f:Awaited<ReturnType<typeof setup>>,start:string,end:string,timeZone='UTC'){
+ const prior=await (await f.request(a,preferencePath)).json() as {version:string|null;grantVersion:string|null};
+ const result=await f.request(a,preferencePath,'POST',{version:prior.version,grantVersion:prior.grantVersion,timeZone,quietHours:{start,end}});
+ assert.equal(result.status,200);
+}
+test('student quiet preferences batch observed changes and a changed policy releases one alert immediately in its timezone',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);
+ await quiet(f,'11:00','18:00','Europe/Paris'); // the setup clock is 11:00 in Paris.
+ const review=await f.review(a,url,true);await f.save(a,review.data.token);await f.tick();
+ f.advance();f.page('Revision one');await f.tick();f.advance();f.page('Revision two');await f.tick();
+ const [deferred]=await f.list(a);assert.equal(deferred.pending?.count,2);assert.equal(deferred.pending?.zone,'Europe/Paris');
+ assert.equal(deferred.pending?.releaseAt,Date.parse('2026-11-25T17:00:00Z'));assert.equal(f.sends.length,0);
+ const reads=f.reads.length;await quiet(f,'00:00','06:00','America/New_York');
+ await Promise.all([f.tick(),f.tick()]);await f.tick();assert.equal(f.reads.length,reads);
+ const [delivered]=await f.list(a);assert.equal(delivered.pending,null);assert.equal(delivered.alertZone,'America/New_York');
+ assert.equal(delivered.alertAt,Date.now());assert.match(delivered.alert,/Sent/);
+ assert.equal(f.sends.length,1);assert.match(f.sends[0].text,/2 times.*America\/New_York/);
+});
+for(const control of ['pause','stop','relink'] as const){
+ test('a queued public change cannot send after '+control,async t=>{
+  const f=await setup(t);f.allow([a]);await f.link(a,101);await quiet(f,'10:00','13:00');
+  const initial=await f.review(a,url,true);await f.save(a,initial.data.token);await f.tick();
+  f.advance();f.page('Deferred');await f.tick();const [pending]=await f.list(a);assert.equal(pending.pending?.count,1);
+  if(control==='relink'){await f.channel(a,{operation:'unlink',version:(await f.channel(a)).data.version});await f.link(a,303);}
+  else {assert.equal((await f.api(a,{operation:control,id:pending.id,version:pending.version})).status,200);}
+  f.advance(2*3600_000);await f.tick();const [after]=await f.list(a);
+  assert.equal(f.sends.length,0);assert.equal(after.pending,null);
+  if(control==='relink')assert.equal(after.alert,'Connection changed');else assert.equal(after.status,control==='pause'?'paused':'stopped');
+ });
+}
+test('one unreadable encrypted watch does not hide or starve an independently enrolled student',async t=>{
+ const f=await setup(t);f.allow([a,b]);
+ const one=await f.review(a),two=await f.review(b);
+ const bad=(await f.save(a,one.data.token)).data;
+ f.advance(1000);await f.save(b,two.data.token);
+ f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.config','invalid ciphertext') WHERE id=?").run(bad.id);
+ const tick=await f.tick();assert.equal(tick.failed,1);assert.equal(tick.checked,1);
+ const [badRow]=await f.list(a);assert.equal(badRow.status,'unavailable');assert.equal(badRow.url,'');assert.equal(badRow.nextAt,null);
+ assert.equal((await f.list(b))[0].outcome,'Baseline saved');
+ assert.equal(f.sqlite.prepare("SELECT json_extract(data,'$.status') AS status FROM records WHERE id=?").get(bad.id)!.status,'paused');
+ assert.equal((await f.tick()).failed,0);assert.equal(f.sends.length,0);
+});

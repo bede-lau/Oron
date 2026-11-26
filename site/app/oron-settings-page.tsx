@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
 import OronHealth from "./oron-health";
 import WellbeingJournal from "./oron-wellbeing-journal";
+import SpendingLedgerPanel from "./oron-spending-ledger";
 import StudentAccess from "./oron-student-access";
 import HealthKitReview from "./oron-healthkit-review";
 import OronCapabilities from "./oron-capabilities";
@@ -546,6 +547,7 @@ export default function Settings({
         <StudentAccess />
         {journalOpen ? <>
           <Button type="button" variant="ghost" onClick={()=>setJournalOpen(false)}>Close private journal</Button>
+          <SpendingLedgerPanel />
           <WellbeingJournal />
           <HealthKitReview />
         </> : <Button type="button" variant="outline" onClick={()=>setJournalOpen(true)}>Open private wellbeing journal</Button>}

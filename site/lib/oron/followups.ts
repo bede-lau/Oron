@@ -1,3 +1,4 @@
+import {vortexId,vortexMatches,evaluateVortex} from './vortex-events';
 import {isWordPressFeedId,wordPressPostMatches} from './wordpress-posts';
 import { db, get, list, put, remove, runtime, settings, type RecordItem } from './store';
 import { deliverySchedule, isQuietTime, quietHoursEnd, type QuietHours } from './schedule-time';
@@ -531,13 +532,14 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
   const source=await get(owner,'source',item.sourceId);
   // Early TechCrunch watches stored the feed ID only on the owned source.
   const feedId=item.feedId??'techcrunch';
+  const venue=feedId===vortexId;
   const wordpress=isWordPressFeedId(feedId);
   const youtube=isYouTubeFeedId(feedId);
   const sports=isSportsFeedId(feedId);
   const fx=isFxId(feedId);
   const ecb=fx||feedId===ecbNewsId;
   const sec=isSecId(feedId);
-  const publisher=wordpress?'WordPress.com':sec?'U.S. Securities and Exchange Commission':ecb?'European Central Bank':sports?'OpenLigaDB':youtube?'YouTube':'TechCrunch';
+  const publisher=venue?'Vortex Jazz Club':wordpress?'WordPress.com':sec?'U.S. Securities and Exchange Commission':ecb?'European Central Bank':sports?'OpenLigaDB':youtube?'YouTube':'TechCrunch';
   if(!source||source.provider!=='publisher-feed'||source.feedId!==feedId||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The publisher feed source is no longer available.'});return {checked:false,notified:false,reason:'The publisher feed source is unavailable.'};}
   if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The publisher feed source is not ready.');return {checked:false,notified:false,reason:'The publisher feed source is not ready.'};}
   if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
@@ -549,12 +551,12 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
     const refreshed=await refreshPublicWatchSource(owner,source,undefined,value=>{ content=value; });
     const snapshot=publisherSnapshot(content);if(!snapshot||snapshot.feedId!==feedId){await deferWatchRetry(owner,latest,now,'The publisher feed returned invalid data.');return {checked:false,notified:false,reason:'The publisher feed returned invalid data.'};}
     const query=typeof latest.query==='string'?latest.query:null;
-    const matches=snapshot.items.filter(feedItem=>wordpress?wordPressPostMatches(feedItem,query):publisherMatches(feedItem,query));
+    const matches=snapshot.items.filter(feedItem=>venue?vortexMatches(feedItem,query):wordpress?wordPressPostMatches(feedItem,query):publisherMatches(feedItem,query));
     const started=Number(latest.createdAt||item.createdAt);
-    const publicationFloor=(wordpress||youtube||ecb||sec)?Math.floor(started/1000)*1000:started-24*60*60_000;
-    const recent=(sports||fx)?matches:matches.filter(feedItem=>{const freshness=feedItem.publishedAt||feedItem.updatedAt;const published=freshness?Date.parse(freshness):NaN;return Number.isFinite(published)&&published>=publicationFloor&&published<=(wordpress||youtube||ecb||sec?now:now+24*60*60_000);});
+    const publicationFloor=youtube?started:(wordpress||ecb||sec)?Math.floor(started/1000)*1000:started-24*60*60_000;
+    const recent=(venue||sports||fx)?matches:matches.filter(feedItem=>{const freshness=youtube?feedItem.publishedAt:feedItem.publishedAt||feedItem.updatedAt;const published=freshness?Date.parse(freshness):NaN;return Number.isFinite(published)&&published>=publicationFloor&&published<=(wordpress||youtube||ecb||sec?now:now+24*60*60_000);});
     const previous=new Set<string>(Array.isArray(latest.publisherItemIds)?latest.publisherItemIds.filter((id:unknown):id is string=>typeof id==='string'):[]);
-    const threshold=fx?evaluateFx(previous,snapshot.items):null;
+    const threshold=venue?evaluateVortex(previous,snapshot.items,query,started,now):fx?evaluateFx(previous,snapshot.items):null;
     const baselineIds=threshold?threshold.baseline:sports?sportsHistory(previous,snapshot.items):[...new Set([...previous,...snapshot.items.map(feedItem=>feedItem.id)])].slice(-500);
     // When the history window rotates, an old upload resurfacing from outside it
     // must not be presented as newly published.
@@ -562,7 +564,7 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
     const fresh=threshold?threshold.fresh:recent.filter(feedItem=>!previous.has(feedItem.id) && (!(wordpress || youtube) || Date.parse(feedItem.publishedAt || '') >= oldestUnseen));
     const interval=Number.isInteger(latest.intervalMinutes)&&latest.intervalMinutes>=60&&latest.intervalMinutes<=10080?latest.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
     const previewItems=options.sendDigest?recent:fresh;
-    const preview=previewItems.slice(0,10).map(feedItem=>({title:feedItem.title,url:feedItem.url,summary:feedItem.summary,publishedAt:feedItem.publishedAt,eventDate:null,location:null,price:null,availability:null,evidenceLevel:'publisher_feed' as const}));
+    const preview=previewItems.slice(0,10).map(feedItem=>({title:feedItem.title,url:feedItem.url,summary:feedItem.summary,publishedAt:feedItem.publishedAt,eventDate:feedItem.eventDate||null,location:feedItem.location||null,price:null,availability:null,evidenceLevel:'publisher_feed' as const}));
     if(!options.automatic&&!options.sendDigest)return {checked:true,notified:false,reason:`Preview of new matching ${publisher} items.`,matchCount:previewItems.length,preview};
     if(options.sendDigest&&!recent.length)return {checked:true,notified:false,reason:`No current ${publisher} feed items met this topic.`,matchCount:0,preview:[]};
     if(options.sendDigest||fresh.length) {

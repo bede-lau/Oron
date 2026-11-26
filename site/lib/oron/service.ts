@@ -1,3 +1,4 @@
+import {studentWatchActors,studentGroupNoticeActors} from './student-workspace';
 import {HttpError} from './auth';
 import {db,runtime,keyGet,keySet,settings,saveSettings} from './store';
 import {syncAllSources} from './sources';
@@ -44,6 +45,15 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  // Due accountability check-ins run first: a stall or overload in email, Telegram, sources or delivery can no longer skip
  // them. The general jobs pass below is a no-op for these occurrences (the job-run claim row exists and nextRunAt advanced).
  result.goalJobs=await segment('goal-jobs',async()=>(await import('./jobs')).tickAccountabilityJobs(owner,Date.now(),sourcePath,schedulerCredential),{error:'Goal check-ins need attention.'});
+ if(schedulerCredential){
+  result.studentStudyDelivery=await segment('student-study-delivery',async()=>(await import('./student-study-delivery')).tickStudentStudyGoals(owner,Date.now(),sourcePath,schedulerCredential),{error:'Student check-ins need attention.'});
+  await segment('student-memory-review-expiry',async()=>(await import('./student-memory')).purgeStudentMemoryReviews(Date.now()),null);
+  await segment('student-google-event-expiry',async()=>(await import('./student-google-event')).purgeStudentEvents(Date.now()),null);
+  await segment('student-google-review-expiry',async()=>(await import('./student-google-calendar')).purgeStudentGoogleReviews(Date.now()),null);
+  await segment('student-calendar-review-expiry',async()=>(await import('./student-calendar-import')).purgeStudentCalendarReviews(Date.now()),null);
+  await segment('student-voice-expiry',async()=>(await import('./student-voice-reminder')).purgeStudentVoiceState(Date.now()),null);
+  await segment('student-goal-chat-expiry',async()=>(await import('./student-goal-chat')).purgeExpiredStudentGoalChats(Date.now()),null);
+ }
  async function proactiveEmail(){result.proactiveEmail=await segment('proactive-email',async()=>(await import('./proactive-email')).checkProactiveEmail(owner),{status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'});}
  async function telegram(){const prefs=await segment('settings',()=>settings(owner),{} as Awaited<ReturnType<typeof settings>>);
  // Inside the breaker: after an overload no Telegram work (webhook status, queue drain or polling) runs, even with a runtime token.
@@ -75,6 +85,8 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  // source refresh, delivery and time-sensitive jobs on every signed tick.
  if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
  const tasks=budgeted?[events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning];
+ if(schedulerCredential&&runtime().GROUP_COORDINATION_PREVIEW==='true'&&studentGroupNoticeActors().length)tasks.push(async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
+ if(studentWatchActors().length)tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner),{error:'Student watches need attention.'});});
  const cursorKey='scheduler:segment-cursor:'+owner;
  let cursor=0;
  if(budgeted&&!overloaded()){

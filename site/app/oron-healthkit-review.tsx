@@ -16,7 +16,7 @@ function StepTotals({ snapshot }: { snapshot: StepSnapshot }) {
   </>;
 }
 
-export default function HealthKitReview() {
+export default function HealthKitReview({endpoint = '/api/healthkit'}: {endpoint?: '/api/healthkit' | '/api/student-workspace/healthkit'} = {}) {
   const [view, setView] = useState<HealthImportView | null>(null);
   const [preview, setPreview] = useState<StepSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,7 +24,6 @@ export default function HealthKitReview() {
   const [notice, setNotice] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const fileRequest = useRef(0);
-  const endpoint = '/api/healthkit';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -32,7 +31,7 @@ export default function HealthKitReview() {
       if (!controller.signal.aborted) setView(result);
     }).catch(() => { if (!controller.signal.aborted) setError('Couldn’t load Apple Health settings.'); });
     return () => controller.abort();
-  }, [loadAttempt]);
+  }, [loadAttempt,endpoint]);
 
   async function chooseFile(file?: File) {
     const selected = ++fileRequest.current;

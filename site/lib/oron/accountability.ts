@@ -28,11 +28,16 @@ async function updateCheckinRun(owner:string,attribution:GoalRunAttribution,patc
  await put(owner,CHECKIN_RUN_KIND,{...body(row),...patch},attribution.runId);
 }
 
-export function validateGoalFields(input:Data,zone:string){
+export function validateScheduledGoalFields(input:Data,zone:string){
  const title=clean(input.title,'a goal',120), nextStep=clean(input.nextStep,'a next step',500), selectedTone=tone(input.tone);
  const job=validateJobInput({title,schedule:input.schedule,timeZone:input.timeZone||zone,action:{type:'reminder',text:nextStep},respectQuietHours:true,missedPolicy:'catch_up_once',source:'web'},zone);
- if(job.schedule.type==='once')throw new HttpError(400,'Choose a daily or weekly check-in.');
  return {title,nextStep,tone:selectedTone,schedule:job.schedule,timeZone:job.timeZone};
+}
+
+export function validateGoalFields(input:Data,zone:string){
+ const fields=validateScheduledGoalFields(input,zone);
+ if(fields.schedule.type==='once')throw new HttpError(400,'Choose a daily or weekly check-in.');
+ return {...fields,schedule:fields.schedule};
 }
 
 export async function listGoals(owner:string){

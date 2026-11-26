@@ -1,6 +1,7 @@
 import {db,keyGet,keySet,settings,saveSettings,seal,unseal,runtime,type Data} from './store';
 import {ask} from './agent';
-import {renderTelegramReply,splitTelegram} from './format';
+import {renderTelegramVisual,splitTelegram,TELEGRAM_CAPTION_UNITS} from './format';
+import {visualPreference} from './venue-cards';
 import {HttpError,constantTimeEqual,jsonBody} from './auth';
 import {conversationStore} from './conversations';
 import {executeTurn,turnAskOptions,turnFingerprint,TURN_LIMITS,type TurnOutcome} from './turns';
@@ -42,13 +43,27 @@ function safeNetworkFailure(error:unknown){
  const metadata=[name,code].filter(Boolean).join(' / ');
  return 'Telegram could not be reached.'+(detail?' '+detail:'')+(metadata?' ['+metadata+']':'');
 }
-async function call(token:string,method:string,payload:Data={}){
+const isDelivery=(method:string)=>method==='sendMessage'||method==='sendPhoto';
+async function call(token:string,method:string,payload:Data={},checkedStudentSend=false){
  let response:Response;
- try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'manual',signal:AbortSignal.timeout(15000)});}catch(error){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,safeNetworkFailure(error));}
+ try{response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'manual',signal:AbortSignal.timeout(15000)});}catch(error){if(isDelivery(method))throw new TelegramDeliveryError(true);throw new HttpError(502,safeNetworkFailure(error));}
  // Never follow a credential-bearing URL. A redirect cannot confirm whether a send completed.
- if(response.status>=300&&response.status<400){if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unexpected redirect. No redirected request was sent.');}
- let data:Data;try{data=await response.json() as Data;}catch{if(method==='sendMessage')throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
- if(!response.ok||!data.ok){if(method==='sendMessage')throw new TelegramDeliveryError(false);const status=Number.isInteger(data.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}return data.result;
+ if(response.status>=300&&response.status<400){if(isDelivery(method))throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unexpected redirect. No redirected request was sent.');}
+ let data:Data;try{data=await response.json() as Data;}catch{if(isDelivery(method))throw new TelegramDeliveryError(true);throw new HttpError(502,'Telegram returned an unreadable response.');}
+ if(isDelivery(method)){
+  if(response.ok&&data&&typeof data==='object'&&data.ok===true)return data.result;
+  if(checkedStudentSend){
+   const rejected=data?.ok===false && data.error_code===response.status && [400,401,403,404,409,429].includes(response.status);
+   throw new TelegramDeliveryError(!rejected);
+  }
+  // Only Telegram's own explicit refusal is definite: a JSON object with ok:false and no 5xx in the HTTP status or
+  // error_code. Anything else that parses ({}, a result without ok, a 5xx inside or outside the body) may have been sent.
+  const body=data&&typeof data==='object'&&!Array.isArray(data)?data:null,code=body?.error_code;
+  const refused=!!body&&body.ok===false&&response.status<500&&(code===undefined||Number.isInteger(code)&&(code as number)>=400&&(code as number)<500);
+  throw new TelegramDeliveryError(!refused);
+ }
+ if(!response.ok||!data?.ok){const status=Number.isInteger(data?.error_code)?data.error_code:response.status;throw new TelegramRequestError(status);}
+ return data.result;
 }
 async function resolveToken(owner:string,currentSettings?:Data){
  const s=currentSettings??await settings(owner);
@@ -58,10 +73,37 @@ async function resolveToken(owner:string,currentSettings?:Data){
 }
 /** Owner-only transport shared by personal inbox review and Business Bot delivery. */
 export async function telegramApi(owner:string,method:string,payload:Data={}){return call(await resolveToken(owner),method,payload);}
+/** Student delivery uses one checked bot credential and never reads the owner's destination for a send. */
+export async function studentBotTransport(owner:string){
+ const cfg=await settings(owner),url=configuredWebhookUrl();
+ if(!url || !webhookRelayAvailable() || cfg.telegramTransport!=='webhook' || cfg.telegramWebhookUrl!==url)return null;
+ const token=await resolveToken(owner,cfg).catch(()=>null);
+ if(!token || !/^\d{5,15}:[A-Za-z0-9_-]{20,100}$/.test(token))return null;
+ const botId=token.split(':',1)[0];
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
+ const tag=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+ return {botId,tag,url,storedToken:typeof cfg.telegramToken==='string'?cfg.telegramToken:null,
+  getIdentity:()=>call(token,'getMe') as Promise<Data>,
+  getWebhook:()=>call(token,'getWebhookInfo') as Promise<Data>,
+  async downloadVoice(id:string,unique:string,declaredSize:number|null,limit:number,stillCurrent:()=>Promise<boolean>){
+   if(!await stillCurrent())throw new HttpError(409,'The voice review changed.');
+   const file=await call(token,'getFile',{file_id:id}) as Data;
+   const size=file?.file_size??declaredSize;
+   if(file?.file_id!==id||file?.file_unique_id!==unique||size!==null&&(!Number.isSafeInteger(size)||size<=0||size>limit)||
+      declaredSize!==null&&size!==declaredSize||typeof file.file_path!=='string'||!/^([\w-]+\/)+[\w.-]+$/.test(file.file_path)||!await stillCurrent())throw new HttpError(400,'Telegram could not verify this voice note.');
+   const audio=await downloadTelegramFile(token,file.file_path,limit);
+   if(size!==null&&audio.length!==size)throw new HttpError(400,'Telegram returned an incomplete voice note.');
+   return audio;
+  },
+  send:(chatId:string,text:string)=>call(token,'sendMessage',{chat_id:chatId,text},true) as Promise<Data>};
+}
 /** Bounded image download. Neither the token nor the media URL leaves this module. */
 export async function telegramFile(owner:string,path:string,limit:number){
+ return downloadTelegramFile(await resolveToken(owner),path,limit);
+}
+async function downloadTelegramFile(token:string,path:string,limit:number){
  if(!/^[A-Za-z0-9_/.-]+$/.test(path)||path.includes('..'))throw new HttpError(400,'Invalid Telegram image path.');
- let response:Response;try{response=await fetch(`https://api.telegram.org/file/bot${await resolveToken(owner)}/${path}`,{redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{throw new HttpError(502,'The Telegram image could not be downloaded.');}
+ let response:Response;try{response=await fetch(`https://api.telegram.org/file/bot${token}/${path}`,{redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{throw new HttpError(502,'The Telegram image could not be downloaded.');}
  if(!response.ok||!response.body||Number(response.headers.get('content-length'))>limit)throw new HttpError(502,'The Telegram image could not be read.');
  const reader=response.body.getReader(),chunks:Uint8Array[]=[];let length=0;
  try{for(;;){const {value,done}=await reader.read();if(done)break;length+=value.byteLength;if(length>limit)throw new HttpError(413,'Use an image under 4 MB.');chunks.push(value);}}catch(error){await reader.cancel().catch(()=>undefined);throw error;}
@@ -136,9 +178,30 @@ export async function linkBot(owner:string){
  const code=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
  const expiresAt=Date.now()+10*60*1000;await keySet('telegram-link',JSON.stringify({owner,code,expiresAt}));return {code,username:s.telegramUsername||bot.username,expiresAt};
 }
-export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean}={}){
+/**
+ * Sends one reply. A venue card with a vetted photo goes out as a single photo message (caption, entities and link
+ * buttons); only an explicit Telegram rejection of that first message allows one text send in its place. An
+ * uncertain result (timeout, redirect, unreadable response) is never retried, so nothing is delivered twice.
+ */
+export async function sendReply(owner:string,reply:unknown,options:{includeSources?:boolean;links?:boolean;photos?:boolean}={}){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
- let sent=0;for(const part of splitTelegram(renderTelegramReply(reply,options))){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true}});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
+ const visual=renderTelegramVisual(reply,options);
+ const markup=visual.buttons.length?{reply_markup:{inline_keyboard:[visual.buttons.map(button=>({text:button.text,url:button.url}))]}}:{};
+ if(visual.photo&&visual.text.length<=TELEGRAM_CAPTION_UNITS){
+  // The backup is a second vetted image of the same place from the same page. It is tried only after Telegram's
+  // explicit refusal of the first (for example the page still names an image it has since deleted).
+  for(const photo of [visual.photo,...(visual.photoBackup?[visual.photoBackup]:[])]){
+   try{await call(token,'sendPhoto',{chat_id:s.telegramChatId,photo,caption:visual.text,caption_entities:visual.entities,...markup});return;}
+   catch(error){if(!(error instanceof TelegramDeliveryError)||error.uncertain)throw error;}
+  }
+ }
+ const parts=splitTelegram({text:visual.text,entities:visual.entities});
+ let sent=0;for(const [index,part] of parts.entries()){try{await call(token,'sendMessage',{chat_id:s.telegramChatId,text:part.text,entities:part.entities,link_preview_options:{is_disabled:true},...(index===parts.length-1?markup:{})});sent++;}catch(error){if(error instanceof TelegramDeliveryError&&sent>0)throw new TelegramDeliveryError(true);throw error;}}
+}
+/** First feedback only, never the answer: shows "typing" if the turn is still running after a short delay. Best effort and never awaited. */
+function typingWhileSlow(token:string,chatId:string,delayMs=1200){
+ let timer:ReturnType<typeof setTimeout>|null=setTimeout(()=>{timer=null;void call(token,'sendChatAction',{chat_id:chatId,action:'typing'}).catch(()=>undefined);},delayMs);
+ return ()=>{if(timer){clearTimeout(timer);timer=null;}};
 }
 export async function sendPlainText(owner:string,text:string){
  const s=await settings(owner);if(!s.telegramChatId)throw new HttpError(409,'Link your Telegram account first.');const token=await resolveToken(owner,s);
@@ -265,7 +328,7 @@ async function telegramDiningDeps(token:string,owner:string,first?:{text:string;
    const {browserForms}=await import('./browser-forms'),forms=browserForms(db(),{siteOrigin:runtime().SITE_ORIGIN?.trim()||'https://oron.invalid'});
    if(!await forms.hasPairedDevice(owner))return null;
    return dining.readOnlyDiningBrowser(async(origin,accept)=>(await forms.availabilityReadings(owner,origin)).find(reading=>!accept||accept(reading))??null,request.area,Date.now,request.venue);
-  },guestName:async()=>''};
+  },guestName:async()=>'',checkGoogleReceipt:async(account:string,request:import('./dining').DiningRequest,location:'mail'|'trash')=>(await import('./google-dining')).checkGoogleDiningReceipt(account,request,location)};
 }
 async function reviewPendingAction(owner:string,token:string,chatId:string,userId:string,text:string){
  const requested=reviewCommand.exec(text.trim())?.[1];
@@ -443,8 +506,15 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
   }else if(message.text.startsWith('/start ')){
    const raw=await keyGet('telegram-link');const link=raw?JSON.parse(raw):null;
   if(link&&link.owner===owner&&link.expiresAt>Date.now()&&constantTimeEqual(message.text.slice(7).trim(),link.code)){
-    const consumed=await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind('telegram-link',raw).run();
-    if(consumed.meta.changes){await saveSettings(owner,{...s,telegramChatId:String(message.chat.id),telegramUserId:String(message.from.id)});if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
+    const {noStudentChatSql}=await import('./student-telegram');
+    const chat=String(message.chat.id),user=String(message.from.id),at=Date.now();
+    const assigned=db().prepare(`INSERT INTO keys(key,value,updated_at)
+     SELECT ?,json_set(COALESCE((SELECT value FROM keys WHERE key=?),'{}'),'$.telegramChatId',?,'$.telegramUserId',?),?
+     WHERE (SELECT value FROM keys WHERE key='telegram-link')=? AND ${noStudentChatSql}
+     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+     .bind('settings:'+owner,'settings:'+owner,chat,user,at,raw,chat);
+    const [assignment]=await db().batch([assigned,db().prepare("DELETE FROM keys WHERE key='telegram-link' AND value=? AND (SELECT json_extract(value,'$.telegramChatId') FROM keys WHERE key=?)=?").bind(raw,'settings:'+owner,chat)]);
+    if(assignment.meta.changes){if(!await beginDelivery('link acknowledgement'))return;deliveryStarted=true;await call(token,'sendMessage',{chat_id:message.chat.id,text:'Ok, Oron’s linked. Send a question, scout an item, or ask for /brief.'});}
    }
   }else if(String(message.chat.id)===s.telegramChatId&&String(message.from.id)===s.telegramUserId){
    const goalReplyId=Number(message.reply_to_message?.message_id);
@@ -521,12 +591,13 @@ export async function handleUpdate(update:unknown,options:HandleUpdateOptions={}
     // Completed and replayed outcomes both carry the original user-message ID, so
     // deferred memory learning is released exactly once, after confirmed delivery.
     const conversation=await conversationStore(db()).defaultConversation(owner);
-    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions)));
+    const stopTyping=typingWhileSlow(token,String(message.chat.id));
+    const outcome=await executeTurn({owner,conversationId:conversation.id,key:`telegram:${token.split(':')[0]}:${update.update_id}`,requestHash:await turnFingerprint({owner,conversationId:conversation.id,channel:'telegram',prompt}),channel:'telegram',retryFailed:true,waitMs:TURN_LIMITS.backgroundWaitMs},turn=>ask(owner,prompt,false,undefined,conversation.id,turnAskOptions(owner,turn,askOptions))).finally(stopTyping);
     const {reply,actionIds=[],userId}=telegramTurnReply(outcome);askMs=elapsedMs(askStarted,monotonicNow());
     if(!await beginDelivery(JSON.stringify(reply)))return;
     // Once sending begins, an ambiguous transport result is never automatically replayed.
     deliveryStarted=true;
-    const sendStarted=monotonicNow();await sendReply(owner,reply,{includeSources:asksForSourceLinks(message.text)});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
+    const sendStarted=monotonicNow();const allowed=visualPreference(message.text);await sendReply(owner,reply,{includeSources:allowed.links&&asksForSourceLinks(message.text),links:allowed.links,photos:allowed.photos});replyDelivered=true;if(userId&&message.text!=='/brief'){const release=async()=>{await db().prepare("UPDATE records SET data=json_set(data,'$.memoryPendingDelivery',json('false')),updated_at=? WHERE owner=? AND kind='message' AND id=? AND json_extract(data,'$.role')='user'").bind(Date.now(),owner,userId).run();const {enqueueMemoryAnchor,refreshAutoMemory}=await import('./auto-memory');await enqueueMemoryAnchor(owner,'message',userId);await refreshAutoMemory(owner,{limit:1,budgetMs:15000});};const work=release().catch(()=>undefined);if(options.waitUntil){try{options.waitUntil(work);}catch{void work;}}else void work;}for(const actionId of new Set(actionIds))await sendActionReview(owner,actionId,String(message.chat.id),String(message.from.id),token,{pendingOnly:true});sendMs=elapsedMs(sendStarted,monotonicNow());deliveredAt=Date.now();deliveredReply=true;}}
   }
   await db().prepare('UPDATE telegram_updates SET status=?,updated_at=? WHERE id=?').bind('done',Date.now(),update.update_id).run();
   if(deliveredReply&&deliveredAt!==undefined){
@@ -613,6 +684,7 @@ export async function webhookRequest(request:Request,ctx:{waitUntil(p:Promise<un
  try{
   const update=await jsonBody(request);
   if(!isTelegramUpdate(update))throw new HttpError(400,'Invalid Telegram update.');
+  if(await (await import('./student-telegram')).studentTelegramUpdate(update))return Response.json({ok:true});
   // Telegram retries only non-2xx responses. Process this update before acknowledging it;
   // the durable insert and claim make a repeated delivery harmless.
   const processing=handleUpdate(update,{waitUntil:(promise)=>ctx.waitUntil(promise)});
