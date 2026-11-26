@@ -162,3 +162,11 @@ The implementation uses the baseline-and-change pattern also found in changedete
 A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too.
 
 Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. Student briefs have no live Google Calendar connection. They use the most recently reviewed file data and the student's own study records.
+
+### Student attachment calendar files
+
+Set `STUDENT_CALENDAR_CAPTURE_PARTICIPANTS` to a JSON array of exact authenticated user IDs already enrolled in the student workspace. In **Make a calendar file**, a student selects one PDF, PNG, JPEG, text file or CSV and chooses **Extract event for review**. Oron sends the selected contents with a generic filename to the configured OpenAI interpretation model. Oron enforces a 4 MB file limit, a 24,000-character text/CSV limit and eight extraction requests per student per 15-minute bucket.
+
+The student reviews the source filename, fingerprint, event title, location and exact date bounds. Ambiguous details require clarification. An unreadable attachment requires a replacement. Corrections are validated locally by Oron. The current browser holds a review token for 15 minutes. Oron stores a random current-review identifier and rate-limit counter. The file bytes and event details stay out of Oron's database and object storage. A newer selection, correction, discard or owner withdrawal invalidates earlier review permissions.
+
+**Approve and download .ics** produces one event for manual import. Timed events export UTC timestamps. All-day events use dates with an exclusive end. A repeated download of the same review has the same event UID. The student chooses the calendar and completes import in their calendar app. [iCalendar standard](https://www.rfc-editor.org/rfc/rfc5545) · [Independent test parser](https://github.com/mozilla-comm/ical.js)

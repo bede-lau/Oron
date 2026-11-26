@@ -1,6 +1,6 @@
 import { db, keyGet, runtime } from './store';
 
-type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS';
+type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS';
 function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):string[]{
  const raw=(runtime() as Partial<Record<StudentBinding,string>>)[binding];
  if(!raw || raw.length>12000)return [];
@@ -10,6 +10,7 @@ function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):str
  }catch{return [];}
 }
 export const studentEnrolled=(actor:string)=>participants().includes(actor);
+export const studentCaptureEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_CALENDAR_CAPTURE_PARTICIPANTS').includes(actor);
 export const studentStudyEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_STUDY_GOAL_PARTICIPANTS').includes(actor);
 export const studentLedgerEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_LEDGER_PARTICIPANTS').includes(actor);
 export const studentHealthEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_HEALTH_IMPORT_PARTICIPANTS').includes(actor);
@@ -45,7 +46,7 @@ export async function studentGrantCurrent(grant:StudentGrant){
 export async function studentAccessList(owner:string){
  return Promise.all(participants().filter(id=>id!==owner).map(async actor=>{
   const value=await keyGet(accessKey(await studentWorkspaceScope(owner,actor)));
-  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor)};
+  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor),spendingLedger:studentLedgerEnabled(actor),calendarCapture:studentCaptureEnabled(actor)};
  }));
 }
 export async function updateStudentAccess(owner:string,actor:string,active:boolean,generation:string|null){

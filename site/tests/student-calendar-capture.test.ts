@@ -1,0 +1,89 @@
+import test from 'node:test';
+import {readFile} from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import ICAL from 'ical.js';
+import {env} from 'cloudflare:workers';
+import {calendarCaptureFixture,capturePath} from './student-calendar-capture-fixture.ts';
+import type {CapturePreview} from '../lib/oron/student-calendar-capture.ts';
+
+const a='student-a',b='student-b',owner='private-owner';
+const approve=(review:CapturePreview)=>({operation:'export',approved:true,token:review.token});
+test('separate enrolled users upload transient evidence, correct and approve exactly one parsed RFC 5545 event',async t=>{
+ const f=calendarCaptureFixture();t.after(f.close);
+ assert.equal((await f.landing(a)).props.calendarCapture,true);
+ for(const [id,status] of [[owner,404],['outsider',404],[null,401]] as const)assert.equal((await f.post(id,f.file())).status,status);
+ assert.equal((await f.post(a,f.file(),'https://untrusted.example')).status,403);
+ assert.equal((await f.request(a,'/api/google/start','POST',{purpose:'actions'})).status,403);
+ const missing=f.file();missing.delete('consent');assert.equal((await f.post(a,missing)).status,400);
+ assert.equal((await f.post(a,f.file('unrelated','x.pdf','application/pdf'))).status,400);
+ assert.equal(f.inputs.length,0);
+ const res=await f.post(a,f.file());assert.equal(res.status,200);const review=await res.json() as CapturePreview;
+ assert.equal(review.fields?.title,'Algebra seminar');assert.equal(review.source.name,'private-student-file.txt');
+ assert.equal(review.source.fingerprint.length,64);assert.equal(f.inputs.length,1);
+ assert.match(f.inputs[0],/Algebra seminar/);assert.doesNotMatch(f.inputs[0],/private-student-file/);
+ assert.equal((await f.post(b,approve(review))).status,409);assert.equal((await f.post(a,{...approve(review),approved:false})).status,409);
+ const rb=await f.post(b,f.file('A separate event','student-b.csv','text/csv'));assert.equal(rb.status,200);
+ const edited={...review.fields!,title:'研究班 '+ 'é'.repeat(90)+', part 1; line\nATTENDEE:evil',location:'Hall A; Wing, North\\South'};
+ const newReview=await f.post(a,{operation:'correct',token:review.token,fields:edited});assert.equal(newReview.status,200);
+ const revised=await newReview.json() as CapturePreview;assert.equal(f.inputs.length,2,'corrections are local');
+ assert.equal((await f.post(a,approve(review))).status,409);
+ const downloaded=await f.post(a,approve(revised));assert.equal(downloaded.status,200);assert.match(downloaded.headers.get('Content-Type')||'',/text\/calendar/);
+ const raw=await downloaded.text();assert.ok(raw.split('\r\n').every(line=>Buffer.byteLength(line)<=75));
+ const root=new ICAL.Component(ICAL.parse(raw));const events=root.getAllSubcomponents('vevent');
+ assert.equal(events.length,1);const event=new ICAL.Event(events[0]);assert.equal(event.summary,edited.title);assert.equal(event.location,edited.location);
+ assert.equal(event.startDate.toJSDate().toISOString(),'2027-01-18T14:00:00.000Z');assert.equal(event.endDate.toJSDate().toISOString(),'2027-01-18T15:00:00.000Z');
+ assert.deepEqual(events[0].getAllProperties('attendee'),[]);assert.ok(event.uid);
+ assert.equal(await (await f.post(a,approve(revised))).text(),raw,'export retries preserve UID and bytes');
+ const persistent=JSON.stringify(f.sqlite.prepare('SELECT * FROM keys').all())+JSON.stringify(f.sqlite.prepare('SELECT * FROM records').all());
+ for(const privateValue of ['Algebra seminar','private-student-file','Hall A','研究班',review.source.fingerprint,revised.token])assert.ok(!persistent.includes(privateValue));
+ assert.equal((await f.post(a,{operation:'discard',token:revised.token})).status,200);assert.equal((await f.post(a,approve(revised))).status,409);
+ assert.equal((await f.post(b,approve(await rb.json() as CapturePreview))).status,200);
+});
+test('clarification and all-day exclusive bounds require a new exact review; no readable evidence, expiry and grant withdrawal block export',async t=>{
+ const f=calendarCaptureFixture();t.after(f.close);let now=Date.now();t.mock.method(Date,'now',()=>now);
+ f.fields.clarification='Which dates does the all-day workshop cover?';
+ const first=await (await f.post(a,f.file())).json() as CapturePreview;assert.equal(first.fields,null);assert.equal(first.canCorrect,true);
+ assert.equal((await f.post(a,approve(first))).status,409);
+ const allDay={title:'Workshop',location:'',allDay:true,start:'2027-02-02',end:'2027-02-04',timeZone:''};
+ assert.equal((await f.post(a,{operation:'correct',token:first.token,fields:{...allDay,end:allDay.start}})).status,400);
+ const revised=await (await f.post(a,{operation:'correct',token:first.token,fields:allDay})).json() as CapturePreview;
+ const ics=new ICAL.Component(ICAL.parse(await (await f.post(a,approve(revised))).text()));
+ const event=new ICAL.Event(ics.getFirstSubcomponent('vevent')!);assert.equal(event.startDate.isDate,true);assert.equal(event.startDate.toString(),'2027-02-02');assert.equal(event.endDate.toString(),'2027-02-04');
+ now+=15*60_000;assert.equal((await f.post(a,approve(revised))).status,409);
+ f.fields.sourceIndexes=[];const blank=await (await f.post(a,f.file())).json() as CapturePreview;
+ assert.equal(blank.canCorrect,false);assert.equal((await f.post(a,{operation:'correct',token:blank.token,fields:allDay})).status,409);
+ const access='/api/student-workspace-access';
+ f.during(async()=>{assert.equal((await f.request(owner,access,'POST',{actor:a,active:false,generation:null})).status,200);});
+ assert.equal((await f.post(a,f.file())).status,404);
+ Object.assign(env,{STUDENT_CALENDAR_CAPTURE_PARTICIPANTS:'["*"]'});
+ assert.equal((await f.post(b,f.file())).status,404);assert.equal((await f.landing(b)).props.calendarCapture,false);
+ assert.equal((await f.request(b,capturePath)).status,404);
+});
+
+test('only the newest in-flight extraction can release a review, and a quota refusal never transmits the file',async t=>{
+ const f=calendarCaptureFixture();t.after(f.close);
+ const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.during(async()=>{f.during();entered.resolve();await release.promise;});
+ const first=f.post(a,f.file('First selected source'));
+ await entered.promise;
+ const second=await f.post(a,f.file('Second selected source'));assert.equal(second.status,200);
+ release.resolve();assert.equal((await first).status,409);
+ assert.equal((await f.post(a,approve(await second.json() as CapturePreview))).status,200);
+ for(let i=0;i<6;i++)assert.equal((await f.post(a,f.file())).status,200);
+ const count=f.inputs.length;
+ assert.equal((await f.post(a,f.file())).status,429);assert.equal(f.inputs.length,count);
+ assert.equal((await f.post(b,f.file())).status,200);
+ const text=f.file('x'.repeat(24001));assert.equal((await f.post(b,text)).status,413);
+});
+
+test('real synthetic PDF and image bytes reach only their corresponding extraction input',async t=>{
+ const f=calendarCaptureFixture();t.after(f.close);
+ for(const [ext,mime] of [['png','image/png'],['pdf','application/pdf']] as const){
+  const bytes=await readFile(new URL('./fixtures/student-capture/materials-seminar.'+ext,import.meta.url));
+  const response=await f.post(a,f.file(new Uint8Array(bytes),'private-name.'+ext,mime));assert.equal(response.status,200);
+  const input=f.inputs.at(-1)!;assert.ok(input.includes(bytes.toString('base64')));
+  assert.ok(input.includes(ext==='png'?'input_image':'input_file'));assert.ok(!input.includes('private-name'));
+  const review=await response.json() as CapturePreview;assert.equal(review.source.name,'private-name.'+ext);
+  assert.equal((await f.post(a,approve(review))).status,200);
+ }
+});
