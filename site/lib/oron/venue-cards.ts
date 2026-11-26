@@ -23,14 +23,14 @@ export function cleanVenueLink(value:string):string|null{
  for(const key of [...url.searchParams.keys()])if(TRACKING.test(key))url.searchParams.delete(key);
  return url.href.length<=VENUE_CARD_LIMITS.url?url.href:null;
 }
-/** The owner asked for places to eat or drink, as a question, not a booking. */
+/** The owner asked about places to eat or drink, as a question, not a booking. Only a gate: every link and photo still needs evidence. */
 export function isVenueDiscoveryRequest(message:string):boolean{
- return message.length<=600&&/\b(?:restaurants?|bistro|caf[eé]s?|coffee|brunch|lunch|dinner|breakfast|supper|eat|eats|food|pubs?|bars?|ramen|sushi|pizza|omakase|izakaya|tapas|bakery|dim\s*sum)\b/i.test(message)
-  &&/\b(?:recommend|suggest|where|best|good|great|nice|cheap|inexpensive|affordable|find|any|which|options?|ideas?|places?|spots?)\b/i.test(message);
+ return message.length<=600&&/\b(?:restaurants?|bistros?|brasseries?|trattorias?|osterias?|pizzerias?|taquerias?|steakhouses?|gastropubs?|diners?|eater(?:y|ies)|taverns?|canteens?|delis?|grills?|caf[eé]s?|coffee|brunch|lunch|dinner|breakfast|supper|eat|eats|food|pubs?|bars?|ramen|sushi|pizza|omakase|izakaya|tapas|bakery|bakeries|dim\s*sum|noodles?|curry|burgers?|tacos?|dumplings?)\b/iu.test(message)
+  &&/\b(?:recommend(?:ation)?s?|suggest(?:ion)?s?|where|best|good|great|nice|cheap|inexpensive|affordable|find|any|which|options?|ideas?|places?|spots?|photos?|pictures?|pics?|images?|website|links?|menu|about|worth|reviews?|try|look\s+up|show)\b/i.test(message);
 }
 const LINK_WORD="(?:links?|urls?|sources?|citations?|buttons?|previews?|websites?)";
 const PHOTO_WORD="(?:photos?|pictures?|images?|pics?)";
-const DECLINE="\\b(?:no|without|skip(?:\\s+the)?|don(?:'|’)?t\\s+(?:send|include|add|show|give)(?:\\s+(?:me|any))?)\\s+(?:any\\s+)?";
+const DECLINE="\\b(?:no|without|skip(?:\\s+the)?|don(?:'|’)?t\\s+(?:send|include|add|show|give)(?:\\s+(?:me|any))?)\\s+(?:(?:any|a|an|the)\\s+)?";
 const ANY_WORD=`(?:${LINK_WORD}|${PHOTO_WORD})`;
 /** What a decline covers: "no links", "without sources or photos", "no photos, links or buttons". */
 const DECLINED=new RegExp(`${DECLINE}(${ANY_WORD}(?:\\s*(?:,|or|and|nor|&)\\s*(?:any\\s+)?${ANY_WORD})*)`,'gi');
@@ -65,6 +65,31 @@ const TRADE=/^(?:restaurants?|kitchen|bar|cafe|dining|group|uk|london|official)?
 /** Path words that name a kind of page, not a branch. */
 const GENERIC_SEGMENT=/^(?:restaurants?|locations?|venues?|branches|stores?|find-?us|our-?restaurants|menus?|food|drinks?|about|contact|home|index|en|en-gb|uk|gb|london|book(?:ing|ings)?|reserv(?:e|ations?)|tables?|visit|eat|sites?)$/i;
 const BOOKING_SEGMENT=/^(?:book(?:-?a-?table|ing|ings|-?now)?|reserv(?:e|ations?)(?:-?a-?table)?|tables?)$/i;
+/** A path word that introduces a list of branches: "/restaurants/canary-wharf". */
+const BRANCH_LIST_SEGMENT=/^(?:restaurants?|locations?|venues?|branches|stores?|find-?us|our-?restaurants|sites?)$/i;
+const spaced=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+/** The owner typed this name as somewhere to look in or near, not as the venue itself. */
+function typedAsLocation(message:string,name:string):boolean{
+ const text=` ${spaced(message)} `,key=spaced(name);
+ return key.length>0&&new RegExp(` (?:in|near|around|by|within|across|inside|outside|from) (?:the )?${key} `).test(text);
+}
+/** Words that many places share, so they never show that two places are the same area. */
+const GENERIC_AREA_WORD=/^(?:the|circus|square|street|road|lane|avenue|station|park|market|bridge|gate|place|court|gardens?|hill|green|cross|central|north|south|east|west|upper|lower|new|old|high|city|town|centre|center|london|saint)$/;
+/**
+ * The page's own description of where the place is agrees with the area the owner asked about. "in Soho" must appear
+ * whole. "near Piccadilly Circus" is about distance from a landmark, so one distinctive word of it ("piccadilly") is
+ * enough; a shared generic word ("circus") never is. No area asked: nothing to contradict.
+ */
+function areaAgrees(message:string,name:string,evidence:string):boolean{
+ const match=/\b(in|near|around|by|within)\s+((?:the\s+)?\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,3})/u.exec(message);
+ if(!match)return true;
+ const phrase=match[2].replace(/^the\s+/i,''),area=squash(phrase);
+ if(area.length<3||area===squash(name))return true;
+ if(squash(evidence).includes(area))return true;
+ if(/^in$/i.test(match[1]))return false;
+ const words=new Set(spaced(evidence).split(' '));
+ return spaced(phrase).split(' ').some(word=>word.length>=4&&!GENERIC_AREA_WORD.test(word)&&words.has(word));
+}
 /** The registrable name of a host: "marugame" for www.marugame.co.uk. */
 function hostBrand(hostname:string):string{
  const labels=hostname.toLowerCase().split('.');labels.pop();
@@ -104,19 +129,28 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   if(!host.pages.some(page=>page.href===url.href))host.pages.push(url);
   const title=titled.get(clean);if(title)host.titles.push(...title.split(/\s+[|–—·•-]\s+|:\s+/).map(part=>part.trim()).filter(Boolean));
  }
- const cards:VenueCard[]=[];let readUrl:string|null=null;const found:{name:string;brand:string;website:string;page:URL|null;host:string;booking?:string}[]=[];
+ const cards:VenueCard[]=[];let readUrl:string|null=null;const found:{name:string;brand:string;website:string;page:URL|null;host:string;typed:boolean;booking?:string}[]=[];
  for(const [key,host] of hosts){
   if(found.length>=VENUE_CARD_LIMITS.cards)break;
   // The name the reply uses for this host: the host's own name (alone or with a trade word), or the leading words of
   // a result title on this host. What the owner typed (an area such as "Canary Wharf") is not a recommendation.
   const titleKeys=host.titles.map(title=>squash(title.replace(/^the\s+/i,''))).filter(title=>title.startsWith(host.brand)||host.brand.startsWith(title)&&title.length>=4);
   const name=findName(text,words,phrase=>phrase.length>=4&&(host.brand.startsWith(phrase)&&TRADE.test(host.brand.slice(phrase.length))||phrase.startsWith(host.brand)&&titleKeys.some(title=>title.startsWith(phrase))));
-  if(!name||asked.includes(squash(name))||found.some(item=>item.name===name))continue;
+  if(!name||found.some(item=>item.name===name))continue;
+  // A name the owner typed may be the area they asked about ("in Canary Wharf"), which is never a recommendation.
+  // Typed as a place to look in, it is dropped. Typed any other way ("Brasserie Zédel, with a photo"), it is kept
+  // only once its own page declares a place to eat or drink under that name.
+  const typed=asked.includes(squash(name));
+  if(typed&&typedAsLocation(message,name))continue;
   // Branch pages: a path segment that names a place. One is "the" branch only when it is the place asked about or named in the reply.
   const branchSegments=(url:URL)=>segmentsOf(url).filter(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)).map(squash).filter(segment=>segment.length>=4&&segment!==host.brand);
   const wanted=host.pages.filter(url=>{const named=branchSegments(url);return named.length>0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&named.every(segment=>asked.includes(segment)||said.includes(segment)||segment.startsWith(host.brand)&&(asked+said).includes(segment.slice(host.brand.length)));});
   const distinct=[...new Set(wanted.map(url=>url.href))];
-  const page=distinct.length===1?wanted[0]:null;
+  // A page matched only because the reply mentions its slug (a bar or a show on the same site) is this venue's
+  // branch only when its own result title leads with the venue; the owner's area or a brand-prefixed slug needs no title.
+  const confirmed=(url:URL)=>branchSegments(url).every(segment=>asked.includes(segment)||segment.startsWith(host.brand))||(()=>{const title=titled.get(url.href)?.split(/\s+[|–—·•-]\s+|:\s+/)[0]??'';return squash(title.replace(/^the\s+/i,'')).startsWith(host.brand);})();
+  const page=distinct.length===1&&confirmed(wanted[0])?wanted[0]:null;
+  if(distinct.length===1&&!page&&!host.pages.some(url=>segmentsOf(url).length===0))continue;
   // Without the branch page, the link is the site's home page or a general page, and only if search returned it.
   const home=host.pages.find(url=>segmentsOf(url).length===0)??host.pages.find(url=>branchSegments(url).length===0&&!segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment)));
   if(!page&&!home)continue;
@@ -126,32 +160,45 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   const bookingPage=host.pages.find(url=>segmentsOf(url).some(segment=>BOOKING_SEGMENT.test(segment))&&branchSegments(url).every(segment=>area.includes(segment)))
    ??platformPages.find(url=>{if(REVIEW_SITE.test(url.hostname))return false;const path=squash(url.pathname);return path.includes(host.brand)&&(area.length?area.some(segment=>path.includes(segment.startsWith(host.brand)?segment.slice(host.brand.length)||segment:segment)):hosts.size===1&&host.pages.every(candidate=>branchSegments(candidate).length===0));});
   const booking=bookingPage?bookingPage.href:undefined;
-  found.push({name,brand:host.brand,website,page,host:key,...(booking&&booking!==website?{booking}:{})});
+  found.push({name,brand:host.brand,website,page,host:key,typed,...(booking&&booking!==website?{booking}:{})});
  }
+ // A name the owner typed is the venue only when the reply recommends nowhere else; beside another recommendation it is
+ // context (an area, a landmark) and gets no card. The owner may still have been asking about it, so the other place
+ // is linked in place without a photo or buttons.
+ const mixed=found.some(item=>item.typed)&&found.some(item=>!item.typed);
+ if(mixed)for(let index=found.length-1;index>=0;index--)if(found[index].typed)found.splice(index,1);
  // Buttons and a photo are for a reply about exactly one place: the owner asked for one, one venue is supported,
  // it is named in the summary, and the reply is not a list of several titled entries.
  const listed=reply.sections.reduce((count,section)=>count+(section.items.length>1?section.items.filter(item=>/^[^\n]{2,80}?(?::|\s[-–]\s)/.test(item)).length:0),0);
- const single=found.length===1&&!asksForSeveral(message)&&listed<2&&reply.summary.includes(found[0].name);
+ const single=found.length===1&&!mixed&&!asksForSeveral(message)&&listed<2&&reply.summary.includes(found[0].name);
  for(const item of found){
   const card:VenueCard={name:item.name,website:item.website};
+  let confirmedPlace=false;
   if(single){
    if(item.booking)card.booking=item.booking;
-   // Branch-specific: the page read must be this venue's own, declare exactly one address for this name, and, on a
-   // site with more than one branch, be the branch page itself (never the chain's home page or another branch).
-   const readable=item.website;
-   const others=hosts.get(item.host)!.pages.some(url=>url.href!==readable&&segmentsOf(url).some(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)));
-   if(item.page||!others){
+   // Branch-specific: the page read must be this venue's own and declare exactly one address for this name. On a site
+   // with other pages it must be the branch page itself, or a page whose declared place gives the site root or that
+   // page as its own address (a one-venue site with menus, bars or shows alongside): never a chain's home page
+   // standing in for a branch, and never a place outside the area the owner asked about.
+   // A venue the owner named (perhaps with a branch) needs that same first-party evidence even on a one-page result.
+   const readable=item.website,pages=hosts.get(item.host)!.pages;
+   const others=pages.some(url=>url.href!==readable&&segmentsOf(url).some(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)));
+   const branchList=pages.some(url=>{const parts=segmentsOf(url);return parts.some((segment,index)=>BRANCH_LIST_SEGMENT.test(segment)&&index<parts.length-1);});
+   const strict=!item.page&&others;
+   if(!strict||!branchList){
     readUrl=readable;
     const declared=places.filter(place=>{try{const url=new URL(place.url);return url.hostname.replace(/^www\./,'')===item.host&&(url.origin+url.pathname).replace(/\/$/,'')===(new URL(readable).origin+new URL(readable).pathname).replace(/\/$/,'');}catch{return false;}}).filter(place=>{const other=squash(place.name.replace(/^the\s+/i,''));return other.length>=4&&(other.startsWith(item.brand)||item.brand.startsWith(other));});
     const addresses=new Set(declared.map(place=>squash(place.address)));
     const place=addresses.size===1?declared.find(entry=>entry.photo)??declared[0]:null;
-    if(place){
+    if(place&&(!(strict||item.typed)||place.self===true&&areaAgrees(message,item.name,`${place.name} ${place.address} ${place.about??''}`))){
+     confirmedPlace=place.food===true;
      const map=`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name}, ${place.address}`).replace(/%20/g,'+')}`;
      if(map.length<=VENUE_CARD_LIMITS.url&&safeVenueUrl(map))card.map=map;
-     if(place.photo)card.photo=place.photo;
+     if(place.photo){card.photo=place.photo;if(place.photoBackup&&place.photoBackup!==place.photo)card.photoBackup=place.photoBackup;}
     }
    }
   }
+  if(item.typed&&!confirmedPlace)continue;
   cards.push(card);
  }
  return {cards,readUrl:places.length?null:readUrl};

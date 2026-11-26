@@ -53,7 +53,7 @@ import {isHighConfidenceCalendarRead,isCalendarAgendaFollowUp,looksLikeCalendarA
 import {isHighConfidenceSourceRead,routerFreeSourceRead} from './source-read-intent';
 import {buildVenueCards,isVenueDiscoveryRequest} from './venue-cards';
 /** The longest a finished answer waits for the optional venue photo and map before going out with links only. */
-const VENUE_VISUAL_GRACE_MS=1500;
+const VENUE_VISUAL_GRACE_MS=2500;
 import {assertOperation,operationFor,sourceProviderFor} from './integration-operations';
 import {readCalendarAgenda} from './calendar-agenda';
 import {formatCalendarAgendaReply} from './calendar-agenda-reply';
