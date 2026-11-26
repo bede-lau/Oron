@@ -127,6 +127,23 @@ test('gateway streams real milestones and only a persisted sanitized receipt', a
   assert.equal(frames.at(-1)?.type, 'RUN_FINISHED');
 });
 
+test('streaming owner chat issues the reviewed call link once and replays the exact saved receipt',async t=>{
+ const {insert,count}=fixture(t);
+ insert('conversation','conversation',{title:'New chat',preview:'',messageCount:0});
+ const calls:string[]=[];
+ t.mock.method(globalThis,'fetch',async(target:RequestInfo|URL)=>{calls.push(String(target));throw Error('Unexpected external call');});
+ async function ask(message:string,attemptId:string){
+  const stream=await handleCopilotGateway(runRequest({runId:crypto.randomUUID(),attemptId,message}),'owner',runPath);
+  const events=await frames(stream);
+  assert.equal(events.at(-1)?.type,'RUN_FINISHED',JSON.stringify(events.at(-1)));
+  return (events.find(f=>f.type==='STATE_SNAPSHOT' && (f.snapshot as Data).receipt)?.snapshot as Data).receipt;
+ }
+ const review=await ask('Call +44 7700 900123',crypto.randomUUID());assert.equal(review.reply.callHandoff,undefined);
+ const attempt=crypto.randomUUID(),approved=await ask('Prepare call link',attempt),replay=await ask('Prepare call link',attempt);
+ assert.equal(approved.reply.callHandoff.number,'+447700900123');assert.deepEqual(replay.reply.callHandoff,approved.reply.callHandoff);
+ assert.equal(approved.messageId,replay.messageId);assert.equal(count('message'),4);assert.equal(calls.length,0);
+});
+
 test('gateway emits one terminal error and no receipt when an authorised source is revoked before append', async t => {
   const { insert, replace } = fixture(t);
   insert('conversation', 'conversation', { title: 'New chat', preview: '', messageCount: 0 });

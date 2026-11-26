@@ -17,7 +17,7 @@ export function contactLookupRequest(message: string) {
 type Lookup = {reply:AssistantReply; guard?:GoogleConnectionGuard; connectionId?:string; matches?:{name:string;url:string}[]; status:'evidence_ready'|'incomplete'};
 const unavailable = (summary:string):Lookup => ({reply:{summary,sections:[],sources:[],followUp:null},status:'incomplete'});
 
-async function readContacts<T>(owner:string, operation:(client:GoogleClient)=>Promise<T>, expectedConnection?:string) {
+export async function readContacts<T>(owner:string, operation:(client:GoogleClient)=>Promise<T>, expectedConnection?:string) {
   const initial = await settings(owner);
   if (!initial.googleAccessToken || !initial.googleConnectionId || (expectedConnection && initial.googleConnectionId !== expectedConnection) || !hasContactReadScope(initial.googleScopes)) return null;
   const token = await googleToken(owner);
@@ -27,7 +27,7 @@ async function readContacts<T>(owner:string, operation:(client:GoogleClient)=>Pr
   const data = await operation(new GoogleClient(token));
   const latest = await settings(owner);
   if (latest.googleConnectionId !== current.googleConnectionId || latest[guard.field] !== guard.value || !hasContactReadScope(latest.googleScopes)) return null;
-  return {data,guard,connectionId:String(current.googleConnectionId)};
+  return {data,guard:{...guard,contactsConnectionId:String(current.googleConnectionId)},connectionId:String(current.googleConnectionId)};
 }
 
 export async function verifyChosenContact(owner:string, choice:{connectionId:string;name:string;url:string}) {

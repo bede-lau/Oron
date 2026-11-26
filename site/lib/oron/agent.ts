@@ -125,8 +125,9 @@ export function selectRoute(text:string,web:boolean,escalate=false,multiStep=fal
 }
 function shieldCalculation<T extends {privateCalculation?:boolean;content:unknown}>(turn:T):T{
  if(!turn.privateCalculation)return turn;
- const redacted={...turn,content:(turn as Data).privateRide?'[Private ride handoff]':'[Private budget calculation]'};
+ const redacted={...turn,content:(turn as Data).privateCall?'[Private call handoff]':(turn as Data).privateRide?'[Private ride handoff]':'[Private budget calculation]'};
  delete (redacted as Data).rideReview;
+ delete (redacted as Data).callReview;
  return redacted;
 }
 /** Greetings and thanks only, as the whole message. "ok", "yes" and anything with a request stay with the router. */
@@ -162,7 +163,7 @@ function notionSectionTextMatches(content:string,title:string):boolean{
  const pattern=`(?:^| )${[...words.map(escape),lastPattern].join(' ')}(?: |$)`;
  return new RegExp(pattern,'u').test(directSourceTitleKey(content));
 }
-type AskOptions={workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
+type AskOptions={ownerWebChat?:boolean;workflowRequestId?:string;workflowPlanner?:Planner|null;escalate?:boolean;allowAutoWeb?:boolean;generatedPrompt?:boolean;deferMemoryJob?:boolean;onStage?:(stage:OronAgentStage)=>void;waitUntil?:(work:Promise<unknown>)=>void;
  /** A claimed durable turn. Every write below re-checks its fence; the final append commits its receipt. */
  turn?:TurnFence};
 function reportStage(callback:AskOptions['onStage'],entered:OronAgentStage[],stage:OronAgentStage){entered.push(stage);try{callback?.(stage);}catch{/* UI observers never change assistant behaviour. */}}
@@ -253,6 +254,13 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const {rideHandoffTurn}=await import('./ride-handoff');
   const last=earlyThread?.messages.at(-1);
   const pending=last?.role==='assistant' && last.id===reviewTurn?.id?(last as Data).rideReview:undefined;
+  if(options.ownerWebChat){
+   const {callHandoffTurn}=await import('./call-handoff');
+   const call=await callHandoffTurn(owner,message,last?.role==='assistant' && last.id===reviewTurn?.id?(last as Data).callReview:undefined);
+   if(call)return saveDeterministicAnswer({reply:call.reply,completion:{status:call.reply.callHandoff?'evidence_ready':'needs_input',checks:[],limitations:[]},
+    details:{privateCalculation:true,privateCall:true,...(call.pending?{callReview:call.pending}:{})},reason:'call_handoff',guard:call.guard,
+    conflict:'Your conversation or Google Contacts access changed. Start a new call review.',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  }
   const ride=rideHandoffTurn(message,pending);
   if(ride)return saveDeterministicAnswer({reply:ride.reply,completion:{status:ride.reply.sources.length?'evidence_ready':'needs_input',checks:[],limitations:[]},
    details:{privateCalculation:true,privateRide:true,...(ride.pending?{rideReview:ride.pending}:{})},reason:'ride_handoff',sourceRevisions:[],anchor:false,preserveSectionText:true});

@@ -66,12 +66,12 @@ const client = () => runtime() as ReturnType<typeof runtime> & {ORON_SOCIAL_SERV
 const readLabel = (link: Target, author?: string) => author ? `${author} on ${link.platform}` : `Original ${link.platform} post`;
 
 const timeLabel = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
-function limitedReply(link: Target, summary: string, limitations: string[], stages: ModelStageReceipt[] = [], caption = '', author = '') {
+function limitedReply(link: Target, summary: string, limitations: string[], stages: ModelStageReceipt[] = [], text = '', author = '', textLabel = 'Post caption') {
   const reply: AssistantReply = {
-    summary, sections: caption ? [{title: 'Post caption', items:[caption]}] : [],
+    summary, sections: text ? [{title:textLabel,items:[text]}] : [],
     sources: [{title:readLabel(link,author),url:link.url}], followUp: 'If you have the clip or its transcript, attach it or paste the text here.',
   };
-  return { reply, limitations, stages, read: Boolean(caption) };
+  return { reply, limitations, stages, read: Boolean(text || author) };
 }
 
 async function transcribe(audio: string, key: string, signal: AbortSignal) {
@@ -114,32 +114,37 @@ export async function summarizeSocialLink(link: Target) {
       return limitedReply(link,msg,[`The ${link.platform} reader returned no accessible post.`]);
     }
     raw = await limitedJson(response);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('invalid-evidence');
   } catch { return limitedReply(link,'The social post didn’t load in time. Try the original public link again.',['The reader did not return usable evidence.']); }
 
   const caption = redactCredentials(bounded(raw.caption, 3200));
-  const author = bounded(raw.author,120);
+  const author = redactCredentials(bounded(raw.author,120));
+  if (raw.titleOnly === true && (caption || author)) {
+    const limit = 'The platform returned metadata only. I couldn’t verify what’s shown or said.';
+    return limitedReply(link,limit,[limit],[],caption,author,'Post title');
+  }
   const frames: Frame[] = Array.isArray(raw.frames) ? raw.frames.slice(0,5).filter((frame): frame is Frame =>
     !!frame && typeof frame.seconds === 'number' && Number.isFinite(frame.seconds) && frame.seconds >= 0 && frame.seconds <= 90 && isBase64(frame.jpeg,300_000)) : [];
   const images: Picture[] = Array.isArray(raw.images) ? raw.images.slice(0,3).filter((image): image is Picture =>
     !!image && ['image/jpeg','image/png','image/webp'].includes(image.mime) && isBase64(image.base64,540_000)) : [];
   const duration = typeof raw.duration === 'number' && Number.isFinite(raw.duration) ? raw.duration : null;
   const stages: ModelStageReceipt[] = [];
-  if (!caption && !frames.length && !images.length && !raw.audio) return limitedReply(link,'I couldn’t retrieve the contents of that post. Try an original public post link.',['No caption, readable frame or audio was retrieved.']);
+  const audio = isBase64(raw.audio,600_000) ? raw.audio : null;
+  if (!caption && !frames.length && !images.length && !audio) return limitedReply(link,'I couldn’t retrieve the contents of that post. Try an original public post link.',['No caption, readable frame or audio was retrieved.']);
   if (!env.OPENAI_API_KEY) return limitedReply(link,'I retrieved part of the post, but the summary service is unavailable.',['The model is unavailable.'],stages,caption,author);
   const deadline = AbortSignal.timeout(35_000);
-  const speech = isBase64(raw.audio,600_000) ? await transcribe(raw.audio,env.OPENAI_API_KEY,AbortSignal.any([deadline,AbortSignal.timeout(18_000)])) : null;
+  const speech = audio ? await transcribe(audio,env.OPENAI_API_KEY,AbortSignal.any([deadline,AbortSignal.timeout(18_000)])) : null;
   if (speech) stages.push(speech.receipt);
   const transcript = redactCredentials(speech?.transcript || '');
   const limitations = [];
   if (!frames.length) limitations.push(images.length ? 'I could inspect post images, but no video frames were available.' : 'I could not inspect video frames from this link.');
   if (!transcript) limitations.push(speech?.ok ? 'No intelligible speech was transcribed.' : raw.hasAudio === false ? 'The retrieved video had no accessible audio track.' : 'I could not retrieve or transcribe audio from this link.');
   if (duration !== null && duration > 90) limitations.push('The media analysis covers the first 90 seconds.');
-  if (raw.titleOnly === true) limitations.push('The platform supplied the title and creator only.');
   if (raw.mediaError === 'size') limitations.push('This video exceeded the media size limit.');
   const model = env.OPENAI_MODEL_DEFAULT || 'gpt-6-sol';
   const content: Data[] = [{type:'input_text',text:JSON.stringify({
     question:link.prompt || 'Summarize what is shown and said in this post.', platform:link.platform, author,
-    currentDate:new Date().toISOString().slice(0,10), postText:caption, postTextIsTitle:raw.titleOnly === true, audioTranscript:transcript,
+    currentDate:new Date().toISOString().slice(0,10), postText:caption, audioTranscript:transcript,
     coverage:limitations,
   })}];
   for (const frame of frames) content.push({type:'input_text',text:`Video frame at ${timeLabel(frame.seconds)}`},{type:'input_image',image_url:'data:image/jpeg;base64,'+frame.jpeg});
@@ -165,7 +170,7 @@ export async function summarizeSocialLink(link: Target) {
     const add = (title: string, value: unknown) => { const text = bounded(value,1800); if (text) sections.push({title,items:[text]}); };
     if (frames.length || images.length) add('What’s shown',answer.shown);
     if (transcript) add('What’s said',answer.said);
-    if (caption) add(raw.titleOnly === true ? 'Post title' : 'Post text',answer.caption);
+    if (caption) add('Post text',answer.caption);
     if (limitations.length) sections.push({title:'What I could verify',items:limitations});
     return {reply:{summary,sections,sources:[{title:readLabel(link,author),url:link.url}],followUp:null} as AssistantReply,read:true,limitations,stages};
   } catch {

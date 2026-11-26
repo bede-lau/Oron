@@ -39,9 +39,12 @@ test('two Chromium students review independent public watches, pause, resume and
  t.mock.method(Date,'now',()=>now);
  await f.link('student-a',101);
  const {atomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
- let xml=atomFeed([]),tubeSeverity=10;
+ let xml=atomFeed([]),tubeSeverity=10,wpPosts=[];
+ const blogHome='https://terrytao.wordpress.com/';
  const priorFetch=globalThis.fetch;
  globalThis.fetch=async(target,init)=>{
+  if(String(target).startsWith('https://public-api.wordpress.com/rest/v1.1/sites/terrytao.wordpress.com?'))return Response.json({ID:817149,name:"What's new",URL:blogHome});
+  if(String(target).startsWith('https://public-api.wordpress.com/rest/v1.1/sites/817149/posts/?'))return Response.json({posts:wpPosts});
   if(String(target)==='https://www.youtube.com/feeds/videos.xml?channel_id='+atomChannel)return atomResponse(xml);
   if(String(target)==='https://api.tfl.gov.uk/Line/victoria/Status')return Response.json([{id:'victoria',name:'Victoria',modeName:'tube',lineStatuses:[{statusSeverity:tubeSeverity,statusSeverityDescription:tubeSeverity===10?'Good Service':'Minor Delays',validityPeriods:[]}]}],{headers:{date:new Date(now).toUTCString(),age:'0'}});
   if(String(target).startsWith('https://api.telegram.org/'))return priorFetch(target,init);
@@ -104,5 +107,15 @@ test('two Chromium students review independent public watches, pause, resume and
  const delay=status.getByRole('link',{name:'Victoria line · Minor Delays'});await delay.waitFor();assert.equal(await delay.getAttribute('href'),'https://tfl.gov.uk/tube-dlr-overground/status/');
  await tube.getByText(/Powered by TfL Open Data/).waitFor();await b.reload();assert.equal(await b.getByRole('article',{name:'https://api.tfl.gov.uk/Line/victoria/Status'}).count(),0);
  await tube.getByRole('button',{name:'Stop watch'}).click();await tube.getByText(/stopped ·/).waitFor();
+ await a.getByLabel('Watch source').selectOption('wordpress-posts');await a.getByRole('button',{name:'Review blog watch'}).click();
+ const blogReview=a.getByRole('region',{name:'Review blog watch'});await blogReview.getByText('What’s new by Terence Tao',{exact:true}).waitFor();
+ await blogReview.getByText(blogHome,{exact:true}).waitFor();await blogReview.getByText(/latest 20/).waitFor();await blogReview.getByRole('button',{name:'Confirm watch'}).click();
+ const blog=a.getByRole('article',{name:blogHome});await blog.getByText('Awaiting first check').waitFor();
+ await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();await blog.getByText(/Baseline saved/).waitFor();
+ now+=3600_000;wpPosts=[{ID:42,site_ID:817149,title:'Fixture mathematics lecture',URL:blogHome+'lecture',date:new Date(now-60000).toISOString(),status:'publish',type:'post',password:''}];
+ await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ const post=blog.getByRole('list',{name:'Latest verified blog posts'}).getByRole('link',{name:'Fixture mathematics lecture'});await post.waitFor();assert.equal(await post.getAttribute('href'),blogHome+'lecture');
+ await b.reload();assert.equal(await b.getByRole('article',{name:blogHome}).count(),0);
+ await blog.getByRole('button',{name:'Stop watch'}).click();await blog.getByText(/stopped ·/).waitFor();
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.deepEqual(errors,[]);
 });

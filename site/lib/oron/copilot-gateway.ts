@@ -193,6 +193,7 @@ export async function handleCopilotGateway(request: Request, owner: string, path
           return;
         }
         const outcome = await continueTurn(turn, claimed => ask(owner, message, props.sourceIds === undefined && props.web === true, props.sourceIds, props.conversationId, turnAskOptions(owner, claimed, {
+          ownerWebChat:true,
           onStage: (value: OronAgentStage) => { if (isOronAgentStage(value)) stage(value); },
         })), {
           signal: request.signal,

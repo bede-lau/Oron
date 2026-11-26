@@ -1,3 +1,4 @@
+import {changeSharedTask,releaseMemberTasks,type SharedTask} from './group-tasks';
 import {groupChannelConsent,groupNoticeStatuses,queueGroupNotice,type GroupChannel,type GroupNoticeStatus} from './group-notice-delivery';
 import {studentDeliveryBinding} from './student-telegram';
 import {studentGroupNoticeActors,studentWorkspace} from './student-workspace';
@@ -12,14 +13,13 @@ type TimeWindow = { start: number; end: number };
 type NoticeKind='proposed'|'time-changed'|'accepted'|'agreed'|'vote-withdrawn'|'withdrawn';
 type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string};
 type Member = { telegram?:GroupChannel; notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
-type Task = { id: string; title: string; assignee: string | null; status: 'open'|'done' };
 type Plan = TimeWindow & { id: string; title: string; proposer: string; acceptedBy: string[] };
-type Group = { title: string; revision: string; members: Member[]; tasks: Task[]; plan?: Plan };
+type Group = { title: string; revision: string; members: Member[]; tasks: SharedTask[]; plan?: Plan };
 type Row = { id: string; owner: string; data: string };
 type GroupPreview = { id: string; title: string; revision: string };
 export type GroupView =
   | (GroupPreview & { access: 'invited'; expiresAt?: number })
-  | (GroupPreview & { access: 'owner' | 'member'; members: Omit<Member,'notices'|'telegram'>[]; tasks: Task[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: (Plan & { agreed: boolean }) | null });
+  | (GroupPreview & { access: 'owner' | 'member'; members: Omit<Member,'notices'|'telegram'>[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: (Plan & { agreed: boolean }) | null });
 
 export function groupPreviewEnabled() {
   return runtime().GROUP_COORDINATION_PREVIEW === 'true';
@@ -197,7 +197,7 @@ function setMember(group: Group, actor: string, state: Member['state'], expiresA
   if (index<0) group.members.push(next);
   else group.members[index]=next;
   if (state==='left'||state==='revoked') {
-    for (const task of group.tasks) if (task.assignee===actor && task.status==='open') task.assignee=null;
+    releaseMemberTasks(group.tasks,actor);
   }
 }
 
@@ -265,13 +265,8 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     const current = visiblePlan(group, groupOverlap(group.members, now));
     if (!current?.agreed || current.id !== body.planId) throw new HttpError(409, 'Every joined member must accept this current plan before exporting.');
     return {calendar: calendarFile(current, now)};
-  } else if (op==='add-task') {
-    if (group.tasks.length>=40) throw new HttpError(409,'This group has reached its task limit.');
-    group.tasks.push({id:crypto.randomUUID(),title:title(body.title,180),assignee:actor,status:'open'});
-  } else if (op==='complete-task') {
-    const task=group.tasks.find(item=>item.id===body.taskId);
-    if(!task || !own && task.assignee!==actor) throw new HttpError(404,'Task not found or unavailable to you.');
-    task.status='done';
+  } else if (['add-task','offer-task','accept-task','decline-task','withdraw-task-offer','complete-task'].includes(op)) {
+    changeSharedTask(group.tasks,actor,row.owner,group.members.filter(member=>member.state==='joined').map(member=>member.actor),body);
   } else {
     throw new HttpError(400,'Choose a supported group action.');
   }

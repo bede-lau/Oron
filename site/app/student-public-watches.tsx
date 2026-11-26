@@ -9,7 +9,7 @@ import {exactTubeLine,tubeLines,watchInterval} from '@/lib/oron/tube-lines';
 
 const path='/api/student-workspace/watches';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
-const reviewNames:Record<Source,string>={page:'Review public page watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
+const reviewNames:Record<Source,string>={page:'Review public page watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
 export default function StudentWatches({telegram=false}:{telegram?:boolean}){
@@ -28,15 +28,15 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
  const change=(row:StudentWatchView,operation:string)=>act(async()=>{await post({operation,id:row.id,version:row.version});await refresh();});
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-watches-title">
   <h2 id="student-watches-title" className="text-lg font-semibold">Public page watches</h2>
-  <p>Choose Tube line status, a YouTube channel, Student Loans Company news, or changes to a public page.</p>
+  <p>Choose a source and how often Oron should check it.</p>
   {error&&<p role="alert">{error}</p>}
   {review?<section aria-label={reviewNames[review.source??'page']}>
-   <h3>Review your watch</h3>{review.source&&<p>{review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+   <h3>Review your watch</h3>{review.source&&<p>{review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
    <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});setReview(null);setUrl('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
-  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='slc-news'?{}:{url}),hours,telegram:notify})));}}>
-   <label>Watch source<select value={source} onChange={e=>{setSource(e.target.value as Source);setUrl('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="tfl-line">TfL Tube line status</option></select></label>
+  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:notify})));}}>
+   <label>Watch source<select value={source} onChange={e=>{setSource(e.target.value as Source);setUrl('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
    {source==='tfl-line'&&<label>Tube line<select aria-label="Tube line" required value={url} onChange={e=>setUrl(e.target.value)}><option value="">Choose a line</option>{Object.entries(tubeLines).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
    {source==='youtube-uploads'&&<label>YouTube channel URL or ID<input required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://www.youtube.com/channel/UC…"/></label>}
    {source==='page'&&<><label>Public page URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
@@ -47,9 +47,9 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
   {rows.map(row=><article key={row.id} aria-label={row.url}>
-    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
+    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
    <p>{row.outcome}{row.checkedAt?' · '+new Date(row.checkedAt).toLocaleString():''}</p>
-   {!!row.news?.length&&<ul aria-label={row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':'Latest verified news changes'}>{row.news.map(item=><li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
+   {!!row.news?.length&&<ul aria-label={row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=><li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. Next delivery check {new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})} ({row.pending.zone}).</p>}

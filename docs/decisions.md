@@ -2,6 +2,8 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Shared tasks, calls and social evidence.** Require the invited joined member’s acceptance before assigning a new task. Only the accepted owner can complete it, and an open assignment is cleared on membership withdrawal. Phone handoffs open only the exact reviewed tel URI on an explicit click. For title-only public media, report the exact available metadata and bypass the synthesis model.
+
 **Student Calendar write and status watches.** Keep the Google read client, write client, and owner connector separate. Use one short-lived online token for an exact reviewed private event and verify the result with the student's read connection. Student public YouTube and TfL watches share the existing consent and scheduler. Compare reported line status at the reviewed interval. A silent first check establishes the baseline.
 
 **Grocery and budgeting.** Pin exact packs and quantities and recheck availability, price and budget before the user opens a reviewed merchant basket. The merchant handles delivery, final total and payment. Keep the monthly comparison in the browser, with a currency choice and separate estimates and recorded expenses.
