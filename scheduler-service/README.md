@@ -24,6 +24,8 @@ With any caller ID present, the sender sets `x-oron-scheduler-caller` to the ser
 2. After the receiver upgrade, release the scheduler with `ORON_SCHEDULER_PROTOCOL=auto` (the default) and the desired public automation ID. Railway instance IDs alone produce an instance declaration with the automation unspecified.
 3. If the sender must move first, set `ORON_SCHEDULER_PROTOCOL=legacy` before starting it and leave it there until the new receiver is deployed. Before rolling an upgraded receiver back, first return the sender to `legacy`. An older receiver rejects v2. The sender does not retry the same tick using another signature scheme.
 
+Tick logs include elapsed milliseconds and the HTTP status when received. Transport failures add a short phase and category. Raw errors, body text and credentials stay out of the logs. An HTTP 429 or 503 can set a bounded retry delay with the standard Retry-After header, including when the platform sends a non-JSON response.
+
 Run: `npm start`. Deploy anywhere Node 20+ runs (one process, no dependencies); a `Dockerfile` is included. The service only calls out to the Site; it exposes no ingress other than the health endpoint.
 
 Rollback: stop the service. The Site behaves exactly as before (no scheduled wakeups).
