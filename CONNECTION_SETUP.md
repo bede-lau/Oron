@@ -152,3 +152,9 @@ The reader shares the owner watch's robots checks, bounded reads, redirect refus
 During quiet hours the watch shows the number of changes waiting and the next delivery check in the student’s notification timezone. After quiet hours, the scheduler rechecks current permission and can send one summary to the originally verified chat. The receipt identifies the timezone of the attempt. An edit to the quiet window can release a pending alert on the next scheduler pass. Pausing or stopping cancels a queued alert. A different Telegram connection cannot receive it.
 
 The implementation uses the baseline-and-change pattern also found in changedetection.io. Oron's reader uses its existing four-host public source controls. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) · [Live GOV.UK student finance page](https://www.gov.uk/student-finance)
+
+### Student calendar files
+
+A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too.
+
+Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. Student briefs have no live Google Calendar connection. They use the most recently reviewed file data and the student's own study records.

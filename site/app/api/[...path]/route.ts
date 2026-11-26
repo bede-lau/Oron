@@ -226,6 +226,21 @@ async function handle(request:Request){
    if(!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student memory unavailable.');
    return json(outcome);
   }
+  if(path.join('/')==='student-workspace/calendar-import'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentStudyEnabled(actor.userId))throw new HttpError(404,'Student calendar unavailable.');
+   if(method!=='POST')throw new HttpError(405,'Use the calendar import controls.');
+   const {reviewCalendarFile,resolveCalendarFile}=await import('@/lib/oron/student-calendar-import');
+   const input=await jsonBody(request);
+   let result;
+   if(input?.operation==='review')result=await reviewCalendarFile(access.grant,input.file,input.ics,input.timeZone);
+   else if(input?.operation==='confirm'||input?.operation==='cancel')result=await resolveCalendarFile(access.grant,input.token,input.selected,input.operation==='cancel');
+   else throw new HttpError(400,'Choose a calendar import action.');
+   if(!await studentGrantCurrent(access.grant)||!studentStudyEnabled(actor.userId))throw new HttpError(404,'Student calendar unavailable.');
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/day'){
    const user=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
