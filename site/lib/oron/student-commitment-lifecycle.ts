@@ -54,10 +54,11 @@ export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date
  if(typeof id!=='string'||typeof version!=='string'||typeof review!=='string'||typeof token!=='string'||token.length>8000)throw stale();
  let draft:Draft;
  try{draft=JSON.parse(await unseal(token,g.scope+':commitment-review:'+id+review));}catch{throw stale();}
- if(draft.version!==version||draft.generation!==g.generation||draft.expires<=now)throw stale();
+ if(draft.version!==version||draft.generation!==g.generation)throw stale();
  const accepted=async()=>[await get(g.scope,kind,id),await get(g.scope,removed,id)].some(row=>row?.commitmentReceipt===review&&row.receiptGeneration===g.generation);
  const row=await get(g.scope,kind,id);
- if(!row||row.commitmentReview!==review||row.version!==version){if(await accepted())return {saved:true};throw stale();}
+ // An exact retry may acknowledge a completed action after the preview expires.
+ if(!row||row.commitmentReview!==review||row.version!==version||draft.expires<=now){if(await accepted())return {saved:true};throw stale();}
  const goal=await studyGoalView(g,row,now),current=commitmentItem(goal);
  if(!current)throw stale();
  if(draft.action==='edit'&&draft.at!==goal.nextDueAt&&draft.at<=now)throw stale();

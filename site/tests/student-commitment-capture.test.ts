@@ -123,6 +123,8 @@ test('two students can correct a saved commitment in place, close it early, and 
  f.sqlite.prepare('INSERT OR REPLACE INTO keys(key,value,updated_at) VALUES(?,?,?)').run(cursor.key,cursor.value,Date.now());
  const forget=await review(a,{...item,action:'forget'});assert.equal((await apply(b,forget.data)).status,409);
  assert.equal((await apply(a,forget.data)).status,200);assert.equal((await apply(a,forget.data)).status,200);
+ f.set(Date.now()+600_001);
+ assert.equal((await apply(a,forget.data)).status,200);
  assert.equal((await apply(a,{...forget.data,version:'forged'})).status,409);assert.equal((await apply(a,{...forget.data,token:'forged'})).status,409);
  assert.equal((await f.request(a,goals,'POST',{operation:'confirm',token:pending.token})).status,409);
  assert.equal((await apply(a,complete.data)).status,409);assert.equal((await apply(a,changed.data)).status,409);
