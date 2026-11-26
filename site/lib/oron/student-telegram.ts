@@ -41,7 +41,7 @@ async function replace(grant:StudentGrant,raw:string|null,next:Pair,bot?:Transpo
   SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}${channel.sql}${unique}${timely}
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
   .bind(key(grant),JSON.stringify(next),Date.now(),key(grant),raw,...guard.bindings,...channel.bindings,...(unique?[next.chatId]:[]),...(timely?[key(grant),Date.now()]:[]));
- const result=next.state==='off'?(await db().batch([write,db().prepare("DELETE FROM keys WHERE key IN (?,?) AND (SELECT json_extract(value,'$.version') FROM keys WHERE key=?)=?").bind('student-goal-chat:'+grant.scope,'student-reminder-chat:telegram:'+grant.scope,key(grant),next.version)]))[0]:await write.run();
+ const result=next.state==='off'?(await db().batch([write,db().prepare("DELETE FROM keys WHERE key IN (?,?,?) AND (SELECT json_extract(value,'$.version') FROM keys WHERE key=?)=?").bind('student-goal-chat:'+grant.scope,'student-reminder-chat:telegram:'+grant.scope,'student-voice-consent:'+grant.scope,key(grant),next.version)]))[0]:await write.run();
  if(!result.meta.changes)throw blocked();
 }
 function display(grant:StudentGrant,p:Pair|null){
@@ -147,7 +147,10 @@ export async function studentTelegramUpdate(update:Data){
  // The lookup and revalidation must refer to the same link, even if the student reconnects the same chat.
  if(!binding || binding.version!==stored.version || binding.botId!==stored.botId ||
     binding.chatId!==ids.chatId || binding.userId!==ids.userId)return true;
- if(typeof m.text!=='string'||!m.text.trim()||m.text.length>4096||!Number.isSafeInteger(m.date))return true;
+ const voice=m.voice!==undefined;
+ if(!Number.isSafeInteger(m.date)|| (voice?m.text!==undefined||m.audio!==undefined||m.document!==undefined:typeof m.text!=='string'||!m.text.trim()||m.text.length>4096))return true;
+ const reminderControl=!voice&&/^(?:voice reminder|cancel (?:voice )?reminder|confirm reminder)[.!]?$/i.test(m.text.trim());
+ if((voice||reminderControl)&&(m.forward_origin||m.forward_date||m.forward_from||m.forward_from_chat||m.forward_sender_name||m.is_automatic_forward||m.via_bot||m.sender_business_bot))return true;
  const now=Date.now(),age=now-m.date*1000;
  if(age>86_400_000||age < -60_000)return true;
  const guard=studentDeliveryGuard(access.grant,binding);
@@ -163,7 +166,9 @@ export async function studentTelegramUpdate(update:Data){
   const {studentDayChat,studentChatHelp}=await import('./student-reminder-brief');
   const {studentWatchChat}=await import('./student-public-watch');
   const {studentMemoryChat}=await import('./student-memory-chat');
-  const reply=await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)
+  const voiceReply=voice||/^(?:voice reminder|cancel (?:voice )?reminder)[.!]?$/i.test(m.text.trim())?
+   await (await import('./student-voice-reminder')).studentVoiceReminder(access.grant,binding,update.update_id,m,witnesses.get(binding)!.downloadVoice):null;
+  const reply=voice?voiceReply:voiceReply??await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)
    ??await studentMemoryChat(access.grant,binding,m.text)
    ??await studentWatchChat(access.grant,binding,update.update_id,m.text)
    ??await studentDayChat(access.grant,binding,update.update_id,m.text)

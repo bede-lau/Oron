@@ -12,7 +12,7 @@ import {db,keyGet,seal,unseal} from './store';
 export const studentChatHelp='I can show your private brief for today or tomorrow, set a one-time reminder, or help with a study goal. Try “Remind me to return my book tomorrow at 16:00 Europe/London”.';
 export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Imported calendar';time:string;at:number;file?:string};
 export type StudentDayResult={message:string;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean}[];date?:string;timeZone?:string;calendarVersion?:string|null};
-type Options={binding?:StudentDeliveryBinding;updateId?:number;version?:string;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
+type Options={sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
 type Pending={draft:CommitmentProposal;token?:string;notify:boolean;target?:ReminderTarget};
 type Envelope={version:string;generation:string|null;channel:string;expires:number;update:number;sealed:string|null};
 const keyFor=(grant:StudentGrant,binding?:StudentDeliveryBinding)=>'student-reminder-chat:'+(binding?'telegram:':'web:')+grant.scope;
@@ -57,15 +57,17 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   return {message:'Dismissed “'+goal.title+'”.'};
  }
  const move=/^(?:move|change|reschedule) (?:my |the )?reminder (?:“([^”]+)”|"([^"]+)"|(.+?)) to (.+?)[.!]?$/i.exec(message);
+ const rename=/^(?:change|correct) (?:the |my )?(?:reminder )?task to (.+)$/i.exec(message);
  const command=/^(confirm|cancel) reminder[.!]?$/i.exec(message)?.[1].toLowerCase();
  const begins=/^(?:please )?remind me to\b/i.test(message);
  const correction=/^(?:actually[, ]+|(?:change|move) (?:it|the reminder) to\s+|(?:make it|instead)\s+)(.+?)[.!]?$/i.exec(message);
  const dayAndTime=/^(?:today|tomorrow|\d{4}-\d{2}-\d{2}) at \S/i.test(message);
  const timeOnly=/^(?:at )?\d{1,2}(?::\d\d)?\s*(?:am|pm)?[.!]?$/i.test(message);
- if(!move&&!command&&!begins&&!correction&&!timeOnly&&!dayAndTime)return null;
+ if(!move&&!rename&&!command&&!begins&&!correction&&!timeOnly&&!dayAndTime)return null;
  const key=keyFor(grant,options.binding),channel=options.binding?.version??'web';
  const context=JSON.stringify([key,grant.generation,channel]);
- const guard=options.binding?studentDeliveryGuard(grant,options.binding):studentMutationGuard(grant);
+ const channelGuard=options.binding?studentDeliveryGuard(grant,options.binding):studentMutationGuard(grant);
+ const guard=options.sourceGuard?{sql:channelGuard.sql+options.sourceGuard.sql,bindings:[...channelGuard.bindings,...options.sourceGuard.bindings]}:channelGuard;
  const raw=await keyGet(key), envelope=raw?JSON.parse(raw) as Envelope:null;
  if(options.version&&envelope?.version!==options.version)throw new HttpError(409,'This reminder review changed. Refresh your workspace.');
  if(envelope?.channel===channel&&options.updateId!==undefined&&envelope.update>=options.updateId)return null;
@@ -87,9 +89,14 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   await save(null);
   return {stage:'saved',message:(pending.target?'Rescheduled “':'Saved “')+goal.title+'” for '+pending.draft.reminder.date+' at '+pending.draft.reminder.time+' '+goal.timeZone+'.'};
  }
+ if(rename&&!pending)return {message:'There is no current reminder to correct.'};
+ if(rename&&pending&&(rename[1].trim().length>120||/[\u0000-\u001f\u007f]/.test(rename[1]))){
+  const version=await save({...pending,token:undefined});
+  return {stage:'pending',version,message:'Use a task of up to 120 characters on one line, starting with “change task to”.'};
+ }
  if(!move&&!begins&&!pending)return null;
  let request=message, target=begins?undefined:pending?.target, originalZone:string|undefined;
- if(move){
+ if(move&&!rename){
   const name=(move[1]??move[2]??move[3]).trim().toLowerCase(),when=move[4];
   const matches=(await studentStudyGoals(grant,now)).filter(g=>g.schedule.type==='once'&&g.status==='active'&&g.title.toLowerCase()===name);
   const original=options.target?matches.find(g=>g.id===options.target?.id&&g.version===options.target.version):matches.length===1?matches[0]:undefined;
@@ -105,7 +112,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  }else if(timeOnly&&pending?.draft.reminder)request='Remind me to '+pending.draft.title+' '+pending.draft.reminder.date+' at '+message.replace(/^at\s+/i,'');
  const zone=originalZone??(!begins?pending?.draft.timeZone:undefined)??options.timeZone??pending?.draft.timeZone??'Europe/London';
  if(!validTimeZone(zone))throw new HttpError(400,'Choose a valid reminder time zone.');
- const turn=commitmentFromTurn(request,pending?.draft,{timeZone:zone,telegramReady:!!options.binding,now});
+ const turn=rename&&pending?{kind:'reply' as const,summary:'',draft:{...pending.draft,title:rename[1].trim(),person:null}}:commitmentFromTurn(request,pending?.draft,{timeZone:zone,telegramReady:!!options.binding,now});
  const notify=options.binding?true:options.notifyTelegram??pending?.notify??false;
  if(!turn||turn.kind!=='reply'||!turn.draft){
   const title=/^(?:please )?remind me to (.{1,120}?)\s*[.!]?$/i.exec(message)?.[1];
@@ -121,7 +128,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  const draft=turn.draft;
  if(!draft.reminder){
   const version=await save({draft,notify,target});
-  return {version,stage:'pending',message:'What time should I remind you on '+draft.pendingReminderDate+' ('+draft.timeZone+') to '+draft.title+'?'};
+  return {version,stage:'pending',message:draft.pendingReminderDate?'What time should I remind you on '+draft.pendingReminderDate+' ('+draft.timeZone+') to '+draft.title+'?':'When should I remind you to '+draft.title+'? Include the day and time.'};
  }
  const {date,time}=draft.reminder;
  const review=await reviewStudyGoal(grant,{title:draft.title,nextStep:draft.title,schedule:{type:'once',date,time},timeZone:draft.timeZone,tone:'gentle',notifyTelegram:notify},now,target);

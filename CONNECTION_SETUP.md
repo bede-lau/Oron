@@ -157,6 +157,12 @@ During quiet hours the watch shows the number of changes waiting and the next de
 
 The implementation uses the baseline-and-change pattern also found in changedetection.io. Oron's reader uses its existing four-host public source controls. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) · [Live GOV.UK student finance page](https://www.gov.uk/student-finance)
 
+### Student Telegram voice reminders
+
+In a linked private Telegram chat, type **voice reminder**. Oron explains that OpenAI will transcribe the next voice note. Send an original Ogg/Opus or M4A/AAC note within ten minutes, for example “Remind me to ask Maya about the group project tomorrow”. A note can be up to 60 seconds and 2 MiB. If the day or time is missing, type it in the same chat. If a name or task was misheard, type **change task to** followed by the full corrected task. Check the task, date, time and time zone, then type **confirm reminder**, send a corrected time, or type **cancel reminder**. **Cancel voice reminder** withdraws unused transcription permission.
+
+The signed webhook checks the private student, current bot and current chat link before fetching and transcribing. Oron keeps the audio and full transcript in memory during that request. It stores the private encrypted reminder review for ten minutes and retains content-free duplicate and usage markers for one day. The limit is four voice attempts per fifteen minutes and twelve per day for each student. The Site needs its existing OpenAI transcription configuration. Telegram and OpenAI operate their own services and retention policies.
+
 ### Student Google Calendar
 
 An enrolled student can connect one Google account in **Student Google Calendar**. The student chooses an account on Google, returns to the same signed-in Site identity, and confirms the account shown in the workspace. **Read today** and **Read tomorrow** fetch up to 50 primary-calendar events in the selected time zone. Oron indicates when Google has another result page. These reads run only when the student asks on the web. The ordinary day brief continues to use the student’s workspace records.

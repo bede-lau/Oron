@@ -58,8 +58,8 @@ export async function updateStudentAccess(owner:string,actor:string,active:boole
   .bind(key,value,Date.now(),owner,key,generation);
  if(active)return Number((await write.run()).meta.changes)===1;
  const scope=key.slice('student-workspace-access:'.length);
- const forget=db().prepare('DELETE FROM keys WHERE key IN (?,?,?) AND (SELECT value FROM keys WHERE key=?)=?')
-  .bind('student-telegram-binding:'+scope,'student-goal-chat:'+scope,'student-google-calendar:'+scope,key,value);
+ const forget=db().prepare('DELETE FROM keys WHERE key IN (?,?,?,?,?) AND (SELECT value FROM keys WHERE key=?)=?')
+  .bind('student-telegram-binding:'+scope,'student-goal-chat:'+scope,'student-google-calendar:'+scope,'student-voice-consent:'+scope,'student-reminder-chat:telegram:'+scope,key,value);
  const [result]=await db().batch([write,forget]);
  return Number(result.meta.changes)===1;
 }
