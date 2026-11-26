@@ -225,6 +225,9 @@ async function readMonitorSource(owner: string, provider: string, url: string, t
   } finally { await releaseMonitorFetch(lockKey, lease, cooldown); }
 }
 
+/** Same robots, redirect, provider lease and quota rules as the original owner watch. */
+export function readStudentPublicPage(scope:string,url:string){return readMonitorSource(scope,'public-page',publicWatchUrl(url));}
+
 /** Confirmed chat proposals produce one source and watch, fenced to the exact turn and proposal message. */
 export async function confirmPublicWatch(owner: string, conversationId: string, proposalMessageId: string, proposal: PublicWatchProposal, turn: TurnFence | undefined) {
   if (!turn || turn.conversationId !== conversationId) throw new HttpError(409, 'Please confirm this watch in the current conversation.');

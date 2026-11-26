@@ -1,3 +1,4 @@
+import {studentWatchActors} from './student-workspace';
 import {HttpError} from './auth';
 import {db,runtime,keyGet,keySet,settings,saveSettings} from './store';
 import {syncAllSources} from './sources';
@@ -46,6 +47,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  result.goalJobs=await segment('goal-jobs',async()=>(await import('./jobs')).tickAccountabilityJobs(owner,Date.now(),sourcePath,schedulerCredential),{error:'Goal check-ins need attention.'});
  if(schedulerCredential){
   result.studentStudyDelivery=await segment('student-study-delivery',async()=>(await import('./student-study-delivery')).tickStudentStudyGoals(owner,Date.now(),sourcePath,schedulerCredential),{error:'Student check-ins need attention.'});
+  await segment('student-memory-review-expiry',async()=>(await import('./student-memory')).purgeStudentMemoryReviews(Date.now()),null);
   await segment('student-goal-chat-expiry',async()=>(await import('./student-goal-chat')).purgeExpiredStudentGoalChats(Date.now()),null);
  }
  async function proactiveEmail(){result.proactiveEmail=await segment('proactive-email',async()=>(await import('./proactive-email')).checkProactiveEmail(owner),{status:'error',lastError:'Email checking could not start; the next scheduler tick will retry.'});}
@@ -79,6 +81,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  // source refresh, delivery and time-sensitive jobs on every signed tick.
  if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
  const tasks=budgeted?[events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,skillPurge,inbox,workflows,memoryLearning];
+ if(studentWatchActors().length)tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner),{error:'Student watches need attention.'});});
  const cursorKey='scheduler:segment-cursor:'+owner;
  let cursor=0;
  if(budgeted&&!overloaded()){

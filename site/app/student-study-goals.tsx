@@ -11,7 +11,7 @@ import {accountabilityGoalInput, type AccountabilitySetupDraft} from '@/lib/oron
 const endpoint='/api/student-workspace/study-goals';
 const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 function cadence(goal:StudyGoalReview['fields']){
- return (goal.schedule.type==='weekly'?days[goal.schedule.weekday]+'s':'Daily')+' at '+goal.schedule.time+' ('+goal.timeZone+')';
+ return (goal.schedule.type==='once'?goal.schedule.date:goal.schedule.type==='weekly'?days[goal.schedule.weekday]+'s':'Daily')+' at '+goal.schedule.time+' ('+goal.timeZone+')';
 }
 const post=<T,>(body:object)=>request<T>(endpoint,{method:'POST',body:JSON.stringify(body)});
 
@@ -23,7 +23,7 @@ export default function StudentStudyGoals({telegram=false}:{telegram?:boolean}={
  const [zone,setZone]=useState('Europe/London'),[tone,setTone]=useState('gentle');
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const read=useCallback((signal?:AbortSignal)=>request<{goals:StudentStudyGoal[]}>(endpoint,{signal})
-  .then(data=>{if(!signal?.aborted){setGoals(data.goals);setError('');}})
+  .then(data=>{if(!signal?.aborted){setGoals(data.goals.filter(goal=>goal.schedule.type!=='once'));setError('');}})
   .catch(reason=>{if(!signal?.aborted){setGoals([]);setError(reason instanceof Error?reason.message:'Could not load your study goals.');}}),[]);
  useEffect(()=>{
   const controller=new AbortController();

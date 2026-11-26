@@ -178,6 +178,90 @@ async function handle(request:Request){
    if(path[1]==='tick')return json(await serviceTick(owner,GOAL_RUN_SOURCE_PATHS.automationTick));
    throw new HttpError(404,'Not found.');
   }
+  if(path.join('/')==='student-workspace/watches'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentWatchEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
+   const watch=await import('@/lib/oron/student-public-watch');
+   let data;
+   if(method==='GET')data={watches:await watch.studentWatches(access.grant)};
+   else if(method==='POST'){
+    const input=await jsonBody(request);
+    if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a watch action.');
+    if(input.operation==='review')data=await watch.reviewStudentWatch(access.grant,input);
+    else if(input.operation==='confirm')data=await watch.confirmStudentWatch(access.grant,input.token);
+    else data=await watch.changeStudentWatch(access.grant,input);
+   }else throw new HttpError(405,'Use the student watch controls.');
+   if(!await studentGrantCurrent(access.grant)||!studentWatchEnabled(user.userId))throw new HttpError(404,'Student public watches unavailable.');
+   return json(data);
+  }
+  if(path.join('/')==='student-workspace/healthkit'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentHealthEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentHealthEnabled(user.userId))throw new HttpError(404,'Student Health import unavailable.');
+   const health=await import('@/lib/oron/healthkit-import');
+   let result;
+   if(method==='GET')result=await health.readHealthImport(access.grant.scope,access.grant);
+   else if(method==='POST')result=await health.updateHealthImport(access.grant.scope,await jsonBody(request),Date.now(),access.grant);
+   else throw new HttpError(405,'Use your Health import controls.');
+   if(!await studentGrantCurrent(access.grant)||!studentHealthEnabled(user.userId))throw new HttpError(404,'Student Health import unavailable.');
+   return json(result);
+  }
+  if(path.join('/')==='student-workspace/memory'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student')throw new HttpError(404,'Student memory unavailable.');
+   const {studentMemoryRecall,reviewStudentMemory,resolveStudentMemory}=await import('@/lib/oron/student-memory');
+   let outcome;
+   if(method==='GET')outcome={memories:await studentMemoryRecall(access.grant,new URL(request.url).searchParams.get('q')??'')};
+   else if(method==='POST'){
+    const b=await jsonBody(request);
+    if(b?.operation==='review'||b?.operation==='reviewForget')outcome=await reviewStudentMemory(access.grant,{action:b.operation==='reviewForget'?'forget':'save',id:b.id,version:b.version,title:b.title,text:b.text});
+    else if(b?.operation==='confirm'||b?.operation==='cancel')outcome=await resolveStudentMemory(access.grant,b.nonce,b.operation==='confirm');
+    else throw new HttpError(400,'Choose a memory action.');
+   }else throw new HttpError(405,'Use the memory controls.');
+   if(!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student memory unavailable.');
+   return json(outcome);
+  }
+  if(path.join('/')==='student-workspace/day'){
+   const user=await authenticatedRequest(request);
+   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(user.userId);
+   if(access.mode!=='student'||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student day unavailable.');
+   const {studentDayBrief,studentDayTurn,studentChatHelp}=await import('@/lib/oron/student-reminder-brief');
+   let data;
+   if(method==='GET'){
+    const query=new URL(request.url).searchParams,day=query.get('day')??'today';
+    if(day!=='today'&&day!=='tomorrow')throw new HttpError(400,'Choose today or tomorrow.');
+    data=await studentDayBrief(access.grant,day,query.get('zone')??undefined);
+   }else if(method==='POST'){
+    const input=await jsonBody(request);
+    if(input?.operation==='dismiss'){
+     const {changeStudyGoal}=await import('@/lib/oron/student-study-goals');
+     data=await changeStudyGoal(access.grant,{operation:'dismiss',id:input.id,version:input.version});
+    }else if(typeof input?.text==='string'){
+     data=await studentDayTurn(access.grant,input.text,{version:typeof input.version==='string'?input.version:undefined,timeZone:typeof input.timeZone==='string'?input.timeZone:undefined,notifyTelegram:input.notifyTelegram===true,target:typeof input.target?.id==='string'&&typeof input.target?.version==='string'?{id:input.target.id,version:input.target.version}:undefined})??{message:studentChatHelp};
+    }else throw new HttpError(400,'Enter a reminder or choose a brief.');
+   }else throw new HttpError(405,'Use your private day controls.');
+   if(!await studentGrantCurrent(access.grant)||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student day unavailable.');
+   return json(data);
+  }
+  if(path.join('/')==='student-workspace/notification-preferences'){
+   const actor=await authenticatedRequest(request);
+   const {studentWorkspace,studentTelegramEnabled,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor.userId);
+   if(access.mode!=='student'||!studentTelegramEnabled(actor.userId))throw new HttpError(404,'Student notification preferences unavailable.');
+   const prefs=await import('@/lib/oron/student-notification-preferences');
+   let data;
+   if(method==='GET')data=await prefs.studentNotificationPreferences(access.grant);
+   else if(method==='POST')data=await prefs.saveStudentNotificationPreferences(access.grant,await jsonBody(request));
+   else throw new HttpError(405,'Use the quiet-hour settings controls.');
+   if(!await studentGrantCurrent(access.grant)||!studentTelegramEnabled(actor.userId))throw new HttpError(404,'Student notification preferences unavailable.');
+   return json(data);
+  }
   if(path[0]==='student-workspace'){
    if(path[1]!=='journal' && !(['study-goals','telegram'].includes(path[1]) && path.length===2))throw new HttpError(404,'Student workspace operation not found.');
    const actor=await authenticatedRequest(request);

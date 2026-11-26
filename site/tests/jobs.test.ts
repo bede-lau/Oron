@@ -4,6 +4,7 @@ import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
 import type {Data} from '../lib/oron/store';
 
+const swissPublicNetwork=globalThis.fetch.bind(globalThis);
 const environment:Data={OPENAI_API_KEY:'fixture-key',MODEL_FIRST_ROUTER:'false',SITE_OWNER_PRIVATE:'true',SERVICE_TICKS_ENABLED:'true',TELEGRAM_BOT_TOKEN:'fixture-telegram-token'};(globalThis as unknown as Data).__oronJobsEnv=environment;(globalThis as unknown as Data).__oronJobsUser={userId:'owner'};
 registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:workers')return {url:'oron-jobs:env',shortCircuit:true};if(specifier==='@/app/chatgpt-auth')return {url:'oron-jobs:identity',shortCircuit:true};if(specifier.startsWith('@/'))return {url:new URL(`../${specifier.slice(2)}.ts`,import.meta.url).href,shortCircuit:true};if(specifier.startsWith('./')&&!/\.[A-Za-z0-9]+$/.test(specifier))return next(`${specifier}.ts`,context);return next(specifier,context);},load(url,context,next){if(url==='oron-jobs:env')return {format:'module',source:'export const env=globalThis.__oronJobsEnv;export const waitUntil=(promise)=>{void promise;};',shortCircuit:true};if(url==='oron-jobs:identity')return {format:'module',source:'export const getChatGPTUser=async()=>globalThis.__oronJobsUser;',shortCircuit:true};return next(url,context);}});
 
@@ -1811,6 +1812,76 @@ test('Swiss timetable chat verifies the exact station pair and dates against the
     assert.ok(independent.connections.some((entry:Data)=>result.reply.sections.some(s=>s.items.some(row=>row.includes(entry.from.departure.slice(0,16).replace('T',' ')) && row.includes(entry.to.arrival.slice(0,16).replace('T',' '))))));
     t.diagnostic('Independent Swiss source returned '+result.reply.sections[0]!.items[0]);
   }else{bad=true;const empty=await ask('owner',prompt,false,undefined,chat.id,{deferMemoryJob:true});assert.match(empty.reply.summary,/no verified connection/);}
+});
+
+test('Swiss fare chat prices the chosen connection, preserves published scope, and falls back on a changed service or provider quota',async t=>{
+  fixture(t);
+  const initial=Date.parse('2026-11-25T12:00:00Z');let now=initial;t.mock.method(Date,'now',()=>now++);
+  const day='2026-11-27',chat=await conversationStore(db()).create('owner');
+  const talk=async(text:string)=>(await ask('owner',text,false,undefined,chat.id,{deferMemoryJob:true})).reply;
+  const service=(minute:string,trip:string)=>{
+    const depart=day+'T12:'+minute+':00+0100',arrive=day+'T13:'+minute+':00+0100';
+    const from={station:{id:'8507000',name:'Bern'},departure:depart},to={station:{id:'8500010',name:'Basel SBB'},arrival:arrive};
+    return {from,to,products:['IC 6'],transfers:0,sections:[{departure:from,arrival:to,walk:null,journey:{operator:'SBB',category:'IC',trip:{id:trip},passList:[{untouched:'provider field'}]}}]};
+  };
+  const first=service('04','one'),second=service('32','two');
+  let options=[second,first],mode='quote';const posted:unknown[]=[];
+  t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=new URL(String(input));assert.equal(url.origin,'https://transport.opendata.ch');
+    if(url.pathname==='/v1/connections')return Response.json({connections:options});
+    assert.equal(url.pathname,'/v1/fare');assert.equal(init?.method,'POST');assert.equal(init?.redirect,'error');
+    posted.push(JSON.parse(String(init?.body)));
+    if(mode==='quota')return new Response('busy',{status:503,headers:{'retry-after':'120'}});
+    return Response.json({currency:mode==='wrong'?'EUR':'CHF',product:'Streckenbillett',fares:{'2nd':{full:42,halfFare:21},'1st':{full:72,halfFare:36}}});
+  });
+  const show='Find a Swiss train from Bern to Basel SBB on '+day+' after 12:00';
+  const quoted='Show Swiss train fares from Bern to Basel SBB on '+day+' at ';
+  const timetable=await talk(show);assert.match(timetable.summary,/Swiss rail connections/);assert.equal(posted.length,0);
+  const fare=await talk('Fare for option 2');
+  assert.deepEqual(posted,[second]);assert.match(fare.summary,/option 2/);assert.match(JSON.stringify(fare.sections),/12:32.*CHF 42.00.*21.00.*72.00.*36.00/);
+  assert.match(JSON.stringify(fare),/Checked 2026-11-25 12:00 UTC/);assert.match(JSON.stringify(fare),/one week/);
+  assert.ok(fare.sources.some(s=>s.url==='https://www.sbb.ch/en/offers/point-to-point-ticket'));
+  assert.ok(fare.sources.some(s=>s.url.endsWith('#fare')));
+  now+=2000;await talk(quoted+'12:32');assert.equal(posted.length,1,'identical connection reuses the original ten-minute read');
+  options=[first,service('32','replacement')];
+  const changed=await talk('Fare for option 1');assert.match(changed.summary,/could not match/);assert.equal(posted.length,1);
+  assert.doesNotMatch(JSON.stringify(changed),/CHF 42/);
+  mode='quota';const unavailable=await talk(quoted+'12:04');
+  assert.match(unavailable.summary,/busy/);assert.match(JSON.stringify(unavailable.sections),/12:04/);assert.equal(posted.length,2);
+  now+=60_000;await talk(quoted+'12:32');assert.equal(posted.length,2,'provider Retry-After is shared across exact connections');
+  now+=70_000;mode='wrong';const bad=await talk(quoted+'12:32');assert.match(bad.summary,/verifiable CHF/);assert.doesNotMatch(JSON.stringify(bad),/CHF 42/);
+  options=[first,service('04','ambiguous')];const ambiguous=await talk(quoted+'12:04');assert.match(ambiguous.summary,/could not match/);assert.equal(posted.length,3);
+  now+=16*60000;const stale=await talk('Fare for option 1');assert.match(stale.summary,/show the Swiss trains again/);
+  const {isSwissRailTurn}=await import('../lib/oron/swiss-rail.ts');
+  assert.equal(isSwissRailTurn('Fare for option 2'),false);assert.equal(isSwissRailTurn('Fare for Swiss train option 2'),true);
+  options=[first];now=Date.parse(day+'T12:04:20+01:00');const departed=await talk(quoted+'12:04');
+  assert.match(departed.summary,/reached its scheduled departure/);assert.equal(posted.length,3);
+});
+
+test('Swiss public fare and SBB handoff match an independent read of this same dated connection', {skip:process.env.ORON_SWISS_FARE_LIVE!=='true'},async t=>{
+  const network=swissPublicNetwork;fixture(t);
+  // A live timetable must use the wall clock even when another job used a historical test clock.
+  t.mock.method(Date,'now',()=>new Date().getTime());
+  globalThis.fetch=async(input,init)=>{
+    const url=new URL(String(input));
+    assert.equal(url.origin,'https://transport.opendata.ch');
+    assert.ok(['/v1/connections','/v1/fare'].includes(url.pathname));
+    const response=await network(input,init);
+    t.diagnostic(url.pathname+' '+response.status+' '+(response.headers.get('content-type')||''));
+    return response;
+  };
+  const day=new Date(Date.now()+2*86400000).toISOString().slice(0,10),chat=await conversationStore(db()).create('owner');
+  const {reply}=await ask('owner','Show Swiss train fares from Bern to Basel SBB on '+day+' after 12:00',false,undefined,chat.id,{deferMemoryJob:true});
+  assert.match(reply.summary,/Published adult point-to-point fares for option 1/);
+  const timetable=await (await network(reply.sources[0]!.url)).json() as Data;
+  const matching=timetable.connections.filter((c:Data)=>c.from.station.name==='Bern'&&c.to.station.name==='Basel SBB'&&reply.sections.at(-1)!.title.includes(c.from.departure.slice(0,16).replace('T',' '))&&reply.sections.at(-1)!.title.includes(c.to.arrival.slice(0,16).replace('T',' ')));
+  assert.equal(matching.length,1);
+  const res=await network('https://transport.opendata.ch/v1/fare',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(matching[0]),redirect:'error'});
+  assert.equal(res.status,200);const independent=await res.json() as Data;
+  assert.equal(independent.currency,'CHF');assert.equal(independent.product,'Streckenbillett');
+  for(const p of [independent.fares['2nd'].full,independent.fares['2nd'].halfFare,independent.fares['1st'].full,independent.fares['1st'].halfFare])assert.ok(JSON.stringify(reply.sections.at(-1)).includes('CHF '+p.toFixed(2)));
+  assert.ok(reply.sources.some(s=>s.url==='https://www.sbb.ch/en/offers/point-to-point-ticket'));
+  t.diagnostic(reply.sections.at(-1)!.title+' · '+JSON.stringify(independent.fares));
 });
 
 test('a student sets a workout goal in ordinary chat, celebrates a win, chooses a smaller step and changes the scheduled tone and cadence',async t=>{

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {env} from 'cloudflare:workers';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import {studentFixture} from './student-workspace-fixture.ts';
@@ -20,29 +22,46 @@ test('two independent students use private journals and an owner withdraws and r
    load(id){if(id==='\0student-test')return `import React from 'react';import {createRoot} from 'react-dom/client';
      import StudentJournal from '/app/student-journal.tsx';import StudentAccess from '/app/oron-student-access.tsx';
      const view=document.body.dataset.branch==='StudentShell'?StudentJournal:StudentAccess;
-     createRoot(document.getElementById('root')).render(React.createElement(view,{studyGoals:document.body.dataset.study==='true'}));`;}
+     createRoot(document.getElementById('root')).render(React.createElement(view,{studyGoals:document.body.dataset.study==='true',healthImport:document.body.dataset.health==='true'}));`;}
   }],build:{write:false,minify:false,rollupOptions:{input:entry}}
  });
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- const errors=[];
+ const errors=[], healthWrites=[];
  async function open(actor){
   const context=await browser.newContext(),page=await context.newPage();
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('https://student.example.test/',async route=>{
    const {branch,props}=await f.landing(actor);
    const html=branch==='main'?'<main>'+props.children+'</main>':
-    '<body data-branch="'+branch+'" data-study="'+String(props.studyGoals===true)+'"><div id="root"></div><script type="module" src="'+entry+'"></script></body>';
+    '<body data-branch="'+branch+'" data-study="'+String(props.studyGoals===true)+'" data-health="'+String(props.healthImport===true)+'"><div id="root"></div><script type="module" src="'+entry+'"></script></body>';
    await route.fulfill({contentType:'text/html',body:'<!doctype html>'+html});
   });
   await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:script}));
   await page.route('**/api/**',async route=>{
    const req=route.request(),res=await f.request(actor,new URL(req.url()).pathname,req.method(),req.postData()?req.postDataJSON():undefined);
+   if(new URL(req.url()).pathname==='/api/student-workspace/healthkit' && req.method()==='POST')healthWrites.push([actor,req.postDataJSON().operation]);
    await route.fulfill({status:res.status,contentType:'application/json',body:await res.text()});
   });
   await page.goto('https://student.example.test/');return page;
  }
+ Object.assign(env,{STUDENT_HEALTH_IMPORT_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
  const [a,b,owner]=await Promise.all([open('student-a'),open('student-b'),open('private-owner')]);
+ await a.getByRole('button',{name:'Enable reviewed step imports'}).click();
+ const exportsFile=fileURLToPath(new URL('./fixtures/reviewed-week.json',import.meta.url));
+ await a.getByLabel('Choose your reviewed Oron Health JSON file').setInputFiles(exportsFile);
+ const preview=a.getByRole('region',{name:'Review step totals'});
+ await preview.getByText('Weekly step overview').waitFor();
+ assert.deepEqual(healthWrites,[['student-a','enable']]);
+ await preview.getByRole('button',{name:'Save these totals in Oron'}).click();
+ await a.getByRole('region',{name:'Saved step totals'}).waitFor();
+ await b.reload();
+ await b.getByRole('button',{name:'Enable reviewed step imports'}).waitFor();
+ assert.equal(await b.getByRole('region',{name:'Saved step totals'}).count(),0);
+ a.once('dialog',d=>d.accept());
+ await a.getByRole('button',{name:'Disconnect and delete imports'}).click();
+ await a.getByRole('button',{name:'Enable reviewed step imports'}).waitFor();
+ assert.deepEqual(healthWrites,[['student-a','enable'],['student-a','import'],['student-a','disconnect']]);
  async function save(page,note){
   await page.getByRole('button',{name:'Enable journal'}).click();
   await page.getByLabel('Reflection',{exact:true}).fill(note);

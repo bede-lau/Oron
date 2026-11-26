@@ -60,17 +60,22 @@ export function reviewCommitment(draft: CommitmentProposal, telegramReady: boole
   return items.join('\n\n');
 }
 
-function setReminder(draft: CommitmentProposal, date: string, time: string, now: number): CommitmentProposal | string {
-  const at = zonedTimeToUtc(date, time, draft.timeZone);
+export function exactReminderTime(date:string,time:string,timeZone:string,now:number):number|string {
+  const at = zonedTimeToUtc(date, time, timeZone);
   const matches = (timestamp: number) => {
-    const local = localDateTime(timestamp, draft.timeZone);
+    const local = localDateTime(timestamp, timeZone);
     return local.date === date && local.time === time;
   };
   if (!matches(at) || [-120, -60, -30, 30, 60, 120].some(minutes => matches(at + minutes * 60_000))) {
     return 'That clock time is affected by a time change. Choose another reminder time.';
   }
   if (at <= now) return 'That reminder time has passed. Choose a future reminder time.';
-  return { ...draft, reminder: { date, time, at }, pendingReminderDate: undefined };
+  return at;
+}
+
+function setReminder(draft: CommitmentProposal,date:string,time:string,now:number):CommitmentProposal|string {
+  const at=exactReminderTime(date,time,draft.timeZone,now);
+  return typeof at==='string'?at:{...draft,reminder:{date,time,at},pendingReminderDate:undefined};
 }
 
 function reminderClock(text: string): string | null {
