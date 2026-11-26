@@ -139,6 +139,12 @@ For a recurring study or workout goal, use Telegram’s Reply action on its late
 
 **Unlink Telegram** stops future deliveries to that destination. A Site owner revoking workspace access also clears the pairing and pending conversation. Regranting workspace access requires the student to connect again. Use the owner revoke control before rolling out narrower server bindings. A change to the configured bot or its webhook requires the student to verify the connection again. Messages already accepted by Telegram remain with that service. [Telegram private bot deep links](https://core.telegram.org/bots/features#deep-linking) · [Telegram webhook authentication](https://core.telegram.org/bots/api#setwebhook)
 
+### Private student commitments
+
+In **Your day**, enter a single promise such as “I promised Maya Chen I’d send the slides by tomorrow at 4pm” or start with “Capture a commitment:”. Check the original text and edit the task, literal person name, deadline date, time and time zone. Phrases such as “them” and “Friday afternoon” leave fields open for correction. Choose **No person** when appropriate. **Review commitment** shows the exact fields, and **Save private commitment** adds the encrypted one-time item to your workspace. The review expires after ten minutes. Saving or cancelling clears the original note from the draft.
+
+Active reminders show the saved name and deadline, including overdue commitments until you dismiss them. Rescheduling keeps the reviewed name. This capture uses the student's existing study/reminder enrollment and performs no contact search, calendar write or Telegram delivery. The existing voice flow continues to produce ordinary one-time reminders. Vikunja's open-source quick add also extracts a due date from typed task text. Oron adds an explicit review and treats the name as a private label. [Vikunja Quick Add Magic](https://vikunja.io/help/quick-add-magic/)
+
 ### Student spending ledger
 
 Set `STUDENT_LEDGER_PARTICIPANTS` to a JSON list of exact signed-in identities already enrolled in the student workspace. A student opens their private ledger to review additions, corrections or removal. They can enter amounts in supported currencies and keep recorded figures separate from estimates. Entries stay encrypted in the student's namespace and do not use bank credentials. Review tokens expire and become unusable if access is revoked or restored. The owner sees enrollment status only.

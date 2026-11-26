@@ -3,6 +3,8 @@
 import {useCallback,useEffect,useState,useSyncExternalStore} from 'react';
 import {Button} from '@/components/ui/button';
 import StudentAgendaCalendar from './student-agenda-calendar';
+import StudentCommitmentFields from './student-commitment-fields';
+import {startsStudentCommitment,type CommitmentFields} from '@/lib/oron/student-commitment-capture';
 import StudentCalendarImport from './student-calendar-import';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
@@ -21,6 +23,7 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
  const [loadedBrief,setBrief]=useState<(StudentDayResult&{selection:string})|null>(null),[text,setText]=useState(''),[feedback,setFeedback]=useState('');
  const brief=loadedBrief?.selection===day&&loadedBrief.timeZone===zone?loadedBrief:null;
  const [version,setVersion]=useState<string>(),[stage,setStage]=useState<StudentDayResult['stage']>();
+ const [fields,setFields]=useState<CommitmentFields>(),[captureText,setCaptureText]=useState('');
  const [target,setTarget]=useState<{id:string;version:string}>();
  const [notify,setNotify]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const read=useCallback((signal?:AbortSignal)=>{
@@ -34,11 +37,12 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
   return ()=>controller.abort();
  },[read]);
  async function post(body:object){return request<StudentDayResult>(endpoint,{method:'POST',body:JSON.stringify(body)});}
- async function send(message:string){
+ async function send(message:string,corrected?:CommitmentFields){
   if(busy||!message.trim())return;
   setBusy(true);setError('');
   try{
-   const result=await post({text:message,version,timeZone:zone,notifyTelegram:notify,target});
+   const result=await post(corrected?{operation:'review-commitment',version,fields:corrected}:{text:message,version,timeZone:zone,notifyTelegram:notify,target});
+   setFields(result.commitmentFields);setCaptureText(result.captureText??'');
    setFeedback(result.message);setText('');
    if(result.stage){setVersion(result.version);setStage(result.stage);}
    if(result.stage==='saved'||result.stage==='cancelled'){setVersion(undefined);setTarget(undefined);await read();}
@@ -57,17 +61,19 @@ export default function StudentDay({telegram,googleCalendar=false}:{telegram:boo
   {brief&&<div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>}
   {googleCalendar&&brief?.date&&<StudentAgendaCalendar key={[day,brief.date,zone].join('|')} day={day} date={brief.date} zone={zone} refreshBrief={read}/>}
   <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
-  <form className="grid gap-2" onSubmit={e=>{e.preventDefault();void send(text);}}>
-   <label>One-time reminder<input required maxLength={600} value={text} onChange={e=>setText(e.target.value)} placeholder="Remind me to return my book tomorrow at 16:00"/></label>
-   {telegram&&<label><input type="checkbox" checked={notify} disabled={stage==='review'||stage==='pending'} onChange={e=>setNotify(e.target.checked)}/> Send this reminder to my linked Telegram chat</label>}
-   <Button type="submit" disabled={busy||!text.trim()}>{stage==='pending'||stage==='review'?'Update reminder review':'Review reminder'}</Button>
+  <form className="grid gap-2" onSubmit={e=>{e.preventDefault();if(fields)void send('review commitment',fields);else void send(text);}}>
+   {fields?<StudentCommitmentFields fields={fields} source={captureText} disabled={busy} change={next=>{setFields(next);setStage('pending');setFeedback('Review your changes before saving.');}}/>:<>
+    <label>One-time reminder or commitment<input required maxLength={600} value={text} onChange={e=>setText(e.target.value)} placeholder="I promised Maya I’d send the slides by tomorrow at 4pm"/></label>
+    <p>Start with “Remind me to”, “I promised”, or “Capture a commitment:”.</p></>}
+   {telegram&&!fields&&!startsStudentCommitment(text)&&<label><input type="checkbox" checked={notify} disabled={stage==='review'||stage==='pending'} onChange={e=>setNotify(e.target.checked)}/> Send this reminder to my linked Telegram chat</label>}
+   {(!fields||stage!=='review')&&<Button type="submit" disabled={busy||(fields?fields.personState==='unresolved':!text.trim())}>{fields?'Review commitment':stage==='pending'||stage==='review'?'Update reminder review':startsStudentCommitment(text)?'Review commitment':'Review reminder'}</Button>}
   </form>
   {feedback&&<p className="whitespace-pre-line" role="status">{feedback}</p>}
   {(stage==='review'||stage==='pending')&&<div className="flex gap-2">
-   {stage==='review'&&<Button type="button" disabled={busy} onClick={()=>void send('confirm reminder')}>Confirm reminder</Button>}
-   <Button type="button" variant="outline" disabled={busy} onClick={()=>void send('cancel reminder')}>Cancel reminder</Button>
+   {stage==='review'&&<Button type="button" disabled={busy} onClick={()=>void send('confirm reminder')}>{fields?'Save private commitment':'Confirm reminder'}</Button>}
+   <Button type="button" variant="outline" disabled={busy} onClick={()=>void send('cancel reminder')}>{fields?'Cancel commitment':'Cancel reminder'}</Button>
   </div>}
-  {!!brief?.reminders?.length&&<section aria-label="Active reminders"><h3>Active reminders</h3><ul>{brief.reminders.map(r=><li key={r.id} className="flex items-center justify-between gap-2"><span>{r.title} · {new Date(r.at).toLocaleString(undefined,{timeZone:brief.timeZone})}</span><Button type="button" variant="outline" disabled={busy} aria-label={'Reschedule '+r.title} onClick={()=>{setText('Move reminder “'+r.title+'” to ');setTarget({id:r.id,version:r.version});setNotify(r.telegram);setFeedback('Enter the new day and time, then review the change.');}}>Reschedule</Button><Button type="button" variant="outline" disabled={busy} aria-label={'Dismiss '+r.title} onClick={()=>void dismiss(r.id,r.version)}>Dismiss</Button></li>)}</ul></section>}
+  {!!brief?.reminders?.length&&<section aria-label="Active reminders"><h3>Active reminders</h3><ul>{brief.reminders.map(r=><li key={r.id} className="flex items-center justify-between gap-2"><span>{r.title}{r.commitment&&<> · {r.commitment.person??'No person'}{r.overdue?' · Overdue':''}</>} · {new Date(r.at).toLocaleString(undefined,{timeZone:brief.timeZone})} {brief.timeZone}</span><Button type="button" variant="outline" disabled={busy||!!fields} aria-label={'Reschedule '+r.title} onClick={()=>{setText('Move reminder “'+r.title+'” to ');setTarget({id:r.id,version:r.version});setNotify(r.telegram);setFeedback('Enter the new day and time, then review the change.');}}>Reschedule</Button><Button type="button" variant="outline" disabled={busy} aria-label={'Dismiss '+r.title} onClick={()=>void dismiss(r.id,r.version)}>Dismiss</Button></li>)}</ul></section>}
   {error&&<p role="alert">{error}</p>}
  </Card>;
 }
