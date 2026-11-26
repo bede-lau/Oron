@@ -117,3 +117,25 @@ test('configured interpretation model extracts the same event from a synthetic P
   assert.match(event.location,/North Lab/i);
  }
 });
+
+
+test('a reviewed attachment export imports into the originating student’s day brief',async t=>{
+ const f=calendarCaptureFixture();t.after(f.close);f.allowGoals([a,b]);
+ t.mock.method(Date,'now',()=>Date.parse('2027-01-17T11:00:00Z'));
+ const extraction=await f.post(a,f.file());
+ assert.equal(extraction.status,200);
+ const preview=await extraction.json() as CapturePreview;
+ const exported=await f.post(a,approve(preview));
+ assert.equal(exported.status,200);
+ const raw=await exported.text();
+ const path='/api/student-workspace/calendar-import';
+ const reviewed=await f.request(a,path,'POST',{operation:'review',file:'reviewed-seminar.ics',ics:raw,timeZone:'Europe/London'});
+ assert.equal(reviewed.status,200);
+ const confirmation=await reviewed.json() as {token:string;events:{index:number}[]};
+ assert.equal(confirmation.events.length,1);
+ assert.equal((await f.request(b,path,'POST',{operation:'confirm',token:confirmation.token,selected:[0]})).status,409);
+ assert.equal((await f.request(a,path,'POST',{operation:'confirm',token:confirmation.token,selected:[0]})).status,200);
+ const brief='/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon';
+ assert.match(await (await f.request(a,brief)).text(),/14:00 · Imported calendar · Algebra seminar \(reviewed-seminar.ics\)/);
+ assert.doesNotMatch(await (await f.request(b,brief)).text(),/Algebra seminar/);
+});
