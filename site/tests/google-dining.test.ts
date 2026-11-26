@@ -37,6 +37,16 @@ test('Gmail receipt admission requires Google authentication and the exact branc
   const client = new GoogleClient('fixture-token', {fetcher});
   const [receipt] = await client.listGmail('from:reserve-noreply@google.com', 8, {verifyGoogleSender:true});
   assert.equal(matchesGoogleDiningReceipt(receipt,request),true);
+  for (const label of ['UTC', 'GMT+0', 'Greenwich Mean Time', 'GMT\u200e']) {
+    assert.equal(matchesGoogleDiningReceipt({...receipt,content:receipt.content.replace('(GMT)', `(${label})`)},request),true,label);
+  }
+  for (const label of ['GMT+01:00', 'GMT−5', 'UTC+14:30']) {
+    assert.equal(matchesGoogleDiningReceipt({...receipt,content:receipt.content.replace('(GMT)', `(${label})`)},request),false,label);
+  }
+  const summerLocal = {...request,date:'2026-06-29'};
+  const summerReceipt = {...receipt,content:receipt.content.replace('30 Nov 2026','29 Jun 2026')};
+  assert.equal(matchesGoogleDiningReceipt(summerReceipt,summerLocal),false,'British summer time does not match GMT');
+  assert.equal(matchesGoogleDiningReceipt({...summerReceipt,content:summerReceipt.content.replace('(GMT)','(GMT+01:00)')},summerLocal),true);
   for (const edit of [
     {venue:'Red Heron'}, {area:'Leeds'}, {date:'2026-11-29'}, {date:'2027-11-30'},
     {time:'18:00'}, {partySize:3}, {timeZone:'America/New_York'},
