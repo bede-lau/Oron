@@ -46,8 +46,23 @@ test('owner reviews, retries a committed save, corrects and forgets manual entri
   await totals.getByText(/Recorded expenses 10.75 GBP/).waitFor();
   const categories=page.getByRole('region',{name:'Expenses by category'});
   await categories.getByText(/Lunch · Recorded 10.75 GBP, estimated 0.00 GBP/).waitFor();
+  const limit=page.getByRole('textbox',{name:'Monthly expense limit'});
+  const comparison=page.getByRole('region',{name:'Monthly expense limit'});
+  await limit.fill('10.00');
+  await comparison.getByText(/Recorded expenses · 0.75 GBP above your limit/).waitFor();
+  await limit.fill('15');
+  await comparison.getByText(/Recorded expenses · 4.25 GBP below your limit/).waitFor();
+  await page.getByLabel('Limit currency').selectOption('JPY');
+  assert.equal(await limit.inputValue(),'');
+  await limit.fill('1.50');
+  await comparison.getByRole('alert').waitFor();
+  await limit.fill('150');
+  await comparison.getByText(/no recorded expenses in this currency/i).waitFor();
+  assert.equal((await ledger()).entries.length,2);
+
   assert.equal(await entries.getByText(/1500 JPY/).count(),0);
   await period.selectOption('2026-12');
+  assert.equal(await limit.inputValue(),'');
   await totals.getByText(/income 1500 JPY/).waitFor();
   assert.equal(await categories.count(),0);
   assert.equal(await entries.getByText(/Lunch/).count(),0);
