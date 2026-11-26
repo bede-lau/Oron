@@ -109,6 +109,15 @@ test('two Chromium sessions independently review their private Telegram account,
  await upload.setInputFiles({name:'Cancellation.ics',mimeType:'text/calendar',buffer:Buffer.from(fileText('CANCEL',['BEGIN:VEVENT\r\nUID:algebra\r\nSEQUENCE:2\r\nEND:VEVENT']))});
  await personalDay.getByRole('checkbox',{name:/Cancel imported event: Algebra laboratory/}).check();await saveCalendar.click();
  await personalDay.getByText(/No imported events, private reminders or study goals/).waitFor();
+ const forgetCalendar=personalDay.getByRole('button',{name:'Forget imported calendar',exact:true});
+ await forgetCalendar.click();
+ const removal=personalDay.getByRole('region',{name:'Forget calendar review'});
+ await removal.getByText(/0 saved events and 1 saved cancellation/).waitFor();await removal.getByText('Cancellation.ics').waitFor();
+ await removal.getByRole('button',{name:'Keep imported calendar'}).click();await personalDay.getByText('Imported calendar kept.').waitFor();
+ await forgetCalendar.click();await removal.getByRole('button',{name:'Confirm forget'}).click();
+ await personalDay.getByText('Imported calendar forgotten.').waitFor();await forgetCalendar.waitFor({state:'hidden'});
+ await personalDay.getByText(/Your student calendar is not connected/).waitFor();
+ assert.equal(await b.getByRole('button',{name:'Forget imported calendar',exact:true}).count(),0);
  await offer(a,101);await offer(b,202);
  await a.getByRole('button',{name:'Confirm my Telegram account'}).click();
  await a.getByText(/Linked to @fixture101/).waitFor();

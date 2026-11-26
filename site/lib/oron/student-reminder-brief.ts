@@ -10,7 +10,7 @@ import {db,keyGet,seal,unseal} from './store';
 
 export const studentChatHelp='I can show your private brief for today or tomorrow, set a one-time reminder, or help with a study goal. Try “Remind me to return my book tomorrow at 16:00 Europe/London”.';
 export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Imported calendar';time:string;at:number;file?:string};
-export type StudentDayResult={message:string;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean}[];date?:string;timeZone?:string};
+export type StudentDayResult={message:string;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean}[];date?:string;timeZone?:string;calendarVersion?:string|null};
 type Options={binding?:StudentDeliveryBinding;updateId?:number;version?:string;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
 type Pending={draft:CommitmentProposal;token?:string;notify:boolean;target?:ReminderTarget};
 type Envelope={version:string;generation:string|null;channel:string;expires:number;update:number;sealed:string|null};
@@ -36,7 +36,7 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
  const lines=items.slice(0,10).map(i=>i.time+' · '+i.kind+' · '+i.title+(i.file?' ('+i.file+')':''));
  if(items.length>10)lines.push((items.length-10)+' more in your workspace.');
  const reminders=goals.filter(g=>g.status==='active'&&g.schedule.type==='once'&&g.nextDueAt!==null).map(g=>({id:g.id,version:g.version,title:g.title,at:g.nextDueAt!,telegram:g.telegram?.enabled===true})).sort((a,b)=>a.at-b.at);
- return {date,timeZone:zone,items,reminders,message:[(day==='today'?'Today':'Tomorrow')+' · '+date+' · '+zone,...(lines.length?lines:[calendar.hasImport?'No imported events, private reminders or study goals for this day.':'You have no private reminders or study goals scheduled for this day.']),calendar.hasImport?'Calendar events come from your selected files. Live Google Calendar is not connected.':'Your student calendar is not connected.'].join('\n')};
+ return {date,timeZone:zone,items,reminders,calendarVersion:calendar.version,message:[(day==='today'?'Today':'Tomorrow')+' · '+date+' · '+zone,...(lines.length?lines:[calendar.hasImport?'No imported events, private reminders or study goals for this day.':'You have no private reminders or study goals scheduled for this day.']),calendar.hasImport?'Calendar events come from your selected files. Live Google Calendar is not connected.':'Your student calendar is not connected.'].join('\n')};
 }
 
 export async function studentDayTurn(grant:StudentGrant,text:string,options:Options={},now=Date.now()):Promise<StudentDayResult|null>{

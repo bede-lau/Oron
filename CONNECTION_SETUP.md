@@ -159,7 +159,7 @@ The implementation uses the baseline-and-change pattern also found in changedete
 
 ### Student calendar files
 
-A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too.
+A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too. To clear the imported calendar, choose **Forget imported calendar** under **Your day**, review the source files and counts, then choose **Confirm forget**. This clears saved events, cancellation history and the pending import from the private workspace. The original calendar files stay on the student’s device.
 
 Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. Student briefs have no live Google Calendar connection. They use the most recently reviewed file data and the student's own study records.
 

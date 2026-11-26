@@ -12,14 +12,16 @@ const cap=64_000, maxEvents=80;
 const stateKey=(g:StudentGrant)=>'student-calendar:'+g.scope;
 const reviewKey=(g:StudentGrant)=>'student-calendar-review:'+g.scope;
 const safeName=(name:string)=>name.replace(/[\u0000-\u001f\u007f]/g,'').slice(0,100);
-const conflict=()=>new HttpError(409,'The import or calendar changed. Review the file again.');
+const conflict=()=>new HttpError(409,'This calendar review expired or changed. Start a new review.');
 async function current(g:StudentGrant){
  if(!studentStudyEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar is unavailable.');
 }
 async function load(g:StudentGrant){
  const raw=await keyGet(stateKey(g));
  if(!raw)return {raw,version:null as string|null,events:[] as Saved[]};
- const parsed=JSON.parse(raw) as {version:string;sealed:string};
+ const parsed=JSON.parse(raw) as {version:string;sealed?:string;forgotten?:boolean};
+ if(parsed.forgotten===true)return {raw,version:parsed.version,events:[] as Saved[]};
+ if(!parsed.sealed)throw conflict();
  return {raw,version:parsed.version,events:JSON.parse(await unseal(parsed.sealed,stateKey(g))) as Saved[]};
 }
 function stamp(value:string){
@@ -115,13 +117,14 @@ export async function reviewCalendarFile(g:StudentGrant,file:string,raw:string,z
  const token=crypto.randomUUID(),expires=Date.now()+10*60_000,key=reviewKey(g);
  const draft:Draft={events,file:source,base:state.version,generation:g.generation,expires,zone};
  const sealed=await seal(JSON.stringify(draft),key),guard=studentMutationGuard(g);
- const saved=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(key,JSON.stringify({token,expires,sealed}),Date.now(),...guard.bindings).run();
+ const saved=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(key,JSON.stringify({token,expires,sealed}),Date.now(),stateKey(g),state.raw,...guard.bindings).run();
  if(!saved.meta.changes)throw conflict();
  return {token,file:source,zone,skipped,events:events.map(({title,start,end,date,endDate,cancelled,sequence},index):View=>({index,title,start,end,date,endDate,cancelled,sequence}))};
 }
 export async function resolveCalendarFile(g:StudentGrant,token:unknown,selected:unknown,cancel=false){
  await current(g);const key=reviewKey(g),raw=await keyGet(key),record=raw?JSON.parse(raw):null;
  if(!record||typeof token!=='string'||record.token!==token||record.expires<=Date.now())throw conflict();
+ if(record.operation==='forget')throw conflict();
  const proposal=JSON.parse(await unseal(record.sealed,key)) as Draft;
  if(proposal.generation!==g.generation)throw conflict();
  const guard=studentMutationGuard(g),clear=db().prepare('DELETE FROM keys WHERE key=? AND value=?'+guard.sql).bind(key,raw,...guard.bindings);
@@ -137,11 +140,34 @@ export async function resolveCalendarFile(g:StudentGrant,token:unknown,selected:
  const [saved]=await db().batch([write,clear]);if(!saved.meta.changes)throw conflict();
  return {status:'imported',count:selected.length};
 }
+export async function reviewForgetCalendar(g:StudentGrant,version:unknown){
+ await current(g);const state=await load(g);if(!state.events.length||typeof version!=='string'||state.version!==version)throw conflict();
+ const token=crypto.randomUUID(),expires=Date.now()+10*60_000,guard=studentMutationGuard(g);
+ const raw=JSON.stringify({operation:'forget',token,expires,base:version,generation:g.generation});
+ // Replacing the single pending import also discards its unselected event text.
+ const write=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?)=?'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+  .bind(reviewKey(g),raw,Date.now(),stateKey(g),state.raw,...guard.bindings).run();
+ if(!write.meta.changes)throw conflict();
+ return {token,active:state.events.filter(e=>!e.cancelled).length,cancellations:state.events.filter(e=>e.cancelled).length,files:[...new Set(state.events.map(e=>e.file))]};
+}
+export async function resolveForgetCalendar(g:StudentGrant,token:unknown,confirm:boolean){
+ await current(g);const key=reviewKey(g),id=stateKey(g),raw=await keyGet(key),review=raw?JSON.parse(raw):null;
+ if(!review||review.operation!=='forget'||typeof token!=='string'||review.token!==token||review.expires<=Date.now()||review.generation!==g.generation)throw conflict();
+ const guard=studentMutationGuard(g),clear=db().prepare('DELETE FROM keys WHERE key=? AND value=?'+guard.sql).bind(key,raw,...guard.bindings);
+ if(!confirm){if(!(await clear.run()).meta.changes)throw conflict();return {status:'cancelled'};}
+ // A fresh content-free revision prevents any stale snapshot or file preview
+ // from restoring removed data, including a proposal initiated during forgetting.
+ const revision=JSON.stringify({version:crypto.randomUUID(),forgotten:true});
+ const erase=db().prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND json_extract(value,'$.version')=? AND (SELECT value FROM keys WHERE key=?)=?"+guard.sql)
+  .bind(revision,Date.now(),id,review.base,key,raw,...guard.bindings);
+ const [result]=await db().batch([erase,clear]);if(!result.meta.changes)throw conflict();
+ return {status:'forgotten'};
+}
 export async function purgeStudentCalendarReviews(now=Date.now()){
  return db().prepare("DELETE FROM keys WHERE key GLOB 'student-calendar-review:*' AND json_extract(value,'$.expires')<=?").bind(now).run();
 }
 export async function studentCalendarDay(g:StudentGrant,date:string,start:number,end:number,zone:string){
  await current(g);const state=await load(g);
- return {hasImport:!!state.version,events:state.events.filter(e=>!e.cancelled&&(e.date?e.date<=date&&e.endDate!>date:e.start!==null&&e.start<end&&(e.end===null?e.start>=start:e.end>start)))
+ return {hasImport:state.events.length>0,version:state.events.length?state.version:null,events:state.events.filter(e=>!e.cancelled&&(e.date?e.date<=date&&e.endDate!>date:e.start!==null&&e.start<end&&(e.end===null?e.start>=start:e.end>start)))
   .map(e=>({title:e.title,at:e.date?start:Math.max(e.start!,start),time:e.date?'All day':e.start!<start?'Ongoing':localDateTime(e.start!,zone).time,file:e.file}))};
 }

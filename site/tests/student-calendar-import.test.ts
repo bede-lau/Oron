@@ -63,3 +63,59 @@ test('revocation/restoration fences stale previews; malformed and incomplete inp
  const invalid=ics([regular('b','Invalid date',0,'20260230T080000Z','20260230T090000Z')]);
  assert.equal((await f.review(one,invalid)).data.skipped,1);
 });
+type ForgetReview={token:string;active:number;cancellations:number;files:string[]};
+test('forget reviews the exact student snapshot, cancels pending imports and keeps other students’ calendars',async t=>{
+ const f=setup(t),original=ics([regular('exam','First exam',1)]);
+ const a=await f.review(one,original,'Algebra.ics'),b=await f.review(two,ics([regular('exam','Other exam',1)]),'History.ics');
+ await f.apply(one,a.data,[0]);await f.apply(two,b.data,[0]);
+ const version=(await f.brief(one)).calendarVersion;
+ const removal=(actor:string,v=version)=>f.op<ForgetReview>(actor,{operation:'reviewForget',version:v});
+ const finish=(actor:string,token:string,confirm=true)=>f.op(actor,{operation:confirm?'confirmForget':'cancelForget',token});
+ const pending=await f.review(one,ics([regular('extra','Unconfirmed exam',1)]),'Pending.ics');
+ assert.equal((await removal(two)).status,409);assert.equal((await removal('private-owner')).status,404);
+ const review=await removal(one);assert.equal(review.status,200);
+ assert.deepEqual([review.data.active,review.data.cancellations,review.data.files],[1,0,['Algebra.ics']]);
+ assert.equal((await f.apply(one,pending.data,[0])).status,409);assert.equal((await finish(two,review.data.token)).status,409);
+ assert.equal((await f.op(one,{operation:'confirm',token:review.data.token,selected:[0]})).status,409);
+ assert.match((await f.brief(one)).message,/First exam/);
+ assert.equal((await finish(one,review.data.token,false)).status,200);assert.equal((await f.brief(one)).calendarVersion,version);
+ const replaced=await removal(one);
+ const update=await f.review(one,ics([regular('exam','Moved exam',2)]),'Revised.ics');await f.apply(one,update.data,[0]);
+ assert.equal((await finish(one,replaced.data.token)).status,409);assert.equal((await removal(one)).status,409);
+ const changed=await f.brief(one);assert.match(changed.message,/Moved exam/);
+ const last=await removal(one,changed.calendarVersion);
+ assert.deepEqual(last.data.files,['Revised.ics']);assert.equal((await finish(one,last.data.token)).status,200);
+ const after=await f.brief(one);assert.equal(after.calendarVersion,null);assert.match(after.message,/student calendar is not connected/);assert.doesNotMatch(after.message,/Moved exam|First exam|Revised/);
+ assert.match((await f.brief(two)).message,/Other exam \(History.ics\)/);
+ const marker=f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-calendar:*' AND json_extract(value,'$.forgotten')=1").get();
+ assert.deepEqual(Object.keys(JSON.parse(String(marker?.value))).sort(),['forgotten','version']);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM keys WHERE key GLOB 'student-calendar-review:*'").get()?.n,0);
+ assert.equal((await finish(one,last.data.token)).status,409);assert.equal((await f.apply(one,update.data,[0])).status,409);
+ const again=await f.review(one,original,'Algebra.ics');assert.equal((await f.apply(one,again.data,[0])).status,200);
+ assert.match((await f.brief(one)).message,/First exam/);
+});
+test('snapshot changes during confirmation fence the forget write',async t=>{
+ const f=setup(t),draft=await f.review(one,ics([regular('meeting','Keep this seminar',1)]));
+ await f.apply(one,draft.data,[0]);const version=(await f.brief(one)).calendarVersion;
+ const review=await f.op<ForgetReview>(one,{operation:'reviewForget',version});let raced=false;
+ f.onNext("UPDATE keys SET value=?,updated_at=? WHERE key=? AND json_extract(value,'$.version')=?",()=>{
+  raced=true;f.sqlite.prepare("UPDATE keys SET value=json_set(value,'$.version',?) WHERE key GLOB 'student-calendar:*'").run('concurrent-commit');
+ });
+ const saved=await f.op(one,{operation:'confirmForget',token:review.data.token});assert.equal(raced,true);assert.equal(saved.status,409);
+ const brief=await f.brief(one);assert.equal(brief.calendarVersion,'concurrent-commit');assert.match(brief.message,/Keep this seminar/);
+});
+test('a file preview prepared before forgetting cannot repopulate the pending review',async t=>{
+ const f=setup(t),first=await f.review(one,ics([regular('deleted','Previously saved',1)]));
+ await f.apply(one,first.data,[0]);const {calendarVersion}=await f.brief(one);
+ const removal=await f.op<ForgetReview>(one,{operation:'reviewForget',version:calendarVersion});assert.equal(removal.status,200);
+ let raced=false;
+ f.onNext('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?',()=>{
+  raced=true;
+  // Simulate the other transaction committing a confirmed forget after file parsing.
+  f.sqlite.prepare("UPDATE keys SET value=? WHERE key GLOB 'student-calendar:*'").run(JSON.stringify({version:'after-forget',forgotten:true}));
+  f.sqlite.prepare("DELETE FROM keys WHERE key GLOB 'student-calendar-review:*'").run();
+ });
+ const late=await f.review(one,ics([regular('late','Prepared earlier',1)]),'Old preview.ics');
+ assert.equal(raced,true);assert.equal(late.status,409);assert.equal((await f.brief(one)).calendarVersion,null);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM keys WHERE key GLOB 'student-calendar-review:*'").get()?.n,0);
+});
