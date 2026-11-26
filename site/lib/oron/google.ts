@@ -12,7 +12,7 @@ async function exchangeTokens(parameters:URLSearchParams,failure:string,signal?:
  let response:Response;
  try{const timeout=AbortSignal.timeout(15000);response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:parameters,redirect:'manual',signal:signal?AbortSignal.any([signal,timeout]):timeout});}catch{throw new HttpError(502,failure);}
  if(response.status>=300&&response.status<400)throw new HttpError(502,'Google token endpoint returned an unexpected redirect. No redirected request was sent.');
- let tokens:Data;try{tokens=await response.json() as Data;}catch{if(signal?.aborted&&response.status===401)return {response,tokens:{}};throw new HttpError(502,failure);}
+ let tokens:Data;try{tokens=await response.json() as Data;}catch{if(signal&&response.status===401)return {response,tokens:{}};throw new HttpError(502,failure);}
  if(!tokens||typeof tokens!=='object'||Array.isArray(tokens))throw new HttpError(502,failure);
  return {response,tokens};
 }
