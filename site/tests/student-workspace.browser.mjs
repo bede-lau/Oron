@@ -130,6 +130,15 @@ test('two independent students use private journals and an owner withdraws and r
  await chatReview.getByRole('button',{name:'Save reviewed changes'}).click();
  await algebra.getByText('Read the first example').waitFor();
  assert.equal(await b.getByText('Read the first example').count(),0);
+ const goals=await (await f.request('student-a','/api/student-workspace/study-goals')).json();
+ const original=goals.goals.find(g=>g.title==='Algebra practice');
+ const clock=t.mock.method(Date,'now',()=>original.nextDueAt);
+ await a.getByRole('button',{name:'Refresh study goals'}).click();
+ await algebra.getByRole('button',{name:'Defer 30 minutes'}).click();await algebra.getByText(/Deferred check-in/).waitFor();
+ await a.reload();await algebra.getByText(/Deferred check-in/).waitFor();assert.equal(await algebra.getByText(/Last checked in/).count(),0);
+ const after=await (await f.request('student-a','/api/student-workspace/study-goals')).json();
+ assert.equal(after.goals.find(g=>g.id===original.id).nextDueAt,original.nextDueAt+1800000);
+ clock.mock.restore();
  await a.getByRole('article',{name:'Algebra practice'}).getByRole('button',{name:'Stop goal'}).click();
  await a.getByRole('article',{name:'Algebra practice'}).getByText('Stopped',{exact:true}).waitFor();
  await save(a,'A quiet afternoon');await save(b,'B study group');

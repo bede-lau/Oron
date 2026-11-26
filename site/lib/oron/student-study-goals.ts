@@ -1,5 +1,6 @@
 import {validateScheduledGoalFields} from './accountability';
 import {exactReminderTime} from './commitment-conversation';
+import {addLocalDays,localDateTime,zonedTimeToUtc} from './schedule-time';
 import {HttpError} from './auth';
 import {nextOccurrence,type GoalRunSourcePath} from './jobs';
 import {db,get,list,seal,unseal,type Data,type RecordItem} from './store';
@@ -11,10 +12,10 @@ type Fields=ReturnType<typeof validateScheduledGoalFields>;
 export type ReminderTarget={id:string;version:string};
 type PrivateCommitment={person:string|null};
 type Proposal={id:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
-type Saved=Fields&{commitment?:PrivateCommitment;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'};
+type Saved=Fields&{commitment?:PrivateCommitment;deferredFrom?:number;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'};
 export type StudentCheckinReceipt={status:'sent'|'failed'|'uncertain'|'missed';at:number;scheduledFor:number;sourcePath:GoalRunSourcePath;messageId?:number};
 export type StudentNotification={enabled:boolean;bindingVersion?:string;dueAt:number|null;readyAt:number|null;attempts:number;quietDueAt?:number|null;checkedPolicyVersion?:string|null;latest?:StudentCheckinReceipt & {attemptId:string;bindingVersion:string;goalVersion:string;replyUpdateId?:number;replyOperation?:string;coachingMessageId?:number}};
-export type StudentStudyGoal=Saved&{id:string;version:string;due:boolean;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
+export type StudentStudyGoal=Saved&{id:string;version:string;due:boolean;deferOccurrence?:number;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
 export type StudyGoalReview={fields:Fields;token:string;nextDueAt:number;telegram?:boolean};
 const aad=(grant:StudentGrant,purpose:string)=>grant.scope+':study-goal:'+purpose;
 
@@ -26,12 +27,23 @@ function mutationGuard(grant:StudentGrant){
  return studentMutationGuard(grant);
 }
 
+const DEFER_MS=30*60_000;
+function deferrableOccurrence(goal:Saved,now:number){
+ if(goal.status!=='active'||goal.schedule.type==='once'||goal.nextDueAt===null||goal.nextDueAt>now)return;
+ const following=nextOccurrence(goal.schedule,goal.timeZone,now);
+ if(following===null||now+DEFER_MS>=following)return;
+ // Work back from the next regular slot in local calendar days, including DST changes.
+ const previousDate=addLocalDays(localDateTime(following,goal.timeZone).date,goal.schedule.type==='weekly'?-7:-1);
+ const regular=zonedTimeToUtc(previousDate,goal.schedule.time,goal.timeZone);
+ if(goal.deferredFrom!==undefined&&regular<=goal.deferredFrom)return;
+ return Math.max(regular,goal.nextDueAt);
+}
 export async function studyGoalView(grant:StudentGrant,row:RecordItem,now:number):Promise<StudentStudyGoal>{
  const stored:Saved=JSON.parse(await unseal(String(row.payload),aad(grant,row.id)));
  const notification=row.telegram as StudentNotification|undefined;
  const latest=notification?.latest;
  const receipt=latest?{status:latest.status,at:latest.at,scheduledFor:latest.scheduledFor,sourcePath:latest.sourcePath,...(latest.messageId?{messageId:latest.messageId}:{})}:undefined;
- return {...stored,id:row.id,version:String(row.version),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
+ return {...stored,id:row.id,version:String(row.version),deferOccurrence:deferrableOccurrence(stored,now),due:stored.nextDueAt!==null&&stored.nextDueAt<=now,
   ...(notification?{telegram:{enabled:notification.enabled,nextAt:notification.readyAt,latest:receipt}}:{})};
 }
 export async function studentStudyGoals(grant:StudentGrant,now=Date.now()){
@@ -161,7 +173,7 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
   if(enable&&!binding)throw new HttpError(409,'Link your own Telegram chat before enabling this goal.');
   if(!enable&&!goal.telegram?.enabled)throw new HttpError(409,'Telegram check-ins are already paused.');
   const channelGuard=binding?studentDeliveryGuard(grant,binding):{sql:'',bindings:[]};
-  const nextDue=enable?nextOccurrence(goal.schedule,goal.timeZone,now):null;
+  const nextDue=enable?(goal.deferredFrom!==undefined&&goal.nextDueAt!==null&&goal.nextDueAt>now?goal.nextDueAt:nextOccurrence(goal.schedule,goal.timeZone,now)):null;
   if(enable&&nextDue===null)throw new HttpError(409,'That reminder time has passed.');
   const version=crypto.randomUUID();
   // Patch only consent fields so a concurrently completed receipt survives a pause.
@@ -175,6 +187,10 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  let next:Saved;
  if(input.operation==='dismiss'&&schedule.type!=='once')throw new HttpError(400,'Choose a one-time reminder to dismiss.');
  if(input.operation==='stop'||input.operation==='dismiss')next={title,nextStep,schedule,timeZone,tone,status:'stopped',lastCheckedAt:goal.lastCheckedAt,nextDueAt:null};
+ else if(input.operation==='defer'){
+  if(goal.deferOccurrence===undefined||input.occurrence!==goal.deferOccurrence)throw new HttpError(409,'This check-in can no longer be deferred. Refresh your goal.');
+  next={title,nextStep,schedule,timeZone,tone,status:'active',lastCheckedAt:goal.lastCheckedAt,deferredFrom:goal.deferOccurrence,nextDueAt:now+DEFER_MS};
+ }
  else if(input.operation==='check'||input.operation==='skip'){
   if(input.operation==='skip'&&schedule.type==='once')throw new HttpError(400,'A one-time reminder can be dismissed or recorded.');
   if(!goal.due)throw new HttpError(409,'Your next check-in is still ahead.');
@@ -186,6 +202,8 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  // notification for that check-in. Keep the latest provider receipt in either case.
  const changeDelivery=next.status==='stopped'
   ?",'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL,'$.telegram.bindingVersion',NULL"
+  :input.operation==='defer'
+  ?", '$.telegram.attempts',0,'$.telegram.quietDueAt',NULL,'$.telegram.checkedPolicyVersion',NULL,'$.telegram.dueAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN ? ELSE NULL END,'$.telegram.readyAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN ? ELSE NULL END"
   :", '$.telegram.attempts',0,'$.telegram.dueAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN MAX(COALESCE(json_extract(data,'$.telegram.dueAt'),0),?) ELSE NULL END, '$.telegram.readyAt',CASE WHEN json_extract(data,'$.telegram.enabled')=1 THEN MAX(COALESCE(json_extract(data,'$.telegram.readyAt'),0),?) ELSE NULL END";
  const scheduled=goal.telegram?changeDelivery:'';
  const nextTimes=goal.telegram&&next.status==='active'?[next.nextDueAt,next.nextDueAt]:[];

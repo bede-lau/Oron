@@ -355,3 +355,73 @@ test('a reviewed goal revision preserves history and exact delivery but invalida
  f.set(review.nextDueAt);assert.equal((await f.tick()).sent,1);
  assert.match(f.sends.at(-1)!.text,/Small chemistry step[\s\S]*Next step: Read one paragraph/);
 });
+
+test('defer only the signed recurring check-in once; duplicate, foreign, superseded and early controls do not change it',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const goal=await f.save(a,'Outline essay'),enabled=(await f.control(a,goal,'enableTelegram')).data;
+ const hold=30*60_000;
+ const defer=(actor:string,g:StudentStudyGoal,occurrence:number)=>f.request(actor,path,'POST',{operation:'defer',id:g.id,version:g.version,occurrence});
+ assert.equal((await defer(a,enabled,due)).status,409);f.set(due);assert.equal((await f.tick()).sent,1);
+ const parent=(await f.list(a))[0].telegram!.latest!.messageId!;
+ const reply=(chat:number,messageId:number,updateId:number,text:string)=>{
+  const update=f.update(chat,text,updateId);
+  return f.hook({...update,message:{...update.message,reply_to_message:{message_id:messageId,chat:{id:chat,type:'private'},from:{id:123456,is_bot:true}}}});
+ };
+ await reply(202,parent,70101,'defer 30 minutes');assert.equal((await f.list(a))[0].nextDueAt,due);
+ await reply(101,parent,70102,'defer 30 minutes');await reply(101,parent,70102,'defer 30 minutes');
+ const deferred=(await f.list(a))[0];assert.equal(deferred.deferredFrom,due);assert.equal(deferred.nextDueAt,due+hold);assert.equal(deferred.lastCheckedAt,null);
+ assert.equal((await defer(a,enabled,due)).status,409);assert.equal((await defer(b,deferred,due)).status,409);
+ const local=await (await f.request(a,'/api/student-workspace/day?day=today&zone=Europe%2FLondon')).json() as {items:{at:number;title:string}[]};
+ assert.deepEqual(local.items.filter(i=>i.title===goal.title).map(i=>i.at),[due+hold]);
+ f.set(due+hold-1);assert.equal((await f.tick()).sent,0);
+ f.set(due+hold);assert.equal((await f.tick()).sent,1);assert.equal((await f.tick()).sent,0);
+ const second=(await f.list(a))[0];assert.equal(second.deferOccurrence,undefined);assert.equal(second.telegram!.latest!.scheduledFor,due+hold);assert.equal(second.telegram!.nextAt,due+86400000);
+ await reply(101,parent,70103,'check in');assert.equal((await f.list(a))[0].lastCheckedAt,null);
+ await reply(101,second.telegram!.latest!.messageId!,70104,'defer 30 minutes');assert.equal((await f.list(a))[0].version,second.version);
+ await reply(101,second.telegram!.latest!.messageId!,70105,'check in');assert.equal((await f.list(a))[0].lastCheckedAt,due+hold);
+ f.set(due+86400000);assert.equal((await f.tick()).sent,1);assert.equal((await f.list(a))[0].deferOccurrence,due+86400000);
+});
+
+test('a workspace defer respects quiet hours, pause/resume, stop and the next local recurrence across DST',async t=>{
+ const f=await setup(t);await f.link(a,101);const clock=Date.parse('2027-03-27T18:00:00Z');f.set(clock-60000);
+ const initial=await f.save(a,'DST study'),enabled=(await f.control(a,initial,'enableTelegram')).data;
+ f.set(clock);
+ const req=(g:StudentStudyGoal,occurrence:number)=>f.request(a,path,'POST',{operation:'defer',id:g.id,version:g.version,occurrence});
+ assert.equal((await req(enabled,clock-86400000)).status,409);
+ const saved=await (await req(enabled,clock)).json() as StudentStudyGoal;assert.equal(saved.nextDueAt,clock+1800000);
+ const paused=(await f.control(a,saved,'pauseTelegram')).data;assert.equal(paused.telegram!.nextAt,null);
+ const resumed=(await f.control(a,paused,'enableTelegram')).data;assert.equal(resumed.telegram!.nextAt,clock+1800000);
+ const preferences='/api/student-workspace/notification-preferences';
+ const old=await (await f.request(a,preferences)).json() as {version:string|null;grantVersion:string|null};
+ assert.equal((await f.request(a,preferences,'POST',{version:old.version,grantVersion:old.grantVersion,timeZone:'Europe/London',quietHours:{start:'18:15',end:'18:05'}})).status,200);
+ f.set(clock+1800000);assert.equal((await f.tick()).sent,0);
+ const regular=Date.parse('2027-03-28T17:00:00Z'),wake=regular+5*60000;f.set(wake);
+ const restarted=await import(new URL('../lib/oron/student-study-delivery.ts?deferred-goal-restart',import.meta.url).href) as typeof import('../lib/oron/student-study-delivery.ts');
+ const wakeTick=()=>restarted.tickStudentStudyGoals(owner,wake,ingress);
+ assert.equal((await wakeTick()).sent,0);
+ assert.equal((await f.list(a))[0].telegram!.nextAt,regular);
+ const results=await Promise.all([wakeTick(),f.tick()]);assert.equal(results.reduce((sum,r)=>sum+r.sent,0),1);
+ assert.equal((await wakeTick()).sent,0);assert.equal(f.sends.length,1);
+ const current=(await f.list(a))[0];assert.equal(current.telegram!.latest!.scheduledFor,regular);
+ assert.equal(current.lastCheckedAt,null);assert.equal((await req(current,clock)).status,409);
+ const again=await (await req(current,regular)).json() as StudentStudyGoal;assert.equal(again.nextDueAt,regular+35*60000);
+ await f.control(a,again,'stop');f.set(again.nextDueAt!);assert.equal((await f.tick()).sent,0);
+});
+
+test('deferred weekly check-in retries a definite refusal once, holds uncertainty and returns to the original weekday',async t=>{
+ const f=await setup(t);await f.link(a,101);
+ const r=await f.request(a,path,'POST',{operation:'review',title:'Weekly essay',nextStep:'Read one source',timeZone:'Europe/London',tone:'gentle',schedule:{type:'weekly',weekday:3,time:'18:00'}});
+ assert.equal(r.status,200);const {token}=await r.json() as StudyGoalReview;
+ const saved=await (await f.request(a,path,'POST',{operation:'confirm',token})).json() as StudentStudyGoal;
+ const enabled=(await f.control(a,saved,'enableTelegram')).data;f.set(due);
+ const shift=await f.request(a,path,'POST',{operation:'defer',version:enabled.version,id:enabled.id,occurrence:due});assert.equal(shift.status,200);
+ const later=due+1800000;f.set(later);f.respond(()=>Response.json({ok:false,error_code:429},{status:429}));
+ await Promise.all([f.tick(),f.tick()]);assert.equal(f.sends.length,1);
+ f.set(later+STUDENT_DELIVERY_LIMITS.retryMs);f.respond(()=>{throw Error('Acknowledgement lost');});
+ await f.tick();assert.equal(f.sends.length,2);const uncertain=(await f.list(a))[0];assert.equal(uncertain.telegram!.latest!.status,'uncertain');
+ assert.equal(uncertain.telegram!.latest!.scheduledFor,later);assert.equal(uncertain.lastCheckedAt,null);
+ f.respond(undefined);await f.tick();assert.equal(f.sends.length,2);
+ f.set(due+7*86400000-15*60000);
+ const nearNext=(await f.list(a))[0];assert.equal(nearNext.deferOccurrence,undefined);assert.equal((await f.request(a,path,'POST',{operation:'defer',id:saved.id,version:nearNext.version,occurrence:due})).status,409);
+ f.set(due+7*86400000);assert.equal((await f.tick()).sent,1);assert.equal((await f.list(a))[0].telegram!.latest!.scheduledFor,due+7*86400000);
+});

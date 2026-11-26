@@ -28,9 +28,12 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
  const items:DayItem[]=[];
  for(const g of goals){
   if(g.status!=='active'||g.nextDueAt===null)continue;
-  const at=nextOccurrence(g.schedule,g.timeZone,Math.max(start-1,g.nextDueAt-1));
-  if(at===null||at<start||at>=end)continue;
-  items.push({id:g.id,version:g.version,title:g.title,kind:g.schedule.type==='once'?'Reminder':'Study goal',time:localDateTime(at,zone).time,at});
+  const regular=nextOccurrence(g.schedule,g.timeZone,Math.max(start-1,g.nextDueAt-1));
+  const times=g.deferredFrom!==undefined?[g.nextDueAt,regular]:[regular];
+  for(const at of times){
+   if(at===null||at<start||at>=end)continue;
+   items.push({id:g.id,version:g.version,title:g.title,kind:g.schedule.type==='once'?'Reminder':'Study goal',time:localDateTime(at,zone).time,at});
+  }
  }
  const calendar=await studentCalendarDay(grant,date,start,end,zone);
  for(const [index,event] of calendar.events.entries())items.push({id:'calendar-'+index,version:'',kind:'Imported calendar',...event});
