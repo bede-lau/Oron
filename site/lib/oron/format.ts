@@ -271,8 +271,9 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
   }
   // A venue already linked on its own name is not repeated in the Sources footer.
   const body = renderNormalizedReply(reply, false, true).text;
-  const shownHosts = new Set(cards.filter(card => card.website && body.toLocaleLowerCase().includes(card.name.toLocaleLowerCase())).map(card => new URL(card.website!).hostname.replace(/^www\./, '')));
-  const shown = new Set(reply.sources.filter(source => { try { return shownHosts.has(new URL(source.url).hostname.replace(/^www\./, '')); } catch { return false; } }).map(source => source.url));
+  const page = (value: string) => { try { const url = new URL(value); return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}`; } catch { return ''; } };
+  const shownPages = new Set(cards.filter(card => card.website && body.toLocaleLowerCase().includes(card.name.toLocaleLowerCase())).map(card => page(card.website!)));
+  const shown = new Set(reply.sources.filter(source => shownPages.has(page(source.url))).map(source => source.url));
   const base = renderNormalizedReply(reply, sources, true, shown);
   // Every supported name is linked where the reply says it. Offsets are UTF-16 units of the rendered text.
   const entities = [...base.entities];
@@ -311,8 +312,12 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
  * Every other word, number and link is kept, and the original is returned if the venue's name would be lost.
  */
 function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[]): AssistantReply {
-  const hosts = new Set(cards.flatMap(card => [card.website, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
-  const own = (value: string) => { try { const url = new URL(value); return /^https?:$/.test(url.protocol) && hosts.has(url.hostname.replace(/^www\./, '')); } catch { return false; } };
+  // Only what the card already carries is redundant: its exact website, map, booking and photo addresses, and any
+  // other image file on a host whose photo is sent natively. A menu or any other page on the venue's site stays.
+  const key = (value: string) => { try { const url = new URL(value); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };
+  const exact = new Set(cards.flatMap(card => [card.website, card.map, card.booking, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(key));
+  const photoHosts = new Set(cards.map(card => card.photo).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
+  const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
   const GONE = '\u0001';
   const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|photos?|images?|pictures?|pics?|home\s?page|page)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
   const tidy = (text: string): string => {

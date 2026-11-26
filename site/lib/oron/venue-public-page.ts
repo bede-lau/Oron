@@ -85,6 +85,8 @@ export function safeVenuePhoto(image:unknown,pageUrl:string):string|null{
 const FOOD_TYPE=/^(?:Restaurant|FoodEstablishment|CafeOrCoffeeShop|BarOrPub|Bakery|Brewery|Winery|FastFoodRestaurant|IceCreamShop)$/;
 const fold=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
 const samePage=(left:string,right:string)=>{try{const a=new URL(left),b=new URL(right);return a.hostname.replace(/^www\./,'')===b.hostname.replace(/^www\./,'')&&a.pathname.replace(/\/+$/,'')===b.pathname.replace(/\/+$/,'');}catch{return false;}};
+/** A query can select a branch ("?location=soho"), so a preview is this page's only when the queries match too. */
+const sameQuery=(left:string,right:string)=>{try{const a=new URL(left),b=new URL(right);a.searchParams.sort();b.searchParams.sort();return a.search===b.search;}catch{return false;}};
 /** Open Graph tags from the page head: the publisher's own title, address and preview image for this page. */
 function openGraph(html:string):Record<string,string>{
  const tags:Record<string,string>={};
@@ -129,7 +131,7 @@ export function venuePagePlaces(html:string,url:string):VenuePagePlace[]{
  for(const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi))try{visit(JSON.parse(match[1]));}catch{}
  if(new Set(places.map(place=>`${fold(place.name)}|${fold(place.address)}`)).size===1){
   const og=openGraph(html),name=fold(places[0].name);
-  if(og['og:image']&&og['og:title']&&name.length>=4&&fold(og['og:title']).includes(name)&&(!og['og:url']||samePage(og['og:url'],url))){
+  if(og['og:image']&&og['og:title']&&name.length>=4&&fold(og['og:title']).includes(name)&&(!og['og:url']||samePage(og['og:url'],url)&&sameQuery(og['og:url'],url))){
    const preview=safeVenuePhoto({url:og['og:image:secure_url']||og['og:image'],...(og['og:image:width']&&og['og:image:height']?{width:og['og:image:width'],height:og['og:image:height']}:{}),...(og['og:image:type']?{encodingFormat:og['og:image:type']}:{})},url);
    if(preview)for(const place of places){
     if(place.photo&&place.photo!==preview)place.photoBackup=place.photo;

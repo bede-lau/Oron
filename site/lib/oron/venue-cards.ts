@@ -162,6 +162,9 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   const booking=bookingPage?bookingPage.href:undefined;
   found.push({name,brand:host.brand,website,page,host:key,typed,...(booking&&booking!==website?{booking}:{})});
  }
+ // A name the owner typed is the venue only when the reply recommends nowhere else; beside another recommendation it is
+ // context (an area, a landmark), exactly as before, and never counts against that recommendation.
+ if(found.some(item=>!item.typed))for(let index=found.length-1;index>=0;index--)if(found[index].typed)found.splice(index,1);
  // Buttons and a photo are for a reply about exactly one place: the owner asked for one, one venue is supported,
  // it is named in the summary, and the reply is not a list of several titled entries.
  const listed=reply.sections.reduce((count,section)=>count+(section.items.length>1?section.items.filter(item=>/^[^\n]{2,80}?(?::|\s[-–]\s)/.test(item)).length:0),0);
@@ -175,6 +178,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
    // with other pages it must be the branch page itself, or a page whose declared place gives the site root or that
    // page as its own address (a one-venue site with menus, bars or shows alongside): never a chain's home page
    // standing in for a branch, and never a place outside the area the owner asked about.
+   // A venue the owner named (perhaps with a branch) needs that same first-party evidence even on a one-page result.
    const readable=item.website,pages=hosts.get(item.host)!.pages;
    const others=pages.some(url=>url.href!==readable&&segmentsOf(url).some(segment=>!GENERIC_SEGMENT.test(segment)&&!BOOKING_SEGMENT.test(segment)));
    const branchList=pages.some(url=>{const parts=segmentsOf(url);return parts.some((segment,index)=>BRANCH_LIST_SEGMENT.test(segment)&&index<parts.length-1);});
@@ -184,7 +188,7 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
     const declared=places.filter(place=>{try{const url=new URL(place.url);return url.hostname.replace(/^www\./,'')===item.host&&(url.origin+url.pathname).replace(/\/$/,'')===(new URL(readable).origin+new URL(readable).pathname).replace(/\/$/,'');}catch{return false;}}).filter(place=>{const other=squash(place.name.replace(/^the\s+/i,''));return other.length>=4&&(other.startsWith(item.brand)||item.brand.startsWith(other));});
     const addresses=new Set(declared.map(place=>squash(place.address)));
     const place=addresses.size===1?declared.find(entry=>entry.photo)??declared[0]:null;
-    if(place&&(!strict||place.self===true&&areaAgrees(message,item.name,`${place.name} ${place.address} ${place.about??''}`))){
+    if(place&&(!(strict||item.typed)||place.self===true&&areaAgrees(message,item.name,`${place.name} ${place.address} ${place.about??''}`))){
      confirmedPlace=place.food===true;
      const map=`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name}, ${place.address}`).replace(/%20/g,'+')}`;
      if(map.length<=VENUE_CARD_LIMITS.url&&safeVenueUrl(map))card.map=map;

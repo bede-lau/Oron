@@ -212,6 +212,7 @@ test('Open Graph photo vetting: only this page’s own image for the one declare
  const fallback=[[DEAD,null]];
  for(const [label,og] of [
   ['title names something else',{'og:title':'Bar Américain | Cocktails'}],
+  ['preview is for another branch selected by query',{'og:url':HOME+'?location=manchester'}],
   ['tags describe another page',{'og:url':NAV[0]}],
   ['image on another host',{'og:image':'https://images.example-cdn.com/brasserie-zedel.jpg'}],
   ['http image',{'og:image':'http://www.brasseriezedel.com/a.jpg'}],
@@ -277,6 +278,11 @@ test('chain and branch rules are unchanged: a head-office home page is never rea
  assert.deepEqual(cards('recommend a brasserie near Oxford Circus, with a photo',SOURCES,[{...home,about:'A brasserie by Piccadilly Circus'}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
  assert.deepEqual(cards('recommend a brasserie near Canary Wharf, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
  assert.deepEqual(cards('recommend a brasserie in Piccadilly Gardens, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
+ // The owner named the venue, perhaps with a branch: a lone home page whose place is not the site's own is no evidence for it.
+ assert.deepEqual(cards('Brasserie Zédel Manchester, send a photo',[HOME],[{...home,self:false}]),[]);
+ // A typed name beside another recommendation is context: it neither gets a card nor costs the recommendation its photo.
+ const PADELLA='https://www.padella.co/';
+ assert.deepEqual(buildVenueCards({reply:{summary:'Padella is the better cheap dinner, a short walk from Brasserie Zédel',sections:[],sources:[],followUp:null},message:'Brasserie Zédel area cheap dinner, send a photo',evidence:{urls:[...SOURCES,PADELLA]},places:[{url:PADELLA,name:'Padella',address:'6 Southwark St, London, SE1 1TQ',photo:'https://www.padella.co/images/pasta.jpg',food:true}]}).cards.map(item=>[item.name,item.photo]),[['Padella','https://www.padella.co/images/pasta.jpg']]);
  // The place does not give the site root or this page as its own address: a home page beside other pages is not trusted.
  assert.deepEqual(cards(UNNAMED,SOURCES,[{...home,self:false}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
  // A branch list on the site: the home page is not read at all.
@@ -307,13 +313,19 @@ test('redundant venue markup is folded out only for a card reply; every other wo
  const render=(summary:string,extra:Data={})=>renderTelegramVisual({summary,sections:[],sources:[],followUp:null,venueCards:[card],...extra});
  assert.equal(render(`Go for [Brasserie Zédel](${HOME}), prix fixe £17.25 ![room](${OG_HOME})`).text,'Go for Brasserie Zédel, prix fixe £17.25');
  assert.equal(render(`Brasserie Zédel: prix fixe £17.25. Official site: ${HOME}. Photo: ${DEAD}`).text,'Brasserie Zédel: prix fixe £17.25');
- assert.equal(render(`Brasserie Zédel (${DETAIL}) opens 11:30 to midnight`).text,'Brasserie Zédel opens 11:30 to midnight');
+ assert.equal(render(`Brasserie Zédel (${HOME}) opens 11:30 to midnight`).text,'Brasserie Zédel opens 11:30 to midnight');
+ // Only the card's own destinations are redundant: a menu, allergen or other official page the owner asked for stays,
+ // in the text and in the Sources footer, and so does the booking page when the card has no booking button.
+ const MENU='https://www.brasseriezedel.com/our-menus/';
+ assert.equal(render(`Brasserie Zédel has a prix fixe. Menu: ${MENU} and allergens: https://www.brasseriezedel.com/allergens.pdf`).text,`Brasserie Zédel has a prix fixe. Menu: ${MENU} and allergens: https://www.brasseriezedel.com/allergens.pdf`);
+ assert.equal(render(`Brasserie Zédel takes bookings at ${BOOK}`).text,`Brasserie Zédel takes bookings at ${BOOK}`);
+ assert.equal(renderTelegramVisual({summary:'Brasserie Zédel has a prix fixe',sections:[],sources:[{title:'Brasserie Zédel',url:HOME},{title:'Menus',url:MENU}],followUp:null,venueCards:[card]},{includeSources:true}).text,'Brasserie Zédel has a prix fixe\n\nSources\nMenus');
  // Another site's URL is not this venue's and stays as written (Markdown link syntax is reduced to its label by the existing normalizer).
  const foreign=`Brasserie Zédel is the pick, see [the Time Out review](https://www.timeout.com/london/restaurants/brasserie-zedel) or https://example.org/list`;
  assert.equal(render(foreign).text,'Brasserie Zédel is the pick, see the Time Out review or https://example.org/list');
  // Rows and facts in sections survive; only the venue's own URL goes.
  const listed=render('Brasserie Zédel',{sections:[{title:'Details',items:[`Website: ${HOME}`,'Prix fixe: £17.25\nOpen 11:30 to 00:00',`Menu: ${NAV[2]}`]}]});
- assert.equal(listed.text,'Brasserie Zédel\n\nDetails\n• Prix fixe: £17.25\n  Open 11:30 to 00:00\n• Menu');
+ assert.equal(listed.text,'Brasserie Zédel\n\nDetails\n• Prix fixe: £17.25\n  Open 11:30 to 00:00\n• Menu: https://www.brasseriezedel.com/our-menus/');
  // No card: nothing is rewritten.
  const raw=`[Brasserie Zédel](${HOME}) is good. Photo: ${DEAD}`;
  assert.equal(renderTelegramVisual({summary:raw,sections:[],sources:[],followUp:null}).text,`Brasserie Zédel is good. Photo: ${DEAD}`,'only the existing Markdown-label normalisation applies');
