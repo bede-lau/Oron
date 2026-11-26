@@ -154,6 +154,15 @@ test('unnamed query ("recommend a brasserie near Piccadilly"): the same native p
  assert.deepEqual(f.pageRequests,[HOME]);
 });
 
+test('live probe wording "near Piccadilly Circus": the page only says Piccadilly, and the photo still goes out',async t=>{
+ const f=fixture(t,{synthesis:unnamedReply});
+ await handleUpdate(update(22,'recommend a brasserie near Piccadilly Circus, with its official link and a photo if available'));
+ assert.equal(f.sends().length,1);const sent=f.sends()[0];
+ assert.equal(sent.method,'sendPhoto');assert.equal(sent.body.photo,OG_HOME);
+ assert.deepEqual(links(String(sent.body.caption),sent.body.caption_entities as Data[]),[['Brasserie Zédel',HOME]]);
+ assert.deepEqual(buttons(sent.body),[['Map',MAP],['Book',BOOK]]);
+});
+
 test('only the detail page is in the results: it is the link and the page read, with its own Open Graph photo',async t=>{
  const f=fixture(t,{sources:[DETAIL,...NAV]});
  await handleUpdate(update(3,NAMED));
@@ -262,6 +271,12 @@ test('chain and branch rules are unchanged: a head-office home page is never rea
  assert.deepEqual(cards(UNNAMED,SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,map:MAP,photo:OG_HOME,photoBackup:DEAD}]);
  // The owner asked about another area than the one the page describes: link only.
  assert.deepEqual(cards('recommend a brasserie in Shoreditch, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
+ // The live probe: the page says "Piccadilly", never "Piccadilly Circus". Nearness to a landmark needs one distinctive shared word.
+ assert.deepEqual(cards('recommend a brasserie near Piccadilly Circus, with its official link and a photo if available',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK,map:MAP,photo:OG_HOME,photoBackup:DEAD}]);
+ // A generic shared word ("Circus") is not the same area, and "in" still needs the whole area: link only.
+ assert.deepEqual(cards('recommend a brasserie near Oxford Circus, with a photo',SOURCES,[{...home,about:'A brasserie by Piccadilly Circus'}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
+ assert.deepEqual(cards('recommend a brasserie near Canary Wharf, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
+ assert.deepEqual(cards('recommend a brasserie in Piccadilly Gardens, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
  // The place does not give the site root or this page as its own address: a home page beside other pages is not trusted.
  assert.deepEqual(cards(UNNAMED,SOURCES,[{...home,self:false}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
  // A branch list on the site: the home page is not read at all.

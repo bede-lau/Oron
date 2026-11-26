@@ -73,11 +73,22 @@ function typedAsLocation(message:string,name:string):boolean{
  const text=` ${spaced(message)} `,key=spaced(name);
  return key.length>0&&new RegExp(` (?:in|near|around|by|within|across|inside|outside|from) (?:the )?${key} `).test(text);
 }
-/** The area the owner asked about ("near Piccadilly"), squashed, unless it is the venue's own name. */
-function askedArea(message:string,name:string):string{
- const match=/\b(?:in|near|around|by|within)\s+((?:the\s+)?\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,3})/u.exec(message);
- const area=match?squash(match[1].replace(/^the\s+/i,'')):'';
- return area.length>=3&&area!==squash(name)?area:'';
+/** Words that many places share, so they never show that two places are the same area. */
+const GENERIC_AREA_WORD=/^(?:the|circus|square|street|road|lane|avenue|station|park|market|bridge|gate|place|court|gardens?|hill|green|cross|central|north|south|east|west|upper|lower|new|old|high|city|town|centre|center|london|saint)$/;
+/**
+ * The page's own description of where the place is agrees with the area the owner asked about. "in Soho" must appear
+ * whole. "near Piccadilly Circus" is about distance from a landmark, so one distinctive word of it ("piccadilly") is
+ * enough; a shared generic word ("circus") never is. No area asked: nothing to contradict.
+ */
+function areaAgrees(message:string,name:string,evidence:string):boolean{
+ const match=/\b(in|near|around|by|within)\s+((?:the\s+)?\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,3})/u.exec(message);
+ if(!match)return true;
+ const phrase=match[2].replace(/^the\s+/i,''),area=squash(phrase);
+ if(area.length<3||area===squash(name))return true;
+ if(squash(evidence).includes(area))return true;
+ if(/^in$/i.test(match[1]))return false;
+ const words=new Set(spaced(evidence).split(' '));
+ return spaced(phrase).split(' ').some(word=>word.length>=4&&!GENERIC_AREA_WORD.test(word)&&words.has(word));
 }
 /** The registrable name of a host: "marugame" for www.marugame.co.uk. */
 function hostBrand(hostname:string):string{
@@ -172,9 +183,8 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
     readUrl=readable;
     const declared=places.filter(place=>{try{const url=new URL(place.url);return url.hostname.replace(/^www\./,'')===item.host&&(url.origin+url.pathname).replace(/\/$/,'')===(new URL(readable).origin+new URL(readable).pathname).replace(/\/$/,'');}catch{return false;}}).filter(place=>{const other=squash(place.name.replace(/^the\s+/i,''));return other.length>=4&&(other.startsWith(item.brand)||item.brand.startsWith(other));});
     const addresses=new Set(declared.map(place=>squash(place.address)));
-    const area=askedArea(message,item.name);
     const place=addresses.size===1?declared.find(entry=>entry.photo)??declared[0]:null;
-    if(place&&(!strict||place.self===true&&(!area||squash(`${place.name} ${place.address} ${place.about??''}`).includes(area)))){
+    if(place&&(!strict||place.self===true&&areaAgrees(message,item.name,`${place.name} ${place.address} ${place.about??''}`))){
      confirmedPlace=place.food===true;
      const map=`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name}, ${place.address}`).replace(/%20/g,'+')}`;
      if(map.length<=VENUE_CARD_LIMITS.url&&safeVenueUrl(map))card.map=map;
