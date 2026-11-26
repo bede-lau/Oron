@@ -252,6 +252,12 @@ In owner chat, ask “Build a grocery basket with 2 x 500g organic jumbo oats an
 
 [Hodmedod’s merchant capability list](https://hodmedods.co.uk/.well-known/ucp) · [Shopify’s UCP cart permalink contract](https://shopify.dev/changelog/posts/cart-and-checkout-permalinks-now-support-ucp-at-buy) · [Open UCP permalink specification](https://ucp.dev/2026-08-25/specification/permalink/)
 
+### Optional student grocery handoff
+
+Set `STUDENT_GROCERY_PARTICIPANTS` to a JSON array of exact authenticated identities already enrolled in the student workspace. Their **Grocery basket** panel lets them choose up to four different Hodmedod’s products, each in a 500g or 1kg pack, with one to six packs per item. They enter a GBP item-subtotal cap and consent to an anonymous public catalogue check. The retailer receives product IDs. Oron retains the selections, budget and checked offers in a sealed review scoped to the participant. Discarding, opening or revoking the workspace clears the offer data. The review becomes unusable after ten minutes.
+
+The student compares the item names, SKUs, quantities, unit prices and subtotal before choosing **Open reviewed basket**. On that click Oron rechecks the exact offers and the shop’s published basket endpoint. Changed prices require a fresh click. An unavailable pack, an exceeded budget or an expired review prevents handoff. After successful revalidation the browser opens the shop with only variant IDs and quantities. Delivery cost, delivery date, available quantity and checkout total are for the retailer to confirm. No order or payment runs in Oron. [Merchant capabilities](https://hodmedods.co.uk/.well-known/ucp) · [Shopify cart permalink documentation](https://shopify.dev/docs/apps/build/checkout/create-cart-permalinks)
+
 ### Reviewed phone calls in owner web chat
 
 Enter “Call +44 7700 900123” to review a number locally, or use “Call Ava Example” with the exact name saved in Google Contacts. The latter asks for “Look up contact for call” before Oron searches the connected owner's address book. It uses the existing Contacts read permission and reads phone numbers only for a single exact contact. If the name is ambiguous, the record has multiple numbers, or Google returns a local-format number, enter the intended number yourself. These examples use fictional details.

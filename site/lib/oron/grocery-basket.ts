@@ -9,12 +9,14 @@ const catalogue={
  lentils:{id:'15757633257846',handle:'speckled-green-lentils',name:'Speckled Green Lentils',aliases:['speckled green lentils','speckled lentils']},
  carlin:{id:'4496434888844',handle:'black-badger-carlin-peas-non-organic',name:'Whole Carlin Peas',aliases:['whole carlin peas','carlin peas']},
 } as const;
+export const groceryMenu=Object.entries(catalogue).map(([id,product])=>({id,name:product.name}));
 type Product=keyof typeof catalogue;
 type Pack='500g'|'1kg';
 type Line={product:Product;pack:Pack|null;quantity:number};
 type Selection={lines:Line[];budget:number|null;strict:boolean};
 type Offer={variant:string;sku:string;pack:Pack;product:Product;quantity:number;pence:number};
-type State={selection:Selection;offers?:Offer[];expires:number};
+export type GroceryBasketState={selection:Selection;offers?:Offer[];expires:number};
+type State=GroceryBasketState;
 type Result={reply:AssistantReply;pending?:State;status:'needs_input'|'evidence_ready'|'incomplete'};
 type Json=Record<string,unknown>;
 const object=(v:unknown):Json=>typeof v==='object'&&v!==null&&!Array.isArray(v)?v as Json:{};
@@ -77,7 +79,7 @@ function parse(text:string):Selection|null{
  return s.lines.length?s:null;
 }
 const confirm=/^(?:prepare (?:the |my )?(?:grocery )?basket link|confirm grocery basket)[.!]?$/i;
-export async function groceryBasketTurn(owner:string,message:string,previous?:State,now=Date.now()):Promise<Result|null>{
+export async function groceryBasketTurn(owner:string,message:string,previous?:State,now=Date.now(),beforeRead?:()=>Promise<boolean>):Promise<Result|null>{
  const entered=Date.now(),clock=()=>now+Math.max(0,Date.now()-entered);
  const text=message.trim(),fresh=previous&&now<previous.expires?previous:undefined;
  const cue=/^(?:(?:can you |could you |please )*(?:(?:prepare|make|build|review|start)(?: me)?\s+)?(?:a |my |the )?(?:(?:hodmedod['’]?s|uk)\s+)?grocery basket)\b\s*(?:[:;,]|with\b|of\b|for\b)?\s*/i.exec(text);
@@ -103,6 +105,7 @@ export async function groceryBasketTurn(owner:string,message:string,previous?:St
  if(missing.length)return answer(missing.length===1?'Which pack size for '+catalogue[missing[0].product].name+'? Reply 500g or 1kg.':'Which pack sizes do you want? Repeat the basket with 500g or 1kg beside each product.','needs_input',renew(selection));
  try{
   if(!await reserveMonitorRead('grocer',now,owner))return answer('The shop lookup limit was reached. Try a new grocery basket review later.','incomplete');
+  if(beforeRead&&!await beforeRead())return answer('This basket review changed. Start a fresh review.','incomplete');
   const offers=await offersFor(selection),total=offers.reduce((sum,o)=>sum+o.pence*o.quantity,0);
   if(selection.budget!==null&&(selection.strict?total>=selection.budget:total>selection.budget))return answer('The item subtotal is '+cash(total)+', outside your '+cash(selection.budget)+' limit. Change the basket to review another selection.','needs_input');
   const changed=approval&&JSON.stringify(fresh!.offers)!==JSON.stringify(offers);
@@ -111,6 +114,7 @@ export async function groceryBasketTurn(owner:string,message:string,previous?:St
     'Opening the link sends these item IDs and quantities to Hodmedod’s and can change your basket there each time you open it. Check the contents and final total in the shop.']}];
   if(approval&&!changed&&clock()<fresh!.expires){
    if(!await reserveMonitorRead('grocer',now,owner))return answer('The shop lookup limit was reached. Try a new grocery basket review later.','incomplete');
+   if(beforeRead&&!await beforeRead())return answer('This basket review changed. Start a fresh review.','incomplete');
    const url=await basketUrl(offers);
    if(clock()>=fresh!.expires)return answer('Your previous review expired while the shop was being checked. Review these packs again and reply “Prepare basket link”.','needs_input',renew(selection,offers),sections);
    return answer('Your reviewed grocery basket link is ready. Open it to add the items in the shop.','evidence_ready',undefined,sections,[{title:'Open reviewed Hodmedod’s basket',url}]);

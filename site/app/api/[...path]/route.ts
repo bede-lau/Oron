@@ -296,6 +296,17 @@ async function handle(request:Request){
    if(!await studentGrantCurrent(access.grant)||!studentHealthEnabled(user.userId))throw new HttpError(404,'Student Health import unavailable.');
    return json(result);
   }
+  if(path.join('/')==='student-workspace/grocery'){
+   const actor=(await authenticatedRequest(request)).userId;
+   const {studentWorkspace,studentGrantCurrent,studentGroceryEnabled}=await import('@/lib/oron/student-workspace');
+   const access=await studentWorkspace(actor);
+   if(access.mode!=='student'||!studentGroceryEnabled(actor))throw new HttpError(404,'Student grocery baskets are unavailable.');
+   if(method!=='GET'&&method!=='POST')throw new HttpError(405,'Use your private grocery panel.');
+   const {studentGrocery}=await import('@/lib/oron/student-grocery');
+   const result=await studentGrocery(access.grant,method==='POST'?await jsonBody(request):undefined);
+   if(!studentGroceryEnabled(actor)||!await studentGrantCurrent(access.grant))throw new HttpError(404,'Student grocery baskets are unavailable.');
+   return json(result);
+  }
   if(path.join('/')==='student-workspace/memory'){
    const actor=await authenticatedRequest(request);
    const {studentWorkspace,studentGrantCurrent}=await import('@/lib/oron/student-workspace');
