@@ -2,6 +2,10 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Student Calendar write and status watches.** Keep the Google read client, write client, and owner connector separate. Use one short-lived online token for an exact reviewed private event and verify the result with the student's read connection. Student public YouTube and TfL watches share the existing consent and scheduler. Compare reported line status at the reviewed interval. A silent first check establishes the baseline.
+
+**Grocery and budgeting.** Pin exact packs and quantities and recheck availability, price and budget before the user opens a reviewed merchant basket. The merchant handles delivery, final total and payment. Keep the monthly comparison in the browser, with a currency choice and separate estimates and recorded expenses.
+
 **Student voice and check-ins.** A student's explicit command authorizes one voice note for ten minutes. Media goes to OpenAI for transcription after that consent. The workspace keeps the reviewed reminder and bounded replay metadata. Keep names editable without changing the date or time. Recurring goal revisions require a fresh preview. A skip preserves the cadence and leaves completion unchanged.
 
 **Student Loans Company and rides.** Verify the official primary publisher and date for SLC news. Current coverage checks the three most recent stories and distinguishes revisions from publications. Keep reviewed ride drafts private in the existing conversation. For recognized station markers or explicit pins, share the reviewed route when the rider opens Uber. For text-only locations, open Uber for manual entry.
