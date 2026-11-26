@@ -464,9 +464,10 @@ test('a Temu catalogue card with no pack size stays a lead for a pack request',a
  let view=await store.start('owner-p',{message:'find a pack of 2 cotton bath towels on Temu'});
  const task=(await store.deviceNext('owner-p','device-p',{})).task!;
  await store.deviceReport('owner-p','device-p',{sessionId:view.id,taskId:task.id,capture:{url:'https://www.temu.com/bmw.html',title:'',h1:'',canonical:'',slots:{},hasAddToCart:false,meta:{},microdata:[],struckPrices:[],jsonLd:[],text:'',links:[],options:[],cart:[],cartTotal:'',order:null,blockers:[],capturedAt:Date.now(),
-  results:[{url:'https://www.temu.com/uk/cotton-bath-towel-g-603675015660800.html',title:'Cotton Bath Towel Soft Absorbent',priceText:'£5.00'}]}});
+  results:[{url:'https://www.temu.com/uk/cotton-bath-towel-g-603675015660800.html',title:'Cotton Bath Towel Soft Absorbent',priceText:'£5.00'},{url:'https://www.temu.com/uk/single-cotton-bath-towel-g-603675015660801.html',title:'Single Cotton Bath Towel',priceText:'£1.00'}]}});
  view=await store.get('owner-p',view.id);
- assert.equal(view.offers.length,1);assert.equal(view.offers[0].verdict.status,'unverified');
- assert.match(view.offers[0].verdict.reasons.join(' '),/pack size is not stated on the catalogue card/);
- assert.equal(view.ranking.lowestListingId,view.offers[0].id);
+ const lead=view.offers.find((offer:{title:string})=>!/Single/.test(offer.title))!,single=view.offers.find((offer:{title:string})=>/Single/.test(offer.title))!;
+ assert.equal(lead.verdict.status,'unverified');assert.match(lead.verdict.reasons.join(' '),/pack size is not stated on the catalogue card/);
+ assert.equal(single.verdict.status,'unsuitable','a card that says single is not a pack of 2');
+ assert.equal(view.ranking.lowestListingId,lead.id);
 });
