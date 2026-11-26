@@ -9,11 +9,12 @@ import {exactTubeLine,tubeLines,watchInterval} from '@/lib/oron/tube-lines';
 
 const path='/api/student-workspace/watches';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
-const reviewNames:Record<Source,string>={page:'Review public page watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
+const reviewNames:Record<Source,string>={page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
 export default function StudentWatches({telegram=false}:{telegram?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
+ const [size,setSize]=useState(''),[target,setTarget]=useState('');
  const [source,setSource]=useState<Source>('page');
  const [review,setReview]=useState<StudentWatchReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{const c=new AbortController();
@@ -31,12 +32,18 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
   <p>Choose a source and how often Oron should check it.</p>
   {error&&<p role="alert">{error}</p>}
   {review?<section aria-label={reviewNames[review.source??'page']}>
-   <h3>Review your watch</h3>{review.source&&<p>{review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+   <h3>Review your watch</h3>{review.source&&<p>{review.source==='retail-price'?'SwiSh UK price watch':review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
    <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});setReview(null);setUrl('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
-  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:notify})));}}>
-   <label>Watch source<select value={source} onChange={e=>{setSource(e.target.value as Source);setUrl('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
+  </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...(['slc-news','wordpress-posts'].includes(source)?{}:{url}),hours,telegram:notify})));}}>
+   <label>Watch source<select value={source} onChange={e=>{setSource(e.target.value as Source);setUrl('');if(e.target.value==='tfl-line')setHours(0.25);else if(source==='tfl-line')setHours(1);}}><option value="page">Public page text</option><option value="retail-price">SwiSh UK basketball shoe price</option><option value="slc-news">Student Loans Company news</option><option value="youtube-uploads">YouTube channel uploads</option><option value="wordpress-posts">What’s new by Terence Tao (WordPress.com)</option><option value="tfl-line">TfL Tube line status</option></select></label>
+   {source==='retail-price'&&<>
+    <label>Selected SwiSh variant URL<input type="url" required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://swishbasketball.co.uk/products/…?variant=…"/></label>
+    <label>UK shoe size<input required type="number" min="1" max="20.5" step="0.5" value={size} onChange={e=>setSize(e.target.value)}/></label>
+    <label>Target item price in GBP<input required type="number" min="0.01" max="99999.99" step="0.01" value={target} onChange={e=>setTarget(e.target.value)}/></label>
+    <p>Choose the size at SwiSh and paste its variant link. Oron checks the UK shop price, excluding delivery.</p>
+   </>}
    {source==='tfl-line'&&<label>Tube line<select aria-label="Tube line" required value={url} onChange={e=>setUrl(e.target.value)}><option value="">Choose a line</option>{Object.entries(tubeLines).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
    {source==='youtube-uploads'&&<label>YouTube channel URL or ID<input required value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://www.youtube.com/channel/UC…"/></label>}
    {source==='page'&&<><label>Public page URL<input required type="url" value={url} onChange={e=>setUrl(e.target.value)}/></label>
@@ -47,9 +54,9 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
   {rows.map(row=><article key={row.id} aria-label={row.url}>
-    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
+    {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
    <p>{row.outcome}{row.checkedAt?' · '+new Date(row.checkedAt).toLocaleString():''}</p>
-   {!!row.news?.length&&<ul aria-label={row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=><li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
+   {!!row.news?.length&&<ul aria-label={row.source==='retail-price'?'Last verified size and price':row.source==='tfl-line'?'Last verified Tube line status':row.source==='youtube-uploads'?'Latest verified uploads':row.source==='wordpress-posts'?'Latest verified blog posts':'Latest verified news changes'}>{row.news.map(item=><li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> · {item.kind} {item.kind==='Posted'||item.kind==='Uploaded'||item.kind==='Observed'?new Date(item.kind==='Observed'?item.observed:item.published).toISOString().slice(0,16).replace('T',' ')+' UTC':new Date(item.kind==='Updated'?item.updated:item.published).toISOString().slice(0,10)}</li>)}</ul>}
    {row.source==='tfl-line'&&<p>Powered by TfL Open Data · line-wide status</p>}
    {row.changedAt&&<p>Last change {new Date(row.changedAt).toLocaleString()} · {row.alert}</p>}
    {row.pending&&<p>{row.pending.count} {row.pending.count===1?'change':'changes'} waiting. Next delivery check {new Date(row.pending.releaseAt).toLocaleString(undefined,{timeZone:row.pending.zone})} ({row.pending.zone}).</p>}

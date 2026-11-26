@@ -38,6 +38,46 @@ async function setup(t:TestContext){
  };
  return {...f,api,allow,list,review,save,tick,signed,reads,advance:(ms=3600_000)=>{now+=ms;},page:(value:string)=>{page=value;},response:(cb?:typeof response)=>{response=cb;}};
 }
+test('exact UK variant watches retain last in-stock prices and deliver only a verified crossing to the reviewing student',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
+ const base=globalThis.fetch,home='https://swishbasketball.co.uk/products/nike-fixture',url=home+'?variant=12345';
+ let amount='80.00',available=true,backorder=false,size='9',currency='GBP',region='GB',parent='4321',stale=false,wrong=false,reads=0;
+ globalThis.fetch=async(input,init)=>{
+  if(!String(input).startsWith('https://swishbasketball.co.uk'))return base(input,init);
+  assert.equal(String(input),'https://swishbasketball.co.uk/api/2026-10/graphql.json');assert.equal(init?.method,'POST');assert.equal(init?.credentials,'omit');assert.equal(init?.redirect,'manual');
+  const body=JSON.parse(String(init.body));assert.equal(body.variables.id,'gid://shopify/ProductVariant/12345');assert.match(body.query,/^query /);assert.doesNotMatch(body.query,/mutation/);reads++;
+  return Response.json({data:{localization:{country:{isoCode:region}},node:{__typename:'ProductVariant',id:'gid://shopify/ProductVariant/'+(wrong?'54321':'12345'),selectedOptions:[{name:'UK Shoe Size',value:size}],availableForSale:available,currentlyNotInStock:backorder,price:{amount,currencyCode:currency},product:{id:'gid://shopify/Product/'+parent,handle:'nike-fixture',title:'Nike Fixture Basketball Shoe',onlineStoreUrl:home,productType:'Footwear - Mens'}}}},{headers:{date:new Date(Date.now()).toUTCString(),age:stale?'608':'0'}});
+ };
+ const setupPrice={operation:'review',source:'retail-price',url,size:'9',target:'50.00',region:'GB',currency:'GBP',hours:1,telegram:true};
+ for(const change of [{size:'US 9'},{target:'NaN'},{currency:'USD'},{region:'US'},{url:home},{url:url+'&country=US'}])assert.equal((await f.api(a,{...setupPrice,...change})).status,400);
+ assert.equal(reads,0);assert.equal((await f.api(a,{...setupPrice,size:'8'})).status,409);
+ const first=await f.api<StudentWatchReview>(a,setupPrice);assert.equal(first.status,200);assert.match(first.data.coverage,/UK 9 · at or below £50.00 GBP/);
+ assert.equal((await f.save(b,first.data.token)).status,409);await f.save(a,first.data.token);
+ await f.hook(f.update(202,'watch '+url+' UK size 9 at or below £40 every 1 hour and alert me here',51201));
+ const code=/confirm watch ([a-f0-9]{8})/.exec(f.sends.at(-1)!.text)![1];await f.hook(f.update(202,'confirm watch '+code,51202));
+ const before=f.sends.length;await f.signed();assert.equal(f.sends.length,before);assert.match((await f.list(a))[0].news![0].title,/£80.00 GBP in stock/);
+ const advance=async()=>{f.advance();await f.signed();};
+ amount='49.99';available=false;await advance();assert.match((await f.list(a))[0].news![0].title,/unavailable.*last in-stock price £80.00/);
+ available=true;backorder=true;await advance();backorder=false;await advance();assert.equal(f.sends.length,before);
+ amount='70';await advance();amount='49';size='8';await advance();size='9';wrong=true;await advance();wrong=false;currency='USD';await advance();
+ currency='GBP';region='US';await advance();region='GB';parent='9999';await advance();parent='4321';stale=true;await advance();
+ assert.equal(f.sends.length,before);assert.match((await f.list(a))[0].news![0].title,/£70.00 GBP/);
+ stale=false;amount='50.00';await advance();assert.equal(f.sends.length,before+1);assert.equal(f.sends.at(-1)!.chatId,'101');assert.match(f.sends.at(-1)!.text,/from £70.00 to £50.00 GBP/);assert.ok(f.sends.at(-1)!.text.includes(url));
+ await f.signed();amount='48';await advance();assert.equal(f.sends.length,before+1);
+ amount='60';await advance();amount='49';await advance();assert.equal((await f.list(a))[0].pending?.count,1);
+ available=false;await advance();assert.equal((await f.list(a))[0].pending,null);
+ await quiet(f,'03:00','04:00','Europe/London');await f.signed();assert.equal(f.sends.length,before+1);
+ const held=(await f.list(a))[0];assert.equal((await f.api(b,{operation:'stop',id:held.id,version:held.version})).status,409);
+});
+
+test('live SwiSh exact variant matches the alternate UK collection reader',{skip:process.env.ORON_VERIFY_STUDENT_PRICE!=='1'},async()=>{
+ const {retailVariants,readSwishVariant}=await import('../lib/oron/retail-variants.ts');
+ const result=await retailVariants('Find Nike basketball shoes UK 9 under £80'),item=result?.reply.sources[0];assert.ok(item);
+ const q=await readSwishVariant(item.url,'9',fetch,Date.now());assert.equal(q.available,true);assert.equal(q.title+' · UK 9',item.title);
+ assert.ok(result!.reply.sections[0].items.includes(q.title+' · UK 9 · £'+(q.pence/100).toFixed(2)+' GBP'));
+ console.log('Verified independent SwiSh UK variant',item.url,q.productId,q.pence,new Date(q.observed).toISOString());
+});
+
 test('enrolled students independently review the pinned WordPress publisher and receive only original new public posts',async t=>{
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'10:00','12:00','Europe/London');
  const origin='https://terrytao.wordpress.com',home=origin+'/';
