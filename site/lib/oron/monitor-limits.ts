@@ -1,7 +1,7 @@
 import { db } from './store';
 
 /** Shared per-provider limit across owners; each reservation represents one bounded read. */
-export async function reserveMonitorRead(provider: 'apple' | 'gov' | 'scot' | 'wales' | 'github' | 'search' | 'publisher' | 'mastodon' | 'bluesky', now = Date.now(), owner?: string): Promise<boolean> {
+export async function reserveMonitorRead(provider: 'apple' | 'gov' | 'scot' | 'wales' | 'github' | 'search' | 'publisher' | 'grocer' | 'mastodon' | 'bluesky', now = Date.now(), owner?: string): Promise<boolean> {
   const minute = Math.floor(now / 60_000);
   const ownerDigest = owner ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner)))).slice(0, 12).map(byte => byte.toString(16).padStart(2, '0')).join('') : null;
   const ownerKey = ownerDigest ? `monitor-rate-owner:${provider}:${ownerDigest}` : null;
