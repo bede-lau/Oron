@@ -5,7 +5,9 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
-import {groupPlanFixture} from './group-plan-fixture.ts';
+import {env} from 'cloudflare:workers';
+import {studentTelegramFixture} from './student-telegram-fixture.ts';
+
 
 const require = createRequire(import.meta.url);
 let browserLibrary;
@@ -13,8 +15,13 @@ try { browserLibrary = require('playwright'); }
 catch { browserLibrary = require(join(process.env.HOME, '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')); }
 
 test('students use independent Chromium sessions to propose, agree, download a personal calendar file and withdraw', {timeout:75_000}, async t => {
-  const fixture = groupPlanFixture();
-  t.after(fixture.close);
+  const f=await studentTelegramFixture();
+  const {tickGroupNotices}=await import('../lib/oron/group-notice-delivery.ts');
+  t.after(f.close);
+  f.allow(['sam','mira']);f.allowGoals(['sam','mira']);f.allowDelivery(['sam','mira']);
+  Object.assign(env,{GROUP_COORDINATION_PREVIEW:'true',STUDENT_GROUP_TELEGRAM_PARTICIPANTS:'["sam","mira"]'});
+  await f.link('sam',101);await f.link('mira',202);
+  const fixture={request:(actor,id,body)=>f.request(actor,'/api/group-coordination'+(id?'/'+id:''),body?'POST':'GET',body)};
   const initial = await (await fixture.request('sam', '', {title:'Chemistry revision team'})).json();
   const invited = await (await fixture.request('sam', initial.id, {operation:'invite',participant:'mira',revision:initial.revision})).json();
   assert.equal(invited.access, 'owner');
@@ -70,6 +77,8 @@ test('students use independent Chromium sessions to propose, agree, download a p
   await refresh(sam);
   await sam.getByLabel('Show plan updates on this board').click();
   await notices(sam).getByText('No new plan notices.').waitFor();
+  await sam.getByLabel('Alert my linked private Telegram').click();
+  await sam.waitForFunction(()=>document.querySelector('input[aria-describedby="group-telegram-detail"]').checked);
   const day = new Date(Date.now()+2*86_400_000).toISOString().slice(0,10);
   const share = async page => {
     await page.getByLabel('Start (UTC)', {exact:true}).fill(day+'T16:00');
@@ -88,6 +97,13 @@ test('students use independent Chromium sessions to propose, agree, download a p
   await refresh(sam);
   await notices(sam).getByText(/A member proposed a plan/).waitFor();
   assert.match(await notices(sam).innerText(),/16:30/);
+  await notices(sam).getByText('Telegram queued').waitFor();
+  const midday=Date.parse(new Date(Date.now()+86_400_000).toISOString().slice(0,10)+'T12:00:00Z');
+  await tickGroupNotices('private-owner',midday);
+  await refresh(sam);await notices(sam).getByText('Delivered to your linked Telegram').waitFor();
+  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);
+  assert.doesNotMatch(f.sends[0].text,/sam|mira|16:30|redox|Chemistry/i);
+  assert.equal(await notices(mira).getByText('Delivered to your linked Telegram').count(),0);
   await mira.getByText('Change proposed time',{exact:true}).click();
   await mira.getByLabel('New start (UTC)').fill(day+'T16:40');
   await click(mira,'Propose changed time');

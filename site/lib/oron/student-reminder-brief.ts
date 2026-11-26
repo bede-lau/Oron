@@ -1,3 +1,4 @@
+import {studentGoogleEnabled} from './student-workspace';
 import {HttpError} from './auth';
 import {studentCalendarDay} from './student-calendar-import';
 import {commitmentFromTurn,type CommitmentProposal} from './commitment-conversation';
@@ -36,7 +37,7 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
  const lines=items.slice(0,10).map(i=>i.time+' · '+i.kind+' · '+i.title+(i.file?' ('+i.file+')':''));
  if(items.length>10)lines.push((items.length-10)+' more in your workspace.');
  const reminders=goals.filter(g=>g.status==='active'&&g.schedule.type==='once'&&g.nextDueAt!==null).map(g=>({id:g.id,version:g.version,title:g.title,at:g.nextDueAt!,telegram:g.telegram?.enabled===true})).sort((a,b)=>a.at-b.at);
- return {date,timeZone:zone,items,reminders,calendarVersion:calendar.version,message:[(day==='today'?'Today':'Tomorrow')+' · '+date+' · '+zone,...(lines.length?lines:[calendar.hasImport?'No imported events, private reminders or study goals for this day.':'You have no private reminders or study goals scheduled for this day.']),calendar.hasImport?'Calendar events come from your selected files. Live Google Calendar is not connected.':'Your student calendar is not connected.'].join('\n')};
+ return {date,timeZone:zone,items,reminders,calendarVersion:calendar.version,message:[(day==='today'?'Today':'Tomorrow')+' · '+date+' · '+zone,...(lines.length?lines:[calendar.hasImport?'No imported events, private reminders or study goals for this day.':'You have no private reminders or study goals scheduled for this day.']),studentGoogleEnabled(grant.actor)?'This brief uses your workspace records. Open Student Google Calendar on the web to read your primary calendar.':calendar.hasImport?'Calendar events come from your selected files. Live Google Calendar is not connected.':'Your student calendar is not connected.'].join('\n')};
 }
 
 export async function studentDayTurn(grant:StudentGrant,text:string,options:Options={},now=Date.now()):Promise<StudentDayResult|null>{

@@ -553,8 +553,8 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
     const query=typeof latest.query==='string'?latest.query:null;
     const matches=snapshot.items.filter(feedItem=>venue?vortexMatches(feedItem,query):wordpress?wordPressPostMatches(feedItem,query):publisherMatches(feedItem,query));
     const started=Number(latest.createdAt||item.createdAt);
-    const publicationFloor=(wordpress||youtube||ecb||sec)?Math.floor(started/1000)*1000:started-24*60*60_000;
-    const recent=(venue||sports||fx)?matches:matches.filter(feedItem=>{const freshness=feedItem.publishedAt||feedItem.updatedAt;const published=freshness?Date.parse(freshness):NaN;return Number.isFinite(published)&&published>=publicationFloor&&published<=(wordpress||youtube||ecb||sec?now:now+24*60*60_000);});
+    const publicationFloor=youtube?started:(wordpress||ecb||sec)?Math.floor(started/1000)*1000:started-24*60*60_000;
+    const recent=(venue||sports||fx)?matches:matches.filter(feedItem=>{const freshness=youtube?feedItem.publishedAt:feedItem.publishedAt||feedItem.updatedAt;const published=freshness?Date.parse(freshness):NaN;return Number.isFinite(published)&&published>=publicationFloor&&published<=(wordpress||youtube||ecb||sec?now:now+24*60*60_000);});
     const previous=new Set<string>(Array.isArray(latest.publisherItemIds)?latest.publisherItemIds.filter((id:unknown):id is string=>typeof id==='string'):[]);
     const threshold=venue?evaluateVortex(previous,snapshot.items,query,started,now):fx?evaluateFx(previous,snapshot.items):null;
     const baselineIds=threshold?threshold.baseline:sports?sportsHistory(previous,snapshot.items):[...new Set([...previous,...snapshot.items.map(feedItem=>feedItem.id)])].slice(-500);

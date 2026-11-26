@@ -27,7 +27,7 @@ registerHooks({
 const {default:Page}=await import(mainFile);
 const {GET,POST,PATCH,DELETE}=await import('../app/api/[...path]/route.ts');
 
-export function studentFixture(){
+export function studentFixture(siteOrigin='http://localhost'){
  const sqlite=new DatabaseSync(':memory:');
  sqlite.exec('CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER)');
  let intercept:{match:string;action:()=>void}|undefined;
@@ -54,10 +54,10 @@ export function studentFixture(){
   const element=await Page();
   return {branch:typeof element.type==='string'?element.type:element.type.name,props:element.props};
  });
- const request=(actor:string|null,path:string,method='GET',body?:object,origin='http://localhost')=>as(actor,()=>{
+ const request=(actor:string|null,path:string,method='GET',body?:object,origin=siteOrigin)=>as(actor,()=>{
   const handler=({GET,POST,PATCH,DELETE} as Record<string,typeof GET>)[method];
   const multipart=body instanceof FormData;
-  return handler!(new Request('http://localhost'+path,{method,headers:multipart?{origin}:{origin,'content-type':'application/json'},...(body?{body:multipart?body:JSON.stringify(body)}:{})}));
+  return handler!(new Request(siteOrigin+path,{method,headers:multipart?{origin}:{origin,'content-type':'application/json'},...(body?{body:multipart?body:JSON.stringify(body)}:{})}));
  });
  return {request,landing,sqlite,allowGoals:(ids:string[])=>{cfg.STUDENT_STUDY_GOAL_PARTICIPANTS=JSON.stringify(ids);},onNext:(match:string,action:()=>void)=>{intercept={match,action};},allow:(ids:string[])=>{cfg.STUDENT_JOURNAL_PARTICIPANTS=JSON.stringify(ids);},close:()=>{sqlite.close();for(const k of Object.keys(cfg))if(!(k in previous))delete cfg[k];Object.assign(cfg,previous);}};
 }

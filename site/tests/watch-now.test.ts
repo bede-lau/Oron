@@ -7,8 +7,8 @@ const runtimeEnv: Record<string, unknown> = {};
 (globalThis as Record<string, unknown>).__oronWatchTestEnv = runtimeEnv;
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === 'cloudflare:workers') return { url: 'data:text/javascript,export const env=globalThis.__oronWatchTestEnv', shortCircuit: true };
-    if (specifier === '@/app/chatgpt-auth') return { url: 'data:text/javascript,export const getChatGPTUser=async()=>null', shortCircuit: true };
+    if (specifier === 'cloudflare:workers') return { url: 'data:text/javascript,export const env=globalThis.__oronWatchTestEnv;export const waitUntil=promise=>void promise', shortCircuit: true };
+    if (specifier === '@/app/chatgpt-auth') return { url: 'data:text/javascript,export const getChatGPTUser=async()=>globalThis.__oronAtomTestUser??null', shortCircuit: true };
     if (specifier.startsWith('@/')) return { url: new URL(`../${specifier.slice(2)}${specifier.endsWith('.ts') ? '' : '.ts'}`, import.meta.url).href, shortCircuit: true };
     if (specifier.startsWith('.') && !/\.[A-Za-z0-9]+$/.test(specifier)) return nextResolve(`${specifier}.ts`, context);
     return nextResolve(specifier, context);
@@ -254,6 +254,59 @@ test('confirmed YouTube channel baseline sends one public upload once and preser
   uploads[0].snippet.title='Renamed the same upload';
   assert.deepEqual((await serviceWatchTick(owner,clock)).result,{checked:1,notified:0});
   assert.equal(telegramMessages.length,1);
+});
+
+test('confirmed owner chat watches a public YouTube channel without a key and retains the baseline on bad Atom', {concurrency:false},async t=>{
+  const {fake}=await fixture(t);
+  let clock=Date.parse('2026-11-25T12:00:00.600Z');
+  t.mock.method(Date,'now',()=>clock);
+  fake.sqlite.prepare('DELETE FROM records WHERE owner=?').run(owner);
+  const {POST}=await import('../app/api/[...path]/route.ts');
+  const {uploadFingerprint}=await import('../lib/oron/youtube-uploads.ts');
+  const {atomEntry,atomFeed,atomChannel,atomResponse}=await import('./youtube-atom-fixture.ts');
+  const chat='atom-chat', other='atom-other';
+  for(const id of [chat,other]) fake.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,owner,'conversation',JSON.stringify({title:'New chat',preview:'',messageCount:0}),clock,clock);
+  const identity=globalThis as Record<string,unknown>;
+  t.after(()=>{delete identity.__oronAtomTestUser;});
+  const post=(conversationId:string,message:string)=>POST(new Request('http://localhost/api/chat',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({message,requestId:crypto.randomUUID(),conversationId})}));
+  assert.equal((await post(chat,'confirm watch')).status,401);
+  identity.__oronAtomTestUser={userId:owner};
+  const say=async(conversationId:string,message:string)=>{
+    const response=await post(conversationId,message);
+    const result=await response.json() as {error?:string;reply:{summary:string;followUp:string|null}};
+    assert.equal(response.status,200,result.error);return result.reply;
+  };
+  let xml=atomFeed([atomEntry('abcdefgh001','Baseline','2026-11-20T10:00:00Z')]), reads=0, unavailable=false;
+  const previous=globalThis.fetch;
+  globalThis.fetch=async(input,init)=>{
+    const url=new URL(String(input));
+    if(url.host!=='www.youtube.com') return previous(input,init);
+    assert.equal(url.href,'https://www.youtube.com/feeds/videos.xml?channel_id='+atomChannel);
+    reads++;
+    return unavailable?new Response(null,{status:503}):atomResponse(xml);
+  };
+  const proposed=await say(chat,'Watch YouTube channel '+atomChannel+' for new uploads hourly');
+  assert.match(proposed.followUp||'',/confirm watch/i);
+  identity.__oronAtomTestUser={userId:'other-owner'};assert.equal((await post(chat,'confirm watch')).status,403);
+  identity.__oronAtomTestUser={userId:owner};
+  const wrong=await say(other,'confirm watch');assert.match(wrong.summary,/no current watch proposal/i);
+  assert.equal(reads,0);
+  const confirmed=await say(chat,'confirm watch');assert.match(confirmed.summary,/YouTube upload watch saved/i);
+  const watchId=String(fake.sqlite.prepare("SELECT id FROM records WHERE owner=? AND kind='watch'").get(owner)?.id);
+  const state=async()=>(await get(owner,'watch',watchId))!;
+  const tick=async()=>{clock=Number((await state()).dueAt);return (await serviceWatchTick(owner,clock)).result.notified;};
+  const old=[await uploadFingerprint('abcdefgh001')];
+  assert.deepEqual((await state()).publisherItemIds,old);assert.equal(telegramMessages.length,0);
+  unavailable=true;assert.equal(await tick(),0); assert.deepEqual((await state()).publisherItemIds,old);
+  unavailable=false;
+  const now=new Date(clock).toISOString(), fresh=atomEntry('abcdefgh002','Fresh upload',now);
+  xml=atomFeed([fresh,fresh]); assert.equal(await tick(),0); assert.deepEqual((await state()).publisherItemIds,old);
+  xml=atomFeed([fresh,atomEntry('abcdefgh003','Old edit','2026-11-25T12:00:00Z',now)]);
+  assert.equal(await tick(),1);assert.equal(telegramMessages.length,1);assert.match(telegramMessages[0],/Fresh upload/);
+  assert.doesNotMatch(telegramMessages[0],/Old edit|Baseline|Data API/);
+  xml=atomFeed([atomEntry('abcdefgh002','Changed title',now,new Date(clock).toISOString())]);
+  assert.equal(await tick(),0);assert.equal(telegramMessages.length,1);
+  const source=await get(owner,'source',(await state()).sourceId);assert.equal(source!.content,'');
 });
 
 for(const mode of ['ecb','sec'] as const) {
