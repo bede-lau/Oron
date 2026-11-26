@@ -886,7 +886,7 @@ export class GoogleClient extends ReadOnlyProvider {
     const messageIds = refs
       .map(ref => ref?.id)
       .filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id));
-    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial));
+    return mapWithConcurrency(messageIds, GMAIL_DETAIL_CONCURRENCY, messageId => this.readGmailMessage(messageId, partial, false, false, selection.verifyGoogleSender));
   }
 
   /** One bounded page of important unread inbox subjects. Gmail never returns bodies for this read. */
@@ -1031,7 +1031,7 @@ export class GoogleClient extends ReadOnlyProvider {
     return { parts, attachmentsRead, incomplete };
   }
 
-  private async readGmailMessage(messageId: string, partial: boolean, requireExactId = false, withCalendarParts = false): Promise<SourceDocument> {
+  private async readGmailMessage(messageId: string, partial: boolean, requireExactId = false, withCalendarParts = false, verifyGoogleSender = false): Promise<SourceDocument> {
     const detailUrl = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}`);
     detailUrl.searchParams.set("format", "full");
     const message = await this.requestJson(detailUrl, this.accessToken);
@@ -1044,6 +1044,10 @@ export class GoogleClient extends ReadOnlyProvider {
       const found = headers.find((item: Data) => typeof item?.name === "string" && item.name.toLowerCase() === name.toLowerCase());
       return typeof found?.value === "string" ? cleanText(found.value, 500) : "";
     };
+    const authentication = verifyGoogleSender ? header("Authentication-Results") : "";
+    const authenticatedGoogleSender = /^mx\.google\.com\s*;/i.test(authentication)
+      && /;\s*dkim=pass[^;]*\bheader\.i=@google\.com(?=\s|;|$)/i.test(authentication)
+      && /;\s*dmarc=pass[^;]*\bheader\.from=google\.com(?=\s|;|$)/i.test(authentication);
     const bodyParts: string[] = [];
     collectPlainParts(message.payload, bodyParts);
     const snippet = typeof message.snippet === "string" ? cleanText(message.snippet, 2000) : "";
@@ -1077,6 +1081,7 @@ export class GoogleClient extends ReadOnlyProvider {
         messageId, partial, bodyCoverage, learningBody: bodyCoverage==='plaintext'?bodyText:'', truncated: content.endsWith("…[truncated]"),
         threadId: typeof message.threadId === "string" ? message.threadId : null,
         from: header("From"),
+        ...(verifyGoogleSender ? { authenticatedGoogleSender } : {}),
         to: header("To"),
         date: header("Date"),
         labels: Array.isArray(message.labelIds) ? message.labelIds : [],
@@ -1276,7 +1281,7 @@ function timestampFromMessage(value: unknown): string | null {
 }
 
 export const SUPPORTED_DRIVE_TYPES = ["application/vnd.google-apps.document", "text/plain", "text/markdown", "text/csv", "application/json"];
-export type GmailSelection = {labelIds?: string[]; after?: string; before?: string};
+export type GmailSelection = {labelIds?: string[]; after?: string; before?: string; verifyGoogleSender?: boolean};
 export type DriveSelection = {folderId?: string; mimeTypes?: string[]};
 export type CalendarSelection = {calendarId?: string; timeMin?: string; timeMax?: string; limit?: number};
 function validateDate(value: string): string {

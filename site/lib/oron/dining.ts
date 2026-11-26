@@ -20,13 +20,15 @@ export type DiningField='venue'|'partySize'|'date'|'time'|'timeZone';
 
 const RESERVE=/\b(?:book|reserve|get|grab|find|make|secure)\b[^.?!]{0,60}\b(?:table|reservation|booking|seats?)\b|\b(?:book|reserve)\b[^.?!]{0,40}\b(?:dinner|lunch|brunch|breakfast|supper|restaurant)\b|\b(?:table|reservation)\s+(?:for|at)\b|\b(?:订位|訂位|订座|預約|预约|réserv\w+|reserva\w*|reservier\w+|prenota\w*)\b|(?:订位|訂位|订座|预约|予約)/i;
 const CALENDAR_ONLY=/\b(?:add|put|create|schedule|block|note|log|pencil)\b[^.?!]{0,80}\b(?:calendar|event|diary|schedule)\b|\b(?:already|i(?:'ve| have)|we(?:'ve| have))\s+(?:booked|reserved|got a (?:table|reservation))\b|\bno need to (?:book|reserve)\b|\b(?:don'?t|do not)\s+(?:book|reserve)\b/i;
+export const requestsGoogleDining=(text:string)=>/\b(?:reserve with google|(?:on|through|via|using) google(?: maps)?)\b/i.test(text);
 const MEAL=/\b(?:dinner|lunch|brunch|breakfast|supper|restaurant|bistro|cafe|café|table|reservation|omakase|izakaya|tapas)\b|(?:订位|訂位|订座|预约|予約|晚餐|午餐)/i;
 /** Deterministic first cut. "Add dinner to my calendar" and "I already booked" never start a reservation. */
 export function diningIntentOf(text:string):DiningIntent{
  const value=text.trim();
- if(!MEAL.test(value)||/\btable\s+(?:tennis|football|games?)\b|\bpool table\b/i.test(value))return 'none';
+ const googleTable=requestsGoogleDining(value)&&!/\b(?:flights?|hotels?|trains?|buses?|tickets?|appointments?|tours?|rentals?)\b/i.test(value)&&/\b(?:book|reserve)\b.{1,120}\bfor\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(value);
+ if((!MEAL.test(value)&&!googleTable)||/\btable\s+(?:tennis|football|games?)\b|\bpool table\b/i.test(value))return 'none';
  if(CALENDAR_ONLY.test(value))return 'calendar_only';
- return RESERVE.test(value)?'reservation':'none';
+ return googleTable||RESERVE.test(value)?'reservation':'none';
 }
 
 const clip=(value:unknown,max:number)=>typeof value==='string'?value.replace(/\0/g,'').trim().slice(0,max):'';
@@ -83,16 +85,18 @@ const plainName=(value:string)=>{const text=value.normalize('NFKC').replace(/[�
  * (positive validation) or the owner approved searching for exactly that text. Notes, guest names, dates, times
  * and party size never leave.
  */
-export function publicVenueQuery(request:DiningRequest,validation:{ownerText:string;approved?:string[]}):string|null{
+export function publicVenueQuery(request:DiningRequest,validation:{ownerText:string;approved?:string[]},destination:'web'|'maps'='web'):string|null{
  const said=fold(validation.ownerText),approved=new Set((validation.approved??[]).map(fold));
  const usable=(value:string)=>{const name=plainName(value);return name&&(said.includes(fold(name))||approved.has(fold(name)))?name:null;};
  const venue=request.venue?usable(request.venue):null,area=request.area?usable(request.area):null;
  if(!request.venue&&!request.area||request.venue&&!venue||request.area&&!area)return null;
- return [venue,area,'restaurant official website reservations'].filter(Boolean).join(' ');
+ return [venue,area,destination==='web'?'restaurant official website reservations':'restaurant'].filter(Boolean).join(' ');
 }
 /** Asked when publicVenueQuery returns null for a venue the model named: the owner confirms the exact search text. */
-export function venueSearchConsent(request:DiningRequest):{text:string;question:string}|null{
- const name=plainName(request.venue||request.area);
+export function venueSearchConsent(request:DiningRequest,validation?:{ownerText:string;approved:string[]}):{text:string;question:string}|null{
+ const requested=[request.venue,request.area].filter(Boolean);
+ const missing=validation?requested.find(value=>!fold(validation.ownerText).includes(fold(value))&&!validation.approved.some(approved=>fold(approved)===fold(value))):requested[0];
+ const name=plainName(missing??'');
  return name?{text:name,question:`Search the web for “${name}”?`}:null;
 }
 
