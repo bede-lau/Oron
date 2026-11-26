@@ -116,7 +116,7 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  const data=JSON.stringify({version,payload,telegram,appliedReview:proposal.id});
  if(recurringRevision&&proposal.target){
   // Revise the next due occurrence without replacing a concurrently completed receipt.
-  await db().prepare("UPDATE records SET data=json_set(data,'$.version',?,'$.payload',?,'$.appliedReview',?,'$.telegram.enabled',json(?),'$.telegram.bindingVersion',?,'$.telegram.dueAt',?,'$.telegram.readyAt',?,'$.telegram.attempts',0,'$.telegram.quietDueAt',NULL),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?"+fence)
+  await db().prepare("UPDATE records SET data=json_set(data,'$.version',?,'$.payload',?,'$.appliedReview',?,'$.telegram',CASE WHEN json_type(data,'$.telegram')='object' THEN json_set(json_extract(data,'$.telegram'),'$.enabled',json(?),'$.bindingVersion',?,'$.dueAt',?,'$.readyAt',?,'$.attempts',0,'$.quietDueAt',NULL) ELSE NULL END),updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?"+fence)
    .bind(version,payload,proposal.id,JSON.stringify(!!telegram),telegram?.bindingVersion??null,telegram?.dueAt??null,telegram?.readyAt??null,now,id,grant.scope,KIND,proposal.target.version,...pins).run();
  }else if(proposal.target){
   await db().prepare("UPDATE records SET data=?,updated_at=? WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=?"+fence)
