@@ -137,6 +137,16 @@ test('students use independent Chromium sessions to propose, agree, download a p
   await refresh(sam);
   await click(sam, 'Accept this plan');
   await sam.getByText('Everyone accepted.').waitFor();
+  await refresh(mira);await click(mira,'Can’t make this time');
+  await mira.getByText('Your response · Can’t make this time').waitFor();
+  await click(sam,'Download for my calendar');await sam.getByRole('alert').filter({hasText:'Refresh'}).waitFor();
+  await refresh(sam);await sam.getByText('1 unavailable · 0 awaiting a response').waitFor();
+  await sam.getByText('Your response · Accepted').waitFor();
+  assert.equal(await sam.getByRole('button',{name:'Download for my calendar'}).count(),0);
+  await click(mira,'Clear my response');await mira.getByText('Your response · No response yet').waitFor();
+  await click(mira,'Can’t make this time');await mira.getByText('Your response · Can’t make this time').waitFor();
+  await click(mira,'Accept this plan');await mira.getByText('Everyone accepted.').waitFor();
+  await refresh(sam);await sam.getByText('Everyone accepted.').waitFor();
   const download = sam.waitForEvent('download');
   await click(sam, 'Download for my calendar');
   const file = await download;

@@ -10,16 +10,18 @@ const KIND = 'coordination-group';
 const INVITE_TTL = 48 * 60 * 60_000;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 type TimeWindow = { start: number; end: number };
-type NoticeKind='proposed'|'time-changed'|'accepted'|'agreed'|'vote-withdrawn'|'withdrawn';
+type NoticeKind='proposed'|'time-changed'|'accepted'|'agreed'|'vote-withdrawn'|'response-changed'|'withdrawn';
 type PlanNotice={id:string;kind:NoticeKind;at:number;planId?:string};
 type Member = { telegram?:GroupChannel; notices?:PlanNotice[]; actor: string; state: 'invited'|'joined'|'left'|'declined'|'revoked'; expiresAt?: number; availability?: TimeWindow[] };
-type Plan = TimeWindow & { id: string; title: string; proposer: string; acceptedBy: string[] };
+type PlanResponse='unanswered'|'accepted'|'unavailable';
+type Plan = TimeWindow & { id: string; title: string; proposer: string; acceptedBy: string[]; unavailableBy?:string[]; latestResponseNotice?:string };
+type VisiblePlan=Omit<Plan,'unavailableBy'|'latestResponseNotice'>&{agreed:boolean;myResponse:PlanResponse;unavailableCount:number;awaitingCount:number};
 type Group = { title: string; revision: string; members: Member[]; tasks: SharedTask[]; plan?: Plan };
 type Row = { id: string; owner: string; data: string };
 type GroupPreview = { id: string; title: string; revision: string };
 export type GroupView =
   | (GroupPreview & { access: 'invited'; expiresAt?: number })
-  | (GroupPreview & { access: 'owner' | 'member'; members: Omit<Member,'notices'|'telegram'>[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: (Plan & { agreed: boolean }) | null });
+  | (GroupPreview & { access: 'owner' | 'member'; members: Omit<Member,'notices'|'telegram'>[]; tasks: SharedTask[]; overlap: TimeWindow[]; noticesEnabled:boolean; telegramEligible:boolean; telegramEnabled:boolean; telegramDestination?:{version:string;suffix:string}; notices:(PlanNotice & {currentTime?:TimeWindow;delivery?:GroupNoticeStatus})[]; plan: VisiblePlan | null });
 
 export function groupPreviewEnabled() {
   return runtime().GROUP_COORDINATION_PREVIEW === 'true';
@@ -89,16 +91,22 @@ function availableForPlan(windows: TimeWindow[], start: number, end: number) {
     windows.some(window => window.start <= start && end <= window.end);
 }
 
-function visiblePlan(group: Group, windows: TimeWindow[]) {
+function visiblePlan(group: Group, windows: TimeWindow[], actor:string):VisiblePlan|null {
   const plan = group.plan;
   if (!plan || !availableForPlan(windows, plan.start, plan.end)) return null;
-  return {...plan, agreed: group.members.filter(member => member.state === 'joined').every(member => plan.acceptedBy.includes(member.actor))};
+  const {id,title,start,end,proposer,acceptedBy}=plan;
+  const joined=group.members.filter(member=>member.state==='joined');
+  const unavailableCount=joined.filter(m=>plan.unavailableBy?.includes(m.actor)).length;
+  const acceptedCount=joined.filter(m=>acceptedBy.includes(m.actor)).length;
+  return {id,title,start,end,proposer,acceptedBy,unavailableCount,awaitingCount:joined.length-acceptedCount-unavailableCount,
+    myResponse:acceptedBy.includes(actor)?'accepted':plan.unavailableBy?.includes(actor)?'unavailable':'unanswered',
+    agreed:unavailableCount===0&&acceptedCount===joined.length};
 }
 
 function planAction(group: Group, actor: string, body: Data, now: number) {
-  if ('actor' in body || 'participant' in body || 'acceptedBy' in body) throw new HttpError(400, 'You can only respond for yourself.');
+  if (['actor','participant','acceptedBy','unavailableBy','declinedBy','reason','myResponse'].some(key=>key in body)) throw new HttpError(400, 'You can only respond for yourself.');
   const windows = groupOverlap(group.members, now);
-  const current = visiblePlan(group, windows);
+  const current = visiblePlan(group, windows,actor);
   if (body.operation === 'propose-plan' || body.operation === 'reschedule-plan') {
     const changing=body.operation==='reschedule-plan';
     if(changing && (!current || current.id!==body.planId || current.proposer!==actor))throw new HttpError(409,'Only the proposer can change the current plan time.');
@@ -121,20 +129,23 @@ function planAction(group: Group, actor: string, body: Data, now: number) {
     if (plan.proposer !== actor) throw new HttpError(403, 'Only the proposer can withdraw this plan.');
     delete group.plan;
     return 'withdrawn' as const;
-  } else if (body.operation === 'accept-plan') {
-    if(plan.acceptedBy.includes(actor))return;
+  }
+  const response=body.operation==='accept-plan'?'accepted':body.operation==='unavailable-plan'?'unavailable':'unanswered';
+  if(current.myResponse===response)return;
+  plan.acceptedBy=plan.acceptedBy.filter(voter=>voter!==actor);
+  plan.unavailableBy=(plan.unavailableBy??[]).filter(voter=>voter!==actor);
+  if(response==='accepted'){
     plan.acceptedBy.push(actor);
     return group.members.filter(m=>m.state==='joined').every(m=>plan.acceptedBy.includes(m.actor))?'agreed' as const:'accepted' as const;
-  } else {
-    if(!plan.acceptedBy.includes(actor))return;
-    plan.acceptedBy = plan.acceptedBy.filter(voter => voter !== actor);
-    return 'vote-withdrawn' as const;
   }
+  if(response==='unavailable')plan.unavailableBy.push(actor);
+  return response==='unanswered'&&current.myResponse==='accepted'?'vote-withdrawn' as const:'response-changed' as const;
 }
 
 // A member opts in to future board notices by creating an empty private list.
 function notifyMembers(group:Group,actor:string,kind:NoticeKind,now:number){
   const notice={id:crypto.randomUUID(),kind,at:now,...(group.plan?{planId:group.plan.id}:{})};
+  if(group.plan && ['accepted','agreed','vote-withdrawn','response-changed'].includes(kind))group.plan.latestResponseNotice=notice.id;
   const recipients:{actor:string;channel:GroupChannel;notice:string}[]=[];
   for(const member of group.members){
     if(member.actor===actor || member.state!=='joined' || !member.notices)continue;
@@ -163,7 +174,7 @@ function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now
   }));
   const personal=members.find(member=>member.actor===actor)!;
   const overlap = groupOverlap(currentMembers, now);
-  const plan=visiblePlan(group,overlap);
+  const plan=visiblePlan(group,overlap,actor);
   const notices=(personal.notices??[]).map(notice=>plan && notice.planId===plan.id ? {...notice,currentTime:{start:plan.start,end:plan.end}} : notice);
   return {...basic,access:own?'owner':'member',members:currentMembers,tasks:group.tasks,overlap,noticesEnabled:!!personal.notices,telegramEligible:studentGroupNoticeActors().includes(actor),telegramEnabled:!!personal.telegram,notices,plan};
 }
@@ -242,8 +253,9 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
     const member = group.members.find(member => member.actor === actor)!;
     if (op==='share-availability') shareWindow(member, body, now);
     else { delete member.availability; delete group.plan; }
-  } else if (['propose-plan','reschedule-plan','withdraw-plan','accept-plan','withdraw-plan-vote'].includes(op)) {
+  } else if (['propose-plan','reschedule-plan','withdraw-plan','accept-plan','unavailable-plan','withdraw-plan-vote'].includes(op)) {
     notice=planAction(group, actor, body, now);
+    if(!notice)return readGroup(actor,id,now);
   } else if (op==='set-telegram-notices'){
     if('actor' in body||'participant' in body||typeof body.enabled!=='boolean')throw new HttpError(400,'Choose your own private Telegram notification preference.');
     const member=group.members.find(m=>m.actor===actor)!;
@@ -262,7 +274,7 @@ export async function changeGroup(actor: string, id: string, body: Data, now = D
       else {delete member.notices;delete member.telegram;}
     }
   } else if (op === 'export-plan') {
-    const current = visiblePlan(group, groupOverlap(group.members, now));
+    const current = visiblePlan(group, groupOverlap(group.members, now),actor);
     if (!current?.agreed || current.id !== body.planId) throw new HttpError(409, 'Every joined member must accept this current plan before exporting.');
     return {calendar: calendarFile(current, now)};
   } else if (['add-task','offer-task','accept-task','decline-task','withdraw-task-offer','complete-task'].includes(op)) {

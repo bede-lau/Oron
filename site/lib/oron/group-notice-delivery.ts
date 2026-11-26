@@ -17,10 +17,14 @@ export const groupNoticeMessage='There is a new plan update on one of your Oron 
 type Job={group:string;actor:string;notice:string;consent:string;binding:string;generation:string|null;status:GroupNoticeStatus;due:number;quietVersion?:string|null;claim?:string;messageId?:number};
 type Row={id:string;owner:string;data:string;created_at:number};
 const pending=(s:GroupNoticeStatus)=>s==='queued'||s==='deferred';
-const boardGate=` AND EXISTS (SELECT 1 FROM records g,json_each(g.data,'$.members') m,json_each(m.value,'$.notices') n
+const responseNotice="json_extract(n.value,'$.kind') IN ('accepted','agreed','vote-withdrawn','response-changed')";
+const permittedNotice=`SELECT CASE WHEN ${responseNotice} THEN json_extract(g.data,'$.plan.start') END AS cutoff FROM records g,json_each(g.data,'$.members') m,json_each(m.value,'$.notices') n
  WHERE g.kind='coordination-group' AND g.id=? AND json_extract(m.value,'$.actor')=? AND json_extract(m.value,'$.state')='joined'
  AND json_extract(m.value,'$.telegram.id')=? AND json_extract(m.value,'$.telegram.scope')=?
- AND json_extract(m.value,'$.telegram.binding')=? AND json_extract(n.value,'$.id')=?)`;
+ AND json_extract(m.value,'$.telegram.binding')=? AND json_extract(n.value,'$.id')=?
+ AND (NOT (${responseNotice}) OR (json_extract(g.data,'$.plan.id')=json_extract(n.value,'$.planId')
+ AND COALESCE(json_extract(g.data,'$.plan.latestResponseNotice'),json_extract(n.value,'$.id'))=json_extract(n.value,'$.id')))`;
+const boardGate=` AND EXISTS (${permittedNotice})`;
 const allowed=(actor:string)=>runtime().GROUP_COORDINATION_PREVIEW==='true'&&studentGroupNoticeActors().includes(actor);
 
 export async function groupChannelConsent(actor:string,expected:unknown){
@@ -67,8 +71,8 @@ async function processJob(owner:string,row:Row,now:number){
  const delivery=studentDeliveryGuard(access.grant,binding),policy=await studentNotificationPolicy(access.grant);
  const boardValues=[job.group,job.actor,job.consent,row.owner,job.binding,job.notice];
  const guard={sql:boardGate+delivery.sql+policy.guard.sql,bindings:[...boardValues,...delivery.bindings,...policy.guard.bindings]};
- const valid=await db().prepare('SELECT 1 AS ok WHERE 1=1'+boardGate).bind(...boardValues).first();
- if(!valid){await cancel();return;}
+ const valid=await db().prepare(permittedNotice).bind(...boardValues).first<{cutoff:number|null}>();
+ if(!valid||(valid.cutoff!==null&&clock()>=valid.cutoff)){await cancel();return;}
  const due=studentQuietUntil(clock(),policy);
  if(due!==null){await update(row.data,{...job,status:'deferred',due,quietVersion:policy.version},guard);return;}
  // The durable uncertain claim also covers worker termination immediately after the request.
@@ -78,9 +82,11 @@ async function processJob(owner:string,row:Row,now:number){
  let withheld=false;
  try{
   const receipt=await sendStudentCheckin(access.grant,binding,groupNoticeMessage,async()=>{
-   const current=allowed(job.actor)&&studentQuietUntil(clock(),policy)===null&&!!await db().prepare('SELECT 1 AS ok FROM records WHERE id=? AND owner=? AND kind=? AND data=?'+guard.sql)
+   const current=!!await db().prepare('SELECT 1 AS ok FROM records WHERE id=? AND owner=? AND kind=? AND data=?'+guard.sql)
     .bind(row.id,row.owner,KIND,raw,...guard.bindings).first();
-   withheld=!current;return current;
+   const at=clock();
+   withheld=!current||!allowed(job.actor)||studentQuietUntil(at,policy)!==null||(valid.cutoff!==null&&at>=valid.cutoff);
+   return !withheld;
   });
   await update(raw,{...claimed,status:'sent',messageId:receipt.messageId});
  }catch(error){
