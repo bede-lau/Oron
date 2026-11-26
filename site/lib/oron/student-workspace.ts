@@ -1,6 +1,6 @@
 import { db, keyGet, runtime } from './store';
 
-type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS';
+type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS';
 function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):string[]{
  const raw=(runtime() as Partial<Record<StudentBinding,string>>)[binding];
  if(!raw || raw.length>12000)return [];
@@ -11,6 +11,9 @@ function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):str
 }
 export const studentEnrolled=(actor:string)=>participants().includes(actor);
 export const studentStudyEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_STUDY_GOAL_PARTICIPANTS').includes(actor);
+export const studentHealthEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_HEALTH_IMPORT_PARTICIPANTS').includes(actor);
+export const studentWatchActors=()=>participants('STUDENT_PUBLIC_WATCH_PARTICIPANTS').filter(studentEnrolled);
+export const studentWatchEnabled=(actor:string)=>studentWatchActors().includes(actor);
 export const studentDeliveryActors=()=>participants('STUDENT_TELEGRAM_PARTICIPANTS').filter(studentStudyEnabled);
 export const studentTelegramEnabled=(actor:string)=>studentDeliveryActors().includes(actor);
 export async function studentWorkspaceScope(owner:string,actor:string){
@@ -41,7 +44,7 @@ export async function studentGrantCurrent(grant:StudentGrant){
 export async function studentAccessList(owner:string){
  return Promise.all(participants().filter(id=>id!==owner).map(async actor=>{
   const value=await keyGet(accessKey(await studentWorkspaceScope(owner,actor)));
-  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor)};
+  return {actor,active:activeGrant(value),generation:value,studyGoals:studentStudyEnabled(actor),telegram:studentTelegramEnabled(actor),publicWatches:studentWatchEnabled(actor),healthImport:studentHealthEnabled(actor)};
  }));
 }
 export async function updateStudentAccess(owner:string,actor:string,active:boolean,generation:string|null){

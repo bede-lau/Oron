@@ -75,6 +75,6 @@ export async function studentGoalChat(grant: StudentGrant, binding: StudentDeliv
 }
 
 export async function purgeExpiredStudentGoalChats(now = Date.now()) {
-  const result = await db().prepare("DELETE FROM keys WHERE key GLOB 'student-goal-chat:*' AND json_extract(value,'$.expires')<=?").bind(now).run();
+  const result = await db().prepare("DELETE FROM keys WHERE (key GLOB 'student-goal-chat:*' OR key GLOB 'student-reminder-chat:*') AND json_extract(value,'$.expires')<=?").bind(now).run();
   return Number(result.meta.changes);
 }

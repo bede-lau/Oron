@@ -2,6 +2,12 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Student day and memory.** Generate brief entries from the student's own scoped reminders and study goals. Expose when a student calendar is unavailable. A one-time reminder keeps its own local date and timezone, and a saved reminder can be rescheduled after reviewing the change. Explicit memory review precedes any save. Corrections invalidate old drafts. Forgetting clears Oron's stored text and pending copies.
+
+**Notification timing.** Each student's optional delivery zone applies only to quiet hours. The reminder's intended time retains its own timezone. Recheck settings and consent before sending. Batch public-page changes observed during quiet hours. Pause, stop and channel changes cancel pending watch alerts. Supported pages and checks are listed in Connection Setup.
+
+**Student step data.** A student's reviewed export requires separate feature enrollment and their own in-app consent. Use a separate encrypted namespace and bind each review to that student's enrollment generation. An administrator revoking access blocks reads and writes while preserving the student's saved copy. The student's disconnect removes that copy. The optional recording-source check stays on the iPhone. Only the reviewed date and total fields cross into Oron, with the time zone, format and export time.
+
 **Private student check-ins.** Enrollment grants access to a private workspace. Linking Telegram requires a separate, short-lived bot invitation and confirmation of the returned private account in that workspace. Each goal starts with workspace delivery and has its own Telegram switch. Bind a scheduled occurrence and every reply control to the exact goal, recipient and current link. Save the signed scheduler identity privately with the delivery receipt. Recheck permissions before sending. If Telegram may have accepted a request, do not send the same occurrence again.
 
 **Venue monitoring.** Use the official event listing and the venue’s stable event identifier to recognize a reschedule. A missing listing alone cannot establish cancellation. Show the listed local start and the event page. Ticket availability and prices require separate evidence.
