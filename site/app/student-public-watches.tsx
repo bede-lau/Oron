@@ -11,30 +11,44 @@ const path='/api/student-workspace/watches';
 type Source=NonNullable<StudentWatchReview['source']>|'page';
 const reviewNames:Record<Source,string>={page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch'};
 const tubeName=(url:string)=>tubeLines[exactTubeLine(url)!]+' line status';
+const watchTimeText=(date:Date)=>date.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 function watchTime(timestamp:number){
  const date=new Date(timestamp);
- return <time dateTime={date.toISOString()}>{date.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'})}</time>;
+ return <time dateTime={date.toISOString()}>{watchTimeText(date)}</time>;
 }
+const articleId=(id:string)=>'student-watch-'+id;
 const post=<T,>(input:object)=>request<T>(path,{method:'POST',body:JSON.stringify(input)});
 export default function StudentWatches({telegram=false}:{telegram?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
  const [size,setSize]=useState(''),[target,setTarget]=useState('');
  const [source,setSource]=useState<Source>('page');
  const [review,setReview]=useState<StudentWatchReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [notice,setNotice]=useState<{id:string;message:string;origin:Element|null}|null>(null);
+ useEffect(()=>{
+  if(notice&&(document.activeElement===document.body||document.activeElement===notice.origin))document.getElementById(articleId(notice.id))?.focus();
+ },[notice]);
  useEffect(()=>{const c=new AbortController();
   request<{watches:StudentWatchView[]}>(path,{signal:c.signal}).then(r=>{if(!c.signal.aborted)setRows(r.watches);}).catch(()=>{if(!c.signal.aborted)setError('Could not load your watches.');});
   return ()=>c.abort();
  },[]);
  async function act(fn:()=>Promise<void>){
   if(busy)return;
-  setBusy(true);setError('');try{await fn();}catch(e){setError(e instanceof Error?e.message:'Could not update your watch.');}finally{setBusy(false);}
+  setBusy(true);setError('');setNotice(null);try{await fn();}catch(e){setError(e instanceof Error?e.message:'Could not update your watch.');}finally{setBusy(false);}
  }
  const refresh=async()=>setRows((await request<{watches:StudentWatchView[]}>(path)).watches);
- const change=(row:StudentWatchView,operation:string,hours?:number)=>act(async()=>{await post({operation,id:row.id,version:row.version,hours});await refresh();});
+ const change=(row:StudentWatchView,operation:string,hours?:number)=>act(async()=>{
+  const origin=document.activeElement;
+  const updated=await post<StudentWatchView>({operation,id:row.id,version:row.version,hours});
+  setRows(current=>current.map(item=>item.id===updated.id?updated:item));
+  const snoozeEnd=updated.nextAt;
+  const messages:Record<string,string>={snooze:snoozeEnd===null?'Watch snoozed.':'Watch snoozed until '+watchTimeText(new Date(snoozeEnd))+'.',pause:'Watch paused.',resume:'Watch resumed. The next successful check sets a new baseline.',stop:'Watch stopped.'};
+  setNotice({id:updated.id,message:messages[operation],origin});
+ });
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-watches-title">
   <h2 id="student-watches-title" className="text-lg font-semibold">Public page watches</h2>
   <p>Choose a source and how often Oron should check it.</p>
   {error&&<p role="alert">{error}</p>}
+  <p role="status" className="sr-only">{notice?.message}</p>
   {review?<section aria-label={reviewNames[review.source??'page']}>
    <h3>Review your watch</h3>{review.source&&<p>{review.source==='retail-price'?'SwiSh UK price watch':review.source==='wordpress-posts'?'What’s new by Terence Tao':review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.url}</p><p>{review.coverage}</p><p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
    <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
@@ -57,7 +71,7 @@ export default function StudentWatches({telegram=false}:{telegram?:boolean}){
    <Button type="submit" disabled={busy}>{reviewNames[source]}</Button>
   </form>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void act(refresh)}>Refresh watch status</Button>
-  {rows.map(row=><article key={row.id} aria-label={row.url}>
+  {rows.map(row=><article key={row.id} id={articleId(row.id)} tabIndex={-1} aria-label={row.url}>
     {row.url?<><a href={row.url} target="_blank" rel="noreferrer">{row.source==='retail-price'&&row.terms?row.terms.title+' · UK '+row.terms.size+' · target £'+(row.terms.targetPence/100).toFixed(2)+' GBP':row.source==='wordpress-posts'?'What’s new by Terence Tao':row.source==='tfl-line'?tubeName(row.url):row.source==='slc-news'?'Student Loans Company news':row.url}</a><p>{row.status} · every {watchInterval(row.hours)} · {row.telegram?'Private Telegram alerts':'Workspace only'}</p></>:<h3>Unavailable watch</h3>}
    <p>{row.outcome}</p>
    {row.verifiedAt!=null&&<p>Last verified read {watchTime(row.verifiedAt)}</p>}

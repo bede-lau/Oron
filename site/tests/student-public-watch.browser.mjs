@@ -73,7 +73,11 @@ test('two Chromium students review independent public watches, pause, resume and
  await saved.getByText(/Delivery attempt.*Europe\/London/).waitFor();await saved.getByText(/Sent · Telegram message/).waitFor();
  assert.equal(await saved.getByText(/Last verified read/).locator('time').getAttribute('datetime'),new Date(now).toISOString());
  assert.equal(await saved.getByText(/Next source check due/).locator('time').getAttribute('datetime'),new Date(now+3600000).toISOString());
- await saved.getByRole('button',{name:'Snooze for 24 hours'}).click();await saved.getByText(/snoozed ·/).waitFor();
+ await saved.getByRole('button',{name:'Snooze for 24 hours'}).press('Enter');await saved.getByText(/snoozed ·/).waitFor();
+ const watchStatus=a.getByRole('region',{name:'Public page watches'}).getByRole('status');
+ await watchStatus.getByText(/Watch snoozed until/).waitFor();
+ const watchId=await saved.getAttribute('id');
+ await a.waitForFunction(id=>document.activeElement?.id===id,watchId);
  assert.equal(await saved.getByText(/Snooze ends/).locator('time').getAttribute('datetime'),new Date(now+86400000).toISOString());
  assert.equal(await saved.getByText(/Next source check due/).count(),0);
  await b.reload();assert.equal(await b.getByRole('article',{name:url}).count(),0);
