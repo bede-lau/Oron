@@ -586,6 +586,27 @@ test('blocked source responses keep baseline; in-flight permission withdrawal su
  assert.equal(f.reads.filter(x=>x.includes('elsewhere')).length,0);
 });
 
+test('a signed watch confirmation at its end instant replies clearly and preserves a newer review',async t=>{
+ const f=await setup(t);f.allow([a]);await f.link(a,101);
+ const cut=Date.parse('2026-11-26T00:00:00Z');f.advance(cut-Date.now()-35000);
+ const say=async(text:string,id:number)=>{
+  const previous=f.sends.length;await f.hook(f.update(101,text,id));assert.equal(f.sends.length,previous+1);return f.sends.at(-1)!.text;
+ };
+ const code=(reply:string)=>/confirm watch ([a-f0-9]{8})/.exec(reply)![1];
+ const first=code(await say('watch '+url+' every 1 hour through 2026-11-25 UTC',9710));
+ f.advance(35000);assert.match(await say('confirm watch '+first,9711),/end date passed/i);assert.deepEqual(await f.list(a),[]);
+ const next=code(await say('watch '+url+' every 1 hour through 2026-11-26 UTC',9712));
+ assert.match(await say('confirm watch '+first,9713),/unavailable/);assert.deepEqual(await f.list(a),[]);
+ const forwards=[{forward_origin:{type:'hidden_user',sender_user_name:'Example'}},{via_bot:{id:111,is_bot:true}},{is_automatic_forward:true}];
+ for(const [index,meta] of forwards.entries()){
+  const update=f.update(101,(index===1?'cancel':'confirm')+' watch '+next,9714+index);
+  const before=f.sends.length;await f.hook({...update,message:{...update.message,...meta}});
+  assert.equal(f.sends.length,before+1);assert.match(f.sends.at(-1)!.text,/directly in this chat/);assert.deepEqual(await f.list(a),[]);
+ }
+ assert.match(await say('confirm watch '+next,9717),/Watching/);
+ assert.deepEqual((await f.list(a)).map(r=>r.end?.date),['2026-11-26']);
+});
+
 test('normal private Telegram watch proposals name the supported sources and require the matching current review code',async t=>{
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
  const say=async(chat:number,text:string,id:number)=>{

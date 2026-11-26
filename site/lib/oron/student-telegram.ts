@@ -150,7 +150,8 @@ export async function studentTelegramUpdate(update:Data){
  const voice=m.voice!==undefined;
  if(!Number.isSafeInteger(m.date)|| (voice?m.text!==undefined||m.audio!==undefined||m.document!==undefined:typeof m.text!=='string'||!m.text.trim()||m.text.length>4096))return true;
  const reminderControl=!voice&&/^(?:voice reminder|cancel (?:voice )?reminder|confirm reminder)[.!]?$/i.test(m.text.trim());
- if((voice||reminderControl)&&(m.forward_origin||m.forward_date||m.forward_from||m.forward_from_chat||m.forward_sender_name||m.is_automatic_forward||m.via_bot||m.sender_business_bot))return true;
+ const forwarded=Boolean(m.forward_origin||m.forward_date||m.forward_from||m.forward_from_chat||m.forward_sender_name||m.is_automatic_forward||m.via_bot||m.sender_business_bot);
+ if((voice||reminderControl)&&forwarded)return true;
  const now=Date.now(),age=now-m.date*1000;
  if(age>86_400_000||age < -60_000)return true;
  const guard=studentDeliveryGuard(access.grant,binding);
@@ -171,7 +172,7 @@ export async function studentTelegramUpdate(update:Data){
   const social=voice?null:await (await import('./student-social-read')).studentSocialChat(access.grant,binding,update.update_id,m);
   const reply=social?social.text:voice?voiceReply:voiceReply??await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)
    ??await studentMemoryChat(access.grant,binding,m.text)
-   ??await studentWatchChat(access.grant,binding,update.update_id,m.text)
+   ??await studentWatchChat(access.grant,binding,update.update_id,m.text,forwarded)
    ??await studentDayChat(access.grant,binding,update.update_id,m.text)
    ??await studentGoalChat(access.grant,binding,update.update_id,m.text)
    ??(studentSocialReadEnabled(access.grant.actor)?studentChatHelp+' You can also paste a public Instagram, Facebook, X or YouTube post to review a one-time read.':studentChatHelp);

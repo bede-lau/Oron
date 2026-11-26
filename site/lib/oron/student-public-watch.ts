@@ -296,7 +296,7 @@ export async function tickStudentWatches(owner:string,now=Date.now()){
 }
 
 /** A one-turn watch proposal remains bound to the reviewed source and this individual chat. */
-export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string):Promise<string|null>{
+export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string,forwarded=false):Promise<string|null>{
  const input=text.trim();
  const through=/\s+through (\d{4}-\d{2}-\d{2}) (UTC|[A-Za-z][A-Za-z0-9_+./-]*)$/i.exec(input);
  const message=through?input.slice(0,through.index):input;
@@ -311,6 +311,7 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const key='student-public-watch-review:'+g.scope;
  const guard=gate(g,binding),at=Date.now();
  if(decision){
+  if(forwarded)return 'Type the watch confirmation or cancellation code directly in this chat.';
   const raw=await keyGet(key);
   if(!raw)return 'That watch review is unavailable. Send the page again.';
   const stored=JSON.parse(raw) as {code:string;token:string;binding:string;expires:number;update:number};
@@ -319,8 +320,13 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
    const res=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql).bind(JSON.stringify({binding:binding.version,update:updateId}),at,key,raw,...guard.bindings).run();
    return res.meta.changes?'Watch review cancelled.':'That watch review changed.';
   }
-  const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,raw]});
-  return watch.status==='active'?'Watching '+watch.url+'. The first successful read sets the baseline.':'That watch is '+watch.status+'.';
+  try{
+   const watch=await confirmStudentWatch(g,stored.token,binding,at,{sql:' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[key,raw]});
+   return watch.status==='active'?'Watching '+watch.url+'. The first successful read sets the baseline.':'That watch is '+watch.status+'.';
+  }catch(error){
+   if(error instanceof HttpError&&error.status===409)return error.message;
+   throw error;
+  }
  }
  if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/swishbasketball\.co\.uk\//i.test(message))return 'Include the selected variant URL, UK size and GBP target, for example “watch [SwiSh variant URL] UK size 9 at or below £55 every 6 hours and alert me here”.';
  if(!capture&&!tube&&!deal)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
