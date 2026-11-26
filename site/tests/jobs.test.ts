@@ -33,6 +33,91 @@ function fixture(t:{after:(fn:()=>void)=>void}){
  globalThis.fetch=(async(url,init)=>{const target=String(url);if(target.startsWith('https://api.telegram.org/')){if(target.endsWith('/sendMessage')){const body=JSON.parse(String(init?.body));telegram.push(body.text);}return Response.json({ok:true,result:target.endsWith('/sendMessage')?{message_id:telegram.length}:[]});}throw new Error(`unexpected fetch ${target}`);}) as typeof fetch;
  return {sqlite,telegram};
 }
+test('reviewed TastyIgniter sandbox binds the owner, venue, proposal and native table receipt through ordinary chat',async t=>{
+  fixture(t);
+  const {restaurantSandboxTurn}=await import('../lib/oron/restaurant-sandbox.ts');
+  const live=process.env.ORON_RESTAURANT_FIXTURE;
+  const c=live?JSON.parse(live):{origin:'http://127.0.0.1:19231',token:'a'.repeat(64)};
+  const day=new Date(Date.now()+3*86_400_000).toISOString().slice(0,10);
+  const command=(slot:string,party=2)=>'Book a test table for '+party+' on '+day+' at '+slot+' UTC';
+  const chat=await conversationStore(db()).create('owner');
+  const say=async(message:string,requestId:string=crypto.randomUUID())=>{
+    const response=await ROUTE_POST(new Request('http://localhost/api/chat',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},
+      body:JSON.stringify({message,conversationId:chat.id,requestId})}));
+    const body=await response.json() as {reply?:{summary:string};status?:string;error?:string};
+    assert.equal(response.status,200,body.error);assert.equal(body.status,'succeeded');
+    return body.reply!.summary;
+  };
+  assert.equal(await restaurantSandboxTurn('owner',chat.id,'Book a table at an actual restaurant'),null);
+  environment.RESTAURANT_SANDBOX=JSON.stringify({...c,origin:'https://example.org'});
+  assert.match(await say(command('18:00')),/unavailable/);
+  environment.RESTAURANT_SANDBOX=JSON.stringify(c);
+  t.after(()=>{delete environment.RESTAURANT_SANDBOX;});
+  const rows=new Map<string,Data>();
+  let writes=0, lose=false, obscure='', activeReview='';
+  globalThis.fetch=(async(url,init)=>{
+    assert.equal(String(url),c.origin+'/table');
+    assert.equal((init?.headers as Record<string,string>).Authorization,'Bearer '+c.token);
+    const msg=JSON.parse(String(init?.body)), base={provider:'tastyigniter-local-v1',venue:'Oron Test Kitchen',zone:'UTC',date:msg.date,slot:msg.slot,party:msg.party};
+    if(msg.op==='book' && activeReview){
+      const duplicate=await restaurantSandboxTurn('owner',chat.id,'Confirm test table '+activeReview);
+      assert.match(duplicate!.summary,/outcome is unverified/);
+      const early=await restaurantSandboxTurn('owner',chat.id,'Check test table '+activeReview);
+      assert.match(early!.summary,/outcome is unverified/);
+    }
+    let result:Response;
+    if(live) result=await swissPublicNetwork(url,init);
+    else if(msg.op==='quote') result=Response.json({...base,state:msg.party===1?'unavailable':'available'});
+    else {
+      if(msg.op==='book') rows.set(msg.key,{...base,key:msg.key,reference:'TI-'+(rows.size+1),state:'record',guest:'Oron Fixture',status:'Confirmed',tables:[6]});
+      result=Response.json(rows.get(msg.key)??{...base,state:'absent'});
+    }
+    if(msg.op==='book'){
+      writes++;
+      if(lose){await result.arrayBuffer();throw new Error('Simulated response loss after native commit');}
+    }
+    if(msg.op==='read'&&obscure){
+      const actual=await result.json() as Data;
+      return Response.json({...actual,...(obscure==='date'?{date:'2000-01-01'}:obscure==='status'?{status:'Pending'}:{tables:[]})});
+    }
+    return result;
+  }) as typeof fetch;
+  const review=async(slot:string)=>{
+    const text=await say(command(slot));
+    assert.match(text,/Sandbox table available at Oron Test Kitchen for 2/);
+    return text.match(/Confirm test table ([a-f0-9]{64}-\d+)/)![1];
+  };
+  const first=await review('18:00');
+  assert.equal(writes,0);
+  assert.match((await restaurantSandboxTurn('intruder',chat.id,'Confirm test table '+first))!.summary,/unavailable/);
+  assert.match((await restaurantSandboxTurn('owner','other-chat','Confirm test table '+first))!.summary,/unavailable/);
+  assert.match(await say('Decline test table '+first),/declined/);
+  const renewed=await review('18:00');
+  assert.notEqual(renewed,first);
+  assert.match(await say('Confirm test table '+first),/expired/);
+  assert.equal(writes,0);
+  activeReview=renewed;
+  const sameRequest=crypto.randomUUID();
+  assert.match(await say('Confirm test table '+renewed,sameRequest),/confirmed the sandbox reservation.*Provider reference TI-\d+/);
+  assert.match(await say('Confirm test table '+renewed,sameRequest),/confirmed/);
+  assert.match(await say('Confirm test table '+renewed),/confirmed/);
+  assert.match(await say(command('18:00')),/confirmed/);
+  assert.equal(writes,1);
+  const second=await review('20:00');
+  activeReview=second;lose=true;obscure='date';
+  assert.match(await say('Confirm test table '+second),/outcome is unverified/);
+  assert.match(await say('Confirm test table '+second),/outcome is unverified/);
+  assert.match(await say('Check test table '+second),/outcome is unverified/);
+  for(const field of ['status','tables']){
+    obscure=field;
+    assert.match(await say('Check test table '+second),/outcome is unverified/);
+  }
+  obscure='';
+  assert.match(await say('Check test table '+second),/confirmed the sandbox reservation.*Provider reference TI-\d+/);
+  assert.equal(writes,2);
+  assert.match(await say(command('12:00',1)),/could not offer/);
+});
+
 // 2026-03-02 is a Monday. 09:00 Europe/London in March (GMT) = 09:00Z.
 const T0=Date.parse('2026-03-02T08:00:00Z');
 test('goal check-ins are owner-scoped, explicit, quiet-hours aware and stop when paused or completed',async t=>{

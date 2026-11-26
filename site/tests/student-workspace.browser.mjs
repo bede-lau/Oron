@@ -22,7 +22,7 @@ test('two independent students use private journals and an owner withdraws and r
    load(id){if(id==='\0student-test')return `import React from 'react';import {createRoot} from 'react-dom/client';
      import StudentJournal from '/app/student-journal.tsx';import StudentAccess from '/app/oron-student-access.tsx';
      const view=document.body.dataset.branch==='StudentShell'?StudentJournal:StudentAccess;
-     createRoot(document.getElementById('root')).render(React.createElement(view,{studyGoals:document.body.dataset.study==='true',healthImport:document.body.dataset.health==='true'}));`;}
+     createRoot(document.getElementById('root')).render(React.createElement(view,{studyGoals:document.body.dataset.study==='true',healthImport:document.body.dataset.health==='true',spendingLedger:document.body.dataset.ledger==='true'}));`;}
   }],build:{write:false,minify:false,rollupOptions:{input:entry}}
  });
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
@@ -34,7 +34,7 @@ test('two independent students use private journals and an owner withdraws and r
   await page.route('https://student.example.test/',async route=>{
    const {branch,props}=await f.landing(actor);
    const html=branch==='main'?'<main>'+props.children+'</main>':
-    '<body data-branch="'+branch+'" data-study="'+String(props.studyGoals===true)+'" data-health="'+String(props.healthImport===true)+'"><div id="root"></div><script type="module" src="'+entry+'"></script></body>';
+    '<body data-branch="'+branch+'" data-study="'+String(props.studyGoals===true)+'" data-health="'+String(props.healthImport===true)+'" data-ledger="'+String(props.spendingLedger===true)+'"><div id="root"></div><script type="module" src="'+entry+'"></script></body>';
    await route.fulfill({contentType:'text/html',body:'<!doctype html>'+html});
   });
   await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:script}));
@@ -45,7 +45,7 @@ test('two independent students use private journals and an owner withdraws and r
   });
   await page.goto('https://student.example.test/');return page;
  }
- Object.assign(env,{STUDENT_HEALTH_IMPORT_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
+ Object.assign(env,{STUDENT_HEALTH_IMPORT_PARTICIPANTS:JSON.stringify(['student-a','student-b']),STUDENT_LEDGER_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
  const [a,b,owner]=await Promise.all([open('student-a'),open('student-b'),open('private-owner')]);
  await a.getByRole('button',{name:'Enable reviewed step imports'}).click();
  const exportsFile=fileURLToPath(new URL('./fixtures/reviewed-week.json',import.meta.url));
@@ -62,6 +62,19 @@ test('two independent students use private journals and an owner withdraws and r
  await a.getByRole('button',{name:'Disconnect and delete imports'}).click();
  await a.getByRole('button',{name:'Enable reviewed step imports'}).waitFor();
  assert.deepEqual(healthWrites,[['student-a','enable'],['student-a','import'],['student-a','disconnect']]);
+ const ledgerA=a.getByRole('region',{name:'Spending ledger'}),ledgerB=b.getByRole('region',{name:'Spending ledger'});
+ await ledgerA.getByRole('button',{name:'Open private ledger'}).click();
+ await ledgerB.getByRole('button',{name:'Open private ledger'}).click();
+ await ledgerA.getByLabel('Amount').fill('12.80');
+ await ledgerA.getByLabel('Category').fill('Student books');
+ await ledgerA.getByRole('button',{name:'Review entry'}).click();
+ await ledgerA.getByRole('region',{name:'Review ledger change'}).getByText(/12.80 GBP · recorded expense · Student books/).waitFor();
+ await ledgerA.getByRole('button',{name:'Save reviewed entry'}).click();
+ await ledgerA.getByRole('region',{name:'Ledger entries'}).getByText(/Student books/).waitFor();
+ await ledgerB.getByRole('button',{name:'Close private ledger'}).click();
+ await ledgerB.getByRole('button',{name:'Open private ledger'}).click();
+ await ledgerB.getByText('No entries yet.').waitFor();
+ assert.equal(await ledgerB.getByText(/Student books/).count(),0);
  async function save(page,note){
   await page.getByRole('button',{name:'Enable journal'}).click();
   await page.getByLabel('Reflection',{exact:true}).fill(note);

@@ -1,0 +1,102 @@
+import {normalizeAction} from './actions-store';
+import type {CalendarAction} from './action-types';
+import {extractAttachmentEvent} from './attachment-calendar';
+import {chatAttachmentMimeType,validateChatAttachments,validateChatAttachmentBytes} from './attachment-types';
+import {calendarLines,calendarText,calendarTimestamp} from './calendar-file';
+import {HttpError} from './auth';
+import {db,keyGet,seal,unseal,type Data} from './store';
+import {studentCaptureEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
+
+export type CaptureFields={title:string;start:string;end:string;timeZone:string;location:string;allDay:boolean};
+export type CapturePreview={fields:CaptureFields|null;question:string|null;source:{name:string;fingerprint:string};expires:number;token:string;canCorrect:boolean};
+type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{revision:string;eventId:string;stamp:number;readable:boolean};
+const types=new Map([['image/jpeg','jpg'],['image/png','png'],['application/pdf','pdf'],['text/plain','txt'],['text/csv','csv']]);
+const currentKey=(g:StudentGrant)=>'student-calendar-capture-review:'+g.scope;
+const aad=(g:StudentGrant)=>JSON.stringify(['student-calendar-file',g.scope,g.generation]);
+const stale=()=>new HttpError(409,'This review expired or changed. Select the attachment again.');
+async function permitted(g:StudentGrant){
+ if(!studentCaptureEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar capture unavailable.');
+}
+async function marker(g:StudentGrant,previous:string|null,next:string){
+ const guard=studentMutationGuard(g);
+ if(!studentCaptureEnabled(g.actor))throw stale();
+ const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+  .bind(currentKey(g),next,Date.now(),currentKey(g),previous,...guard.bindings).run();
+ if(!result.meta.changes)throw stale();
+}
+function fieldsOf(input:Data):CaptureFields{
+ if(typeof input?.title!=='string'||!input.title.trim()||typeof input.allDay!=='boolean'||typeof input.location!=='string')throw new HttpError(400,'Enter an event title and choose timed or all-day.');
+ for(const value of [input.title,input.location])if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value))throw new HttpError(400,'Remove control characters from the event.');
+ if(!input.allDay){
+  for(const stamp of [input.start,input.end]){
+   if(typeof stamp!=='string'||!/^\d{4}-\d\d-\d\dT/.test(stamp)||!Number.isFinite(Date.parse(stamp)))throw new HttpError(400,'Use a timed start and end with explicit UTC offsets.');
+   const date=stamp.slice(0,10),utc=Date.parse(date+'T00:00:00Z');
+   if(!Number.isFinite(utc)||new Date(utc).toISOString().slice(0,10)!==date||/T24:/.test(stamp)||new Date(stamp).getUTCMilliseconds()!==0)throw new HttpError(400,'Choose valid dates and times.');
+  }
+ }
+ try{
+  const action=normalizeAction({kind:'calendar',calendarId:'primary',title:input.title,start:input.start,end:input.end,
+   timeZone:input.allDay?'UTC':input.timeZone,allDay:input.allDay,location:input.location,description:''}) as CalendarAction;
+  return {title:action.title,start:action.start,end:action.end,timeZone:action.timeZone,allDay:!!action.allDay,location:action.location};
+ }catch{throw new HttpError(400,'Check the title, time zone and event dates. The end must follow the start within 31 days. All-day end dates are exclusive.');}
+}
+async function preview(g:StudentGrant,ticket:Ticket):Promise<CapturePreview>{
+ const {fields,question,source,expires}=ticket;return {fields,question,source,expires,canCorrect:ticket.readable,token:await seal(JSON.stringify(ticket),aad(g))};
+}
+async function current(g:StudentGrant,token:unknown){
+ await permitted(g);
+ let t:Ticket;
+ try{if(typeof token!=='string'||token.length>15_000)throw stale();t=JSON.parse(await unseal(token,aad(g)));}catch{throw stale();}
+ if(t.expires<=Date.now()||await keyGet(currentKey(g))!==t.revision)throw stale();
+ return t;
+}
+export async function extractStudentCalendar(g:StudentGrant,form:FormData){
+ await permitted(g);
+ const upload=form.get('file');
+ if(form.get('consent')!=='extract' || !(upload instanceof File) || form.getAll('file').length!==1)throw new HttpError(400,'Choose one file and confirm extraction.');
+ const mime=chatAttachmentMimeType(upload.name,upload.type);
+ if(!mime||!types.has(mime))throw new HttpError(415,'Choose a PDF, PNG, JPEG, plain-text or CSV file.');
+ const bytes=new Uint8Array(await upload.arrayBuffer());
+ try{validateChatAttachments([upload]);validateChatAttachmentBytes(mime,bytes);}catch(e){throw new HttpError(400,e instanceof Error?e.message:'Invalid attachment.');}
+ if(mime.startsWith('text/')&&Array.from(new TextDecoder().decode(bytes)).length>24_000)throw new HttpError(413,'Use text or CSV with at most 24,000 characters.');
+ const bytesHash=await crypto.subtle.digest('SHA-256',bytes),fingerprint=Array.from(new Uint8Array(bytesHash),v=>v.toString(16).padStart(2,'0')).join('');
+ const now=Date.now(),expires=now+15*60_000,revision=crypto.randomUUID();
+ const quota='student-calendar-limit:'+g.scope,slot=Math.floor(now/900_000),guard=studentMutationGuard(g);
+ const claim=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql}
+   ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(value,'$.slot')=? THEN json_set(value,'$.count',json_extract(value,'$.count')+1) ELSE excluded.value END,updated_at=excluded.updated_at
+   WHERE json_extract(value,'$.slot')<>? OR json_extract(value,'$.count')<8`)
+  .bind(quota,JSON.stringify({slot,count:1}),now,...guard.bindings,slot,slot).run();
+ if(!claim.meta.changes)throw new HttpError(429,'Extraction is unavailable or the eight-per-quarter-hour limit was reached.');
+ await marker(g,await keyGet(currentKey(g)),revision);
+ await permitted(g);
+ const file={id:crypto.randomUUID(),name:'selected.'+types.get(mime),mimeType:mime,size:bytes.length,bytes,url:''};
+ const {review}=await extractAttachmentEvent('Extract one event from this selected attachment for a calendar file.',[],[file],expires);
+ await permitted(g);
+ if(Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();
+ let fields:CaptureFields|null=null,question=review.question;
+ if(review.payload){
+  try{fields=fieldsOf({...review.payload,allDay:!!review.payload.allDay});}
+  catch{question='Please check the event title, dates, times and time zone against the attachment.';}
+ }
+ const readable=review.sourceIndexes.includes(0);
+ return preview(g,{revision,eventId:crypto.randomUUID(),stamp:now,readable,expires,fields,question,
+  source:{name:upload.name,fingerprint}});
+}
+export async function changeStudentCalendar(g:StudentGrant,input:Data){
+ if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a calendar review action.');
+ const t=await current(g,input.token);
+ if(input.operation==='discard'){await marker(g,t.revision,crypto.randomUUID());return {discarded:true};}
+ if(!t.readable)throw new HttpError(409,'Select an attachment with readable event evidence before reviewing details.');
+ if(input.operation==='correct'){
+  const fields=fieldsOf(input.fields);
+  const revision=crypto.randomUUID();
+  await marker(g,t.revision,revision);return preview(g,{...t,revision,fields,question:null});
+ }
+ if(input.operation!=='export'||input.approved!==true||!t.fields||t.question)throw new HttpError(409,'Review the exact event and approve the calendar file.');
+ const fields=t.fields,dates=fields.allDay?['DTSTART;VALUE=DATE:'+fields.start.replaceAll('-',''),'DTEND;VALUE=DATE:'+fields.end.replaceAll('-','')]:
+  ['DTSTART:'+calendarTimestamp(fields.start),'DTEND:'+calendarTimestamp(fields.end)];
+ const file=calendarLines(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Oron//Student calendar file//EN','BEGIN:VEVENT','UID:'+t.eventId+'@oron',
+  'DTSTAMP:'+calendarTimestamp(t.stamp),...dates,'SUMMARY:'+calendarText(fields.title),...(fields.location?['LOCATION:'+calendarText(fields.location)]:[]),'END:VEVENT','END:VCALENDAR']);
+ if(await keyGet(currentKey(g))!==t.revision)throw stale();
+ return {file};
+}

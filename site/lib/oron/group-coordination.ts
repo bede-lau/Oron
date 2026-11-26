@@ -1,3 +1,4 @@
+import {calendarTimestamp,calendarText,calendarLines} from './calendar-file';
 import { HttpError } from './auth';
 import { db, put, runtime, type Data } from './store';
 
@@ -138,22 +139,9 @@ function notifyMembers(group:Group,actor:string,kind:NoticeKind,now:number){
 }
 
 function calendarFile(plan: Plan, now: number) {
-  const format = (timestamp: number) => new Date(timestamp).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-  const summary = plan.title.replace(/[\\,;]/g, character => '\\' + character);
-  const lines = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Oron//Group plans//EN','BEGIN:VEVENT',
-    'UID:' + plan.id + '@oron','DTSTAMP:' + format(now),'DTSTART:' + format(plan.start),'DTEND:' + format(plan.end),
-    'SUMMARY:' + summary,'END:VEVENT','END:VCALENDAR'];
-  const encoder = new TextEncoder();
-  return lines.map(line => {
-    let result = '', bytes = 0;
-    for (const character of line) {
-      const size = encoder.encode(character).length;
-      if (bytes + size > 75) { result += '\r\n '; bytes = 1; }
-      result += character;
-      bytes += size;
-    }
-    return result;
-  }).join('\r\n') + '\r\n';
+  return calendarLines(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Oron//Group plans//EN','BEGIN:VEVENT',
+    'UID:' + plan.id + '@oron','DTSTAMP:' + calendarTimestamp(now),'DTSTART:' + calendarTimestamp(plan.start),'DTEND:' + calendarTimestamp(plan.end),
+    'SUMMARY:' + calendarText(plan.title),'END:VEVENT','END:VCALENDAR']);
 }
 
 function groupView(row: Pick<Row,'id'|'owner'>, group: Group, actor: string, now: number): GroupView {

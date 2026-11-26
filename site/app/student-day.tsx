@@ -2,6 +2,7 @@
 
 import {useCallback,useEffect,useState,useSyncExternalStore} from 'react';
 import {Button} from '@/components/ui/button';
+import StudentCalendarImport from './student-calendar-import';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
 import type {StudentDayResult} from '@/lib/oron/student-reminder-brief';
@@ -52,6 +53,7 @@ export default function StudentDay({telegram}:{telegram:boolean}){
   <div className="flex gap-2">{(['today','tomorrow'] as const).map(d=><Button key={d} type="button" variant={day===d?'default':'outline'} aria-pressed={day===d} onClick={()=>setDay(d)}>{d==='today'?'Today':'Tomorrow'}</Button>)}</div>
   <label>Brief time zone<input value={zone} onChange={e=>setZone(e.target.value)} maxLength={90}/></label>
   {brief&&<div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>}
+  <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
   <form className="grid gap-2" onSubmit={e=>{e.preventDefault();void send(text);}}>
    <label>One-time reminder<input required maxLength={600} value={text} onChange={e=>setText(e.target.value)} placeholder="Remind me to return my book tomorrow at 16:00"/></label>
    {telegram&&<label><input type="checkbox" checked={notify} disabled={stage==='review'||stage==='pending'} onChange={e=>setNotify(e.target.checked)}/> Send this reminder to my linked Telegram chat</label>}
