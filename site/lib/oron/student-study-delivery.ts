@@ -1,5 +1,6 @@
 import {db,get,type Data} from './store';
 import {HttpError} from './auth';
+import {classifyCheckinReply,smallGoalStep} from './accountability';
 import {JOB_LIMITS,nextOccurrence,type GoalRunSourcePath,type GoalRunCredentialEvidence} from './jobs';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
 import {studentDeliveryActors,studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin,type StudentDeliveryBinding} from './student-telegram';
@@ -90,7 +91,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   try{
    const text=goal.schedule.type==='once'
     ?'Reminder: '+goal.title+'\nReply “done” to record it or “dismiss” to close it.'
-    :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+'\nReply “check in”, “skip”, “pause”, or “stop”.';
+    :'Study check-in: '+goal.title+'\n'+(goal.tone==='gentle'?'Try one small step when you’re ready. ':'Next step: ')+goal.nextStep+'\nYou can reply “I did half”, “I missed my study session”, or “one small next step?”. To change this check-in, reply “check in”, “skip”, “pause”, or “stop”.';
    const sent=await sendStudentCheckin(grant,binding,text,beforeSend);
    messageId=sent.messageId;
   }catch(error){
@@ -130,22 +131,64 @@ const controlAnswers:Record<string,string>={
 };
 const oldReply='This reply does not match a current check-in. Open your workspace to choose a goal.';
 
-export async function studentGoalDeliveryReply(grant:StudentGrant,binding:StudentDeliveryBinding,updateId:number,message:Data):Promise<string|null>{
+type Coaching = {text:string|null;beforeSend?:()=>Promise<boolean>};
+const noCoaching:Coaching={text:null};
+function forwarded(message:Data){
+ return Boolean(message.forward_origin||message.forward_date||message.forward_from||message.forward_from_chat||message.forward_sender_name||message.is_automatic_forward||message.via_bot||message.sender_business_bot||message.external_reply);
+}
+function supportiveIntent(text:string){
+ if(text.length>240)return null;
+ const intent=classifyCheckinReply(text);
+ if(intent.kind==='partial'||intent.kind==='missed-session'||intent.kind==='small-step')return intent;
+ if(intent.kind!=='unknown')return null;
+ // A bounded progress sentence followed by one explicit request is still a report, never an edit.
+ const pair=/^([^.!?\n]+)[.!]\s+([^.!?\n]+[?]?)$/u.exec(text.trim());
+ if(!pair)return null;
+ const report=classifyCheckinReply(pair[1]),request=classifyCheckinReply(pair[2]);
+ return (report.kind==='partial'||report.kind==='missed-session')&&request.kind==='small-step'?report:null;
+}
+export async function studentGoalDeliveryReply(grant:StudentGrant,binding:StudentDeliveryBinding,updateId:number,message:Data):Promise<string|Coaching|null>{
  const op=typeof message.text==='string'?replyChoices.get(message.text.toLowerCase().trim().replace(/[.!]$/,'')):null;
  const parent=message.reply_to_message;
- if(!op||!parent)return null;
+ if(!parent || typeof message.text!=='string')return null;
+ const support=!op?supportiveIntent(message.text):null;
+ if(!op&&!support)return null;
+ const stale=support?noCoaching:oldReply;
+ if(forwarded(message)||forwarded(parent))return stale;
  if(!Number.isSafeInteger(updateId)||message.chat?.type!=='private'||String(message.chat.id)!==binding.chatId||
   message.from?.is_bot!==false||String(message.from.id)!==binding.userId||parent.chat?.type!=='private'||
   String(parent.chat.id)!==binding.chatId||parent.from?.is_bot!==true||String(parent.from.id)!==binding.botId||
-  !Number.isSafeInteger(parent.message_id)||parent.message_id<=0)return oldReply;
+  !Number.isSafeInteger(parent.message_id)||parent.message_id<=0)return stale;
  const channel=studentDeliveryGuard(grant,binding);
  const receiptWhere=" AND json_extract(data,'$.telegram.latest.status')='sent' AND json_extract(data,'$.telegram.latest.bindingVersion')=? AND json_extract(data,'$.telegram.latest.messageId')=?";
  const pins=[binding.version,parent.message_id];
  const matches=(await db().prepare("SELECT id FROM records WHERE owner=? AND kind=?"+receiptWhere+channel.sql+" LIMIT 2")
   .bind(grant.scope,KIND,...pins,...channel.bindings).all<{id:string}>()).results;
- if(matches.length!==1)return oldReply;
+ if(matches.length!==1)return stale;
  const goal=await get(grant.scope,KIND,matches[0].id), latest=(goal?.telegram as StudentNotification|undefined)?.latest;
- if(!goal||!latest)return oldReply;
+ if(!goal||!latest)return stale;
+ if(support){
+  if(!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id || latest.goalVersion!==goal.version || !latest.attemptId)return noCoaching;
+  const view=await studyGoalView(grant,goal,Date.now());
+  if(view.schedule.type==='once'||view.status!=='active'||!view.telegram?.enabled)return noCoaching;
+  const policy=await studentNotificationPolicy(grant,view.timeZone);
+  const where=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1 AND json_extract(data,'$.telegram.bindingVersion')=? AND json_extract(data,'$.telegram.latest.attemptId')=?"+receiptWhere+channel.sql+policy.guard.sql;
+  const args=[goal.id,grant.scope,KIND,goal.version,binding.version,latest.attemptId,...pins,...channel.bindings,...policy.guard.bindings];
+  // A receipt only remembers the inbound message ID. A redelivery or older message cannot reply a second time.
+  const claimed=await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.latest.coachingMessageId',?)"+where+" AND COALESCE(json_extract(data,'$.telegram.latest.coachingMessageId'),0)<?")
+   .bind(message.message_id,...args,message.message_id).run();
+  if(!claimed.meta.changes||studentQuietUntil(Date.now(),policy)!==null)return noCoaching;
+  const suggestion=smallGoalStep(view,support.kind==='partial'?null:support.area);
+  const lead=support.kind==='partial'?(view.tone==='gentle'?'The part you did counts. ':'You made progress. '):
+   support.kind==='missed-session'?(view.tone==='gentle'?'Plans change. You can start again when you’re ready. ':'You can restart with one small action. '):'';
+  const text=lead+(view.tone==='gentle'?'If it helps, try one small step: ':'One next step: ')+suggestion+'.';
+  return {text,beforeSend:async()=>{
+   const current=await db().prepare("SELECT 1 AS ok FROM records"+where+" AND json_extract(data,'$.telegram.latest.coachingMessageId')=?")
+    .bind(...args,message.message_id).first();
+   return Boolean(current) && studentQuietUntil(Date.now(),policy)===null;
+  }};
+ }
+ if(!op)return oldReply;
  if(latest.replyUpdateId===updateId&&latest.replyOperation===op)return controlAnswers[op];
  if(latest.goalVersion!==goal.version)return oldReply;
  try{

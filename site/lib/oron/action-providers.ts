@@ -1,3 +1,4 @@
+import {decodeMailHeader} from './mail-header';
 import type { ActionPayload, ActionProviderReceipt, EmailAction, CalendarAction, CalendarUpdateAction, TaskAction, NotionAction } from "./action-types";
 import {assertOperation, operationForAction} from './integration-operations';
 
@@ -95,19 +96,7 @@ function gmailPlainText(partInput: unknown): string | undefined {
 function normalizeNewlines(value: string): string { return value.replace(/\r\n?/g, "\n"); }
 function decodeHeaderSubject(value: unknown): string {
   if (typeof value !== "string") return "";
-  return value.replace(/=\?([^?]+)\?([bq])\?([^?]*)\?=/gi, (_all, charset: string, encoding: string, data: string) => {
-    try {
-      let bytes: Uint8Array;
-      if (encoding.toLowerCase() === "b") {
-        const binary = atob(data);
-        bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
-      } else {
-        const binary = data.replace(/_/g, " ").replace(/=([\da-f]{2})/gi, (_match: string, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-        bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
-      }
-      return new TextDecoder(charset, { fatal: false }).decode(bytes);
-    } catch { return _all; }
-  }).replace(/\r?\n[\t ]+/g, " ").replace(/\s+/g, " ").trim();
+  return decodeMailHeader(value).replace(/\s+/g, " ").trim();
 }
 function normalizedAddress(value: unknown): string {
   if (typeof value !== "string") return "";

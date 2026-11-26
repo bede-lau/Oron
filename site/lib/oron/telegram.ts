@@ -95,7 +95,7 @@ export async function studentBotTransport(owner:string){
    if(size!==null&&audio.length!==size)throw new HttpError(400,'Telegram returned an incomplete voice note.');
    return audio;
   },
-  send:(chatId:string,text:string)=>call(token,'sendMessage',{chat_id:chatId,text},true) as Promise<Data>};
+  send:(chatId:string,text:string,disablePreview=false)=>call(token,'sendMessage',{chat_id:chatId,text,...(disablePreview?{link_preview_options:{is_disabled:true}}:{})},true) as Promise<Data>};
 }
 /** Bounded image download. Neither the token nor the media URL leaves this module. */
 export async function telegramFile(owner:string,path:string,limit:number){
