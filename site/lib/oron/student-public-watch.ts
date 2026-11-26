@@ -12,7 +12,7 @@ import {sendStudentCheckin,studentDeliveryBinding,studentDeliveryGuard,type Stud
 
 const KIND='student-public-page-watch';
 export const studentWatchCoverage='Visible text at www.gov.uk, www.gov.scot, www.gov.wales or raw.githubusercontent.com. Public HTTPS links without query parameters only.';
-type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string};
+type PendingChange={count:number;firstAt:number;lastAt:number;releaseAt:number;zone:string;policyVersion:string|null;news?:string;priceFailures?:number};
 type Settings={url:string;hours:number;channel:string|null;source?:StudentFeedSource;terms?:PriceTerms};
 type Proposal=Settings&{id:string;generation:string|null;expires:number;via:string|null};
 type Gate={sql:string;bindings:(string|null)[]};
@@ -129,9 +129,9 @@ async function digest(text:string){
  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
 }
 type TickReport={checked:number;changes:number;sent:number;failed:number};
-async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:number,report:TickReport){
+async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:number,report:TickReport,priceObservation?:StudentFeedChange){
  const pending=row.pending as PendingChange|null;
- if(!pending||(cfg.source==='retail-price'&&row.outcome==='Source unavailable; previous baseline retained'))return;
+ if(!pending)return;
  const state=dataOf(row),channel=cfg.channel?await studentDeliveryBinding(g):null;
  if(!channel || channel.version!==cfg.channel){
   await edit(g,row,{...state,version:crypto.randomUUID(),pending:null,alert:'Connection changed'},now);return;
@@ -149,6 +149,11 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:nu
   }
   return;
  }
+ // Quiet release can be due before the ordinary price poll. Only this invocation's successful
+ // merchant read can authorize a send; stored crossing evidence alone is historical.
+ if(cfg.source==='retail-price'&&!priceObservation){
+  await readWatch(g,row,cfg,now,report,{channel,policy:policy.guard});return;
+ }
  // Claim before external I/O. An interrupted or ambiguous provider send cannot replay this group of changes.
  const sending={...state,version:crypto.randomUUID(),pending:null,alert:'Uncertain',alertAt:now,alertZone:policy.timeZone};
  if(!await edit(g,row,sending,now,channel,policy.guard))return;
@@ -158,9 +163,11 @@ async function dispatchPending(g:StudentGrant,row:RecordItem,cfg:Settings,now:nu
   const headlines=cfg.source?await newsOf(g,row.id,pending.news):[];
   const text=cfg.source?studentFeedNames[cfg.source]+' · '+pending.count+' '+(cfg.source==='wordpress-posts'?(pending.count===1?'post':'posts'):cfg.source==='youtube-uploads'?(pending.count===1?'upload':'uploads'):(pending.count===1?'change':'changes'))+(pending.count>headlines.length?' · latest '+headlines.length:'')+'\n'+headlines.map(item=>studentFeedLabel(item)+'\n'+item.url).join('\n')+(cfg.source==='tfl-line'?'\nPowered by TfL Open Data. Line-wide status.':''):
    (pending.count===1?'Visible text changed on your watched page. ':'Visible text changed '+pending.count+' times on your watched page. ')+cfg.url+' · Last observed '+date+' ('+policy.timeZone+').';
-  const sent=await sendStudentCheckin(g,channel,text,async()=>{
+  const verified=priceObservation&&pending.lastAt<now?'\nVerified again · '+studentFeedLabel(priceObservation):'';
+  const sent=await sendStudentCheckin(g,channel,text+verified,async()=>{
    const fence=gate(g,channel);
-   recheck=studentQuietUntil(Date.now(),policy)!==null||!await db().prepare("SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.status')='active'"+fence.sql+policy.guard.sql)
+   const quoteExpired=priceObservation?.kind==='Observed'&&Date.now()-priceObservation.observed>300_000;
+   recheck=quoteExpired||studentQuietUntil(Date.now(),policy)!==null||!await db().prepare("SELECT 1 AS ok FROM records WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.status')='active'"+fence.sql+policy.guard.sql)
     .bind(g.scope,KIND,row.id,sending.version,...fence.bindings,...policy.guard.bindings).first();
    return !recheck;
   });
@@ -178,9 +185,12 @@ async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickRepo
   report.failed++;return;
  }
  if(row.nextAt>now){await dispatchPending(g,row,cfg,now,report);return;}
+ await readWatch(g,row,cfg,now,report);
+}
+async function readWatch(g:StudentGrant,row:RecordItem,cfg:Settings,now:number,report:TickReport,deliveryRecheck?:{channel:StudentDeliveryBinding;policy:Gate}){
  const original=dataOf(row);
  const reading={...original,version:crypto.randomUUID(),nextAt:now+5*60_000,pending:original.pending?{...original.pending,releaseAt:Math.max(original.pending.releaseAt,now+5*60_000)}:null};
- if(!await edit(g,row,reading,now))return;
+ if(!await edit(g,row,reading,now,deliveryRecheck?.channel,deliveryRecheck?.policy))return;
  const claimed={...row,...reading};
  let observed:string,news:StudentFeedChange[]|null=null,latest:StudentFeedChange[]|undefined,suppressPending=false;
  try{
@@ -188,16 +198,27 @@ async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickRepo
    const context=aad(g)+row.id+':news-baseline';
    const previous=original.baseline?await unseal(original.baseline,context):null;
    const result=await observeStudentFeed(g.scope,cfg.source,cfg.url,previous,now,cfg.terms);
+   if(cfg.source==='retail-price'&&result.latest?.[0]?.kind!=='Observed')throw Error('Missing fresh variant observation.');
    observed=await seal(result.baseline,context);news=result.changes;latest=result.latest??news;suppressPending=!!result.suppressPending;
   }else observed=await digest((await readStudentPublicPage(g.scope,cfg.url)).content);
  }
  catch{
-  const failed={...reading,pending:original.pending,version:crypto.randomUUID(),outcome:'Source unavailable; previous baseline retained',checkedAt:now,nextAt:now+Math.min(cfg.hours*60,15)*60_000};
-  if(await edit(g,claimed,failed,now))await dispatchPending(g,{...row,...failed},cfg,now,report);
+  const retryAt=now+Math.min(cfg.hours*60,15)*60_000;
+  const failed={...reading,pending:original.pending,version:crypto.randomUUID(),outcome:'Source unavailable; previous baseline retained',checkedAt:now,nextAt:retryAt};
+  if(cfg.source==='retail-price'&&original.pending){
+   const pending=original.pending;
+   const failures=(pending.priceFailures??0)+(deliveryRecheck||pending.releaseAt<=now?1:0);
+   // Both scheduler deadlines must advance during an outage, including legacy overdue pending rows.
+   failed.pending=failures>=3?null:{...pending,priceFailures:failures,releaseAt:deliveryRecheck?retryAt:Math.max(retryAt,pending.releaseAt)};
+   failed.alert=failed.pending?'Waiting for a verified price':'Price alert expired after three unsuccessful release checks';
+   if(!failed.pending)failed.nextAt=now+cfg.hours*3_600_000;
+   else if(deliveryRecheck)failed.nextAt=Math.max(row.nextAt,retryAt);
+   await edit(g,claimed,failed,now);
+  }else if(await edit(g,claimed,failed,now))await dispatchPending(g,{...row,...failed},cfg,now,report);
   report.failed++;return;
  }
  const different=news!==null?news.length>0:!!row.baseline&&row.baseline!==observed;
- const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,nextAt:now+cfg.hours*3_600_000,checkedAt:now,
+ const next={...reading,pending:suppressPending?null:original.pending,...(suppressPending&&original.pending?{alert:'Price condition no longer met'}:{}),version:crypto.randomUUID(),baseline:observed,nextAt:deliveryRecheck?row.nextAt:now+cfg.hours*3_600_000,checkedAt:now,
   changedAt:different?now:reading.changedAt,outcome:!row.baseline?'Baseline saved':different?(cfg.source==='tfl-line'?'Tube line status changed':cfg.source==='retail-price'?'Price crossed your target':cfg.source==='youtube-uploads'?'New channel uploads':cfg.source==='wordpress-posts'?'New blog posts':news?'Verified news changed':'Visible text changed'):'No change',...(latest?.length?{news:await seal(JSON.stringify(latest),newsContext(g,row.id))}: {})};
  if(different&&cfg.channel){
   const priorNews=news?await newsOf(g,row.id,reading.pending?.news):[];
@@ -206,7 +227,7 @@ async function checkRow(g:StudentGrant,row:RecordItem,now:number,report:TickRepo
  }else if(different)next.alert='Workspace only';
  if(!await edit(g,claimed,next,now))return;
  report.checked++;if(different)report.changes++;
- await dispatchPending(g,{...row,...next},cfg,now,report);
+ await dispatchPending(g,{...row,...next},cfg,now,report,cfg.source==='retail-price'?latest?.[0]:undefined);
 }
 export async function tickStudentWatches(owner:string,now=Date.now()){
  const actors=studentWatchActors().filter(a=>a!==owner);

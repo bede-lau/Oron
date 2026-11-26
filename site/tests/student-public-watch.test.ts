@@ -38,6 +38,56 @@ async function setup(t:TestContext){
  };
  return {...f,api,allow,list,review,save,tick,signed,reads,advance:(ms=3600_000)=>{now+=ms;},page:(value:string)=>{page=value;},response:(cb?:typeof response)=>{response=cb;}};
 }
+async function priceReleaseFixture(t:TestContext,end='16:00'){
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);f.advance(-3600000);
+ await quiet(f,'14:00',end,'Europe/London');
+ const original=globalThis.fetch,home='https://swishbasketball.co.uk/products/nike-fixture';
+ let available=true,amount='80',bad=false,reads=0,after:()=>Promise<void>=async()=>{};
+ globalThis.fetch=async(target,init)=>{
+  if(String(target)!=='https://swishbasketball.co.uk/api/2026-10/graphql.json')return original(target,init);
+  const {query,variables}=JSON.parse(String(init?.body));assert.match(query,/^query /);reads++;await after();
+  return Response.json({data:{localization:{country:{isoCode:'GB'}},node:{__typename:'ProductVariant',id:variables.id,selectedOptions:[{name:'UK Shoe Size',value:'9'}],availableForSale:available,currentlyNotInStock:false,price:{amount,currencyCode:bad?'USD':'GBP'},product:{id:'gid://shopify/Product/4321',handle:'nike-fixture',title:'Nike Fixture Basketball Shoe',onlineStoreUrl:home,productType:'Footwear - Mens'}}}},{headers:{date:new Date(Date.now()).toUTCString()}});
+ };
+ const watch=async(variant:string)=>{
+  const r=await f.api<StudentWatchReview>(a,{operation:'review',source:'retail-price',url:home+'?variant='+variant,size:'9',target:'50',region:'GB',currency:'GBP',hours:6,telegram:true});assert.equal(r.status,200);assert.equal((await f.save(a,r.data.token)).status,200);
+ };
+ return {...f,watch,price:(n:string)=>{amount=n;},stock:(v:boolean)=>{available=v;},bad:(v:boolean)=>{bad=v;},after:(v:typeof after)=>{after=v;},readCount:()=>reads};
+}
+for(const change of ['stock lost','price rebounded','still eligible','unreadable','relinked'] as const)test('six-hour price watch revalidates at 16:00 quiet release: '+change,async t=>{
+ const f=await priceReleaseFixture(t);await f.watch('12345');await f.signed();f.advance(6*3600000);f.price('49');await f.signed();
+ assert.equal((await f.list(a))[0].pending?.count,1);const before=f.readCount();assert.equal(f.sends.length,0);f.advance();
+ if(change==='stock lost')f.stock(false);else if(change==='price rebounded')f.price('51');else if(change==='unreadable')f.bad(true);else f.price('47');
+ if(change==='relinked')f.after(async()=>{f.after(async()=>{});await f.channel(a,{operation:'unlink',version:(await f.channel(a)).data.version});await f.link(a,303);});
+ if(change==='still eligible')await Promise.all([f.signed(),f.signed()]);else await f.signed();
+ assert.equal(f.readCount(),before+1);
+ if(change==='relinked'){await f.signed();assert.equal(f.sends.length,0);return;}
+ let watch=(await f.list(a))[0];
+ if(change==='unreadable'){
+  assert.equal(f.sends.length,0);assert.equal(watch.pending?.count,1);assert.match(watch.news![0].title,/£49.00/);assert.ok(watch.pending!.releaseAt>Date.now());
+  await f.signed();assert.equal(f.readCount(),before+1);f.advance(watch.pending!.releaseAt-Date.now());f.bad(false);f.price('47');await f.signed();watch=(await f.list(a))[0];
+ }
+ assert.equal(watch.pending,null);
+ if(change==='still eligible'||change==='unreadable'){
+  assert.equal(f.sends.length,1);assert.equal(f.sends[0].chatId,'101');assert.match(f.sends[0].text,/£47.00 GBP in stock/);assert.match(f.sends[0].text,/Observed 2026-11-25 16:/);
+ }else{assert.equal(f.sends.length,0);assert.match(watch.news![0].title,change==='stock lost'?/unavailable.*£49.00/:/£51.00/);}
+ await f.signed();assert.equal(f.sends.length,change==='still eligible'||change==='unreadable'?1:0);
+});
+test('shortened quiet hours retry an unreadable release in fifteen minutes under the new policy',async t=>{
+ const f=await priceReleaseFixture(t,'23:00');await f.watch('12345');await f.signed();f.advance(6*3600000);f.price('49');await f.signed();f.advance();f.bad(true);
+ await quiet(f,'14:00','16:00','Europe/London');await f.signed();
+ const w=(await f.list(a))[0];assert.equal(w.pending?.releaseAt,Date.now()+15*60000);assert.equal(f.sends.length,0);
+ f.advance(15*60000);f.bad(false);await f.signed();assert.equal(f.sends.length,1);
+});
+test('two pending quotes in a persistent outage yield the signed scheduler to an unrelated student page',async t=>{
+ const f=await priceReleaseFixture(t,'23:00');await f.watch('12345');await f.watch('12346');await f.signed();
+ f.advance(6*3600000);f.price('49');await f.signed();assert.equal((await f.list(a)).filter(w=>w.pending).length,2);
+ f.advance(6*3600000);f.bad(true);await f.signed();f.advance(2*3600000);await f.signed();
+ f.advance(60000);const p=await f.review(b,url);await f.save(b,p.data.token);const count=f.readCount();await f.signed();await f.signed();
+ assert.equal((await f.list(b))[0].outcome,'Baseline saved');assert.equal(f.readCount(),count);
+ for(const w of await f.list(a)){assert.ok(w.pending!.releaseAt>Date.now());assert.match(w.news![0].title,/£49.00/);}
+ for(let i=0;i<4;i++){f.advance(15*60000);await f.signed();}
+ assert.ok((await f.list(a)).every(w=>!w.pending));assert.equal(f.sends.length,0);
+});
 test('exact UK variant watches retain last in-stock prices and deliver only a verified crossing to the reviewing student',async t=>{
  const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
  const base=globalThis.fetch,home='https://swishbasketball.co.uk/products/nike-fixture',url=home+'?variant=12345';
