@@ -216,7 +216,9 @@ test('coaching stays silent through quiet hours, policy changes at final send an
  const fence="AND json_extract(data,'$.telegram.latest.coachingMessageId')=?";
  f.onNext(fence,()=>{f.set(due+28*3600_000);}); // Enter default quiet hours while the final transport guard reads its row.
  await f.hook(progressReply(f,101,93003,'I did half',ref));assert.equal(f.sends.length,n+1);
- f.set(due+24*3600_000);
+ const regular=due+24*3600_000;
+ f.set(regular-1);f.onNext(fence,()=>{f.set(regular);});
+ await f.hook(progressReply(f,101,93006,'I did half',ref));assert.equal(f.sends.length,n+1);
  await f.tick();const current=(await f.list(a))[0],next=current.telegram!.latest!.messageId!;
  assert.notEqual(next,ref);const before=f.sends.length;
  await f.hook(progressReply(f,101,93004,'I did half',ref));assert.equal(f.sends.length,before);
@@ -424,4 +426,39 @@ test('deferred weekly check-in retries a definite refusal once, holds uncertaint
  f.set(due+7*86400000-15*60000);
  const nearNext=(await f.list(a))[0];assert.equal(nearNext.deferOccurrence,undefined);assert.equal((await f.request(a,path,'POST',{operation:'defer',id:saved.id,version:nearNext.version,occurrence:due})).status,409);
  f.set(due+7*86400000);assert.equal((await f.tick()).sent,1);assert.equal((await f.list(a))[0].telegram!.latest!.scheduledFor,due+7*86400000);
+});
+
+test('a delayed deferred receipt expires at the next regular slot even before another worker claims it',async t=>{
+ const f=await setup(t);await f.link(a,101);
+ const first=Date.parse('2026-11-25T23:50:00Z'),regular=first+86400000;
+ const make=async(title:string)=>(await f.control(a,await f.save(a,title,'23:50'),'enableTelegram')).data;
+ const skip=await make('Before midnight'),check=await make('At midnight'),pause=await make('Pause any time'),stop=await make('Stop any time');
+ f.set(first);
+ for(const g of [skip,check,pause,stop]){
+  assert.equal((await f.request(a,path,'POST',{operation:'defer',id:g.id,version:g.version,occurrence:first})).status,200);
+ }
+ f.set(first+1800000);await f.tick();await f.tick();assert.equal(f.sends.length,0);
+ f.set(Date.parse('2026-11-26T07:00:00Z'));await f.tick();await f.tick();assert.equal(f.sends.length,4);
+ const current=async(g:StudentStudyGoal)=>(await f.list(a)).find(row=>row.id===g.id)!;
+ const receipts=new Map((await f.list(a)).map(g=>[g.id,g.telegram!.latest!.messageId!]));
+ let update=95100;
+ const reply=(g:StudentStudyGoal,text:string)=>f.hook(progressReply(f,101,++update,text,receipts.get(g.id)!));
+ f.set(regular-1);await reply(skip,'skip');assert.equal((await current(skip)).nextDueAt,regular);
+ const prior=await current(check);assert.equal(prior.telegram!.nextAt,regular);
+ f.set(regular);
+ const access=await (await import('../lib/oron/student-workspace.ts')).studentWorkspace(a);assert.equal(access.mode,'student');
+ const binding=await (await import('../lib/oron/student-telegram.ts')).studentDeliveryBinding(access.grant);assert.ok(binding);
+ const applied=progressReply(f,101,update,'skip',receipts.get(skip.id)!);
+ const {studentGoalDeliveryReply}=await import('../lib/oron/student-study-delivery.ts');
+ assert.equal(await studentGoalDeliveryReply(access.grant,binding,update,applied.message),'Skipped this check-in. Your next one stays on schedule.');
+ for(const text of ['skip','check in','defer 30 minutes']){
+  await reply(check,text);assert.match(f.sends.at(-1)!.text,/does not match a current check-in/);
+  const still=await current(check);assert.equal(still.version,prior.version);assert.equal(still.telegram!.nextAt,regular);assert.equal(still.lastCheckedAt,null);
+ }
+ const n=f.sends.length;await reply(check,'I did half');assert.equal(f.sends.length,n);
+ await reply(pause,'pause');assert.equal((await current(pause)).telegram!.enabled,false);
+ await reply(stop,'stop');assert.equal((await current(stop)).status,'stopped');
+ f.set(Date.parse('2026-11-27T07:00:00Z'));await f.tick();await f.tick();
+ const regularReceipt=(await current(check)).telegram!.latest!;assert.equal(regularReceipt.scheduledFor,regular);assert.notEqual(regularReceipt.messageId,receipts.get(check.id));
+ await f.hook(progressReply(f,101,++update,'check in',regularReceipt.messageId!));assert.equal((await current(check)).lastCheckedAt,Date.now());
 });

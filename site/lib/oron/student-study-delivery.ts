@@ -177,9 +177,21 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  if(matches.length!==1)return stale;
  const goal=await get(grant.scope,KIND,matches[0].id), latest=(goal?.telegram as StudentNotification|undefined)?.latest;
  if(!goal||!latest)return stale;
- if(support){
-  if(!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id || latest.goalVersion!==goal.version || !latest.attemptId)return noCoaching;
-  const view=await studyGoalView(grant,goal,Date.now());
+ if(op&&latest.replyUpdateId===updateId&&latest.replyOperation===op)return controlAnswers[op];
+ if(latest.goalVersion!==goal.version)return stale;
+ const occurrenceScoped=support||op==='skip'||op==='check'||op==='defer';
+ const view=occurrenceScoped?await studyGoalView(grant,goal,Date.now()):null;
+ // A quiet-hours delivery may arrive long after its slot. The original cadence sets the
+ // receipt deadline even when the scheduler has not yet replaced the previous receipt.
+ let expiresAt=Infinity;
+ if(view&&view.schedule.type!=='once'){
+  if(!Number.isSafeInteger(latest.scheduledFor))return stale;
+  expiresAt=nextOccurrence(view.schedule,view.timeZone,latest.scheduledFor)??0;
+ }
+ const replyAt=Date.now();
+ if(replyAt>=expiresAt)return stale;
+ if(support&&view){
+  if(!Number.isSafeInteger(message.message_id)||message.message_id<=parent.message_id||!latest.attemptId)return noCoaching;
   if(view.schedule.type==='once'||view.status!=='active'||!view.telegram?.enabled)return noCoaching;
   const policy=await studentNotificationPolicy(grant,view.timeZone);
   const where=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.telegram.enabled')=1 AND json_extract(data,'$.telegram.bindingVersion')=? AND json_extract(data,'$.telegram.latest.attemptId')=?"+receiptWhere+channel.sql+policy.guard.sql;
@@ -195,14 +207,13 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
   return {text,beforeSend:async()=>{
    const current=await db().prepare("SELECT 1 AS ok FROM records"+where+" AND json_extract(data,'$.telegram.latest.coachingMessageId')=?")
     .bind(...args,message.message_id).first();
-   return Boolean(current) && studentQuietUntil(Date.now(),policy)===null;
+   const sendAt=Date.now();
+   return Boolean(current) && sendAt<expiresAt && studentQuietUntil(sendAt,policy)===null;
   }};
  }
  if(!op)return oldReply;
- if(latest.replyUpdateId===updateId&&latest.replyOperation===op)return controlAnswers[op];
- if(latest.goalVersion!==goal.version)return oldReply;
  try{
-  await changeStudyGoal(grant,{operation:op,id:goal.id,version:goal.version,...(op==='defer'?{occurrence:latest.scheduledFor}:{})},Date.now(),{
+  await changeStudyGoal(grant,{operation:op,id:goal.id,version:goal.version,...(op==='defer'?{occurrence:latest.scheduledFor}:{})},replyAt,{
    sql:receiptWhere+" AND json_extract(data,'$.telegram.latest.attemptId')=?"+channel.sql,bindings:[...pins,latest.attemptId,...channel.bindings],updateId,
   });
  }catch(error){
