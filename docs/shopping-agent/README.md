@@ -21,7 +21,7 @@ Instalment amounts, crossed-out or reference prices, and minimum-order shipping 
 | Store | Discovery | Product pages | Basket |
 |---|---|---|---|
 | Amazon UK | Server search read | Paired browser only (server read is refused) | One approved add in the paired browser, then basket readback |
-| Temu | On-site search needs sign-in; public web search when a key is configured; pasted links | Server read gives title, no price; browser read needs you signed in | You add it yourself |
+| Temu | Paired browser reads listing prices from up to two built-in public catalogue pages (towels only); on-site search needs sign-in; public web search when a key is configured; pasted links | Server read gives title, no price; item pages ask a signed-out browser to sign in, so a price is confirmed only from an item page you open yourself | You add it yourself |
 | Dunelm | Server search read | Server read | You add it yourself |
 | IKEA UK | Same path as Dunelm, not exercised in the live smoke | | You add it yourself |
 | Any other public store | Public web search when a key is configured, or a pasted link | Server read of pages that publish standard Product data | You add it yourself |
@@ -42,6 +42,33 @@ Request: "cheap 100% cotton bath towels on Amazon, Temu and Dunelm". Full record
 - **Dunelm: working.** Server reads only. Ultra Soft 100% Cotton 2 Piece Towel Bale, £16.00 + £3.95 delivery = £19.95, in stock, suitable.
 - **Answer given:** "Cheapest with a known delivered total so far", not a verified cheapest, because 5 listings could not be confirmed either way.
 
+## Temu: leads, listing prices and confirmed offers (26 November 2026, signed-out Chromium, packaged companion)
+
+Request: "cheap cotton bath towels on Temu" plus the indexed example link. Full record: [evidence/live-temu-catalog-2026-11-26.json](evidence/live-temu-catalog-2026-11-26.json). No basket, checkout or sign-in request was made.
+
+What ordinary signed-out navigation did in three fresh profiles:
+
+- **Category pages** (`/uk/bath-towels-5020278843730-s.html`, `/uk/towels-cotton-5020004748212-s.html`): a plain fetch returns 200 with no item links. In Chromium the very first visit of a new profile went to `login.html` every time; the next visit loaded Temu's own listing page (`bmw.html?...search_key=bath towels`) with 95 to 130 item cards, each with a title and a GBP price.
+- **Item pages** (indexed items 603763599330734 and 603675015660628, and a card opened from the listing): always redirected to `login.html`. A plain fetch gives the title and no price.
+
+Oron therefore keeps three separate things:
+
+| Kind | Where it comes from | What Oron claims |
+|---|---|---|
+| Indexed lead | A pasted or publicly indexed item link, read by the server | Title only, "no payable price was readable", unverified |
+| Catalogue listing price | A card on a public catalogue page, read in your paired browser (`priceSource: catalog_card`) | Title and card price in GBP. Options, pack on the item page, delivery and stock are not read. Never a verified cheapest |
+| Confirmed offer | The item page, opened by you (signed in by you if Temu asks) and read with "Read this shop page" | Price, options and delivery as that page shows them |
+
+Live result through the app and companion: 12 listing prices read from the bath towels catalogue page after one retry past the first sign-in redirect, from £3.33 to £28.79 (for example "Large Bath Towel - Pack of 1 - Soft 100% Cotton - 70x140cm" at £6.00). The indexed example stayed an unpriced lead and its browser read stopped at "Temu asked for a sign-in. Oron never signs in for you". Answer given: "No match has a fully known delivered total. Lowest item price of 13 read: £3.33 plus an unknown delivery cost". No confirmed Temu offer was produced, because that needs a signed-in item page.
+
+Limits:
+
+- Only two catalogue pages are built in, both for towels (requests containing "bath towel" or "cotton towel"). Other products fall back to the on-site search (sign-in) or public web search (not configured here).
+- A catalogue page is opened at most twice (one retry after a sign-in redirect). A second sign-in, or any verification page, ends it.
+- At most 12 listings per store; the second catalogue page added nothing in the live run because the first filled that limit.
+- Only the card's own price element is read; "Was" prices are ignored and a card priced as instalments or with no price becomes an unread listing.
+- Choosing a catalogue listing rechecks its item page, which stops at the sign-in and hands the page to you.
+
 ## Tests
 
 - `tests/shopping.test.ts`, `tests/shopping-flow.test.ts`: parsing, equivalents, ranking, currency, delivery, privacy sentinel, store and companion protocol with in-memory D1, owner isolation, retries, stale revisions, generic stores.
@@ -53,6 +80,18 @@ Run the browser tests with `ORON_PLAYWRIGHT_MODULE=<path to playwright>` against
 ## Basket price differs from the approved price
 
 When the basket holds exactly the approved item, chosen option and quantity in the same currency and only the price differs, Oron stops (`cart_mismatch`), states the item and both amounts, and offers one explicit approval of the price the basket showed (`priceReview`, `POST /api/shopping/approve-basket-price`). Approving queues a basket read only, never another add. The basket is verified (`in_cart`) only if that re-read shows the same item, option, quantity, currency and the newly approved price. It stays blocked, with no offer, for any other mismatch, an unreadable or ambiguous basket, a basket price over the request's limit, a basket reading or approval older than 15 minutes, or a basket that changed again after the approval. Oron does not know why a store's basket price differs; tax added only in the basket is one possible reason and is described only as that.
+
+## Live Amazon UK guest basket smoke, rerun on the final code (2026-11-26)
+
+Same test, fresh signed-out profile, packaged ZIP built from the final code (fb8859c plus the Temu catalogue change). Evidence: `evidence/live-amazon-basket-2026-11-26.json`.
+
+- Basket before: 0 lines. Amazon showed USD.
+- Chosen: Catherine Lansfield Zero Twist Cotton 70x120cm Bath Towel White (B01GV855NG), US$7.12 on the product page. No basket write before approval.
+- One add request after approval (`POST /cart/add-to-cart/...`). Basket read back: same item, "Colour Name: White", quantity 1, US$8.54, so `cart_mismatch` with a price review.
+- After approving US$8.54: no further add, basket re-read, `in_cart`.
+- No checkout, sign-in, payment or verification page. Profile deleted.
+
+The cause of the price difference is still not evidenced. The packaged simulated checkout (`ORON_E2E_PACKAGED=1 tests/shopping.e2e.mjs`) also passed on this code.
 
 ## Live Amazon UK guest basket smoke (2026-11-25)
 

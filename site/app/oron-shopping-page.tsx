@@ -161,6 +161,7 @@ export default function Shopping({ onError, onNotice }: { onError: (e: string) =
               {offer.availability !== "in_stock" && <Badge variant="outline">{offer.availability === "out_of_stock" ? "Out of stock" : "Stock not confirmed"}</Badge>}
               {offer.stale && <Badge variant="outline">Price may be out of date</Badge>}
               {offer.via !== "direct" && <Badge variant="outline">Read in your browser</Badge>}
+              {offer.priceSource === "catalog_card" && <Badge variant="outline">Catalogue price, item page not read</Badge>}
             </div>
             {offer.verdict.reasons.length > 0 && <p className="shopping-reasons">{offer.verdict.reasons.join("; ")}</p>}
             <details>

@@ -1,0 +1,337 @@
+{
+  "at": "2026-11-26T03:34:21.503Z",
+  "request": "cheap cotton bath towels on Temu",
+  "query": "cotton bath towels",
+  "status": "ready",
+  "afterServerRead": [
+    {
+      "store": "Temu",
+      "state": "needs_browser",
+      "discovery": "Store search returned no readable product links. Public web search is not configured, so no items could be found that way. Queued 2 public Temu catalogue page(s) for your paired browser."
+    }
+  ],
+  "merchants": [
+    {
+      "store": "Temu",
+      "state": "read",
+      "discovery": "Store search returned no readable product links. Public web search is not configured, so no items could be found that way. Queued 2 public Temu catalogue page(s) for your paired browser. In your browser: Read 12 priced listing(s) from a public Temu catalogue page. They are listing prices: the item pages were not read. In your browser: Read 0 priced listing(s) from a public Temu catalogue page. They are listing prices: the item pages were not read."
+    }
+  ],
+  "companion": [
+    "The catalogue page went to a sign-in on the first visit, so it is opened once more. Read 12 priced listing(s) from a public Temu catalogue page. They are listing prices: the item pages were not read. Read 0 priced listing(s) from a public Temu catalogue page. They are listing prices: the item pages were not read. Oron never signs in, pays or answers a verification page.",
+    "Temu asked for a sign-in. Oron never signs in for you. Oron never signs in, pays or answers a verification page."
+  ],
+  "linkResults": [
+    {
+      "url": "https://www.temu.com/uk/2x-bath-towel-set-pack-of-2-100-cotton-towels-for-bathroom--absorbent-quick-drying-premium-towels-for--and-bathroom-towels-set-quick-dry-soft-high-absorbent-500-gsm-bath-towels-70x140-cm-g-603763599330734.html",
+      "status": 200,
+      "error": ""
+    }
+  ],
+  "blockedBrowser": [
+    {
+      "kind": "read",
+      "merchantId": "temu",
+      "url": "https://www.temu.com/uk/2x-bath-towel-set-pack-of-2-100-cotton-towels-for-bathroom--absorbent-quick-drying-premium-towels-for--and-bathroom-towels-set-quick-dry-soft-high-absorbent-500-gsm-bath-towels-70x140-cm-g-603763599330734.html",
+      "note": "Temu asked for a sign-in. Oron never signs in for you."
+    }
+  ],
+  "summary": "No match has a fully known delivered total. Lowest item price of 13 read: £3.33 plus an unknown delivery cost.",
+  "cheapestVerified": "",
+  "offers": [
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "Large Bath Towels 75x175 cm 550 GSM Soft Thick Cotton Feel, Highly Absorbent & Quick Dry, ",
+      "url": "https://www.temu.com/uk/large-bath-towels-75x175-cm-550-gsm-soft-thick---absorbent-quick--for-daily-use-bathroom-towels-g-603564403442116.html",
+      "price": {
+        "amount": 7.13,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "cotton",
+      "pack": null,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "2X Extra Large Jumbo Bath Sheets 100% Cotton Super Soft (95x200 CM) Highly Absorbent & Qui",
+      "url": "https://www.temu.com/uk/2-large-jumbo-bath-sheets-100--soft-95-cm--absorbent-quick-dry-xxl-bath-towels-set-g-604394137474609.html",
+      "price": {
+        "amount": 15.98,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "100% cotton",
+      "pack": 2,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "Pack of 4 Super Jumbo Bath Sheets (100 x 200 CM) Premium 100% Egyptian Combed Cotton Extra",
+      "url": "https://www.temu.com/uk/pack-of-4--bath-sheets-100-x-200--100-egyptian-combed-cotton-extra-large-towels-super--dry-600-gsm--hotel-bathroom-towel-set-g-609019028708647.html",
+      "price": {
+        "amount": 28.79,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "cotton",
+      "pack": 4,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "Vista Towels – Luxury Striped Cotton Towel | Soft, Absorbent & Modern Bathroom Essentials",
+      "url": "https://www.temu.com/uk/vista-towels-luxury-striped-cotton-towel-soft-absorbent-modern-bathroom-essentials-g-603619449517404.html",
+      "price": {
+        "amount": 3.33,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "cotton",
+      "pack": null,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "4pcs Large Bath Sheets (80x150cm) Bath Towel Set – 500 GSM – Cotton Soft Quick Dry Large B",
+      "url": "https://www.temu.com/uk/4pcs-large-bath-sheets-80x150cm-bath-towel-set-500-gsm-cotton--dry-large-bath-towels-for--bathroom-use-g-609377658453191.html",
+      "price": {
+        "amount": 14.66,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "cotton",
+      "pack": 4,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "Refresh Your Bathroom with This Practical 10pcs Cotton Towel Set, Designed to Provide Coor",
+      "url": "https://www.temu.com/uk/refresh-your-bathroom-with-this-practical-10pcs-cotton-towel-set-designed-to-provide-coordinated-towels-for-everyday-household-use-the-set--2-bath-towels-measuring-70-140-cm-4-hand-towels-measuring-50-85-cm-and-4-face-cloths-measuring-30-30-cm-offering-suitable-options-for-bathing-hand-drying-face-washing-and--daily-routines-made-from-100-cotton-each-towel-is-designed-for-regular-use-while-providing-a-comfortable-feel-and--absorbency-part-of-the-spl-g-609845273063819.html",
+      "price": {
+        "amount": 9.49,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "cotton",
+      "pack": 10,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "ELAFY 10pcs Pure Cotton Towel Set – Soft Absorbent Bathroom Towels, 4 Face Towels, 4 Hand ",
+      "url": "https://www.temu.com/uk/-10pcs-pure-cotton-towel-set-soft-absorbent-bathroom-towels-4-face-towels-4-hand-towels-2-bath-towels-3030cm-5080cm-70120cm-quick-dry--towels-12-colours-g-603516621928824.html",
+      "price": {
+        "amount": 13.18,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "cotton",
+      "pack": 10,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "6 X Large Jumbo Bath Sheets 100% Egyptian Cotton XL Towels Super Absorbent Quick Dry Luxur",
+      "url": "https://www.temu.com/uk/6-x-large-jumbo-bath-sheets-100--xl-towels-super-absorbent-quick-dry-luxury-soft-big-bathroom-towels-g-603463220066924.html",
+      "price": {
+        "amount": 24.18,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "100% cotton",
+      "pack": 6,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "Large Bath Towel - Pack of 1 - Soft 100% Cotton -70x140cm - Super Absorbent Quick Dry Towe",
+      "url": "https://www.temu.com/uk/large-bath-towel-pack-of-1-soft-100-cotton-70x140cm-super-absorbent-quick-dry-towels-for-bathroom-spa-gym-everyday-use-machine-washable-g-604273140199615.html",
+      "price": {
+        "amount": 6,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "100% cotton",
+      "pack": 1,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "Pack of 4 Large Bath Towels 80×160cm – 100% Cotton, 500GSM Thick, Super Soft & Highly Abso",
+      "url": "https://www.temu.com/uk/pack-of-4-large-bath-towels-80160cm-100-cotton-500gsm-thick-super-soft--absorbent-quick-dry-luxury-bathroom-towels-for-home-everyday-use-g-604223211152907.html",
+      "price": {
+        "amount": 15.99,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "100% cotton",
+      "pack": 4,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "2 X Extra Large Jumbo Towel Bath Sheet (100 x 200 cm-600 GSM) Pure Egyptian Cotton Big Bat",
+      "url": "https://www.temu.com/uk/2--large-jumbo-towel-bath-sheet-100-x-200--gsm-pure---sheets--big-towels-g-608950309230076.html",
+      "price": {
+        "amount": 15.48,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "egyptian cotton",
+      "pack": 2,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "companion",
+      "title": "Pack of 4 Bath Sheet Towels (75 x 150 cm)100% Egyptian Cotton Big Bath Towels Super Absorb",
+      "url": "https://www.temu.com/uk/pack-of-4-bath-sheet-towels-75--cm-100---towels-super-absorbent-quick-dry-luxury-soft-room-towels-g-609180089947515.html",
+      "price": {
+        "amount": 13.78,
+        "currency": "GBP"
+      },
+      "priceSource": "catalog_card",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "100% cotton",
+      "pack": 4,
+      "options": [],
+      "verdict": "suitable",
+      "reasons": []
+    },
+    {
+      "store": "Temu",
+      "via": "direct",
+      "title": "2x bath towel set pack 2 100 cotton towels bathroom - Temu United Kingdom",
+      "url": "https://www.temu.com/uk/2x-bath-towel-set-pack-of-2-100-cotton-towels-for-bathroom--absorbent-quick-drying-premium-towels-for--and-bathroom-towels-set-quick-dry-soft-high-absorbent-500-gsm-bath-towels-70x140-cm-g-603763599330734.html",
+      "price": null,
+      "priceSource": "none",
+      "listPrice": null,
+      "instalment": "",
+      "delivery": "unknown",
+      "deliveryAmount": null,
+      "deliveryEvidence": "",
+      "availability": "unknown",
+      "material": "cotton",
+      "pack": 2,
+      "options": [],
+      "verdict": "unverified",
+      "reasons": [
+        "no payable price was readable"
+      ]
+    }
+  ],
+  "unread": [],
+  "notInspected": 0,
+  "checkout": null,
+  "externalMutations": [],
+  "steps": [
+    "Looking for cotton bath towels on Temu",
+    "No product page could be read.",
+    "Read the link you added on Temu"
+  ]
+}

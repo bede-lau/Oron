@@ -16,7 +16,7 @@ export type OfferVariant={name:string;value:string};
 export type Offer={
  merchantId:string;merchantName:string;url:string;title:string;
  /** What you would pay for one of this listing now. Never an instalment, a crossed-out price or a "from" price. */
- price:Money|null;priceEvidence:string;priceSource:'page_slot'|'structured_data'|'page_text'|'none';priceNote:string;
+ price:Money|null;priceEvidence:string;priceSource:'page_slot'|'structured_data'|'page_text'|'catalog_card'|'none';priceNote:string;
  listPrice:Money|null;instalment:string;delivery:Delivery;/** Whether the shown price already includes tax. */tax:'included'|'excluded'|'not_stated';/** The merchant's own id for this listing (ASIN, SKU, goods id) when its address carries one. */itemId:string;
  availability:'in_stock'|'out_of_stock'|'unknown';availabilityEvidence:string;
  material:string;materialEvidence:string;pack:number|null;size:{a:number;b:number}|null;gsm:number|null;colour:string;
@@ -52,7 +52,7 @@ export function parseMoney(text:unknown,fallbackCurrency=''):Money|null{
 // ---------- request parsing ----------
 const KNOWN_STORES:{id:string;name:string;host:string;aliases:RegExp;search:string;limitation:string}[]=[
  {id:'amazon-uk',name:'Amazon UK',host:'www.amazon.co.uk',aliases:/\bamazon(?:\.co\.uk| uk)?\b/i,search:'',limitation:'Amazon refuses plain server reads, so its pages are read in your paired browser. Prices are for a signed-out or your own session and exclude Prime-only terms. After your approval Oron can add one item to the basket there.'},
- {id:'temu',name:'Temu',host:'www.temu.com',aliases:/\btemu(?:\.com| uk)?\b/i,search:'',limitation:'Temu search needs a sign-in, which Oron never does. Items are found through public web search, then read from the item page; the price is confirmed only from a page your own browser shows. Adding to basket is left to you.'},
+ {id:'temu',name:'Temu',host:'www.temu.com',aliases:/\btemu(?:\.com| uk)?\b/i,search:'',limitation:'Temu search and item pages need a sign-in, which Oron never does. Your paired browser reads listing prices from Temu’s public catalogue pages where one matches; those are not confirmed item-page offers. A price is confirmed only from an item page you open yourself. Adding to basket is left to you.'},
  {id:'dunelm',name:'Dunelm',host:'www.dunelm.com',aliases:/\bdunelm\b/i,search:'https://www.dunelm.com/search?q={query}',limitation:'Read from Dunelm’s public pages. Adding to basket is left to you.'},
  {id:'ikea-uk',name:'IKEA UK',host:'www.ikea.com',aliases:/\bikea\b/i,search:'https://www.ikea.com/gb/en/search/?q={query}',limitation:'Generic store path: public pages only, and adding to basket is left to you.'},
 ];
@@ -376,6 +376,15 @@ const variantUrls=priceNote?[...new Set(flat.map(item=>{try{return item.url?new 
 }
 
 // ---------- suitability and ranking ----------
+export const CATALOG_PRICE_NOTE='From the store\u2019s public catalogue page, not the item page: options, delivery and stock were not read.';
+/** A priced card on a store's public catalogue page. It is a listing price, never a confirmed item-page offer. */
+export function catalogOffer(merchant:ShopMerchant,card:{url:string;title:string;priceText:string},now=Date.now()):Offer|null{
+ const title=clean(card.title),priceText=clean(card.priceText),price=parseMoney(priceText);
+ if(!title||!price||price.currency==='unknown'||NOT_PAYABLE.test(priceText)||INSTALMENT.test(priceText))return null;
+ const reading=interpretCapture({url:card.url,title,h1:title,canonical:'',slots:{title,price:priceText},hasAddToCart:false,meta:{},microdata:[],struckPrices:[],jsonLd:[],text:title,results:[],links:[],options:[],cart:[],cartTotal:'',order:null,blockers:[],capturedAt:now},merchant,'companion',now);
+ if(reading.kind!=='product'||!reading.offer?.price)return null;
+ return {...reading.offer,priceSource:'catalog_card',priceEvidence:`catalogue card: ${priceText}`,priceNote:CATALOG_PRICE_NOTE,hasAddToCart:false,unknowns:[...new Set([...reading.offer.unknowns,'item page not read'])]};
+}
 const ACCESSORY=/\b(?:rail|holder|rack|hook|ring|stand|bar|warmer|radiator|ladder|cover|case|bag|hanger|clip|shelf|storage|organi[sz]er|dispenser|mat|wrap|robe|poncho|turban|lid|strap|sleeve|pouch|mount|protector|refill|filter|brush|attachment|spare|replacement)s?\b/i;
 /** Item price plus every cost the page pins down. `lower` is a floor when something is still unknown. */
 export function landedCost(offer:Offer):{lower:number;known:boolean;unknown:string[];delivery:number|null}{

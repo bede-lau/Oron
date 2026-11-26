@@ -373,3 +373,42 @@ test('a pasted link is still read after a store reached its discovery cap, and a
  assert.ok(view.merchants.some(item=>item.id==='amazon-uk'));
  assert.equal((await amazon.deviceNext('owner-c','device-c',{})).task?.kind,'read');
 });
+
+test('Temu catalogue cards are listing prices: one retry past a first sign-in, never a verified cheapest, no item-page claim',async()=>{
+ const {database}=memoryD1();
+ const store=shoppingStore(database as unknown as D1Database,{read:async(url:string)=>captureFromHtml(url,'',202),publicSearch:null,merchants:[]});
+ let view=await store.start('owner-t',{message:'find cheap cotton bath towels on Temu'});
+ assert.equal(view.offers.length,0);
+ const blank={title:'',h1:'',canonical:'',slots:{},hasAddToCart:false,meta:{},microdata:[],struckPrices:[],jsonLd:[],text:'',results:[],links:[],options:[],cart:[],cartTotal:'',order:null,capturedAt:Date.now()};
+ const login={...blank,url:'https://www.temu.com/login.html',blockers:['login']};
+ const item=(slug:string)=>`https://www.temu.com/uk/${slug}.html`;
+ const cards={...blank,url:'https://www.temu.com/bmw.html?search_key=bath+towels',blockers:[],results:[
+  {url:item('2-cotton-bath-towels-70x140-g-603763599330734'),title:'2 Cotton Bath Towels 70x140 cm 100% Cotton',priceText:'£7.49'},
+  {url:item('cotton-bath-towel-instalments-g-603675015660628'),title:'Cotton Bath Towel Jumbo',priceText:'4 payments of £1.20'},
+  {url:item('cotton-bath-towel-unpriced-g-603675015660629'),title:'Cotton Bath Towel Plain',priceText:''},
+  {url:item('phone-case-g-603675015660630'),title:'Phone case',priceText:'£1.00'},
+  {url:'https://www.temu.com/uk/towels-cotton-5020004748212-s.html',title:'Cotton bath towel category',priceText:'£2.00'},
+ ]};
+ const first=(await store.deviceNext('owner-t','device-t',{})).task;
+ assert.ok(first&&first.kind==='search'&&/bath-towels-5020278843730-s\.html$/.test(first.url),'a public catalogue page is queued, not the closed search');
+ await store.deviceReport('owner-t','device-t',{sessionId:view.id,taskId:first.id,capture:login});
+ const again=(await store.deviceNext('owner-t','device-t',{})).task;
+ assert.equal(again?.id,first.id,'a first sign-in redirect is retried once');
+ await store.deviceReport('owner-t','device-t',{sessionId:view.id,taskId:first.id,capture:cards});
+ const second=(await store.deviceNext('owner-t','device-t',{})).task;
+ assert.ok(second&&/towels-cotton-5020004748212-s\.html$/.test(second.url));
+ await store.deviceReport('owner-t','device-t',{sessionId:view.id,taskId:second.id,capture:login});
+ const retry=(await store.deviceNext('owner-t','device-t',{})).task;
+ await store.deviceReport('owner-t','device-t',{sessionId:view.id,taskId:retry!.id,capture:login});
+ assert.equal((await store.deviceNext('owner-t','device-t',{})).task,null,'a second sign-in ends it: no third visit and no item pages opened');
+ view=await store.get('owner-t',view.id);
+ assert.equal(view.offers.length,1,'only the priced, matching card becomes a listing');
+ const [offer]=view.offers;
+ assert.deepEqual(offer.price,{amount:7.49,currency:'GBP'});
+ assert.equal(offer.priceSource,'catalog_card');
+ assert.equal(offer.delivery.state,'unknown');
+ assert.equal(offer.hasAddToCart,false);
+ assert.equal(view.ranking.cheapestId,null,'a catalogue price is never a verified cheapest');
+ assert.match(offer.priceNote,/catalogue page, not the item page/);
+ assert.ok(view.blockedBrowser.some((task:{note:string})=>/sign-in/.test(task.note)));
+});

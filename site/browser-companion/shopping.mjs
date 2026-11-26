@@ -31,7 +31,12 @@ export const MERCHANTS = [
     product: "^/(?:uk/)?[^/]*-g-(\\d{6,})\\.html$", canonical: "",
     cartUrl: "https://www.temu.com/uk/cart.html",
     slots: { title: ["h1", "[class*='goodsName']"], price: ["[aria-label*='price' i][class*='Price']", "[class*='goodsPrice']", "[class*='curPrice']"], listPrice: ["[class*='linePrice']", "[class*='marketPrice']"], availability: ["[class*='soldOut']", "[class*='stock']"], delivery: ["[class*='shipping' i]", "[class*='delivery' i]"], details: ["[class*='goodsDetail']", "[class*='productDetail']"], instalment: ["[class*='installment' i]", "[class*='klarna' i]"], addToCart: ["[aria-label='Add to cart']", "[class*='addCart']"] },
-    results: { card: "a[href*='-g-'][href$='.html']", link: "", title: "", price: "" },
+    results: { card: "a[href*='-g-'][href$='.html']", link: "", title: "h3", price: "[data-type='price']" },
+    // Official category pages a public index lists. A signed-out browser is shown their cards; item pages still ask for a sign-in.
+    catalog: [
+      { terms: ["bath", "towel"], url: "https://www.temu.com/uk/bath-towels-5020278843730-s.html" },
+      { terms: ["cotton", "towel"], url: "https://www.temu.com/uk/towels-cotton-5020004748212-s.html" },
+    ],
   },
 ];
 
