@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import ICAL from 'ical.js';
 import {env} from 'cloudflare:workers';
+import {studentFixture} from './student-workspace-fixture.ts';
 import {calendarCaptureFixture,capturePath} from './student-calendar-capture-fixture.ts';
 import type {CapturePreview} from '../lib/oron/student-calendar-capture.ts';
 
@@ -85,5 +86,34 @@ test('real synthetic PDF and image bytes reach only their corresponding extracti
   assert.ok(input.includes(ext==='png'?'input_image':'input_file'));assert.ok(!input.includes('private-name'));
   const review=await response.json() as CapturePreview;assert.equal(review.source.name,'private-name.'+ext);
   assert.equal((await f.post(a,approve(review))).status,200);
+ }
+});
+
+
+test('configured interpretation model extracts the same event from a synthetic PDF and PNG', {
+ skip:process.env.ORON_STUDENT_EXTRACTION_LIVE!=='true',
+},async t=>{
+ assert.ok(process.env.OPENAI_API_KEY,'The live test needs the configured OpenAI key.');
+ const f=studentFixture();t.after(f.close);
+ Object.assign(env,{STUDENT_CALENDAR_CAPTURE_PARTICIPANTS:'["student-a"]',
+  OPENAI_API_KEY:process.env.OPENAI_API_KEY,OPENAI_MODEL_INTERPRETATION:'gpt-6.1-terra'});
+ for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']] as const){
+  const file=await readFile(new URL('./fixtures/student-capture/materials-seminar.'+extension,import.meta.url));
+  const form=new FormData();
+  form.set('consent','extract');
+  form.set('file',new File([new Uint8Array(file)],'synthetic-materials.'+extension,{type:mime}));
+  const response=await f.request(a,capturePath,'POST',form);
+  assert.equal(response.status,200);
+  const review=await response.json() as CapturePreview;
+  assert.ok(review.fields);
+  assert.match(review.fields.title,/Materials seminar/i);
+  assert.match(review.fields.location,/North Lab/i);
+  assert.equal(Date.parse(review.fields.start),Date.parse('2026-11-27T09:00:00Z'));
+  assert.equal(Date.parse(review.fields.end),Date.parse('2026-11-27T10:00:00Z'));
+  const exported=await f.request(a,capturePath,'POST',approve(review));
+  assert.equal(exported.status,200);
+  const event=new ICAL.Event(new ICAL.Component(ICAL.parse(await exported.text())).getFirstSubcomponent('vevent')!);
+  assert.equal(event.startDate.toJSDate().toISOString(),'2026-11-27T09:00:00.000Z');
+  assert.match(event.location,/North Lab/i);
  }
 });
