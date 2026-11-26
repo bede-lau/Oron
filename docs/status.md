@@ -2,7 +2,11 @@
 
 Updated 26 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
-The latest production release is **v247**, published at 04:52:26 London. The application tree matches GitHub main at `9c36323`, after PR 45 passed its hosted checks. Railway's routine signed wake succeeded after publication. The Gmail and other tested private routes required authentication. A student must separately enroll and authorize their own providers. [PR 45](https://github.com/bede-lau/Oron/pull/45)
+The latest production release is **v248**. The Site and GitHub main at `9bafabb` have the exact same application tree after PR 47 passed hosted checks. The deployed Railway sender at `10cc092` confirmed its first unattended HTTP 200 and reports timing and status. The timed source-refresh bottleneck is under a separate fix. [PR 47](https://github.com/bede-lau/Oron/pull/47) · [PR 46](https://github.com/bede-lau/Oron/pull/46)
+
+The next candidate adds a separately enrolled private student grocery basket. Two fixture student identities verified explicit review, exact offer revalidation, re-confirmation after price changes and revocation. A public merchant read independently matched the £1.99 price of the 500g yellow-pea variant. The selected basket opens with an explicit click. No merchant basket request or order was made in live verification.
+
+The earlier production release was **v247**, published at 04:52:26 London. The application tree matches GitHub main at `9c36323`, after PR 45 passed its hosted checks. Railway's routine signed wake succeeded after publication. The Gmail and other tested private routes required authentication. A student must separately enroll and authorize their own providers. [PR 45](https://github.com/bede-lau/Oron/pull/45)
 
 The next candidate adds exact private commitments, optional primary Google Calendar events in the web day brief, a budget set-aside comparison, and exact UK shoe-price watches. An independent reviewer reproduced a stale delayed-price alert and starvation during concurrent retail failures. Both regressions passed after the fix. Oron revalidates the delayed offer and moves failed watches to their next retry deadline. Another student’s unrelated watch made its first due check during the same outage.
 

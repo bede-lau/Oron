@@ -2,6 +2,8 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Private student grocery handoff.** A student individually consents to read fixed public product IDs and reviews only their own exact packs, quantities, current GBP cost and entered cap. Consume the review once after the user clicks. Revalidate provider state and access before returning the official merchant link. A changed offer needs another review and action.
+
 **Named commitments, budget and current deals.** Keep the optional person as literal reviewed text with the exact task and deadline. A private web commitment stays out of Telegram. A student can explicitly include Google Calendar in the web brief for the selected date and see the read timestamp. Keep budget set-asides local to the selected month and currency. A delayed price notification requires a current verified quote for the exact variant. Advancing failed retail retry deadlines preserves other students' watch slots.
 
 **Private coaching and Inbox.** Offer supportive replies only for the currently verified Telegram occurrence, respecting quiet hours and preserving the goal on partial progress. Require exact one-time confirmation before opening an external public social link in a student chat. Apply a separately authorized Gmail metadata connector to one bounded Inbox page and run exact subject matching locally. Revocation clears outstanding student reviews and credentials.
