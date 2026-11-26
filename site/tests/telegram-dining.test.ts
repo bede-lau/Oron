@@ -228,10 +228,11 @@ test('read-only paired browser: asks for a reading, matches it exactly on check,
 test('Google handoff preserves private details, guides contact refresh, and verifies a receipt on check',async()=>{
  const h=harness();
  let checks=0;
- h.deps.checkGoogleReceipt=async(owner,request)=>{
+ h.deps.checkGoogleReceipt=async(owner,request,location)=>{
   assert.equal(owner,'owner');assert.equal(request.partySize,4);
   assert.equal(request.date,'2026-12-04');assert.equal(request.time,'19:30');
-  return ++checks===1?'missing':'found';
+  checks++;
+  return location==='trash'?'found':'missing';
  };
  await h.start(ASK+' through Google with my phone 07000123456');
  const handoff=h.last();
@@ -245,8 +246,8 @@ test('Google handoff preserves private details, guides contact refresh, and veri
  await h.reply('yes',handoff.id);
  assert.match(h.last().text,/Finish with Book in Google/);
  await h.reply('check',handoff.id);
- assert.match(h.last().text,/couldn’t find a matching confirmation/);
- await h.reply('check',handoff.id);
+ assert.match(h.last().text,/couldn’t find a matching confirmation.*check trash/);
+ await h.reply('check trash',handoff.id);
  assert.match(h.last().text,/Google emailed a confirmation for Blue Heron on Friday, 4 December 2026 at 19:30 for 4 guests/);
  await h.reply('no',handoff.id);
  await h.reply('check',handoff.id);
