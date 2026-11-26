@@ -31,7 +31,9 @@ async function replace(g:StudentGrant,previous:Snapshot,next:Envelope|null){
  const key=prefix+g.scope,guard=studentMutationGuard(g);
  if(!next){
   if(previous.raw===null)return;
-  const r=await db().prepare('DELETE FROM keys WHERE key=? AND value=?'+guard.sql).bind(key,previous.raw,...guard.bindings).run();
+  const erase=db().prepare('DELETE FROM keys WHERE key=? AND value=?'+guard.sql).bind(key,previous.raw,...guard.bindings);
+  const draft=db().prepare('DELETE FROM keys WHERE key=? AND (SELECT value FROM keys WHERE key=?) IS NULL'+guard.sql).bind('student-google-event:'+g.scope,key,...guard.bindings);
+  const [r]=await db().batch([erase,draft]);
   if(!r.meta.changes)throw changed();return;
  }
  const raw=JSON.stringify(next);
@@ -104,7 +106,13 @@ export async function changeStudentGoogle(g:StudentGrant,operation:unknown,versi
  const next={...entry,phase:'connected' as const,until:null,version:crypto.randomUUID()};
  await replace(g,s,next);return studentGoogleStatus(g);
 }
-export async function studentGoogleDay(g:StudentGrant,version:unknown,day:unknown,zone:unknown){
+export async function studentReadBinding(g:StudentGrant,version:unknown){
+ const {witness}=await configured(g),s=await snapshot(g),entry=s.entry;
+ if(!entry||entry.phase!=='connected'||entry.version!==version||!matches(entry,g,witness))throw changed();
+ const {sub}=await contents<Credentials>(g,entry);await exact(g,s,witness);
+ return {sub,sql:" AND EXISTS(SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.phase')='connected' AND json_extract(value,'$.version')=? AND json_extract(value,'$.generation') IS ? AND json_extract(value,'$.config')=?)",bindings:[prefix+g.scope,entry.version,g.generation,witness]};
+}
+export async function withStudentReadToken<T>(g:StudentGrant,version:unknown,read:(access:string)=>Promise<T>){
  const {config,witness}=await configured(g);let s=await snapshot(g);
  if(!s.entry||s.entry.phase!=='connected'||s.entry.version!==version||!matches(s.entry,g,witness))throw changed();
  let tokens=await contents<Credentials>(g,s.entry);await exact(g,s,witness);
@@ -123,7 +131,8 @@ export async function studentGoogleDay(g:StudentGrant,version:unknown,day:unknow
    throw error;
   }
  }
- await exact(g,s,witness);const result=await readPrimaryCalendar(tokens.access,day,zone);await exact(g,s,witness);
+ await exact(g,s,witness);const result=await read(tokens.access);await exact(g,s,witness);
  return result;
 }
+export const studentGoogleDay=(g:StudentGrant,version:unknown,day:unknown,zone:unknown)=>withStudentReadToken(g,version,access=>readPrimaryCalendar(access,day,zone));
 export const purgeStudentGoogleReviews=(now:number)=>db().prepare("DELETE FROM keys WHERE key GLOB 'student-google-calendar:*' AND json_extract(value,'$.until')<=?").bind(now).run();

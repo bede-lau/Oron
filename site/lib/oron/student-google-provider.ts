@@ -4,13 +4,13 @@ import {runtime} from './store';
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
 
 const calendarScope='https://www.googleapis.com/auth/calendar.events.owned.readonly';
-const scopes=['openid',calendarScope];
+const createScope='https://www.googleapis.com/auth/calendar.events.owned';
 export const callbackPath='/api/student-workspace/google-calendar/callback';
 const googleKeys=createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 const providerFailure=()=>new HttpError(502,'Google Calendar is temporarily unavailable. Try again.');
-const rejected=()=>new HttpError(409,'Google could not verify this read-only calendar connection. Connect again.');
+const rejected=()=>new HttpError(409,'Google could not verify this calendar connection. Connect again.');
 export const clientProject=(id:string)=>/^(\d+)(?:-|\.apps\.googleusercontent\.com$)/.exec(id)?.[1];
-type Configuration={client:string;secret:string;redirect:string;project:string;ownerProject:string};
+type Configuration={client:string;secret:string;redirect:string;project:string;ownerProject:string;write?:boolean};
 export function studentGoogleConfiguration():Configuration{
  const env=runtime() as ReturnType<typeof runtime>&Partial<Record<'STUDENT_GOOGLE_CLIENT_ID'|'STUDENT_GOOGLE_CLIENT_SECRET'|'STUDENT_GOOGLE_PROJECT_NUMBER'|'OWNER_GOOGLE_PROJECT_NUMBER',string>>;
  const client=env.STUDENT_GOOGLE_CLIENT_ID??'',project=env.STUDENT_GOOGLE_PROJECT_NUMBER??'',ownerProject=env.OWNER_GOOGLE_PROJECT_NUMBER??'';
@@ -21,12 +21,19 @@ export function studentGoogleConfiguration():Configuration{
   throw new HttpError(503,'A separate student Google project and client must be configured.');
  return {client,secret:env.STUDENT_GOOGLE_CLIENT_SECRET,project,ownerProject,redirect:origin.origin+callbackPath};
 }
+export function studentGoogleWriteConfiguration():Configuration{
+ const read=studentGoogleConfiguration();
+ const env=runtime() as ReturnType<typeof runtime>&Partial<Record<'STUDENT_GOOGLE_WRITE_PROJECT_NUMBER'|'STUDENT_GOOGLE_WRITE_CLIENT_ID'|'STUDENT_GOOGLE_WRITE_CLIENT_SECRET',string>>;
+ const project=env.STUDENT_GOOGLE_WRITE_PROJECT_NUMBER??'',client=env.STUDENT_GOOGLE_WRITE_CLIENT_ID??'',secret=env.STUDENT_GOOGLE_WRITE_CLIENT_SECRET;
+ if(!/^\d{3,30}$/.test(project)||project===read.project||project===read.ownerProject||clientProject(client)!==project||!/^\d+-[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(client)||!secret)throw new HttpError(503,'Set up a separate student calendar write client and project.');
+ return {project,client,secret,ownerProject:read.ownerProject,write:true,redirect:new URL('/api/student-workspace/google-event/callback',read.redirect).href};
+}
 export const randomSecret=()=>base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
 export const hash=async(s:string)=>base64url.encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))));
 export async function authorizeUrl(c:Configuration,state:string,nonce:string,verifier:string){
  const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');
- url.search=new URLSearchParams({client_id:c.client,redirect_uri:c.redirect,response_type:'code',access_type:'offline',prompt:'select_account consent',
-  include_granted_scopes:'false',scope:scopes.join(' '),state,nonce,code_challenge:await hash(verifier),code_challenge_method:'S256'}).toString();
+ url.search=new URLSearchParams({client_id:c.client,redirect_uri:c.redirect,response_type:'code',access_type:c.write?'online':'offline',prompt:'select_account consent',
+  include_granted_scopes:'false',scope:['openid',c.write?createScope:calendarScope].join(' '),state,nonce,code_challenge:await hash(verifier),code_challenge_method:'S256'}).toString();
  return url.href;
 }
 async function providerJson(url:string|URL,init:RequestInit){
@@ -44,11 +51,12 @@ async function exchange(c:Configuration,params:Record<string,string>,previous?:C
  const body=new URLSearchParams({client_id:c.client,client_secret:c.secret,...params});
  const response=await providerJson('https://oauth2.googleapis.com/token',{method:'POST',body});
  if(!previous||response.scope!==undefined){
+  const scopes=['openid',c.write?createScope:calendarScope];
   const grants=new Set(typeof response.scope==='string'?response.scope.trim().split(/\s+/):[]);
   if(grants.size!==scopes.length||scopes.some(s=>!grants.has(s)))throw rejected();
  }
- const {access_token:access,expires_in:lifetime,token_type:type}=response,refresh=response.refresh_token??previous?.refresh;
- if(typeof access!=='string'||!access||typeof refresh!=='string'||!refresh||typeof lifetime!=='number'||!Number.isFinite(lifetime)||lifetime<=0||typeof type!=='string'||type.toLowerCase()!=='bearer')throw rejected();
+ const {access_token:access,expires_in:lifetime,token_type:type}=response,refresh=c.write?'':response.refresh_token??previous?.refresh;
+ if(typeof access!=='string'||!access||typeof refresh!=='string'||(!c.write&&!refresh)||typeof lifetime!=='number'||!Number.isFinite(lifetime)||lifetime<=0||typeof type!=='string'||type.toLowerCase()!=='bearer')throw rejected();
  let sub=previous?.sub;
  if(!previous||response.id_token!==undefined){
   try{

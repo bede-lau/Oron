@@ -4,12 +4,13 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
+import StudentGoogleEvent from './student-google-event';
 
 type Link={phase:'disconnected'|'pending'|'review'|'connected'|'stale';version?:string;account?:string};
 type Day={date:string;zone:string;events:{time:string;title:string}[];partial:boolean};
 const url='/api/student-workspace/google-calendar';
 const post=<T,>(data:object)=>request<T>(url,{method:'POST',body:JSON.stringify(data)});
-export default function StudentGoogleCalendar(){
+export default function StudentGoogleCalendar({canCreate=false}:{canCreate?:boolean}){
  const [link,setLink]=useState<Link>(),[day,setDay]=useState<Day>(),[zone,setZone]=useState('Europe/London');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[remove,setRemove]=useState(false);
  const serial=useRef(0),updates=useRef<BroadcastChannel|null>(null);
@@ -57,6 +58,7 @@ export default function StudentGoogleCalendar(){
    <Button disabled={busy} variant="outline" onClick={()=>setRemove(false)}>Keep connection</Button></>:
    <Button disabled={busy} variant="outline" onClick={()=>setRemove(true)}>Disconnect from this workspace</Button>)}
   {link?.phase==='disconnected'&&<a className="underline" href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer">Manage permissions in Google Account</a>}
+  {canCreate&&link?.phase==='connected'&&link.version&&<StudentGoogleEvent key={link.version} readVersion={link.version} account={link.account??''}/>}
   {error&&<p role="alert">{error}</p>}
  </Card>;
 }

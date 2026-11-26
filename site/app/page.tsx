@@ -1,6 +1,6 @@
 import OronApp from './oron-app';
 import StudentJournal from './student-journal';
-import {studentWorkspace,studentGoogleEnabled,studentLedgerEnabled,studentCaptureEnabled,studentHealthEnabled,studentWatchEnabled,studentStudyEnabled,studentTelegramEnabled} from '@/lib/oron/student-workspace';
+import {studentWorkspace,studentGoogleEnabled,studentEventEnabled,studentLedgerEnabled,studentCaptureEnabled,studentHealthEnabled,studentWatchEnabled,studentStudyEnabled,studentTelegramEnabled} from '@/lib/oron/student-workspace';
 import {requireChatGPTUser} from './chatgpt-auth';
 import {HttpError,ownerForUser} from '@/lib/oron/auth';
 import {loadWorkspaceState} from '@/lib/oron/workspace';
@@ -13,7 +13,7 @@ export const revalidate = 0;
 export default async function Page(){
  const user=await requireChatGPTUser('/');
  const personal=await studentWorkspace(user.userId);
- if(personal.mode==='student')return <StudentJournal googleCalendar={studentGoogleEnabled(user.userId)} calendarCapture={studentCaptureEnabled(user.userId)} spendingLedger={studentLedgerEnabled(user.userId)} healthImport={studentHealthEnabled(user.userId)} watches={studentWatchEnabled(user.userId)} studyGoals={studentStudyEnabled(user.userId)} telegram={studentTelegramEnabled(user.userId)}/>;
+ if(personal.mode==='student')return <StudentJournal googleEvent={studentEventEnabled(user.userId)} googleCalendar={studentGoogleEnabled(user.userId)} calendarCapture={studentCaptureEnabled(user.userId)} spendingLedger={studentLedgerEnabled(user.userId)} healthImport={studentHealthEnabled(user.userId)} watches={studentWatchEnabled(user.userId)} studyGoals={studentStudyEnabled(user.userId)} telegram={studentTelegramEnabled(user.userId)}/>;
  if(personal.mode==='unavailable')return <main>Your student workspace is unavailable. Contact the Site owner to check access.</main>;
  let initialState:State|undefined;
  let initialError:string|undefined;
