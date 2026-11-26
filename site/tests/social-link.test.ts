@@ -67,6 +67,42 @@ test('caption-only results never render hallucinated visual or audio sections',a
   assert.equal(requests,2);
 });
 
+test('title-only public metadata answers with exact title and creator without model calls',async t=>{
+  const link = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
+  const requests:string[]=[];
+  t.mock.method(globalThis,'fetch',async(input:URL|string,init:RequestInit)=>{
+    const pathname=new URL(input).pathname;
+    requests.push(pathname);
+    assert.equal(pathname,'/v1/read');
+    assert.deepEqual(JSON.parse(String(init.body)),{url:link});
+    return Response.json({caption:'Me at the zoo',author:'jawed',titleOnly:true,frames:[{seconds:0,jpeg:encoded}],audio:encoded});
+  });
+  const outcome=await summarizeSocialLink(socialLinkTurn('What’s shown and said in '+link+'?')!);
+  assert.equal(outcome.read,true);
+  assert.match(outcome.reply.summary,/metadata only.*couldn’t verify what’s shown or said/);
+  assert.deepEqual(outcome.reply.sections,[{title:'Post title',items:['Me at the zoo']}]);
+  assert.deepEqual(outcome.reply.sources,[{title:'jawed on YouTube',url:link}]);
+  assert.deepEqual(outcome.stages,[]);
+  assert.deepEqual(requests,['/v1/read']);
+});
+
+test('malformed evidence cannot trigger a summary model',async t=>{
+  const requests:string[]=[];
+  let current:unknown;
+  t.mock.method(globalThis,'fetch',async(input:URL|string)=>{
+    requests.push(new URL(input).pathname);
+    return Response.json(current);
+  });
+  for(const payload of [null,[],{frames:[{}],images:[{}],audio:'not playable'}]){
+    current=payload;
+    const outcome=await summarizeSocialLink(socialLinkTurn(post)!);
+    assert.equal(outcome.read,false);
+    assert.deepEqual(outcome.reply.sections,[]);
+    assert.deepEqual(outcome.stages,[]);
+  }
+  assert.deepEqual(requests,['/v1/read','/v1/read','/v1/read']);
+});
+
 test('unavailable provider never triggers OpenAI synthesis or substitutes a similar post',async t=>{
   let requests=0;
   t.mock.method(globalThis,'fetch',async()=>{ requests++; return new Response(null,{status:502}); });
