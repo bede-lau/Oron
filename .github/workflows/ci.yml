@@ -37,8 +37,8 @@ jobs:
         run: npm run lint
       - name: Backend tests
         run: npm run test:backend
-      - name: Unattended scheduler to student Telegram (fixture transport)
-        run: node --experimental-loader ./tests/node-loader.mjs --test ../scheduler-service/tests/student-telegram.integration.mjs
+      - name: Unattended student check-ins and page watches (fixture transports)
+        run: node --experimental-loader ./tests/node-loader.mjs --test --test-concurrency=2 ../scheduler-service/tests/*.integration.mjs
       - name: Evaluations (fixture providers)
         run: npm run test:evaluations
       - name: Build

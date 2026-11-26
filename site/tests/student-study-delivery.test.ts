@@ -5,7 +5,7 @@ import {studentTelegramFixture} from './student-telegram-fixture.ts';
 import type {StudentStudyGoal,StudyGoalReview} from '../lib/oron/student-study-goals.ts';
 const {tickStudentStudyGoals,STUDENT_DELIVERY_LIMITS}=await import('../lib/oron/student-study-delivery.ts');
 const {GOAL_RUN_SOURCE_PATHS}=await import('../lib/oron/jobs.ts');
-import {tickHeaders} from '../../scheduler-service/index.mjs';
+import {createHmac} from 'node:crypto';
 
 const owner='private-owner',a='student-a',b='student-b',path='/api/student-workspace/study-goals';
 const ingress=GOAL_RUN_SOURCE_PATHS.schedulerIngress;
@@ -43,7 +43,10 @@ test('signed wake-up routes only individually enabled goals to each verified stu
  const request=(headers:Record<string,string>)=>POST(new Request('http://localhost'+ingress,{method:'POST',headers,body:'{}'}));
  assert.equal((await request({})).status,401);assert.equal(f.sends.length,0);
  const caller={automationId:'student-study-checkins',deploymentId:'00000000-0000-4000-8000-000000000001',replicaId:'00000000-0000-4000-8000-000000000002'};
- const verified=await request(tickHeaders(secret,Date.now(),caller) as Record<string,string>);assert.equal(verified.status,200);
+ const timestamp=String(Math.floor(due/1000)), nonce=crypto.randomUUID().replaceAll('-',''), identity=JSON.stringify(caller);
+ const signature=createHmac('sha256',secret).update(['v2',timestamp,nonce,ingress,identity].join('.')).digest('hex');
+ const verified=await request({'x-oron-timestamp':timestamp,'x-oron-nonce':nonce,'x-oron-scheduler-caller':identity,authorization:'Oron-HMAC-v2 '+signature});
+ assert.equal(verified.status,200);
  assert.deepEqual(f.sends.map(v=>v.chatId).sort(),['101','202']);
  assert.ok(f.sends.find(x=>x.chatId==='101')!.text.includes('Private algebra'));
  assert.ok(f.sends.find(x=>x.chatId==='202')!.text.includes('Private history'));
@@ -171,4 +174,49 @@ test('a wake-up during quiet hours cannot refresh an old missed occurrence into 
  f.set(Date.parse('2026-11-25T23:45:00Z'));await f.tick();assert.equal(f.sends.length,0);
  f.set(Date.parse('2026-11-26T07:00:00Z'));
  const result=await f.tick();assert.equal(result.missed,1);assert.equal(result.sent,0);assert.equal(f.sends.length,0);
+});
+
+
+test('private quiet hours use the student preference zone and a new setting releases a waiting occurrence',async t=>{
+ const f=await setup(t);await f.link(a,101);await f.link(b,202);
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
+ const {studentNotificationPreferences,saveStudentNotificationPreferences}=await import('../lib/oron/student-notification-preferences.ts');
+ const student=await studentWorkspace(a);
+ assert.equal(student.mode,'student');
+ const grant=student.grant;
+ const saveQuiet=async(start:string,end:string)=>{
+  const current=await studentNotificationPreferences(grant);
+  return saveStudentNotificationPreferences(grant,{...current,timeZone:'America/New_York',quietHours:{start,end}});
+ };
+ await saveQuiet('12:00','17:00');
+ await f.control(a,await f.save(a,'Private revision'),'enableTelegram');
+ await f.control(b,await f.save(b,'Other recipient'),'enableTelegram');
+ f.set(due);
+ assert.equal((await f.tick()).deferred,1);assert.deepEqual(f.sends.map(s=>s.chatId),['202']);
+ const paused=(await f.list(a))[0];
+ assert.equal(paused.telegram?.nextAt,Date.parse('2026-11-25T22:00:00Z'));
+ f.set(due+5*60_000);
+ await saveQuiet('22:30','07:00');
+ assert.equal((await f.tick()).sent,1);
+ assert.deepEqual(f.sends.map(s=>s.chatId),['202','101']);
+ assert.equal((await f.list(a))[0].telegram?.latest?.scheduledFor,due);
+ f.set(due+6*60_000);await f.tick();assert.equal(f.sends.length,2);
+});
+
+test('a quiet-hour edit after the claim prevents external I/O and rechecks the same occurrence',async t=>{
+ const f=await setup(t);await f.link(a,101);
+ const goal=await f.save(a,'Wait for a fresh decision');await f.control(a,goal,'enableTelegram');f.set(due);
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
+ const {saveStudentNotificationPreferences}=await import('../lib/oron/student-notification-preferences.ts');
+ const student=await studentWorkspace(a);assert.equal(student.mode,'student');
+ await saveStudentNotificationPreferences(student.grant,{timeZone:'Europe/London',quietHours:{start:'22:00',end:'07:00'},version:null,grantVersion:null});
+ f.onNext("SELECT 1 AS ok FROM records WHERE id=?",()=>{
+  // Replace the precise stored policy as the final pre-send SQL starts.
+  f.sqlite.prepare("DELETE FROM keys WHERE key GLOB 'student-delivery-preferences:*'").run();
+ });
+ assert.equal((await f.tick()).deferred,1);assert.equal(f.sends.length,0);
+ const snapshot=(await f.list(a))[0];
+ assert.equal(snapshot.telegram?.nextAt,due);
+ assert.equal((await f.tick()).sent,1);assert.equal(f.sends.length,1);
+ assert.equal((await f.list(a))[0].telegram?.latest?.scheduledFor,due);
 });

@@ -91,6 +91,7 @@ import {reviewCommitment,commitmentFromTurn} from './commitment-conversation';
 import {getPendingDecisions,saveCommitment} from './followups';
 import {briefCommitmentItems,briefOverviewRequest} from './brief-overview';
 import {appStoreComparisonLinks,compareAppStorePrices} from './app-store-comparison';
+import {isSwissRailTurn,swissRailTurn} from './swiss-rail';
 import {calAvailabilityRequest,readCalAvailability} from './cal-availability';
 import {budgetCheck} from './budget-check';
 import {accountabilityGoalInput,accountabilitySetupFromTurn} from './accountability-conversation';
@@ -426,10 +427,14 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const reply=await flightHoldTurn(owner,message);
    if(reply)return saveDeterministicAnswer({reply,completion:{status:reply.summary.startsWith('Duffel confirmed')?'evidence_ready':'needs_input',checks:[],limitations:[]},details:{},reason:'flight_sandbox_hold',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
-  if (/^(?:find|check|show) (?:a |the |next )?swiss (?:trains?|rail)\b/i.test(message.trim())) {
-   const {swissRailTurn}=await import('./swiss-rail');
-   const reply=await swissRailTurn(message);
-   if(reply)return saveDeterministicAnswer({reply,completion:{status:reply.sections.length?'evidence_ready':'needs_input',checks:[],limitations:[]},details:{},reason:'swiss_rail_timetable',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  const railPrior=priorTurns.at(-1);
+  const railSelection=railPrior?.role==='assistant'?(railPrior as Data).swissRailSelection:undefined;
+  if(isSwissRailTurn(message,!!railSelection)){
+   const answer=await swissRailTurn(message,owner,railSelection);
+   if(answer){
+    const {selection,partialFare,...reply}=answer;
+    return saveDeterministicAnswer({reply,completion:{status:partialFare?'partial':reply.sections.length?'evidence_ready':'needs_input',checks:[],limitations:partialFare?[reply.summary]:[]},details:selection?{swissRailSelection:selection}:{},reason:'swiss_rail_timetable',sourceRevisions:[],anchor:false,preserveSectionText:true});
+   }
   }
   if (/^(?:please )?(?:book|reserve|schedule) (?:a |an )?(?:test |sandbox )?appointment\b/i.test(message.trim())) {
    const {appointmentTurn}=await import('./appointment-sandbox');

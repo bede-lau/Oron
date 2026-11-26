@@ -4,6 +4,7 @@ import {useEffect,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
+import StudentQuietHours from './student-notification-preferences';
 
 type Channel={status:'off'|'pending'|'review'|'linked'|'inactive'|'expired';version:string|null;account?:string;username?:string;chatSuffix?:string;expires?:number;url?:string};
 const endpoint='/api/student-workspace/telegram';
@@ -37,5 +38,6 @@ export default function StudentTelegram(){
   {channel?.status==='pending'&&!channel.url&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void action('start')}>Get a new invitation</Button>}
   {channel&&['pending','review','linked','inactive'].includes(channel.status)&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void action('unlink')}>{channel.status==='pending'||channel.status==='review'?'Cancel connection':'Unlink Telegram'}</Button>}
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void action()}>Check Telegram connection</Button>
+  <StudentQuietHours/>
  </Card>;
 }

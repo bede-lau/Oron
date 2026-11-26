@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import {mkdtemp} from 'node:fs/promises';
+import {createServer} from 'node:http';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import test from 'node:test';
+import {env} from 'cloudflare:workers';
+import {studentTelegramFixture} from '../../site/tests/student-telegram-fixture.ts';
+import {createService,readConfig,TICK_PATH} from '../index.mjs';
+
+test('real timer and signed HTTP observe two quiet-hour page changes and one simulated morning alert over five ticks',{timeout:110_000},async t=>{
+ const loopbackFetch=globalThis.fetch,realClock=Date.now;
+ const f=await studentTelegramFixture();t.after(f.close);
+ const base=Date.parse('2026-11-25T21:10:00Z'),started=realClock();
+ let timeOffset=0;
+ Date.now=()=>base+timeOffset+realClock()-started;t.after(()=>{Date.now=realClock;});
+ const actor='student-a',page='https://www.gov.uk/student-finance',secret='student-public-watch-timer-fixture-secret';
+ Object.assign(env,{SCHEDULER_SECRET:secret,SERVICE_TICKS_ENABLED:'true',STUDENT_PUBLIC_WATCH_PARTICIPANTS:JSON.stringify([actor])});
+ const telegram=globalThis.fetch;
+ let content='Initial publication',pageReads=0;
+ globalThis.fetch=async(target,init)=>{
+  if(String(target).startsWith('https://api.telegram.org/'))return telegram(target,init);
+  assert.equal(init?.redirect,'manual');
+  if(String(target)==='https://www.gov.uk/robots.txt')return new Response('User-agent: *\nAllow: /',{headers:{'Content-Type':'text/plain'}});
+  assert.equal(String(target),page);pageReads++;
+  return new Response('<main>'+content+'</main>',{headers:{'Content-Type':'text/html'}});
+ };
+ await f.link(actor,101);
+ async function api(input){
+  const response=await f.request(actor,'/api/student-workspace/watches',input?'POST':'GET',input);
+  assert.equal(response.status,200);return response.json();
+ }
+ const review=await api({operation:'review',url:page,hours:1,telegram:true});
+ await api({operation:'confirm',token:review.token});assert.equal(pageReads,0);
+ const {POST}=await import('../../site/app/api/[...path]/route.ts');
+ const observations=[],arrivals=[];
+ const server=createServer(async(req,res)=>{
+  try{
+   assert.equal(req.url,TICK_PATH);assert.equal(req.method,'POST');arrivals.push(realClock());
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   const response=await POST(new Request('http://127.0.0.1'+req.url,{method:'POST',headers:req.headers,body:Buffer.concat(chunks)}));
+   const {watches}=await api();observations.push({response:response.status,outcome:watches[0].outcome,alert:watches[0].alert,sends:f.sends.length});
+   if(observations.length===1)content='First quiet revision';
+   if(observations.length===2)content='Second quiet revision';
+   // Advance the app's monitoring clock, while preserving the real service timer and HTTP path.
+   timeOffset+=observations.length===3?8*3600_000:3600_000;
+   res.writeHead(response.status,{'content-type':'application/json'}).end(await response.text());
+  }catch(error){res.writeHead(500).end();throw error;}
+ });
+ await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+ const directory=await mkdtemp(join(tmpdir(),'oron-student-watch-timer-'));
+ const cfg=readConfig({ENABLED:'true',ORON_ALLOW_HTTP_FIXTURE:'true',ORON_SITE_URL:'http://127.0.0.1:'+server.address().port,
+  ORON_SCHEDULER_SECRET:secret,ORON_AUTOMATION_ID:'student-public-watch-fixture',ORON_STATE_FILE:join(directory,'state.json'),ORON_TICK_INTERVAL_MS:'15000'});
+ assert.deepEqual(cfg.problems,[]);
+ const service=createService(cfg,{fetchImpl:loopbackFetch,log(){}});
+ try{
+  await service.start();
+  const deadline=realClock()+100_000;
+  while(service.health().ticks<5&&realClock()<deadline)await delay(150);
+ }finally{await service.stop();await new Promise(resolve=>server.close(resolve));}
+ assert.equal(service.health().failures,0);
+ assert.deepEqual(observations.map(x=>[x.response,x.outcome,x.sends]),[[200,'Baseline saved',0],[200,'Visible text changed',0],[200,'Visible text changed',0],[200,'No change',1],[200,'No change',1]]);
+ assert.ok(arrivals[4]-arrivals[0]>=59_000);assert.equal(pageReads,5);
+ assert.equal(observations[2].alert,'Waiting for quiet hours to end');assert.match(f.sends[0].text,/2 times/);assert.match(observations[3].alert,/Sent · Telegram message/);assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.ok(f.sends[0].text.includes(page));
+});

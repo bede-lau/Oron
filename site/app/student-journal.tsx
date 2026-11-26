@@ -1,12 +1,20 @@
+import StudentMemoryPanel from './student-memory';
+import StudentDay from './student-day';
+import HealthKitReview from './oron-healthkit-review';
+import StudentWatches from './student-public-watches';
 import StudentTelegram from './student-telegram';
 import StudentStudyGoals from './student-study-goals';
 import WellbeingJournal from './oron-wellbeing-journal';
 
-export default function StudentJournal({studyGoals=false,telegram=false}:{studyGoals?:boolean;telegram?:boolean}){
+export default function StudentJournal({healthImport=false,watches=false,studyGoals=false,telegram=false}:{healthImport?:boolean;watches?:boolean;studyGoals?:boolean;telegram?:boolean}){
  return <main className="mx-auto w-full max-w-2xl space-y-5 px-4 py-10 sm:px-8">
   <h1 className="text-2xl font-semibold">Your student workspace</h1>
   {telegram&&<StudentTelegram/>}
+  {watches&&<StudentWatches telegram={telegram}/>}
+  {studyGoals&&<StudentDay telegram={telegram}/>}
   {studyGoals&&<StudentStudyGoals telegram={telegram}/>}
+  {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}
+  <StudentMemoryPanel/>
   <WellbeingJournal apiPath="/api/student-workspace/journal"/>
  </main>;
 }

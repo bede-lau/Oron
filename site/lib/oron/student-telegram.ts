@@ -41,7 +41,7 @@ async function replace(grant:StudentGrant,raw:string|null,next:Pair,bot?:Transpo
   SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}${channel.sql}${unique}${timely}
   ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
   .bind(key(grant),JSON.stringify(next),Date.now(),key(grant),raw,...guard.bindings,...channel.bindings,...(unique?[next.chatId]:[]),...(timely?[key(grant),Date.now()]:[]));
- const result=next.state==='off'?(await db().batch([write,db().prepare("DELETE FROM keys WHERE key=? AND (SELECT json_extract(value,'$.version') FROM keys WHERE key=?)=?").bind('student-goal-chat:'+grant.scope,key(grant),next.version)]))[0]:await write.run();
+ const result=next.state==='off'?(await db().batch([write,db().prepare("DELETE FROM keys WHERE key IN (?,?) AND (SELECT json_extract(value,'$.version') FROM keys WHERE key=?)=?").bind('student-goal-chat:'+grant.scope,'student-reminder-chat:telegram:'+grant.scope,key(grant),next.version)]))[0]:await write.run();
  if(!result.meta.changes)throw blocked();
 }
 function display(grant:StudentGrant,p:Pair|null){
@@ -160,7 +160,15 @@ export async function studentTelegramUpdate(update:Data){
  try{
   const {studentGoalChat}=await import('./student-goal-chat');
   const {studentGoalDeliveryReply}=await import('./student-study-delivery');
-  const reply=await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)??await studentGoalChat(access.grant,binding,update.update_id,m.text);
+  const {studentDayChat,studentChatHelp}=await import('./student-reminder-brief');
+  const {studentWatchChat}=await import('./student-public-watch');
+  const {studentMemoryChat}=await import('./student-memory-chat');
+  const reply=await studentGoalDeliveryReply(access.grant,binding,update.update_id,m)
+   ??await studentMemoryChat(access.grant,binding,m.text)
+   ??await studentWatchChat(access.grant,binding,update.update_id,m.text)
+   ??await studentDayChat(access.grant,binding,update.update_id,m.text)
+   ??await studentGoalChat(access.grant,binding,update.update_id,m.text)
+   ??studentChatHelp;
   if(reply){const sent=await sendStudentCheckin(access.grant,binding,reply);outcome='sent:'+sent.messageId;}
   else outcome='ignored';
  }catch(error){outcome=error instanceof TelegramDeliveryError && error.uncertain?'uncertain':'failed';}
