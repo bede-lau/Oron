@@ -38,8 +38,11 @@ test('two Chromium students review independent public watches, pause, resume and
  const start=Date.parse('2026-11-25T21:05:00Z');let now=start,revision='Baseline';
  t.mock.method(Date,'now',()=>now);
  await f.link('student-a',101);
+ const {atomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
+ let xml=atomFeed([]);
  const priorFetch=globalThis.fetch;
  globalThis.fetch=async(target,init)=>{
+  if(String(target)==='https://www.youtube.com/feeds/videos.xml?channel_id='+atomChannel)return atomResponse(xml);
   if(String(target).startsWith('https://api.telegram.org/'))return priorFetch(target,init);
   if(String(target).endsWith('/robots.txt'))return new Response('User-agent: *\nAllow: /',{headers:{'Content-Type':'text/plain'}});
   return new Response(revision,{headers:{'Content-Type':'text/plain'}});
@@ -74,5 +77,20 @@ test('two Chromium students review independent public watches, pause, resume and
  const slc=a.getByRole('article',{name:'https://www.gov.uk/government/organisations/student-loans-company'});await slc.getByRole('link',{name:'Student Loans Company news'}).waitFor();
  await b.reload();assert.equal(await b.getByRole('link',{name:'Student Loans Company news'}).count(),0);
  await slc.getByRole('button',{name:'Stop watch'}).click();await slc.getByText(/stopped ·/).waitFor();
+ await a.getByLabel('Watch source').selectOption('youtube-uploads');await a.getByLabel('YouTube channel URL or ID').fill(atomChannel);
+ await a.getByRole('checkbox',{name:/Alert my verified/}).uncheck();await a.getByRole('button',{name:'Review channel watch'}).click();
+ const channelReview=a.getByRole('region',{name:'Review channel watch'});await channelReview.getByText(/original upload date/).waitFor();
+ await channelReview.getByText('https://www.youtube.com/channel/'+atomChannel,{exact:true}).waitFor();
+ await channelReview.getByRole('button',{name:'Confirm watch'}).click();
+ const channel=a.getByRole('article',{name:'https://www.youtube.com/channel/'+atomChannel});await channel.getByText('Awaiting first check').waitFor();
+ await tickStudentWatches('private-owner',now);
+ await a.getByRole('button',{name:'Refresh watch status'}).click();await channel.getByText(/Baseline saved/).waitFor();
+ now+=3600_000;const published=new Date(now-60000).toISOString();
+ xml=atomFeed([atomEntry('abcdefgh012','An original upload',published)]);
+ await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();
+ const upload=channel.getByRole('link',{name:'An original upload'});await upload.waitFor();assert.equal(await upload.getAttribute('href'),'https://www.youtube.com/watch?v=abcdefgh012');
+ await channel.getByText('Uploaded '+published.slice(0,16).replace('T',' ')+' UTC',{exact:false}).waitFor();
+ await b.reload();assert.equal(await b.getByRole('article',{name:'https://www.youtube.com/channel/'+atomChannel}).count(),0);
+ await channel.getByRole('button',{name:'Stop watch'}).click();await channel.getByText(/stopped ·/).waitFor();
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.deepEqual(errors,[]);
 });
