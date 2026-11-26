@@ -260,7 +260,7 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
   const cards = normalized.venueCards ?? [];
   const none = { buttons: [], photo: null, photoBackup: null };
   if (!cards.length) return { ...renderNormalizedReply(normalized, sources, true), ...none };
-  const reply = withoutRedundantVenueMarkup(normalized, cards);
+  const reply = withoutRedundantVenueMarkup(normalized, cards, !links);
   // Text only: the venue's raw URLs are still folded out, since Telegram would turn them into the links the owner declined.
   if (!links && !photos) return { ...renderNormalizedReply(reply, false, true), ...none };
   if (!links) {
@@ -311,15 +311,17 @@ export function renderTelegramVisual(input: unknown, options: { includeSources?:
  * those on the venue's own host, are folded into plain words so the linked name and the native photo stand alone.
  * Every other word, number and link is kept, and the original is returned if the venue's name would be lost.
  */
-function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[]): AssistantReply {
+function withoutRedundantVenueMarkup(reply: AssistantReply, cards: VenueCard[], everyVenueUrl = false): AssistantReply {
   // Only what the card already carries is redundant: its exact website, map, booking and photo addresses, and any
   // other image file on a host whose photo is sent natively. A menu or any other page on the venue's site stays.
   const key = (value: string) => { try { const url = new URL(value); return /^https?:$/.test(url.protocol) ? `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}` : ''; } catch { return ''; } };
   const exact = new Set(cards.flatMap(card => [card.website, card.map, card.booking, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(key));
   const photoHosts = new Set(cards.map(card => card.photo).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
-  const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
+  // The owner declined links: Telegram would make any raw URL clickable, so every URL on a card venue's own site goes.
+  const venueHosts = new Set(cards.flatMap(card => [card.website, card.photo, card.photoBackup]).filter((url): url is string => !!url).map(url => new URL(url).hostname.replace(/^www\./, '')));
+  const own = (value: string) => { const id = key(value); if (!id) return false; if (exact.has(id)) return true; const url = new URL(value); if (everyVenueUrl && venueHosts.has(url.hostname.replace(/^www\./, ''))) return true; return photoHosts.has(url.hostname.replace(/^www\./, '')) && /\.(?:jpe?g|png|webp|gif|avif)$/i.test(url.pathname); };
   const GONE = '\u0001';
-  const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|photos?|images?|pictures?|pics?|home\s?page|page)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
+  const LABEL = /(?:[,;]?\s*(?:\b(?:and|with|plus)\s+)?(?:\b(?:the|its|their|a|an|official|venue|restaurant|main|here(?:'|’)s|here\s+is|see|visit|view)\s+)*\b(?:web\s?site|site|links?|photos?|images?|pictures?|pics?|home\s?page|page|menus?)\s*(?:\b(?:is|at|here)\b\s*)?[:\-–]?\s*)?\u0001/giu;
   const tidy = (text: string): string => {
     if (!/https?:\/\/|\]\(/i.test(text)) return text;
     let changed = false;

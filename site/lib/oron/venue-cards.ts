@@ -163,12 +163,14 @@ export function buildVenueCards(input:{reply:AssistantReply;message:string;evide
   found.push({name,brand:host.brand,website,page,host:key,typed,...(booking&&booking!==website?{booking}:{})});
  }
  // A name the owner typed is the venue only when the reply recommends nowhere else; beside another recommendation it is
- // context (an area, a landmark), exactly as before, and never counts against that recommendation.
- if(found.some(item=>!item.typed))for(let index=found.length-1;index>=0;index--)if(found[index].typed)found.splice(index,1);
+ // context (an area, a landmark) and gets no card. The owner may still have been asking about it, so the other place
+ // is linked in place without a photo or buttons.
+ const mixed=found.some(item=>item.typed)&&found.some(item=>!item.typed);
+ if(mixed)for(let index=found.length-1;index>=0;index--)if(found[index].typed)found.splice(index,1);
  // Buttons and a photo are for a reply about exactly one place: the owner asked for one, one venue is supported,
  // it is named in the summary, and the reply is not a list of several titled entries.
  const listed=reply.sections.reduce((count,section)=>count+(section.items.length>1?section.items.filter(item=>/^[^\n]{2,80}?(?::|\s[-–]\s)/.test(item)).length:0),0);
- const single=found.length===1&&!asksForSeveral(message)&&listed<2&&reply.summary.includes(found[0].name);
+ const single=found.length===1&&!mixed&&!asksForSeveral(message)&&listed<2&&reply.summary.includes(found[0].name);
  for(const item of found){
   const card:VenueCard={name:item.name,website:item.website};
   let confirmedPlace=false;

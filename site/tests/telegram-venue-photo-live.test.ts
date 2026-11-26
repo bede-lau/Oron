@@ -280,9 +280,9 @@ test('chain and branch rules are unchanged: a head-office home page is never rea
  assert.deepEqual(cards('recommend a brasserie in Piccadilly Gardens, with a photo',SOURCES),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
  // The owner named the venue, perhaps with a branch: a lone home page whose place is not the site's own is no evidence for it.
  assert.deepEqual(cards('Brasserie Zédel Manchester, send a photo',[HOME],[{...home,self:false}]),[]);
- // A typed name beside another recommendation is context: it neither gets a card nor costs the recommendation its photo.
+ // A typed name beside another recommendation gets no card, and the other place is linked without a photo: the owner may have asked about the typed one.
  const PADELLA='https://www.padella.co/';
- assert.deepEqual(buildVenueCards({reply:{summary:'Padella is the better cheap dinner, a short walk from Brasserie Zédel',sections:[],sources:[],followUp:null},message:'Brasserie Zédel area cheap dinner, send a photo',evidence:{urls:[...SOURCES,PADELLA]},places:[{url:PADELLA,name:'Padella',address:'6 Southwark St, London, SE1 1TQ',photo:'https://www.padella.co/images/pasta.jpg',food:true}]}).cards.map(item=>[item.name,item.photo]),[['Padella','https://www.padella.co/images/pasta.jpg']]);
+ assert.deepEqual(buildVenueCards({reply:{summary:'Padella is the better cheap dinner, a short walk from Brasserie Zédel',sections:[],sources:[],followUp:null},message:'Brasserie Zédel area cheap dinner, send a photo',evidence:{urls:[...SOURCES,PADELLA]},places:[{url:PADELLA,name:'Padella',address:'6 Southwark St, London, SE1 1TQ',photo:'https://www.padella.co/images/pasta.jpg',food:true}]}).cards,[{name:'Padella',website:PADELLA}]);
  // The place does not give the site root or this page as its own address: a home page beside other pages is not trusted.
  assert.deepEqual(cards(UNNAMED,SOURCES,[{...home,self:false}]),[{name:'Brasserie Zédel',website:HOME,booking:BOOK}]);
  // A branch list on the site: the home page is not read at all.
@@ -319,6 +319,8 @@ test('redundant venue markup is folded out only for a card reply; every other wo
  const MENU='https://www.brasseriezedel.com/our-menus/';
  assert.equal(render(`Brasserie Zédel has a prix fixe. Menu: ${MENU} and allergens: https://www.brasseriezedel.com/allergens.pdf`).text,`Brasserie Zédel has a prix fixe. Menu: ${MENU} and allergens: https://www.brasseriezedel.com/allergens.pdf`);
  assert.equal(render(`Brasserie Zédel takes bookings at ${BOOK}`).text,`Brasserie Zédel takes bookings at ${BOOK}`);
+ // Links declined: Telegram would make a raw menu URL clickable, so every URL on the venue's site goes.
+ assert.equal(renderTelegramVisual({summary:`Brasserie Zédel has a prix fixe. Menu: ${MENU}`,sections:[],sources:[],followUp:null,venueCards:[card]},{links:false,photos:false}).text,'Brasserie Zédel has a prix fixe');
  assert.equal(renderTelegramVisual({summary:'Brasserie Zédel has a prix fixe',sections:[],sources:[{title:'Brasserie Zédel',url:HOME},{title:'Menus',url:MENU}],followUp:null,venueCards:[card]},{includeSources:true}).text,'Brasserie Zédel has a prix fixe\n\nSources\nMenus');
  // Another site's URL is not this venue's and stays as written (Markdown link syntax is reduced to its label by the existing normalizer).
  const foreign=`Brasserie Zédel is the pick, see [the Time Out review](https://www.timeout.com/london/restaurants/brasserie-zedel) or https://example.org/list`;
