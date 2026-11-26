@@ -157,6 +157,27 @@ During quiet hours the watch shows the number of changes waiting and the next de
 
 The implementation uses the baseline-and-change pattern also found in changedetection.io. Oron's reader uses its existing four-host public source controls. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) · [Live GOV.UK student finance page](https://www.gov.uk/student-finance)
 
+### Student Google Calendar
+
+An enrolled student can connect one Google account in **Student Google Calendar**. The student chooses an account on Google, returns to the same signed-in Site identity, and confirms the account shown in the workspace. **Read today** and **Read tomorrow** fetch up to 50 primary-calendar events in the selected time zone. Oron indicates when Google has another result page. These reads run only when the student asks on the web. The ordinary day brief continues to use the student’s workspace records.
+
+For a reviewed pilot, use a dedicated Google Cloud project solely for student calendars. Enable the Google Calendar API, configure the OAuth consent screen and eligible test users, and create a **Web application** OAuth client. Register the exact HTTPS redirect URI `<SITE_ORIGIN>/api/student-workspace/google-calendar/callback` and keep client secrets in private Site configuration. The runtime requires the following settings.
+
+| Setting | Value |
+| --- | --- |
+| `SITE_ORIGIN` | Canonical HTTPS Site origin, without a trailing slash |
+| `STUDENT_GOOGLE_PROJECT_NUMBER` | Numeric project number for student calendars |
+| `OWNER_GOOGLE_PROJECT_NUMBER` | Distinct numeric project number of the existing owner Google integration |
+| `STUDENT_GOOGLE_CLIENT_ID`, `STUDENT_GOOGLE_CLIENT_SECRET` | Dedicated student web client credentials |
+| `STUDENT_GOOGLE_CALENDAR_PARTICIPANTS` | JSON array of explicitly enrolled Site user IDs, also present in `STUDENT_JOURNAL_PARTICIPANTS` |
+| `TOKEN_ENCRYPTION_KEY` | Existing workspace encryption key |
+
+Grant only `openid` and `https://www.googleapis.com/auth/calendar.events.owned.readonly`. The connector verifies Google’s signed identity token and the bearer token’s subject. It rejects shared projects and unexpected grants. Refresh credentials are encrypted under the private student workspace. Event titles and times are returned on demand without being stored. A Google account can have one current student binding.
+
+**Disconnect from this workspace** asks for confirmation, removes the stored local access, and invalidates in-flight reads. To remove the permission at Google, use **Manage permissions in Google Account**. A workspace access revocation also removes its local credentials. Pending account reviews expire after ten minutes.
+
+Before enabling a real tester, review the project numbers, exact callback URI, OAuth consent settings and test-user enrollment. The automated tests use synthetic accounts, signed local ID tokens and provider responses. A real student authorization and a consented Google event read are separate pilot checks. [Google Calendar scopes](https://developers.google.com/workspace/calendar/api/auth) · [Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) · [OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) · [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke)
+
 ### Student calendar files
 
 A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too. To clear the imported calendar, choose **Forget imported calendar** under **Your day**, review the source files and counts, then choose **Confirm forget**. This clears saved events, cancellation history and the pending import from the private workspace. The original calendar files stay on the student’s device.

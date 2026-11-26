@@ -1,6 +1,6 @@
 import { db, keyGet, runtime } from './store';
 
-type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS'|'STUDENT_GROUP_TELEGRAM_PARTICIPANTS';
+type StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'|'STUDENT_STUDY_GOAL_PARTICIPANTS'|'STUDENT_TELEGRAM_PARTICIPANTS'|'STUDENT_PUBLIC_WATCH_PARTICIPANTS'|'STUDENT_HEALTH_IMPORT_PARTICIPANTS'|'STUDENT_LEDGER_PARTICIPANTS'|'STUDENT_CALENDAR_CAPTURE_PARTICIPANTS'|'STUDENT_GROUP_TELEGRAM_PARTICIPANTS'|'STUDENT_GOOGLE_CALENDAR_PARTICIPANTS';
 function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):string[]{
  const raw=(runtime() as Partial<Record<StudentBinding,string>>)[binding];
  if(!raw || raw.length>12000)return [];
@@ -11,6 +11,7 @@ function participants(binding:StudentBinding='STUDENT_JOURNAL_PARTICIPANTS'):str
 }
 export const studentEnrolled=(actor:string)=>participants().includes(actor);
 export const studentCaptureEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_CALENDAR_CAPTURE_PARTICIPANTS').includes(actor);
+export const studentGoogleEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_GOOGLE_CALENDAR_PARTICIPANTS').includes(actor);
 export const studentStudyEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_STUDY_GOAL_PARTICIPANTS').includes(actor);
 export const studentLedgerEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_LEDGER_PARTICIPANTS').includes(actor);
 export const studentHealthEnabled=(actor:string)=>studentEnrolled(actor)&&participants('STUDENT_HEALTH_IMPORT_PARTICIPANTS').includes(actor);
@@ -57,8 +58,8 @@ export async function updateStudentAccess(owner:string,actor:string,active:boole
   .bind(key,value,Date.now(),owner,key,generation);
  if(active)return Number((await write.run()).meta.changes)===1;
  const scope=key.slice('student-workspace-access:'.length);
- const forget=db().prepare('DELETE FROM keys WHERE key IN (?,?) AND (SELECT value FROM keys WHERE key=?)=?')
-  .bind('student-telegram-binding:'+scope,'student-goal-chat:'+scope,key,value);
+ const forget=db().prepare('DELETE FROM keys WHERE key IN (?,?,?) AND (SELECT value FROM keys WHERE key=?)=?')
+  .bind('student-telegram-binding:'+scope,'student-goal-chat:'+scope,'student-google-calendar:'+scope,key,value);
  const [result]=await db().batch([write,forget]);
  return Number(result.meta.changes)===1;
 }
