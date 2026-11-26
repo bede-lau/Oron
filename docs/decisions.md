@@ -2,6 +2,8 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Private coaching and Inbox.** Offer supportive replies only for the currently verified Telegram occurrence, respecting quiet hours and preserving the goal on partial progress. Require exact one-time confirmation before opening an external public social link in a student chat. Apply a separately authorized Gmail metadata connector to one bounded Inbox page and run exact subject matching locally. Revocation clears outstanding student reviews and credentials.
+
 **Shared tasks, calls and social evidence.** Require the invited joined member’s acceptance before assigning a new task. Only the accepted owner can complete it, and an open assignment is cleared on membership withdrawal. Phone handoffs open only the exact reviewed tel URI on an explicit click. For title-only public media, report the exact available metadata and bypass the synthesis model.
 
 **Student Calendar write and status watches.** Keep the Google read client, write client, and owner connector separate. Use one short-lived online token for an exact reviewed private event and verify the result with the student's read connection. Student public YouTube and TfL watches share the existing consent and scheduler. Compare reported line status at the reviewed interval. A silent first check establishes the baseline.
