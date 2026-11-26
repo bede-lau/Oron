@@ -10,6 +10,8 @@ export interface SourceDocument {
 
 export interface ProviderClientOptions {
   fetcher?: typeof fetch;
+  /** Optional operation-wide read deadline, composed with the per-request timeout. */
+  signal?: AbortSignal;
   maxResponseBytes?: number;
   maxContentChars?: number;
   timeoutMs?: number;
@@ -315,10 +317,24 @@ function collectPlainParts(part: unknown, out: string[]): void {
   }
 }
 
+/** A Gmail detail batch drains its active requests. Keep a confirmed access loss
+ * even when another request times out later, and retain a rate-limit retry hint. */
+function gmailReadFailurePriority(error: unknown): number {
+  if (!(error instanceof ProviderApiError)) return 0;
+  if (error.status === 401) return 3;
+  if (error.status === 429 || (error.status === 403 && (error.retryAfterSeconds !== undefined || /rate limit/i.test(error.message)))) return 1;
+  if (error.status === 403 || error.status === 404) return 2;
+  return 0;
+}
+
 async function mapWithConcurrency<T, Result>(items: T[], concurrency: number, mapper: (item: T) => Promise<Result>): Promise<Result[]> {
   const results = new Array<Result>(items.length);
   let next = 0;
-  let failure: { error: unknown } | undefined;
+  let failure: { error: unknown; priority: number } | undefined;
+  function rememberFailure(error: unknown) {
+    const priority = gmailReadFailurePriority(error);
+    if (!failure || priority > failure.priority) failure = { error, priority };
+  }
   const worker = async (): Promise<void> => {
     while (!failure) {
       const index = next++;
@@ -326,7 +342,7 @@ async function mapWithConcurrency<T, Result>(items: T[], concurrency: number, ma
       try {
         results[index] = await mapper(items[index]);
       } catch (error) {
-        failure = { error };
+        rememberFailure(error);
         return;
       }
     }
@@ -385,6 +401,7 @@ abstract class ReadOnlyProvider {
   protected readonly maxResponseBytes: number;
   protected readonly maxContentChars: number;
   protected readonly timeoutMs: number;
+  protected readonly signal?: AbortSignal;
   protected readonly provider: "Notion" | "Google";
   protected readonly maxPages: number;
   protected readonly maxDepth: number;
@@ -395,6 +412,7 @@ abstract class ReadOnlyProvider {
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     this.maxContentChars = options.maxContentChars ?? DEFAULT_MAX_CONTENT_CHARS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.signal = options.signal;
     this.maxPages = options.maxPages ?? MAX_NOTION_BLOCK_PAGES;
     this.maxDepth = options.maxDepth ?? 8;
     if (!Number.isInteger(this.maxPages) || this.maxPages < 1 || this.maxPages > 20) throw new TypeError("maxPages must be between 1 and 20.");
@@ -435,7 +453,7 @@ abstract class ReadOnlyProvider {
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         redirect: "manual",
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
       throw new ProviderApiError(this.provider, `${this.provider} could not be reached. Try again shortly.`, 0, undefined, providerFailureCode(error));

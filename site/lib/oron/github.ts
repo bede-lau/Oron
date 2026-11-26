@@ -23,6 +23,8 @@ export interface ETagCache {
 export interface GitHubClientOptions {
   token?: string;
   fetcher?: typeof fetch;
+  /** Optional operation-wide read deadline, composed with the per-request timeout. */
+  signal?: AbortSignal;
   apiVersion?: string;
   cache?: ETagCache;
   maxResponseBytes?: number;
@@ -458,7 +460,7 @@ export class GitHubClient {
       method: "GET",
       headers,
       redirect: "manual",
-      signal: AbortSignal.timeout(15_000),
+      signal: this.options.signal ? AbortSignal.any([this.options.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
     });
     if (response.status === 304) {
       if (!cached) throw new GitHubApiError("GitHub returned 304 without a cached response.", 502);

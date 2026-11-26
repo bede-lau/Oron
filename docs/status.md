@@ -2,7 +2,11 @@
 
 Updated 26 November 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
-The latest production release is **v248**. The Site and GitHub main at `9bafabb` have the exact same application tree after PR 47 passed hosted checks. The deployed Railway sender at `10cc092` confirmed its first unattended HTTP 200 and reports timing and status. The timed source-refresh bottleneck is under a separate fix. [PR 47](https://github.com/bede-lau/Oron/pull/47) · [PR 46](https://github.com/bede-lau/Oron/pull/46)
+The latest production release is **v249**, with the exact application tree of GitHub main at `7039cf5`. The private student grocery route required authentication and the unattended post-release Railway wake returned HTTP 200. [PR 48](https://github.com/bede-lau/Oron/pull/48)
+
+The next candidate gives scheduled connector reads one 12-second deadline and preserves current authorization when a late sibling fails. The live slow-wake trace assigned 55.287 seconds to the source segment. A real-clock fixture stopped three streaming provider reads in 12.009 seconds. Tests preserve verified snapshots after timeout, keep confirmed authorization failures identifiable, and verify that later sources can run.
+
+The earlier production release was **v248**. The Site and GitHub main at `9bafabb` have the exact same application tree after PR 47 passed hosted checks. The deployed Railway sender at `10cc092` confirmed its first unattended HTTP 200 and reports timing and status. The timed source-refresh bottleneck is under a separate fix. [PR 47](https://github.com/bede-lau/Oron/pull/47) · [PR 46](https://github.com/bede-lau/Oron/pull/46)
 
 The next candidate adds a separately enrolled private student grocery basket. Two fixture student identities verified explicit review, exact offer revalidation, re-confirmation after price changes and revocation. A public merchant read independently matched the £1.99 price of the 500g yellow-pea variant. The selected basket opens with an explicit click. No merchant basket request or order was made in live verification.
 

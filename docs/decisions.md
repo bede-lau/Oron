@@ -2,6 +2,8 @@
 
 Updated 25 November 2026. These decisions apply to the [student product plan](student-plan/PRD.md). Current release evidence and remaining gates are in the [status register](status.md).
 
+**Scheduled source reads.** The signed scheduler shares a 12-second read budget across one automatic provider wave. Keep manual source refresh behavior. Await started operations and preserve the source revision and cursor rules through deadline, authorization changes and database overload. A confirmed 401 keeps its authorization meaning if the error body cannot finish. An unreadable 403 lacks the evidence needed to change access. A nested transient failure cannot override a confirmed permission failure.
+
 **Private student grocery handoff.** A student individually consents to read fixed public product IDs and reviews only their own exact packs, quantities, current GBP cost and entered cap. Consume the review once after the user clicks. Revalidate provider state and access before returning the official merchant link. A changed offer needs another review and action.
 
 **Named commitments, budget and current deals.** Keep the optional person as literal reviewed text with the exact task and deadline. A private web commitment stays out of Telegram. A student can explicitly include Google Calendar in the web brief for the selected date and see the read timestamp. Keep budget set-asides local to the selected month and currency. A delayed price notification requires a current verified quote for the exact variant. Advancing failed retail retry deadlines preserves other students' watch slots.

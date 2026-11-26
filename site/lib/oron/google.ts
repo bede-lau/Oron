@@ -8,11 +8,11 @@ const googleSettingsFields=['googleAccessToken','googleRefreshToken','googleExpi
 const googleSettingsGuard=googleSettingsFields.map(field=>`json_extract(value,'$.${field}') IS json_extract(?,'$.${field}')`).join(' AND ');
 const connectionChanged=()=>new HttpError(409,'Connection settings changed during token refresh. Try again with the current connection.','connection_settings_changed');
 /** OAuth credentials must stay on the fixed token endpoint, including when it redirects. */
-async function exchangeTokens(parameters:URLSearchParams,failure:string){
+async function exchangeTokens(parameters:URLSearchParams,failure:string,signal?:AbortSignal){
  let response:Response;
- try{response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:parameters,redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{throw new HttpError(502,failure);}
+ try{const timeout=AbortSignal.timeout(15000);response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:parameters,redirect:'manual',signal:signal?AbortSignal.any([signal,timeout]):timeout});}catch{throw new HttpError(502,failure);}
  if(response.status>=300&&response.status<400)throw new HttpError(502,'Google token endpoint returned an unexpected redirect. No redirected request was sent.');
- let tokens:Data;try{tokens=await response.json() as Data;}catch{throw new HttpError(502,failure);}
+ let tokens:Data;try{tokens=await response.json() as Data;}catch{if(signal&&response.status===401)return {response,tokens:{}};throw new HttpError(502,failure);}
  if(!tokens||typeof tokens!=='object'||Array.isArray(tokens))throw new HttpError(502,failure);
  return {response,tokens};
 }
@@ -36,12 +36,12 @@ export async function googleCallback(owner:string,url:URL){
  if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token)throw new HttpError(502,'Google could not complete the connection. Please try again.');
   const s=await settings(owner);const next:Data={...s,googleAccessToken:await seal(tokens.access_token,owner),googleRefreshToken:tokens.refresh_token?await seal(tokens.refresh_token,owner):undefined,googleExpires:Date.now()+(tokens.expires_in||3600)*1000,googleScopes:typeof tokens.scope==='string'?tokens.scope.split(/\s+/).filter(Boolean):[],googleConnectionId:crypto.randomUUID()};delete next.googleLive;await saveSettings(owner,next);
 }
-export async function googleToken(owner:string){
+export async function googleToken(owner:string,signal?:AbortSignal){
  const s=await settings(owner);if(!s.googleAccessToken)throw new HttpError(409,'Connect Google in Settings first.');
  if(s.googleExpires>Date.now()+60000)return unseal(s.googleAccessToken,owner);
  if(!s.googleRefreshToken)throw new HttpError(401,'Reconnect Google to refresh access.');
  const snapshot=JSON.stringify(s),snapshotValues=googleSettingsFields.map(()=>snapshot);
- const c=await client(owner,s);const {response:r,tokens}=await exchangeTokens(new URLSearchParams({client_id:c.id,client_secret:c.secret,refresh_token:await unseal(s.googleRefreshToken,owner),grant_type:'refresh_token'}),'Google token refresh is temporarily unavailable. Try again shortly.');
+ const c=await client(owner,s);const {response:r,tokens}=await exchangeTokens(new URLSearchParams({client_id:c.id,client_secret:c.secret,refresh_token:await unseal(s.googleRefreshToken,owner),grant_type:'refresh_token'}),'Google token refresh is temporarily unavailable. Try again shortly.',signal);
  if(!r.ok||typeof tokens.access_token!=='string'||!tokens.access_token){if(tokens.error==='invalid_grant'||r.status===401||r.status===403){const current=await db().prepare(`SELECT key FROM keys WHERE key=? AND ${googleSettingsGuard}`).bind('settings:'+owner,...snapshotValues).first();if(!current)throw connectionChanged();throw new HttpError(401,'Google access expired or was revoked. Reconnect in Settings.');}throw new HttpError(502,'Google token refresh is temporarily unavailable. Try again shortly.');}
  const access=await seal(tokens.access_token,owner),expires=Date.now()+(tokens.expires_in||3600)*1000;
  // Only Google connection changes invalidate this refresh. Merge into the

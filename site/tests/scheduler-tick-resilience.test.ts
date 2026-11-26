@@ -24,6 +24,7 @@ const service=await import('./fixtures/scheduler-service/index.mjs');
 const {createGoal}=await import('../lib/oron/accountability.ts');
 const {createFollowup}=await import('../lib/oron/followups.ts');
 const {saveSettings}=await import('../lib/oron/store.ts');
+const {SCHEDULER_SOURCE_READ_BUDGET_MS}=await import('../lib/oron/service.ts');
 const SECRET='s'.repeat(40);
 const T0=Date.parse('2026-03-01T12:00:00Z');
 
@@ -146,6 +147,13 @@ test('a provider error that merely says overloaded is not a database overload: n
  const response=await signedTick();
  assert.equal(response.status,200);assert.deepEqual(response.body.degraded,{segment:'delivery',category:'unknown'},JSON.stringify(response.body));
  assert.equal(telegram.length,1,'other segments still ran');
+});
+test('a signed tick aborts a slow connected-source read, awaits its stale commit and still reaches due check-ins',async t=>{
+ const {sqlite,telegram}=await dueGoalFixture(t);await createFollowup('owner',{title:'Deliver after source timeout',dueAt:Date.now()-1});sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('slow-source','owner','source',JSON.stringify({provider:'github',repo:'fixture/slow-source',title:'Slow source',status:'ready',accessStatus:'available',revision:1,content:'last verified snapshot',selection:{includeIssues:false,includePulls:false,includeReleases:false}}),1,1);
+ const controller=new AbortController(),originalTimeout=AbortSignal.timeout;(AbortSignal as unknown as {timeout:(ms:number)=>AbortSignal}).timeout=(ms)=>ms===SCHEDULER_SOURCE_READ_BUDGET_MS?controller.signal:originalTimeout(ms);t.after(()=>{(AbortSignal as unknown as {timeout:(ms:number)=>AbortSignal}).timeout=originalTimeout;});
+ let githubStarted=false;globalThis.fetch=(async(url,init)=>{const target=String(url);if(target.startsWith('https://api.telegram.org/')){if(target.endsWith('/sendMessage'))telegram.push(JSON.parse(String(init?.body)).text);return Response.json({ok:true,result:target.endsWith('/sendMessage')?{message_id:telegram.length}:[]});}if(target.startsWith('https://api.github.com/')){githubStarted=true;if(init?.signal?.aborted)throw new DOMException('aborted','AbortError');return await new Promise<Response>((_resolve,reject)=>init?.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true}));}throw new Error(`unexpected fetch ${target}`);}) as typeof fetch;
+ const abortTimer=setTimeout(()=>controller.abort(),10);t.after(()=>clearTimeout(abortTimer));const timedOut=await signedTick();assert.equal(githubStarted,true,'the signed path reached the slow provider before its shared deadline completed');
+ assert.equal(timedOut.status,200);assert.equal(telegram.length,2,'the due accountability check-in and later scheduled delivery both run once after source cancellation');assert.ok(sqlite.prepare("SELECT value FROM keys WHERE key='last-service-tick:owner'").get(),'the full tick reaches its post-job receipt');const stale=JSON.parse(String((sqlite.prepare("SELECT data FROM records WHERE id='slow-source'").get() as {data:string}).data));assert.equal(stale.status,'stale');assert.equal(stale.accessStatus,'available');assert.equal(stale.revision,1);assert.equal(stale.content,'last verified snapshot');assert.equal((sqlite.prepare("SELECT value FROM keys WHERE key='automation-sync-cursor:owner'").get() as {value:string}).value,'','the completed one-source wave commits its valid next cursor');
 });
 test('a database overload before the tick lock becomes 503 with Retry-After on the scheduler path only',async t=>{
  fixture(t);

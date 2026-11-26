@@ -44,11 +44,11 @@ export async function createSource(owner:string,data:Data):Promise<Data & {id:st
 }
 
 /** Shared token adapter for saved OAuth and visitor-bound Sites connectors. */
-export async function readSelectedSource(provider:string,selection:SourceSelection,token:string,reference?:string):Promise<{documents:SourceDocument[];coverage:string}> {
- if(provider==='notion'){const document=await new NotionClient(token,{maxContentChars:60000}).readPage(String(reference));return {documents:[document],coverage:document.metadata.databaseId?`Database row properties from data sources queried within the request budget; row page bodies, comments and attachments are excluded.${document.metadata.partial?' Results are partial.':''}`:'Recursive page text; up to 10 child requests and 8 nesting levels. Attachments and embedded media are excluded.'};}
- if(provider==='gmail')return {documents:await new GoogleClient(token).listGmail(selection.query??'',selection.limit,selection),coverage:`Up to ${selection.limit} matching messages, paginated; plaintext MIME bodies and snippets, no attachments.`};
+export async function readSelectedSource(provider:string,selection:SourceSelection,token:string,reference?:string,options:{signal?:AbortSignal}={}):Promise<{documents:SourceDocument[];coverage:string}> {
+ if(provider==='notion'){const document=await new NotionClient(token,{maxContentChars:60000,signal:options.signal}).readPage(String(reference));return {documents:[document],coverage:document.metadata.databaseId?`Database row properties from data sources queried within the request budget; row page bodies, comments and attachments are excluded.${document.metadata.partial?' Results are partial.':''}`:'Recursive page text; up to 10 child requests and 8 nesting levels. Attachments and embedded media are excluded.'};}
+ if(provider==='gmail')return {documents:await new GoogleClient(token,{signal:options.signal}).listGmail(selection.query??'',selection.limit,selection),coverage:`Up to ${selection.limit} matching messages, paginated; plaintext MIME bodies and snippets, no attachments.`};
  if(provider==='drive'){
-  const client=new GoogleClient(token);const files=await client.listDrive(selection.limit,selection);const documents:SourceDocument[]=[];
+  const client=new GoogleClient(token,{signal:options.signal});const files=await client.listDrive(selection.limit,selection);const documents:SourceDocument[]=[];
   let skipped=0;
   // Read a small wave at a time so a large selection doesn't spend one provider
   // round-trip per file in sequence. Promise.allSettled preserves the listing
@@ -75,9 +75,9 @@ export async function readSelectedSource(provider:string,selection:SourceSelecti
   const skippedCoverage=skipped?` ${skipped} listed file${skipped===1?' was':'s were'} skipped because it could not be exported as bounded plaintext.`:'';
   return {documents,coverage:`Up to ${selection.limit} text files in the selected folder (direct children) and types; Google Docs exports and text files. Binary files excluded.${skippedCoverage}`};
  }
- if(provider==='calendar')return {documents:await new GoogleClient(token).listCalendarEvents(selection),coverage:`Up to ${selection.limit} events in the selected time range; expanded recurring events, cancelled events excluded.`};
+ if(provider==='calendar')return {documents:await new GoogleClient(token,{signal:options.signal}).listCalendarEvents(selection),coverage:`Up to ${selection.limit} events in the selected time range; expanded recurring events, cancelled events excluded.`};
  if(provider==='github'){
-  const client=new GitHubClient({token});const repo=String(reference);const documents:SourceDocument[]=[await client.readRepository(repo)];
+  const client=new GitHubClient({token,signal:options.signal});const repo=String(reference);const documents:SourceDocument[]=[await client.readRepository(repo)];
   if(selection.includeIssues)documents.push(...await client.listIssues(repo,selection.limit));
   if(selection.includePulls)documents.push(...await client.listPulls(repo,selection.limit));
   if(selection.includeReleases)documents.push(...await client.listReleases(repo,selection.limit));
@@ -143,7 +143,7 @@ function driveFatalPriority(error:unknown):number {
  if(kind==='invalid')return 1;
  return 0;
 }
-export async function syncSource(owner:string,id:string,options:{automatic?:boolean}={}){
+export async function syncSource(owner:string,id:string,options:{automatic?:boolean;signal?:AbortSignal}={}){
  let source=await get(owner,'source',id);if(!source||source.internalOnly)throw new HttpError(404,'Source not found.');
  if(hasForgetIntent(source)){await completeSourceForget(owner,source);throw new HttpError(404,'Source not found.');}
  if(source.status==='revoking'){const cleaned=await finishSourceRevocation(owner,source);if(!cleaned)throw new HttpError(409,'Source revocation cleanup is still in progress. Retry the sync.');source=await get(owner,'source',id);if(!source)throw new HttpError(404,'Source not found.');if(options.automatic&&source.status==='revoked')return source;}
@@ -156,9 +156,10 @@ export async function syncSource(owner:string,id:string,options:{automatic?:bool
  try{
   if(['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider))return await (await import('./public-watch-store')).refreshPublicWatchSource(owner,source);
   const config=await settings(owner);connectionGeneration=sourceConnectionGeneration(config,String(source.provider||''));const selection=normalizeSourceSelection(source.provider,source.selection??{});
-  const token=['gmail','drive','calendar'].includes(source.provider)?await googleToken(owner):await unseal(config[source.provider+'Token'],owner);
+  const token=['gmail','drive','calendar'].includes(source.provider)?await googleToken(owner,options.signal):await unseal(config[source.provider+'Token'],owner);
   if(source.provider==='notion'&&!token)throw new HttpError(401,'Reconnect Notion and share this page with the integration.');
-  const {documents,coverage}=await readSelectedSource(source.provider,selection,token,source.repo||source.pageId);
+  const {documents,coverage}=await readSelectedSource(source.provider,selection,token,source.repo||source.pageId,{signal:options.signal});
+  if(options.signal?.aborted)throw new HttpError(502,'Scheduled source refresh reached its read deadline.');
   return await saveSourceDocuments(owner,source,documents,coverage,connectionGeneration,options);
  }catch(error){
   if(isOverloadError(error))throw error;
@@ -258,7 +259,7 @@ const BULK_SYNC_LIMIT=10;const BULK_SYNC_CONCURRENCY=3;
 // Automatic ticks run one wave; interactive bulk refresh retains its larger batch.
 // A single source can still take multiple provider requests and exceed the tick budget.
 const AUTOMATIC_SYNC_LIMIT=BULK_SYNC_CONCURRENCY;
-export async function syncAllSources(owner:string,afterId?:string,options:{automatic?:boolean}={}){
+export async function syncAllSources(owner:string,afterId?:string,options:{automatic?:boolean;signal?:AbortSignal}={}){
  const all=await listSourceMetadata(owner,200);let candidates=all.filter(source=>source.internalOnly!==true&&source.connectionMode!=='sites'&&!['public-page','apple-price','gov-news','web-search-watch','publisher-feed'].includes(source.provider)&&(!['mastodon-account','bluesky-account'].includes(source.provider)||hasForgetIntent(source)||source.status==='revoking'));
  if(options.automatic&&candidates.some(source=>source.status==='revoked'||source.accessStatus==='revoked')){
   const config=await settings(owner);
@@ -267,7 +268,7 @@ export async function syncAllSources(owner:string,afterId?:string,options:{autom
  const {batch,total,remaining,nextCursor}=selectSyncBatch(candidates,afterId,options.automatic?AUTOMATIC_SYNC_LIMIT:BULK_SYNC_LIMIT);
  const results:{id:string;title:string;ok:boolean;error?:string}[]=new Array(batch.length);let workerIndex=0;
  const fatal:{overload:boolean;error:unknown}={overload:false,error:undefined};
- const worker=async()=>{while(!fatal.overload){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id,{automatic:options.automatic});results[index]={id:source.id,title:source.title,ok:true};}catch(error){if(isOverloadError(error)){if(!fatal.overload){fatal.overload=true;fatal.error=error;}return;}results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
+ const worker=async()=>{while(!fatal.overload){const index=workerIndex++;if(index>=batch.length)return;const source=batch[index];try{await syncSource(owner,source.id,{automatic:options.automatic,signal:options.signal});results[index]={id:source.id,title:source.title,ok:true};}catch(error){if(isOverloadError(error)){if(!fatal.overload){fatal.overload=true;fatal.error=error;}return;}results[index]={id:source.id,title:source.title,ok:false,error:error instanceof Error?error.message:'Sync failed.'};}}};
  // A rejected batch has no usable cursor: drain started workers before propagating, so callers retry their prior cursor.
  await Promise.all(Array.from({length:Math.min(BULK_SYNC_CONCURRENCY,batch.length)},worker));if(fatal.overload)throw fatal.error;const synced=results.filter(result=>result.ok).length;
  return {total,attempted:batch.length,synced,failed:results.length-synced,remaining,hasMore:remaining>0,nextCursor,notes:all.filter(source=>source.provider==='note').length,results};
