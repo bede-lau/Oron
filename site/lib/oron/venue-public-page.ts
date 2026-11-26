@@ -5,7 +5,15 @@ import {parse,type DefaultTreeAdapterTypes} from 'parse5';
 export const VENUE_PAGE_LIMITS=Object.freeze({pages:2,requests:4,redirects:2,pageBytes:1048576,totalBytes:1572864,requestMs:3000,totalMs:8000,contexts:12,contextChars:1400});
 export type VenuePageFact={url:string;provenance:'retrieved_public_page';context:string;name?:string;address?:string;grounding?:{kind:'heading_address_section';pageHeading:string;sectionHeading:string;sectionLevel:number;addressTag:string;addressText:string}};
 /** A place the venue's own page describes in JSON-LD: name with its branch address, and that node's own photo when it passes `safeVenuePhoto`. */
-export type VenuePagePlace={url:string;name:string;address:string;photo?:string};
+export type VenuePagePlace={url:string;name:string;address:string;photo?:string;
+ /** A second vetted image of the same place from the same page, tried only if Telegram refuses the first. */
+ photoBackup?:string;
+ /** The node is typed as somewhere to eat or drink, not only a generic business. */
+ food?:boolean;
+ /** The place gives the site root or this page as its own address: the site is about this one place. */
+ self?:boolean;
+ /** Where the page says the place is (area served, description), for checking an area the owner asked about. */
+ about?:string};
 export type VenuePageAttempt={url:string;finalUrl?:string;provenance:'retrieved_public_page';status:string;requests:number;bytes:number;facts:VenuePageFact[];places?:VenuePagePlace[]};
 export type VenueSourceVerification={status:'retrieved'|'verified'|'unverified'|'not_attempted';requests:number;bytes:number;blockedDiscoveryUrls:number;pages:VenuePageAttempt[];limits:typeof VENUE_PAGE_LIMITS;networkCost:'no_provider_fee_transport_unknown';networkBoundary:string};
 const normalize=(value:string)=>value.normalize('NFKC').replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim().toLocaleLowerCase();
@@ -74,25 +82,64 @@ export function safeVenuePhoto(image:unknown,pageUrl:string):string|null{
  }
  return url.href;
 }
-/** Food and drink places a page declares in JSON-LD with a name and a postal address. Markup is data only: nothing here is rendered as text. */
+const FOOD_TYPE=/^(?:Restaurant|FoodEstablishment|CafeOrCoffeeShop|BarOrPub|Bakery|Brewery|Winery|FastFoodRestaurant|IceCreamShop)$/;
+const fold=(value:string)=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
+const samePage=(left:string,right:string)=>{try{const a=new URL(left),b=new URL(right);return a.hostname.replace(/^www\./,'')===b.hostname.replace(/^www\./,'')&&a.pathname.replace(/\/+$/,'')===b.pathname.replace(/\/+$/,'');}catch{return false;}};
+/** A query can select a branch ("?location=soho"), so a preview is this page's only when the queries match too. */
+const sameQuery=(left:string,right:string)=>{try{const a=new URL(left),b=new URL(right);a.searchParams.sort();b.searchParams.sort();return a.search===b.search;}catch{return false;}};
+/** Open Graph tags from the page head: the publisher's own title, address and preview image for this page. */
+function openGraph(html:string):Record<string,string>{
+ const tags:Record<string,string>={};
+ for(const match of html.slice(0,200_000).matchAll(/<meta\b[^>]{0,2000}>/gi)){
+  const property=/\bproperty\s*=\s*(?:"(og:[a-z:_]{1,40})"|'(og:[a-z:_]{1,40})')/i.exec(match[0]),content=/\bcontent\s*=\s*(?:"([^"]{0,1200})"|'([^']{0,1200})')/i.exec(match[0]);
+  const key=(property?.[1]??property?.[2])?.toLowerCase();
+  if(key&&content&&!(key in tags))tags[key]=plain(content[1]??content[2]??'');
+  if(Object.keys(tags).length>=24)break;
+ }
+ return tags;
+}
+/**
+ * Food and drink places a page declares in JSON-LD with a name and a postal address. Markup is data only: nothing
+ * here is rendered as text. The page's Open Graph image is used as that place's photo only when the page declares
+ * exactly one place, its Open Graph title names that place, and the tags describe this very page; it is preferred
+ * because it is the image the publisher keeps current for link previews, with the JSON-LD image kept as the backup.
+ */
 export function venuePagePlaces(html:string,url:string):VenuePagePlace[]{
  const places:VenuePagePlace[]=[];let nodes=0;
+ const root=(()=>{try{return new URL(url).origin+'/';}catch{return '';}})();
  const visit=(value:unknown,depth=0)=>{
   if(depth>7||nodes++>200||!value||typeof value!=='object'||places.length>=8)return;
   if(Array.isArray(value)){for(const child of value.slice(0,30))visit(child,depth+1);return;}
   const node=value as Record<string,unknown>,types=Array.isArray(node['@type'])?node['@type']:[node['@type']];
-  if(types.some(type=>typeof type==='string'&&/^(?:Restaurant|FoodEstablishment|CafeOrCoffeeShop|BarOrPub|Bakery|Brewery|Winery|FastFoodRestaurant|IceCreamShop|LocalBusiness)$/.test(type))){
+  if(types.some(type=>typeof type==='string'&&(FOOD_TYPE.test(type)||type==='LocalBusiness'))){
    const name=plain(string(node.name));let address=string(node.address);
    if(node.address&&typeof node.address==='object'&&!Array.isArray(node.address)){
     const fields=node.address as Record<string,unknown>;
     address=[...new Set(['streetAddress','addressLocality','postalCode'].map(key=>string(fields[key])).filter(Boolean))].join(', ');
    }
    address=plain(address);
-   if(name&&address&&name.length<=120&&address.length<=300&&!/[\r\n]/.test(name+address)){const photo=safeVenuePhoto(node.image,url);places.push({url,name,address,...(photo?{photo}:{})});}
+   if(name&&address&&name.length<=120&&address.length<=300&&!/[\r\n]/.test(name+address)){
+    const photo=safeVenuePhoto(node.image,url);
+    const own=[string(node.url),string(node['@id']).replace(/#.*$/,'')].filter(Boolean);
+    const served=(Array.isArray(node.areaServed)?node.areaServed:[node.areaServed]).map(string).filter(Boolean).slice(0,8).join(', ');
+    const about=plain(`${served} ${string(node.description)}`).slice(0,600);
+    places.push({url,name,address,...(photo?{photo}:{}),...(types.some(type=>typeof type==='string'&&FOOD_TYPE.test(type))?{food:true}:{}),...(own.length>0&&own.every(value=>samePage(value,root)||samePage(value,url))?{self:true}:{}),...(about?{about}:{})});
+   }
   }
   for(const child of Object.values(node).slice(0,30))if(child&&typeof child==='object')visit(child,depth+1);
  };
  for(const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi))try{visit(JSON.parse(match[1]));}catch{}
+ if(new Set(places.map(place=>`${fold(place.name)}|${fold(place.address)}`)).size===1){
+  const og=openGraph(html),name=fold(places[0].name);
+  if(og['og:image']&&og['og:title']&&name.length>=4&&fold(og['og:title']).includes(name)&&(!og['og:url']||samePage(og['og:url'],url)&&sameQuery(og['og:url'],url))){
+   const preview=safeVenuePhoto({url:og['og:image:secure_url']||og['og:image'],...(og['og:image:width']&&og['og:image:height']?{width:og['og:image:width'],height:og['og:image:height']}:{}),...(og['og:image:type']?{encodingFormat:og['og:image:type']}:{})},url);
+   if(preview)for(const place of places){
+    if(place.photo&&place.photo!==preview)place.photoBackup=place.photo;
+    place.photo=preview;
+    if(og['og:description'])place.about=`${place.about??''} ${og['og:description']}`.trim().slice(0,600);
+   }
+  }
+ }
  return places;
 }
 export function venuePageFacts(html:string,url:string,query:string):VenuePageFact[]{

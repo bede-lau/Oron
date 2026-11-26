@@ -385,7 +385,7 @@ test('renderer: caption bound, plain option, one linked venue only gets buttons 
  const short=renderTelegramVisual({...oneVenue,venueCards:[card]});
  assert.equal(short.photo,PHOTO);assert.deepEqual(short.buttons.map(button=>button.text),['Map','Book']);
  assert.deepEqual(links(short.text,short.entities as Data[]),[['Pergola Canary Wharf',SITE]]);
- assert.deepEqual(renderTelegramVisual({...oneVenue,venueCards:[card]},{links:false,photos:false,includeSources:true}),{...renderTelegramReply(oneVenue),buttons:[],photo:null});
+ assert.deepEqual(renderTelegramVisual({...oneVenue,venueCards:[card]},{links:false,photos:false,includeSources:true}),{...renderTelegramReply(oneVenue),buttons:[],photo:null,photoBackup:null});
  // A card whose name is not in the text describes nothing visible: no photo, no buttons.
  const unnamed=renderTelegramVisual({...oneVenue,summary:'Three cheap options',venueCards:[card]});
  assert.equal(unnamed.photo,null);assert.deepEqual(unnamed.buttons,[]);
@@ -406,7 +406,7 @@ test('helpers: photo vetting, link cleaning, discovery and opt-out detection',()
  assert.equal(safeVenuePhoto(PHOTO,SITE),PHOTO);
  assert.equal(safeVenuePhoto('https://cdn.pergolacanarywharf.co.uk/a.webp',SITE),'https://cdn.pergolacanarywharf.co.uk/a.webp');
  for(const bad of ['https://evilpergolacanarywharf.co.uk/a.jpg','https://user:pw@www.pergolacanarywharf.co.uk/a.jpg','https://www.pergolacanarywharf.co.uk:8443/a.jpg','https://www.pergolacanarywharf.co.uk/a.svg','data:image/png;base64,AAAA','//www.pergolacanarywharf.co.uk/a.jpg',42,null,{url:PHOTO,encodingFormat:'image/svg+xml'}])assert.equal(safeVenuePhoto(bad,SITE),null,JSON.stringify(bad));
- assert.deepEqual(venuePagePlaces(jsonLd(PHOTO),SITE),[{url:SITE,name:'Pergola Canary Wharf',address:'Crossrail Place, London, E14 5AR',photo:PHOTO}]);
+ assert.deepEqual(venuePagePlaces(jsonLd(PHOTO),SITE),[{url:SITE,name:'Pergola Canary Wharf',address:'Crossrail Place, London, E14 5AR',photo:PHOTO,food:true}]);
  assert.equal(cleanVenueLink('https://example.co.uk/menu?utm_source=a&fbclid=b&page=2'),'https://example.co.uk/menu?page=2');
  assert.equal(cleanVenueLink('http://example.co.uk/'),null);assert.equal(cleanVenueLink('https://10.0.0.1/'),null);
  assert.equal(isVenueDiscoveryRequest(LIVE_INPUT),true);assert.equal(isVenueDiscoveryRequest('how often does the Elizabeth line run'),false);
