@@ -57,6 +57,7 @@ test('a hanging Site is abandoned after the request timeout without crashing the
  const original=LIMITS.requestTimeoutMs;LIMITS.requestTimeoutMs=300;t.after(()=>{LIMITS.requestTimeoutMs=original;});
  const result=await sendTick({siteUrl:site.url,secret:SECRET});
  assert.equal(result.ok,false);assert.equal(result.error,'timeout');
+ assert.deepEqual(result.failure,{phase:'request',category:'deadline'});
 });
 
 test('process restart durability: state survives a stop/start cycle and the health endpoint reports it',async t=>{
@@ -118,6 +119,46 @@ test('a 503 with a retry window is a failure that waits that window and never ex
  const huge=await fixtureBody({ok:true,degraded:{segment:'x',category:'database_overload',retryAfterMs:99_999_999}});t.after(()=>huge.close());
  const capped=createService({...config,siteUrl:huge.url},{log:()=>{}});await capped.start();await capped.stop();await capped.tickOnce();
  assert.equal(capped.health().nextDelayMs,LIMITS.backoffMaxMs);
+});
+
+test('transport diagnostics distinguish DNS, interrupted response and HTTP 503 without logging private error text',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'oron-sched-transport-'));
+ const config={siteUrl:'https://fixture.example',secret:SECRET,interval:30_000,stateFile:join(dir,'state.json')};
+ const logs=[];
+ const fail=(code)=>new TypeError('fixture-private-transport-text',{cause:Object.assign(new Error(SECRET),{code})});
+ const replies=[
+  ()=>{throw fail('ENOTFOUND');},
+  ()=>new Response(new ReadableStream({start(controller){controller.error(fail('UND_ERR_SOCKET'));}})),
+  ()=>new Response('x'.repeat(LIMITS.maxBodyChars+1),{status:503,headers:{'retry-after':'120'}}),
+  ()=>Response.json({ok:true}),
+ ];
+ const service=createService(config,{fetchImpl:async()=>replies.shift()(),log:line=>logs.push(line)});
+ await service.start();await service.stop();
+ for(let index=0;index<4;index++){
+  await service.tickOnce();
+  if(index===2)assert.equal(service.health().nextDelayMs,120_000);
+ }
+ const rows=logs.map(line=>JSON.parse(line));
+ assert.deepEqual(rows.map(r=>[r.status,r.httpStatus,r.failurePhase,r.failureCategory]),[
+  ['failed:unreachable',null,'request','dns'],
+  ['failed:unreachable',200,'body','socket'],
+  ['failed:503',503,'body_limit','size_limit'],
+  ['ok',200,undefined,undefined],
+ ]);
+ assert.ok(rows.every(r=>Number.isInteger(r.durationMs)&&r.durationMs>=0));
+ assert.ok(logs.every(line=>!line.includes(SECRET)&&!line.includes('fixture-private')));
+ assert.equal(service.health().failures,0);
+ assert.equal(service.health().nextDelayMs,config.interval);
+});
+
+test('standard Retry-After dates and seconds are bounded, and invalid values are ignored',async()=>{
+ const now=Date.UTC(2026,10,26,5,0,0),config={siteUrl:'https://fixture.example',secret:SECRET};
+ const response=(status,value)=>async()=>new Response('Edge unavailable',{status,headers:{'retry-after':value}});
+ assert.equal((await sendTick(config,response(503,new Date(now+95_000).toUTCString()),now)).retryAfterMs,95_000);
+ assert.equal((await sendTick(config,response(429,'9999999999999999999999'),now)).retryAfterMs,LIMITS.backoffMaxMs);
+ for(const [status,value] of [[503,'9999-01-01'],[503,'1.5'],[503,new Date(now-1000).toUTCString()],[500,'120']]){
+  assert.equal((await sendTick(config,response(status,value),now)).retryAfterMs,undefined);
+ }
 });
 
 test('shutdown drains an active wake and concurrent callers share its receipt', async () => {
