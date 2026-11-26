@@ -229,7 +229,7 @@ async function handle(request:Request){
     const b=await jsonBody(request);
     if(mail&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
     if(b?.operation==='start')data=await service.beginStudentGoogle(g);
-    else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone);
+    else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone,b.expectedDate);
     else if(b?.operation==='confirm'||b?.operation==='disconnect')data=await service.changeStudentGoogle(g,b.operation,b.version);
     else throw new HttpError(400,'Choose a Google connection action.');
    }else throw new HttpError(405,'Use the student Google controls.');

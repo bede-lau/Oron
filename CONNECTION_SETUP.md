@@ -167,7 +167,7 @@ The signed webhook checks the private student, current bot and current chat link
 
 ### Student Google Calendar
 
-An enrolled student can connect one Google account in **Student Google Calendar**. The student chooses an account on Google, returns to the same signed-in Site identity, and confirms the account shown in the workspace. **Read today** and **Read tomorrow** fetch up to 50 primary-calendar events in the selected time zone. Oron indicates when Google has another result page. These reads run only when the student asks on the web. The ordinary day brief continues to use the student’s workspace records.
+An enrolled student can connect one Google account in **Student Google Calendar**. The student chooses an account on Google, returns to the same signed-in Site identity, and confirms the account shown in the workspace. **Read today** and **Read tomorrow** fetch up to 50 primary-calendar events in the selected time zone. Oron indicates when Google has another result page. These reads run only when the student asks on the web. An enrolled student can also select **Include calendar events** in **Your day**. The web brief shows the selected local date, time zone and successful Google check time beside its workspace agenda. Switching days or leaving the tab clears that read. If Google is unavailable, the workspace agenda remains visible. Telegram briefs use private workspace records.
 
 For a reviewed pilot, use a dedicated Google Cloud project solely for student calendars. Enable the Google Calendar API, configure the OAuth consent screen and eligible test users, and create a **Web application** OAuth client. Register the exact HTTPS redirect URI `<SITE_ORIGIN>/api/student-workspace/google-calendar/callback` and keep client secrets in private Site configuration. The runtime requires the following settings.
 
@@ -200,7 +200,7 @@ The fixture suite covers two independent accounts, signed OAuth callbacks, expli
 
 A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too. To clear the imported calendar, choose **Forget imported calendar** under **Your day**, review the source files and counts, then choose **Confirm forget**. This clears saved events, cancellation history and the pending import from the private workspace. The original calendar files stay on the student’s device.
 
-Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. Student briefs have no live Google Calendar connection. They use the most recently reviewed file data and the student's own study records.
+Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. The local agenda uses the most recently reviewed files and the student’s own study records. Students with a separate primary-calendar connection can request its events for the selected day on the web.
 
 ### Student attachment calendar files
 

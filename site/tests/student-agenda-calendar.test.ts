@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {api,googleFixture} from './student-google-calendar-fixture.ts';
+const one='student-a',two='student-b',dayPath='/api/student-workspace/day';
+test('explicit Calendar reads match the selected brief date and signed account; failed reads preserve the local agenda',async t=>{
+ const f=googleFixture();t.after(f.close);f.allowGoals([one,two]);
+ const a=await f.connect(one,'agenda-account-a'),b=await f.connect(two,'agenda-account-b');
+ const query='?day=tomorrow&zone=Asia%2FTokyo';
+ const draft=await (await f.request(one,dayPath,'POST',{text:'Remind me to pack lab notes tomorrow at 07:30 Asia/Tokyo',timeZone:'Asia/Tokyo'})).json() as {version:string};
+ assert.equal((await f.request(one,dayPath,'POST',{text:'confirm reminder',version:draft.version,timeZone:'Asia/Tokyo'})).status,200);
+ const local=await (await f.request(one,dayPath+query)).json() as {date:string;message:string};
+ assert.match(local.message,/pack lab notes/);assert.doesNotMatch(local.message,/Seminar/);assert.equal(f.calls.some(c=>c.path.endsWith('/events')),false);
+ const request={operation:'read',version:a.version,day:'tomorrow',zone:'Asia/Tokyo',expectedDate:local.date};
+ assert.equal((await f.op(one,{...request,expectedDate:'2000-01-01'})).status,409);
+ assert.equal((await f.op(two,request)).status,409);assert.equal(f.calls.some(c=>c.path.endsWith('/events')),false);
+ const before=Date.now(),response=await f.op(one,request);assert.equal(response.status,200);assert.equal(response.headers.get('Cache-Control'),'no-store');
+ const events=await response.json() as {checkedAt:number;date:string;zone:string;events:{title:string}[];partial:boolean};
+ assert.ok(events.checkedAt>=before&&events.checkedAt<=Date.now());assert.equal(events.date,local.date);assert.equal(events.zone,'Asia/Tokyo');assert.equal(events.partial,true);assert.deepEqual(events.events.map(e=>e.title),['Seminar agenda-account-a']);
+ assert.match(await (await f.op(two,{...request,version:b.version})).text(),/Seminar agenda-account-b/);
+ f.atEvents(async()=>{throw new Error('synthetic outage');});
+ assert.equal((await f.op(one,request)).status,502);
+ const after=await (await f.request(one,dayPath+query)).json() as typeof local;assert.equal(after.message,local.message);
+ f.atEvents(async()=>{assert.equal((await f.op(one,{operation:'disconnect',version:a.version})).status,200);});
+ const removed=await f.op(one,request);assert.equal(removed.status,409);assert.doesNotMatch(await removed.text(),/Seminar|checkedAt/);
+ assert.equal((await f.request(one,api)).status,200);
+});
+test('a relative calendar read crossing midnight suppresses a stale agenda result',async t=>{
+ const f=googleFixture();t.after(f.close);const a=await f.connect(one,'agenda-account-a');
+ const actual=Date.now;let now=new Date().setUTCHours(23,59,59,999);Date.now=()=>now;t.after(()=>{Date.now=actual;});
+ const expectedDate=new Date(now).toISOString().slice(0,10);
+ f.atEvents(async()=>{now++;});
+ const reply=await f.op(one,{operation:'read',version:a.version,day:'today',zone:'UTC',expectedDate});
+ assert.equal(reply.status,409);assert.doesNotMatch(await reply.text(),/Seminar|checkedAt/);
+});

@@ -2,6 +2,7 @@
 
 import {useCallback,useEffect,useState,useSyncExternalStore} from 'react';
 import {Button} from '@/components/ui/button';
+import StudentAgendaCalendar from './student-agenda-calendar';
 import StudentCalendarImport from './student-calendar-import';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
@@ -13,17 +14,18 @@ const browserZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||defaultZ
 const serverZone=()=>defaultZone;
 const subscribeToZone=()=>()=>{};
 
-export default function StudentDay({telegram}:{telegram:boolean}){
+export default function StudentDay({telegram,googleCalendar=false}:{telegram:boolean;googleCalendar?:boolean}){
  const [day,setDay]=useState<'today'|'tomorrow'>('today'),[zoneOverride,setZone]=useState<string|null>(null);
  const deviceZone=useSyncExternalStore(subscribeToZone,browserZone,serverZone);
  const zone=zoneOverride??deviceZone;
- const [brief,setBrief]=useState<StudentDayResult|null>(null),[text,setText]=useState(''),[feedback,setFeedback]=useState('');
+ const [loadedBrief,setBrief]=useState<(StudentDayResult&{selection:string})|null>(null),[text,setText]=useState(''),[feedback,setFeedback]=useState('');
+ const brief=loadedBrief?.selection===day&&loadedBrief.timeZone===zone?loadedBrief:null;
  const [version,setVersion]=useState<string>(),[stage,setStage]=useState<StudentDayResult['stage']>();
  const [target,setTarget]=useState<{id:string;version:string}>();
  const [notify,setNotify]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const read=useCallback((signal?:AbortSignal)=>{
   return request<StudentDayResult>(endpoint+'?'+new URLSearchParams({day,zone}),{signal})
-   .then(value=>{if(!signal?.aborted){setBrief(value);setError('');}})
+   .then(value=>{if(!signal?.aborted){setBrief({...value,selection:day});setError('');}})
    .catch(reason=>{if(!signal?.aborted){setBrief(null);setError(reason instanceof Error?reason.message:'Could not read your day.');}});
  },[day,zone]);
  useEffect(()=>{
@@ -53,6 +55,7 @@ export default function StudentDay({telegram}:{telegram:boolean}){
   <div className="flex gap-2">{(['today','tomorrow'] as const).map(d=><Button key={d} type="button" variant={day===d?'default':'outline'} aria-pressed={day===d} onClick={()=>setDay(d)}>{d==='today'?'Today':'Tomorrow'}</Button>)}</div>
   <label>Brief time zone<input value={zone} onChange={e=>setZone(e.target.value)} maxLength={90}/></label>
   {brief&&<div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>}
+  {googleCalendar&&brief?.date&&<StudentAgendaCalendar key={[day,brief.date,zone].join('|')} day={day} date={brief.date} zone={zone} refreshBrief={read}/>}
   <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
   <form className="grid gap-2" onSubmit={e=>{e.preventDefault();void send(text);}}>
    <label>One-time reminder<input required maxLength={600} value={text} onChange={e=>setText(e.target.value)} placeholder="Remind me to return my book tomorrow at 16:00"/></label>
