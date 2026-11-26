@@ -68,7 +68,7 @@ const MAX_TEXT = 8000;
 const INVALID_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 const XML_WHITESPACE = /^[\t\n\r ]*$/;
 
-type XmlNode = {
+export type XmlNode = {
   name: string;
   attributes: Record<string, string>;
   text: string;
@@ -104,7 +104,7 @@ function decodeXmlText(value: string): string {
 }
 
 /** Small, non-expanding XML reader for bounded public feeds. DTDs and custom entities are refused. */
-function parseXml(input: string): XmlNode {
+export function parseXml(input: string): XmlNode {
   if (input.length > MAX_FEED_BYTES || INVALID_TEXT.test(input) || /<!DOCTYPE|<!ENTITY/iu.test(input)) {
     throw new Error('The publisher feed contains unsupported XML.');
   }

@@ -42,10 +42,12 @@ export function parseSpecialWatchRequest(message: string): SpecialWatchRequest |
     return {condition:'publisher_feed',feedId,query:topic,intervalMinutes:minutes};
   }
   const youtubeSource = links.some(link => /youtube\.com|youtu\.be/i.test(link));
-  if (youtubeSource || (/\byoutube\b/i.test(text) && /\b(?:channel|uploads?)\b/i.test(text))) {
-    const raw = links.length === 1 ? links[0] : '';
-    const feedId = raw ? youtubeFeedFromUrl(raw.replace(/[.,;!?)]*$/, '')) : null;
-    if (!feedId) throw new TypeError('Provide one YouTube channel URL in the form https://www.youtube.com/channel/UC…');
+  const bareChannelIds=text.split(/\s+/).map(word=>word.replace(/[.,;!?)]*$/,'')).filter(word=>/^UC[A-Za-z0-9_-]{22}$/.test(word));
+  if (youtubeSource || bareChannelIds.length || (/\byoutube\b/i.test(text) && /\b(?:channel|uploads?)\b/i.test(text))) {
+    const targets=[...links,...bareChannelIds];
+    const raw=targets.length===1?targets[0].replace(/[.,;!?)]*$/,''):'';
+    const feedId=raw?youtubeFeedFromUrl(bareChannelIds.length?'https://www.youtube.com/channel/'+raw:raw):null;
+    if (!feedId) throw new TypeError('Provide one exact YouTube channel ID or a URL in the form https://www.youtube.com/channel/UC…');
     const criteria = text.replace(raw || '', '');
     if (/\b(?:only|about|matching|shorts|live streams?|reels|titles? contain|keywords?)\b/i.test(criteria)) throw new TypeError('This channel watch checks all new public uploads. Topic and format filters are unavailable.');
     return {condition:'publisher_feed', feedId, query:null, intervalMinutes:minutes};
