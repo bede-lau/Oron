@@ -1,3 +1,4 @@
+import {commitmentItem,type CommitmentItem} from './student-commitment-lifecycle';
 import {studentGoogleEnabled} from './student-workspace';
 import {HttpError} from './auth';
 import {extractStudentCommitment,literalPerson,startsStudentCommitment,type CommitmentFields} from './student-commitment-capture';
@@ -12,10 +13,10 @@ import {db,keyGet,seal,unseal} from './store';
 
 export const studentChatHelp='I can show your private brief for today or tomorrow, set a one-time reminder, or help with a study goal. Try “Remind me to return my book tomorrow at 16:00 Europe/London”.';
 export type DayItem={id:string;version:string;title:string;kind:'Reminder'|'Study goal'|'Imported calendar';time:string;at:number;file?:string};
-export type StudentDayResult={message:string;captureText?:string;commitmentFields?:CommitmentFields;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean;overdue?:boolean;commitment?:{person:string|null}}[];date?:string;timeZone?:string;calendarVersion?:string|null};
+export type StudentDayResult={message:string;commitments?:CommitmentItem[];captureText?:string;commitmentFields?:CommitmentFields;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean;overdue?:boolean;commitment?:{person:string|null}}[];date?:string;timeZone?:string;calendarVersion?:string|null};
 type Options={commitmentFields?:CommitmentFields;sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
 type Pending={captureText?:string;retainedPerson?:{person:string|null};draft:CommitmentProposal;commitmentFields?:CommitmentFields;token?:string;notify:boolean;target?:ReminderTarget};
-type Envelope={savedVersion?:string;version:string;generation:string|null;channel:string;expires:number;update:number;sealed:string|null};
+type Envelope={targetId?:string;savedVersion?:string;version:string;generation:string|null;channel:string;expires:number;update:number;sealed:string|null};
 const keyFor=(grant:StudentGrant,binding?:StudentDeliveryBinding)=>'student-reminder-chat:'+(binding?'telegram:':'web:')+grant.scope;
 
 export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',requestedZone?:string,now=Date.now(),telegram=false):Promise<StudentDayResult>{
@@ -41,7 +42,7 @@ export async function studentDayBrief(grant:StudentGrant,day:'today'|'tomorrow',
  const lines=items.slice(0,10).map(i=>i.time+' · '+i.kind+' · '+i.title+(i.file?' ('+i.file+')':''));
  if(items.length>10)lines.push((items.length-10)+' more in your workspace.');
  const reminders=goals.filter(g=>g.status==='active'&&g.schedule.type==='once'&&g.nextDueAt!==null).map(g=>({id:g.id,version:g.version,title:g.title,at:g.nextDueAt!,telegram:g.telegram?.enabled===true,...(g.commitment?{commitment:g.commitment,overdue:g.nextDueAt!<now}:{})})).sort((a,b)=>a.at-b.at);
- return {date,timeZone:zone,items,reminders,calendarVersion:calendar.version,message:[(day==='today'?'Today':'Tomorrow')+' · '+date+' · '+zone,...(lines.length?lines:[calendar.hasImport?'No imported events, private reminders or study goals for this day.':'You have no private reminders or study goals scheduled for this day.']),studentGoogleEnabled(grant.actor)?'This brief uses your workspace records. You can include primary Google Calendar events in Your day on the web.':calendar.hasImport?'Calendar events come from your selected files. Live Google Calendar is not connected.':'Your student calendar is not connected.'].join('\n')};
+ return {date,timeZone:zone,items,reminders,...(telegram?{}:{commitments:goals.flatMap(g=>{const item=commitmentItem(g);return item?[item]:[];})}),calendarVersion:calendar.version,message:[(day==='today'?'Today':'Tomorrow')+' · '+date+' · '+zone,...(lines.length?lines:[calendar.hasImport?'No imported events, private reminders or study goals for this day.':'You have no private reminders or study goals scheduled for this day.']),studentGoogleEnabled(grant.actor)?'This brief uses your workspace records. You can include primary Google Calendar events in Your day on the web.':calendar.hasImport?'Calendar events come from your selected files. Live Google Calendar is not connected.':'Your student calendar is not connected.'].join('\n')};
 }
 
 export async function studentDayTurn(grant:StudentGrant,text:string,options:Options={},now=Date.now()):Promise<StudentDayResult|null>{
@@ -80,10 +81,12 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  if(envelope?.channel===channel&&options.updateId!==undefined&&envelope.update>=options.updateId)return null;
  const pending=envelope?.channel===channel&&envelope.generation===grant.generation&&envelope.expires>now&&envelope.sealed
   ?JSON.parse(await unseal(envelope.sealed,context)) as Pending:null;
- async function save(next:Pending|null,savedVersion?:string){
+ async function save(next:Pending|null,savedVersion?:string,savedTarget?:string){
   const version=crypto.randomUUID();
-  const value=JSON.stringify({version,savedVersion,generation:grant.generation,channel,expires:now+10*60_000,update:options.updateId??0,sealed:next?await seal(JSON.stringify(next),context):null} satisfies Envelope);
-  const r=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,value,now,key,raw,...guard.bindings).run();
+  const value=JSON.stringify({version,savedVersion,targetId:next?.target?.id??savedTarget,generation:grant.generation,channel,expires:now+10*60_000,update:options.updateId??0,sealed:next?await seal(JSON.stringify(next),context):null} satisfies Envelope);
+  const targetFence=next?.target?" AND EXISTS (SELECT 1 FROM records WHERE owner=? AND id=? AND kind='student-study-goal' AND json_extract(data,'$.version')=?)":'';
+  const targetPins=next?.target?[grant.scope,next.target.id,next.target.version]:[];
+  const r=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}${targetFence} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,value,now,key,raw,...guard.bindings,...targetPins).run();
   if(!r.meta.changes){
    const latest=savedVersion?await keyGet(key):null;
    if(!latest||JSON.parse(latest).savedVersion!==savedVersion)throw new HttpError(409,'Another reminder reply arrived first. Check the latest review.');
@@ -125,7 +128,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   if(pending.commitmentFields&&!pending.token)return {stage:'pending',version:envelope!.version,captureText:pending.captureText,commitmentFields:pending.commitmentFields,message:'Review the task, person and deadline before saving.'};
   if(!pending.token||!pending.draft.reminder)return {stage:'pending',version:envelope!.version,message:'What time should I use for this reminder?'};
   const goal=await confirmStudyGoal(grant,pending.token,now,{sql:guard.sql+' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[...guard.bindings,key,raw!]});
-  await save(null,goal.commitment?envelope!.version:undefined);
+  await save(null,goal.commitment?envelope!.version:undefined,goal.commitment?goal.id:undefined);
   if(goal.commitment)return {stage:'saved',message:'Saved “'+goal.title+'” in your private workspace. Person: '+(goal.commitment.person??'No person')+'. Due '+pending.draft.reminder.date+' at '+pending.draft.reminder.time+' '+goal.timeZone+'.'};
   return {stage:'saved',message:(pending.target?'Rescheduled “':'Saved “')+goal.title+'” for '+pending.draft.reminder.date+' at '+pending.draft.reminder.time+' '+goal.timeZone+'.'};
  }

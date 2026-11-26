@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {studentFixture} from './student-workspace-fixture.ts';
 import type {StudentDayResult} from '../lib/oron/student-reminder-brief.ts';
+import type {CommitmentChangeReview} from '../lib/oron/student-commitment-lifecycle.ts';
 import type {StudentStudyGoal} from '../lib/oron/student-study-goals.ts';
 import {extractStudentCommitment} from '../lib/oron/student-commitment-capture.ts';
 const path='/api/student-workspace/day',goals='/api/student-workspace/study-goals',zone='Europe/London';
@@ -86,4 +87,91 @@ test('cancel, ambiguous local clocks, invalid dates and grant revocation create 
  assert.equal(ready.stage,'review');assert.match(ready.message,/No person/);
  f.allowGoals([]);assert.equal((await f.post(a,{text:'confirm reminder',version:ready.version})).status,404);
  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM records WHERE kind='student-study-goal'").get()!.n,0);assert.deepEqual(f.external,[]);
+});
+
+test('two students can correct a saved commitment in place, close it early, and forget it after a lost response',async t=>{
+ const f=setup(t),a='student-a',b='student-b';
+ const review=async(actor:string,body:object)=>{
+  const r=await f.request(actor,path,'POST',{operation:'review-commitment-change',...body});
+  return {status:r.status,data:await r.json() as CommitmentChangeReview};
+ };
+ const apply=(actor:string,preview:object)=>f.request(actor,path,'POST',{...preview,operation:'confirm-commitment-change'});
+ const c=(await f.post(a,{text:'I promised Maya I would return the blue notebook by tomorrow at 16:00',timeZone:zone})).body;
+ const ready=(await f.post(a,{operation:'review-commitment',version:c.version,fields:c.commitmentFields})).body;
+ const cursor=f.sqlite.prepare("SELECT key,value FROM keys WHERE key LIKE 'student-reminder-chat:web:%'").get()!;
+ const envelope=JSON.parse(String(cursor.value));
+ const {unseal}=await import('../lib/oron/store.ts');
+ const pending=JSON.parse(await unseal(envelope.sealed,JSON.stringify([cursor.key,envelope.generation,'web'])));
+ assert.equal((await f.post(a,{text:'confirm reminder',version:ready.version})).body.stage,'saved');
+ let [item]=(await f.read(a)).commitments!;const initial=item;
+ assert.equal(item.fields.person,'Maya');assert.equal(item.status,'Unfinished');
+ assert.equal((await review(b,{...item,action:'edit'})).status,409);
+ const earlier=await review(a,{...item,action:'edit',fields:{...item.fields,task:'Read the first chapter'}});
+ const changed=await review(a,{...item,action:'edit',fields:{...item.fields,person:'Mina',date:'2026-11-27'}});
+ assert.equal((await apply(a,earlier.data)).status,409);assert.equal((await apply(b,changed.data)).status,409);
+ assert.equal((await apply(a,{...changed.data,token:earlier.data.token})).status,409);
+ assert.equal((await apply(a,changed.data)).status,200);assert.equal((await apply(a,changed.data)).status,200);
+ const day=await f.read(a);[item]=day.commitments!;assert.equal(item.id,initial.id);assert.equal(item.fields.person,'Mina');
+ assert.equal(item.fields.task,initial.fields.task);assert.equal(item.fields.time,initial.fields.time);assert.equal(item.fields.timeZone,zone);
+ assert.doesNotMatch(JSON.stringify(day),/Maya/);assert.equal(day.items!.some(i=>i.id===item.id),false);assert.deepEqual((await f.read(b)).commitments,[]);
+ const clear=await review(a,{...item,action:'edit',fields:{...item.fields,person:'',personState:'none'}});assert.equal((await apply(a,clear.data)).status,200);
+ [item]=(await f.read(a)).commitments!;assert.equal(item.fields.personState,'none');
+ const complete=await review(a,{...item,action:'complete'});assert.equal((await apply(a,complete.data)).status,200);
+ let history=await f.read(a);[item]=history.commitments!;assert.equal(item.status,'Completed');assert.equal(history.reminders!.length,0);
+ const direct=await f.request(a,goals,'POST',{operation:'remove',id:item.id,version:item.version});assert.equal(direct.status,409);
+ // Reproduce a worker that originally committed the goal then lost its cursor-clearing write.
+ f.sqlite.prepare('INSERT OR REPLACE INTO keys(key,value,updated_at) VALUES(?,?,?)').run(cursor.key,cursor.value,Date.now());
+ const forget=await review(a,{...item,action:'forget'});assert.equal((await apply(b,forget.data)).status,409);
+ assert.equal((await apply(a,forget.data)).status,200);assert.equal((await apply(a,forget.data)).status,200);
+ assert.equal((await apply(a,{...forget.data,version:'forged'})).status,409);assert.equal((await apply(a,{...forget.data,token:'forged'})).status,409);
+ assert.equal((await f.request(a,goals,'POST',{operation:'confirm',token:pending.token})).status,409);
+ assert.equal((await apply(a,complete.data)).status,409);assert.equal((await apply(a,changed.data)).status,409);
+ const replay=await f.post(a,{text:'confirm reminder',version:ready.version});assert.ok(replay.status===409||replay.body.stage==='cancelled');
+ history=await f.read(a);assert.deepEqual(history.commitments,[]);assert.doesNotMatch(JSON.stringify(history),/notebook|Mina|Maya/);
+ const tombstone=f.sqlite.prepare('SELECT kind,data FROM records WHERE id=?').get(item.id)!;
+ assert.equal(tombstone.kind,'student-study-goal-removed');assert.deepEqual(Object.keys(JSON.parse(String(tombstone.data))).sort(),['commitmentReceipt','receiptGeneration']);
+ assert.equal(f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get(cursor.key),undefined);
+ assert.equal((await (await f.request(a,goals)).json() as {goals:unknown[]}).goals.length,0);assert.deepEqual(f.external,[]);
+});
+
+test('overdue correction preserves elapsed deadline and distinguishes dismissal; forgetting fences pending rescheduling and expired consent',async t=>{
+ const f=setup(t),a='student-a';
+ const post=async(body:object)=>{const r=await f.request(a,path,'POST',body);return {status:r.status,data:await r.json() as CommitmentChangeReview};};
+ const preview=(item:object,action:string,fields?:object)=>post({...item,operation:'review-commitment-change',action,...fields&&{fields}});
+ const apply=(p:object)=>post({...p,operation:'confirm-commitment-change'});
+ const c=(await f.post(a,{text:'I promised Maya I would bring her notes by tomorrow at 16:00',timeZone:zone})).body;
+ const ready=(await f.post(a,{operation:'review-commitment',version:c.version,fields:c.commitmentFields})).body;
+ await f.post(a,{text:'confirm reminder',version:ready.version});f.set(Date.parse('2026-11-27T12:00:00Z'));
+ let [item]=(await f.read(a)).commitments!;const p=await preview(item,'edit',{...item.fields,person:'Mina'});
+ assert.equal((await apply(p.data)).status,200);[item]=(await f.read(a)).commitments!;assert.equal(item.fields.date,'2026-11-26');
+ const future=await preview(item,'edit',{...item.fields,date:'2026-11-28'});assert.equal((await apply(future.data)).status,200);
+ [item]=(await f.read(a)).commitments!;
+ const pending=await f.post(a,{text:'Move reminder “'+item.fields.task+'” to 2026-11-29 at 14:00',target:{id:item.id,version:item.version}});assert.equal(pending.body.stage,'review');
+ const key=String(f.sqlite.prepare("SELECT key FROM keys WHERE key LIKE 'student-reminder-chat:web:%'").get()!.key);
+ // Existing releases stored the reschedule target only inside the encrypted browser cursor.
+ f.sqlite.prepare("UPDATE keys SET value=json_remove(value,'$.targetId') WHERE key=?").run(key);
+ assert.equal((await f.post(a,{operation:'dismiss',id:item.id,version:item.version})).status,200);
+ [item]=(await f.read(a)).commitments!;assert.equal(item.status,'Dismissed');
+ const expired=await preview(item,'forget');f.set(Date.parse('2026-11-27T12:11:00Z'));assert.equal((await apply(expired.data)).status,409);
+ const removed=await preview(item,'forget');assert.equal((await apply(removed.data)).status,200);
+ assert.equal(f.sqlite.prepare('SELECT value FROM keys WHERE key=?').get(key),undefined);
+ assert.equal((await f.post(a,{text:'confirm reminder',version:pending.body.version})).status,409);
+ assert.deepEqual((await f.read(a)).commitments,[]);assert.deepEqual(f.external,[]);
+});
+
+test('revocation invalidates a reviewed forget across restoration, while a damaged workspace cursor cannot trap the commitment',async t=>{
+ const f=setup(t),a='student-a';
+ const r=await f.post(a,{text:'I promised Maya I would return her notes by tomorrow at 16:00',timeZone:zone});
+ const v=await f.post(a,{operation:'review-commitment',version:r.body.version,fields:r.body.commitmentFields});
+ await f.post(a,{text:'confirm reminder',version:v.body.version});
+ const [item]=(await f.read(a)).commitments!,admin='/api/student-workspace-access';
+ const review=async()=>await (await f.request(a,path,'POST',{...item,operation:'review-commitment-change',action:'forget'})).json() as CommitmentChangeReview;
+ const apply=(p:object)=>f.request(a,path,'POST',{...p,operation:'confirm-commitment-change'});
+ const old=await review();const revoke=await f.request('private-owner',admin,'POST',{actor:a,active:false,generation:null});assert.equal(revoke.status,200);
+ assert.equal((await apply(old)).status,404);const participants=(await revoke.json() as {participants:{actor:string;generation:string}[]}).participants;
+ const restored=await f.request('private-owner',admin,'POST',{actor:a,active:true,generation:participants.find(x=>x.actor===a)!.generation});assert.equal(restored.status,200);
+ assert.equal((await apply(old)).status,409);assert.equal((await f.read(a)).commitments!.length,1);
+ const current=await review();
+ f.sqlite.prepare("UPDATE keys SET value='broken' WHERE key LIKE 'student-reminder-chat:web:%'").run();
+ assert.equal((await apply(current)).status,200);assert.equal((await f.read(a)).commitments!.length,0);assert.deepEqual(f.external,[]);
 });

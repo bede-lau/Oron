@@ -354,7 +354,10 @@ async function handle(request:Request){
     data=await studentDayBrief(access.grant,day,query.get('zone')??undefined);
    }else if(method==='POST'){
     const input=await jsonBody(request);
-    if(input?.operation==='review-commitment'){
+    if(input?.operation==='review-commitment-change'||input?.operation==='confirm-commitment-change'){
+     const lifecycle=await import('@/lib/oron/student-commitment-lifecycle');
+     data=input.operation==='review-commitment-change'?await lifecycle.reviewCommitmentChange(access.grant,input):await lifecycle.confirmCommitmentChange(access.grant,input);
+    }else if(input?.operation==='review-commitment'){
      if(!input.fields || typeof input.fields!=='object'||Array.isArray(input.fields))throw new HttpError(400,'Review the current commitment fields.');
      data=await studentDayTurn(access.grant,'review commitment',{version:typeof input.version==='string'?input.version:undefined,commitmentFields:input.fields});
     }else if(input?.operation==='dismiss'){

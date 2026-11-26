@@ -1,0 +1,53 @@
+"use client";
+
+import {useState} from 'react';
+import {Button} from '@/components/ui/button';
+import type {CommitmentChangeReview,CommitmentItem} from '@/lib/oron/student-commitment-lifecycle';
+import StudentCommitmentFields from './student-commitment-fields';
+import {request} from './oron-shared';
+
+const endpoint='/api/student-workspace/day';
+const post=<T,>(body:object)=>request<T>(endpoint,{method:'POST',body:JSON.stringify(body)});
+const actionLabel={edit:'Save corrections',complete:'Mark completed',dismiss:'Dismiss commitment',forget:'Forget commitment'};
+export default function StudentCommitmentRow({item,overdue,changed}:{item:CommitmentItem;overdue:boolean;changed:(id:string,notice:string)=>Promise<void>}){
+ const [edit,setEdit]=useState(false),[fields,setFields]=useState(item.fields);
+ const [review,setReview]=useState<CommitmentChangeReview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function run(work:()=>Promise<void>){
+  if(busy)return;
+  setBusy(true);setError('');
+  try{await work();}catch(e){setError(e instanceof Error?e.message:'Could not update this commitment.');}finally{setBusy(false);}
+ }
+ async function preview(action:CommitmentChangeReview['action']){
+  await run(async()=>setReview(await post<CommitmentChangeReview>({operation:'review-commitment-change',id:item.id,version:item.version,action,...(action==='edit'?{fields}:{})})));
+ }
+ async function confirm(){
+  if(!review)return;
+  await run(async()=>{
+   await post({operation:'confirm-commitment-change',id:review.id,version:review.version,review:review.review,token:review.token});
+   await changed(item.id,{edit:'Commitment updated.',complete:'Commitment marked completed.',dismiss:'Commitment dismissed.',forget:'Commitment forgotten.'}[review.action]);
+  });
+ }
+ const displayed=review?.fields??item.fields;
+ return <li className="space-y-2">
+  <p>{displayed.task} · {displayed.person||'No person'} · {displayed.date} at {displayed.time} {displayed.timeZone} · {item.status}{overdue?' · Overdue':''}</p>
+  {review?<section aria-label="Review commitment change">
+   <h4>{actionLabel[review.action]}</h4>
+   {review.action==='forget'&&<p>This removes the saved task, person and deadline from your workspace and day briefs.</p>}
+   {review.action==='dismiss'&&<p>This closes the task without recording completion.</p>}
+   <Button type="button" disabled={busy} onClick={()=>void confirm()}>Confirm {actionLabel[review.action].toLowerCase()}</Button>{' '}
+   <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Back</Button>
+  </section>:edit?<form onSubmit={e=>{e.preventDefault();void preview('edit');}}>
+   <StudentCommitmentFields fields={fields} source="" disabled={busy} change={setFields}/>
+   <Button type="submit" disabled={busy}>Review corrections</Button>{' '}
+   <Button type="button" variant="outline" disabled={busy} onClick={()=>{setFields(item.fields);setEdit(false);}}>Cancel edit</Button>
+  </form>:<div className="flex flex-wrap gap-2">
+   {item.status==='Unfinished'&&<>
+    <Button type="button" variant="outline" disabled={busy} onClick={()=>setEdit(true)}>Edit commitment</Button>
+    <Button type="button" variant="outline" disabled={busy} onClick={()=>void preview('complete')}>Mark completed</Button>
+    <Button type="button" variant="outline" disabled={busy} onClick={()=>void preview('dismiss')}>Dismiss commitment</Button>
+   </>}
+   <Button type="button" variant="outline" disabled={busy} onClick={()=>void preview('forget')}>Forget commitment</Button>
+  </div>}
+  {error&&<p role="alert">{error}</p>}
+ </li>;
+}

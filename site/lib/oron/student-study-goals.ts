@@ -158,6 +158,7 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  const replyMark=replyFence&&replyFence.markReply!==false?",'$.telegram.latest.replyUpdateId',?,'$.telegram.latest.replyOperation',?":'';
  const replyValues=replyMark&&replyFence?[replyFence.updateId,input.operation]:[];
  if(input.operation==='remove'){
+  if(goal.commitment)throw new HttpError(409,'Review forgetting this private commitment in your day.');
   if(goal.status!=='stopped')throw new HttpError(409,'Stop the goal before removing it.');
   // Keep only an empty ID marker so retrying a confirmed review cannot recreate removed private text.
   const result=await db().prepare("UPDATE records SET kind='student-study-goal-removed',data='{}',updated_at=?"+where).bind(now,...bindings).run();
