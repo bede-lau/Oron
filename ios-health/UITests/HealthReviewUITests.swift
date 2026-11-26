@@ -23,6 +23,8 @@ final class HealthReviewUITests: XCTestCase {
         let save = app.buttons["Save these totals on my iPhone"]
         XCTAssertTrue(save.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "No visible data", "No visible data")).firstMatch.exists)
+        app.buttons["Check for Apple Watch samples"].tap()
+        XCTAssertTrue(app.staticTexts["No step samples were visible for this period."].waitForExistence(timeout: 8))
         save.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Saved.")).firstMatch.waitForExistence(timeout: 4))
         app.buttons["Delete saved iPhone export"].tap()
