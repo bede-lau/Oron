@@ -73,6 +73,25 @@ test('a shared automatic-read deadline drains every source failure, preserves sn
  delayed=false;const tail=await syncAllSources('owner',timedOut.nextCursor!,{automatic:true});assert.deepEqual(tail.results.map(result=>result.id),['d']);assert.equal(tail.synced,1);const retry=await syncAllSources('owner',undefined,{automatic:true});assert.deepEqual(retry.results.map(result=>result.id),['a','b','c']);assert.equal(retry.synced,3,'the timed-out sources are retried only after the queue reaches its valid next cursor');
 });
 
+test('a provider fixture that finishes after the shared deadline cannot replace the last verified snapshot',async t=>{
+ const f=fixture(t);f.source('one');const controller=new AbortController(),original=globalThis.fetch;
+ const before=JSON.parse(String(f.row('one')!.data)) as Data;
+ let aborted=false;
+ globalThis.fetch=async(input,init)=>{
+  const response=await original(input,init);
+  if(new URL(String(input)).pathname.includes('/contents/README.md')){
+   aborted=true;
+   controller.abort(new DOMException('Source deadline elapsed.','TimeoutError'));
+  }
+  return response;
+ };
+ await assert.rejects(syncSource('owner','one',{automatic:true,signal:controller.signal}),error=>error instanceof HttpError&&error.status===502);
+ assert.equal(aborted,true);
+ const after=JSON.parse(String(f.row('one')!.data)) as Data;
+ assert.equal(after.content,before.content);assert.equal(after.revision,before.revision);
+ assert.equal(after.accessStatus,before.accessStatus);assert.equal(after.status,'stale');assert.equal(f.captures.size,0);
+});
+
 test('signed scheduler holds its lock until all source workers settle, returns 503, skips later work and retries without advancing cursor',async t=>{
  const f=fixture(t);for(const id of ['a','b','c','d'])f.source(id);const before=f.row('a');const boom=overload();const gates={a:deferred(),b:deferred(),c:deferred()};const entered={a:deferred(),b:deferred(),c:deferred()};t.after(()=>Object.values(gates).forEach(g=>g.resolve()));const starts:string[]=[];let fired=false;
  f.sqlite.prepare("INSERT INTO keys VALUES ('automation-sync-cursor:owner','0',1)").run();

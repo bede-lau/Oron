@@ -159,6 +159,7 @@ export async function syncSource(owner:string,id:string,options:{automatic?:bool
   const token=['gmail','drive','calendar'].includes(source.provider)?await googleToken(owner,options.signal):await unseal(config[source.provider+'Token'],owner);
   if(source.provider==='notion'&&!token)throw new HttpError(401,'Reconnect Notion and share this page with the integration.');
   const {documents,coverage}=await readSelectedSource(source.provider,selection,token,source.repo||source.pageId,{signal:options.signal});
+  if(options.signal?.aborted)throw new HttpError(502,'Scheduled source refresh reached its read deadline.');
   return await saveSourceDocuments(owner,source,documents,coverage,connectionGeneration,options);
  }catch(error){
   if(isOverloadError(error))throw error;
