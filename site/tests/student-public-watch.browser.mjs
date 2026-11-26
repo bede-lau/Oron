@@ -41,8 +41,12 @@ test('two Chromium students review independent public watches, pause, resume and
  const {atomChannel,atomEntry,atomFeed,atomResponse}=await import('./youtube-atom-fixture.ts');
  let xml=atomFeed([]),tubeSeverity=10,wpPosts=[];
  const blogHome='https://terrytao.wordpress.com/';
+ const variantHome='https://swishbasketball.co.uk/products/nike-fixture',variantUrl=variantHome+'?variant=12345';let price='65.00';
  const priorFetch=globalThis.fetch;
  globalThis.fetch=async(target,init)=>{
+  if(String(target)==='https://swishbasketball.co.uk/api/2026-10/graphql.json'){
+   return Response.json({data:{localization:{country:{isoCode:'GB'}},node:{__typename:'ProductVariant',id:'gid://shopify/ProductVariant/12345',selectedOptions:[{name:'UK Shoe Size',value:'9'}],availableForSale:true,currentlyNotInStock:false,price:{amount:price,currencyCode:'GBP'},product:{id:'gid://shopify/Product/4321',handle:'nike-fixture',title:'Nike Fixture Basketball Shoe',onlineStoreUrl:variantHome,productType:'Footwear - Mens'}}}},{headers:{date:new Date(now).toUTCString()}});
+  }
   if(String(target).startsWith('https://public-api.wordpress.com/rest/v1.1/sites/terrytao.wordpress.com?'))return Response.json({ID:817149,name:"What's new",URL:blogHome});
   if(String(target).startsWith('https://public-api.wordpress.com/rest/v1.1/sites/817149/posts/?'))return Response.json({posts:wpPosts});
   if(String(target)==='https://www.youtube.com/feeds/videos.xml?channel_id='+atomChannel)return atomResponse(xml);
@@ -117,5 +121,14 @@ test('two Chromium students review independent public watches, pause, resume and
  const post=blog.getByRole('list',{name:'Latest verified blog posts'}).getByRole('link',{name:'Fixture mathematics lecture'});await post.waitFor();assert.equal(await post.getAttribute('href'),blogHome+'lecture');
  await b.reload();assert.equal(await b.getByRole('article',{name:blogHome}).count(),0);
  await blog.getByRole('button',{name:'Stop watch'}).click();await blog.getByText(/stopped ·/).waitFor();
+ await a.getByLabel('Watch source').selectOption('retail-price');await a.getByLabel('Selected SwiSh variant URL').fill(variantUrl);
+ await a.getByLabel('UK shoe size').fill('9');await a.getByLabel('Target item price in GBP').fill('55');await a.getByRole('button',{name:'Review price watch'}).click();
+ const priceReview=a.getByRole('region',{name:'Review price watch'});await priceReview.getByText(/at or below £55.00 GBP/).waitFor();
+ await priceReview.getByText(variantUrl,{exact:true}).waitFor();await priceReview.getByRole('button',{name:'Confirm watch'}).click();
+ const priceCard=a.getByRole('article',{name:variantUrl});await priceCard.getByText('Awaiting first check').waitFor();await tickStudentWatches('private-owner',now);
+ await a.getByRole('button',{name:'Refresh watch status'}).click();await priceCard.getByRole('list',{name:'Last verified size and price'}).getByRole('link',{name:/£65.00 GBP in stock/}).waitFor();
+ price='54.99';now+=3600_000;await tickStudentWatches('private-owner',now);await a.getByRole('button',{name:'Refresh watch status'}).click();await priceCard.getByText(/Price crossed your target/).waitFor();
+ assert.equal(await priceCard.getByRole('link',{name:/£54.99 GBP in stock/}).getAttribute('href'),variantUrl);
+ await b.reload();assert.equal(await b.getByRole('article',{name:variantUrl}).count(),0);await priceCard.getByRole('button',{name:'Stop watch'}).click();await priceCard.getByText(/stopped ·/).waitFor();
  assert.deepEqual(f.sends.map(s=>s.chatId),['101']);assert.deepEqual(errors,[]);
 });

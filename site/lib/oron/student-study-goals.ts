@@ -9,8 +9,9 @@ const KIND='student-study-goal';
 const LIMIT=100;
 type Fields=ReturnType<typeof validateScheduledGoalFields>;
 export type ReminderTarget={id:string;version:string};
-type Proposal={id:string;fields:Fields;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
-type Saved=Fields&{nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'};
+type PrivateCommitment={person:string|null};
+type Proposal={id:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
+type Saved=Fields&{commitment?:PrivateCommitment;nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'};
 export type StudentCheckinReceipt={status:'sent'|'failed'|'uncertain'|'missed';at:number;scheduledFor:number;sourcePath:GoalRunSourcePath;messageId?:number};
 export type StudentNotification={enabled:boolean;bindingVersion?:string;dueAt:number|null;readyAt:number|null;attempts:number;quietDueAt?:number|null;checkedPolicyVersion?:string|null;latest?:StudentCheckinReceipt & {attemptId:string;bindingVersion:string;goalVersion:string;replyUpdateId?:number;replyOperation?:string;coachingMessageId?:number}};
 export type StudentStudyGoal=Saved&{id:string;version:string;due:boolean;telegram?:{enabled:boolean;nextAt:number|null;latest?:StudentCheckinReceipt}};
@@ -51,31 +52,34 @@ function checkGoalRevision(current:StudentStudyGoal,fields:Fields,now:number){
  if(current.status!=='active')throw new HttpError(409,'Choose an active study goal or upcoming reminder to revise.');
  if(wasReminder&&(!current.nextDueAt||current.nextDueAt<=now))throw new HttpError(409,'Choose an upcoming active reminder to reschedule.');
 }
-export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),target?:ReminderTarget):Promise<StudyGoalReview>{
+export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now(),target?:ReminderTarget,commitment?:PrivateCommitment):Promise<StudyGoalReview>{
  requireGoalAccess(grant);
  if(typeof input.timeZone!=='string' || !input.timeZone.trim())throw new HttpError(400,'Choose a time zone for your check-in.');
  const fields=validateScheduledGoalFields(input,input.timeZone);
+ if(commitment&&(input.notifyTelegram===true||fields.schedule.type!=='once'))throw new HttpError(400,'Save this commitment in your private workspace.');
  const once=fields.schedule.type==='once'?exactReminderTime(fields.schedule.date,fields.schedule.time,fields.timeZone,now):null;
  if(typeof once==='string')throw new HttpError(400,once);
  const nextDueAt=once??nextOccurrence(fields.schedule,fields.timeZone,now);
  let channelVersion:string|undefined;
- if(input.notifyTelegram===true && fields.schedule.type==='once'){
-  const binding=await (await import('./student-telegram')).studentDeliveryBinding(grant);
-  if(!binding)throw new HttpError(409,'Link your private Telegram chat first or choose the workspace.');
-  channelVersion=binding.version;
- }
  if(nextDueAt===null)throw new HttpError(400,'Choose a daily or weekly check-in.');
  if(target){
   const original=await get(grant.scope,KIND,target.id);
   if(!original||original.version!==target.version)throw new HttpError(409,'That reminder changed. Open it again.');
   const current=await studyGoalView(grant,original,now);
   checkGoalRevision(current,fields,now);
+  if(current.commitment && input.notifyTelegram===true)throw new HttpError(400,'This commitment stays in your private workspace.');
+  commitment=current.commitment??commitment;
   if(fields.schedule.type!=='once'&&current.telegram?.enabled){
    const binding=await (await import('./student-telegram')).studentDeliveryBinding(grant);
    if(binding&&original.telegram.bindingVersion===binding.version)channelVersion=binding.version;
   }
  }
- const proposal:Proposal={id:crypto.randomUUID(),fields,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
+ if(input.notifyTelegram===true && fields.schedule.type==='once'){
+  const binding=await (await import('./student-telegram')).studentDeliveryBinding(grant);
+  if(!binding)throw new HttpError(409,'Link your private Telegram chat first or choose the workspace.');
+  channelVersion=binding.version;
+ }
+ const proposal:Proposal={id:crypto.randomUUID(),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
  return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review')),...(target?{telegram:!!channelVersion}:{})};
 }
 export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>){
@@ -109,7 +113,7 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  const revisedDue=proposal.nextDueAt;
  if(recurringRevision&&revisedDue<=now)throw new HttpError(409,'The next check-in passed. Review your revised time again.');
  if(telegram&&recurringRevision){telegram.dueAt=revisedDue;telegram.readyAt=revisedDue;}
- const saved:Saved={...proposal.fields,nextDueAt:revisedDue,lastCheckedAt:recurringRevision?revision?.lastCheckedAt??null:null,status:'active'};
+ const saved:Saved={...proposal.fields,...(proposal.commitment?{commitment:proposal.commitment}:{}),nextDueAt:revisedDue,lastCheckedAt:recurringRevision?revision?.lastCheckedAt??null:null,status:'active'};
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(saved),aad(grant,id)),guard=mutationGuard(grant);
  const fence=guard.sql+(originGuard?.sql??'')+(channelGuard?.sql??'');
  const pins=[...guard.bindings,...(originGuard?.bindings??[]),...(channelGuard?.bindings??[])];
@@ -151,6 +155,7 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  if(goal.status!=='active')throw new HttpError(409,'This study goal is stopped.');
  if(input.operation==='enableTelegram'||input.operation==='pauseTelegram'){
   const enable=input.operation==='enableTelegram';
+  if(enable&&goal.commitment)throw new HttpError(400,'This commitment stays in your private workspace.');
   const {studentDeliveryBinding,studentDeliveryGuard}=await import('./student-telegram');
   const binding=enable?await studentDeliveryBinding(grant):null;
   if(enable&&!binding)throw new HttpError(409,'Link your own Telegram chat before enabling this goal.');
@@ -175,6 +180,7 @@ export async function changeStudyGoal(grant:StudentGrant,input:Data,now=Date.now
   if(!goal.due)throw new HttpError(409,'Your next check-in is still ahead.');
   next={title,nextStep,schedule,timeZone,tone,status:schedule.type==='once'?'stopped':'active',lastCheckedAt:input.operation==='check'?now:goal.lastCheckedAt,nextDueAt:nextOccurrence(schedule,timeZone,now)};
  }else throw new HttpError(400,'Choose a study goal action.');
+ if(goal.commitment)next.commitment=goal.commitment;
  const version=crypto.randomUUID(),payload=await seal(JSON.stringify(next),aad(grant,row.id));
  // Stop also revokes delivery; logging a check-in advances only a still-unclaimed
  // notification for that check-in. Keep the latest provider receipt in either case.

@@ -135,5 +135,5 @@ export async function withStudentReadToken<T>(g:ReadGrant,version:unknown,read:(
  await exact(g,s,witness);const result=await read(tokens.access,()=>exact(g,s,witness));await exact(g,s,witness);
  return result;
 }
-export const studentGoogleDay=(g:ReadGrant,version:unknown,day:unknown,zone:unknown)=>withStudentReadToken(g,version,access=>readPrimaryCalendar(access,day,zone));
+export const studentGoogleDay=(g:ReadGrant,version:unknown,day:unknown,zone:unknown,expectedDate?:unknown)=>withStudentReadToken(g,version,access=>readPrimaryCalendar(access,day,zone,expectedDate));
 export const purgeStudentGoogleReviews=(now:number)=>db().prepare("DELETE FROM keys WHERE (key GLOB 'student-google-calendar:*' OR key GLOB 'student-gmail:*') AND json_extract(value,'$.until')<=?").bind(now).run();

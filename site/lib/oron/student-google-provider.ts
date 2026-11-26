@@ -77,9 +77,12 @@ async function exchange(c:Configuration,params:Record<string,string>,previous?:C
 export const authorizeCode=(c:Configuration,code:string,verifier:string,nonce:string)=>exchange(c,{code,code_verifier:verifier,redirect_uri:c.redirect,grant_type:'authorization_code'},undefined,nonce);
 export const renewTokens=(c:Configuration,tokens:Credentials)=>exchange(c,{refresh_token:tokens.refresh,grant_type:'refresh_token'},tokens);
 
-export async function readPrimaryCalendar(access:string,day:unknown,zone:unknown){
+export async function readPrimaryCalendar(access:string,day:unknown,zone:unknown,expectedDate?:unknown){
  if((day!=='today'&&day!=='tomorrow')||typeof zone!=='string'||!validTimeZone(zone))throw new HttpError(400,'Choose today or tomorrow and a valid time zone.');
- const today=localDateTime(Date.now(),zone).date,date=day==='today'?today:addLocalDays(today,1);
+ const selectedDate=(now:number)=>{const today=localDateTime(now,zone).date;return day==='today'?today:addLocalDays(today,1);};
+ const date=selectedDate(Date.now());
+ const staleDate=()=>new HttpError(409,'The selected day changed. Refresh your day brief and try again.');
+ if(expectedDate!==undefined&&date!==expectedDate)throw staleDate();
  const start=zonedTimeToUtc(date,'00:00',zone),end=zonedTimeToUtc(addLocalDays(date,1),'00:00',zone);
  const url=new URL('https://www.googleapis.com/calendar/v3/calendars/primary/events');
  url.search=new URLSearchParams({timeMin:new Date(start).toISOString(),timeMax:new Date(end).toISOString(),timeZone:zone,singleEvents:'true',orderBy:'startTime',showDeleted:'false',maxResults:'50',fields:'nextPageToken,items(summary,status,start(date,dateTime),end(date,dateTime))'}).toString();
@@ -93,5 +96,7 @@ export async function readPrimaryCalendar(access:string,day:unknown,zone:unknown
   if(typeof item.start?.date==='string'&&item.start.date<=date&&typeof item.end?.date==='string'&&item.end.date>date)events.push({title,time:'All day'});
   else if(Number.isFinite(starts)&&Number.isFinite(ends)&&starts<end&&ends>start)events.push({title,time:starts<start?'Ongoing':localDateTime(starts,zone).time});
  }
- return {date,zone,events,partial:!!result.nextPageToken||result.items.length>50};
+ const checkedAt=Date.now();
+ if(expectedDate!==undefined&&selectedDate(checkedAt)!==date)throw staleDate();
+ return {date,zone,checkedAt,events,partial:!!result.nextPageToken||result.items.length>50};
 }

@@ -14,7 +14,7 @@ export default function StudentJournal({gmail=false,googleEvent=false,googleCale
   <h1 className="text-2xl font-semibold">Your student workspace</h1>
   {telegram&&<StudentTelegram/>}
   {watches&&<StudentWatches telegram={telegram}/>}
-  {studyGoals&&<StudentDay telegram={telegram}/>}
+  {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar}/>}
   {gmail&&<StudentGoogleCalendar gmail/>}
   {googleCalendar&&<StudentGoogleCalendar canCreate={googleEvent}/>}
   {studyGoals&&<StudentStudyGoals telegram={telegram}/>}

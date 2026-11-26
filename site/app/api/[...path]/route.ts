@@ -229,7 +229,7 @@ async function handle(request:Request){
     const b=await jsonBody(request);
     if(mail&&Object.keys(b??{}).some(k=>!['operation','version','mode','subject'].includes(k)))throw new HttpError(400,'Use the Inbox header controls.');
     if(b?.operation==='start')data=await service.beginStudentGoogle(g);
-    else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone);
+    else if(b?.operation==='read')data=mail?await (await import('@/lib/oron/student-gmail')).studentInbox(g,b.version,b.mode,b.subject):await service.studentGoogleDay(g,b.version,b.day,b.zone,b.expectedDate);
     else if(b?.operation==='confirm'||b?.operation==='disconnect')data=await service.changeStudentGoogle(g,b.operation,b.version);
     else throw new HttpError(400,'Choose a Google connection action.');
    }else throw new HttpError(405,'Use the student Google controls.');
@@ -343,7 +343,10 @@ async function handle(request:Request){
     data=await studentDayBrief(access.grant,day,query.get('zone')??undefined);
    }else if(method==='POST'){
     const input=await jsonBody(request);
-    if(input?.operation==='dismiss'){
+    if(input?.operation==='review-commitment'){
+     if(!input.fields || typeof input.fields!=='object'||Array.isArray(input.fields))throw new HttpError(400,'Review the current commitment fields.');
+     data=await studentDayTurn(access.grant,'review commitment',{version:typeof input.version==='string'?input.version:undefined,commitmentFields:input.fields});
+    }else if(input?.operation==='dismiss'){
      const {changeStudyGoal}=await import('@/lib/oron/student-study-goals');
      data=await changeStudyGoal(access.grant,{operation:'dismiss',id:input.id,version:input.version});
     }else if(typeof input?.text==='string'){

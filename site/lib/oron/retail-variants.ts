@@ -53,6 +53,37 @@ async function json(url:string,fetcher:typeof fetch,body?:string):Promise<unknow
   return JSON.parse(await readBounded(response,1_200_000));
 }
 
+export function swishVariantUrl(value:unknown):string|null {
+  return typeof value==='string'&&/^https:\/\/swishbasketball\.co\.uk\/products\/[a-z0-9-]{1,180}\?variant=[1-9]\d{0,19}$/.test(value)?value:null;
+}
+export function priceTarget(value:unknown){return typeof value==='string'?asPence(value):null;}
+export type PriceTerms={size:string;targetPence:number;productId:string;title:string};
+export const ukShoeSize=(v:unknown):v is string=>typeof v==='string'&&/^(?:[1-9]|1\d|20)(?:\.5)?$/.test(v);
+export const verifiedTerms=(t:PriceTerms|undefined)=>!!t&&ukShoeSize(t.size)&&Number.isSafeInteger(t.targetPence)&&t.targetPence>0&&t.targetPence<=9999999&&
+  /^gid:\/\/shopify\/Product\/[1-9]\d{0,19}$/.test(t.productId)&&safeName(t.title);
+const variantQuery='query OronExactVariant($id:ID!) @inContext(country:GB) { localization { country { isoCode } } node(id:$id) { __typename ... on ProductVariant { id availableForSale currentlyNotInStock selectedOptions {name value} price {amount currencyCode} product {id title handle onlineStoreUrl productType} } } }';
+export async function readSwishVariant(url:string,size:string,fetcher:typeof fetch,now:number){
+  if(!swishVariantUrl(url)||!ukShoeSize(size))throw Error('Choose an exact SwiSh UK size and variant link.');
+  const selected=new URL(url),id='gid://shopify/ProductVariant/'+selected.searchParams.get('variant');
+  let observed=0;
+  const data=object(await json(swish+'/api/2026-10/graphql.json',async(input,init)=>{
+    const r=await fetcher(input,{...init,redirect:'manual',credentials:'omit',cache:'no-store'});
+    const date=Date.parse(r.headers.get('date')||''),age=r.headers.get('age')??'0';
+    if(!Number.isFinite(date)||date>now+60000||!/^\d{1,5}$/.test(age)||Math.max(now-date,Number(age)*1000)>300000){
+      await r.body?.cancel();throw Error('The shop price is stale.');
+    }
+    observed=Math.min(date,now-Number(age)*1000);return r;
+  },JSON.stringify({query:variantQuery,variables:{id}})));
+  const root=object(data.data),v=object(root.node),product=object(v.product),options=rows(v.selectedOptions),price=object(v.price),pence=asPence(price.amount);
+  const title=product.title,productId=product.id;
+  if(data.errors||object(object(root.localization).country).isoCode!=='GB'||v.__typename!=='ProductVariant'||v.id!==id||
+    product.onlineStoreUrl!==swish+selected.pathname||product.handle!==selected.pathname.slice(10)||typeof productId!=='string'||!/^gid:\/\/shopify\/Product\/[1-9]\d{0,19}$/.test(productId)||
+    !safeName(title)||!/^footwear\s*-\s*mens$/i.test(String(product.productType))||!(/\bbasketball\b/i.test(title))||/\b(?:running|lifestyle|casual|retro)\b/i.test(title)||
+    options.length!==1||options[0].name!=='UK Shoe Size'||options[0].value!==size||price.currencyCode!=='GBP'||pence===null||pence<=0||
+    typeof v.availableForSale!=='boolean'||typeof v.currentlyNotInStock!=='boolean')throw Error('The shop could not verify this exact UK variant.');
+  return {pence,title,productId,available:v.availableForSale&&!v.currentlyNotInStock,observed};
+}
+
 const shoeQuery=`query OronShoes($next:String) @inContext(country: GB) {
   localization { country { isoCode } }
   collection(handle:"mens-basketball-performance") {

@@ -139,6 +139,12 @@ For a recurring study or workout goal, use Telegram’s Reply action on its late
 
 **Unlink Telegram** stops future deliveries to that destination. A Site owner revoking workspace access also clears the pairing and pending conversation. Regranting workspace access requires the student to connect again. Use the owner revoke control before rolling out narrower server bindings. A change to the configured bot or its webhook requires the student to verify the connection again. Messages already accepted by Telegram remain with that service. [Telegram private bot deep links](https://core.telegram.org/bots/features#deep-linking) · [Telegram webhook authentication](https://core.telegram.org/bots/api#setwebhook)
 
+### Private student commitments
+
+In **Your day**, enter a single promise such as “I promised Maya Chen I’d send the slides by tomorrow at 4pm” or start with “Capture a commitment:”. Check the original text and edit the task, literal person name, deadline date, time and time zone. Phrases such as “them” and “Friday afternoon” leave fields open for correction. Choose **No person** when appropriate. **Review commitment** shows the exact fields, and **Save private commitment** adds the encrypted one-time item to your workspace. The review expires after ten minutes. Saving or cancelling clears the original note from the draft.
+
+Active reminders show the saved name and deadline, including overdue commitments until you dismiss them. Rescheduling keeps the reviewed name. This capture uses the student's existing study/reminder enrollment and performs no contact search, calendar write or Telegram delivery. The existing voice flow continues to produce ordinary one-time reminders. Vikunja's open-source quick add also extracts a due date from typed task text. Oron adds an explicit review and treats the name as a private label. [Vikunja Quick Add Magic](https://vikunja.io/help/quick-add-magic/)
+
 ### Student spending ledger
 
 Set `STUDENT_LEDGER_PARTICIPANTS` to a JSON list of exact signed-in identities already enrolled in the student workspace. A student opens their private ledger to review additions, corrections or removal. They can enter amounts in supported currencies and keep recorded figures separate from estimates. Entries stay encrypted in the student's namespace and do not use bank credentials. Review tokens expire and become unusable if access is revoked or restored. The owner sees enrollment status only.
@@ -159,6 +165,14 @@ During quiet hours the watch shows the number of changes waiting and the next de
 
 The implementation uses the baseline-and-change pattern also found in changedetection.io. Oron's reader uses its existing four-host public source controls. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) · [Live GOV.UK student finance page](https://www.gov.uk/student-finance)
 
+### Exact UK shoe-price watches
+
+In the enrolled public watch panel, choose the SwiSh UK men’s basketball source, then paste the selected variant URL, enter the exact UK size and choose a GBP item-price target. Review the scope and channel before confirming. A valid in-stock price must cross the threshold from above. Delivery costs stay with the retailer. Restock establishes a fresh baseline. A delayed alert checks the exact item again before sending. Unreadable release checks retry after 15 minutes and expire the alert after three failures. Other watches remain schedulable.
+
+### Reviewed public social links in private Telegram
+
+Add the consenting student's Site ID to `STUDENT_SOCIAL_READ_PARTICIPANTS` in addition to the values needed for private student Telegram. In that chat, paste one original public Instagram, Facebook, X or YouTube post. The review shows the exact link, reader scope and possible model processing. A matching confirmation in the same binding is valid for ten minutes. The feature reads the one approved link. External posting, continuous account following and fetched-media storage are outside this flow.
+
 ### Student Telegram voice reminders
 
 In a linked private Telegram chat, type **voice reminder**. Oron explains that OpenAI will transcribe the next voice note. Send an original Ogg/Opus or M4A/AAC note within ten minutes, for example “Remind me to ask Maya about the group project tomorrow”. A note can be up to 60 seconds and 2 MiB. If the day or time is missing, type it in the same chat. If a name or task was misheard, type **change task to** followed by the full corrected task. Check the task, date, time and time zone, then type **confirm reminder**, send a corrected time, or type **cancel reminder**. **Cancel voice reminder** withdraws unused transcription permission.
@@ -167,7 +181,7 @@ The signed webhook checks the private student, current bot and current chat link
 
 ### Student Google Calendar
 
-An enrolled student can connect one Google account in **Student Google Calendar**. The student chooses an account on Google, returns to the same signed-in Site identity, and confirms the account shown in the workspace. **Read today** and **Read tomorrow** fetch up to 50 primary-calendar events in the selected time zone. Oron indicates when Google has another result page. These reads run only when the student asks on the web. The ordinary day brief continues to use the student’s workspace records.
+An enrolled student can connect one Google account in **Student Google Calendar**. The student chooses an account on Google, returns to the same signed-in Site identity, and confirms the account shown in the workspace. **Read today** and **Read tomorrow** fetch up to 50 primary-calendar events in the selected time zone. Oron indicates when Google has another result page. These reads run only when the student asks on the web. An enrolled student can also select **Include calendar events** in **Your day**. The web brief shows the selected local date, time zone and successful Google check time beside its workspace agenda. Switching days or leaving the tab clears that read. If Google is unavailable, the workspace agenda remains visible. Telegram briefs use private workspace records.
 
 For a reviewed pilot, use a dedicated Google Cloud project solely for student calendars. Enable the Google Calendar API, configure the OAuth consent screen and eligible test users, and create a **Web application** OAuth client. Register the exact HTTPS redirect URI `<SITE_ORIGIN>/api/student-workspace/google-calendar/callback` and keep client secrets in private Site configuration. The runtime requires the following settings.
 
@@ -200,7 +214,7 @@ The fixture suite covers two independent accounts, signed OAuth callbacks, expli
 
 A student with an enabled study workspace can choose a local `.ics` file under **Your day**, review the event dates and file name, then select which changes to save. Floating times use the zone shown in the review. The day brief attributes each imported event to its file. A later file can update an event with a higher iCalendar sequence or cancel the same UID at the current or a higher sequence. The signed-in student must review these changes too. To clear the imported calendar, choose **Forget imported calendar** under **Your day**, review the source files and counts, then choose **Confirm forget**. This clears saved events, cancellation history and the pending import from the private workspace. The original calendar files stay on the student’s device.
 
-Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. Student briefs have no live Google Calendar connection. They use the most recently reviewed file data and the student's own study records.
+Imports support individual dated events and all-day spans, up to 64 KB and 80 entries per file. Recurring series, exception rules, unsupported zones and conflicting entries are skipped. The local agenda uses the most recently reviewed files and the student’s own study records. Students with a separate primary-calendar connection can request its events for the selected day on the web.
 
 ### Student attachment calendar files
 

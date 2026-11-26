@@ -1,5 +1,7 @@
 import {claimMonitorFetch,releaseMonitorFetch,reserveMonitorRead} from './monitor-limits';
 import {observeSlcNews,readStudentSlcNews,slcCoverage,slcUrl,studentNewsLabel,type StudentNewsChange} from './student-loans-news';
+import {swishVariantUrl,type PriceTerms} from './retail-variants';
+import {observeStudentPrice,priceCoverage} from './student-price-watch';
 import {readWordPressPosts} from './wordpress-posts';
 import {readYouTubeAtom} from './youtube-atom';
 import {isYouTubeFeedId,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
@@ -8,16 +10,17 @@ import {observeStudentTube,type TubeObservation} from './student-tube-status';
 import {exactTubeLine,tubeApiUrl} from './tube-lines';
 
 export const studentBlogHome='https://terrytao.wordpress.com/';
-export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts';
+export type StudentFeedSource='slc-news'|'youtube-uploads'|'tfl-line'|'wordpress-posts'|'retail-price';
 type Publication={kind:'Uploaded'|'Posted';id:string;url:string;title:string;published:number};
 export type StudentFeedChange=StudentNewsChange|Publication|TubeObservation;
 export const studentFeedCoverage:Record<StudentFeedSource,string>={
  'slc-news':slcCoverage,
+ 'retail-price':priceCoverage,
  'wordpress-posts':'New public posts on Terence Tao’s mathematics blog What’s new. Each alert includes the original publication date and post link. Edits do not trigger alerts. Posts indexed late or outside the latest 20 can be missed.',
  'tfl-line':'Powered by TfL Open Data. Current status for the selected Tube line. Alerts report a change in service status. Station departures and platform conditions are outside this watch. Changes between scheduled checks can be missed.',
  'youtube-uploads':'Recent public uploads in this exact channel’s official YouTube feed. Alerts show the original upload date and video link. Edited titles are ignored. Videos removed, indexed late or outside the feed window can be missed.',
 };
-export const studentFeedNames:Record<StudentFeedSource,string>={'wordpress-posts':'Terence Tao’s blog','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
+export const studentFeedNames:Record<StudentFeedSource,string>={'retail-price':'SwiSh UK price watch','wordpress-posts':'Terence Tao’s blog','slc-news':'Student Loans Company news','youtube-uploads':'YouTube channel uploads','tfl-line':'Tube line status'};
 
 export function studentChannelId(input:unknown):YouTubeFeedId|null {
  if(typeof input!=='string'||input.length>200)return null;
@@ -27,6 +30,7 @@ export function studentChannelId(input:unknown):YouTubeFeedId|null {
  return youtubeFeedFromUrl(value);
 }
 export function studentFeedUrl(source:unknown,input:unknown):string|null {
+ if(source==='retail-price')return swishVariantUrl(input);
  if(source==='wordpress-posts')return input===undefined||input===studentBlogHome||input===studentBlogHome.slice(0,-1)?studentBlogHome:null;
  if(source==='tfl-line'){const line=exactTubeLine(input);return line?tubeApiUrl(line):null;}
  if(source==='slc-news')return input===undefined||input===slcUrl?slcUrl:null;
@@ -40,7 +44,8 @@ export function studentFeedLabel(item:StudentFeedChange) {
  const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
  return item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
 }
-export async function observeStudentFeed(scope:string,source:StudentFeedSource,url:string,raw:string|null,now:number):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[]}>{
+export async function observeStudentFeed(scope:string,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];suppressPending?:boolean}>{
+ if(source==='retail-price')return observeStudentPrice(scope,url,terms,raw,now);
  if(source==='tfl-line')return observeStudentTube(scope,url,raw,now);
  if(source==='slc-news')return observeSlcNews(raw,await readStudentSlcNews(scope,now),now);
  const blog=source==='wordpress-posts',channel=studentChannelId(url);
