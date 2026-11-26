@@ -1,26 +1,35 @@
 "use client";
 
-import {useCallback,useEffect,useState} from 'react';
+import {useCallback,useEffect,useState,useSyncExternalStore} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import {request} from './oron-shared';
 import type {StudentDayResult} from '@/lib/oron/student-reminder-brief';
 
 const endpoint='/api/student-workspace/day';
+const defaultZone='Europe/London';
+const browserZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||defaultZone;
+const serverZone=()=>defaultZone;
+const subscribeToZone=()=>()=>{};
+
 export default function StudentDay({telegram}:{telegram:boolean}){
- const [day,setDay]=useState<'today'|'tomorrow'>('today'),[zone,setZone]=useState('Europe/London');
+ const [day,setDay]=useState<'today'|'tomorrow'>('today'),[zoneOverride,setZone]=useState<string|null>(null);
+ const deviceZone=useSyncExternalStore(subscribeToZone,browserZone,serverZone);
+ const zone=zoneOverride??deviceZone;
  const [brief,setBrief]=useState<StudentDayResult|null>(null),[text,setText]=useState(''),[feedback,setFeedback]=useState('');
  const [version,setVersion]=useState<string>(),[stage,setStage]=useState<StudentDayResult['stage']>();
  const [target,setTarget]=useState<{id:string;version:string}>();
  const [notify,setNotify]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
- useEffect(()=>{setZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/London');},[]);
- const read=useCallback(async(signal?:AbortSignal)=>{
-  try{
-   const value=await request<StudentDayResult>(endpoint+'?'+new URLSearchParams({day,zone}),{signal});
-   if(!signal?.aborted){setBrief(value);setError('');}
-  }catch(reason){if(!signal?.aborted){setBrief(null);setError(reason instanceof Error?reason.message:'Could not read your day.');}}
+ const read=useCallback((signal?:AbortSignal)=>{
+  return request<StudentDayResult>(endpoint+'?'+new URLSearchParams({day,zone}),{signal})
+   .then(value=>{if(!signal?.aborted){setBrief(value);setError('');}})
+   .catch(reason=>{if(!signal?.aborted){setBrief(null);setError(reason instanceof Error?reason.message:'Could not read your day.');}});
  },[day,zone]);
- useEffect(()=>{const c=new AbortController();void read(c.signal);return ()=>c.abort();},[read]);
+ useEffect(()=>{
+  const controller=new AbortController();
+  void read(controller.signal);
+  return ()=>controller.abort();
+ },[read]);
  async function post(body:object){return request<StudentDayResult>(endpoint,{method:'POST',body:JSON.stringify(body)});}
  async function send(message:string){
   if(busy||!message.trim())return;
