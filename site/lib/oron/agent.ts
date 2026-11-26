@@ -458,6 +458,11 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    const reply=await flightHoldTurn(owner,message);
    if(reply)return saveDeterministicAnswer({reply,completion:{status:reply.summary.startsWith('Duffel confirmed')?'evidence_ready':'needs_input',checks:[],limitations:[]},details:{},reason:'flight_sandbox_hold',sourceRevisions:[],anchor:false,preserveSectionText:true});
   }
+  if (/^(?:(?:please )?(?:book|reserve) (?:a )?(?:test|sandbox) table|(?:confirm|decline|check) test table)\b/i.test(message.trim())) {
+   const {restaurantSandboxTurn}=await import('./restaurant-sandbox');
+   const reply=await restaurantSandboxTurn(owner,conversation.id,message);
+   if(reply)return saveDeterministicAnswer({reply,completion:{status:reply.summary.startsWith('TastyIgniter confirmed')?'evidence_ready':'needs_input',checks:[],limitations:[]},details:{},reason:'restaurant_sandbox_review',sourceRevisions:[],anchor:false,preserveSectionText:true});
+  }
   const railPrior=priorTurns.at(-1);
   const railSelection=railPrior?.role==='assistant'?(railPrior as Data).swissRailSelection:undefined;
   if(isSwissRailTurn(message,!!railSelection)){
